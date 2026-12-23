@@ -38,7 +38,8 @@ import java.io.InputStream;
  *
  * <p>Decoded length: every frame decodes to a fixed number of samples (1152 for
  * MPEG-1 layers II and III, 576 for MPEG-2 and MPEG-2.5 layer III, 384 for
- * layer I), so the decoded frame count is exactly what the header reports. Encoder delay and padding are not trimmed, and an
+ * layer I), so the decoded frame count is exactly what the header reports.
+ * Encoder delay and padding are not trimmed, and an
  * encoder's informational frame decodes as one frame of silence, so an MP3
  * carries a few milliseconds of extra silence at its start and end compared
  * with the source it was encoded from. If the decoder stops early on a damaged

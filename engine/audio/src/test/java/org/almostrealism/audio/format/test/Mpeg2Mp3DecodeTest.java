@@ -29,8 +29,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.BURSTS_24K_MP3;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.BURSTS_24K_REFERENCE;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.BURSTS_8K_MP3;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.BURSTS_8K_REFERENCE;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.MONO_11K_MP3;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_22K_MP3;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.assertFails;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.channel;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.energyAt;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.file;
@@ -44,7 +49,9 @@ import static org.almostrealism.audio.format.test.AudioFormatFixtures.write;
  * (8, 11.025, 12 kHz) extensions read like MPEG-1 MP3s: the header reports the
  * native rate and channel count and a frame count of whole 576-sample frames,
  * the decode produces exactly that many frames, and the decoded audio is the
- * encoded tone.
+ * encoded tone. Streams with short blocks match an independent decoder sample
+ * for sample, and missing reservoir bytes, invalid side information and a
+ * mode extension outside joint stereo are handled as the format requires.
  */
 public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 	/** Samples per channel in an MPEG-2 or MPEG-2.5 layer III frame. */
@@ -55,6 +62,18 @@ public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 
 	/** Frames in the 11.025 kHz mono master. */
 	private static final int MONO_MASTER_FRAMES = 1200;
+
+	/** Samples per channel the reference decoder drops from the start of its decode. */
+	private static final int REFERENCE_DELAY = 529;
+
+	/** Largest difference allowed from a reference decode: two 16-bit steps, for rounding. */
+	private static final double ROUNDING = 2.0 / 32768;
+
+	/** Length in bytes of every frame of the 8 kHz, 32 kbit/s fixture. */
+	private static final int BURSTS_8K_FRAME_BYTES = 288;
+
+	/** Length in bytes of an unpadded frame of the 24 kHz, 48 kbit/s fixture. */
+	private static final int BURSTS_24K_FRAME_BYTES = 144;
 
 	/**
 	 * The header count equals the decoded and validated count, is a whole number
@@ -121,6 +140,177 @@ public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 		File truncated = write(dir, "truncated.mp3", Arrays.copyOf(mp3, mp3.length - 20));
 		Assert.assertEquals(single - FRAME, AudioFileType.readHeader(truncated).getFrameCount());
 		Assert.assertEquals(single - FRAME, WaveData.load(truncated).getFrameCount());
+	}
+
+	/**
+	 * Short blocks, mid/side switching and the 8 kHz band layout of MPEG-2.5
+	 * decode like an independent decoder: after its decoder delay, every sample
+	 * of the reference decode is matched to within rounding.
+	 *
+	 * @throws IOException if a fixture cannot be decoded
+	 */
+	@Test(timeout = 60000)
+	public void shortBlocksMatchReferenceDecoder() throws IOException {
+		assertMatchesReference(BURSTS_8K_MP3, BURSTS_8K_REFERENCE, 8000, 1);
+		assertMatchesReference(BURSTS_24K_MP3, BURSTS_24K_REFERENCE, 24000, 2);
+	}
+
+	/**
+	 * A stream cut after its first frame has lost the bytes the next frame's
+	 * main data starts in: that frame decodes as silence rather than garbage or
+	 * a failure, the length still matches the header, and the decoder recovers,
+	 * producing exactly the samples of the whole stream from the third frame on:
+	 * the second frame overlaps the silent one, and the filterbank history the
+	 * third frame starts from still holds that overlap.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void missingReservoirDecodesAsSilence() throws IOException {
+		Path dir = Files.createTempDirectory("mpeg2-reservoir");
+		byte[] mp3 = Files.readAllBytes(file(BURSTS_8K_MP3).toPath());
+		Assert.assertEquals((byte) 0xFF, mp3[BURSTS_8K_FRAME_BYTES]);
+
+		File cut = write(dir, "cut.mp3", Arrays.copyOfRange(mp3, BURSTS_8K_FRAME_BYTES, mp3.length));
+		double[] whole = channel(WaveData.load(file(BURSTS_8K_MP3)), 0);
+		double[] samples = channel(WaveData.load(cut), 0);
+
+		Assert.assertEquals(whole.length - FRAME, samples.length);
+		Assert.assertEquals(samples.length, AudioFileType.MP3.validateAs(cut).getFrameCount());
+		Assert.assertEquals(0.0, peak(Arrays.copyOfRange(samples, 0, FRAME)), 0.0);
+		Assert.assertTrue("second frame should be audible", peak(Arrays.copyOfRange(samples, FRAME, 2 * FRAME)) > 0.01);
+
+		for (int i = 3 * FRAME; i < samples.length; i++) {
+			Assert.assertEquals("sample " + i, whole[i + FRAME], samples[i], 0.0);
+		}
+	}
+
+	/**
+	 * A frame whose side information is invalid (more big values than a
+	 * granule holds) ends decoding there: validation reports the file as
+	 * damaged, while the header and decode keep the frame count, with the audio
+	 * before the damaged frame intact and silence from it on.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void invalidSideInformationStopsDecoding() throws IOException {
+		Path dir = Files.createTempDirectory("mpeg2-side-info");
+		byte[] mp3 = Files.readAllBytes(file(BURSTS_24K_MP3).toPath());
+		long frames = AudioFileType.readHeader(file(BURSTS_24K_MP3)).getFrameCount();
+		int damagedFrame = 5;
+		int offset = frameOffset(mp3, damagedFrame);
+		Assert.assertEquals("fixture frames carry no CRC", 1, mp3[offset + 1] & 1);
+
+		byte[] damaged = mp3.clone();
+		damaged[offset + 6] |= 0x03;
+		damaged[offset + 7] |= (byte) 0xFE;
+		File file = write(dir, "damaged.mp3", damaged);
+
+		Assert.assertEquals(frames, AudioFileType.readHeader(file).getFrameCount());
+		assertFails("validation", IOException.class, () -> AudioFileType.MP3.validateAs(file));
+
+		WaveData data = WaveData.load(file);
+		Assert.assertEquals(frames, data.getFrameCount());
+		double[] whole = channel(WaveData.load(file(BURSTS_24K_MP3)), 0);
+		double[] left = channel(data, 0);
+		int end = damagedFrame * FRAME;
+		Assert.assertArrayEquals(Arrays.copyOf(whole, end), Arrays.copyOf(left, end), 0.0);
+		Assert.assertEquals(0.0, peak(Arrays.copyOfRange(left, end, left.length)), 0.0);
+		Assert.assertTrue(peak(Arrays.copyOfRange(whole, end, whole.length)) > 0.1);
+	}
+
+	/**
+	 * The mode extension of a header that is not joint stereo is ignored: a
+	 * plain-stereo frame with the intensity stereo bit set decodes exactly as it
+	 * does without it. The frames of the 24 kHz fixture that use neither
+	 * mid/side nor intensity coding are rewritten as plain stereo, which leaves
+	 * their decoding unchanged, once without and once with that bit.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void modeExtensionIgnoredOutsideJointStereo() throws IOException {
+		Path dir = Files.createTempDirectory("mpeg2-mode-extension");
+		byte[] mp3 = Files.readAllBytes(file(BURSTS_24K_MP3).toPath());
+		byte[] plain = mp3.clone();
+		byte[] flagged = mp3.clone();
+		int rewritten = 0;
+
+		for (int offset = 0; offset < mp3.length; offset += frameLength(mp3, offset)) {
+			if ((mp3[offset + 3] & 0xF0) != 0x40) continue;
+			plain[offset + 3] = (byte) (mp3[offset + 3] & 0x0F);
+			flagged[offset + 3] = (byte) (0x10 | (mp3[offset + 3] & 0x0F));
+			rewritten++;
+		}
+
+		Assert.assertTrue("fixture should have joint-stereo frames without mid/side", rewritten >= 3);
+
+		WaveData expected = WaveData.load(file(BURSTS_24K_MP3));
+		for (File f : new File[] { write(dir, "plain.mp3", plain), write(dir, "flagged.mp3", flagged) }) {
+			WaveData data = WaveData.load(f);
+			for (int c = 0; c < 2; c++) {
+				Assert.assertArrayEquals(f.getName() + " channel " + c,
+						channel(expected, c), channel(data, c), 0.0);
+			}
+		}
+	}
+
+	/**
+	 * Asserts that an MP3 decodes like its reference decode, which starts after
+	 * the reference decoder's delay.
+	 *
+	 * @param name      the MP3 fixture
+	 * @param reference the WAV fixture holding the reference decode
+	 * @param rate      the expected sample rate
+	 * @param channels  the expected channel count
+	 * @throws IOException if a fixture cannot be decoded
+	 */
+	private static void assertMatchesReference(String name, String reference, int rate, int channels)
+			throws IOException {
+		WaveData data = WaveData.load(file(name));
+		WaveData expected = WaveData.load(file(reference));
+		Assert.assertEquals(name, rate, data.getSampleRate());
+		Assert.assertEquals(name, channels, data.getChannelCount());
+		Assert.assertEquals(name, 0, data.getFrameCount() % FRAME);
+		Assert.assertEquals(name, data.getFrameCount() - REFERENCE_DELAY, expected.getFrameCount());
+
+		for (int c = 0; c < channels; c++) {
+			double[] actual = channel(data, c);
+			double[] wanted = channel(expected, c);
+			Assert.assertTrue(name + " reference peak " + peak(wanted), peak(wanted) > 0.5);
+
+			for (int i = 0; i < wanted.length; i++) {
+				Assert.assertEquals(name + " channel " + c + " sample " + i,
+						wanted[i], actual[i + REFERENCE_DELAY], ROUNDING);
+			}
+		}
+	}
+
+	/**
+	 * Returns the offset of a frame in a stream of frames.
+	 *
+	 * @param mp3   the frames, back to back from the first byte
+	 * @param index the frame's index
+	 * @return the offset of its first byte
+	 */
+	private static int frameOffset(byte[] mp3, int index) {
+		int offset = 0;
+		for (int i = 0; i < index; i++) offset += frameLength(mp3, offset);
+		return offset;
+	}
+
+	/**
+	 * Returns the length of a frame of {@link AudioFormatFixtures#BURSTS_24K_MP3},
+	 * whose frames are 144 bytes, or 145 with the padding bit set.
+	 *
+	 * @param mp3    the frames
+	 * @param offset the offset of the frame
+	 * @return the frame's length in bytes
+	 */
+	private static int frameLength(byte[] mp3, int offset) {
+		Assert.assertEquals("frame sync at " + offset, (byte) 0xFF, mp3[offset]);
+		return BURSTS_24K_FRAME_BYTES + ((mp3[offset + 2] >> 1) & 1);
 	}
 
 	/**

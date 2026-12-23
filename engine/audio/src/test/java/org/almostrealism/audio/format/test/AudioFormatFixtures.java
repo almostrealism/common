@@ -72,6 +72,26 @@ public final class AudioFormatFixtures {
 	 */
 	public static final String MONO_11K_MP3 = "mono-11k.mp3";
 
+	/**
+	 * A mono 300 Hz tone with sharp noise bursts at 8 kHz, encoded as MPEG-2.5
+	 * layer III at a constant 32 kbit/s (288-byte frames, no informational
+	 * frame); nearly every frame uses short blocks.
+	 */
+	public static final String BURSTS_8K_MP3 = "bursts-8k.mp3";
+
+	/** {@link #BURSTS_8K_MP3} decoded by an independent decoder, as 16-bit WAV. */
+	public static final String BURSTS_8K_REFERENCE = "bursts-8k-reference.wav";
+
+	/**
+	 * A stereo tone with sharp noise bursts at 24 kHz, encoded as joint-stereo
+	 * MPEG-2 layer III at a constant 48 kbit/s (no informational frame), with
+	 * short blocks around each burst and mid/side coding switched on and off.
+	 */
+	public static final String BURSTS_24K_MP3 = "bursts-24k.mp3";
+
+	/** {@link #BURSTS_24K_MP3} decoded by an independent decoder, as 16-bit WAV. */
+	public static final String BURSTS_24K_REFERENCE = "bursts-24k-reference.wav";
+
 	/** Frames in every stereo master. */
 	public static final int STEREO_FRAMES = 4410;
 

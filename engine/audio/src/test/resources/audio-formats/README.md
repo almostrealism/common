@@ -17,6 +17,15 @@ support) and run `python3 generate_fixtures.py` here. The lossless clips are
 written from integer samples so that every container holds bit-identical data.
 Keep the set small: it is committed and runs on every build.
 
+The `bursts-*` clips are tones with sharp noise bursts, so their MP3 frames use
+short blocks, which steady tones never do. `generate_burst_masters.py` writes
+their masters with the Python standard library alone, and its docstring gives
+the `lame` commands that encode them (MPEG-2.5 at 8 kHz and joint-stereo MPEG-2
+at 24 kHz) and decode each MP3 again with `lame`'s own decoder into a
+`*-reference.wav`. `Mpeg2Mp3DecodeTest` checks the module's decoder against
+those reference decodes sample for sample; the reference decoder drops the
+first 529 samples, its decoder delay.
+
 `manifest.csv` columns:
 
 - `file` — the clip's filename in this directory.
@@ -25,6 +34,6 @@ Keep the set small: it is committed and runs on every build.
 - `channels` — the native channel count a decode reports.
 - `frames` — the frames a decode produces; for MP3 this is a whole number of
   MPEG frames (1152 samples each for MPEG-1, 576 for the MPEG-2 and MPEG-2.5
-  clips at 22.05 and 11.025 kHz), including encoder delay and padding.
+  clips at 8 to 24 kHz), including encoder delay and padding.
 - `license` — the clip's licence.
 - `provenance` — how the clip was made.

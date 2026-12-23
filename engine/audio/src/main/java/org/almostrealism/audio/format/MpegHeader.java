@@ -167,13 +167,15 @@ final class MpegHeader {
 	}
 
 	/**
-	 * Returns whether a header's mode extension turns intensity stereo on.
+	 * Returns whether a header is joint stereo with intensity coding on. The mode
+	 * extension means nothing outside joint stereo, so it is ignored there, as it
+	 * is by {@link #isMidSide(int)}.
 	 *
 	 * @param h a valid header
 	 * @return true for intensity stereo
 	 */
 	static boolean isIntensity(int h) {
-		return (h & 0x10) != 0;
+		return (h & 0xD0) == 0x50;
 	}
 
 	/**
