@@ -684,10 +684,25 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 		assertRejects(() -> timeStretch(source, 1e10));
 		// a hop that fits in an int but exceeds half of any default frame size the overlap can reach
 		assertRejects(() -> timeStretch(source, 2e6));
-		// sampleRate / alpha exceeds the int range
+		// the intermediate stretch by alpha rounds to a zero synthesis hop
 		assertRejects(() -> pitchShiftRatio(source, 1e-6));
-		// sampleRate / alpha rounds to zero, which would previously have been clamped to one
+		// the intermediate stretch by alpha needs a synthesis hop beyond any covering overlap
 		assertRejects(() -> pitchShiftRatio(source, 1e6));
+	}
+
+	/**
+	 * The resampling rate that maps the stretched length back onto the source length is the rate
+	 * actually handed to the resampler, so it is the value range-checked: at a sample rate near the
+	 * top of the {@code int} range, a downward shift (which shortens the stretch and so raises the
+	 * rate) would overflow {@code int} and must be rejected rather than truncated by a cast.
+	 */
+	@Test(timeout = 60000)
+	public void resamplingRateOverflowIsRejected() {
+		int length = 4096;
+		WaveData source = new WaveData(new PackedCollection(shape(length)), Integer.MAX_VALUE / 2 + 1);
+
+		// alpha 0.5 halves the stretched length, so the resampling rate is about 2 * sampleRate
+		assertRejects(() -> pitchShiftRatio(source, 0.5));
 	}
 
 	/**

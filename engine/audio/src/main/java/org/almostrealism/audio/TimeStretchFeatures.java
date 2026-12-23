@@ -176,9 +176,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * @param source the audio to shift
 	 * @param alpha  the frequency ratio; must be positive and finite
 	 * @return a new {@link WaveData} of the pitch-shifted audio at the source sample rate
-	 * @throws IllegalArgumentException if {@code alpha} is not positive and finite, or if
-	 *                                  {@code sampleRate / alpha} does not round to a positive
-	 *                                  {@code int} resampling rate
+	 * @throws IllegalArgumentException if {@code alpha} is not positive and finite, is rejected by
+	 *                                  {@link #timeStretch(WaveData, double)}, or gives a resampling
+	 *                                  rate beyond the {@code int} range
 	 */
 	default WaveData pitchShiftRatio(WaveData source, double alpha) {
 		if (!(alpha > 0) || !Double.isFinite(alpha)) {
@@ -186,19 +186,17 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		int sampleRate = source.getSampleRate();
-		// TODO(review): targetRate now only validates alpha; the rate actually used is resampleRate below
-		long targetRate = Math.round(sampleRate / alpha);
-		if (targetRate < 1 || targetRate > Integer.MAX_VALUE) {
-			throw new IllegalArgumentException("Pitch-shift ratio " + alpha +
-					" gives a resampling rate outside the integer range for sample rate " + sampleRate);
-		}
-
 		WaveData stretched = timeStretch(source, alpha);
 		try {
 			int channels = source.getChannelCount();
 			int frames = source.getFrameCount();
-			int resampleRate = (int) Math.max(1, Math.round(
+			long rate = Math.max(1, Math.round(
 					sampleRate * (double) Math.max(1, frames) / stretched.getFrameCount()));
+			if (rate > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("Pitch-shift ratio " + alpha + " gives resampling rate " +
+						rate + ", outside the integer range for sample rate " + sampleRate);
+			}
+			int resampleRate = (int) rate;
 			int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, resampleRate);
 			int copy = Math.min(outFrames, frames);
 
@@ -275,8 +273,8 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		long analysisLength = (numFrames - 1) * analysisHop + frameSize;
 		long synthesized = (numFrames - 1) * synthesisHop + frameSize;
 		if (analysisLength > Integer.MAX_VALUE || synthesized * channels > Integer.MAX_VALUE) {
-			throw new IllegalArgumentException("Stretched length " + synthesized + " x " + channels +
-					" channels exceeds the supported buffer size");
+			throw new IllegalArgumentException("Analysis length " + analysisLength + " or stretched length " +
+					synthesized + " x " + channels + " channels exceeds the supported buffer size");
 		}
 
 		int outLength = (int) Math.max(1, Math.round(sourceFrames * (double) synthesisHop / analysisHop));
