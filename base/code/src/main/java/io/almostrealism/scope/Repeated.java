@@ -577,9 +577,10 @@ public class Repeated<T> extends Scope<T> {
 	 * sub-expressions, creates new declarations for them, replaces the sub-expressions
 	 * with references to the declarations, and returns the declarations for hoisting.</p>
 	 *
-	 * <p>Both declaration and non-declaration assignments are processed. Declaration assignments use a lower extraction depth threshold
-	 * ({@code minDepth = 1}) while non-declaration assignments use a higher threshold
-	 * ({@code minDepth = 3}) to avoid extracting trivially cheap sub-expressions.</p>
+	 * <p>Both declaration and non-declaration assignments are processed. Declaration
+	 * assignments use a lower extraction depth threshold ({@code minDepth = 1}) while
+	 * non-declaration assignments use a higher threshold ({@code minDepth = 3}) to avoid
+	 * extracting trivially cheap sub-expressions.</p>
 	 *
 	 * @param variantNames the set of loop-variant variable names
 	 * @param writtenArrays the arrays the loop body may write, and those it declares

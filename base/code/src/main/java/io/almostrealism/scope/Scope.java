@@ -1099,8 +1099,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *
 	 * <p>Each statement rewrites its own expressions through
 	 * {@link Statement#replace(Expression, Expression)}, except the {@link #getCalls() leading
-	 * calls}, and child scopes are rewritten recursively. Those calls, metrics, parameters, required scopes and kernel
-	 * children are carried over unchanged. Subclasses that store expressions outside the
+	 * calls}, and child scopes are rewritten recursively. Those calls, metrics, parameters,
+	 * required scopes and kernel children are carried over unchanged. Subclasses that store expressions outside the
 	 * statement list — such as {@link Repeated} loop bounds or {@link Cases} branch
 	 * conditions — override this method to rewrite those as well.</p>
 	 *
@@ -1160,9 +1160,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	/**
 	 * Returns whether the only code this scope runs besides its statements, declarations and
 	 * children is the body of its {@link #getRequiredScopes() required scopes}: it has no metrics,
-	 * no required scope declares parameters of its own, and every one of its
-	 * {@link #getCalls() calls} is a {@link Method#isCallOf(Scope) plain call} of a required scope. Its reads and writes are then
-	 * those of its content and of its required scopes.
+	 * no required scope declares parameters of its own, and every one of its {@link #getCalls()
+	 * calls} is a {@link Method#isCallOf(Scope) plain call} of a required scope. Its reads and
+	 * writes are then those of its content and of its required scopes.
 	 *
 	 * @return true if this scope calls nothing but its parameterless required scopes
 	 */
