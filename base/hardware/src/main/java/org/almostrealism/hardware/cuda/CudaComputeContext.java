@@ -42,8 +42,9 @@ import java.util.function.Supplier;
  *
  * <p>Each scope is written as CUDA C++ with {@link CudaPrintWriter}, prefixed with
  * {@link #PREAMBLE}, compiled with NVRTC into a {@link CudaOperatorMap}, and cached by
- * signature (or by name, when instruction-set reuse is disabled), as the other GPU
- * backends do.</p>
+ * scope name, as the other GPU backends do, so that destroying the context releases it.
+ * Sharing a compiled kernel between structurally identical operations is decided above the
+ * context, by signature, and does not depend on this cache.</p>
  */
 public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> implements ConsoleFeatures {
 	/**

@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
@@ -189,7 +190,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		try {
 			loadWeights();
 		} catch (IOException | RuntimeException | Error e) {
-			Destroyable.releaseOnFailure(e, this::destroy);
+			Try.runAfterFailure(e, this::destroy);
 			throw e;
 		}
 	}
