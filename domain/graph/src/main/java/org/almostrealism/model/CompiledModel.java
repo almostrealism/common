@@ -144,6 +144,32 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	private final MemorySharingRegime retainedMemory;
 
 	/**
+	 * The last forward cell of the source model, whose receptor
+	 * {@link #compile(Model, boolean, boolean, OperationProfile)} set to deliver the
+	 * {@link #getOutput() output}; {@code null} for a model that was not compiled from a
+	 * {@link Model}, and after {@link #destroy()}.
+	 */
+	private Cell<PackedCollection> outputCell;
+
+	/** The receptor the compile installed on {@link #outputCell}. */
+	private Receptor<PackedCollection> outputReceptor;
+
+	/** The receptor {@link #outputCell} had before the compile, restored by {@link #destroy()}. */
+	private Receptor<PackedCollection> previousOutputReceptor;
+
+	/**
+	 * The first backward cell of the source model, whose receptor the compile set to deliver the
+	 * gradient with respect to the input; {@code null} when that gradient is not returned.
+	 */
+	private Cell<PackedCollection> gradientCell;
+
+	/** The receptor the compile installed on {@link #gradientCell}. */
+	private Receptor<PackedCollection> gradientReceptor;
+
+	/** The receptor {@link #gradientCell} had before the compile, restored by {@link #destroy()}. */
+	private Receptor<PackedCollection> previousGradientReceptor;
+
+	/**
 	 * Creates a new compiled model with all required components.
 	 * This constructor is typically called by {@link #compile(Model, boolean, boolean, OperationProfile)}.
 	 *
@@ -341,6 +367,13 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * <p>The {@link #getMemorySharingRegime() memory sharing regime}, when there is one, is
 	 * released too, and the buffers it shared are left without memory, to be replaced by their
 	 * owners when they are needed again.</p>
+	 *
+	 * <p>The receptors the compile attached to the source model to deliver the
+	 * {@link #getOutput() output} and the gradient with respect to the input are detached, and
+	 * those two collections, which the compile allocated, are released, so a result still needed
+	 * afterwards is copied out before this call. When a later compile of the same model chained its
+	 * own receptors after these, they still write into the collections, which are then left
+	 * alive.</p>
 	 */
 	@Override
 	public void destroy() {
@@ -348,6 +381,44 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		Destroyable.destroy(backward);
 		Destroyable.destroy(memorySharing);
 		Destroyable.destroy(retainedMemory);
+
+		if (outputCell != null && outputCell.getReceptor() == outputReceptor) {
+			outputCell.setReceptor(previousOutputReceptor);
+			output.destroy();
+		}
+
+		if (gradientCell != null && gradientCell.getReceptor() == gradientReceptor) {
+			gradientCell.setReceptor(previousGradientReceptor);
+			inputGradient.destroy();
+		}
+
+		outputCell = null;
+		gradientCell = null;
+	}
+
+	/**
+	 * Records the receptors the compile installed on the source model's cells, together with the
+	 * ones they replaced, so that {@link #destroy()} can restore them.
+	 *
+	 * @param lastForward              the last forward cell of the source model
+	 * @param previousForwardReceptor  the receptor it had before the compile
+	 * @param firstBackward            the first backward cell, or {@code null} when the gradient
+	 *                                 with respect to the input is not returned
+	 * @param previousBackwardReceptor the receptor the first backward cell had before the compile
+	 */
+	private void attachedTo(Cell<PackedCollection> lastForward,
+							Receptor<PackedCollection> previousForwardReceptor,
+							Cell<PackedCollection> firstBackward,
+							Receptor<PackedCollection> previousBackwardReceptor) {
+		this.outputCell = lastForward;
+		this.outputReceptor = lastForward.getReceptor();
+		this.previousOutputReceptor = previousForwardReceptor;
+
+		if (firstBackward != null) {
+			this.gradientCell = firstBackward;
+			this.gradientReceptor = firstBackward.getReceptor();
+			this.previousGradientReceptor = previousBackwardReceptor;
+		}
 	}
 
 	/**
@@ -492,6 +563,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 			CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
 					outputGradient, gradOut, q == null ? null : q.get(), memorySharing, retainedMemory);
+
+			compiled.attachedTo(lastForward, existingReceptor, firstBackward, existingBackwardReceptor);
 			compiled.reset();
 			return compiled;
 		} catch (RuntimeException | Error e) {

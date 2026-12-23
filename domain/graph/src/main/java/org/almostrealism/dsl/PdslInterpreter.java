@@ -19,6 +19,7 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.io.Console;
@@ -284,7 +285,8 @@ public class PdslInterpreter {
 	 * The requirements are applied to each layer called during the build as soon as it is
 	 * built, not only to the outer block, because some compositions ({@code accum_blocks},
 	 * {@code concat_blocks}) capture the blocks they combine and do not forward requirements
-	 * to them.
+	 * to them. The block owns the storage the build allocated with {@code zeros} and releases it
+	 * when it is destroyed.
 	 *
 	 * @param name         the layer name as defined in the PDSL source
 	 * @param inputShape   the input tensor shape for the block
@@ -299,7 +301,13 @@ public class PdslInterpreter {
 			throw new PdslParseException("Layer '" + name + "' not found");
 		}
 		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
-		return buildLayer(def, inputShape, args, programScope(args, requirements));
+		SequentialBlock block = new SequentialBlock(inputShape);
+		try {
+			return buildLayer(def, block, args, programScope(args, block::state, requirements));
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, block::destroy);
+			throw e;
+		}
 	}
 
 	/**
@@ -328,11 +336,15 @@ public class PdslInterpreter {
 	 * level means the same thing to every layer that names it.
 	 *
 	 * @param args         the arguments of the layer or model being built
+	 * @param stateOwner   allocates the state {@code zeros} creates as state of the block or model
+	 *                     being built, such as {@link SequentialBlock#state}
 	 * @param requirements compute requirements applied to every layer the build constructs
 	 * @return the program scope
 	 */
-	private PdslProgramScope programScope(Map<String, Object> args, ComputeRequirement... requirements) {
-		PdslProgramScope scope = new PdslProgramScope(requirements);
+	private PdslProgramScope programScope(Map<String, Object> args,
+										  Function<TraversalPolicy, PackedCollection> stateOwner,
+										  ComputeRequirement... requirements) {
+		PdslProgramScope scope = new PdslProgramScope(args.values(), stateOwner, requirements);
 		populateDataDefs(args, scope);
 		return scope;
 	}
@@ -352,6 +364,22 @@ public class PdslInterpreter {
 	 */
 	private SequentialBlock buildLayer(PdslNode.LayerDef def, TraversalPolicy inputShape,
 									   Map<String, Object> args, PdslProgramScope programScope) {
+		return buildLayer(def, new SequentialBlock(inputShape), args, programScope);
+	}
+
+	/**
+	 * Builds a layer definition into {@code block}, as
+	 * {@link #buildLayer(PdslNode.LayerDef, TraversalPolicy, Map, PdslProgramScope)} does into a
+	 * new block.
+	 *
+	 * @param def          the layer definition
+	 * @param block        the empty block to build the layer into
+	 * @param args         parameter bindings (name to value)
+	 * @param programScope the program scope of the build, from {@link #programScope}
+	 * @return {@code block}
+	 */
+	private SequentialBlock buildLayer(PdslNode.LayerDef def, SequentialBlock block,
+									   Map<String, Object> args, PdslProgramScope programScope) {
 		PdslEnvironment env = new PdslEnvironment(programScope);
 		for (PdslNode.Parameter param : def.getParameters()) {
 			Object value = args.get(param.getName());
@@ -364,7 +392,6 @@ public class PdslInterpreter {
 			}
 			env.set(param.getName(), value);
 		}
-		SequentialBlock block = new SequentialBlock(inputShape);
 		programScope.enter(def.getName());
 		try {
 			interpretBody(def.getBody(), block, env);
@@ -414,7 +441,8 @@ public class PdslInterpreter {
 	/**
 	 * Build a {@link Model} from a named model definition, applying {@code requirements} to
 	 * every layer the model constructs, as {@link #buildLayer(String, TraversalPolicy, Map,
-	 * ComputeRequirement...)} does for a single layer.
+	 * ComputeRequirement...)} does for a single layer. The model owns the storage the build
+	 * allocated with {@code zeros} and releases it when it is destroyed.
 	 *
 	 * @param name         the model name as defined in the PDSL source
 	 * @param inputShape   the input tensor shape
@@ -428,18 +456,23 @@ public class PdslInterpreter {
 		if (def == null) {
 			throw new PdslParseException("Model '" + name + "' not found");
 		}
-		PdslEnvironment env = new PdslEnvironment(programScope(args, requirements));
-		for (PdslNode.Parameter param : def.getParameters()) {
-			if (!args.containsKey(param.getName())) {
-				throw new PdslParseException(
-						"Missing argument '" + param.getName() + "' for model '" + name + "'");
-			}
-			env.set(param.getName(), args.get(param.getName()));
-		}
-		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
 		Model model = new Model(inputShape);
-		interpretModelBody(def.getBody(), model, env);
-		return model;
+		try {
+			PdslEnvironment env = new PdslEnvironment(programScope(args, model::state, requirements));
+			for (PdslNode.Parameter param : def.getParameters()) {
+				if (!args.containsKey(param.getName())) {
+					throw new PdslParseException(
+							"Missing argument '" + param.getName() + "' for model '" + name + "'");
+				}
+				env.set(param.getName(), args.get(param.getName()));
+			}
+			if (trace != null) trace.recordInterpreted(definitionRecords(), args);
+			interpretModelBody(def.getBody(), model, env);
+			return model;
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, model::destroy);
+			throw e;
+		}
 	}
 
 	/**
@@ -722,7 +755,7 @@ public class PdslInterpreter {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			addToBlock(block, result);
+			addToBlock(block, result, env);
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			interpretLet((PdslNode.LetStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.BranchStatement) {
@@ -757,7 +790,7 @@ public class PdslInterpreter {
 			// Return is handled by evaluating and adding the final expression
 			Object result = evaluateExpression(
 					((PdslNode.ReturnStatement) stmt).getValue(), env);
-			addToBlock(block, result);
+			addToBlock(block, result, env);
 		} else {
 			throw new PdslParseException(
 					"Unsupported statement: " + stmt.getClass().getSimpleName());
@@ -920,7 +953,7 @@ public class PdslInterpreter {
 			PdslNode.Expression expr =
 					((PdslNode.ExpressionStatement) accumStmt.getBody().get(0)).getExpression();
 			Object result = evaluateExpression(expr, env);
-			Block accumBlock = objectToBlock(result, block.getOutputShape());
+			Block accumBlock = objectToBlock(result, block.getOutputShape(), env);
 			block.accum(accumBlock);
 		} else {
 			SequentialBlock subBlock = new SequentialBlock(block.getOutputShape());
@@ -1257,7 +1290,7 @@ public class PdslInterpreter {
 	 * @return The result of the built-in, or {@code null} if the name is not a built-in
 	 */
 	private Object tryCallBuiltin(String name, List<Object> args, PdslProgramScope programScope) {
-		return builtins.call(name, args, programScope.consumedBranchOperands());
+		return builtins.call(name, args, programScope);
 	}
 
 	// ---- Multi-channel statement-level dispatch ----
@@ -1394,12 +1427,18 @@ public class PdslInterpreter {
 
 	/**
 	 * Appends a computed result to a sequential block, unwrapping factory functions if needed.
+	 * A block the caller supplied as an argument of the build is
+	 * {@link SequentialBlock#borrow(Block) borrowed}: it belongs to the caller, so destroying the
+	 * block being built must leave it alive.
 	 *
 	 * @param block  Target block
 	 * @param result Block, factory function, or other supported result type
+	 * @param env    Current variable environment, whose program scope knows the build's arguments
 	 */
-	private void addToBlock(SequentialBlock block, Object result) {
-		if (result instanceof Block) {
+	private void addToBlock(SequentialBlock block, Object result, PdslEnvironment env) {
+		if (env.programScope().isArgumentBlock(result)) {
+			block.borrow((Block) result);
+		} else if (result instanceof Block) {
 			block.add((Block) result);
 		} else if (result instanceof Function) {
 			block.add((Function<TraversalPolicy, ? extends Block>) result);
@@ -1445,17 +1484,27 @@ public class PdslInterpreter {
 			return subBlock;
 		}
 		Object result = evaluateExpression(expr, env);
-		return objectToBlock(result, inputShape);
+		return objectToBlock(result, inputShape, env);
 	}
 
 	/**
 	 * Converts a generic object to a {@link Block}, applying factory functions if needed.
+	 * The block is placed inside the block being built, which releases it when destroyed, so a
+	 * block the caller supplied as an argument of the build is returned inside a
+	 * {@link SequentialBlock} that {@link SequentialBlock#borrow(Block) borrows} it.
 	 *
 	 * @param result     Block or factory function
 	 * @param inputShape Input shape to pass to factory functions
+	 * @param env        Current variable environment, whose program scope knows the build's arguments
 	 * @return The resulting block
 	 */
-	private Block objectToBlock(Object result, TraversalPolicy inputShape) {
+	private Block objectToBlock(Object result, TraversalPolicy inputShape, PdslEnvironment env) {
+		if (env.programScope().isArgumentBlock(result)) {
+			SequentialBlock borrowing = new SequentialBlock(inputShape);
+			borrowing.borrow((Block) result);
+			return borrowing;
+		}
+
 		if (result instanceof Block) return (Block) result;
 		if (result instanceof Function) {
 			Function<TraversalPolicy, ? extends Block> factory =

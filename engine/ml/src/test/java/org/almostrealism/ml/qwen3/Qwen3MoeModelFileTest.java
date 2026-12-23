@@ -20,7 +20,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -28,6 +30,7 @@ import org.junit.Test;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 /**
  * Checks {@code /pdsl/qwen3_moe.pdsl} and {@link Qwen3MoeConfig}.
@@ -42,7 +45,7 @@ import java.util.Random;
  * dense file's tied projection agrees with it. The routing and gating themselves are checked against
  * a host computation in {@code MixturePrimitivesTest}.</p>
  */
-public class Qwen3MoeModelFileTest extends TestSuiteBase {
+public class Qwen3MoeModelFileTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Number of token positions each model is run for. */
 	private static final int STEPS = 4;
@@ -107,6 +110,89 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase {
 			denseModel.destroy();
 			mixtureModel.destroy();
 			denseWeights.destroy();
+		}
+	}
+
+	/**
+	 * Destroying a mixture-of-experts {@link Qwen3} releases everything its build allocated,
+	 * including the routing state of every mixture layer, and none of the checkpoint: no block of
+	 * memory allocated after the baseline is still allocated, every checkpoint tensor
+	 * survives, and a second model over the same checkpoint gives the same logits. A first model is
+	 * built and destroyed before the reading is taken, so that what the compiler keeps for every
+	 * later build is part of the baseline.
+	 */
+	@Test(timeout = 900000)
+	public void destroyReleasesMixtureModelButNotCheckpoint() {
+		Qwen3Config dense = denseConfig();
+		StateDictionary denseWeights = Qwen3InferenceProfileTest.createRandomWeights(dense, 7L, false);
+		StateDictionary mixtureWeights = mixtureOfDense(denseWeights, dense, new Random(8));
+
+		try {
+			double[] first = mixtureLogits(dense, mixtureWeights);
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			log("before=" + allocatedMemory());
+
+			Qwen3 model = new Qwen3(mixtureConfig(dense), mixtureWeights, Qwen3Tokenizer.createTestTokenizer());
+			double[] second;
+			try {
+				second = forward(model, denseWeights, dense);
+				long inUse = allocatedSince(baseline);
+				log("inUse=" + inUse);
+				Assert.assertTrue("the model allocated nothing", inUse > 0);
+			} finally {
+				model.destroy();
+			}
+
+			long destroyed = settledAllocatedSince(baseline, 0, 5000);
+			log("destroyed=" + destroyed);
+			Assert.assertEquals("destroying the model left memory allocated: " +
+					describeAllocatedMemory(5), 0, destroyed);
+
+			for (String key : mixtureWeights.keySet()) {
+				Assert.assertFalse(key + " was released", mixtureWeights.get(key).isDestroyed());
+			}
+
+			Assert.assertArrayEquals(first, second, 0.0);
+			Assert.assertArrayEquals(first, mixtureLogits(dense, mixtureWeights), 0.0);
+		} finally {
+			for (int layer = 0; layer < dense.layerCount; layer++) {
+				mixtureWeights.get("model.layers." + layer + ".mlp.gate.weight").destroy();
+			}
+
+			denseWeights.destroy();
+		}
+	}
+
+	/**
+	 * Builds a mixture-of-experts model over {@code weights}, runs its first position and destroys it.
+	 *
+	 * @param dense   the dense configuration whose sizes the mixture shares
+	 * @param weights the mixture-of-experts checkpoint
+	 * @return the logits of the first position
+	 */
+	private double[] mixtureLogits(Qwen3Config dense, StateDictionary weights) {
+		Qwen3 model = new Qwen3(mixtureConfig(dense), weights, Qwen3Tokenizer.createTestTokenizer());
+		try {
+			return forward(model, weights, dense);
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Runs the first position of {@code model} for one token.
+	 *
+	 * @param model   the model
+	 * @param weights a checkpoint holding the embedding table
+	 * @param config  the configuration giving the embedding width
+	 * @return the logits
+	 */
+	private double[] forward(Qwen3 model, StateDictionary weights, Qwen3Config config) {
+		a(cp(model.getPosition()), c(0.0)).get().run();
+		try (PackedCollection input = new PackedCollection(shape(1, config.dim))) {
+			a(cp(input), cp(weights.get("model.embed_tokens.weight").range(shape(config.dim), 3 * config.dim)))
+					.get().run();
+			return model.getCompiledModel().forward(input).toArray();
 		}
 	}
 

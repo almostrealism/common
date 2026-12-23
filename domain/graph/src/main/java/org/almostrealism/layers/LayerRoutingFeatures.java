@@ -18,6 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
@@ -481,6 +482,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * written for the backward pass and for a branch that this pass does not reach. A memory-copy
 	 * record completes before the operator runs, so in that mode the operator reads the record.</p>
 	 *
+	 * <p>The composed layer owns the auxiliary input record and releases it when it is destroyed;
+	 * the auxiliary branch itself belongs to whoever placed it in the model.</p>
+	 *
 	 * @param name         a human-readable label for the composed layer
 	 * @param inputShape   the main input shape
 	 * @param auxShape     the shape of data from the auxiliary branch
@@ -537,7 +541,13 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 					return next.push(operator.compose(input, auxOutput));
 				}),
-				null, Collections.emptyList(), setup);
+				null, Collections.emptyList(), setup) {
+			@Override
+			public void destroy() {
+				super.destroy();
+				Destroyable.destroy(auxInput);
+			}
+		};
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);

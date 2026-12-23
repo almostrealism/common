@@ -444,8 +444,33 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 								Cell<PackedCollection> forward, BackPropagation backward,
 								List<PackedCollection> weights, Supplier<Runnable> setup,
 								ComputeRequirement... requirements) {
+		return layer(name, inputShape, outputShape, forward, backward, weights, true, setup, requirements);
+	}
+
+	/**
+	 * Core layer factory, as {@link #layer(String, TraversalPolicy, TraversalPolicy, Cell,
+	 * BackPropagation, List, Supplier, ComputeRequirement...)}, stating whether the layer owns
+	 * its weights.
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the forward cell
+	 * @param forward      the forward-pass cell
+	 * @param backward     the backward-pass gradient propagation strategy
+	 * @param weights      the learnable parameter collections
+	 * @param weightsOwned {@code true} if the layer releases its weights when it is destroyed,
+	 *                     {@code false} if they belong to whoever supplied them
+	 * @param setup        the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the fully initialised {@link CellularLayer}
+	 */
+	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+								Cell<PackedCollection> forward, BackPropagation backward,
+								List<PackedCollection> weights, boolean weightsOwned,
+								Supplier<Runnable> setup, ComputeRequirement... requirements) {
 		BackPropagationCell backwardCell = new BackPropagationCell(name, backward);
-		DefaultCellularLayer layer = new DefaultCellularLayer(name, outputShape, forward, backwardCell, weights, setup);
+		DefaultCellularLayer layer = new DefaultCellularLayer(name, outputShape, forward, backwardCell,
+				weights, weightsOwned, setup);
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);

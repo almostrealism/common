@@ -21,6 +21,7 @@ import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.junit.Assert;
 
 import java.util.ArrayList;
@@ -29,6 +30,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /**
@@ -95,8 +97,60 @@ public interface AllocationTestFeatures {
 	 * @return the last reading
 	 */
 	default long settledAllocatedMemory(long limit, long timeoutMillis) {
+		return settled(this::allocatedMemory, limit, timeoutMillis);
+	}
+
+	/**
+	 * The blocks every accounting memory provider currently holds, identified by reference: a
+	 * baseline for {@link #allocatedSince(Set)}. Unlike a reading of {@link #allocatedMemory()},
+	 * it is not disturbed by memory that earlier work releases while the measured work runs.
+	 *
+	 * @return the blocks allocated now
+	 */
+	default Set<NativeRef<?>> allocatedBlocks() {
+		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
+		accountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
+		return blocks;
+	}
+
+	/**
+	 * The bytes held by the blocks allocated since {@code baseline} was taken and not yet
+	 * released: the memory the work done since then still holds.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @return the bytes held by the blocks that are not in {@code baseline}
+	 */
+	default long allocatedSince(Set<NativeRef<?>> baseline) {
+		return allocatedBlocks().stream()
+				.filter(block -> !baseline.contains(block))
+				.mapToLong(NativeRef::getSize)
+				.sum();
+	}
+
+	/**
+	 * Reads {@link #allocatedSince(Set)} until it is at most {@code limit} or
+	 * {@code timeoutMillis} have passed, for the reason {@link #settledAllocatedMemory} waits.
+	 *
+	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param limit         the reading that ends the wait early
+	 * @param timeoutMillis the longest time to keep reading, in milliseconds
+	 * @return the last reading
+	 */
+	default long settledAllocatedSince(Set<NativeRef<?>> baseline, long limit, long timeoutMillis) {
+		return settled(() -> allocatedSince(baseline), limit, timeoutMillis);
+	}
+
+	/**
+	 * Takes {@code reading} until it is at most {@code limit} or {@code timeoutMillis} have passed.
+	 *
+	 * @param reading       the reading to take
+	 * @param limit         the reading that ends the wait early
+	 * @param timeoutMillis the longest time to keep reading, in milliseconds
+	 * @return the last reading
+	 */
+	private static long settled(LongSupplier reading, long limit, long timeoutMillis) {
 		long deadline = System.currentTimeMillis() + timeoutMillis;
-		long allocated = allocatedMemory();
+		long allocated = reading.getAsLong();
 
 		while (allocated > limit && System.currentTimeMillis() < deadline) {
 			try {
@@ -106,7 +160,7 @@ public interface AllocationTestFeatures {
 				break;
 			}
 
-			allocated = allocatedMemory();
+			allocated = reading.getAsLong();
 		}
 
 		return allocated;

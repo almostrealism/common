@@ -16,22 +16,26 @@
 
 package org.almostrealism.dsl;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * The outermost scope of one build (one layer or model build, or the evaluation of one
  * {@code config}, {@code data} or {@code state} block), which also holds the state that every
  * layer interpreted during the build shares: the compute requirements the caller asked for, the
- * layers currently under construction, outermost first, and the branches already consumed as a
- * {@code scaled_dot_product} operand. Every other scope of the build reaches it through
- * {@link PdslEnvironment#programScope()}.
+ * layers currently under construction, outermost first, the branches already consumed as a
+ * {@code scaled_dot_product} operand, and where the state allocated by {@code zeros} is owned.
+ * Every other scope of the build reaches it through {@link PdslEnvironment#programScope()}.
  */
 final class PdslProgramScope extends PdslEnvironment {
 	/** Compute requirements applied to every layer the build constructs; empty for none. */
@@ -46,9 +50,46 @@ final class PdslProgramScope extends PdslEnvironment {
 	 */
 	private final Set<Block> consumedBranchOperands =
 			Collections.newSetFromMap(new IdentityHashMap<>());
+	/**
+	 * The blocks the caller of the build supplied as arguments, identified by reference. They
+	 * belong to the caller, so a block that places one as a stage borrows it rather than owning it.
+	 */
+	private final Set<Block> argumentBlocks = Collections.newSetFromMap(new IdentityHashMap<>());
+	/**
+	 * Allocates the state {@link #zeros(TraversalPolicy)} creates, as state of the block or model
+	 * the build returns, such as {@link org.almostrealism.model.Model#state}, so that it is owned
+	 * and released by that result; {@code null} for an evaluation that builds no block.
+	 */
+	private final Function<TraversalPolicy, PackedCollection> stateOwner;
 
-	/** Creates the program scope of a build with the given compute requirements. */
-	PdslProgramScope(ComputeRequirement... requirements) { this.requirements = requirements; }
+	/** Creates the program scope of an evaluation that builds no block, with no arguments. */
+	PdslProgramScope() { this(Collections.emptyList(), null); }
+
+	/**
+	 * Creates the program scope of a build.
+	 *
+	 * @param arguments    the values the caller supplied to the build
+	 * @param stateOwner   allocates state owned by the block or model the build returns, or
+	 *                     {@code null} when the evaluation builds none
+	 * @param requirements compute requirements applied to every layer the build constructs
+	 */
+	PdslProgramScope(Collection<?> arguments, Function<TraversalPolicy, PackedCollection> stateOwner,
+					 ComputeRequirement... requirements) {
+		this.requirements = requirements;
+		this.stateOwner = stateOwner;
+		arguments.stream().filter(Block.class::isInstance).map(Block.class::cast).forEach(argumentBlocks::add);
+	}
+
+	/**
+	 * Returns whether {@code value} is a block the caller of the build supplied as an argument,
+	 * and therefore belongs to the caller rather than to anything the build constructs.
+	 *
+	 * @param value a value produced while interpreting the program
+	 * @return {@code true} if it is one of the caller's blocks
+	 */
+	boolean isArgumentBlock(Object value) {
+		return value instanceof Block && argumentBlocks.contains(value);
+	}
 
 	/** Returns this scope, the outermost scope of its own build. */
 	@Override
@@ -75,6 +116,25 @@ final class PdslProgramScope extends PdslEnvironment {
 	 * the record that built-in adds each branch operand to so that a second use is rejected.
 	 */
 	Set<Block> consumedBranchOperands() { return consumedBranchOperands; }
+
+	/** Returns whether this build returns a block or model that owns the state {@code zeros} allocates. */
+	boolean hasStateOwner() { return stateOwner != null; }
+
+	/**
+	 * Allocates a zero-filled collection of {@code shape} as state of the block or model the
+	 * build returns, which owns it and releases it when destroyed.
+	 *
+	 * @param shape the shape of the collection
+	 * @return the zero-filled collection
+	 * @throws IllegalStateException if this build returns no block or model
+	 */
+	PackedCollection zeros(TraversalPolicy shape) {
+		if (stateOwner == null) {
+			throw new IllegalStateException("This evaluation builds no block to own the state");
+		}
+
+		return stateOwner.apply(shape);
+	}
 
 	/** Applies the build's compute requirements, if any, to {@code block}. */
 	void applyRequirements(Block block) {

@@ -24,8 +24,10 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CounterRandom;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.time.SimulationRunner;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -48,7 +50,7 @@ import java.util.stream.StreamSupport;
  * synapse weight, delays and input neurons, over half a second of simulated time with MN9
  * firing near its full-brain rate. Needs no dataset, so it runs everywhere.
  */
-public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
+public class ConnectomeNetworkTest extends NeuronConnectomeChecks implements AllocationTestFeatures {
 	/** The directory of the synthetic connectome's Brian2 reference, under the test resources. */
 	public static final String BRIAN2_RESOURCE = "/connectome/synthetic-brian2/";
 
@@ -668,6 +670,52 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 				log("rejected=" + expected.getMessage());
 			} finally {
 				network.destroy();
+			}
+		}
+	}
+
+	/**
+	 * Destroying a network releases everything it allocated, including the buffers of the PDSL
+	 * step layer it builds, while the connectome's weights, which belong to the caller, stay
+	 * alive: their values are unchanged and a second network over the same connectome reproduces
+	 * the first network's rates exactly.
+	 */
+	@Test(timeout = 300000)
+	public void destroyReleasesStepLayerButNotConnectome() throws IOException {
+		int replicas = 512;
+		double synapseWeight = 40 * ConnectomeNetwork.SYNAPSE_WEIGHT;
+
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			long count = (long) replicas * connectome.getNeuronCount();
+			long countBytes = count * Hardware.getLocalHardware().getPrecision().bytes();
+			double[] weights = connectome.getWeights().toArray();
+			long before = allocatedMemory();
+
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, synapseWeight,
+					replicas, 150.0, 11, 0, 1, 2);
+			double[] rates;
+			try (PackedCollection result = network.meanRates(replicas, 200).evaluate()) {
+				rates = result.toArray();
+			}
+
+			long inUse = allocatedMemory();
+			long state = network.getStateMemLength() * Hardware.getLocalHardware().getPrecision().bytes();
+			log("before=" + before + " inUse=" + inUse + " state=" + state);
+			Assert.assertTrue("the network state was not allocated", inUse >= before + state);
+
+			network.destroy();
+			long destroyed = settledAllocatedMemory(before + countBytes / 2, 5000);
+			log("destroyed=" + destroyed);
+			Assert.assertTrue("destroying the network left " + (destroyed - before) + " bytes: " +
+					describeAllocatedMemory(5), destroyed <= before + countBytes / 2);
+
+			Assert.assertArrayEquals(weights, connectome.getWeights().toArray(), 0.0);
+			ConnectomeNetwork second = new ConnectomeNetwork(connectome, null, synapseWeight,
+					replicas, 150.0, 11, 0, 1, 2);
+			try (PackedCollection result = second.meanRates(replicas, 200).evaluate()) {
+				Assert.assertArrayEquals(rates, result.toArray(), 0.0);
+			} finally {
+				second.destroy();
 			}
 		}
 	}

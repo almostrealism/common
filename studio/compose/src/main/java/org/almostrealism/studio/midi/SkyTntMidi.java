@@ -17,6 +17,8 @@
 package org.almostrealism.studio.midi;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
@@ -93,6 +95,12 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * fixtures produced from the original Python model by
  * {@code engine/ml/src/main/python/reference_skytnt_logits.py}.</p>
  *
+ * <h2>Memory</h2>
+ * <p>An instance owns both transformers, compiled and uncompiled, with their key/value
+ * caches, its position buffers and, when it loaded them from a directory, its weights;
+ * {@link #destroy()} releases all of them. Weights supplied as a {@link StateDictionary}
+ * are borrowed and stay the caller's to release.</p>
+ *
  * <h2>PDSL Files</h2>
  * <ul>
  *   <li>{@code /pdsl/midi/skytnt_block.pdsl} — defines {@code skytnt_block} (shared
@@ -106,7 +114,7 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * @see SkyTntTokenizerV2
  * @see MidiNoteEvent
  */
-public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
+public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyable {
 
 	/** Default temperature for sampling (1.0 = no temperature scaling). */
 	public static final double DEFAULT_TEMPERATURE = 1.0;
@@ -126,27 +134,60 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	/** Tokenizer for converting between MIDI events and token sequences. */
 	private final SkyTntTokenizerV2 tokenizer;
 
-	/** Token embedding table for the main transformer (net). Shape: [vocabSize, hiddenSize]. */
+	/**
+	 * The weights, when this instance loaded them itself and so owns them; {@code null} when the
+	 * caller supplied the {@link StateDictionary}, which then stays the caller's to release.
+	 * Released last, after the models that read it. It is only ever read by the release of
+	 * {@link Owned} fields, which is reflective, so it is not private.
+	 */
+	@Owned(order = 2)
+	protected StateDictionary ownedWeights;
+
+	/**
+	 * Token embedding table for the main transformer (net), borrowed from the weights.
+	 * Shape: [vocabSize, hiddenSize].
+	 */
 	private final PackedCollection netEmbedTokens;
 
-	/** Token embedding table for the token transformer (net_token). Shape: [vocabSize, hiddenSize]. */
+	/**
+	 * Token embedding table for the token transformer (net_token), borrowed from the weights.
+	 * Shape: [vocabSize, hiddenSize].
+	 */
 	private final PackedCollection netTokenEmbedTokens;
+
+	/**
+	 * Main transformer (net) that {@link #netCompiledModel} was compiled from. It owns its
+	 * key/value caches and borrows its weights.
+	 */
+	@Owned(order = 1)
+	private Model netModel;
+
+	/**
+	 * Token transformer (net_token) with LM head that {@link #netTokenCompiledModel} was
+	 * compiled from. It owns its key/value caches and borrows its weights.
+	 */
+	@Owned(order = 1)
+	private Model netTokenModel;
 
 	/**
 	 * Compiled main transformer (net).
 	 *
 	 * <p>Input: {@code [1, hiddenSize]} (summed token embeddings for one event position).
-	 * Output: {@code [1, hiddenSize]} (hidden state after N LLaMA blocks + final RMSNorm).</p>
+	 * Output: {@code [1, hiddenSize]} (hidden state after N LLaMA blocks + final RMSNorm).
+	 * Released before {@link #netModel}, whose cells it is attached to.</p>
 	 */
-	private final CompiledModel netCompiledModel;
+	@Owned
+	private CompiledModel netCompiledModel;
 
 	/**
 	 * Compiled token transformer (net_token) with LM head.
 	 *
 	 * <p>Input: {@code [1, hiddenSize]} (token embedding or hidden state from net).
-	 * Output: {@code [1, vocabSize]} (logits after N LLaMA blocks + final norm + lm_head).</p>
+	 * Output: {@code [1, vocabSize]} (logits after N LLaMA blocks + final norm + lm_head).
+	 * Released before {@link #netTokenModel}, whose cells it is attached to.</p>
 	 */
-	private final CompiledModel netTokenCompiledModel;
+	@Owned
+	private CompiledModel netTokenCompiledModel;
 
 	/**
 	 * Scalar position for the main transformer KV cache.
@@ -155,7 +196,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 * Set via {@code netPosition.fill(pos)} before each {@link #netCompiledModel}
 	 * forward pass.</p>
 	 */
-	private final PackedCollection netPosition;
+	@Owned(order = 1)
+	private PackedCollection netPosition;
 
 	/**
 	 * Scalar position for the token transformer KV cache.
@@ -164,7 +206,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 * Reset to 0 at the start of every new event position (clears the logical KV cache
 	 * by overwriting positions 0..7 again on the next event).</p>
 	 */
-	private final PackedCollection netTokenPosition;
+	@Owned(order = 1)
+	private PackedCollection netTokenPosition;
 
 	/** Random number generator for sampling. */
 	private final Random random;
@@ -189,6 +232,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	/**
 	 * Load a SkyTntMidi model with an explicit config and RNG.
 	 *
+	 * <p>The weights are loaded by this instance and are released by {@link #destroy()}.</p>
+	 *
 	 * @param weightsDirectory directory containing exported weight files
 	 * @param config           model hyperparameters
 	 * @param random           random number generator for sampling
@@ -196,73 +241,76 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 */
 	public SkyTntMidi(String weightsDirectory, SkyTntConfig config, Random random)
 			throws IOException {
-		this.config = config;
-		this.random = random;
-		this.tokenizer = new SkyTntTokenizerV2();
-
-		StateDictionary stateDict = new StateDictionary(weightsDirectory);
-
-		this.netEmbedTokens = stateDict.get("net.embed_tokens.weight");
-		this.netTokenEmbedTokens = stateDict.get("net_token.embed_tokens.weight");
-
-		this.netPosition = new PackedCollection(1);
-		this.netTokenPosition = new PackedCollection(1);
-
-		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
-
-		CollectionProducer netFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, config.netHeadSize, config.maxEventSeqLen);
-		CollectionProducer netTokenFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, config.netTokenHeadSize, config.maxEventSeqLen);
-
-		PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
-
-		log("Building net model (" + config.netLayers + " layers, hiddenSize=" +
-				config.hiddenSize + ", heads=" + config.netHeads + ")");
-		this.netCompiledModel = buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads, netFreqCis, netPosition, false,
-				config.rmsNormEps, null);
-
-		log("Building net_token model (" + config.netTokenLayers + " layers, hiddenSize=" +
-				config.hiddenSize + ", heads=" + config.netTokenHeads + ")");
-		this.netTokenCompiledModel = buildTransformerModel(
-				"net_token", stateDict, program,
-				config.netTokenLayers, config.netTokenHeads, netTokenFreqCis, netTokenPosition,
-				true, config.rmsNormEps, lmHeadWeight);
-
-		log("SkyTntMidi model loaded successfully");
+		this(config, new StateDictionary(weightsDirectory), true, random);
 	}
 
 	/**
-	 * Create a SkyTntMidi instance with pre-built models for testing.
+	 * Build a SkyTntMidi model over weights the caller holds.
 	 *
-	 * <p>This constructor is intended for unit tests that verify output shapes and
-	 * generation loop correctness without requiring real model weights.</p>
+	 * <p>Both transformers are built and compiled from {@code weights} according to
+	 * {@code config}, reading this instance's own position buffers. The weights are borrowed:
+	 * {@link #destroy()} releases everything this instance built, and the caller releases
+	 * {@code weights}, which must outlive this instance.</p>
 	 *
-	 * @param config                  model hyperparameters
-	 * @param netEmbedTokens          embedding table for net, shape [vocabSize, hiddenSize]
-	 * @param netTokenEmbedTokens     embedding table for net_token, shape [vocabSize, hiddenSize]
-	 * @param netCompiledModel        compiled main transformer (net)
-	 * @param netTokenCompiledModel   compiled token transformer (net_token)
-	 * @param random                  random number generator for sampling
+	 * @param config  model hyperparameters
+	 * @param weights the model weights, keyed as exported by {@code extract_skytnt_weights.py}
+	 * @param random  random number generator for sampling
 	 */
-	public SkyTntMidi(SkyTntConfig config,
-			   PackedCollection netEmbedTokens,
-			   PackedCollection netTokenEmbedTokens,
-			   CompiledModel netCompiledModel,
-			   CompiledModel netTokenCompiledModel,
-			   Random random) {
+	public SkyTntMidi(SkyTntConfig config, StateDictionary weights, Random random) {
+		this(config, weights, false, random);
+	}
+
+	/**
+	 * Builds both transformers from {@code weights}. If the build fails, everything built so
+	 * far, and the weights when they are owned, is released before the failure is rethrown.
+	 *
+	 * @param config      model hyperparameters
+	 * @param weights     the model weights
+	 * @param ownsWeights whether this instance owns {@code weights} and releases them
+	 * @param random      random number generator for sampling
+	 */
+	private SkyTntMidi(SkyTntConfig config, StateDictionary weights, boolean ownsWeights,
+					   Random random) {
 		this.config = config;
 		this.random = random;
 		this.tokenizer = new SkyTntTokenizerV2();
-		this.netEmbedTokens = netEmbedTokens;
-		this.netTokenEmbedTokens = netTokenEmbedTokens;
-		this.netPosition = new PackedCollection(1);
-		this.netTokenPosition = new PackedCollection(1);
-		this.netCompiledModel = netCompiledModel;
-		this.netTokenCompiledModel = netTokenCompiledModel;
+		this.ownedWeights = ownsWeights ? weights : null;
+
+		try {
+			this.netEmbedTokens = weights.get("net.embed_tokens.weight");
+			this.netTokenEmbedTokens = weights.get("net_token.embed_tokens.weight");
+			this.netPosition = new PackedCollection(1);
+			this.netTokenPosition = new PackedCollection(1);
+
+			PdslLoader loader = new PdslLoader();
+			PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
+
+			CollectionProducer netFreqCis = RotationFeatures.computeRopeFreqs(
+					config.ropeTheta, config.netHeadSize, config.maxEventSeqLen);
+			CollectionProducer netTokenFreqCis = RotationFeatures.computeRopeFreqs(
+					config.ropeTheta, config.netTokenHeadSize, config.maxEventSeqLen);
+
+			log("Building net model (" + config.netLayers + " layers, hiddenSize=" +
+					config.hiddenSize + ", heads=" + config.netHeads + ")");
+			this.netModel = buildTransformerModel(
+					"net", weights, program,
+					config.netLayers, config.netHeads, netFreqCis, netPosition, false,
+					config.rmsNormEps, null);
+			this.netCompiledModel = netModel.compile(false);
+
+			log("Building net_token model (" + config.netTokenLayers + " layers, hiddenSize=" +
+					config.hiddenSize + ", heads=" + config.netTokenHeads + ")");
+			this.netTokenModel = buildTransformerModel(
+					"net_token", weights, program,
+					config.netTokenLayers, config.netTokenHeads, netTokenFreqCis, netTokenPosition,
+					true, config.rmsNormEps, weights.get("lm_head.weight"));
+			this.netTokenCompiledModel = netTokenModel.compile(false);
+		} catch (RuntimeException | Error e) {
+			destroy();
+			throw e;
+		}
+
+		log("SkyTntMidi model loaded successfully");
 	}
 
 	// -----------------------------------------------------------------------
@@ -359,8 +407,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 		// The return value of the last call is the hidden state for the last prompt position.
 		PackedCollection lastHidden = null;
 		for (int pos = 0; pos < sequence.size(); pos++) {
-			netPosition.fill(pos);
-			lastHidden = netCompiledModel.forward(embedAndSumNet(sequence.get(pos)));
+			lastHidden = forwardNet(pos, sequence.get(pos));
 		}
 
 		// Generation loop: one iteration = one MIDI event
@@ -384,6 +431,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 
 				netTokenPosition.fill(step);
 				PackedCollection rawLogits = netTokenCompiledModel.forward(tokenInput);
+				if (tokenInput != lastHidden) tokenInput.destroy();
 				if (tokenLogitsListener != null) {
 					tokenLogitsListener.tokenLogits(gen, step, rawLogits);
 				}
@@ -398,8 +446,12 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 					validIds = intersectWithTokenSet(validIds, allowedTrackTokens);
 				}
 				PackedCollection maskedLogits = applyMask(rawLogits, validIds);
-
-				int sampledToken = sampleWithTopK(maskedLogits, temperature, topP, topK);
+				int sampledToken;
+				try {
+					sampledToken = sampleWithTopK(maskedLogits, temperature, topP, topK);
+				} finally {
+					maskedLogits.destroy();
+				}
 
 				if (!containsToken(validIds, sampledToken)) {
 					// A masked-out sample can no longer be trusted; stop as if EOS was reached.
@@ -430,9 +482,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 			sequence.add(newEventTokens);
 
 			// Advance net's KV cache to the newly generated event position
-			int newPos = sequence.size() - 1;
-			netPosition.fill(newPos);
-			lastHidden = netCompiledModel.forward(embedAndSumNet(newEventTokens));
+			lastHidden = forwardNet(sequence.size() - 1, newEventTokens);
 		}
 
 		return sequence.toArray(new int[0][]);
@@ -606,9 +656,13 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 * <p>That decomposed stage takes its key and value caches as the {@code key_cache} and
 	 * {@code value_cache} parameters of {@code skytnt_block}, so this method allocates one
 	 * cleared {@code [seqLen, hiddenSize]} pair per layer and binds them under those names.
-	 * They are caller-owned state that persists across forward passes — row {@code position}
-	 * is rewritten on every pass and every row up to {@code position} is read — replacing the
-	 * caches the {@code attention} built-in used to allocate internally.</p>
+	 * They are state that persists across forward passes — row {@code position} is rewritten
+	 * on every pass and every row up to {@code position} is read — and the returned model
+	 * owns them, so destroying it releases them.</p>
+	 *
+	 * <p>The weights, {@code lmHeadWeight} and {@code position} are borrowed: destroying the
+	 * returned model, or anything compiled from it, leaves them to their owners. The caller
+	 * owns the returned model, and destroys whatever it compiles from it before the model.</p>
 	 *
 	 * @param prefix        weight key prefix ({@code "net"} or {@code "net_token"})
 	 * @param stateDict     weight source
@@ -621,9 +675,9 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 * @param withLmHead    if true, append an LM head after the final norm
 	 * @param epsilon       RMSNorm epsilon
 	 * @param lmHeadWeight  LM head weight (only used when withLmHead is true)
-	 * @return compiled model ready for inference
+	 * @return the transformer, ready to be compiled
 	 */
-	public static CompiledModel buildTransformerModel(String prefix, StateDictionary stateDict,
+	public static Model buildTransformerModel(String prefix, StateDictionary stateDict,
 											   PdslNode.Program program,
 											   int numLayers, int numHeads,
 											   CollectionProducer freqCis,
@@ -636,20 +690,14 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 		int headSize = hiddenSize / numHeads;
 		int seqLen = freqCis.getShape().length(0);
 		TraversalPolicy inputShape = new TraversalPolicy(1, hiddenSize);
-		// NOTE: Model is intentionally not closed via try-with-resources here.
-		// CompiledModel.forward() depends on the blocks added to this Model;
-		// closing the Model would free those blocks and cause NullPointerExceptions
-		// during inference. Lifecycle management is the caller's responsibility.
 		Model model = new Model(inputShape);
 
 		for (int i = 0; i < numLayers; i++) {
 			String layerKey = prefix + ".layers." + i;
 
 			// One cleared [seqLen, hiddenSize] key/value cache pair per layer (see method javadoc).
-			PackedCollection keyCache = new PackedCollection(new TraversalPolicy(seqLen, hiddenSize));
-			PackedCollection valueCache = new PackedCollection(new TraversalPolicy(seqLen, hiddenSize));
-			keyCache.clear();
-			valueCache.clear();
+			PackedCollection keyCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
+			PackedCollection valueCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
 
 			Map<String, Object> args = new HashMap<>();
 			args.put("heads", numHeads);
@@ -694,12 +742,28 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 			model.add(normBlock);
 		}
 
-		return model.compile(false);
+		return model;
 	}
 
 	// -----------------------------------------------------------------------
 	//  Embedding helpers (orchestration -- not model computation)
 	// -----------------------------------------------------------------------
+
+	/**
+	 * Run {@code net} for one event position, writing that position of its key/value caches.
+	 * The summed embedding the pass reads is released once the pass has completed.
+	 *
+	 * @param position the event position
+	 * @param tokenRow array of {@code maxTokenSeq} token IDs of the event
+	 * @return the hidden state for the position, which is {@code net}'s output buffer and is
+	 *         valid until the next pass
+	 */
+	private PackedCollection forwardNet(int position, int[] tokenRow) {
+		netPosition.fill(position);
+		try (PackedCollection embedding = embedAndSumNet(tokenRow)) {
+			return netCompiledModel.forward(embedding);
+		}
+	}
 
 	/**
 	 * Compute the summed token embedding for one event row, used as input to net.
@@ -905,11 +969,12 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 			Arrays.sort(sorted);
 			double threshold = sorted[config.vocabSize - topK];
 
-			PackedCollection topKLogits = new PackedCollection(config.vocabSize);
-			a(cp(topKLogits), greaterThan(cp(maskedLogits), c(threshold),
-					cp(maskedLogits), c(-1e9), true)).get().run();
-			return AutoregressiveModel.sampleToken(topKLogits, config.vocabSize,
-					temperature, topP, random);
+			try (PackedCollection topKLogits = new PackedCollection(config.vocabSize)) {
+				a(cp(topKLogits), greaterThan(cp(maskedLogits), c(threshold),
+						cp(maskedLogits), c(-1e9), true)).get().run();
+				return AutoregressiveModel.sampleToken(topKLogits, config.vocabSize,
+						temperature, topP, random);
+			}
 		}
 		return AutoregressiveModel.sampleToken(maskedLogits, config.vocabSize,
 				temperature, topP, random);

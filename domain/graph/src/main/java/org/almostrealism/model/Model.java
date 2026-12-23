@@ -154,6 +154,19 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
+	 * Allocates a zero-filled collection of {@code shape} that this model owns and
+	 * {@link #destroy() releases}: state the model's layers read and write but that none of them
+	 * owns, such as a key/value cache a builder hands to a layer.
+	 *
+	 * @param shape the shape of the state
+	 * @return the zero-filled collection, valid until this model is destroyed
+	 * @see SequentialBlock#state(TraversalPolicy)
+	 */
+	public PackedCollection state(TraversalPolicy shape) {
+		return blocks.state(shape);
+	}
+
+	/**
 	 * Sets the parameter update strategy for the main chain and every auxiliary input block that
 	 * implements {@link Learning}, so that a weight computed on an auxiliary input (the key/value
 	 * projection of cross-attention, which lives on a branch of the context input) trains like one

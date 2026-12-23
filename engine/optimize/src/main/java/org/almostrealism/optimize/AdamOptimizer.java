@@ -17,6 +17,8 @@
 package org.almostrealism.optimize;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionFeatures;
@@ -25,6 +27,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.ParameterUpdate;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -80,13 +84,20 @@ import java.util.function.Supplier;
  *   <li>Bias correction ensures stable updates in early training</li>
  * </ul>
  *
+ * <h2>Ownership</h2>
+ * <p>The optimizer allocates the step count, gradient buffer and moments of every set of
+ * weights it is {@link #apply applied} to, and owns them: {@link #destroy()} releases all of
+ * them. Whoever created the optimizer destroys it, after the operations it produced are no longer
+ * run (once the model that uses it has been destroyed, for example). The weights and gradients
+ * it updates belong to the caller and are never released by the optimizer.</p>
+ *
  * @see LossProvider
  * @see ModelOptimizer
  * @see ParameterUpdate
  *
  * @author Michael Murray
  */
-public class AdamOptimizer implements ParameterUpdate<PackedCollection>, CodeFeatures {
+public class AdamOptimizer implements ParameterUpdate<PackedCollection>, Destroyable, CodeFeatures {
 	/** Producer supplying the learning rate for each update step. */
 	private final Producer<PackedCollection> learningRate;
 
@@ -95,6 +106,13 @@ public class AdamOptimizer implements ParameterUpdate<PackedCollection>, CodeFea
 
 	/** Producer supplying the second moment exponential decay rate. */
 	private final Producer<PackedCollection> beta2;
+
+	/**
+	 * The step counts, gradient buffers and moments allocated by {@link #apply}, released by
+	 * {@link #destroy()}.
+	 */
+	@Owned
+	private List<PackedCollection> state = new ArrayList<>();
 
 	/**
 	 * Creates an Adam optimizer with the specified hyperparameters.
@@ -160,6 +178,7 @@ public class AdamOptimizer implements ParameterUpdate<PackedCollection>, CodeFea
 		c.clear();
 		m.clear();
 		v.clear();
+		retain(c, g, m, v);
 		double eps = 1e-7; // Hardware.getLocalHardware().epsilon();
 
 		OperationList ops = new OperationList();
@@ -177,5 +196,23 @@ public class AdamOptimizer implements ParameterUpdate<PackedCollection>, CodeFea
 		ops.add(a(name + " (\u0394 weights)", c(weights).each(),
 				c(weights).each().subtract(c(learningRate).multiply(mt).divide(vt.sqrt().add(eps)))));
 		return ops;
+	}
+
+	/**
+	 * Records collections allocated for an update as state this optimizer owns.
+	 *
+	 * @param collections the newly allocated collections
+	 * @throws IllegalStateException if this optimizer has already been destroyed
+	 */
+	private synchronized void retain(PackedCollection... collections) {
+		if (state == null) {
+			for (PackedCollection collection : collections) {
+				collection.destroy();
+			}
+
+			throw new IllegalStateException("AdamOptimizer has been destroyed");
+		}
+
+		state.addAll(List.of(collections));
 	}
 }

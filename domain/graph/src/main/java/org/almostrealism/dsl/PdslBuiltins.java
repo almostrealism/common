@@ -20,6 +20,7 @@ import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -28,6 +29,7 @@ import org.almostrealism.collect.computations.DefaultTraversableExpressionComput
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.BackPropagation;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.LayerRoutingFeatures;
 import org.almostrealism.model.Block;
@@ -75,8 +77,9 @@ import java.util.function.Supplier;
  * <p>The library holds no state: built-ins consume already-evaluated argument
  * values and return a {@link Block} or a block factory
  * ({@code Function<TraversalPolicy, Block>}) for the interpreter to attach. The only per-build
- * state, the set of consumed branch operands, belongs to the interpreter's build and is passed
- * to {@link #call(String, List, Set)} on every call.</p>
+ * state, the build's {@link PdslProgramScope} with its consumed branch operands and the storage
+ * {@code zeros} allocates, belongs to the interpreter's build and is passed to
+ * {@link #call(String, List, PdslProgramScope)} on every call.</p>
  */
 final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
@@ -86,6 +89,35 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 */
 	PdslBuiltins() { }
 
+	/**
+	 * Builds every layer of a built-in as a layer that borrows its weights. A PDSL program has
+	 * no way to allocate a learnable weight: each weight a built-in receives belongs to whoever
+	 * supplied it to the program (an argument, a {@code data} entry, a weight group), so
+	 * destroying the block the program built must leave it alive.
+	 */
+	@Override
+	public CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+							   Cell<PackedCollection> forward, BackPropagation backward,
+							   List<PackedCollection> weights, Supplier<Runnable> setup,
+							   ComputeRequirement... requirements) {
+		return layer(name, inputShape, outputShape, forward, backward, weights, false, setup, requirements);
+	}
+
+
+	/**
+	 * Resolves and executes a built-in function by name for a build. Storage {@code zeros}
+	 * allocates in a build that returns a block or model is allocated through {@code scope} as
+	 * state of that result, which owns it.
+	 *
+	 * @param name  Name of the function
+	 * @param args  Evaluated arguments
+	 * @param scope the program scope of the current build
+	 * @return The result of the built-in, or {@code null} if the name is not a built-in
+	 */
+	Object call(String name, List<Object> args, PdslProgramScope scope) {
+		if ("zeros".equals(name) && scope.hasStateOwner()) return scope.zeros(zerosShape(args));
+		return call(name, args, scope.consumedBranchOperands());
+	}
 
 	/**
 	 * Resolves and executes a built-in function by name.
@@ -1452,18 +1484,31 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * Allocates a new collection of the given shape with every element zero: the storage a
 	 * stateful layer writes on one forward pass and reads on later ones, such as the key and
 	 * value caches of autoregressive attention. Each call allocates a distinct collection, so a
-	 * model that calls {@code zeros} once per layer gives every layer its own state.
+	 * model that calls {@code zeros} once per layer gives every layer its own state. Within a
+	 * build, {@link #call(String, List, PdslProgramScope)} allocates it through the build's scope
+	 * instead, so that what the build returns owns it.
 	 *
 	 * @param args [shape: TraversalPolicy]
 	 * @return the zero-filled collection
 	 */
 	private PackedCollection callZeros(List<Object> args) {
+		PackedCollection storage = new PackedCollection(zerosShape(args));
+		storage.clear();
+		return storage;
+	}
+
+	/**
+	 * Returns the shape argument of {@code zeros}.
+	 *
+	 * @param args [shape: TraversalPolicy]
+	 * @return the shape of the collection to allocate
+	 * @throws PdslParseException if the arguments are not a single shape
+	 */
+	private TraversalPolicy zerosShape(List<Object> args) {
 		if (args.size() != 1 || !(args.get(0) instanceof TraversalPolicy)) {
 			throw new PdslParseException("zeros() expects one shape argument, such as zeros([rows, size])");
 		}
-		PackedCollection storage = new PackedCollection((TraversalPolicy) args.get(0));
-		storage.clear();
-		return storage;
+		return (TraversalPolicy) args.get(0);
 	}
 
 	/**

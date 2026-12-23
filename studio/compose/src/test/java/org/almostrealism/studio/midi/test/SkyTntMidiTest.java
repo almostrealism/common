@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
@@ -32,6 +33,7 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.music.midi.MidiNoteEvent;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -59,7 +61,7 @@ import java.util.Set;
  * @see SkyTntMidi
  * @see SkyTntConfig
  */
-public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
+public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, AllocationTestFeatures {
 
 	/** Reduced hidden size for test speed (must be divisible by both HEADS and HEADS_TOKEN). */
 	private static final int DIM = 32;
@@ -112,35 +114,73 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 
 		StateDictionary stateDict = createSyntheticWeights(config, new Random(42));
 
-		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
+		SkyTntMidi model = new SkyTntMidi(config, stateDict, new Random(0));
+		try {
+			Assert.assertSame("the model keeps the supplied config", config, model.getConfig());
+		} finally {
+			model.destroy();
+			stateDict.destroy();
+		}
+	}
 
-		int netHeadSize = DIM / HEADS;
-		int tokenHeadSize = DIM / HEADS_TOKEN;
+	/**
+	 * Destroying a {@link SkyTntMidi} built over caller-held weights releases both transformers,
+	 * compiled and uncompiled, their key/value caches, the position buffers and what generation
+	 * allocated, and none of the weights. A first model is built, run and destroyed before the
+	 * baseline is taken, so that what the compiler keeps for every later build is part of it; the
+	 * reading then covers only the blocks allocated after the baseline.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesModelsButNotWeights() {
+		SkyTntConfig config = syntheticConfig();
+		StateDictionary weights = createSyntheticWeights(config, new Random(71));
 
-		PackedCollection netPos = new PackedCollection(1);
-		PackedCollection tokenPos = new PackedCollection(1);
+		try {
+			int[][] first = generateOnce(config, weights);
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			log("before=" + allocatedMemory());
 
-		CollectionProducer netFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, netHeadSize, SEQ_LEN);
-		CollectionProducer tokenFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, tokenHeadSize, SEQ_LEN);
+			SkyTntMidi model = new SkyTntMidi(config, weights, new Random(73));
+			int[][] second;
+			try {
+				second = model.generate(bosPrompt(config), 2, 0.0, 1.0, 0);
+				long inUse = allocatedSince(baseline);
+				log("inUse=" + inUse);
+				Assert.assertTrue("the model allocated nothing", inUse > 0);
+			} finally {
+				model.destroy();
+			}
 
-		PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
+			long destroyed = settledAllocatedSince(baseline, 0, 5000);
+			log("destroyed=" + destroyed);
+			Assert.assertEquals("destroying the model left memory allocated: " +
+					describeAllocatedMemory(5), 0, destroyed);
 
-		// Build net model (no lm head)
-		CompiledModel netModel = SkyTntMidi.buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads,
-				netFreqCis, netPos, false, EPSILON, null);
-		Assert.assertNotNull("net CompiledModel should not be null", netModel);
+			for (String key : weights.keySet()) {
+				Assert.assertFalse(key + " was released", weights.get(key).isDestroyed());
+			}
 
-		// Build net_token model (with lm head)
-		CompiledModel netTokenModel = SkyTntMidi.buildTransformerModel(
-				"net_token", stateDict, program,
-				config.netTokenLayers, config.netTokenHeads,
-				tokenFreqCis, tokenPos, true, EPSILON, lmHeadWeight);
-		Assert.assertNotNull("net_token CompiledModel should not be null", netTokenModel);
+			Assert.assertArrayEquals("greedy generation over the same weights", first, second);
+			Assert.assertArrayEquals("generation after the release", first, generateOnce(config, weights));
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
+	 * Builds a model over {@code weights}, generates two events greedily from BOS and destroys it.
+	 *
+	 * @param config  the configuration of the weights
+	 * @param weights the weights, which are left to the caller
+	 * @return the generated token rows, including the prompt
+	 */
+	private int[][] generateOnce(SkyTntConfig config, StateDictionary weights) {
+		SkyTntMidi model = new SkyTntMidi(config, weights, new Random(73));
+		try {
+			return model.generate(bosPrompt(config), 2, 0.0, 1.0, 0);
+		} finally {
+			model.destroy();
+		}
 	}
 
 	/**
@@ -176,7 +216,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 		CompiledModel model = SkyTntMidi.buildTransformerModel(
 				"net", stateDict, program,
 				config.netLayers, config.netHeads,
-				freqCis, position, false, EPSILON, null);
+				freqCis, position, false, EPSILON, null).compile(false);
 
 		CompiledModel reference = buildIndependentlyCachedReference(
 				"net", stateDict, config.netLayers, freqCis, position);
@@ -260,7 +300,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 		CompiledModel model = SkyTntMidi.buildTransformerModel(
 				"net", stateDict, program,
 				config.netLayers, config.netHeads,
-				freqCis, position, false, EPSILON, null);
+				freqCis, position, false, EPSILON, null).compile(false);
 
 		double[] output = null;
 		for (int step = 0; step < CACHE_STEPS; step++) {
@@ -362,7 +402,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 		CompiledModel netModel = SkyTntMidi.buildTransformerModel(
 				"net", stateDict, program,
 				config.netLayers, config.netHeads,
-				netFreqCis, netPos, false, EPSILON, null);
+				netFreqCis, netPos, false, EPSILON, null).compile(false);
 
 		PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
 		netPos.clear();
@@ -400,7 +440,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 		CompiledModel netTokenModel = SkyTntMidi.buildTransformerModel(
 				"net_token", stateDict, program,
 				config.netTokenLayers, config.netTokenHeads,
-				tokenFreqCis, tokenPos, true, EPSILON, lmHeadWeight);
+				tokenFreqCis, tokenPos, true, EPSILON, lmHeadWeight).compile(false);
 
 		PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
 		tokenPos.clear();
@@ -429,39 +469,8 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 				NET_LAYERS, HEADS, FFN, SEQ_LEN,
 				NET_TOKEN_LAYERS, HEADS_TOKEN, FFN_TOKEN);
 
-		StateDictionary stateDict = createSyntheticWeights(config, new Random(123));
-
-		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
-
-		int netHeadSize = DIM / HEADS;
-		int tokenHeadSize = DIM / HEADS_TOKEN;
-
-		PackedCollection netPos = new PackedCollection(1);
-		PackedCollection tokenPos = new PackedCollection(1);
-
-		CollectionProducer netFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, netHeadSize, SEQ_LEN);
-		CollectionProducer tokenFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, tokenHeadSize, SEQ_LEN);
-
-		PackedCollection netEmbed = new PackedCollection(new TraversalPolicy(VOCAB, DIM));
-		PackedCollection tokenEmbed = new PackedCollection(new TraversalPolicy(VOCAB, DIM));
-		PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
-
-		CompiledModel netModel = SkyTntMidi.buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads,
-				netFreqCis, netPos, false, EPSILON, null);
-
-		CompiledModel netTokenModel = SkyTntMidi.buildTransformerModel(
-				"net_token", stateDict, program,
-				config.netTokenLayers, config.netTokenHeads,
-				tokenFreqCis, tokenPos, true, EPSILON, lmHeadWeight);
-
-		// Construct SkyTntMidi with pre-built models
-		SkyTntMidi model = new SkyTntMidi(config, netEmbed, tokenEmbed,
-				netModel, netTokenModel, new Random(456));
+		StateDictionary stateDict = zeroEmbeddings(createSyntheticWeights(config, new Random(123)));
+		SkyTntMidi model = new SkyTntMidi(config, stateDict, new Random(456));
 
 		// BOS prompt
 		int[][] prompt = new int[1][config.maxTokenSeq];
@@ -699,10 +708,20 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 	 */
 	static SkyTntMidi buildSyntheticModel(Random weightRng, Random samplerRng) {
 		SkyTntConfig config = syntheticConfig();
-		return buildSyntheticModel(config, createSyntheticWeights(config, weightRng),
-				new PackedCollection(new TraversalPolicy(VOCAB, DIM)),
-				new PackedCollection(new TraversalPolicy(VOCAB, DIM)),
+		return new SkyTntMidi(config, zeroEmbeddings(createSyntheticWeights(config, weightRng)),
 				samplerRng);
+	}
+
+	/**
+	 * Clears both embedding tables of {@code weights}, so that every token embeds to zero.
+	 *
+	 * @param weights synthetic weights
+	 * @return {@code weights}
+	 */
+	public static StateDictionary zeroEmbeddings(StateDictionary weights) {
+		weights.get("net.embed_tokens.weight").clear();
+		weights.get("net_token.embed_tokens.weight").clear();
+		return weights;
 	}
 
 	/**
@@ -712,51 +731,14 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 	 */
 	static SkyTntMidi buildEmbeddedSyntheticModel(Random weightRng, Random samplerRng) {
 		SkyTntConfig config = syntheticConfig();
-		StateDictionary stateDict = createRealisticWeights(config, weightRng);
-		return buildSyntheticModel(config, stateDict,
-				stateDict.get("net.embed_tokens.weight"),
-				stateDict.get("net_token.embed_tokens.weight"),
-				samplerRng);
+		return new SkyTntMidi(config, createRealisticWeights(config, weightRng), samplerRng);
 	}
 
 	/** The reduced configuration shared by the synthetic models. */
-	static SkyTntConfig syntheticConfig() {
+	public static SkyTntConfig syntheticConfig() {
 		return new SkyTntConfig(VOCAB, DIM, EPSILON, 10000.0,
 				NET_LAYERS, HEADS, FFN, SEQ_LEN,
 				NET_TOKEN_LAYERS, HEADS_TOKEN, FFN_TOKEN);
-	}
-
-	/** Build a synthetic SkyTntMidi instance from the given weights and embedding tables. */
-	private static SkyTntMidi buildSyntheticModel(SkyTntConfig config, StateDictionary stateDict,
-												  PackedCollection netEmbed,
-												  PackedCollection tokenEmbed,
-												  Random samplerRng) {
-		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
-
-		int netHeadSize = DIM / HEADS;
-		int tokenHeadSize = DIM / HEADS_TOKEN;
-		PackedCollection netPos = new PackedCollection(1);
-		PackedCollection tokenPos = new PackedCollection(1);
-		CollectionProducer netFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, netHeadSize, SEQ_LEN);
-		CollectionProducer tokenFreqCis = RotationFeatures.computeRopeFreqs(
-				config.ropeTheta, tokenHeadSize, SEQ_LEN);
-
-		PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
-
-		CompiledModel netModel = SkyTntMidi.buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads,
-				netFreqCis, netPos, false, EPSILON, null);
-
-		CompiledModel netTokenModel = SkyTntMidi.buildTransformerModel(
-				"net_token", stateDict, program,
-				config.netTokenLayers, config.netTokenHeads,
-				tokenFreqCis, tokenPos, true, EPSILON, lmHeadWeight);
-
-		return new SkyTntMidi(config, netEmbed, tokenEmbed,
-				netModel, netTokenModel, samplerRng);
 	}
 
 	/** Build a single-row BOS prompt for the supplied configuration. */
@@ -831,7 +813,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 	 * @param rng    random number generator
 	 * @return populated StateDictionary
 	 */
-	static StateDictionary createSyntheticWeights(SkyTntConfig config, Random rng) {
+	public static StateDictionary createSyntheticWeights(SkyTntConfig config, Random rng) {
 		return createWeights(config, rng, SkyTntMidiTest::rand, SkyTntMidiTest::rand);
 	}
 

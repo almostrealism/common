@@ -16,8 +16,11 @@
 
 package org.almostrealism.optimize.test;
 
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.optimize.AdamOptimizer;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -26,7 +29,7 @@ import org.junit.Test;
  * Tests for {@link AdamOptimizer}: two update steps with a changing gradient match the
  * closed-form Adam update with bias correction.
  */
-public class AdamOptimizerTest extends TestSuiteBase {
+public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFeatures {
 	/** Two steps of Adam match a reference computed at the test boundary. */
 	@Test(timeout = 60000)
 	public void twoStepsMatchReference() {
@@ -60,6 +63,51 @@ public class AdamOptimizerTest extends TestSuiteBase {
 				w[i] -= lr * mt / (Math.sqrt(vt) + eps);
 				Assert.assertEquals("step " + t + " weight " + i, w[i], weights.toDouble(i), 1e-5);
 			}
+		}
+	}
+
+	/**
+	 * The step count, gradient copy and moments an {@link AdamOptimizer} allocates for each
+	 * set of weights it updates are owned by the optimizer: they hold memory while the update
+	 * is in use, and destroying the optimizer releases them while leaving the caller's weights
+	 * and gradient alive.
+	 */
+	@Test(timeout = 60000)
+	public void destroyReleasesUpdateState() {
+		int size = 1 << 18;
+		long stateBytes = 3L * size * Hardware.getLocalHardware().getPrecision().bytes();
+		PackedCollection weights = new PackedCollection(shape(size));
+		PackedCollection gradient = new PackedCollection(shape(size));
+		weights.fill(0.5);
+		gradient.fill(0.1);
+
+		AdamOptimizer adam = new AdamOptimizer(0.01, 0.9, 0.999);
+		Runnable step = null;
+
+		try {
+			long before = allocatedMemory();
+
+			step = adam.apply("weights", cp(weights), cp(gradient)).get();
+			step.run();
+			long inUse = allocatedMemory();
+			log("before=" + before + " inUse=" + inUse);
+			Assert.assertTrue("the update state was not allocated", inUse >= before + stateBytes);
+
+			Destroyable.destroy(step);
+			step = null;
+			Destroyable.destroy(adam);
+
+			long destroyed = settledAllocatedMemory(before + stateBytes / 6, 5000);
+			log("destroyed=" + destroyed);
+			Assert.assertTrue("destroying the optimizer left " + (destroyed - before) + " bytes: " +
+					describeAllocatedMemory(5), destroyed <= before + stateBytes / 6);
+			Assert.assertNotNull(weights.getMem());
+			Assert.assertNotNull(gradient.getMem());
+			Assert.assertTrue(weights.toDouble(size - 1) < 0.5);
+		} finally {
+			Destroyable.destroy(step);
+			weights.destroy();
+			gradient.destroy();
 		}
 	}
 }

@@ -35,7 +35,9 @@ import org.almostrealism.layers.Tracking;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -77,6 +79,18 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 	/** The ordered list of child blocks. */
 	private List<Block> blocks;
+
+	/**
+	 * The child blocks this block does not own, identified by reference: they were supplied by
+	 * a caller through {@link #borrow(Block)}, and {@link #destroy()} leaves them alive.
+	 */
+	private final Set<Block> borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
+
+	/**
+	 * State this block allocated through {@link #state(TraversalPolicy)}: collections its layers
+	 * read and write but do not own, released by {@link #destroy()}.
+	 */
+	private final List<PackedCollection> state = new ArrayList<>();
 
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> entry;
@@ -237,6 +251,38 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 			forward.setReceptor(push);
 		}
 		return block;
+	}
+
+	/**
+	 * Appends a block this block does not own, wiring it exactly as {@link #add(Block)} does.
+	 * The block belongs to whoever supplied it, which remains responsible for releasing it:
+	 * {@link #destroy()} destroys every other child but leaves a borrowed one alive.
+	 *
+	 * @param <T>   the concrete block type
+	 * @param block the block to append
+	 * @return {@code block}, for fluent chaining
+	 * @throws IllegalArgumentException if the block's input shape does not match the current output shape
+	 */
+	public <T extends Block> T borrow(T block) {
+		add(block);
+		borrowed.add(block);
+		return block;
+	}
+
+	/**
+	 * Allocates a zero-filled collection of {@code shape} that this block owns and
+	 * {@link #destroy() releases} with its children. It is for state the layers of this block
+	 * read and write but that none of them owns, such as a key/value cache a builder hands to a
+	 * layer as an argument.
+	 *
+	 * @param shape the shape of the state
+	 * @return the zero-filled collection, valid until this block is destroyed
+	 */
+	public PackedCollection state(TraversalPolicy shape) {
+		PackedCollection storage = new PackedCollection(shape);
+		state.add(storage);
+		storage.clear();
+		return storage;
 	}
 
 	/**
@@ -743,13 +789,19 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Destroys all child blocks and nulls the internal list.</p>
+	 * <p>Destroys every child block except the {@link #borrow(Block) borrowed} ones, which
+	 * belong to whoever supplied them, nulls the internal list, and releases the
+	 * {@link #state(TraversalPolicy) state} this block allocated.</p>
 	 */
 	@Override
 	public void destroy() {
 		if (blocks != null) {
-			blocks.forEach(Block::destroy);
+			blocks.stream().filter(block -> !borrowed.contains(block)).forEach(Block::destroy);
 			blocks = null;
+			borrowed.clear();
 		}
+
+		state.forEach(PackedCollection::destroy);
+		state.clear();
 	}
 }

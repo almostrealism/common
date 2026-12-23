@@ -108,6 +108,13 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	/** The compiled transformer model ready for forward-pass execution. */
 	private CompiledModel compiledModel;
 
+	/**
+	 * The transformer {@link #compiledModel} was compiled from. Its layers hold the buffers and
+	 * routing state the build allocated, and borrow the checkpoint's weights, so destroying it
+	 * releases what this instance's build created and leaves the {@link StateDictionary} alive.
+	 */
+	private Model transformer;
+
 	/** A single-element collection holding the current generation position index. */
 	private PackedCollection position;
 
@@ -350,7 +357,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 			args.put("position", p(position));
 
 			PdslLoader loader = new PdslLoader();
-			Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
+			this.transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
 					modelName, shape(1, config.dim), stateDict, args, requirements);
 
 			// Compile the transformer and store for testing
@@ -360,8 +367,10 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		} catch (RuntimeException | Error e) {
 			Try.runAfterFailure(e,
 					() -> Destroyable.destroy(compiledModel),
+					() -> Destroyable.destroy(transformer),
 					() -> Destroyable.destroy(position));
 			compiledModel = null;
+			transformer = null;
 			position = null;
 			throw e;
 		}
@@ -427,16 +436,20 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	}
 
 	/**
-	 * Releases the generator, together with the compiled transformer and position it was built
-	 * with; every release is attempted even when an earlier one fails. The
+	 * Releases the generator, together with the compiled transformer, the transformer it was
+	 * compiled from and the position it was built with; every release is attempted even when an
+	 * earlier one fails. The transformer's layers borrow the checkpoint's weights, so the
 	 * {@link StateDictionary} and tokenizer are not released. This instance cannot generate
 	 * afterwards; a repeated call is harmless.
 	 */
 	@Override
 	public void destroy() {
+		Model source = transformer;
+		transformer = null;
 		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(model),
 				() -> Destroyable.destroy(compiledModel),
+				() -> Destroyable.destroy(source),
 				() -> Destroyable.destroy(position)));
 	}
 
