@@ -134,15 +134,22 @@ nothing-to-report marker.
 The controller and ar-manager authenticate to ar-memory with bearer tokens.
 `MemoryService.fromEnvironment` reads `AR_MEMORY_TOKEN`, falling back to
 `AR_MEMORY_AUTH_TOKEN`. ar-memory reads its token list from `AR_MEMORY_TOKEN_FILE`. Each
-entry names the workspaces its holder may reach; a delegating token (ar-manager's) narrows
-that per request with the `X-AR-Workspace-Scopes` header. The controller pushes the set of
-known workspaces to ar-memory at startup and after every workspace change
-(`MemoryIntegration.pushWorkspaces`). A failed push is logged and never fatal.
+entry names the workspaces its holder may reach. A delegating token (ar-manager's) narrows
+that per request with the `X-AR-Workspace-Scopes` header. ar-memory accepts that claim
+only with a signed `X-AR-Workspace-Delegation` keyed by `AR_MEMORY_DELEGATION_SECRET`, and
+gives every unverifiable request an empty scope. See `tools/mcp/memory/README.md`.
+The controller pushes the set of known workspaces, with each workspace's archived channel
+names, at startup, after every workspace change and after every change to a channel's
+archived flag (`MemoryIntegration.pushWorkspaces`). The archived-flag push runs off the
+request thread (`MemoryIntegration.requestPush`), coalescing requests made while one is
+queued, so the channel update answers without waiting on ar-memory. ar-memory refuses a store into an
+archived channel with 409. A failed push is logged and never fatal.
 
 | Variable | Read by | Purpose |
 |----------|---------|---------|
 | `AR_MEMORY_TOKEN` / `AR_MEMORY_AUTH_TOKEN` | controller, ar-manager | Bearer token for ar-memory |
 | `AR_MEMORY_TOKEN_FILE` | ar-memory | Token list with workspace scopes |
+| `AR_MEMORY_DELEGATION_SECRET` | ar-memory, ar-manager, controller | Signs and verifies delegated workspace claims |
 | `AR_MANAGER_URL` | controller | ar-manager base URL for syndication |
 | `AR_MANAGER_SYNDICATION_TOKEN` | controller | ar-manager token carrying the `syndicate` scope |
 

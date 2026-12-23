@@ -437,6 +437,12 @@ class MemoryHTTPClient:
             entry_id: The UUID of the entry to delete.
             namespace: The namespace the entry belongs to.
 
+        A DELETE is retried after a 5xx answer or a failure that leaves open
+        whether the server received it. When such an attempt did commit, the
+        retry finds the id gone and ar-memory answers 404; that answer, and
+        only on a retry that follows such a failure, reports the delete as
+        done, with ``repeated`` set.
+
         Returns:
             Status of the deletion.
 
@@ -444,11 +450,15 @@ class MemoryHTTPClient:
             MemoryServerError: If no such entry exists; ar-memory answers
                 an unknown id with a 404.
         """
-        return self._request(
+        result = self._request(
             "DELETE",
             f"/api/memory/{quote(entry_id, safe='')}?namespace={quote(namespace, safe='')}",
             idempotent=True,
+            settled_status=404,
         )
+        if result is None:
+            return {"deleted": True, "id": entry_id, "namespace": namespace, "repeated": True}
+        return result
 
     def list_entries(
         self,
@@ -615,7 +625,8 @@ class MemoryHTTPClient:
         payload: Optional[dict] = None,
         timeout: int = _REQUEST_TIMEOUT,
         idempotent: bool = False,
-    ) -> dict | list:
+        settled_status: Optional[int] = None,
+    ) -> dict | list | None:
         """Make an HTTP request with retry logic.
 
         Args:
@@ -629,9 +640,13 @@ class MemoryHTTPClient:
                 so retrying it could store it twice. A write is retried only
                 after a failure that proves the server never received it
                 (see :meth:`_never_reached_server`).
+            settled_status: A status that, answered to a retry after an
+                attempt that may have been committed, means that attempt
+                succeeded (a 404 to a repeated DELETE).
 
         Returns:
-            Parsed JSON response.
+            Parsed JSON response, or ``None`` when ``settled_status`` was
+            answered to such a retry.
 
         Raises:
             MemoryServerError: If the server answers with any status of 400
@@ -655,6 +670,8 @@ class MemoryHTTPClient:
         headers.update(auth_headers(workspace_ids=scope))
 
         last_error = None
+        # Whether an earlier attempt may have been committed by the server.
+        maybe_committed = False
         for attempt in range(_MAX_RETRIES + 1):
             try:
                 req = Request(url, data=data, headers=headers, method=method)
@@ -664,15 +681,20 @@ class MemoryHTTPClient:
                         return {"ok": True}
                     return json.loads(body)
             except HTTPError as e:
+                if maybe_committed and settled_status is not None and e.code == settled_status:
+                    return None
                 last_error = MemoryServerError.from_http_error(e)
                 if e.code < 500 or not idempotent:
                     raise last_error from e
+                maybe_committed = True
             except (URLError, OSError, TimeoutError) as e:
                 last_error = ConnectionError(
                     f"ar-memory unreachable at {url}: {e}"
                 )
-                if not idempotent and not self._never_reached_server(e):
+                reached = not self._never_reached_server(e)
+                if not idempotent and reached:
                     raise last_error from e
+                maybe_committed = maybe_committed or reached
 
             if attempt < _MAX_RETRIES:
                 time.sleep(_RETRY_DELAY)
