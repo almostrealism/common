@@ -36,9 +36,9 @@
 # Optional environment (from the caller, never overridden by the request):
 #   PROTECT_TEST_FILES, ENFORCE_CHANGES, STARTED_AFTER, REQUIRED_LABELS,
 #   OBJECT_ORIENTED_REVIEW_ENABLED, REMEDIATION_PASS, SETTLE_WITHOUT_REVIEW,
-#   FALLBACK_PHASE_CONFIG, FALLBACK_PHASE_CONFIGS
+#   SETTLE_AFTER_JOB, FALLBACK_PHASE_CONFIG, FALLBACK_PHASE_CONFIGS
 #   (REQUIRED_LABELS, OBJECT_ORIENTED_REVIEW_ENABLED, REMEDIATION_PASS,
-#   SETTLE_WITHOUT_REVIEW and the
+#   SETTLE_WITHOUT_REVIEW, SETTLE_AFTER_JOB and the
 #   FALLBACK_PHASE_CONFIG/FALLBACK_PHASE_CONFIGS pair pass straight through to
 #   submit-agent-job.sh; a request that names any of them is ignored like any
 #   other unexpected key. The remediation submitters set
