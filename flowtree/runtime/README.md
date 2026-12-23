@@ -134,6 +134,22 @@ host path the script uses (secrets, data, configuration) derives from
 machine that is not the deploy host points it at a scratch directory. CI runs
 the rehearsal as the `deploy-rehearsal` job; see "What the `deploy-rehearsal` job covers" in [`docs/ci/deployment.md`](../../docs/ci/deployment.md).
 
+### Deploy the rehearsed images
+
+```bash
+./flowtree/runtime/rebuild.sh --images=<manifest>
+./flowtree/runtime/rebuild.sh --images=/Users/Shared/flowtree/deploy/previous.manifest   # roll back
+```
+
+The deploy workflow builds nothing. Master's rehearsal publishes the
+controller-stack images it tested (`--publish=PREFIX`) and records their
+content digests in an image manifest; `--images` pulls exactly those digests,
+refuses an image that does not carry its recorded digest, and only then runs
+the preflight and the swap. A successful `--images` deploy keeps its manifest
+as `deploy/current.manifest` under `FLOWTREE_HOST_DIR`, and the one it replaced
+as `previous.manifest`, so a rollback to the digests deployed before is the
+second command above.
+
 ### The agent worker image
 
 ```bash
