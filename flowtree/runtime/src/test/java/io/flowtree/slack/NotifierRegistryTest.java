@@ -323,6 +323,46 @@ public class NotifierRegistryTest extends TestSuiteBase {
     }
 
     /**
+     * {@code findAllCommittingToBranch} returns every workstream whose jobs
+     * commit to a branch of a repository — those tracking it and those carrying
+     * it as a dependent repository, archived ones included so a caller can tell
+     * an archived owner from no owner — and never a workstream whose branch is
+     * its own base branch, which is a trunk and not a feature branch.
+     */
+    @Test(timeout = 10000)
+    public void testFindAllCommittingToBranchCoversTrackingAndDependentWorkstreams() {
+        String common = "git@github.com:almostrealism/common.git";
+        Workstream tracking = newWorkstream("ws-tracking", "C-tracking", "feature/shared", common);
+        Workstream dependent = newWorkstream("ws-dependent", "C-dependent", "feature/shared",
+                "git@github.com:almostrealism/downstream.git");
+        dependent.setDependentRepos(List.of(common));
+        Workstream archived = newWorkstream("ws-archived", "C-archived", "feature/shared",
+                "git@github.com:almostrealism/other.git");
+        archived.setDependentRepos(List.of(common));
+        archived.setArchived(true);
+        Workstream trunk = newWorkstream("ws-trunk", "C-trunk", "master", common);
+        trunk.setBaseBranch("master");
+        Workstream unrelated = newWorkstream("ws-unrelated", "C-unrelated", "feature/shared",
+                "git@github.com:almostrealism/nope.git");
+
+        SlackNotifier a = notifierWith(tracking, dependent, trunk);
+        SlackNotifier b = notifierWith(archived, unrelated);
+        Map<String, SlackNotifier> byWs = new LinkedHashMap<>();
+        byWs.put("TAAA", a);
+        byWs.put("TBBB", b);
+        NotifierRegistry registry = new NotifierRegistry(a, byWs);
+
+        List<Workstream> matches = registry.findAllCommittingToBranch("feature/shared",
+                "https://github.com/almostrealism/common");
+        assertEquals(3, matches.size());
+        assertTrue(matches.contains(tracking));
+        assertTrue(matches.contains(dependent));
+        assertTrue("an archived owner is reported", matches.contains(archived));
+        assertTrue("a trunk is never reported",
+                registry.findAllCommittingToBranch("master", common).isEmpty());
+    }
+
+    /**
      * Verifies that {@code findAllByBranch} works correctly in single-workspace mode
      * when multiple workstreams share the same branch name.
      */

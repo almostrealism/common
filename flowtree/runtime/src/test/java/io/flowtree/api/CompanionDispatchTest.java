@@ -1,0 +1,272 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.api;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import fi.iki.elonen.NanoHTTPD;
+import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.CodingAgentJobFactory;
+import io.flowtree.slack.NotifierRegistry;
+import io.flowtree.slack.SlackNotifier;
+import io.flowtree.workstream.Workstream;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Tests for {@link CompanionDispatch}: every submission for a branch that a
+ * workstream of another repository carries as a dependent repository reaches
+ * that owning workstream, obeys the one-job-in-flight rule there, and never
+ * produces a second workstream for the branch.
+ *
+ * <p>The submissions are driven through a live {@link FlowTreeApiEndpoint} the
+ * way CI drives them: a review, a fix for a failing check, a merge-conflict
+ * resolution, and the registration a plan implementation makes. In-flight jobs
+ * are supplied by a notifier whose job tracking is stubbed.</p>
+ */
+public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
+
+    /** The branch the owner and its companion pull request share. */
+    private static final String BRANCH = "feature/companion";
+    /** The primary repository: the owner workstream tracks it. */
+    private static final String PRIMARY_REPO = "git@github.com:almostrealism/downstream.git";
+    /** The dependent repository the owner also commits to, where the companion pull request lives. */
+    private static final String COMPANION_REPO = "git@github.com:almostrealism/common.git";
+    /** JSON parser for response bodies. */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** In-flight job ids reported per workstream id by {@link #notifier}. */
+    private final Map<String, List<String>> inFlight = new HashMap<>();
+    /** Server that captures the factories the endpoint queues. */
+    private QueueCapturingServer server;
+    /** The workstream that owns {@link #BRANCH}. */
+    private Workstream owner;
+
+    /**
+     * Replaces the base notifier with one whose in-flight jobs the test sets,
+     * starts the endpoint over it, and registers the owner workstream.
+     */
+    @Before
+    @Override
+    public void setUp() throws Exception {
+        notifier = new SlackNotifier(null) {
+            @Override
+            public List<String> getInFlightJobIds(String workstreamId) {
+                return new ArrayList<>(inFlight.getOrDefault(workstreamId, Collections.emptyList()));
+            }
+        };
+        endpoint = new FlowTreeApiEndpoint(0, notifier);
+        endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
+        port = endpoint.getListeningPort();
+        server = new QueueCapturingServer();
+        endpoint.setServer(server);
+        owner = workstream("ws-owner", PRIMARY_REPO);
+        owner.setDependentRepos(List.of(COMPANION_REPO));
+        notifier.registerWorkstream(owner);
+    }
+
+    /** Builds a workstream on {@link #BRANCH} of {@code repoUrl} with a git identity. */
+    private static Workstream workstream(String id, String repoUrl) {
+        Workstream ws = new Workstream(id, "C_" + id, "#" + id);
+        ws.setDefaultBranch(BRANCH);
+        ws.setBaseBranch("master");
+        ws.setRepoUrl(repoUrl);
+        ws.setGitUserName("Test User");
+        ws.setGitUserEmail("test@example.com");
+        return ws;
+    }
+
+    /**
+     * Submits a job for {@link #BRANCH} of the companion repository the way the
+     * CI submit script does, with {@code extraFields} appended to the body.
+     */
+    private HttpURLConnection submitCompanion(String extraFields) throws IOException {
+        return openPost("/api/submit", "{\"prompt\":\"Fix the failing checks.\","
+                + "\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO + "\","
+                + "\"createWorkstreamIfMissing\":true" + extraFields + "}");
+    }
+
+    /** Reads a {@code 200} response as JSON. */
+    private static JsonNode ok(HttpURLConnection conn) throws IOException {
+        Assert.assertEquals(200, conn.getResponseCode());
+        return MAPPER.readTree(readBody(conn));
+    }
+
+    /** Registers {@link #BRANCH} of the companion repository the way the CI registration script does. */
+    private HttpURLConnection registerCompanion(String extraFields) throws IOException {
+        return openPost("/api/workstreams", "{\"defaultBranch\":\"" + BRANCH + "\","
+                + "\"baseBranch\":\"master\",\"repoUrl\":\"" + COMPANION_REPO + "\"" + extraFields + "}");
+    }
+
+    /**
+     * Fix path: a submission for a check that failed on the companion pull
+     * request is dispatched on the owning workstream, with the companion
+     * repository as the job's primary checkout and the owner's primary
+     * repository as its dependent checkout. No workstream is created.
+     */
+    @Test(timeout = 15000)
+    public void failingCheckFixIsDispatchedOnTheOwner() throws IOException {
+        JsonNode response = ok(submitCompanion(",\"remediationPass\":true,\"triggerCommit\":\"abc123\""));
+
+        assertTrue(response.toString(), response.get("ok").asBoolean());
+        assertFalse(response.has("skipped"));
+        Assert.assertEquals("ws-owner", response.get("workstreamId").asText());
+        assertTrue(response.get("companionDispatch").asBoolean());
+        Assert.assertEquals(1, server.queued.size());
+        CodingAgentJobFactory queued = (CodingAgentJobFactory) server.queued.get(0);
+        Assert.assertEquals("the agent works in the companion repository", COMPANION_REPO, queued.getRepoUrl());
+        Assert.assertEquals(List.of(PRIMARY_REPO), queued.getDependentRepos());
+        Assert.assertEquals("no workstream may be created", 1, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * Conflict-resolution path: the submission the conflict dispatcher makes for
+     * a companion branch also runs on the owner, in the companion checkout.
+     */
+    @Test(timeout = 15000)
+    public void conflictResolutionIsDispatchedOnTheOwner() throws IOException {
+        JsonNode response = ok(submitCompanion(",\"remediationPass\":true,"
+                + "\"description\":\"Resolve merge conflict with master\""));
+
+        Assert.assertEquals("ws-owner", response.get("workstreamId").asText());
+        Assert.assertEquals(1, server.queued.size());
+        Assert.assertEquals(COMPANION_REPO, ((CodingAgentJobFactory) server.queued.get(0)).getRepoUrl());
+        Assert.assertEquals(1, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * One-job-in-flight path: while the owner has a job running, a companion
+     * submission is skipped, naming the running job, and nothing is queued.
+     */
+    @Test(timeout = 15000)
+    public void companionSubmissionIsSkippedWhileTheOwnerHasAJobInFlight() throws IOException {
+        inFlight.put("ws-owner", List.of("job-running"));
+
+        JsonNode response = ok(submitCompanion(""));
+
+        assertTrue(response.get("skipped").asBoolean());
+        assertTrue(response.get("inFlight").asBoolean());
+        Assert.assertEquals("job-running", response.get("inFlightJobIds").get(0).asText());
+        Assert.assertEquals("ws-owner", response.get("workstreamId").asText());
+        assertTrue(server.queued.isEmpty());
+    }
+
+    /**
+     * The incident, reproduced: the owner has a job running and its primary pull
+     * request is not known to be open. CI registers the companion branch and
+     * submits a review for it. The registration resolves to the owner and
+     * creates nothing; the review is not dispatched beside the running job.
+     */
+    @Test(timeout = 15000)
+    public void companionRegistrationAndReviewBesideARunningOwnerJobDispatchNothing() throws IOException {
+        inFlight.put("ws-owner", List.of("job-running"));
+
+        JsonNode registration = ok(registerCompanion(""));
+        JsonNode review = ok(submitCompanion(",\"description\":\"Review branch changes\""));
+
+        assertTrue(registration.get("matchedAsDependentRepo").asBoolean());
+        Assert.assertEquals("ws-owner", registration.get("workstreamId").asText());
+        assertTrue(review.get("skipped").asBoolean());
+        assertTrue(server.queued.isEmpty());
+        Assert.assertEquals("no second workstream may be registered", 1, notifier.getWorkstreams().size());
+        assertNull(notifier.findWorkstreamByBranchAndRepo(BRANCH, COMPANION_REPO));
+    }
+
+    /**
+     * The incident's aftermath: a stray workstream tracking the companion
+     * repository on the same branch beside the owner makes the branch's owner
+     * undeterminable, so a submission resolved to the stray is refused naming
+     * both, and nothing is queued.
+     */
+    @Test(timeout = 15000)
+    public void submissionResolvedToAStrayBesideTheOwnerIsRefused() throws IOException {
+        notifier.registerWorkstream(workstream("ws-stray", COMPANION_REPO));
+
+        HttpURLConnection conn = submitCompanion("");
+
+        Assert.assertEquals(400, conn.getResponseCode());
+        String error = readErrorBody(conn);
+        assertTrue(error, error.contains("ws-owner"));
+        assertTrue(error, error.contains("ws-stray"));
+        assertTrue(server.queued.isEmpty());
+    }
+
+    /**
+     * Plan-implementation path: registering the companion branch with a
+     * planning document resolves to the owner and neither creates a workstream
+     * nor changes the owner.
+     */
+    @Test(timeout = 15000)
+    public void planRegistrationOfACompanionBranchResolvesToTheOwner() throws IOException {
+        JsonNode response = ok(registerCompanion(",\"planningDocument\":\"planning/companion-project.md\""));
+
+        assertTrue(response.get("matchedAsDependentRepo").asBoolean());
+        Assert.assertEquals("ws-owner", response.get("workstreamId").asText());
+        assertNull("the owner's planning document is untouched", owner.getPlanningDocument());
+        Assert.assertEquals(1, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * Review path: a review that declares its gates passed is dispatched on the
+     * owner when the owner's primary pull request is known not to be open, and
+     * skipped as covered while it may be open.
+     */
+    @Test(timeout = 15000)
+    public void companionReviewIsDispatchedOnlyWhenThePrimaryPullRequestIsNotOpen() {
+        NotifierRegistry registry = new NotifierRegistry(notifier, null);
+        String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
+                + "\",\"settleWithoutReview\":true}";
+        WorkstreamRegistrationHandler.Registration resolution =
+                WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
+
+        CompanionDispatch.Decision closed = dispatch(registry, Collections.emptyList())
+                .decide(body, resolution, BRANCH, COMPANION_REPO);
+        CompanionDispatch.Decision unknown = dispatch(registry, null)
+                .decide(body, resolution, BRANCH, COMPANION_REPO);
+
+        assertNull("no open primary PR: the review is dispatched", closed.response());
+        assertTrue(closed.companion());
+        assertNotNull("a possibly-open primary PR covers the review", unknown.response());
+        assertFalse(unknown.companion());
+    }
+
+    /** A dispatcher over {@code registry} whose pull-request lookup always answers {@code prs}. */
+    private static CompanionDispatch dispatch(NotifierRegistry registry, List<PullRequest> prs) {
+        WorkstreamRegistrationHandler handler = new WorkstreamRegistrationHandler(registry,
+                Collections.emptyMap(), null, session -> "",
+                msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg),
+                msg -> { }, (ownerRepo, branch) -> prs);
+        return new CompanionDispatch(registry, handler,
+                msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg),
+                msg -> { });
+    }
+}

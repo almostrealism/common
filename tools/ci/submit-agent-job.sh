@@ -177,11 +177,19 @@
 #                       The same commit is marked with a successful
 #                       `dependent-repo` status when the controller skips the
 #                       job because this branch belongs to a workstream another
-#                       repository owns (`matchedAsDependentRepo`): this pull
-#                       request is the companion of that repository's pull
-#                       request, whose review and tests cover both, and the
-#                       labeller shows `ci: companion` for it rather than
+#                       repository owns and that repository's open pull request
+#                       covers it (`matchedAsDependentRepo` on a skip): this
+#                       pull request is the companion of that pull request,
+#                       whose review and tests cover both, and the labeller
+#                       shows `ci: companion` for it rather than
 #                       `ci: auto-review` (no review agent was sent from here).
+#                       Any other companion submission (a failed check, a
+#                       conflict, a review nothing else covers) is dispatched
+#                       by the controller on the owning workstream and reported
+#                       like any other created job. A skip because work is in
+#                       flight on the branch (`inFlight`, on the owning or any
+#                       other workstream that commits to it) sent nobody and is
+#                       recorded as a failing `remediation-submitted` status.
 #                       The rest of the outcome is recorded on the same commit
 #                       as the `remediation-submitted` status: `success` when
 #                       the controller created a job, `failure` with the reason
@@ -578,6 +586,12 @@ if [ "$SKIPPED" = "true" ]; then
         echo "Agent job for \`$BRANCH\` was not submitted — the controller skipped it: $REASON" >> "$GITHUB_STEP_SUMMARY"
     fi
     DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
+    # Work in flight on the branch, perhaps on the workstream that owns it from
+    # another repository: nobody was sent for this run's findings, so it is not
+    # recorded as a companion.
+    if [ "$(echo "$BODY" | jq -r '.inFlight // empty')" = "true" ]; then
+        DEPENDENT=""
+    fi
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
     # job in flight means an agent is working; every other skip (the pass
     # already ran on this commit, remediation state unreadable) sent nobody.
@@ -585,6 +599,8 @@ if [ "$SKIPPED" = "true" ]; then
         *"remediation cap"*)
             mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
         *[Nn]"ewer job exists"*) ;;
+        *"in flight on branch"*)
+            mark_submission failure "No agent was sent: $REASON" ;;
         *)
             [ "$DEPENDENT" = "true" ] \
                 || mark_settled_ci "$BODY" "the pass already ran on this commit" \
@@ -637,6 +653,10 @@ echo "workstream_id=$(echo "$BODY" | jq -r '.workstreamId // empty')"
 echo "Agent job submitted: $JOB_ID"
 emit_submitted true
 mark_submission success "An agent job was submitted"
+
+if [ "$(echo "$BODY" | jq -r '.companionDispatch // empty')" = "true" ]; then
+    echo "::notice::This branch belongs to workstream $(echo "$BODY" | jq -r '.workstreamId // "unknown"') of another repository; the job was dispatched there, working in this repository's checkout"
+fi
 
 if [ "$(echo "$BODY" | jq -r '.workstreamCreated // empty')" = "true" ]; then
     WS_ID=$(echo "$BODY" | jq -r '.workstreamId // "unknown"')

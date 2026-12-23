@@ -11,6 +11,7 @@ Split from ``workstream_tools`` for length; the conventions are the same.
 
 from typing import Optional
 
+import branch_peers
 import server
 import submit_preflight
 from server import mcp
@@ -1428,6 +1429,9 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     When the submission names a workstream but a ``target_branch`` another
     workstream owns, that owner's jobs are read too (see
     :func:`_target_branch_owner_id`), because the job is checked out there.
+    So are the jobs of every other live workstream that commits to the same
+    repository branch — one tracking it, or one carrying it among its
+    ``dependentRepos`` (see :func:`branch_peers.committing_workstream_ids`).
 
     A workstream resolved from ``target_branch`` alone has not passed the
     caller's scope check, so one outside the caller's workspace scope is
@@ -1459,6 +1463,10 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
                                        branch)
     if owner_id:
         blocking_jobs = blocking_jobs + _collision_jobs(owner_id)
+    for peer_id in branch_peers.committing_workstream_ids(
+            resolved_ws_id, resolved_ws, repo_url, branch):
+        if peer_id != owner_id:
+            blocking_jobs = blocking_jobs + _collision_jobs(peer_id)
     labels, pr = _collision_pr_labels(resolved_ws, repo_url, branch)
     if not blocking_jobs and not labels:
         return None

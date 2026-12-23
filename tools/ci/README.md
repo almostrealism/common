@@ -231,7 +231,7 @@ it was not adopted.
 | `ftignore.py` | The one definition, for the CI scripts, of whether a path is marked as not requiring review by a `.ftignore` marker file (see "The `.ftignore` marker" below). `filter` drops ignored paths from a changed-file list read on stdin (the `changes` job pipes its diff through it); `all-ignored` exits 0 when every input path is ignored (the `auto-review` job decides an ignored-only push with it). `--base <ref>` resolves markers from that trusted git ref's tree rather than the working tree, and a `.ftignore` path is itself always reviewable. Shares `testdata/ftignore-cases.json` with the Java matcher's test so the two cannot drift |
 | `pr-status-labels.py` | Give every open pull request one `ci: ...` label for its CI stage (validating, auto-review, full tests, auto-fix, ready for review, ready to launch, awaiting approval, needs attention, review limit; a draft is never ready for review) plus `ci: stalled` when a stage overruns, derived from the head commit's runs, jobs, staged request, check runs, `remediation-cap` and `conflict-resolution` commit statuses, and the `remediation-submitted`/`remediation-outcome`/`remediation-rejected` statuses that say whether a dispatched agent is really working (a refused submission, an unsubmitted staged request, or a job that ended BLOCKED/FAILED without a commit reads `ci: needs attention`). An unknown mergeability is never reported ready for review. A dirty pull request reads `ci: auto-fix` while a conflict-resolution job is in flight (the `conflict-resolution` status) and `ci: needs attention` otherwise. A companion pull request (the `dependent-repo` status) reads `ci: companion`, and on an owning pull request every run older than its `companion-sync` status is stale; see "Pull request pairs" below. Every value specific to one repository's pipeline is read through its `Config` class (see the module docstring); run by `pr-status-labels.yaml` through the reusable `pr-status-labels-run.yaml`, see "What the `PR Status Labels` workflow does" in docs/ci/pr-workflows.md |
 | `companion-sync.py` | For a repository that owns pull request pairs: restart the pipeline of each open pull request whose same-named companion branch (in a dependent repository) has a commit newer than the one its last run built against — set the `companion-sync` status on the head, cancel its stale in-progress test runs, re-run its newest validate run. Skips forks, a head at the per-PR remediation cap, a pull request with no companion branch, a validate run in progress, a restart already made for the same companion commits and a superseded head; restarts nothing without the controller credential. Run through the reusable `companion-sync-run.yaml`; see "Pull request pairs" below |
-| `dispatch-conflict-resolution.py` | Dispatch a conflict-resolution agent for each open same-repository pull request whose branch conflicts with its base (`mergeable_state` dirty), the automatic replacement for launching a resolve-conflicts job by hand. Polls GitHub's lazily-computed `mergeable`, then applies every guard — skip a fork, a draft, a branch whose workstream another repository owns (`matchedAsDependentRepo`), a workstream with a job in flight (`workstream-idle.sh`), a head at the per-PR remediation cap, and a head SHA already dispatched for — before submitting through `submit-agent-job.sh` (automated, so the controller's accept-automated-jobs switch governs it). On a successful submission it sets a `conflict-resolution` pending commit status on the head, which dedupes the next round and the labeller reads. Run by `conflict-resolution.yaml` through the reusable `conflict-resolution-run.yaml`; see "Conflict-resolution dispatch" below |
+| `dispatch-conflict-resolution.py` | Dispatch a conflict-resolution agent for each open same-repository pull request whose branch conflicts with its base (`mergeable_state` dirty), the automatic replacement for launching a resolve-conflicts job by hand. Polls GitHub's lazily-computed `mergeable`, then applies every guard — skip a fork, a draft, a branch without a determinable owner, a workstream with a job in flight (`workstream-idle.sh`, checked on the owning workstream for a branch another repository owns), a head at the per-PR remediation cap, and a head SHA already dispatched for — before submitting through `submit-agent-job.sh` (automated, so the controller's accept-automated-jobs switch governs it). On a successful submission it sets a `conflict-resolution` pending commit status on the head, which dedupes the next round and the labeller reads. Run by `conflict-resolution.yaml` through the reusable `conflict-resolution-run.yaml`; see "Conflict-resolution dispatch" below |
 | `collect-observed-flakes.py` | Collect the flakes CI has already observed, for the flaky round's prompt: walk recent "Build and Test" runs (window configurable via `--window-days`/`FLAKE_WINDOW_DAYS`, `--max-runs`/`FLAKE_MAX_RUNS`), and for each retried run read each attempt's test-lane jobs; a `Class#method` that failed in one attempt (parsed from the attempt's job log) and passed in a later attempt of the same commit is a confirmed flake, ranked by frequency then recency, rendered as the prompt's leads section with each flake's lane, commits and failing-attempt job ids. A test that fails in every attempt is a real failure, not a flake, and is left out. Run before the prompt build via `qa-round.yaml`'s `leads-script` input (needs `actions: read`) |
 | `stalled-pr-digest.py` | The stalled-pull-request round's leads-script: select every open pull request labelled `ci: stalled` for 24 hours or open for 7 days (oldest first, at most 10 a run, the rest counted), and for each gather without an agent what blocks the merge (conflict, failing or unreadable checks, unanswered review threads via `review_thread_state.py`, the `dependent-repo` companion status, the remediation cap and the last `remediation-outcome` verdict, unmerged `rescue/` branches built on the pull request's own commits) and what its last commits changed, rendered as a draft comment whose last line the agent writes. A fingerprint of those facts (time alone never changes it) rides in the comment as a hidden marker, and a pull request whose conversation already carries it is left out. Prints nothing when no pull request needs a comment, which `require-leads` reads as nothing to do. Reuses `pr-status-labels.py`'s client and status readers; needs pull-requests, checks and statuses read |
 | `stage-submit-request.sh` | Write a built prompt and its submission parameters to a request directory for a remediation job to upload |
@@ -402,9 +402,11 @@ wrong job or the same job twice:
   repository that wants only branches the controller already tracks handled
   automatically sets it; this repository leaves it off, so every dirty branch
   is registered as before;
-- a branch whose workstream **another repository owns** is skipped: this
-  repository is only a dependent there and the owning repository's job resolves
-  both sides, the same stand-down `matchedAsDependentRepo` gives auto-review;
+- a branch whose workstream **another repository owns** (the controller's
+  `matchedAsDependentRepo`) is resolved through that owning workstream: the
+  in-flight check below is made on the owner, and the job runs there in this
+  repository's checkout (see "Pull request pairs"); an owner answered without a
+  usable id dispatches nothing (`register-failed`);
 - a workstream with a **job pending or running** (`workstream-idle.sh`) is
   skipped, so no second agent starts beside the first;
 - a head commit at the **per-PR remediation cap** (`remediation-cap`) is skipped;
@@ -466,6 +468,30 @@ The lifecycle:
 4. When the owner's review settles, the controller starts the test run of the
    owning pull request and of every dependent repository's pull request on the
    branch; the companion's test run is labelled as any other.
+
+**One owner, one agent.** A companion branch never gets a workstream of its
+own. Registering it (`register-workstream.sh`, from validate, review, conflict
+resolution or plan implementation) answers with the owning workstream
+(`matchedAsDependentRepo: true`, also when the owner's primary pull request is
+merged or not yet opened) and leaves the owner's settings alone. When the
+branch's owner cannot be determined — several live workstreams carry it, or
+only archived ones do — the controller refuses with a 400 naming them, and
+nothing is registered or dispatched; whoever unarchives the owner, or archives
+the duplicates, gets the branch back.
+
+Every other submission for a companion branch — a fix for a validation or
+test check that failed on the companion pull request, a merge-conflict
+resolution, a review the owner's loop does not cover — is dispatched **on the
+owning workstream** (controller class `CompanionDispatch`), with this
+repository as the job's primary checkout, so the agent works where the
+findings are. It obeys the one-job-in-flight rule there: while the owner, or
+any other live workstream committing to the branch, has a job pending or
+running, the submission is skipped with `inFlight: true` and the job ids, and
+`submit-agent-job.sh` marks the commit as not sent. A submission resolved to a
+workstream that shares the branch with another live workstream is refused
+with a 400 naming both. One job per failing head commit holds as for any
+remediation pass: the controller's remediation budget is keyed by the owning
+workstream and the trigger commit.
 
 **A push to the companion branch only.** An agent of the owning workstream can
 change only the companion. The owning head commit does not move, so no owning

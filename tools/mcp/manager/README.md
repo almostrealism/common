@@ -645,6 +645,18 @@ repository, a `target_branch` other than its default branch must still pass the
 repository and branch scope gate, because the workstream authorizes only its own branch
 and another workspace may own that one.
 
+A job checks out every repository of its workstream on the same branch, so a
+workstream that lists a repository among its `dependentRepos` commits to that
+repository's branch as surely as a workstream tracking it does. The guard therefore
+also reads the active and pending jobs of every other live workstream on the same
+branch that shares a repository with the job — the submission's `repo_url`, the
+resolved workstream's `repoUrl`, or one of its `dependentRepos` — matched on
+repository identity (`branch_peers.py`). Archived workstreams and a workstream whose
+branch is its own base branch (a trunk) are not read. For a submission that resolves
+to no workstream nothing more is read here; the controller resolves such a branch to
+the workstream carrying it as a dependent repository and applies the same in-flight
+rule (`CompanionDispatch`).
+
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
 tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`

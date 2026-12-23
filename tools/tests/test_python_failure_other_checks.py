@@ -1,0 +1,108 @@
+"""auto-resolve-python names every other gate that failed on the same commit.
+
+A ``python-tests`` or ``python-evals`` failure skips ``auto-review``, so the
+python fix job is the only submission a validate run makes for the commit.
+Before this, a commit that also failed a validation gate (a code-policy
+violation, a test-integrity or test-timeout finding, checkstyle) had those
+findings reported to nobody: the python fix job's prompt named only the python
+failure. That holds on a companion pull request as on any other, where the job
+runs on the owning workstream in this repository's checkout.
+
+These tests pin both halves: the prompt builder quotes the other failed checks
+when given them (and adds nothing when there are none), and the workflow job
+reads the gates and hands their findings to the builder.
+"""
+
+import os
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_BUILDER = os.path.join(_REPO_ROOT, "tools", "ci", "prompts", "build-python-failure-prompt.sh")
+_WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "analysis.yaml")
+
+_GATE_JOBS = ("build", "code-policy-check", "test-timeout-check", "duplicate-code-check",
+              "test-integrity-check", "agent-commit-validation", "checkstyle")
+
+
+def _job(name):
+    with open(_WORKFLOW) as f:
+        return yaml.safe_load(f)["jobs"][name]
+
+
+def _step(job, name):
+    for step in job["steps"]:
+        if step.get("name") == name:
+            return step
+    raise AssertionError("no step named %r" % name)
+
+
+class PromptTests(unittest.TestCase):
+    """build-python-failure-prompt.sh quotes the other failed checks."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="python-other-checks-")
+        self.addCleanup(self.tmp.cleanup)
+        self.log = os.path.join(self.tmp.name, "python.log")
+        with open(self.log, "w") as f:
+            f.write("FAILED test_x.py::test_y - AssertionError\n")
+        self.prompt = os.path.join(self.tmp.name, "prompt.txt")
+
+    def _build(self, *extra):
+        env = dict(os.environ, BRANCH="feature/companion", COMMIT_SHA="abc123")
+        result = subprocess.run(["bash", _BUILDER, self.log, self.prompt, "", *extra],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        with open(self.prompt) as f:
+            return f.read()
+
+    def test_other_failed_checks_are_quoted_with_their_findings(self):
+        other = os.path.join(self.tmp.name, "other.txt")
+        with open(other, "w") as f:
+            f.write("- test-timeout-check: FooTest#bar has no timeout\n"
+                    "- test-integrity-check: test-hiding in BarTest\n")
+        text = self._build(other)
+        self.assertIn("## Other checks that failed on this commit", text)
+        self.assertIn("test-timeout-check: FooTest#bar has no timeout", text)
+        self.assertIn("test-integrity-check: test-hiding in BarTest", text)
+        self.assertIn("test_x.py::test_y", text)
+
+    def test_no_other_failed_check_adds_no_section(self):
+        empty = os.path.join(self.tmp.name, "empty.txt")
+        open(empty, "w").close()
+        self.assertNotIn("Other checks that failed", self._build(empty))
+        self.assertNotIn("Other checks that failed", self._build())
+
+
+class WiringTests(unittest.TestCase):
+    """The auto-resolve-python job reads the gates and passes their findings on."""
+
+    def test_the_job_waits_for_every_validation_gate(self):
+        needs = _job("auto-resolve-python")["needs"]
+        for gate in _GATE_JOBS:
+            self.assertIn(gate, needs)
+
+    def test_the_gates_are_read_as_auto_review_reads_them(self):
+        job = _job("auto-resolve-python")
+        mine = _step(job, "Check quality gates")
+        theirs = _step(_job("auto-review"), "Check quality gates")
+        self.assertEqual(theirs["env"], mine["env"])
+        self.assertEqual(theirs["if"], mine["if"])
+        self.assertIn("check-quality-gates.sh", mine["run"])
+
+    def test_a_failed_build_or_code_policy_check_is_named(self):
+        run = _step(_job("auto-resolve-python"), "Collect the other failed checks")["run"]
+        self.assertIn("BUILD_RESULT", run)
+        self.assertIn("code-policy-check", run)
+        self.assertIn("quality-gate-failures.txt", run)
+
+    def test_the_prompt_builder_is_given_the_other_failed_checks(self):
+        run = _step(_job("auto-resolve-python"), "Build prompt (python test failures)")["run"]
+        self.assertIn("other-failed-checks.txt", run)
+
+
+if __name__ == "__main__":
+    unittest.main()

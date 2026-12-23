@@ -909,16 +909,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * completion becomes actionable, whereas a coding-agent job can already submit its own
      * follow-up as its last action. See {@link io.flowtree.jobs.CompletionListenerFanout#fanoutSelf}.</p>
      *
-     * <p>When resolution matches a workstream only because it lists the submitted {@code repoUrl}
-     * among its {@code dependentRepos} (see
-     * {@link WorkstreamRegistrationHandler.Registration#matchedAsDependentRepo()}), the job is
-     * <em>not</em> queued: that workstream's primary checkout is a different (downstream)
-     * repository, so auto-review / auto-resolve would act on the wrong repo. The response carries
-     * {@code skipped: true}, {@code matchedAsDependentRepo: true} and the owning workstream's id.
-     * A remediation pass that sets {@code settleWithoutReview} and is refused (automated jobs off)
-     * or skipped as a repeat has the branch's test run started instead, reported as
-     * {@code settledCi} — see {@link SettledCiHandler}. The branch's work is coordinated on that
-     * workstream and the companion-PR mechanism.</p>
+     * <p>A branch that more than one workstream commits to — above all a companion branch, which a
+     * workstream of another repository carries as a dependent repository — is decided by
+     * {@link CompanionDispatch}: refused when its owner is ambiguous, skipped while work is in
+     * flight on it or when the owner's own review loop covers it, and otherwise dispatched on the
+     * owning workstream with the submitting repository as the primary checkout. A remediation pass
+     * that sets {@code settleWithoutReview} and is refused (automated jobs off) or skipped as a
+     * repeat has the branch's test run started instead, reported as {@code settledCi} — see
+     * {@link SettledCiHandler}.</p>
      *
      * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
@@ -1005,18 +1003,12 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             return errorResponse(e.getMessage());
         }
 
-        // Resolved only as a dependent-repo match: decline rather than review
-        // the wrong checkout (see method javadoc). Before the git-identity
-        // check — a job that is never queued needs no identity.
-        if (resolution.matchedAsDependentRepo()) {
-            String reason = "Branch " + targetBranch + " of " + bodyRepoUrl
-                + " is covered as a dependent repo of workstream " + workstreamId;
-            log("Skipping job submission — " + reason);
-            String json = "{\"ok\":true,\"skipped\":true,\"matchedAsDependentRepo\":true,"
-                + "\"workstreamId\":\"" + JsonFieldExtractor.escapeJson(workstreamId) + "\","
-                + "\"reason\":\"" + JsonFieldExtractor.escapeJson(reason) + "\"}";
-            return newFixedLengthResponse(Response.Status.OK, "application/json", json);
-        }
+        // One owner and one job in flight per branch (see method javadoc). Before the
+        // git-identity check — a job that is never queued needs no identity.
+        CompanionDispatch.Decision branchDecision = new CompanionDispatch(notifiers,
+                workstreamRegistrationHandler(), this::errorResponse, this::log)
+                .decide(body, resolution, targetBranch, bodyRepoUrl);
+        if (branchDecision.response() != null) return branchDecision.response();
 
         // Validate git identity before submitting - commits will fail without it.
         // Shell-command jobs never commit, so git identity is not required.
@@ -1122,6 +1114,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 + value + " for workstream " + workstreamId));
         if (baseBranch != null) factory.setBaseBranch(baseBranch);
         if (repoUrl != null) factory.setRepoUrl(repoUrl);
+        branchDecision.applyTo(factory);
 
         // Default workspace path from listener (global config)
         if (listener != null && listener.getDefaultWorkspacePath() != null) {
@@ -1318,6 +1311,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (workstreamCreated) {
             json.append(",\"workstreamCreated\":true");
         }
+        branchDecision.appendJson(json);
         json.append("}");
         return newFixedLengthResponse(Response.Status.OK,
                 "application/json", json.toString());

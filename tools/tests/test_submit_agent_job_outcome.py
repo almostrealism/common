@@ -345,5 +345,36 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertIn("context=remediation-submitted", calls)
 
 
+    def test_an_in_flight_skip_of_a_companion_marks_no_agent_sent(self):
+        """Work in flight on the branch (here on the workstream that owns it
+        from another repository) means nobody was sent for this run's findings:
+        the head is not marked a companion, it is marked as no agent sent."""
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"skipped":true,"matchedAsDependentRepo":true,'
+            '"workstreamId":"ws-owner","reason":"Work is in flight on branch '
+            'qa/defect-x (jobs j-running); a second agent is not dispatched beside it",'
+            '"inFlight":true,"inFlightJobIds":["j-running"]}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("submitted=false", self.outputs())
+        calls = self._status_calls()
+        self.assertNotIn("context=dependent-repo", calls)
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=failure", calls)
+        self.assertIn("j-running", calls)
+
+    def test_a_companion_dispatch_is_a_created_job_naming_the_owner(self):
+        """A companion submission the controller dispatched on the owning
+        workstream is a created job like any other, and the log names the
+        owner."""
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"jobId":"j1","workstreamId":"ws-owner",'
+            '"matchedAsDependentRepo":true,"companionDispatch":true}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("submitted=true", self.outputs())
+        self.assertIn("workstream ws-owner of another repository", result.stdout)
+        calls = self._status_calls()
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertNotIn("context=dependent-repo", calls)
+
 if __name__ == "__main__":
     unittest.main()

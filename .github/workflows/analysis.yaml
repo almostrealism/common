@@ -4907,7 +4907,10 @@ jobs:
   # shows as a spurious "had a problem deploying" red X.
 
   auto-resolve-python:
-    needs: [changes, python-tests, python-evals]
+    # The validation gates are needed too: a python failure skips auto-review,
+    # so this job is the run's only submission and its prompt names every other
+    # gate that failed on the commit (see "Collect the other failed checks").
+    needs: [changes, python-tests, python-evals, build, code-policy-check, test-timeout-check, duplicate-code-check, test-integrity-check, deception-audit, agent-commit-validation, checkstyle]
     if: >-
       !cancelled() &&
       github.ref != 'refs/heads/master' &&
@@ -4940,6 +4943,47 @@ jobs:
           name: python-evals-output
           path: python-evals-output
 
+      # The same reading of the gates auto-review makes, for the findings this
+      # job's prompt carries beside the python failure. A head that predates
+      # the script records none and the prompt is the python failure alone.
+      - name: Check quality gates
+        if: needs.changes.outputs.code_changed == 'true' && needs.build.result == 'success' && needs.code-policy-check.outputs.passed == 'true'
+        env:
+          TIMEOUT_PASSED: ${{ needs.test-timeout-check.outputs.passed }}
+          DUPLICATE_PASSED: ${{ needs.duplicate-code-check.outputs.passed }}
+          TEST_INTEGRITY_PASSED: ${{ needs.test-integrity-check.outputs.passed }}
+          TEST_INTEGRITY_REASON: ${{ needs.test-integrity-check.outputs.failure_reason }}
+          AGENT_COMMIT_BLOCKED: ${{ needs.agent-commit-validation.outputs.blocked }}
+          AGENT_BLOCK_REASON: ${{ needs.agent-commit-validation.outputs.block_reason }}
+          DECEPTION_AUDIT_ERROR: ${{ needs.deception-audit.outputs.audit_error }}
+          DECEPTION_AUDIT_FINDINGS: ${{ needs.deception-audit.outputs.has_findings }}
+          DECEPTION_FINDING_COUNT: ${{ needs.deception-audit.outputs.finding_count }}
+          CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
+          TEMPORARY_IDENTIFIERS_PASSED: ${{ needs.checkstyle.outputs.identifiers_passed }}
+          INLINE_COMMENTS_PASSED: ${{ needs.checkstyle.outputs.inline_comments_passed }}
+          BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
+        run: |
+          if [ -f ./tools/ci/agent-protection/check-quality-gates.sh ]; then
+            ./tools/ci/agent-protection/check-quality-gates.sh "${{ runner.temp }}/quality-gate-failures.txt"
+          fi
+
+      - name: Collect the other failed checks
+        env:
+          CODE_CHANGED: ${{ needs.changes.outputs.code_changed }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          CODE_POLICY_PASSED: ${{ needs.code-policy-check.outputs.passed }}
+        run: |
+          OTHER="${{ runner.temp }}/other-failed-checks.txt"
+          : > "$OTHER"
+          if [ "$CODE_CHANGED" = "true" ] && [ "$BUILD_RESULT" = "failure" ]; then
+            echo "- build: the Maven build of this commit failed; run \`mvn clean install -DskipTests\` and fix the compile error." >> "$OTHER"
+          elif [ "$CODE_POLICY_PASSED" = "false" ]; then
+            echo "- code-policy-check: CodePolicyEnforcementTest reported code policy violations; run it with the ar-build-validator \`code_policy\` check, fix the production code it names, and never weaken the detector." >> "$OTHER"
+          fi
+          if [ -s "${{ runner.temp }}/quality-gate-failures.txt" ]; then
+            cat "${{ runner.temp }}/quality-gate-failures.txt" >> "$OTHER"
+          fi
+
       - name: Build prompt (python test failures)
         id: prompt
         env:
@@ -4963,7 +5007,7 @@ jobs:
           if [ -f ./tools/ci/extract_branch_todos.py ]; then
             python3 ./tools/ci/extract_branch_todos.py "$BASE_BRANCH" "$TODOS" || true
           fi
-          bash ./tools/ci/prompts/build-python-failure-prompt.sh "${{ runner.temp }}/python-failures.log" "${{ runner.temp }}/agent-prompt.txt" "$TODOS"
+          bash ./tools/ci/prompts/build-python-failure-prompt.sh "${{ runner.temp }}/python-failures.log" "${{ runner.temp }}/agent-prompt.txt" "$TODOS" "${{ runner.temp }}/other-failed-checks.txt"
           echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Stage submit request (python test failures)
@@ -5066,10 +5110,10 @@ jobs:
           REMEDIATION_PASS: "true"
           # Marked with the remediation-cap status when the controller refuses
           # this pass for the per-PR cap, so the pull request's label shows it,
-          # and with the dependent-repo status when the controller skips it
-          # because another repository's workstream owns the branch (the label
-          # then reads ci: companion — see "Pull request pairs" in
-          # tools/ci/README.md).
+          # On a companion branch (another repository's workstream owns it) the
+          # controller dispatches the fix on that owning workstream, or skips it
+          # while work is in flight there — see "Pull request pairs" in
+          # tools/ci/README.md.
           CAP_STATUS_SHA: ${{ needs.changes.outputs.head_sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Given to the workstream when this submission has to create it (a

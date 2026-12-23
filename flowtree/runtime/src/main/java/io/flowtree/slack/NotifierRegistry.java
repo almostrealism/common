@@ -577,6 +577,38 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Returns every workstream, archived ones included, across every workspace
+     * whose jobs commit to {@code branch} of {@code repoUrl}: those whose default
+     * branch is {@code branch} and that track {@code repoUrl} as their primary
+     * repository or list it among their dependent repositories.
+     *
+     * <p>A job checks out every repository of its workstream on the same branch,
+     * so a workstream whose primary repository is elsewhere but which lists
+     * {@code repoUrl} as a dependent commits to that repository's branch just as
+     * a workstream tracking it does. A workstream whose default branch is its own
+     * base branch (a trunk workstream) is left out: it never carries a feature
+     * branch of a dependent repository, and every repository has such a trunk.
+     * Callers decide what an archived match means.</p>
+     *
+     * @param branch  the branch name to match
+     * @param repoUrl the repository to match as primary or dependent
+     * @return the matching workstreams (never {@code null})
+     */
+    public List<Workstream> findAllCommittingToBranch(String branch, String repoUrl) {
+        List<Workstream> matches = new ArrayList<>();
+        if (branch == null || branch.isEmpty() || repoUrl == null || repoUrl.isEmpty()) {
+            return matches;
+        }
+        for (Workstream ws : allWorkstreams().values()) {
+            if (!branch.equals(ws.getDefaultBranch())) continue;
+            String base = ws.getBaseBranch() == null ? "master" : ws.getBaseBranch();
+            if (branch.equals(base)) continue;
+            if (ws.matchesRepo(repoUrl) || ws.dependsOnRepo(repoUrl)) matches.add(ws);
+        }
+        return matches;
+    }
+
+    /**
      * Returns the first non-archived workstream that tracks {@code repoUrl}
      * and already names {@code planningDocument} as its planning document, or
      * {@code null} when none does.

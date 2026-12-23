@@ -680,12 +680,13 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
     }
 
     /**
-     * An archived downstream workstream must not suppress creation: registering
-     * Common branch {@code B} when the only dependent-of candidate is archived
-     * still creates a fresh workstream that tracks Common on that branch.
+     * A branch whose only dependent-of candidate is archived is refused with a
+     * 400 naming that workstream, and nothing is created: registering a fresh
+     * workstream would put a second owner on a branch the archived one's jobs
+     * committed to, and unarchiving the owner restores the branch to it.
      */
     @Test(timeout = 10000)
-    public void testApiRegisterArchivedDependentRepoStillCreates() throws Exception {
+    public void testApiRegisterArchivedDependentRepoIsRefused() throws Exception {
         SlackNotifier notifier = new SlackNotifier(null);
         Workstream wsRings = new Workstream("C_RINGS", "#w-shared");
         wsRings.setDefaultBranch("feature/shared");
@@ -713,15 +714,17 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
                 os.write(body.getBytes(StandardCharsets.UTF_8));
             }
 
-            assertEquals(200, conn.getResponseCode());
-            String response = new String(conn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(400, conn.getResponseCode());
+            String response = new String(conn.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
             assertFalse("an archived candidate must not be a dependent-repo match; response: "
                     + response, response.contains("\"matchedAsDependentRepo\":true"));
+            assertTrue("the refusal must name the archived owner; response: " + response,
+                    response.contains(notifier.getWorkstreams().values().iterator().next().getWorkstreamId()));
 
             Workstream created = notifier.findWorkstreamByBranchAndRepo("feature/shared",
                     "git@github.com:almostrealism/common.git");
-            assertNotNull("a fresh workstream tracking Common must be created", created);
-            assertNotSame("the new workstream is not the archived one", wsRings, created);
+            assertNull("no workstream tracking Common may be created", created);
+            assertEquals("only the archived owner exists", 1, notifier.getWorkstreams().size());
         } finally {
             endpoint.stop();
         }
@@ -729,9 +732,11 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
 
     /**
      * Success criterion 6: a {@code POST /api/submit} with
-     * {@code createWorkstreamIfMissing:true}, {@code targetBranch:B} and
-     * {@code repoUrl}=Common, against a controller holding only the downstream
-     * workstream that lists Common as a dependent, declines to queue the job.
+     * {@code createWorkstreamIfMissing:true}, {@code settleWithoutReview:true}
+     * (a review), {@code targetBranch:B} and {@code repoUrl}=Common, against a
+     * controller holding only the downstream workstream that lists Common as a
+     * dependent, declines to queue the job while the primary repository's pull
+     * request may be open (here GitHub cannot be asked, which counts as open).
      * It returns {@code skipped:true}, {@code matchedAsDependentRepo:true} and
      * the downstream {@code workstreamId}, and creates no workstream — the
      * companion-PR job must not review or commit to the wrong checkout.
@@ -754,7 +759,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
                     "{\"prompt\":\"Review the companion PR\","
                     + "\"targetBranch\":\"feature/shared\","
                     + "\"repoUrl\":\"git@github.com:almostrealism/common.git\","
-                    + "\"automated\":true,"
+                    + "\"automated\":true,\"settleWithoutReview\":true,"
                     + "\"createWorkstreamIfMissing\":true}");
 
             assertTrue("the job must be skipped, not queued; response: " + response,

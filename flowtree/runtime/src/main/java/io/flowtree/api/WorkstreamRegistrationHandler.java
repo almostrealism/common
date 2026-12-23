@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import io.flowtree.submission.PhaseConfigResolver;
 import io.flowtree.workstream.ListenerCycleChecker;
 import io.flowtree.workstream.Workstream;
@@ -94,9 +95,9 @@ final class WorkstreamRegistrationHandler {
      * Lists a repository's pull requests for a branch, keyed by
      * {@code (ownerRepo, branch)}. Returns {@code null} when GitHub could not be
      * asked (no token, transport failure) and an empty list when the branch has
-     * none. Used to confirm a dependent-repo match still reflects a live
-     * companion pull request before reusing a downstream workstream; see
-     * {@link #dependentMatchStillCovers(Workstream, String)}.
+     * none. Used to tell whether the owner of a companion branch has an open
+     * pull request of its own on the branch; see
+     * {@link #primaryPullRequestMayBeOpen(Workstream, String)}.
      */
     private final BiFunction<String, String, List<PullRequest>> branchPullRequestLookup;
     /**
@@ -397,6 +398,11 @@ final class WorkstreamRegistrationHandler {
             if (match != null) return Registration.alreadyRegistered(match);
         }
 
+        // A branch another workstream carries as a dependent-repository branch
+        // is that workstream's, whether or not this call may create one.
+        Registration dependent = dependentMatch(targetBranch, repoUrl);
+        if (dependent != null) return dependent;
+
         if (!createIfMissing) {
             String detail = pathWorkstreamId != null
                 ? "Unknown workstream: " + pathWorkstreamId
@@ -436,11 +442,11 @@ final class WorkstreamRegistrationHandler {
 
     /**
      * Resolves the workstream a submission targets without registering one:
-     * the {@link #resolveOrRegister resolution ladder} with creation off, and,
-     * when that finds nothing, the workstream that already covers the branch
-     * as a {@link #dependentOwner dependent repository}. Used where nothing may
-     * be created — a submission refused because automated jobs are off — but
-     * the branch's owner must still be known.
+     * the {@link #resolveOrRegister resolution ladder} with creation off, which
+     * includes the workstream that carries the branch as a
+     * {@link #dependentMatch dependent repository}. Used where nothing may be
+     * created — a submission refused because automated jobs are off — but the
+     * branch's owner must still be known.
      *
      * @param body             the raw submission body JSON
      * @param targetBranch     the branch named by the submission; may be {@code null}
@@ -450,42 +456,63 @@ final class WorkstreamRegistrationHandler {
      */
     Registration resolveExisting(String body, String targetBranch, String repoUrl,
                                  String pathWorkstreamId) {
-        Registration resolved = resolveOrRegister(body, targetBranch, repoUrl, pathWorkstreamId, false);
-        if (resolved.failure() == null) return resolved;
-        Workstream owner = dependentOwner(targetBranch, repoUrl);
-        return owner == null ? resolved : Registration.dependentRepoMatch(owner);
+        return resolveOrRegister(body, targetBranch, repoUrl, pathWorkstreamId, false);
     }
 
     /**
-     * Returns the workstream that covers {@code branch} of {@code repoUrl} as a
-     * dependent repository — one listing the repository among its
-     * {@code dependentRepos} whose own primary repository still has an open
-     * pull request on the branch ({@link #dependentMatchStillCovers}) — or
-     * {@code null} when none does, or when {@code repoUrl} is absent and there
-     * is nothing to compare.
+     * Decides who owns {@code branch} of {@code repoUrl} when no workstream
+     * tracks that pair itself but other workstreams carry it as a dependent
+     * repository: their primary repository is elsewhere, they list
+     * {@code repoUrl} among their {@code dependentRepos}, and their jobs check
+     * it out and commit to it on the same branch.
      *
-     * @param branch  the branch to match
+     * <p>Every case that is not one live owner refuses rather than registering
+     * a workstream of its own, because a second workstream would put a second
+     * agent on a branch the owner's jobs already commit to:</p>
+     * <ul>
+     *   <li>exactly one live owner: a {@link Registration#dependentRepoMatch};</li>
+     *   <li>several live owners: refused as ambiguous, naming them;</li>
+     *   <li>only archived owners: refused, naming them — an archived workstream
+     *       takes no work, and whoever unarchives it gets the branch back with
+     *       nothing else registered beside it;</li>
+     *   <li>none: {@code null}, and the caller goes on to its other rungs.</li>
+     * </ul>
+     *
+     * <p>Whether the owner's primary repository has an open pull request on the
+     * branch is deliberately not part of this decision: the owner commits to
+     * the branch either way (see {@link CompanionDispatch} for how a submission
+     * for the branch reaches it).</p>
+     *
+     * @param branch  the branch to match; may be {@code null}
      * @param repoUrl the repository the branch belongs to; may be {@code null}
-     * @return the covering workstream, or {@code null}
+     * @return the owner match, a refusal, or {@code null} when nothing else carries the branch
      */
-    private Workstream dependentOwner(String branch, String repoUrl) {
+    private Registration dependentMatch(String branch, String repoUrl) {
         if (repoUrl == null || repoUrl.isEmpty() || branch == null || branch.isEmpty()) return null;
-        List<Workstream> dependentCandidates = notifiers.findAllByBranchAndDependentRepo(branch, repoUrl);
-        for (Workstream candidate : dependentCandidates) {
-            if (dependentMatchStillCovers(candidate, branch)) {
-                log.accept("Branch " + branch + " of " + repoUrl
-                    + " is already covered as a dependent repo of workstream "
-                    + candidate.getWorkstreamId() + " — reusing it");
-                return candidate;
-            }
+        List<Workstream> live = new ArrayList<>();
+        List<Workstream> archived = new ArrayList<>();
+        for (Workstream candidate : notifiers.findAllCommittingToBranch(branch, repoUrl)) {
+            if (candidate.matchesRepo(repoUrl)) continue;
+            (candidate.isArchived() ? archived : live).add(candidate);
         }
-        if (!dependentCandidates.isEmpty()) {
+        if (live.size() == 1) {
             log.accept("Branch " + branch + " of " + repoUrl
-                + " matched " + dependentCandidates.size() + " dependent-repo"
-                + " workstream(s), none whose primary repo has an open pull request"
-                + " on the branch — not absorbing its pull request");
+                + " is carried as a dependent repo of workstream "
+                + live.get(0).getWorkstreamId() + " — reusing it");
+            return Registration.dependentRepoMatch(live.get(0));
         }
-        return null;
+        if (live.isEmpty() && archived.isEmpty()) return null;
+        String ids = (live.isEmpty() ? archived : live).stream()
+            .map(Workstream::getWorkstreamId).collect(Collectors.joining(", "));
+        String detail = live.isEmpty()
+            ? "is carried as a dependent-repository branch only by archived workstream(s) "
+                + ids + ". Unarchive the owner to have its jobs work the branch;"
+                + " no workstream was registered and no job was dispatched."
+            : "is carried as a dependent-repository branch by " + live.size()
+                + " live workstreams (" + ids + "), so its owner cannot be determined."
+                + " Archive all but one; no workstream was registered and no job was dispatched.";
+        log.accept("Refusing branch " + branch + " of " + repoUrl + ": " + detail);
+        return Registration.failed(errorResponse.apply("Branch " + branch + " of " + repoUrl + " " + detail));
     }
 
     /**
@@ -612,19 +639,18 @@ final class WorkstreamRegistrationHandler {
      * <p>Deduplication runs in two steps. An exact {@code (branch, repo)}
      * match is returned as an ordinary {@link Registration#alreadyRegistered}
      * outcome. When that misses, and a {@code repoUrl} was supplied, a second
-     * lookup checks whether a non-archived workstream already covers this
-     * branch as a <em>dependent repo</em> — its primary repo is a downstream
-     * repository that lists {@code repoUrl} among its {@code dependentRepos}
-     * and shares this branch. Such a workstream is reused via
-     * {@link Registration#dependentRepoMatch} rather than registering a
-     * competing duplicate with a suffixed channel — but only while it still
-     * genuinely owns the branch's work, i.e. its primary repo carries an open
-     * pull request on the branch ({@link #dependentMatchStillCovers}). When the
-     * primary repo has no open pull request on the branch (the change touched
-     * only {@code repoUrl}, or the companion closed), reusing it would silently
-     * absorb this repository's own pull request and leave it with no review
-     * loop, so a workstream is registered for {@code repoUrl} instead. The
-     * exact match always wins, so a workstream that genuinely tracks
+     * lookup checks whether another workstream carries this branch as a
+     * <em>dependent repo</em> — its primary repo is a downstream repository
+     * that lists {@code repoUrl} among its {@code dependentRepos} and shares
+     * this branch. One live such workstream is reused via
+     * {@link Registration#dependentRepoMatch}; several, or only archived ones,
+     * refuse the registration ({@link #dependentMatch}). Nothing is ever
+     * registered beside such an owner, whatever the state of its pull
+     * requests: its jobs commit to this repository's branch, so a second
+     * workstream would put a second agent there. A pull request of
+     * {@code repoUrl} that needs work while the owner's primary repository has
+     * none open is worked through the owner (see {@link CompanionDispatch}).
+     * The exact match always wins, so a workstream that genuinely tracks
      * {@code (branch, repo)} is never returned as a dependent-repo match.</p>
      *
      * <p>A genuinely new branch (no exact match above) whose
@@ -801,10 +827,10 @@ final class WorkstreamRegistrationHandler {
             }
         }
 
-        // Reuse a workstream that already covers this branch as a dependent
-        // repo instead of creating a suffixed duplicate (see method javadoc).
-        Workstream covering = dependentOwner(defaultBranch, repoUrl);
-        if (covering != null) return Registration.dependentRepoMatch(covering);
+        // Reuse the workstream that carries this branch as a dependent repo, or
+        // refuse, instead of creating a suffixed duplicate (see method javadoc).
+        Registration dependent = dependentMatch(defaultBranch, repoUrl);
+        if (dependent != null) return dependent;
 
         // Auto-create Slack channel if a name is provided — must be created
         // on the target workspace's notifier so the channel lives in the
@@ -956,36 +982,25 @@ final class WorkstreamRegistrationHandler {
     }
 
     /**
-     * Whether a dependent-repo candidate still genuinely covers the branch's
-     * work, and so may be reused instead of registering a workstream for the
-     * submitting repository.
+     * Whether the primary repository of {@code owner}, a workstream that carries
+     * {@code branch} of another repository as a dependent, may have an open pull
+     * request on the branch — the pull request whose review loop covers the
+     * companion pull request in the dependent repository too.
      *
-     * <p>Reusing {@code candidate} is only correct while the companion-pull-request
-     * arrangement that justifies it is in play: the candidate's primary repository
-     * is downstream and carries its own open pull request on the branch, on which
-     * the review and auto-resolve loop runs. When that primary repository has no
-     * open pull request on the branch — the change touched only the dependent
-     * repository, or the companion was closed — reusing the candidate would
-     * silently absorb the submitting repository's own pull request, leaving it
-     * with no workstream, no review loop, and no settled-CI run. In that case this
-     * returns {@code false} so the caller registers a workstream whose primary repo
-     * is the submitting repository.</p>
+     * <p>Only a successful listing with no open pull request answers
+     * {@code false}. A lookup that could not reach GitHub (a {@code null}
+     * result, or a repository URL with no GitHub slug) answers {@code true}:
+     * {@link CompanionDispatch} reads {@code true} as "the owner's own loop
+     * reviews the branch" and sends no agent, so an outage can only withhold a
+     * review, never start a second agent.</p>
      *
-     * <p>A lookup that could not reach GitHub (a {@code null} result, or a repo
-     * URL with no GitHub slug) is treated as "still covered": absent evidence to
-     * the contrary the deduplication is preserved, so a transient GitHub outage
-     * does not start minting duplicate workstreams. Archived candidates never
-     * reach here — {@link NotifierRegistry#findAllByBranchAndDependentRepo}
-     * excludes them — so an archived downstream workstream already falls through
-     * to registration.</p>
-     *
-     * @param candidate the dependent-repo workstream a lookup matched
-     * @param branch    the branch the submission names
-     * @return {@code true} to reuse {@code candidate}; {@code false} to register
-     *         a workstream for the submitting repository instead
+     * @param owner  the workstream carrying the branch as a dependent repository
+     * @param branch the shared branch
+     * @return {@code false} only when the primary repository is known to have
+     *         no open pull request on the branch
      */
-    private boolean dependentMatchStillCovers(Workstream candidate, String branch) {
-        String primaryRepo = candidate.getRepoUrl();
+    boolean primaryPullRequestMayBeOpen(Workstream owner, String branch) {
+        String primaryRepo = owner.getRepoUrl();
         if (primaryRepo == null || primaryRepo.isEmpty()) return true;
         String ownerRepo = GitHubProxyHandler.extractOwnerRepo(primaryRepo);
         if (ownerRepo == null) return true;

@@ -12,7 +12,7 @@ conflicting edits and at least one of them fails.
 
 | Job | When | Prompts | Submission |
 |-----|------|---------|------------|
-| `auto-resolve-python` | `python-tests` or `python-evals` failed | Python test failure | At once, from this run |
+| `auto-resolve-python` | `python-tests` or `python-evals` failed | Python test failure, followed by every other gate that failed on the commit (a failed build or `code-policy-check`, and `check-quality-gates.sh`'s findings) | Once the gates report, from this run |
 | `auto-review` | validate runs (`pull_request`) only, any attempt but at most one handoff across them, `python-tests` and `python-evals` not failed | build failure → code policy → quality gates → docs-only review → general review (first match; always submits — a gate that failed without a recorded cause gets the general review with a note not to chase it) | As soon as the gates report, from this run |
 | `auto-resolve` | test runs only (`run_tests`), any attempt with a failed job and the final attempt, `python-tests` and `python-evals` not failed | long-running test failures (a regression confirmed on two or more backends at once, anything else on the final attempt), test-job crash and incomplete execution (final attempt) | Staged; `auto-resolve-submit.yaml` submits it after the run instead of retrying |
 
@@ -112,7 +112,13 @@ Exclusivity is structural, not a handoff between jobs:
   `auto-resolve`, a `python-tests` failure also skips `test-flowtree` (which
   gates on python-tests success-or-skipped), and either is never
   retried by `rerun-flaky-tests.sh`, so `auto-resolve-python` is its only
-  submission.
+  submission. Because of that, it waits for the validation gates too and
+  reads them as `auto-review` does (the same "Check quality gates" step), and
+  its prompt names every other gate that failed on the commit with its
+  findings — otherwise a commit failing both a Python suite and, say,
+  `test-integrity-check` would have the second finding reported to nobody.
+  This holds on a companion pull request as on any other: the controller
+  dispatches the job on the owning workstream, in this repository's checkout.
 - Retries happen when a long-running test job (`test`, `test (N)`,
   `test-*`) failed, i.e. the pipeline got past the gates to the slow stage, or
   when any other failed job's log matches `INFRA_SIGNATURES` in
