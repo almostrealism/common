@@ -239,6 +239,8 @@ it was not adopted.
 | `submit-staged-request.sh` | Submit a staged request directory from a trusted (default-branch) checkout, exporting only the documented `submit.env` keys. When the controller rejects the submission, posts a short alert to the branch's workstream (`POST /api/workstreams/{id}/messages`) and `$GITHUB_STEP_SUMMARY` naming the remediation kind (`REMEDIATION_KIND`), branch, run, HTTP status and the controller's error, marks the head commit with a failing `remediation-rejected` status, then still fails the job. `auto-resolve-submit.yaml` sets the same `remediation-rejected` status from an `if: failure()` step whenever its submit job fails with a request already staged (a jobs-query 502, a failed download) so a staged-but-unsent request never leaves the pull request reading as a fix in progress |
 | `detect-protected-file-changes.sh` | Run by each `*-submit` job before it submits: read the branch's changed files from the trusted compare API and, when they include a protected file, write the operator grant that lets the agent edit it to `$GITHUB_ENV` — `BYPASS_AGENT_PERMISSION_PROMPTS=true` for a `.claude/` change, `SENSITIVE_FILE_PROTECTION_ENABLED=false` for a CI/workflow change on a non-`ci/` branch (a `ci/` branch is already exempt). `submit-agent-job.sh` forwards both from the environment. A branch that changes no protected file keeps today's protections |
 | `sync-music-samples.sh` | Seed the curated audio sample library onto a runner (any fleet) |
+| `require_rehearsed_commit.py` | The deploy gate (`deploy.yaml`): `SHA OUTPUT` passes only when master's push run of `SHA` has a successful `Deploy rehearsal` job, and writes to `OUTPUT` the `rehearsed-images` manifest that run uploaded — refused unless it names `SHA` and pins each controller-stack service to one `sha256` digest. The deploy ships exactly those digests (`rebuild.sh --images`); see docs/ci/deployment.md |
+| `check_private_references.py` | The `private-reference-check` job: fail a public repository's pull request whose title, description or commit messages name a configured private product, or name or link a configured private repository or one GitHub does not show to be public. Prints the place and kind of a finding, never its text; fails closed when a lookup goes unanswered. See "What the `private-reference-check` job covers" in docs/ci/analysis-jobs.md |
 
 ## The `.ftignore` marker
 
@@ -571,6 +573,16 @@ that then fails has its fix refused like any automated job, so it reads
 `ci: needs attention`, never `ci: auto-fix`. A repeat of a pass that is still
 running, or that failed, is skipped without starting anything: the review's own
 completion (or a new commit) moves the pull request on.
+
+Two conditions hold every such start back. The controller starts the test runs
+only while the submission's `triggerCommit` is still the branch head: a delayed
+submission for an older commit is answered `settledCi: SUPERSEDED`, and
+`submit-agent-job.sh` records nothing on that commit, since the newer head's own
+gates and review have not run. And a gate the submit step does not wait for —
+`deploy-rehearsal`, named as `SETTLE_AFTER_JOB` — is waited for only when no
+review is coming: the first submission carries no `settleWithoutReview`, and the
+script asks again with it only after that job succeeded. A rehearsal that failed
+leaves the failing `remediation-submitted` status instead of `settled-ci`.
 
 **Every pass ends somewhere.** A review pass ends in a fix commit (a new
 pipeline run), in the test runs starting (`ci: full tests`), or in

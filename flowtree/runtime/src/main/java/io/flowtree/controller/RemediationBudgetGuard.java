@@ -439,14 +439,18 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * so its end can settle the loop only while it is still the last dispatch. A
      * non-remediation job records nothing.
      *
+     * <p>The pass is registered on the admission's {@link Admission#head() head}:
+     * its trigger commit, or, when the submission named none, the commit it
+     * reports on ({@link Admission#reportedOn}). A pass that names neither is
+     * registered on no commit and is reported on none ({@link RemediationPass#isAbout}).</p>
+     *
      * @param jobId        the dispatched job's id
      * @param workstreamId the workstream the job remediates
      * @param admission    what {@link #admit} decided for the submission
      */
     public void dispatched(String jobId, String workstreamId, Admission admission) {
         if (store == null || !admission.remediationPass()) return;
-        store.registerJob(new RemediationPass(jobId, workstreamId, admission.triggerCommit(),
-                admission.dispatchId()));
+        store.registerJob(new RemediationPass(jobId, workstreamId, admission.head(), admission.dispatchId()));
     }
 
     /**
@@ -474,6 +478,45 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param dispatchId      the identity of the recorded dispatch, or {@code null}
      *                        when nothing was recorded (a skip, or an ungated submission)
      * @param skip            why the submission is skipped, or {@code null} to dispatch it
+     * @param reportedCommit  the pull request head the pass reports its outcome on
+     *                        when it names no trigger commit, or {@code null}
      */
-    public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip) { }
+    public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip,
+                            String reportedCommit) {
+
+        /**
+         * Creates an admission that names no reported commit.
+         *
+         * @param remediationPass whether the submission is a remediation pass
+         * @param triggerCommit   the commit that triggered the submission, or {@code null}
+         * @param dispatchId      the identity of the recorded dispatch, or {@code null}
+         * @param skip            why the submission is skipped, or {@code null} to dispatch it
+         */
+        public Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip) {
+            this(remediationPass, triggerCommit, dispatchId, skip, null);
+        }
+
+        /**
+         * Returns this admission reporting on {@code commit}. A conflict-resolution
+         * pass names its head only this way: the head says which commit the pass's
+         * outcome may be reported on, but it is not a trigger commit, so it never
+         * fed the gate's evaluation.
+         *
+         * @param commit the pull request head the pass was sent for, or {@code null}
+         * @return a copy of this admission with {@code commit} as its reported commit
+         */
+        public Admission reportedOn(String commit) {
+            return new Admission(remediationPass, triggerCommit, dispatchId, skip, commit);
+        }
+
+        /**
+         * The commit the dispatched pass is registered on: its trigger commit,
+         * or its reported commit when it names no trigger commit.
+         *
+         * @return the commit, or {@code null} when the submission names neither
+         */
+        public String head() {
+            return triggerCommit == null || triggerCommit.isEmpty() ? reportedCommit : triggerCommit;
+        }
+    }
 }
