@@ -29,6 +29,10 @@ Configuration via environment variables:
                               origin is ignored, so a repository with no local
                               origin stays fail-closed); the result says so as a
                               warning.
+    AR_PRIVATE_REPOSITORIES   Comma-separated private repositories (owner/name)
+                              that a commit must not name or link; checked with
+                              the product names, and skipped likewise when the
+                              origin remote is itself one of them.
     AR_PLAN_DIRECTORIES       Comma-separated directories holding plan documents,
                               whose handles the temporary-identifier check
                               enforces and whose own lines it exempts (see
@@ -140,17 +144,20 @@ def _review(repo_path: str) -> dict:
 
     message_path = root / commit_check.MESSAGE_FILE
     names = commit_check.private_product_names()
-    products = commit_check.private_product_pattern(names)
+    repositories = commit_check.private_repositories()
+    products = commit_check.private_product_pattern(names + repositories)
 
     warnings = []
     origin = _git(root, "config", "--local", "--get", "remote.origin.url")
     repository = commit_check.repository_name(origin.stdout) if origin.returncode == 0 else None
+    slug = commit_check.repository_slug(origin.stdout) if origin.returncode == 0 else None
     if products is None:
         warnings.append(f"{commit_check.PRIVATE_NAMES_VARIABLE} is not set, so private product "
                         "names were not checked")
-    elif commit_check.names_own_repository(repository, names):
+    elif (commit_check.names_own_repository(repository, names)
+          or commit_check.names_own_repository(slug, repositories)):
         warnings.append(f"the private product name check was skipped because this repository "
-                        f"('{repository}') is itself a configured private product")
+                        f"('{repository}') is itself a configured private product or repository")
         products = None
 
     def read_ledger(path: str) -> str:

@@ -110,6 +110,8 @@ def workstream_submit_task(
     concurrent_on_branch: bool = False,
     task_id: str = "",
     deliverable: str = "",
+    queue_on_branch: bool = False,
+    run_if_ahead_fails: bool = False,
 ) -> dict:
     """Submit a coding task to a FlowTree agent.
 
@@ -178,19 +180,17 @@ def workstream_submit_task(
             lookup (SSH, HTTPS, and suffix-less URLs for one repository all
             match), but a workstream created from it is cloned from it, so
             pass the URL the agent can clone.
-        create_workstream_if_missing: Register a workstream for
-            ``target_branch`` and ``repo_url`` when none exists, instead of
-            rejecting the submission. Use it for automated submissions on
-            branches nobody registered by hand — a CI auto-resolve job, for
-            instance. The result reports ``workstreamCreated`` when a
-            workstream was created. A workstream is a collection of work that
-            fits together and lives for many days while a project completes —
-            not a commit, and not a PR per change — so do not use this flag to
-            spin up a workstream for a one-off: a single-sentence or single-file
-            change, a doc tweak, or recording owner decisions about work that
-            already has a workstream. Owner input on active work is a task on
-            that work's existing workstream (pass its ``workstream_id``), not a
-            reason to create a new one.
+        create_workstream_if_missing: Resolve ``target_branch`` and
+            ``repo_url`` to a workstream when one exists. Through this tool the
+            controller never registers one as a side effect: a submission for a
+            branch with no workstream is refused (``registration-required``),
+            because every registration made through ar-manager passes the
+            registration gate of ``workstream_register``, which records the
+            justification and refuses work that already has a home. Carry the
+            work on the existing workstream it belongs to (pass its
+            ``workstream_id``, changing its branch with
+            ``workstream_update_config`` if needed). CI's own automated
+            submissions reach the controller directly and are unaffected.
         description: Short human-readable description of the task (shown
             in Slack notifications).
         max_turns: Maximum Claude Code turns (0 = use workstream default).
@@ -564,7 +564,7 @@ def workstream_submit_task(
         queue_behind_inflight: REMOVED. It never queued or waited; it only
             skipped the collision guard. Passing it is refused. Use
             ``concurrent_on_branch`` to run alongside in-flight work on
-            purpose, or wait for the in-flight job and submit then.
+            purpose, or ``queue_on_branch`` to run after it.
         concurrent_on_branch: Submit even when the target branch already has
             work in flight — an active job (``RUNNING``/``UNRESPONSIVE``), a
             pending job (``SUBMITTED`` or ``LOST``), or an open pull request
@@ -573,7 +573,9 @@ def workstream_submit_task(
             submission is refused, because two jobs on one branch race to push
             it. Setting this does not wait or order anything: the new job
             starts now, beside the other one. Set it only for jobs known to
-            touch disjoint files; the choice is recorded in the action log.
+            touch disjoint files; the choice is recorded in the action log and
+            sent to the controller, which then never queues the job. To run
+            after the in-flight work instead, use ``queue_on_branch``.
         task_id: The complete id of the tracker task this job serves, copied
             from a tool result. When given, the submission is refused if the
             task does not exist, is closed or declined, or if the workstream
@@ -588,9 +590,35 @@ def workstream_submit_task(
             deliverable is FAILED with ``deliverableMissing=`` in its error.
             Empty declares nothing, and a clean exit is then success whatever
             was published.
+        queue_on_branch: Run this job after the work in flight on its
+            repository branch instead of being refused. The controller holds
+            the queue: it accepts the job now, records it behind every running
+            or pending job of every workstream that commits to the branch (and
+            behind anything already queued there), and starts it, through the
+            ordinary submit path, when the branch is free. Queued jobs on a
+            branch start one at a time in submission order, and the queue
+            survives controller and worker restarts. When nothing is in flight
+            the job starts at once. A queued submission answers ``queued=True``
+            with a ``queueId`` (not a job id), its ``position`` and what it
+            waits on (``behindJobId`` / ``behindQueueId``); ``workstream_get_job``
+            with the ``queueId`` and ``workstream_get_status`` (``queued_jobs``)
+            show it, and once started the entry names the job as
+            ``startedJobId``. Cannot be combined with ``concurrent_on_branch``.
+            Not for shell-command jobs, which never commit. Refused, as without
+            it, when the branch's open pull request carries an agent-dispatched
+            label but no job is in flight for the queue to wait on.
+        run_if_ahead_fails: With ``queue_on_branch``, start the job even when
+            the job ahead of it ended without success (``FAILED``,
+            ``BLOCKED``, ``CANCELLED``, ``DEGRADED``). By default (``False``)
+            the queued job is held in that case and the workstream is told
+            why; it then waits until the owner or an orchestrator releases or
+            withdraws it. A job ahead that is ``LOST`` holds the queued job
+            either way, because a lost job can still start.
 
     Returns:
-        Dictionary with job_id and workstream_id on success.
+        Dictionary with job_id and workstream_id on success, or, for a job
+        accepted into the branch's queue, ``queued=True`` with ``queueId``,
+        ``position`` and ``behindJobId`` / ``behindQueueId``.
     """
     server._require_scope("submit")
     # In-flight agent guard for the operator-only flags. When this tool is
@@ -671,7 +699,9 @@ def workstream_submit_task(
     if err:
         return err
     err = (submit_preflight.removed_queue_flag_refusal(queue_behind_inflight)
-           or submit_preflight.deliverable_refusal(deliverable))
+           or submit_preflight.deliverable_refusal(deliverable)
+           or submit_preflight.queue_option_refusal(
+               queue_on_branch, run_if_ahead_fails, concurrent_on_branch, shell_job))
     if err:
         return err
     # Test-execution-limits validation -- no bypass flag exists for any of
@@ -955,15 +985,27 @@ def workstream_submit_task(
     # run beside that work; when set, the guard makes none of its controller or
     # GitHub reads. CI's own automated dispatch POSTs to /api/submit directly
     # and never reaches this tool, so it is unaffected.
-    if not concurrent_on_branch:
+    # ``queue_on_branch`` hands the decision to the controller, which holds
+    # the queue and decides atomically with recording the job; it is refused
+    # when the controller has no queue, so it can never start a job beside
+    # in-flight work the way the removed queue_behind_inflight flag did. The
+    # queue sees jobs, not PR labels, so a label-only collision is still refused.
+    if queue_on_branch:
+        err = (submit_preflight.queue_support_refusal()
+               or submit_preflight.queued_label_refusal(_detect_submit_collision(
+                   archived_target, archived_ws, repo_url, target_branch)))
+        if err:
+            return err
+    elif not concurrent_on_branch:
         collision = _detect_submit_collision(
             archived_target, archived_ws, repo_url, target_branch)
         if collision:
-            return _collision_rejection(collision)
+            return submit_preflight.collision_refusal(collision)
     server._audit("workstream_submit_task", workstream_id=workstream_id,
            target_branch=target_branch, repo_url=repo_url,
            create_workstream_if_missing=create_workstream_if_missing,
            prompt_len=len(prompt), concurrent_on_branch=concurrent_on_branch,
+           queue_on_branch=queue_on_branch, run_if_ahead_fails=run_if_ahead_fails,
            task_id=task_id)
 
     if shell_job:
@@ -978,11 +1020,19 @@ def workstream_submit_task(
         payload["targetBranch"] = target_branch
     if repo_url:
         payload["repoUrl"] = repo_url
-    if create_workstream_if_missing:
-        payload["createWorkstreamIfMissing"] = True
     # The controller records this on the job (JobStatsStore submitted_by), so
     # an orchestrator's jobs can be told apart from CI's.
     payload["submittedBy"] = submit_preflight.submitter_identity()
+    if queue_on_branch:
+        payload["queueOnBranch"] = True
+        payload["onAheadFailure"] = "run" if run_if_ahead_fails else "hold"
+    if concurrent_on_branch:
+        payload["concurrentOnBranch"] = True
+    if create_workstream_if_missing:
+        payload["createWorkstreamIfMissing"] = True
+        # Marks the request as coming through the token boundary, so the
+        # controller refuses to register a workstream as a side effect of it.
+        payload["registrationCaller"] = payload["submittedBy"]
     if description:
         payload["description"] = description
     if max_turns > 0:
@@ -1075,7 +1125,17 @@ def workstream_submit_task(
 
     result = server._controller_post("/api/submit", payload)
 
-    if result.get("ok"):
+    if result.get("ok") and result.get("queued"):
+        queue_id = result.get("queueId", "")
+        result["next_steps"] = [
+            f"workstream_get_job with job_id='{queue_id}' shows its state, position "
+            "and what it waits on; once started it names the job as startedJobId",
+            "workstream_get_status lists the workstream's queued_jobs",
+            "Only the owner or an orchestrator can withdraw it "
+            "(workstream_withdraw_queued_job) or release it if held "
+            "(workstream_release_held_job)",
+        ]
+    elif result.get("ok"):
         job_id = result.get("jobId", "")
         ws_id = result.get("workstreamId", workstream_id)
         if result.get("workstreamCreated"):
@@ -1491,63 +1551,3 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     if not blocking_jobs and not labels:
         return None
     return {"jobs": blocking_jobs, "labels": labels, "pr": pr}
-
-
-def _collision_rejection(descriptor: dict) -> dict:
-    """Build the refusal returned when a submission would collide.
-
-    Named in the style of ``_operator_only_rejection`` /
-    ``_pr_instruction_rejection``: it explains the collision and lists the
-    in-flight jobs and any agent-dispatched PR labels. It recommends waiting
-    for the in-flight work; ``concurrent_on_branch`` is named only as the way
-    to run beside it, never as a way to run after it, because nothing in the
-    submit path waits.
-
-    Args:
-        descriptor: The descriptor from :func:`_detect_submit_collision`.
-
-    Returns:
-        dict with ok=False, an error naming the collision, and next_steps.
-    """
-    jobs = descriptor.get("jobs") or []
-    labels = descriptor.get("labels") or []
-    pr = descriptor.get("pr")
-    lines = [
-        "Submission refused: the target branch already has work in flight "
-        "that the new job would collide with. Two jobs on the same branch produce "
-        "overlapping commits and wasted runs.",
-    ]
-    if jobs:
-        lines.append("")
-        lines.append("In-flight jobs:")
-        for job in jobs:
-            age = job.get("ageText")
-            age_part = f", {age}" if age else ""
-            lines.append(
-                f"  - {job.get('jobId')} ({job.get('state')}{age_part}): "
-                f"{job.get('description')}")
-    if labels and pr:
-        lines.append("")
-        lines.append(
-            f"Pull request #{pr.get('number')} ({pr.get('url')}) carries "
-            f"agent-dispatched label(s): {', '.join(labels)}. This means CI "
-            "already sent an agent to work this branch.")
-    lines.append("")
-    lines.append(
-        "If the new work must run after the in-flight work, wait until that job "
-        "has finished (workstream_get_job reports a terminal status) and submit "
-        "then; nothing in the submit path waits for you. A LOST job blocks too: "
-        "the controller can still dispatch it to a worker or re-dispatch it on "
-        "restart. Only if the two jobs touch disjoint files and may run at the "
-        "same time, resubmit with concurrent_on_branch=true.")
-    return {
-        "ok": False,
-        "refusal": "collision",
-        "error": "\n".join(lines),
-        "next_steps": [
-            "Wait for the in-flight job to finish (workstream_get_job), then "
-            "resubmit.",
-            "Only if the jobs may run at the same time on this branch, resubmit "
-            "with concurrent_on_branch=true.",
-        ],
-    }
