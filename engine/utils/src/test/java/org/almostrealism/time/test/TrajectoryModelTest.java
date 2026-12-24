@@ -444,6 +444,45 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	}
 
 	/**
+	 * A first backward pass whose adjoint build fails part way, here because an installed update
+	 * throws when its operation is requested after the adjoint and its runner exist, leaves the
+	 * model without an adjoint: the setters still accept updates, and the next backward pass
+	 * builds the adjoint again and forms the same gradients as a model that never failed.
+	 */
+	@Test(timeout = 300000)
+	public void failedAdjointBuildCanBeRetried() {
+		Population p = new Population(64, true);
+		Harness reference = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
+		reference.captureAll();
+		reference.loss();
+		reference.backward();
+		Map<String, double[]> expected = reference.snapshot();
+		reference.destroy();
+
+		Harness h = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
+		IllegalStateException failure = new IllegalStateException("update unavailable");
+		h.model.setParameterUpdate((name, weights, gradient) -> { throw failure; });
+		h.loss();
+
+		try {
+			h.backward();
+			Assert.fail("The failing update must fail the first backward pass");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+		}
+
+		Assert.assertNull("a failed build must not leave an adjoint", h.model.getAdjoint());
+		h.captureAll();
+		h.backward();
+		Assert.assertNotNull(h.model.getAdjoint());
+		Assert.assertEquals(3, h.model.getAdjoint().getTargets().size());
+		assertSameGradients(expected, h.snapshot(), 1e-9);
+
+		h.destroy();
+		p.destroy();
+	}
+
+	/**
 	 * Asserts that the constructor rejects the arguments with {@link IllegalArgumentException}.
 	 *
 	 * @param system   the system

@@ -18,6 +18,7 @@ package org.almostrealism.model;
 
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
@@ -36,7 +37,6 @@ import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.time.TemporalAdjoint;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,9 +80,10 @@ import java.util.Map;
  * installs an update on every parameter; {@link #setParameterUpdate(String, ParameterUpdate)}
  * replaces one. A parameter whose update is not {@link
  * ParameterUpdate#isAppliedTo(org.almostrealism.hardware.MemoryData) applied to} the parameter's
- * collection (a disabled update, one {@link ParameterUpdate#excluding(java.util.Collection)
- * excluding} frozen weights, or any update of read-only memory) gets no accumulator, no VJP
- * operation and no update. The adjoint,
+ * collection (a disabled update, or one {@link ParameterUpdate#excluding(java.util.Collection)
+ * excluding} frozen weights), and a parameter whose collection is
+ * {@link org.almostrealism.hardware.MemoryData#isReadOnly() read-only} whatever its update,
+ * gets no accumulator, no VJP operation and no update. The adjoint,
  * its runner and the update list are built on the first {@link #submitBackward}, from the slots
  * as they stand then; a setter called after that throws, because the set of accumulators is
  * fixed.</p>
@@ -304,34 +305,59 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	}
 
 	/**
-	 * Builds the adjoint, its runner and the update list from the slots as they stand.
+	 * Builds the adjoint, its runner and the update list from the slots as they stand. The build
+	 * is all or nothing: if any part of it fails, what was already built is released and the model
+	 * is left as it was before, without an adjoint, so the slots may still be changed and the next
+	 * backward pass builds again.
 	 */
 	private void buildAdjoint() {
 		Map<String, PackedCollection> parameters = system.getParameters();
 		List<String> trainable = new ArrayList<>();
 		List<Producer<PackedCollection>> targets = new ArrayList<>();
 		updates.forEach((name, update) -> {
-			if (update.isAppliedTo(parameters.get(name))) {
+			PackedCollection parameter = parameters.get(name);
+			if (!parameter.isReadOnly() && update.isAppliedTo(parameter)) {
 				trainable.add(name);
-				targets.add(cp(parameters.get(name)));
+				targets.add(cp(parameter));
 			}
 		});
 
-		adjoint = new TemporalAdjoint(system, steps, trajectory.getBuffer(), drives.getBuffer(),
-				finalState.getBuffer(), readout, readoutInterval, lossGradient, driveGradient,
-				targets);
-		adjointRunner = adjoint.runner(dt, profile);
-		copyAdjointState = a("copyInitialStateGradient", cp(initialStateGradient),
-				cp(adjoint.getAdjointState())).get();
+		TemporalAdjoint built = new TemporalAdjoint(system, steps, trajectory.getBuffer(),
+				drives.getBuffer(), finalState.getBuffer(), readout, readoutInterval, lossGradient,
+				driveGradient, targets);
 
-		OperationList list = new OperationList("Trajectory Parameter Updates");
-		for (int i = 0; i < trainable.size(); i++) {
-			String name = trainable.get(i);
-			list.add(updates.get(name).apply(name, cp(parameters.get(name)),
-					cp(adjoint.getAccumulators().get(i))));
+		try {
+			adjointRunner = built.runner(dt, profile);
+			copyAdjointState = a("copyInitialStateGradient", cp(initialStateGradient),
+					cp(built.getAdjointState())).get();
+
+			OperationList list = new OperationList("Trajectory Parameter Updates");
+			for (int i = 0; i < trainable.size(); i++) {
+				String name = trainable.get(i);
+				list.add(updates.get(name).apply(name, cp(parameters.get(name)),
+						cp(built.getAccumulators().get(i))));
+			}
+
+			parameterUpdates = Process.optimized(list).get();
+		} catch (RuntimeException | Error e) {
+			List<Runnable> releases = new ArrayList<>();
+			addRelease(releases, adjointRunner);
+			addRelease(releases, copyAdjointState);
+			addRelease(releases, built);
+			adjointRunner = null;
+			copyAdjointState = null;
+			parameterUpdates = null;
+
+			try {
+				Try.runAll(releases);
+			} catch (RuntimeException | Error releaseFailure) {
+				e.addSuppressed(releaseFailure);
+			}
+
+			throw e;
 		}
 
-		parameterUpdates = list.get();
+		adjoint = built;
 	}
 
 	/** Returns the system being trained. */
@@ -525,14 +551,5 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	 */
 	private static <T> void addRelease(List<Runnable> releases, T target) {
 		if (target != null) releases.add(() -> Destroyable.destroy(target));
-	}
-
-	/**
-	 * Returns the names of the parameter slots, in the system's order.
-	 *
-	 * @return the parameter names
-	 */
-	public List<String> getParameterNames() {
-		return Collections.unmodifiableList(new ArrayList<>(updates.keySet()));
 	}
 }

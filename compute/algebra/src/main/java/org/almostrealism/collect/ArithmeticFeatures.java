@@ -43,6 +43,8 @@ import org.almostrealism.io.Console;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalDouble;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -611,7 +613,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer min(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute((shape, args) ->
+		return compute((shape, args) ->
 						new CollectionExtremumComputation(largestTotalSize(args), false,
 								args.get(0), args.get(1)),
 				null, a, b);
@@ -628,7 +630,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer max(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute((shape, args) ->
+		return compute((shape, args) ->
 						new CollectionExtremumComputation(largestTotalSize(args), true,
 								args.get(0), args.get(1)),
 				null, a, b);
@@ -643,7 +645,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} computing max(0, x) for each element of {@code a}
 	 */
 	default CollectionProducer rectify(Producer<PackedCollection> a) {
-		return max(a, CollectionFeatures.getInstance().c(0.0));
+		return max(a, c(0.0));
 	}
 
 	/**
@@ -655,7 +657,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} computing {@code a mod b} element-wise
 	 */
 	default CollectionProducer mod(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute((shape, args) ->
+		return compute((shape, args) ->
 						new CollectionModuloComputation(largestTotalSize(args), args.get(0), args.get(1)),
 				null, a, b);
 	}
@@ -750,4 +752,18 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer sigmoid(Producer<PackedCollection> input) {
 		return divide(c(1.0), minus(input).exp().add(c(1.0)));
 	}
+
+	/**
+	 * Aligns the traversal axes of the arguments and builds the computation the processor
+	 * returns for the aligned shape. Arithmetic and comparison operations construct their
+	 * computations through this method; {@link CollectionFeatures} implements it.
+	 *
+	 * @param <P>         the specific computation type produced
+	 * @param processor   a function that takes the output shape and list of input producers and returns a computation
+	 * @param description an optional function for describing the operation (may be null)
+	 * @param arguments   the input producer arguments to the computation
+	 * @return a CollectionProducer wrapping the computation
+	 */
+	<P extends Producer<PackedCollection>> CollectionProducer compute(BiFunction<TraversalPolicy, List<Producer<PackedCollection>>, P> processor,
+																	  Function<List<String>, String> description, Producer<PackedCollection>... arguments);
 }

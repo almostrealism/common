@@ -465,6 +465,18 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	}
 
 	/**
+	 * The floating-point remainder truncates its quotient, so the whole quotient of {@code -5}
+	 * divided by a positive {@code x} is {@code -floor(5 / x)} and the derivative of
+	 * {@code -5 mod x} with respect to {@code x} is {@code floor(5 / x)}. A derivative built from
+	 * {@code floor(a / b)} would be one larger at every one of these divisors.
+	 */
+	@Test(timeout = 60000)
+	public void remainderOfNegativeDividendByDependentDivisor() {
+		PackedCollection divisors = PackedCollection.of(0.7, 1.1, 1.9, 2.2, 3.0, 4.5);
+		assertElementwise(x -> mod(c(-5.0), x), divisors, x -> Math.floor(5.0 / x));
+	}
+
+	/**
 	 * {@code max(sin(x), cos(x))} depends on the target through both operands, so each output
 	 * takes the derivative of the operand it selects.
 	 */

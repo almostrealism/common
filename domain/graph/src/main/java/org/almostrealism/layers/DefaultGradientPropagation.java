@@ -335,12 +335,13 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 	/**
 	 * Returns {@code true} if the weight at {@code index} is frozen: every region of memory its
-	 * producer provides is memory its {@link ParameterUpdate} is not
-	 * {@link ParameterUpdate#isAppliedTo(MemoryData) applied to}, as the weights a
-	 * {@link org.almostrealism.model.Model#freeze(java.util.Collection) model freezes} and
-	 * weights in read-only memory are. While no update is installed, only
-	 * {@link MemoryData#isReadOnly() read-only} memory is frozen. A weight whose memory cannot be
-	 * found by walking its producer with {@link MemoryRegionList#providers(Process)} is trainable.
+	 * producer provides is either {@link MemoryData#isReadOnly() read-only}, as a weight mapped
+	 * from a checkpoint is, and so can never be updated, or memory its {@link ParameterUpdate}
+	 * is not {@link ParameterUpdate#isAppliedTo(MemoryData) applied to}, as the weights a
+	 * {@link org.almostrealism.model.Model#freeze(java.util.Collection) model freezes} and every
+	 * weight of a {@link ParameterUpdate#disabled() disabled} update are. A weight whose memory
+	 * cannot be found by walking its producer with {@link MemoryRegionList#providers(Process)}
+	 * is trainable.
 	 *
 	 * @param index the position of the weight in {@link #weights}
 	 * @return whether no gradient is formed for the weight and it is never updated
@@ -350,7 +351,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		ParameterUpdate<PackedCollection> update = updates[index];
 		return regions.isComplete() && !regions.isEmpty() &&
 				regions.getRegions().stream().allMatch(region ->
-						update == null ? region.isReadOnly() : !update.isAppliedTo(region));
+						region.isReadOnly() || (update != null && !update.isAppliedTo(region)));
 	}
 
 	/**

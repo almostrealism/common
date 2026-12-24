@@ -67,14 +67,14 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	 * Returns whether this update changes {@code data} when it is applied to a weight whose
 	 * memory is {@code data}. A weight none of whose memory this update is applied to is frozen:
 	 * {@link DefaultGradientPropagation} forms no gradient for it and never calls
-	 * {@link #apply}. The default applies to all data except {@link MemoryData#isReadOnly()
-	 * read-only} memory, as a weight mapped from a checkpoint is, which can never be updated.
+	 * {@link #apply}. The default applies to all data. {@link MemoryData#isReadOnly() Read-only}
+	 * memory, as a weight mapped from a checkpoint is, is frozen whatever the update answers.
 	 *
 	 * @param data a region of memory a weight provides
 	 * @return whether this update is applied to that memory
 	 */
 	default boolean isAppliedTo(MemoryData data) {
-		return !data.isReadOnly();
+		return true;
 	}
 
 	/**

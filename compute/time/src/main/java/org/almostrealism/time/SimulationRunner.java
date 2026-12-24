@@ -594,21 +594,21 @@ public class SimulationRunner extends TemporalRunner {
 		return completion;
 	}
 
-	/** Runs the setup if it is pending (see {@link #submitSetupIfPending}) and waits for it. */
-	protected void runSetupIfPending() {
-		Semaphore completion = submitSetupIfPending(null);
-		if (completion != null) completion.waitFor();
-	}
-
 	/**
-	 * Returns a supplier of a runnable that runs the setup only if it is pending (see
-	 * {@link #runSetupIfPending()}), so that composing this runner as a {@link Setup} runs the
-	 * system's setup at most once per simulation.
+	 * Returns a supplier of a runnable that {@link #submitSetupIfPending submits} the setup only if
+	 * it is pending and waits for it, so that composing this runner as a {@link Setup} runs the
+	 * system's setup at most once per simulation. The wait is there because a {@link Runnable}
+	 * has no completion to hand to the operation that follows it.
 	 *
 	 * @return a supplier of a runnable that runs pending setup
 	 */
 	@Override
-	public Supplier<Runnable> setup() { return () -> this::runSetupIfPending; }
+	public Supplier<Runnable> setup() {
+		return () -> () -> {
+			Semaphore completion = submitSetupIfPending(null);
+			if (completion != null) completion.waitFor();
+		};
+	}
 
 	/**
 	 * Returns a runnable that performs {@code run(1)}, so that a caller using this runner as a
