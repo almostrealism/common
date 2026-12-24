@@ -294,6 +294,15 @@ public class Workstream {
      */
     private boolean dormantForCompletionListeners;
 
+    /** The {@code kind} of a single-feature workstream, the default; see {@link WorkstreamLifecycle}. */
+    public static final String KIND_FEATURE = "feature";
+
+    /** The {@code kind} of a workstream whose branch is the trunk; see {@link WorkstreamLifecycle}. */
+    public static final String KIND_ORCHESTRATOR = "orchestrator";
+
+    /** The {@code kind} of a long-lived inbox driver; see {@link WorkstreamLifecycle}. */
+    public static final String KIND_STANDING = "standing";
+
     /** Default git user name for new workstreams. */
     public static final String DEFAULT_GIT_USER_NAME = "Flowtree Coding Agent";
 
@@ -1239,16 +1248,18 @@ public class Workstream {
     }
 
     /**
-     * Names what exempts this workstream from archival; see
-     * {@link WorkstreamLifecycle#archivalExemption(boolean)}. Archive triage
-     * and the offer made when a pull request merges both ask this one
+     * Names what exempts this workstream from archival: a long-lived
+     * {@code kind} names itself, and a {@code feature} workstream holding the
+     * planner tracker role is exempt as {@link TrackerRoles#PLANNER}. Archive
+     * triage and the offer made when a pull request merges both ask this one
      * question, so they cannot disagree about a workstream.
      *
      * @return {@code "standing"}, {@code "orchestrator"} or {@code "planner"},
      *         or {@code null} when the workstream is not exempt
      */
     public String getArchivalExemption() {
-        return lifecycle.archivalExemption(trackerCapabilities.contains(TrackerRoles.PLANNER));
+        if (isLongLived()) return getKind();
+        return trackerCapabilities.contains(TrackerRoles.PLANNER) ? TrackerRoles.PLANNER : null;
     }
 
     /**

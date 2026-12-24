@@ -455,6 +455,7 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
             warn("Could not check the open pull requests of workstreamId=" + id, e.getCause());
             return null;
         } catch (InterruptedException e) {
+            lookup.cancel(true);
             Thread.currentThread().interrupt();
             return null;
         }

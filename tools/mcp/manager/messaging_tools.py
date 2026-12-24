@@ -420,6 +420,9 @@ def job_report_blocked(
     job_id: str = "",
     workstream_id: str = "",
     rerun_required_labels: str = "",
+    owner_action: bool = False,
+    gate: str = "",
+    paths: list[str] | None = None,
 ) -> dict:
     """Report that this job cannot proceed, ending it with a structured BLOCKED status.
 
@@ -448,6 +451,17 @@ def job_report_blocked(
     Node is known to carry, such as ``platform:macos``: a re-run whose labels
     no connected Node carries waits until one connects.
 
+    When only the repository owner can clear the block — a protected-file or
+    test-integrity gate that needs an owner override, a path the job harness
+    will not stage, a build file agents may not edit — say so in the structured
+    fields: ``owner_action=True``, the failing ``gate`` (the CI job name, such
+    as ``test-integrity-check``) and the repository ``paths`` the verdict
+    concerns. On an automated review or fix pass the controller then holds that
+    gate's remediation on the pull request: later commits do not dispatch
+    another agent to rediscover the same verdict unless they change one of
+    those paths or the owner acts, and the pull request is labelled as waiting
+    on the owner. Nothing you report here clears the gate; only the owner can.
+
     Args:
         category: Why the job is blocked. One of: ``guardrail`` (a guardrail or
             hook denied an action you needed), ``missing_resource`` (a required
@@ -466,6 +480,20 @@ def job_report_blocked(
             comma-separated ``key:value`` pairs (``platform:macos``) or a JSON
             object. Only accepted with ``category="missing_resource"``.
             Defaults to empty: the job ends ``BLOCKED`` and nothing is re-run.
+        owner_action: Whether only the repository owner can clear the block.
+            Requires ``gate`` and ``paths``; not accepted with
+            ``category="already_done"``. Defaults to false: the report carries
+            no owner-action verdict and behaves exactly as before.
+        gate: The CI gate (job name) the owner must clear, exactly as the CI
+            failure list in your prompt names it, such as
+            ``test-integrity-check``; the controller matches it against the
+            gates a later run reports failing. Only accepted with
+            ``owner_action``.
+        paths: The repository-relative files or directories the verdict
+            concerns (the protected files changed, the path that cannot be
+            staged). A later commit touching one of them lets the controller
+            dispatch the gate's remediation again. Only accepted with
+            ``owner_action``.
 
     Returns:
         dict with ok=True on success (with ``rerunRequested`` and the labels
@@ -499,6 +527,10 @@ def job_report_blocked(
                 "error": ("rerun_required_labels names no labels: use key:value"
                           f" pairs such as platform:macos, got {rerun_required_labels!r}"),
             }
+
+    verdict = _owner_action_verdict(category, owner_action, gate, paths)
+    if "error" in verdict:
+        return {"ok": False, **verdict}
 
     per_req_ws, per_req_job, _label, _reason = (
         server._decode_current_request_token_full())
@@ -540,7 +572,39 @@ def job_report_blocked(
     body = {"category": category, "detail": detail}
     if rerun_labels:
         body["rerunRequiredLabels"] = rerun_labels
+    body.update(verdict)
     return server._controller_post(path, body)
+
+
+def _owner_action_verdict(category: str, owner_action: bool, gate: str,
+                          paths: list[str] | None) -> dict:
+    """Validate the structured owner-action fields of a block report.
+
+    Args:
+        category: The block category.
+        owner_action: Whether only the repository owner can clear the block.
+        gate: The CI gate the owner must clear.
+        paths: The repository paths the verdict concerns.
+
+    Returns:
+        The request fields to add (``ownerAction``, ``gate``, ``paths``), an
+        empty dict when no verdict was given, or a dict with ``error`` and
+        ``next_steps`` when the fields are inconsistent.
+    """
+    gate = (gate or "").strip()
+    named = [p.strip() for p in (paths or []) if isinstance(p, str) and p.strip()]
+    if not owner_action:
+        if gate or named:
+            return {"error": "gate and paths are only accepted with owner_action=True",
+                    "next_steps": ["Set owner_action=True, or report without gate and paths"]}
+        return {}
+    if category == "already_done":
+        return {"error": "owner_action is not accepted with category 'already_done'",
+                "next_steps": ["Report already_done without owner_action"]}
+    if not gate or not named:
+        return {"error": "owner_action=True needs the gate and at least one path",
+                "next_steps": ["Name the CI gate and the paths the verdict concerns"]}
+    return {"ownerAction": True, "gate": gate, "paths": named}
 
 
 def _derived_message_id(sender: str, activity: str, text: str) -> str:

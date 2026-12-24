@@ -52,18 +52,15 @@ import java.util.Set;
  * MCP tools are the intended runtime entry points.</p>
  *
  * @author Michael Murray
- * @see Workstream#getArchivalExemption()
  */
 final class WorkstreamLifecycle {
 
-    /** The kind of a workstream with no explicit classification. */
-    static final String FEATURE = "feature";
-
     /** Every recognised {@code kind}. */
-    static final Set<String> KNOWN_KINDS = Set.of(FEATURE, "orchestrator", "standing");
+    static final Set<String> KNOWN_KINDS =
+            Set.of(Workstream.KIND_FEATURE, Workstream.KIND_ORCHESTRATOR, Workstream.KIND_STANDING);
 
     /** The workstream's classification; one of {@link #KNOWN_KINDS}. */
-    private String kind = FEATURE;
+    private String kind = Workstream.KIND_FEATURE;
 
     /** Whether the workstream is archived. */
     private boolean archived;
@@ -88,13 +85,12 @@ final class WorkstreamLifecycle {
      */
     void setKind(String kind) {
         if (kind == null || kind.isEmpty()) {
-            this.kind = FEATURE;
+            this.kind = Workstream.KIND_FEATURE;
             return;
         }
         if (!KNOWN_KINDS.contains(kind)) {
             throw new IllegalArgumentException(
-                "Unknown workstream kind: '" + kind
-                + "'. Expected 'feature', 'orchestrator', or 'standing'.");
+                "Unknown workstream kind: '" + kind + "'. Expected one of: " + KNOWN_KINDS + ".");
         }
         this.kind = kind;
     }
@@ -106,23 +102,7 @@ final class WorkstreamLifecycle {
      * @return {@code true} for every kind but {@code feature}
      */
     boolean isLongLived() {
-        return !FEATURE.equals(kind);
-    }
-
-    /**
-     * Names what exempts the workstream from archival: a long-lived
-     * {@code kind} names itself, and a {@code feature} workstream holding the
-     * planner tracker role is exempt as {@link TrackerRoles#PLANNER}. Archive
-     * triage labels the workstream with this name and the merge archive offer
-     * cites it, so the two cannot drift apart.
-     *
-     * @param planner whether the workstream holds the planner tracker role
-     * @return the kind, {@link TrackerRoles#PLANNER}, or {@code null} when the
-     *         workstream is not exempt
-     */
-    String archivalExemption(boolean planner) {
-        if (isLongLived()) return kind;
-        return planner ? TrackerRoles.PLANNER : null;
+        return !Workstream.KIND_FEATURE.equals(kind);
     }
 
     /**
