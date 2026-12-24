@@ -238,6 +238,29 @@ public class NAryExpression<T> extends Expression<T> {
 	}
 
 	/**
+	 * Returns the operands of a commutative operation in the order the expression combines them.
+	 *
+	 * <p>Integer arithmetic gives the same value in any order, so integer operands are put in
+	 * {@link Expression#depthOrder() depth order}, which gives expressions over the same
+	 * operands one form. Floating-point arithmetic does not: every partial result is rounded,
+	 * so a different order can be a different value. The depth of an operand depends on how it
+	 * is indexed, so the same value inlined twice through differently shaped index expressions
+	 * (an element of a fused product read once directly and once through a {@code repeat}, for
+	 * example) would be sorted differently and could compare unequal to itself. Floating-point
+	 * operands therefore keep the order they were written in.</p>
+	 *
+	 * @param operands the operands of the expression
+	 * @param fp       whether the expression is computed in floating-point arithmetic
+	 * @param <E>      the type of the operands
+	 * @return the operands in the order the expression combines them
+	 */
+	protected static <E extends Expression> List<E> combinationOrder(List<E> operands, boolean fp) {
+		// TODO(review): Sum.simplify and Sum.create still sort floating-point terms by depthOrder
+		if (fp) return operands;
+		return operands.stream().sorted(depthOrder()).collect(Collectors.toList());
+	}
+
+	/**
 	 * Validates that the given operand array is non-null and contains at least two elements.
 	 *
 	 * @param values the array of operand expressions to validate

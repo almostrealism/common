@@ -20,6 +20,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.compute.ProcessCollection;
+import io.almostrealism.compute.ReaderObservations;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -104,6 +105,12 @@ public abstract class ComputationBase<I, O, T>
 	 * Once optimization is performed, the result is stored here to avoid redundant processing.
 	 */
 	private ComputationBase<I, O, T> optimized;
+
+	/**
+	 * The reader counts the cached {@link #optimized} version was decided with, which a later
+	 * pass must agree with for that version to be reused.
+	 */
+	private ReaderObservations optimizationReaders;
 
 	/**
 	 * Weak reference to the {@link ArgumentProvider} that last drove
@@ -464,9 +471,14 @@ public abstract class ComputationBase<I, O, T>
 	 * Optimizes this computation for the given process context.
 	 *
 	 * <p>This method extends {@link ComputableParallelProcess#optimize(ProcessContext)}
-	 * to cache the optimized result and preserve compute requirements. If an optimized
-	 * version already exists, it is returned directly. A warning is logged if the
-	 * cached optimization was created for a different context count.
+	 * to cache the optimized result and preserve compute requirements. The isolation
+	 * decisions an optimization makes may depend on the number of readers a process has in
+	 * the graph of the pass (see {@link io.almostrealism.compute.ProcessReaders}), so the
+	 * reader counts the optimization read are kept with it. A cached version is reused only
+	 * when the pass of {@code ctx} {@link ReaderObservations#agreeWith agrees} with every one
+	 * of them; otherwise this computation is optimized again for {@code ctx}, and that version
+	 * replaces the cached one. A warning is logged when a reused version was created for a
+	 * different context count.</p>
 	 *
 	 * @param ctx the process context for optimization
 	 * @return the optimized computation (may be this instance or a new optimized version)
@@ -474,17 +486,26 @@ public abstract class ComputationBase<I, O, T>
 	 */
 	@Override
 	public ComputationBase<I, O, T> optimize(ProcessContext ctx) {
-		if (optimized == null) {
-			optimizationCtx = ctx;
-			optimized = (ComputationBase<I, O, T>)
-					super.optimize(ctx);
-			optimized.setComputeRequirements(getComputeRequirements());
-		} else if (Countable.countLong(ctx) != Countable.countLong(optimizationCtx)) {
-			warn("Cached optimization may not be ideal for new ProcessContext count of " +
-					Countable.countLong(ctx) + " compared to " +
-					Countable.countLong(optimizationCtx) + ")");
+		if (optimized != null && optimizationReaders.agreeWith(ctx.getReaders())) {
+			if (Countable.countLong(ctx) != Countable.countLong(optimizationCtx)) {
+				warn("Cached optimization may not be ideal for new ProcessContext count of " +
+						Countable.countLong(ctx) + " compared to " +
+						Countable.countLong(optimizationCtx) + ")");
+			}
+
+			return optimized;
 		}
 
+		ComputationBase<I, O, T> result;
+
+		try (ReaderObservations observations = ctx.getReaders().observe()) {
+			result = (ComputationBase<I, O, T>) super.optimize(ctx);
+			optimizationReaders = observations;
+		}
+
+		optimizationCtx = ctx;
+		optimized = result;
+		optimized.setComputeRequirements(getComputeRequirements());
 		return optimized;
 	}
 

@@ -53,8 +53,18 @@ public class ProcessReaders {
 	/** The counts of a pass that has no root, which cover no process. */
 	private static final ProcessReaders UNKNOWN = new ProcessReaders(Collections.emptyMap());
 
+	/** The observations open on each thread, the innermost first. */
+	private static final ThreadLocal<Deque<ReaderObservations>> observations =
+			ThreadLocal.withInitial(ArrayDeque::new);
+
 	/** The number of paths from the root to each process, keyed by identity. */
 	private final Map<Process<?, ?>, Long> counts;
+
+	/**
+	 * The process each optimized copy recorded in this pass replaces, as it appears in the
+	 * graph before optimization, keyed by identity.
+	 */
+	private final Map<Process<?, ?>, Process<?, ?>> originals;
 
 	/**
 	 * Creates reader counts backed by the given map.
@@ -63,6 +73,17 @@ public class ProcessReaders {
 	 */
 	protected ProcessReaders(Map<Process<?, ?>, Long> counts) {
 		this.counts = counts;
+		this.originals = counts.isEmpty() ? Collections.emptyMap() : new IdentityHashMap<>();
+	}
+
+	/**
+	 * Indicates whether these counts describe a graph, as opposed to a pass that did not
+	 * start at its root, which knows the readers of no process.
+	 *
+	 * @return {@code true} if these counts cover the processes of a graph
+	 */
+	public boolean isKnown() {
+		return !counts.isEmpty();
 	}
 
 	/**
@@ -92,7 +113,42 @@ public class ProcessReaders {
 	 */
 	public boolean hasSingleReader(Process<?, ?> process) {
 		Long count = counts.get(process);
-		return count != null && count == 1L;
+		boolean single = count != null && count == 1L;
+
+		ReaderObservations open = observations.get().peek();
+		if (open != null) open.record(originals.getOrDefault(process, process), single);
+		return single;
+	}
+
+	/**
+	 * Begins observing the answers of {@link #hasSingleReader(Process)} given on this thread,
+	 * until the returned observations are closed. Observations may be nested; each answer is
+	 * recorded by the innermost, which adds what it observed to the one enclosing it when it
+	 * is closed.
+	 *
+	 * @return the open observations, to be closed when the decisions they cover are made
+	 */
+	public ReaderObservations observe() {
+		ReaderObservations opened = new ReaderObservations(this);
+		observations.get().push(opened);
+		return opened;
+	}
+
+	/**
+	 * Stops recording the given observations, which must be the innermost open on this thread,
+	 * and adds what they observed to the observations enclosing them, if any.
+	 *
+	 * @param closed the observations to close
+	 * @throws IllegalStateException if the observations are not the innermost open ones
+	 */
+	protected void closeObservations(ReaderObservations closed) {
+		Deque<ReaderObservations> open = observations.get();
+		if (open.peek() != closed) {
+			throw new IllegalStateException("Reader observations closed out of order");
+		}
+
+		open.pop();
+		if (!open.isEmpty()) closed.appendTo(open.peek());
 	}
 
 	/**
@@ -107,7 +163,10 @@ public class ProcessReaders {
 		if (original == optimized || optimized == null) return;
 
 		Long count = counts.get(original);
-		if (count != null) counts.put(optimized, count);
+		if (count == null) return;
+
+		counts.put(optimized, count);
+		originals.put(optimized, originals.getOrDefault(original, original));
 	}
 
 	/**
