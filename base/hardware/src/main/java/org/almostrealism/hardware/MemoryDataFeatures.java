@@ -187,7 +187,7 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a named memory copy operation from source to target.
 	 *
-	 * <p>Uses {@link #assignmentCopy(String, Supplier, Supplier, int)} if {@link #enableAssignmentCopy}
+	 * <p>Uses {@link #a(String, int, Supplier, Supplier)} if {@link #enableAssignmentCopy}
 	 * is true, or {@link MemoryDataCopy} otherwise. The name is used for debugging and profiling.</p>
 	 *
 	 * @param name Optional name for the copy operation (for debugging/profiling)
@@ -198,33 +198,33 @@ public interface MemoryDataFeatures {
 	 */
 	default Supplier<Runnable> copy(String name, Supplier<MemoryData> source, Supplier<MemoryData> target, int length) {
 		if (enableAssignmentCopy) {
-			return assignmentCopy(name, source, target, length);
+			return a(name, length, target, source);
 		} else {
 			return new MemoryDataCopy(name, source, target, length);
 		}
 	}
 
 	/**
-	 * Creates an {@link Assignment} that copies {@code length} elements from the memory one supplier
-	 * returns to the memory another returns, with one kernel over the elements, one element per
-	 * thread. The suppliers are called each time the copy runs. Each thread writing one element
-	 * keeps the kernel the same size whatever the length, where one thread writing all of them
-	 * would need a statement per element and could not exceed {@link
-	 * io.almostrealism.scope.ScopeSettings#maxStatements}. Each supplier must return memory holding
-	 * at least {@code length} elements.
+	 * Creates an {@link Assignment} that copies {@code memLength} elements from the memory the
+	 * {@code value} supplier returns to the memory the {@code result} supplier returns, with one
+	 * kernel over the elements, one element per thread. The suppliers are called each time the
+	 * assignment runs. Each thread writing one element keeps the kernel the same size whatever the
+	 * length, where one thread writing all of them would need a statement per element and could not
+	 * exceed {@link io.almostrealism.scope.ScopeSettings#maxStatements}. Each supplier must return
+	 * memory holding at least {@code memLength} elements.
 	 *
-	 * @param name Optional name for the copy operation (for debugging/profiling)
-	 * @param source Supplier providing the source memory
-	 * @param target Supplier providing the target memory
-	 * @param length Number of elements to copy
-	 * @return the copy
+	 * @param shortDescription Optional name for the assignment (for debugging/profiling), or null
+	 * @param memLength Number of elements to copy
+	 * @param result Supplier providing the destination memory
+	 * @param value Supplier providing the source memory
+	 * @return the assignment
 	 */
-	default Assignment<MemoryData> assignmentCopy(String name, Supplier<MemoryData> source,
-												  Supplier<MemoryData> target, int length) {
+	default Assignment<MemoryData> a(String shortDescription, int memLength,
+									 Supplier<MemoryData> result, Supplier<MemoryData> value) {
 		Assignment<MemoryData> assignment = a(1,
-				new DynamicProducerForMemoryData<>(target, length),
-				new DynamicProducerForMemoryData<>(source, length));
-		if (name != null) assignment.getMetadata().setShortDescription(name);
+				new DynamicProducerForMemoryData<>(result, memLength),
+				new DynamicProducerForMemoryData<>(value, memLength));
+		if (shortDescription != null) assignment.getMetadata().setShortDescription(shortDescription);
 		return assignment;
 	}
 

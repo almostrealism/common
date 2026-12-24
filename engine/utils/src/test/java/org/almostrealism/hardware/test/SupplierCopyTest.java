@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
- * Verifies {@link MemoryDataFeatures#assignmentCopy(String, Supplier, Supplier, int)}, the
+ * Verifies {@link MemoryDataFeatures#a(String, int, Supplier, Supplier)}, the
  * {@link Assignment} that {@link MemoryDataFeatures#copy(String, Supplier, Supplier, int)} creates
  * when {@link MemoryDataFeatures#enableAssignmentCopy} is on. It has one kernel thread per element,
  * so a copy longer than {@link ScopeSettings#maxStatements} is a kernel of the same size as a
@@ -55,7 +55,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			 PackedCollection dst = new PackedCollection(n)) {
 			integers(0, n).into(src.traverseEach()).evaluate();
 
-			assignmentCopy("long copy", () -> src, () -> dst, n).get().run();
+			a("long copy", n, () -> dst, () -> src).get().run();
 			Assert.assertArrayEquals(src.toArray(), dst.toArray(), 0.0);
 		}
 	}
@@ -75,7 +75,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			integers(0, n).multiply(-2.0).into(second.traverseEach()).evaluate();
 
 			AtomicReference<MemoryData> source = new AtomicReference<>(first);
-			Runnable copy = assignmentCopy("dynamic copy", source::get, () -> dst, n).get();
+			Runnable copy = a("dynamic copy", n, () -> dst, source::get).get();
 
 			copy.run();
 			Assert.assertArrayEquals(first.toArray(), dst.toArray(), 0.0);
@@ -101,7 +101,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			PackedCollection from = src.range(shape(n), 2 * n);
 			PackedCollection to = dst.range(shape(n), n / 2);
 
-			assignmentCopy("range copy", () -> from, () -> to, n).get().run();
+			a("range copy", n, () -> to, () -> from).get().run();
 
 			double[] result = dst.toArray();
 			for (int i = 0; i < result.length; i++) {
@@ -127,7 +127,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			PackedCollection copyTarget = viaCopy.range(shape(n), 5);
 			PackedCollection memoryCopyTarget = viaMemoryCopy.range(shape(n), 5);
 
-			assignmentCopy("parity copy", source::evaluate, () -> copyTarget, n).get().run();
+			a("parity copy", n, () -> copyTarget, source::evaluate).get().run();
 			new MemoryDataCopy("parity memory copy", source::evaluate, () -> memoryCopyTarget, n)
 					.get().run();
 
@@ -148,7 +148,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			 PackedCollection mid = new PackedCollection(n);
 			 PackedCollection out = new PackedCollection(n)) {
 			OperationList list = new OperationList("copy then double");
-			list.add(assignmentCopy("copy to mid", () -> src, () -> mid, n));
+			list.add(a("copy to mid", n, () -> mid, () -> src));
 			list.add(a(cp(out).each(), cp(mid).each().multiply(2.0)));
 
 			Runnable run = list.get();
@@ -191,7 +191,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			 PackedCollection dst = new PackedCollection(7)) {
 			Assert.assertEquals(1, new DynamicProducerForMemoryData<MemoryData>(() -> src, 7).getParallelism());
 
-			Assignment<MemoryData> copy = assignmentCopy("parallelism copy", () -> src, () -> dst, 7);
+			Assignment<MemoryData> copy = a("parallelism copy", 7, () -> dst, () -> src);
 			Assert.assertEquals(7, copy.getParallelism());
 		}
 	}
@@ -226,11 +226,11 @@ public class SupplierCopyTest extends TestSuiteBase {
 	public void copyNameIsShortDescription() {
 		try (PackedCollection src = new PackedCollection(4);
 			 PackedCollection dst = new PackedCollection(4)) {
-			Assignment<MemoryData> named = assignmentCopy("named copy", () -> src, () -> dst, 4);
+			Assignment<MemoryData> named = a("named copy", 4, () -> dst, () -> src);
 			Assert.assertEquals("named copy", named.getMetadata().getShortDescription());
 			Assert.assertEquals(4, named.getCountLong());
 
-			Assignment<MemoryData> unnamed = assignmentCopy(null, () -> src, () -> dst, 4);
+			Assignment<MemoryData> unnamed = a(null, 4, () -> dst, () -> src);
 			Assert.assertNotEquals("named copy", unnamed.getMetadata().getShortDescription());
 		}
 	}
