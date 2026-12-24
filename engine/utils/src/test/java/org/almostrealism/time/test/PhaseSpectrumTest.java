@@ -156,7 +156,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 		double[] expected = {0.0, 1.0, -1.0, 3.0, -3.0, 3.3 - twoPi, -3.3 + twoPi,
 				7.0 - twoPi, -20.0 + 3 * twoPi, 50.0 - 8 * twoPi};
 
-		PackedCollection wrapped = wrapPhase(cp(angles)).evaluate();
+		PackedCollection wrapped = wrapPhase(cp(angles), twoPi).evaluate();
 
 		assertEquals(expected.length, angles.getShape().getTotalSize());
 		assertEquals(expected.length, wrapped.getShape().getTotalSize());

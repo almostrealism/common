@@ -16,12 +16,12 @@
 
 package org.almostrealism.audio.test;
 
-import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.audio.TimeStretchFeatures;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -35,10 +35,10 @@ import java.io.IOException;
  * {@link OperationProfileNode} saved to {@code results/}, so the operation tree and timing are
  * reproducible with ar-profile-analyzer.
  *
- * <p>The phase-propagation scan is quadratic in the frame count (a lower-triangular matrix
- * multiply), so per-second cost grows with input length. Whole-song offline processing at a flat
- * per-second cost needs a non-quadratic scan or block-wise processing, which is tracked as a
- * follow-up.</p>
+ * <p>The phase-propagation scan is quadratic in the number of frames it spans (a lower-triangular
+ * matrix multiply), so the stretch runs it over fixed-size blocks of frames; the long-clip test
+ * checks that the per-second cost therefore stays flat with input length, and logs the peak device
+ * memory the stretch holds as {@link MemoryPeakSampler} measures it.</p>
  */
 public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStretchFeatures {
 
@@ -88,7 +88,7 @@ public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStr
 	 * stays far above the warm time at every length is the signature of kernels compiled per length.
 	 */
 	@Test(timeout = 2400000)
-	public void perSecondCostIsFlatWithLength() throws InterruptedException {
+	public void perSecondCostIsFlatWithLength() {
 		if (skipLongTests) return;
 
 		int[] seconds = {1, 5, 20, 60, 180};
@@ -99,12 +99,18 @@ public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStr
 			timeStretch(clip, 1.5).destroy();
 			double coldMillis = (System.nanoTime() - coldStart) / 1_000_000.0;
 
-			MemorySampler sampler = new MemorySampler();
-			sampler.start();
-			long warmStart = System.nanoTime();
-			timeStretch(clip, 1.5).destroy();
-			double warmMillis = (System.nanoTime() - warmStart) / 1_000_000.0;
-			long peak = sampler.finish();
+			long peak;
+			double warmMillis;
+			try (MemoryPeakSampler sampler = new MemoryPeakSampler()) {
+				long baseline = sampler.trackedBytes();
+				sampler.start();
+				long warmStart = System.nanoTime();
+				WaveData stretched = timeStretch(clip, 1.5);
+				warmMillis = (System.nanoTime() - warmStart) / 1_000_000.0;
+				sampler.sampleTracked();
+				stretched.destroy();
+				peak = Math.max(0, sampler.getPeakTracked() - baseline);
+			}
 
 			perSecond[i] = warmMillis / seconds[i];
 			log("length=" + seconds[i] + "s cold=" + String.format("%.0f", coldMillis) + "ms warm=" +
@@ -116,64 +122,6 @@ public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStr
 		double growth = perSecond[seconds.length - 1] / perSecond[0];
 		log("per-second cost growth from 1s to " + seconds[seconds.length - 1] + "s: " + String.format("%.2f", growth) + "x");
 		assertTrue("per-second cost grew " + growth + "x with length", growth < 2.0);
-	}
-
-	/**
-	 * Samples the {@linkplain MemoryProvider#getAllocatedMemory() allocated memory} of every memory
-	 * provider of the local hardware's data context on a background thread and keeps the largest reading,
-	 * so a test can report the peak device memory an operation holds, above what was held when the
-	 * sampler was created, while it runs.
-	 */
-	private static class MemorySampler extends Thread {
-		/** Whether sampling should continue. */
-		private volatile boolean running = true;
-
-		/** The reading when the sampler was created, in bytes. */
-		private final long baseline;
-
-		/** The largest reading so far, in bytes. */
-		private volatile long peak;
-
-		/** Creates a daemon sampler, taking the baseline reading. */
-		MemorySampler() {
-			setDaemon(true);
-			baseline = sample();
-			peak = baseline;
-		}
-
-		/**
-		 * Reads the memory currently allocated by every memory provider of the local hardware.
-		 *
-		 * @return the allocated memory, in bytes
-		 */
-		private long sample() {
-			return Hardware.getLocalHardware().getDataContext().getMemoryProviders().stream()
-					.mapToLong(MemoryProvider::getAllocatedMemory).sum();
-		}
-
-		@Override
-		public void run() {
-			while (running) {
-				peak = Math.max(peak, sample());
-				try {
-					Thread.sleep(5);
-				} catch (InterruptedException e) {
-					return;
-				}
-			}
-		}
-
-		/**
-		 * Stops sampling and returns the peak reading above the baseline, including one final sample.
-		 *
-		 * @return the peak additional allocated device memory, in bytes
-		 * @throws InterruptedException if the test thread is interrupted while waiting for the sampler
-		 */
-		long finish() throws InterruptedException {
-			running = false;
-			join();
-			return Math.max(0, Math.max(peak, sample()) - baseline);
-		}
 	}
 
 	/**

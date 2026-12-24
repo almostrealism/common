@@ -254,7 +254,9 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer segments = phaseVocoderSegments(polarFrames, firstFrame);
 		CollectionProducer phase = phaseVocoderPhase(polarFrames, segments, zeros(shape(fftSize)),
 				analysisHop, synthesisHop);
-		return phaseVocoderSpectra(polarFrames, phaseVocoderLock(polarFrames, phase), firstFrame, frameCount);
+		return phaseVocoderSpectra(polarFrames,
+				phaseVocoderLock(polarFrames, phase, defaultPhaseLockRadius(fftSize), PHASE_LOCK_TOLERANCE),
+				firstFrame, frameCount);
 	}
 
 	/**
@@ -393,6 +395,17 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	}
 
 	/**
+	 * Returns the default phase-locking radius for a frame size: {@link #PHASE_LOCK_RADIUS}, or the
+	 * frame size itself for frames of fewer bins, since no peak can lie farther away than that.
+	 *
+	 * @param fftSize the frame size; positive
+	 * @return the radius {@link #phaseVocoder} locks with for that frame size
+	 */
+	static int defaultPhaseLockRadius(int fftSize) {
+		return Math.min(PHASE_LOCK_RADIUS, fftSize);
+	}
+
+	/**
 	 * Applies identity phase locking (Laroche and Dolson) to one block of synthesis phases: each bin
 	 * takes the synthesis phase of its nearest spectral peak, rotated by the analysis phase difference
 	 * between the bin and that peak. Propagating every bin independently lets the bins of one
@@ -401,10 +414,11 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * them to their peak keeps the lobe's vertical phase structure as the analysis measured it.
 	 *
 	 * <p>A peak is a bin whose magnitude exceeds that of the two bins on either side within its
-	 * frame. Each bin looks up to {@link #PHASE_LOCK_RADIUS} bins either way and takes
-	 * the nearest peak, the stronger on a tie, whose phase advance over the analysis hop agrees with
-	 * its own to within {@link #PHASE_LOCK_TOLERANCE} turns, or keeps its own phase when there is
-	 * none. A steady sinusoid advances every bin of its spectrum alike, so the agreement test keeps a
+	 * frame. Each bin looks up to {@code radius} bins either way and takes the nearest peak, the
+	 * stronger on a tie, whose phase advance over the analysis hop agrees with its own to within
+	 * {@code tolerance} turns, or keeps its own phase when there is none; the defaults are
+	 * {@link #defaultPhaseLockRadius} and {@link #PHASE_LOCK_TOLERANCE}. A steady sinusoid advances
+	 * every bin of its spectrum alike, so the agreement test keeps a
 	 * bin between two partials from being locked to the one that does not dominate it. Each bin's
 	 * peak weight and phase advance are computed once; the search then scores a fixed window of
 	 * candidates per bin, a view of those per-bin values rather than a gather through computed
@@ -417,36 +431,6 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * candidate), so the cost is linear in the frame size and the window. At a frame where the synthesis phase restarts from the
 	 * analysis phase, locking leaves it unchanged. The phases given are the ones carried between
 	 * blocks; only the spectra are built from the locked ones.</p>
-	 *
-	 * @param polarFrames the context and target frames in {@linkplain SpectralFeatures#polar polar
-	 *                    form}, shaped {@code [PHASE_VOCODER_CONTEXT + blockFrames, fftSize, 2]}
-	 * @param phase       the synthesis phases of the target frames from {@link #phaseVocoderPhase},
-	 *                    in turns, shaped {@code [blockFrames, fftSize]}
-	 * @return the locked synthesis phases, in turns wrapped to {@code [-0.5, 0.5)}, shaped
-	 *         {@code [blockFrames, fftSize]}
-	 */
-	default CollectionProducer phaseVocoderLock(Producer<PackedCollection> polarFrames,
-												Producer<PackedCollection> phase) {
-		int fftSize = requireSpectra("phaseVocoderLock", polarFrames).length(1);
-		return phaseVocoderLock(polarFrames, phase, defaultPhaseLockRadius(fftSize), PHASE_LOCK_TOLERANCE);
-	}
-
-	/**
-	 * Returns the default phase-locking radius for a frame size: {@link #PHASE_LOCK_RADIUS}, or the
-	 * frame size itself for frames of fewer bins, since no peak can lie farther away than that.
-	 *
-	 * @param fftSize the frame size; positive
-	 * @return the radius {@link #phaseVocoderLock(Producer, Producer)} uses for that frame size
-	 */
-	static int defaultPhaseLockRadius(int fftSize) {
-		return Math.min(PHASE_LOCK_RADIUS, fftSize);
-	}
-
-	/**
-	 * Applies {@linkplain #phaseVocoderLock(Producer, Producer) identity phase locking} with a given
-	 * search radius and phase-advance tolerance: each bin is locked to the nearest peak at most
-	 * {@code radius} bins away whose phase advance over the analysis hop differs from the bin's by
-	 * less than {@code tolerance} turns.
 	 *
 	 * @param polarFrames the context and target frames in {@linkplain SpectralFeatures#polar polar
 	 *                    form}, shaped {@code [PHASE_VOCODER_CONTEXT + blockFrames, fftSize, 2]}
@@ -475,8 +459,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 
 		// per bin of the target frames: its weight as a peak (zero if it is not one) and its phase advance
 		// magnitudes are never negative, so zeroing the centre of each window leaves the largest neighbour
-		CollectionProducer neighbours = binWindows(magnitude, blockFrames, fftSize, 2)
-				.multiply(cp(PackedCollection.of(1.0, 1.0, 0.0, 1.0, 1.0)));
+		CollectionProducer offCentre = greaterThan(abs(integers(0, 5).subtract(c(2.0))), c(0.5), c(1.0), c(0.0));
+		CollectionProducer neighbours = binWindows(magnitude, blockFrames, fftSize, 2).multiply(offCentre);
 		CollectionProducer loudestNeighbour = max(neighbours.reshape(shape(size, 5)).traverse(1)).reshape(shape(size));
 		double tie = 1.0 / (4.0 * (radius + 1));
 		CollectionProducer peak = greaterThan(magnitude, loudestNeighbour,
@@ -742,14 +726,11 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer chainStart = greaterThan(c(0.5), chainIndex, c(1.0), c(0.0));
 		CollectionProducer start = greaterThan(onset.add(signalStart).add(chainStart), c(0.5), c(1.0), c(0.0));
 
-		CollectionProducer position = integers(0, chain * chain);
-		CollectionProducer row = floor(position.divide(c((double) chain)));
-		CollectionProducer column = position.subtract(row.multiply(c((double) chain)));
-		CollectionProducer include = floor(row.subtract(column).divide(c((double) chain))).add(c(1.0));
-		CollectionProducer startAtColumn = c(shape(chain * chain), start, column);
+		CollectionProducer include = lowerTriangular(chain);
+		CollectionProducer startIndex = repeat(0, chain, chainIndex.multiply(start)).reshape(shape(chain, chain));
 		// include ? column*start : -1, so a row's maximum is the largest start index at or before it
-		CollectionProducer candidate = include.multiply(column.multiply(startAtColumn)).add(include.subtract(c(1.0)));
-		return max(candidate.reshape(shape(chain, chain)).traverse(1)).reshape(shape(chain));
+		CollectionProducer candidate = include.multiply(startIndex).add(include.subtract(c(1.0)));
+		return max(candidate.traverse(1)).reshape(shape(chain));
 	}
 
 	/**
@@ -777,9 +758,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int window = ONSET_HISTORY + 1;
 		int rows = 2 * chain;
 		int size = rows * window;
-		CollectionProducer position = integers(0, size);
-		CollectionProducer row = floor(position.divide(c((double) window)));
-		CollectionProducer k = position.subtract(row.multiply(c((double) window)));
+		CollectionProducer row = integers(0, rows).reshape(shape(rows)).traverse(1).repeat(window).reshape(shape(size));
+		CollectionProducer k = integers(0, window).reshape(shape(window)).repeat(rows).reshape(shape(size));
 		CollectionProducer frame = floor(row.divide(c(2.0)));
 		CollectionProducer kind = row.subtract(frame.multiply(c(2.0)));
 		CollectionProducer transition = greaterThan(frame, c(0.5), frame, c(1.0))

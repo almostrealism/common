@@ -373,33 +373,20 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	}
 
 	/**
-	 * Wraps each angle to the principal interval {@code [-pi, pi)}, the element-wise counterpart of
-	 * {@link #unwrapPhase}: the result differs from the input by a whole number of turns and is the
-	 * smallest such angle in magnitude.
+	 * Wraps each value to the principal interval {@code [-period/2, period/2)} of a period, the
+	 * element-wise counterpart of {@link #unwrapPhase}: the result differs from the input by a whole
+	 * number of periods and is the smallest such value in magnitude. A period of {@code 2*pi} wraps
+	 * angles in radians; a period of one wraps phases measured in turns (cycles), which a
+	 * computation that wraps the same phase many times should prefer on a single-precision backend.
+	 * A single-precision {@code 2*pi} is about {@code 1.7e-7} from the true value, so every wrap in
+	 * radians shifts the phase by that much per turn removed, and a phase wrapped once per frame
+	 * drifts linearly; a period of one is exact, and the remainder it takes is exact.
 	 *
-	 * <p>The angle is read once: the floating-point remainder truncates toward zero, so the first
-	 * remainder of {@code angle + pi} lies in {@code (-2*pi, 2*pi)} and a second remainder, after
-	 * adding a turn, brings it into {@code [0, 2*pi)}. Reading the angle once keeps the expression,
-	 * and every structure built from it, the size of its input however deeply wraps are nested.</p>
-	 *
-	 * @param angle the angles, in radians
-	 * @return a producer for {@code ((angle + pi) mod 2*pi + 2*pi) mod 2*pi - pi}
-	 */
-	default CollectionProducer wrapPhase(Producer<PackedCollection> angle) {
-		return wrapPhase(angle, 2.0 * Math.PI);
-	}
-
-	/**
-	 * Wraps each value to the principal interval {@code [-period/2, period/2)} of a period: the
-	 * result differs from the input by a whole number of periods. With a period of {@code 2*pi} this
-	 * is {@link #wrapPhase(Producer)}; with a period of one it wraps phases measured in turns
-	 * (cycles), which a computation that wraps the same phase many times should prefer on a
-	 * single-precision backend. A single-precision {@code 2*pi} is about {@code 1.7e-7} from the true
-	 * value, so every wrap in radians shifts the phase by that much per turn removed, and a phase
-	 * wrapped once per frame drifts linearly; a period of one is exact, and the remainder it takes
-	 * is exact.
-	 *
-	 * <p>The value is read once (see {@link #wrapPhase(Producer)}).</p>
+	 * <p>The value is read once: the floating-point remainder truncates toward zero, so the first
+	 * remainder of {@code value + period/2} lies in {@code (-period, period)} and a second remainder,
+	 * after adding a period, brings it into {@code [0, period)}. Reading the value once keeps the
+	 * expression, and every structure built from it, the size of its input however deeply wraps are
+	 * nested.</p>
 	 *
 	 * @param value  the values
 	 * @param period the period, positive

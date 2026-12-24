@@ -407,7 +407,7 @@ block-wise stretch runs over a fixed number of frames at a time:
 | `polar(stft(...))` (`SpectralFeatures.polar`) | each bin's magnitude and phase |
 | `phaseVocoderSegments(polarFrames, firstFrame)` | the most recent onset (segment start) of each frame |
 | `phaseVocoderPhase(polarFrames, segments, carry, Ha, Hs)` | the synthesis phases, in turns wrapped to `[-0.5, 0.5)` |
-| `phaseVocoderLock(polarFrames, phase)` | the phases with identity phase locking: each bin keeps its nearest agreeing peak's phase offset |
+| `phaseVocoderLock(polarFrames, phase, radius, tolerance)` | the phases with identity phase locking: each bin keeps its nearest agreeing peak's phase offset |
 | `phaseVocoderSpectra(polarFrames, phase, firstFrame, frameCount)` | the synthesis spectra |
 | `overlapAccumulate(previous, spectra, ...)` / `normalizedOverlap` | the COLA-normalised overlap-add, block by block |
 

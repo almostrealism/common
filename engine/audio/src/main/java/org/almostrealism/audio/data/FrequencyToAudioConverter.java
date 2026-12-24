@@ -216,13 +216,11 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 			details.setFrameCount(outputLength);
 		}
 
-		PackedCollection binPhase = null;
 		PackedCollection output = null;
 
 		try {
-			binPhase = basePhases(fftSize / 2, phaseRandom());
-			CollectionProducer spectra = createComplexSpectra(freqData, binPhase, freqChannels, freqFrames,
-					freqBins, fftSize, hopSize);
+			CollectionProducer spectra = createComplexSpectra(freqData, basePhases(fftSize / 2, phaseRandom()),
+					freqChannels, freqFrames, freqBins, fftSize, hopSize);
 
 			// No analysis window was ever applied, so the overlap-add is normalised by sum(w), not sum(w^2)
 			CollectionProducer reconstructed = istft(spectra,
@@ -243,7 +241,7 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 
 			log("Converted " + freqFrames + " frames to " + outputLength + " samples");
 		} finally {
-			release(binPhase, output);
+			release(output);
 		}
 	}
 
@@ -326,13 +324,13 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 	 * @return the producer of the spectra, shaped (frames, fftSize, 2), each in interleaved
 	 *         format [re0, im0, re1, im1, ...]
 	 */
-	private CollectionProducer createComplexSpectra(PackedCollection freqData, PackedCollection binPhase,
+	private CollectionProducer createComplexSpectra(PackedCollection freqData, CollectionProducer binPhase,
 													int channels, int frames, int bins, int fftSize, int hopSize) {
 		int spread = fftSize / (2 * bins);
 		int synthesisBins = fftSize / 2;
 
 		// The base phase repeated across every frame: basePhase[t][k] = binPhase[k].
-		CollectionProducer basePhase = repeat(frames, traverse(0, cp(binPhase)))
+		CollectionProducer basePhase = repeat(frames, traverse(0, binPhase))
 				.reshape(shape(frames, synthesisBins));
 
 		// Frame number mod N and bin number, each from its own bounded sequence broadcast
@@ -364,20 +362,19 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 	}
 
 	/**
-	 * Draws the base phase of every transform bin, once: a uniform angle in {@code [0, 2*pi)}
-	 * per bin, with the DC bin zeroed so that it stays real. The draw is realized so that
-	 * every frame, and both the cosine and the sine of {@link #createComplexSpectra}, read the
-	 * same angle; a random producer re-drawn by each reader would not.
+	 * Describes the base phase of every transform bin: a uniform angle in {@code [0, 2*pi)}
+	 * per bin, with the DC bin zeroed so that it stays real. A random producer keeps its values
+	 * fixed until it is refreshed, so every frame, and both the cosine and the sine of
+	 * {@link #createComplexSpectra}, read the same angle without the draw being realized first.
 	 *
 	 * @param synthesisBins the number of transform bins below the Nyquist frequency
 	 * @param random        the generator the phases are drawn from
-	 * @return the base phases, shaped {@code (synthesisBins)}, owned by the caller
+	 * @return the producer of the base phases, shaped {@code (synthesisBins)}
 	 */
-	private PackedCollection basePhases(int synthesisBins, Random random) {
+	private CollectionProducer basePhases(int synthesisBins, Random random) {
 		return rand(shape(synthesisBins), random)
 				.multiply(2 * Math.PI)
-				.multiply(greaterThan(integers(0, synthesisBins), c(0.5), c(1.0), c(0.0)))
-				.evaluate();
+				.multiply(greaterThan(integers(0, synthesisBins), c(0.5), c(1.0), c(0.0)));
 	}
 
 	/**
