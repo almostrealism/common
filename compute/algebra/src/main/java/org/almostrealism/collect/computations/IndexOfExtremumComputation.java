@@ -55,9 +55,12 @@ import org.almostrealism.collect.PackedCollection;
  *
  * <p>Each output element locates its group by its own position, never by the kernel index, because
  * when the computation is embedded in a kernel of a different size the kernel index identifies an
- * element of that kernel rather than of this computation. A search for more than one position is
- * never embedded: the slots of an iteration read one another, so every element of the output
- * would repeat the whole search.</p>
+ * element of that kernel rather than of this computation. The search is correct whether or not it
+ * is isolated: embedded, {@link #getValueAt(Expression)} computes each output element on its own,
+ * which for more than one position repeats the whole search of the group for every slot, at a
+ * cost that grows quickly with the size of a group. That cost is why
+ * {@link #isIsolationTarget(ProcessContext)} recommends isolating such a search; the recommendation
+ * is the optimizer's to take or decline, and nothing here depends on it being taken.</p>
  *
  * <p>The only difference between the {@link IndexOfMaxComputation maximum} and the
  * {@link IndexOfMinComputation minimum} is the direction of the comparison that decides a
@@ -160,12 +163,15 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	}
 
 	/**
-	 * Isolates a search for more than one position whenever its output can be reserved, because
-	 * its slots read one another and embedding it would repeat the whole search for every element
-	 * of the output; a search for one position is isolated as its parent decides.
+	 * Recommends isolating a search for more than one position whenever its output can be
+	 * reserved; a search for one position is recommended for isolation as its parent decides.
+	 * The recommendation is about cost, not correctness: the slots of an iteration read one
+	 * another, so the embedded form, {@link #getValueAt(Expression)}, repeats the whole search of
+	 * a group for every element of the output, while an isolated kernel searches each group once.
+	 * Either form produces the same positions, and the optimizer may decline the recommendation.
 	 *
 	 * @param context the {@link ProcessContext} in which the computation will execute
-	 * @return {@code true} if this computation should be isolated
+	 * @return {@code true} if isolating this computation is recommended
 	 */
 	@Override
 	public boolean isIsolationTarget(ProcessContext context) {
