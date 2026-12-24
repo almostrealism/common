@@ -113,7 +113,7 @@ final class BranchQueueEndpoints {
         BranchQueue.Outcome outcome = "withdraw".equals(action)
                 ? queue.withdraw(queueId, requestedBy, reason)
                 : queue.release(queueId, requestedBy, reason);
-        String entry = outcome.entry() == null ? "null" : outcome.entry().toJson(0, null);
+        String entry = outcome.entry() == null ? "null" : outcome.entry().toJson(0, null).toString();
         String json = outcome.error() == null
                 ? "{\"ok\":true,\"entry\":" + entry + "}"
                 : "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(outcome.error()) + "\",\"entry\":"

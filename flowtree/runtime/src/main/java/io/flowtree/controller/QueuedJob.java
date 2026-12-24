@@ -197,9 +197,9 @@ public record QueuedJob(String queueId, long seq, String workstreamId, String re
      * @param position the 1-based position among the branch's waiting entries, or {@code 0} when it no
      *                 longer waits
      * @param behind   the queue id of the entry directly ahead of it, or {@code null} when it is first
-     * @return a JSON object
+     * @return a new JSON object, owned by the caller
      */
-    public String toJson(int position, String behind) {
+    public ObjectNode toJson(int position, String behind) {
         ObjectNode json = JsonFieldExtractor.MAPPER.createObjectNode();
         json.put("queueId", queueId);
         json.put("state", state.name());
@@ -220,6 +220,6 @@ public record QueuedJob(String queueId, long seq, String workstreamId, String re
         json.put("queuedAt", queuedAt == null ? null : queuedAt.toString());
         json.put("changedAt", changedAt == null ? null : changedAt.toString());
         json.put("changedBy", changedBy);
-        return json.toString();
+        return json;
     }
 }

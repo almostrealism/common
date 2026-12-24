@@ -16,7 +16,6 @@
 
 package io.flowtree.api;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
@@ -638,7 +637,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         QueuedJob entry = queue == null ? null : queue.find(queueId);
         if (entry == null) return null;
         List<String> rendered = render(e -> e.queueId().equals(queueId));
-        return rendered.isEmpty() ? entry.toJson(0, null) : rendered.get(0);
+        return rendered.isEmpty() ? entry.toJson(0, null).toString() : rendered.get(0);
     }
 
     /**
@@ -665,7 +664,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                     behind = other.queueId();
                 }
             }
-            rendered.add(entry.toJson(position, behind));
+            rendered.add(entry.toJson(position, behind).toString());
         }
         return rendered;
     }
@@ -820,12 +819,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * @return the response
      */
     private static Response queuedResponse(QueuedJob entry, int position, String behindQueueId) {
-        ObjectNode json;
-        try {
-            json = JsonFieldExtractor.MAPPER.readValue(entry.toJson(position, behindQueueId), ObjectNode.class);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException(e);
-        }
+        ObjectNode json = entry.toJson(position, behindQueueId);
         if (!entry.askedToQueue()) {
             return new SkippedSubmission("Queued behind the work on branch " + entry.branch()
                     + ", which the controller's queue is ordering; it starts when the branch is free (queue entry "
