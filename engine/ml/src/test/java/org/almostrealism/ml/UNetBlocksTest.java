@@ -257,7 +257,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		double[] ones = new double[contextLen];
 		Arrays.fill(ones, 1.0);
 		double[] h = linear(sequence, positions, values(projIn), values(projInBias));
-		h = transformerBlock(h, positions, values(context), contextLen, ones, heads, t);
+		h = transformerBlock(h, positions, values(context), contextLen, ones, heads, LAYER_NORM_EPSILON, t);
 		h = linear(h, positions, values(projOut), values(projOutBias));
 
 		double[] expected = new double[x.length];
@@ -278,6 +278,41 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			Assert.assertTrue("a different context must change the output",
 					maxDifference(actual, changed) > 1e-3);
 		}
+	}
+
+	/**
+	 * The transformer block applies the epsilon it is given to all three of its LayerNorms rather
+	 * than the LayerNorm default, so a checkpoint trained with another epsilon is reproduced. The
+	 * epsilon is large next to the variance of the features, so dropping it changes the output.
+	 */
+	@Test(timeout = 300000)
+	public void transformerBlockAppliesItsLayerNormEpsilon() {
+		Random random = new Random(18);
+		int dim = 4;
+		int seqLen = 3;
+		int contextLen = 2;
+		int contextDim = 5;
+		int heads = 2;
+		double epsilon = 0.5;
+
+		PackedCollection input = gaussian(shape(1, seqLen, dim), random);
+		PackedCollection context = gaussian(shape(1, contextLen, contextDim), random);
+		TransformerWeights t = new TransformerWeights(random, dim, contextDim, 8);
+
+		Block block = crossAttentionTransformerBlock(1, seqLen, contextLen, heads, epsilon,
+				t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
+				t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out, t.cross.outBias,
+				cp(context), null, t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias);
+
+		double[] ones = new double[contextLen];
+		Arrays.fill(ones, 1.0);
+		double[] expected = transformerBlock(values(input), seqLen, values(context), contextLen, ones,
+				heads, epsilon, t);
+		double[] defaultEpsilon = transformerBlock(values(input), seqLen, values(context), contextLen, ones,
+				heads, LAYER_NORM_EPSILON, t);
+		Assert.assertTrue("the epsilon must matter for this input", maxDifference(expected, defaultEpsilon) > 1e-2);
+
+		assertMatches("transformer block epsilon=" + epsilon, expected, run(block, input));
 	}
 
 	/**
@@ -343,19 +378,20 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param contextLen the number of context tokens
 	 * @param mask       one validity value per context token
 	 * @param heads      the number of heads
+	 * @param epsilon    the epsilon of the three LayerNorms
 	 * @param t          the weights
 	 * @return the transformed sequence
 	 */
 	private static double[] transformerBlock(double[] x, int seqLen, double[] context, int contextLen,
-											 double[] mask, int heads, TransformerWeights t) {
+											 double[] mask, int heads, double epsilon, TransformerWeights t) {
 		double[] selfMask = new double[seqLen];
 		Arrays.fill(selfMask, 1.0);
 
-		double[] n = layerNorm(x, seqLen, values(t.norm1Weight), values(t.norm1Bias));
+		double[] n = layerNorm(x, seqLen, values(t.norm1Weight), values(t.norm1Bias), epsilon);
 		double[] h = add(x, attention(n, seqLen, n, seqLen, selfMask, heads, t.self));
-		n = layerNorm(h, seqLen, values(t.norm2Weight), values(t.norm2Bias));
+		n = layerNorm(h, seqLen, values(t.norm2Weight), values(t.norm2Bias), epsilon);
 		h = add(h, attention(n, seqLen, context, contextLen, mask, heads, t.cross));
-		n = layerNorm(h, seqLen, values(t.norm3Weight), values(t.norm3Bias));
+		n = layerNorm(h, seqLen, values(t.norm3Weight), values(t.norm3Bias), epsilon);
 
 		double[] projected = linear(n, seqLen, values(t.ffIn), values(t.ffInBias));
 		int inner = projected.length / seqLen / 2;
@@ -500,13 +536,14 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	/**
 	 * LayerNorm of each row on the host.
 	 *
-	 * @param x      the rows
-	 * @param rows   the number of rows
-	 * @param weight the scale of each feature
-	 * @param bias   the shift of each feature
+	 * @param x       the rows
+	 * @param rows    the number of rows
+	 * @param weight  the scale of each feature
+	 * @param bias    the shift of each feature
+	 * @param epsilon the value added to the variance
 	 * @return the normalized rows
 	 */
-	private static double[] layerNorm(double[] x, int rows, double[] weight, double[] bias) {
+	private static double[] layerNorm(double[] x, int rows, double[] weight, double[] bias, double epsilon) {
 		int dim = x.length / rows;
 		double[] out = new double[x.length];
 		for (int r = 0; r < rows; r++) {
@@ -517,7 +554,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			for (int i = 0; i < dim; i++) variance += Math.pow(x[r * dim + i] - mean, 2);
 			variance /= dim;
 			for (int i = 0; i < dim; i++) {
-				out[r * dim + i] = (x[r * dim + i] - mean) / Math.sqrt(variance + LAYER_NORM_EPSILON)
+				out[r * dim + i] = (x[r * dim + i] - mean) / Math.sqrt(variance + epsilon)
 						* weight[i] + bias[i];
 			}
 		}
