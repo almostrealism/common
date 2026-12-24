@@ -159,7 +159,8 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * <p>
 	 * The {@link WaveDetails} are retrieved from the library synchronously.
 	 * No samples are excluded from children, and other copies of this file's
-	 * sound are not listed among them.
+	 * sound are not listed among them. A file that cannot be analysed gives a
+	 * node without details, which has no children.
 	 *
 	 * @param library the audio library containing the sample
 	 * @param key     the path of the audio file
@@ -201,7 +202,8 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * The exclusion set prevents cycles by excluding parent and sibling samples.
 	 *
 	 * @param library             the audio library containing similar samples
-	 * @param details             the audio sample metadata for this node
+	 * @param details             the audio sample metadata for this node, or {@code null} when
+	 *                            the file could not be analysed
 	 * @param resourcePath        the path to the resource, if it exists
 	 * @param childLimit          maximum number of similar samples to include as children
 	 * @param excludedIdentifiers set of sample identifiers to exclude from children
@@ -277,10 +279,18 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 *       this node and all siblings</li>
 	 * </ol>
 	 * <p>
+	 * A node whose file could not be analysed has no {@link WaveDetails}, and so has
+	 * no children. A node's own file is never one of its children.
+	 * <p>
 	 * This method can be called multiple times to update the children based on
 	 * changes to the library's similarity data.
 	 */
 	protected void refreshChildren() {
+		if (details == null) {
+			this.children = Collections.emptyList();
+			return;
+		}
+
 		Set<String> excluded = excludedIdentifiers == null ? Collections.emptySet() : excludedIdentifiers;
 		Map<String, Double> similarities = library.getNearestSimilarities(details,
 				Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit), excluded);
@@ -288,7 +298,10 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		PathResolver paths = new PathResolver();
 		Set<String> listedPaths = new HashSet<>();
 		List<ListedSound> listedSounds = new ArrayList<>();
-		if (resourcePath != null) listedSounds.add(ListedSound.of(details.getIdentifier(), resourcePath, 1.0));
+		if (resourcePath != null) {
+			listedPaths.add(resourcePath);
+			listedSounds.add(ListedSound.of(details.getIdentifier(), resourcePath, 1.0));
+		}
 
 		List<WaveDetailsNode> nodes = new ArrayList<>();
 		for (Map.Entry<String, Double> entry : similarities.entrySet().stream().sorted(comparator).toList()) {

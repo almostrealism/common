@@ -144,6 +144,45 @@ public class WaveDetailsNodeSameNameTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A node for a file that cannot be analysed has no details, and preparing it
+	 * gives it no children rather than failing.
+	 */
+	@Test(timeout = 120000)
+	public void aFileThatCannotBeAnalysedHasNoChildren() throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("samples"));
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
+		Random random = new Random(5);
+		addSample(samples.resolve("Snare.wav"), audio(random), false, features(random, null));
+
+		WaveDetailsNode node = new WaveDetailsNode(library, null,
+				samples.resolve("Broken.wav").toString(), 20, Collections.emptySet());
+		node.prepareChildren();
+		Assert.assertTrue(node.getChildren().isEmpty());
+	}
+
+	/**
+	 * A node's own file is not one of its children, even when the library still holds
+	 * a record of that path's earlier content, under which the file would otherwise be
+	 * found, and the file can no longer be decoded to compare the two.
+	 */
+	@Test(timeout = 120000)
+	public void aNodesOwnFileIsNotItsChild() throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("samples"));
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
+		Random random = new Random(7);
+		PackedCollection base = features(random, null);
+		String path = addSample(samples.resolve("Tom.wav"), audio(random), false, features(random, base));
+		String near = addSample(samples.resolve("Kick.wav"), audio(random), false, features(random, base));
+		Files.write(Path.of(path), new byte[] { 1, 2, 3 });
+
+		WaveDetailsNode node = new WaveDetailsNode(library, describe("current", features(random, base)),
+				path, 20, Collections.emptySet());
+		node.prepareChildren();
+		Assert.assertEquals(List.of(near), node.getChildren().stream()
+				.map(WaveDetailsNode::getResourcePath).toList());
+	}
+
+	/**
 	 * Writes a mono WAV file of the given samples, optionally with a
 	 * {@code LIST} metadata chunk ahead of its format chunk so that its bytes
 	 * differ from a plain copy while its audio does not, and records details
