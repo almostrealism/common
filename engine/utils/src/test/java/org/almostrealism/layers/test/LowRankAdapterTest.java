@@ -158,6 +158,27 @@ public class LowRankAdapterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Every form is found again by its configuration name and by the optional factors it holds,
+	 * and a name no form has is refused.
+	 */
+	@Test(timeout = 60000)
+	public void typesAreFoundByNameAndFactors() {
+		assertEquals("dora-rows-xs", LowRankAdapter.Type.DORA_ROWS_XS.getName());
+		for (LowRankAdapter.Type type : LowRankAdapter.Type.values()) {
+			assertEquals(type, LowRankAdapter.Type.forName(type.getName()));
+			assertEquals(type, LowRankAdapter.Type.of(type.hasCore(), type.hasRowMagnitude(),
+					type.hasColumnMagnitude()));
+		}
+
+		try {
+			LowRankAdapter.Type.forName("lora-xl");
+			Assert.fail("an unknown adapter type was accepted");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("lora-xl"));
+		}
+	}
+
+	/**
 	 * Adapts the weight and checks the adapted weight, the output of the adapted linear layer for
 	 * the input, and that the base weight is unchanged.
 	 *
