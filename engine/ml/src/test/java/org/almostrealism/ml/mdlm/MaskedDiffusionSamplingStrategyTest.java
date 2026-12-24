@@ -79,6 +79,25 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The smallest noise level must lie strictly between zero and one, and a valid one ends the
+	 * ancestral schedule before the noise removal.
+	 */
+	@Test(timeout = 60000)
+	public void epsilonMustBeInUnitInterval() {
+		for (double eps : new double[] { 0.0, 1.0, -0.1, 1.5, Double.NaN }) {
+			try {
+				new MaskedDiffusionSamplingStrategy(vocabularyConfig(VOCAB, MASK), eps);
+				Assert.fail("epsilon " + eps + " must be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("epsilon"));
+			}
+		}
+
+		double[] ts = new MaskedDiffusionSamplingStrategy(vocabularyConfig(VOCAB, MASK), 0.25).getTimesteps(0, 3);
+		Assert.assertArrayEquals(new double[] { 1.0, 0.625, 0.25, 0.0 }, ts, 1e-12);
+	}
+
+	/**
 	 * The SUBS parameterization: at a masked position, the log-softmax of the logits with the mask
 	 * entry removed; at an unmasked position, zero for its own token and the removed-logit value for
 	 * every other entry.

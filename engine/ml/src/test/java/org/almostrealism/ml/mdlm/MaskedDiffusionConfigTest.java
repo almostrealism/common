@@ -153,6 +153,41 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A configuration with an odd head dimension, a non-positive conditioning width or batch size, or
+	 * a mask index outside the vocabulary is rejected when it is created.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsInvalidSizes() {
+		assertRejected("head dimension", () -> new MaskedDiffusionConfig(12, 11, 6, 6, 2, 2, 4, 1, false));
+		assertRejected("condDim", () -> new MaskedDiffusionConfig(12, 11, 6, 8, 2, 2, 0, 1, false));
+		assertRejected("batchSize", () -> new MaskedDiffusionConfig(12, 11, 6, 8, 2, 2, 4, 0, false));
+		assertRejected("Mask index -1", () -> new MaskedDiffusionConfig(12, -1, 6, 8, 2, 2, 4, 1, false));
+		assertRejected("Mask index 12", () -> new MaskedDiffusionConfig(12, 12, 6, 8, 2, 2, 4, 1, false));
+	}
+
+	/**
+	 * A configuration resized for another sequence length and batch size keeps every architectural
+	 * size, and therefore the weight mapping, while its input and output shapes follow the new sizes.
+	 */
+	@Test(timeout = 60000)
+	public void withSequenceKeepsArchitecture() {
+		MaskedDiffusionConfig resized = tiny.withSequence(10, 3);
+		Assert.assertEquals(10, resized.seqLen);
+		Assert.assertEquals(3, resized.batchSize);
+		Assert.assertEquals(tiny.vocabSize, resized.vocabSize);
+		Assert.assertEquals(tiny.maskIndex, resized.maskIndex);
+		Assert.assertEquals(tiny.dim, resized.dim);
+		Assert.assertEquals(tiny.headCount, resized.headCount);
+		Assert.assertEquals(tiny.layerCount, resized.layerCount);
+		Assert.assertEquals(tiny.condDim, resized.condDim);
+		Assert.assertEquals(tiny.timeConditioning, resized.timeConditioning);
+		Assert.assertEquals(tiny.getWeightShapes(), resized.getWeightShapes());
+		Assert.assertEquals(new TraversalPolicy(3, 10), resized.getInputShape());
+		Assert.assertEquals(new TraversalPolicy(3, 1), resized.getNoiseLevelShape());
+		Assert.assertEquals(new TraversalPolicy(3, 10, 12), resized.getOutputShape());
+	}
+
+	/**
 	 * Asserts that an action throws {@link IllegalArgumentException} with a message naming
 	 * {@code subject}.
 	 *
