@@ -291,6 +291,20 @@ reference script takes `--question` and several `--synthetic-wave`/`--wav` value
 prompts. `SampleQuestion` in `studio/compose` asks a question about one or two audio files from
 the command line.
 
+### 9. MAGI-1 Video Diffusion (in progress)
+
+`org.almostrealism.ml.magi` is the start of a native replication of MAGI-1, an autoregressive
+video diffusion model that denoises consecutive chunks of frames at staggered noise levels.
+`Magi1Config` holds the published 4.5B configuration and the checkpoint key mapping (all 898
+published tensors by name and shape), and `Magi1Denoiser` builds the transformer denoiser as
+blocks over the flattened space-time tokens of a window of chunks. The general pieces it needs
+live where any model can use them: 3-D convolutions and patch embeddings in
+`ConvolutionLayerFeatures`, `RotationFeatures.axialRotaryAngles`,
+`SequenceAttentionFeatures.chunkCausalLogitMask` and the staggered `ChunkDenoisingSchedule`.
+Parity with the published weights is not yet established. The design, the published sources, the
+measurements and the stages that follow are in
+[docs/magi1-video-diffusion.md](docs/magi1-video-diffusion.md).
+
 ## Key Interfaces and Classes
 
 ### StateDictionary
@@ -927,8 +941,8 @@ Other Stable Audio 3 building blocks:
   (with optional adaptive projected guidance); wired into sampling via
   `DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)`.
 - **`DistributionShift`** (`LogSNRShift`, `FluxDistributionShift`, `LogitDistributionShift`) —
-  warps the rectified-flow sampler's uniform timestep schedule so more steps land at the noise
-  levels where structure emerges. Some implementations and configurations shift with the
+  warps the rectified-flow sampler's uniform (or, with a spacing above one, power-spaced)
+  timestep schedule so more steps land at the noise levels where structure emerges. Some implementations and configurations shift with the
   generated sequence length (`isLengthDependent()` reports which); `DistributionShift.identity()`
   and a `FluxDistributionShift` constructed with a single constant `alpha` ignore sequence length
   entirely.

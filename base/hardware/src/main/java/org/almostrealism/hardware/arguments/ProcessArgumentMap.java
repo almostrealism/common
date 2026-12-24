@@ -32,8 +32,10 @@ import org.almostrealism.hardware.mem.RootDelegateProviderSupplier;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
@@ -199,6 +201,12 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 	 * here instead. Used to make instruction reuse safe when argument aggregation is active.
 	 */
 	private Map<ArrayVariable<?>, Producer<?>> directSubstitutions;
+	/**
+	 * Every tree position the traversal of the compiled process visited: each position on a path
+	 * from the root to an argument, and no position beneath one. {@link #putSubstitutions} walks
+	 * only these, so a reusing tree is followed exactly as far as the compiled one was.
+	 */
+	private Set<ProcessTreePositionKey> visited;
 
 	/**
 	 * Creates a copy of an existing argument map, sharing the same position mappings.
@@ -211,6 +219,7 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 		this.positionsForArguments = new HashMap<>(existing.getPositionsForArguments());
 		this.substitutions = new HashMap<>();
 		this.directSubstitutions = new HashMap<>();
+		this.visited = new HashSet<>(existing.visited);
 	}
 
 	/**
@@ -225,6 +234,7 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 		this.positionsForArguments = new HashMap<>();
 		this.substitutions = new HashMap<>();
 		this.directSubstitutions = new HashMap<>();
+		this.visited = new HashSet<>();
 
 		addChildren(new ProcessTreePositionKey(), process);
 	}
@@ -254,15 +264,27 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 	 * Recursively traverses the process tree rooted at {@code process}, recording the
 	 * argument variable matching each subtree position.
 	 *
+	 * <p>The traversal does not descend beneath a node, other than the root, that matches an
+	 * argument: the scope reads such an argument as a whole, and what produced it is evaluated
+	 * by its own scope, so no position beneath it is an argument of this one. Descending would
+	 * visit every path through a shared subgraph, which grows exponentially with the depth of a
+	 * graph whose nodes have several consumers (stacked transformer layers, for example). The
+	 * root matches the scope's own output argument and its inputs lie beneath it, so it is
+	 * always traversed.</p>
+	 *
 	 * @param key Position key representing the current node in the tree
 	 * @param process The process node to process
 	 */
 	protected void addChildren(ProcessTreePositionKey key, Process<?, ?> process) {
+		visited.add(key);
 		ArrayVariable<?> argument = getArgumentForProcess(process);
 
 		if (argument != null) {
 			argumentsByPosition.put(key, argument);
 			positionsForArguments.put(argument, key);
+
+			// Beneath a non-root argument nothing belongs to this scope (see the javadoc)
+			if (key.getPosition().length > 0) return;
 		}
 
 		List<Process<?, ?>> children = children(process);
@@ -396,8 +418,9 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 		}
 
 		List<Process<?, ?>> children = children(process);
-		IntStream.range(0, children.size()).forEach(i ->
-				addProducers(key.append(i), children.get(i)));
+		IntStream.range(0, children.size())
+				.filter(i -> visited.contains(key.append(i)))
+				.forEach(i -> addProducers(key.append(i), children.get(i)));
 	}
 
 	@Override

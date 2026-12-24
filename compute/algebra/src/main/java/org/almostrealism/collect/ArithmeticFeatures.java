@@ -146,7 +146,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 					if (p.length == 0) {
 						return zeros(shape);
 					} else if (p.length == 1) {
-						return CollectionFeatures.getInstance().c(reshape(shape, p[0]));
+						return c(reshape(shape, p[0]));
 					}
 
 					return new CollectionAddComputation(shape, p);
@@ -298,9 +298,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 		OptionalDouble constantB = Algebraic.getConstant(b);
 
 		if (shape(a).getTotalSizeLong() == 1 && Algebraic.isIdentity(1, a)) {
-			return CollectionFeatures.getInstance().c(b).withShortCircuit(shortCircuit);
+			return c(b).withShortCircuit(shortCircuit);
 		} else if (shape(b).getTotalSizeLong() == 1 && Algebraic.isIdentity(1, b)) {
-			return CollectionFeatures.getInstance().c(a).withShortCircuit(shortCircuit);
+			return c(a).withShortCircuit(shortCircuit);
 		} else if (constantA.isPresent() && constantB.isPresent()) {
 			return constant(outputShape(a, b), constantA.getAsDouble() * constantB.getAsDouble());
 		}
@@ -308,10 +308,10 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 		long size = outputShape(a, b).getTotalSizeLong();
 
 		if (constantA.isPresent() && shape(b).getTotalSizeLong() == size) {
-			return CollectionFeatures.getInstance().c(b)
+			return c(b)
 					.multiply(constantA.getAsDouble()).withShortCircuit(shortCircuit);
 		} else if (constantB.isPresent() && shape(a).getTotalSizeLong() == size) {
-			return CollectionFeatures.getInstance().c(a)
+			return c(a)
 					.multiply(constantB.getAsDouble()).withShortCircuit(shortCircuit);
 		}
 
@@ -367,7 +367,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * }</pre>
 	 */
 	default CollectionProducer multiply(double scale, Producer<PackedCollection> a) {
-		return CollectionFeatures.getInstance().c(a).multiply(scale);
+		return c(a).multiply(scale);
 	}
 
 	/**
@@ -416,6 +416,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			// Mathematical optimization: 0 / anything = 0
 			// Returns CollectionZerosComputation for efficiency
 			return zeros(outputShape(a, b));
+		} else if (shape(b).getTotalSizeLong() == 1 && Algebraic.isIdentity(1, b)) {
+			// anything / 1 = anything, as multiply drops a unit factor
+			return c(a);
 		}
 
 		return CollectionFeatures.getInstance().compute((shape, args) ->
@@ -529,7 +532,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			TraversalPolicy shape = shape(exp);
 
 			if (shape.getTotalSizeLong() == 1) {
-				return CollectionFeatures.getInstance().c(base);
+				return c(base);
 			} else {
 				return repeat(shape.getTotalSize(), base).reshape(shape);
 			}

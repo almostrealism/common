@@ -19,6 +19,7 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -453,15 +454,43 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		}
 
 		TraversalPolicy outputShape = shape.traverse(1);
-		return layer("norm", outputShape, outputShape, input -> {
-			CollectionProducer in = c(input).reshape(-1, groups, Math.toIntExact(size / groups));
-			CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
-			out = out.reshape(-1, Math.toIntExact(size)).traverse(1);
+		return layer("norm", outputShape, outputShape,
+				input -> norm(c(input), size, groups, w == null ? null : cp(w), b == null ? null : cp(b), eps)
+						.reshape(outputShape.traverseEach()),
+				prop, setup, requirements);
+	}
 
-			if (w != null) out = out.multiply(perFeature(out, w));
-			if (b != null) out = out.add(perFeature(out, b));
-			return out.reshape(outputShape.traverseEach());
-		}, prop, setup, requirements);
+	/**
+	 * Group-normalizes a computation: the computation the
+	 * {@link #norm(TraversalPolicy, int, int, PackedCollection, PackedCollection, double, boolean,
+	 * ComputeRequirement...) norm layer} applies, and the one implementation of its statistics.
+	 * Every run of {@code size} elements is split into {@code groups} groups; each group is
+	 * centred on its mean and divided by the square root of its variance plus {@code eps}, and
+	 * the run is then scaled by {@code weight} and shifted by {@code bias}.
+	 *
+	 * <p>With one group whose run is the last axis of {@code input} this is LayerNorm; the
+	 * weight and bias are producers, so a checkpoint that stores its scale as an offset from one
+	 * (a zero-centred LayerNorm) passes {@code cp(weight).add(1.0)} and the conversion stays in
+	 * the graph.</p>
+	 *
+	 * @param input  the input, a whole number of runs of {@code size} elements
+	 * @param size   the elements of each run, which is also the number of parameters
+	 * @param groups the normalization groups of each run, a divisor of {@code size}
+	 * @param weight the per-element scale, {@code size} values, or {@code null} for none
+	 * @param bias   the per-element shift, {@code size} values, or {@code null} for none
+	 * @param eps    the constant added to the variance
+	 * @return the normalized input, in the shape of {@code input}
+	 */
+	default CollectionProducer norm(CollectionProducer input, int size, int groups,
+									Producer<PackedCollection> weight, Producer<PackedCollection> bias,
+									double eps) {
+		CollectionProducer in = input.reshape(-1, groups, size / groups);
+		CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
+		out = out.reshape(-1, size).traverse(1);
+
+		if (weight != null) out = out.multiply(perFeature(out, weight));
+		if (bias != null) out = out.add(perFeature(out, bias));
+		return out.reshape(input.getShape());
 	}
 
 	/**
@@ -642,10 +671,10 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 			CollectionProducer out = rows.divide(rows.pow(2.0).mean(2).add(c(epsilon)).sqrt());
 			out = out.reshape(-1, extent).traverse(1);
 
-			out = out.multiply(perFeature(out, weights.flatten()));
+			out = out.multiply(perFeature(out, cp(weights.flatten())));
 
 			if (biases != null) {
-				out = out.add(perFeature(out, biases.flatten()));
+				out = out.add(perFeature(out, cp(biases.flatten())));
 			}
 
 			return out.reshape(shape);
@@ -742,9 +771,9 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		PackedCollection b = bias == null ? null : bias.flatten();
 
 		CollectionProducer in = input.reshape(-1, size).traverse(1);
-		CollectionProducer out = tanh(in.multiply(a.getShape().getTotalSize() == 1 ? cp(a) : perFeature(in, a)));
-		if (w != null) out = out.multiply(perFeature(out, w));
-		if (b != null) out = out.add(perFeature(out, b));
+		CollectionProducer out = tanh(in.multiply(a.getShape().getTotalSize() == 1 ? cp(a) : perFeature(in, cp(a))));
+		if (w != null) out = out.multiply(perFeature(out, cp(w)));
+		if (b != null) out = out.add(perFeature(out, cp(b)));
 
 		return out.reshape(shape);
 	}
@@ -757,13 +786,16 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * {@code r}), which is why each normalization repeats its parameters across the runs explicitly,
 	 * as the dense layer does with its bias.
 	 *
+	 * <p>The parameter is a producer, so a stored parameter ({@code cp(weight)}) and one computed in
+	 * the graph (a zero-centred scale {@code cp(weight).add(1.0)}) are tiled the same way.</p>
+	 *
 	 * @param view      the {@code (runs, size)} view the parameter applies to
 	 * @param parameter the per-feature parameter, {@code size} values
 	 * @return the parameter, repeated for every run, in the shape of {@code view}
 	 */
-	private CollectionProducer perFeature(CollectionProducer view, PackedCollection parameter) {
+	private CollectionProducer perFeature(CollectionProducer view, Producer<PackedCollection> parameter) {
 		TraversalPolicy viewShape = shape(view);
-		return repeat(viewShape.length(0), cp(parameter)).reshape(viewShape);
+		return repeat(viewShape.length(0), parameter).reshape(viewShape);
 	}
 
 	/**

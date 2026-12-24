@@ -297,7 +297,19 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * @return the SiLU {@link CellularLayer}
 	 */
 	default CellularLayer silu(TraversalPolicy shape, ComputeRequirement... requirements) {
-		return layer("silu", shape, shape, input -> multiply(traverseEach(input), sigmoid(traverseEach(input))), requirements);
+		return layer("silu", shape, shape, input -> silu(c(traverseEach(input))), requirements);
+	}
+
+	/**
+	 * The SiLU of every element of a computation, {@code x * sigmoid(x)}: the computation the
+	 * {@link #silu(TraversalPolicy, ComputeRequirement...) layer} applies, for a model that
+	 * composes its activations inline.
+	 *
+	 * @param x the input
+	 * @return the activation, in the shape of {@code x}
+	 */
+	default CollectionProducer silu(CollectionProducer x) {
+		return multiply(x, sigmoid(x));
 	}
 
 	/**
@@ -354,10 +366,19 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * @see #geluErf(ComputeRequirement...)
 	 */
 	default CellularLayer geluErf(TraversalPolicy shape, ComputeRequirement... requirements) {
-		return layer("geluErf", shape, shape, input -> {
-			CollectionProducer x = c(input).traverseEach();
-			return c(0.5).multiply(x).multiply(erf(x.multiply(c(1.0 / Math.sqrt(2.0)))).add(c(1.0)));
-		}, requirements);
+		return layer("geluErf", shape, shape, input -> geluErf(c(input).traverseEach()), requirements);
+	}
+
+	/**
+	 * The exact GELU of every element of a computation, 0.5 * x * (1 + erf(x / sqrt(2))): the
+	 * computation the {@link #geluErf(TraversalPolicy, ComputeRequirement...) layer} applies, for a
+	 * model that composes its activations inline.
+	 *
+	 * @param x the input
+	 * @return the activation, in the shape of {@code x}
+	 */
+	default CollectionProducer geluErf(CollectionProducer x) {
+		return c(0.5).multiply(x).multiply(erf(x.multiply(c(1.0 / Math.sqrt(2.0)))).add(c(1.0)));
 	}
 
 	/**

@@ -20,6 +20,9 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Producer;
+import io.almostrealism.uml.Signature;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
@@ -32,6 +35,7 @@ import org.almostrealism.optimize.ValueTarget;
 import org.almostrealism.stats.DistributionFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -262,6 +266,90 @@ public class LayersTests extends TestSuiteBase implements LayerFeatures, Distrib
 		double[] actualArray = actualOutput.toArray(0, size);
 		for (int i = 0; i < size; i++) {
 			assertEquals(expectedOutput[i], actualArray[i]);
+		}
+	}
+
+	/**
+	 * Adjacent copies of each run are one request with one program: the computation form of
+	 * {@link LayerFeatures#repeatEach(CollectionProducer, int, int)} builds the same computation
+	 * as repeating the runs with {@link CollectionProducer#repeat(int, int)}, and puts the
+	 * {@code n} copies of every run next to each other.
+	 */
+	@Test(timeout = 60000)
+	public void repeatEachIsTheRepeatOfTheRuns() {
+		PackedCollection input = PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+		CollectionProducer each = repeatEach(cp(input), 3, 2);
+		CollectionProducer repeated = cp(input).reshape(shape(2, 3)).repeat(1, 2).reshape(shape(12));
+
+		Assert.assertEquals(repeated.getClass(), each.getClass());
+		Assert.assertNotNull(Signature.of(repeated));
+		Assert.assertEquals(Signature.of(repeated), Signature.of(each));
+		Assert.assertEquals(shape(repeated), shape(each));
+
+		double[] expected = { 1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 4.0, 5.0, 6.0 };
+		double[] actual = each.evaluate().toArray();
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], actual[i]);
+		}
+	}
+
+	/**
+	 * The producer form of {@link LayerFeatures#linear(CollectionProducer, CollectionProducer, Producer)}
+	 * accepts a weight and a bias that are computations of the graph: the weight is stored as an
+	 * offset from one and the bias at half scale, and the result is {@code x @ W^T + b} with the
+	 * converted values. Without a bias the same weight gives {@code x @ W^T} alone.
+	 */
+	@Test(timeout = 60000)
+	public void linearAppliesProducedWeightAndBias() {
+		PackedCollection x = PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		PackedCollection storedWeight = PackedCollection.of(0.0, -1.0, 0.0, -1.0, 1.0, -1.0).reshape(shape(2, 3));
+		PackedCollection halfBias = PackedCollection.of(0.5, -1.0);
+
+		PackedCollection biased = linear(cp(x), cp(storedWeight).add(1.0), cp(halfBias).multiply(2.0)).evaluate();
+		Assert.assertEquals(2, biased.getShape().length(0));
+		Assert.assertEquals(2, biased.getShape().length(1));
+		double[] expected = { 5.0, 2.0, 11.0, 8.0 };
+		double[] actual = biased.toArray();
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], actual[i]);
+		}
+
+		double[] unbiased = linear(cp(x), cp(storedWeight).add(1.0), null).evaluate().toArray();
+		double[] expectedUnbiased = { 4.0, 4.0, 10.0, 10.0 };
+		for (int i = 0; i < expectedUnbiased.length; i++) {
+			assertEquals(expectedUnbiased[i], unbiased[i]);
+		}
+
+		try {
+			linear(cp(x), cp(PackedCollection.of(1.0, 2.0, 3.0, 4.0)).reshape(shape(2, 2)), null);
+			Assert.fail("A weight that does not map three input features must be refused");
+		} catch (IllegalArgumentException expectedFailure) {
+			Assert.assertTrue(expectedFailure.getMessage().contains("3 input features"));
+		}
+	}
+
+	/**
+	 * The computation forms of SiLU and of the exact GELU apply their activation to every element
+	 * of a multi-dimensional input and keep its shape: SiLU against {@code x * sigmoid(x)} on the
+	 * host, and GELU against published values of {@code x * Phi(x)}, including zero and both signs.
+	 */
+	@Test(timeout = 60000)
+	public void activationComputationsMatchReferenceValues() {
+		double[] inputs = { -2.0, -1.0, 0.0, 0.5, 1.0, 2.0 };
+		double[] gelu = { -0.04550026389635842, -0.15865525393145707, 0.0,
+				0.34573123063700656, 0.8413447460685429, 1.9544997361036416 };
+		PackedCollection input = PackedCollection.of(-2.0, -1.0, 0.0, 0.5, 1.0, 2.0).reshape(shape(2, 3));
+
+		PackedCollection silu = silu(cp(input)).evaluate();
+		PackedCollection exact = geluErf(cp(input)).evaluate();
+		assertEquals(input.getShape().getTotalSize(), silu.getShape().getTotalSize());
+		assertEquals(2, exact.getShape().length(0));
+
+		double[] siluValues = silu.toArray();
+		double[] geluValues = exact.toArray();
+		for (int i = 0; i < inputs.length; i++) {
+			assertEquals("silu(" + inputs[i] + ")", inputs[i] / (1.0 + Math.exp(-inputs[i])), siluValues[i], 1e-5);
+			assertEquals("geluErf(" + inputs[i] + ")", gelu[i], geluValues[i], 1e-5);
 		}
 	}
 

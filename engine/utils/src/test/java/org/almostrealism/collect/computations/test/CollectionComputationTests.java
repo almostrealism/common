@@ -26,6 +26,7 @@ import io.almostrealism.relation.Operation;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionQuotientComputation;
 import org.almostrealism.collect.computations.DynamicIndexProjectionProducerComputation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationList;
@@ -53,6 +54,24 @@ public class CollectionComputationTests extends TestSuiteBase {
 			PackedCollection result = integers(10, 100).get().evaluate();
 			assertEquals(14, result.toDouble(4));
 		});
+	}
+
+	/**
+	 * Dividing by a scalar one builds no quotient, as multiplying by one builds no product: the
+	 * result is the dividend's own computation, so {@code floor(i / 1)} over an integer index
+	 * is the index.
+	 */
+	@Test(timeout = 30000)
+	public void divideByOneIsTheDividend() {
+		CollectionProducer index = integers(0, 6);
+		CollectionProducer quotient = index.divide(1.0);
+		Assert.assertFalse(quotient instanceof CollectionQuotientComputation);
+		Assert.assertTrue(index.divide(2.0) instanceof CollectionQuotientComputation);
+
+		PackedCollection result = floor(quotient).evaluate();
+		for (int i = 0; i < 6; i++) {
+			assertEquals(i, result.toDouble(i));
+		}
 	}
 
 	/**

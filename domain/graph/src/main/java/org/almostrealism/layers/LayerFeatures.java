@@ -646,8 +646,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *
 	 * <p>This is the interleaved counterpart of tiling the whole input {@code n} times: the
 	 * copies of one row are adjacent. Grouped-query attention uses it to give every query head
-	 * the key or value row of the KV head that serves it. The duplication is a single
-	 * {@link #gather gather} whose indices are computed by the graph.</p>
+	 * the key or value row of the KV head that serves it. The duplication is
+	 * {@link #repeatEach(CollectionProducer, int, int)}.</p>
 	 *
 	 * @param inputShape   the {@code [rows, size]} input shape
 	 * @param n            the number of consecutive copies of each row
@@ -696,10 +696,29 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					+ " does not hold " + n + " copies of " + inputShape);
 		}
 
-		CollectionProducer index = integers(0, inputSize * n);
-		CollectionProducer sourceRun = floor(floor(index.divide(size)).divide(n));
-		return gather("repeatEach", inputShape, outputShape,
-				sourceRun.multiply(size).add(index.mod(size)), requirements);
+		return layer("repeatEach", inputShape, outputShape,
+				input -> repeatEach(c(input), size, n).reshape(outputShape), requirements);
+	}
+
+	/**
+	 * Duplicates every consecutive run of {@code size} elements of a computation {@code n} times,
+	 * as one computation of the same graph: the computation form of
+	 * {@link #repeatEach(TraversalPolicy, TraversalPolicy, int, int, ComputeRequirement...)},
+	 * which builds its layer from this method. The copies of each run are adjacent:
+	 * {@code output[(r * n + k) * size + i] = input[r * size + i]} for {@code 0 <= k < n}.
+	 *
+	 * <p>The duplication is the framework's repeat primitive over the runs,
+	 * {@code input.reshape(runs, size).repeat(1, n)}, so asking for adjacent copies here and
+	 * asking {@link CollectionProducer#repeat(int, int)} for them builds the same computation.</p>
+	 *
+	 * @param input the input, read flat, holding a whole number of runs
+	 * @param size  the run length
+	 * @param n     the number of consecutive copies of each run
+	 * @return the duplication, flat, of {@code n} times the input's elements
+	 */
+	default CollectionProducer repeatEach(CollectionProducer input, int size, int n) {
+		int inputSize = input.getShape().getTotalSize();
+		return input.reshape(shape(inputSize / size, size)).repeat(1, n).reshape(shape(inputSize * n));
 	}
 
 	/**
@@ -873,6 +892,23 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @return a producer of shape {@code [..., out]}
 	 */
 	default CollectionProducer linear(CollectionProducer x, PackedCollection weight, PackedCollection bias) {
+		return linear(x, cp(weight), bias == null ? null : cp(bias));
+	}
+
+	/**
+	 * The producer-level affine map {@code x @ weight^T + bias} whose weight matrix and bias are
+	 * themselves computations of the graph (a stored weight read in another layout, for example),
+	 * with the same shapes and the same program as
+	 * {@link #linear(CollectionProducer, PackedCollection, PackedCollection)}, which is built
+	 * from it.
+	 *
+	 * @param x      the input, shape {@code [..., in]}
+	 * @param weight the weight matrix, shape {@code [out, in]}
+	 * @param bias   the bias vector, shape {@code [out]}, or {@code null} for none
+	 * @return a producer of shape {@code [..., out]}
+	 */
+	default CollectionProducer linear(CollectionProducer x, CollectionProducer weight,
+									  Producer<PackedCollection> bias) {
 		TraversalPolicy xs = x.getShape();
 		int rank = xs.getDimensions();
 		int in = xs.length(rank - 1);
@@ -884,9 +920,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					" does not map " + in + " input features");
 		}
 
-		CollectionProducer y = matmul(x.reshape(rows, in), cp(weight).reshape(out, in).transpose(1));
+		CollectionProducer y = matmul(x.reshape(rows, in), weight.reshape(out, in).transpose(1));
 		if (bias != null) {
-			y = y.add(cp(bias).reshape(out).repeat(0, rows));
+			y = y.add(c(bias).reshape(out).repeat(0, rows));
 		}
 
 		return y.reshape(xs.replaceDimension(rank - 1, out));
@@ -907,7 +943,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 									  PackedCollection weightIn, PackedCollection biasIn,
 									  PackedCollection weightOut, PackedCollection biasOut) {
 		CollectionProducer hidden = linear(x, weightIn, biasIn);
-		return linear(hidden.multiply(sigmoid(hidden)), weightOut, biasOut);
+		return linear(silu(hidden), weightOut, biasOut);
 	}
 
 	/**

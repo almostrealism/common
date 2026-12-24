@@ -60,6 +60,29 @@ public interface WeightGroup extends CollectionFeatures {
 	PackedCollection require(String key);
 
 	/**
+	 * Returns the weight with the given name read in the given shape, failing when this group
+	 * holds none or when its number of elements differs from the shape's. This is how a model
+	 * reads a weight stored flat or in another layout of the same elements (a checkpoint that
+	 * keeps a {@code (out, in)} matrix as {@code (out * in)}, say) without copying it: the result
+	 * is a view of the stored weight.
+	 *
+	 * @param key   the weight's name within this group
+	 * @param shape the shape to read the weight in
+	 * @return the weight, in {@code shape}
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}, or that
+	 *                                  weight's size differs from {@code shape}'s
+	 */
+	default PackedCollection require(String key, TraversalPolicy shape) {
+		PackedCollection weight = require(key);
+		if (weight.getShape().getTotalSize() != shape.getTotalSize()) {
+			throw new IllegalArgumentException("Weight " + key + " has shape " + weight.getShape()
+					+ ", which cannot be read as " + shape);
+		}
+
+		return weight.reshape(shape);
+	}
+
+	/**
 	 * Returns the weights under one name of this group's hierarchy, as a group of their own whose
 	 * names omit that name and the dot after it.
 	 *
