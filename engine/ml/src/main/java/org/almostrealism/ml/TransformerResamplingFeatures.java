@@ -368,8 +368,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		int depth = config.getDepth();
 		int segLen = block.getOutputShape().length(1);
 
-		int effChunk = config.getWindow() == ResamplingConfig.AttentionWindow.SLIDING ?
-				segLen : config.getEffectiveChunkSize();
+		int effChunk = config.getAttentionLength(segLen);
 		TraversalPolicy segmentedShape = shape(batchSize, segLen, dim);
 		int numChunks = (batchSize * segLen) / effChunk;
 		TraversalPolicy chunkShape = shape(numChunks, effChunk, dim);
@@ -458,8 +457,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		args.put("ff_in", weights.group(key + ".ff.ff.0.proj"));
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
 		args.put("every_position", everyPositionValid(numChunks, chunkLen));
-		args.put("window", config.getWindow() == ResamplingConfig.AttentionWindow.SLIDING
-				? config.getWindowPositions() : chunkLen - 1);
+		args.put("window", config.getAttentionWindow(chunkLen));
 		Function<TraversalPolicy, ? extends Block> gate = config.isSinusoidal(layer)
 				? gated -> loader.buildLayer(program, SINE_GATE_LAYER, gated, new HashMap<>())
 				: silu();

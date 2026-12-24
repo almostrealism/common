@@ -18,6 +18,7 @@ package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
@@ -157,6 +158,36 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 		Assert.assertEquals("gradients wired by the first compilation", 1, captured.size());
 		captured.clear();
 		assertRecordedGradient(model, weights, captured, new Random(62));
+	}
+
+	/**
+	 * Appending a child to a {@link BranchBlock} after a backward pass was built ends that pass, so the
+	 * new child's gradient, arriving first in the next pass, is accepted rather than mistaken for one
+	 * arriving after the earlier pass sent its sum upstream. A gradient that does arrive after the
+	 * main path in the new pass is still rejected.
+	 */
+	@Test(timeout = 60000)
+	public void childAppendedAfterBackwardPassStartsNewPass() {
+		TraversalPolicy shape = shape(SIZE);
+		BranchBlock split = new BranchBlock(shape);
+		split.getBackward().setReceptor(in -> new OperationList());
+
+		try (PackedCollection grad = new PackedCollection(shape)) {
+			SequentialBlock first = split.append(new SequentialBlock(shape));
+			first.getBackward().push(cp(grad));
+			split.getBackward().push(cp(grad));
+
+			SequentialBlock second = split.append(new SequentialBlock(shape));
+			second.getBackward().push(cp(grad));
+			split.getBackward().push(cp(grad));
+
+			IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
+					() -> first.getBackward().push(cp(grad)));
+			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("branch 0 of"));
+			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("arrives last"));
+		} finally {
+			split.destroy();
+		}
 	}
 
 	/**

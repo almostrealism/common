@@ -275,6 +275,30 @@ public class ResamplingConfig {
 	}
 
 	/**
+	 * The length of the sequence each attention batch element covers, for a segmented sequence of the
+	 * given length: the {@link #getEffectiveChunkSize() effective chunk} for chunked attention, and the
+	 * whole segmented sequence for sliding-window attention, which does not fold it into chunks.
+	 *
+	 * @param segmentedLength the length of each batch entry's segmented sequence
+	 * @return the attention sequence length
+	 */
+	public int getAttentionLength(int segmentedLength) {
+		return window == AttentionWindow.SLIDING ? segmentedLength : getEffectiveChunkSize();
+	}
+
+	/**
+	 * How many positions before and after its own each position attends to, within an attention batch
+	 * element of the given length: {@link #getWindowPositions()} for sliding-window attention, and for
+	 * chunked attention a window spanning the element ({@code attentionLength - 1}), which masks nothing.
+	 *
+	 * @param attentionLength the attention sequence length ({@link #getAttentionLength(int)})
+	 * @return the window on each side, in positions
+	 */
+	public int getAttentionWindow(int attentionLength) {
+		return window == AttentionWindow.SLIDING ? getWindowPositions() : attentionLength - 1;
+	}
+
+	/**
 	 * Whether a transformer layer gates its feed-forward with {@code sin(pi x)}, as the reference's
 	 * {@code (transformer_depth - i) < sinusoidal_blocks} selects it: the last
 	 * {@code sinusoidalBlocks - 1} layers (layers 5 to 11 of a depth of 12 with eight).
@@ -341,7 +365,8 @@ public class ResamplingConfig {
 
 	/**
 	 * The attention chunk size measured in segmented space (one chunk spans
-	 * {@code chunkSize / stride} segments).
+	 * {@code chunkSize / stride} segments). This is the attention length of chunked attention; the
+	 * attention length of any configuration is {@link #getAttentionLength(int)}.
 	 *
 	 * @return {@code chunkSize + chunkSize / stride}
 	 */

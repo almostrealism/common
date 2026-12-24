@@ -215,7 +215,7 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		Weights w = new Weights();
 
 		try {
-			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS,
+			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 					w.toQkv5, w.toOut,
 					w.qNormWeight, w.qNormBias, null, null,
 					w.invFreq, lambda(0.0), ProjectionFactory.dense(),
@@ -226,7 +226,7 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		}
 
 		try {
-			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS,
+			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 					w.toQkv5, w.toOut,
 					null, null, w.kNormWeight, w.kNormBias,
 					w.invFreq, lambda(0.0), ProjectionFactory.dense(),

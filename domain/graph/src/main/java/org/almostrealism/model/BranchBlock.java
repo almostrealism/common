@@ -256,17 +256,16 @@ public class BranchBlock implements Block, Learning, Tracking {
 	/**
 	 * Notes that the backward pass being built has reached the given child, and rejects the child when
 	 * the sum it belongs to has already been sent upstream. A child that contributes again starts
-	 * another backward pass, as when the model is compiled a second time.
+	 * another backward pass, as when the model is compiled a second time; so does
+	 * {@link #append(Block) appending} a child (see {@link #startBackwardPass()}).
 	 *
 	 * @param child the child whose gradient has arrived
 	 * @throws IllegalStateException if the main path's gradient arrived before this one
 	 */
 	private void recordContribution(Block child) {
-		// TODO(review): released latches across passes; a child appended after a compile can be rejected falsely
 		if (!contributors.add(child)) {
-			contributors.clear();
+			startBackwardPass();
 			contributors.add(child);
-			released = false;
 		}
 
 		if (released) {
@@ -277,12 +276,23 @@ public class BranchBlock implements Block, Learning, Tracking {
 	}
 
 	/**
+	 * Forgets the contributions and the release of the backward pass built so far, so that the next
+	 * gradient to arrive is treated as the first of a new pass.
+	 */
+	private void startBackwardPass() {
+		contributors.clear();
+		released = false;
+	}
+
+	/**
 	 * Appends a child block to this branch.
 	 *
 	 * <p>The child's backward cell is wired to push its gradient into the shared
 	 * {@link #aggregator} for accumulation, which must happen before the main path's gradient
-	 * arrives (see {@link #recordContribution}). If this branch already holds a {@link ParameterUpdate}
-	 * and the child implements {@link Learning}, the child receives it too.</p>
+	 * arrives (see {@link #recordContribution}). Appending changes the structure of the branch,
+	 * so any backward pass built before it is over and the next one starts afresh. If this branch
+	 * already holds a {@link ParameterUpdate} and the child implements {@link Learning}, the child
+	 * receives it too.</p>
 	 *
 	 * @param <T> the concrete type of the child block
 	 * @param l   the child to append
@@ -290,6 +300,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 */
 	public <T extends Block> T append(T l) {
 		children.add(l);
+		startBackwardPass();
 		l.getBackward().setReceptor(input -> {
 			recordContribution(l);
 			return aggregator.push(input);

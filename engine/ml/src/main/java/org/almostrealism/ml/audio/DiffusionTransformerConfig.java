@@ -21,7 +21,9 @@ import org.almostrealism.ml.AdaptiveLayerNormFeatures;
 import org.almostrealism.ml.AttentionVariant;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * The complete architectural configuration of a {@link DiffusionTransformer}: the tensor
@@ -41,6 +43,88 @@ import java.util.Map;
  * </pre>
  */
 public final class DiffusionTransformerConfig {
+
+	/** Prefix of the key of every parameter the released checkpoints hold for the transformer. */
+	static final String KEY_ROOT = "model.model.";
+
+	/** Prefix of the keys of the transformer stack's parameters. */
+	static final String TRANSFORMER_KEY = KEY_ROOT + "transformer.";
+
+	/** Keys of the timestep-embedding MLP: first weight and bias, then second weight and bias. */
+	static final List<String> TIMESTEP_EMBED_KEYS = mlpKeys(KEY_ROOT + "to_timestep_embed.", true);
+
+	/** Key of the learned timestep Fourier frequency matrix ({@link TimestepEncoding#LEARNED}). */
+	static final String TIMESTEP_FEATURES_KEY = KEY_ROOT + "timestep_features.weight";
+
+	/** Keys of the cross-attention conditioning MLP's two weights, which have no biases. */
+	static final List<String> COND_EMBED_KEYS = mlpKeys(KEY_ROOT + "to_cond_embed.", false);
+
+	/** Keys of the global conditioning MLP's two weights, which have no biases. */
+	static final List<String> GLOBAL_EMBED_KEYS = mlpKeys(KEY_ROOT + "to_global_embed.", false);
+
+	/** Keys of the adaLN global conditioning embedder ({@link ConditioningMode#ADALN}), with biases. */
+	static final List<String> GLOBAL_COND_EMBEDDER_KEYS = mlpKeys(TRANSFORMER_KEY + "global_cond_embedder.", true);
+
+	/** Key of the input convolution. */
+	static final String PREPROCESS_CONV_KEY = KEY_ROOT + "preprocess_conv.weight";
+
+	/** Key of the input projection into the transformer width. */
+	static final String PROJECT_IN_KEY = TRANSFORMER_KEY + "project_in.weight";
+
+	/** Key of the learned memory tokens. */
+	static final String MEMORY_TOKENS_KEY = TRANSFORMER_KEY + "memory_tokens";
+
+	/** Key of the rotary inverse frequencies. */
+	static final String ROTARY_INV_FREQ_KEY = TRANSFORMER_KEY + "rotary_pos_emb.inv_freq";
+
+	/** Key of the output projection out of the transformer width. */
+	static final String PROJECT_OUT_KEY = TRANSFORMER_KEY + "project_out.weight";
+
+	/** Key of the output convolution. */
+	static final String POSTPROCESS_CONV_KEY = KEY_ROOT + "postprocess_conv.weight";
+
+	/** Name, within a block, of the normalization before the self-attention. */
+	static final String PRE_NORM = "pre_norm";
+
+	/** Name, within a block, of the self-attention module, ending in a dot. */
+	static final String SELF_ATTN = "self_attn.";
+
+	/** Name, within a block, of the normalization before the cross-attention. */
+	static final String CROSS_ATTEND_NORM = "cross_attend_norm";
+
+	/** Name, within a block, of the cross-attention module, ending in a dot. */
+	static final String CROSS_ATTN = "cross_attn.";
+
+	/** Name, within a block, of the normalization before the feed-forward. */
+	static final String FF_NORM = "ff_norm";
+
+	/** Name, within an attention module, of the fused self-attention projection. */
+	static final String TO_QKV = "to_qkv.weight";
+
+	/** Name, within an attention module, of the cross-attention query projection. */
+	static final String TO_Q = "to_q.weight";
+
+	/** Name, within an attention module, of the cross-attention context projection. */
+	static final String TO_KV = "to_kv.weight";
+
+	/** Name, within an attention module, of the output projection. */
+	static final String TO_OUT = "to_out.weight";
+
+	/** Name, within an attention module, of the query normalization. */
+	static final String Q_NORM = "q_norm";
+
+	/** Name, within an attention module, of the key normalization. */
+	static final String K_NORM = "k_norm";
+
+	/** Names, within a block, of the feed-forward's input weight and bias, then output weight and bias. */
+	static final List<String> FF_KEYS =
+			List.of("ff.ff.0.proj.weight", "ff.ff.0.proj.bias", "ff.ff.2.weight", "ff.ff.2.bias");
+
+	/** Name, within a block, of the adaLN scale/shift/gate parameter ({@link ConditioningMode#ADALN}). */
+	static final String SCALE_SHIFT_GATE = "to_scale_shift_gate";
+
+	/** Names, within a block, of the local conditioning MLP's weights and biases. */
+	static final List<String> LOCAL_EMBED_KEYS = mlpKeys("to_local_embed.", true);
 
 	/** Number of latent channels in and out. */
 	private final int ioChannels;
@@ -435,73 +519,158 @@ public final class DiffusionTransformerConfig {
 		int dimHead = embedDim / numHeads;
 		boolean crossAttention = condTokenDim > 0 && condSeqLen > 0;
 		int modulation = AdaptiveLayerNormFeatures.MODULATION_COMPONENTS * dim;
-		String root = "model.model.";
-		String transformer = root + "transformer.";
 
 		Map<String, int[]> shapes = new LinkedHashMap<>();
-		shapes.put(root + "to_timestep_embed.0.weight", new int[] {dim, DiffusionTransformer.TIMESTEP_FEATURE_DIM});
-		shapes.put(root + "to_timestep_embed.0.bias", new int[] {dim});
-		shapes.put(root + "to_timestep_embed.2.weight", new int[] {dim, dim});
-		shapes.put(root + "to_timestep_embed.2.bias", new int[] {dim});
+		putMlp(shapes, TIMESTEP_EMBED_KEYS, DiffusionTransformer.TIMESTEP_FEATURE_DIM, dim, dim);
 		if (timestepEncoding == TimestepEncoding.LEARNED) {
-			shapes.put(root + "timestep_features.weight", new int[] {DiffusionTransformer.TIMESTEP_FEATURE_DIM / 2, 1});
+			shapes.put(TIMESTEP_FEATURES_KEY, new int[] {DiffusionTransformer.TIMESTEP_FEATURE_DIM / 2, 1});
 		}
 		if (crossAttention) {
-			shapes.put(root + "to_cond_embed.0.weight", new int[] {dim, condTokenDim});
-			shapes.put(root + "to_cond_embed.2.weight", new int[] {dim, dim});
+			putMlp(shapes, COND_EMBED_KEYS, condTokenDim, dim, dim);
 		}
 		if (globalCondDim > 0) {
-			shapes.put(root + "to_global_embed.0.weight", new int[] {dim, globalCondDim});
-			shapes.put(root + "to_global_embed.2.weight", new int[] {dim, dim});
+			putMlp(shapes, GLOBAL_EMBED_KEYS, globalCondDim, dim, dim);
 		}
-		shapes.put(root + "preprocess_conv.weight", new int[] {ioChannels, ioChannels, 1});
-		shapes.put(transformer + "project_in.weight", new int[] {dim, ioChannels * patchSize});
+		shapes.put(PREPROCESS_CONV_KEY, new int[] {ioChannels, ioChannels, 1});
+		shapes.put(PROJECT_IN_KEY, new int[] {dim, ioChannels * patchSize});
 		if (numMemoryTokens > 0) {
-			shapes.put(transformer + "memory_tokens", new int[] {numMemoryTokens, dim});
+			shapes.put(MEMORY_TOKENS_KEY, new int[] {numMemoryTokens, dim});
 		}
-		shapes.put(transformer + "rotary_pos_emb.inv_freq", new int[] {dimHead / 4});
+		shapes.put(ROTARY_INV_FREQ_KEY, new int[] {dimHead / 4});
 		if (conditioningMode == ConditioningMode.ADALN) {
-			shapes.put(transformer + "global_cond_embedder.0.weight", new int[] {dim, dim});
-			shapes.put(transformer + "global_cond_embedder.0.bias", new int[] {dim});
-			shapes.put(transformer + "global_cond_embedder.2.weight", new int[] {modulation, dim});
-			shapes.put(transformer + "global_cond_embedder.2.bias", new int[] {modulation});
+			putMlp(shapes, GLOBAL_COND_EMBEDDER_KEYS, dim, dim, modulation);
 		}
 
 		for (int i = 0; i < depth; i++) {
-			String layer = transformer + "layers." + i + ".";
-			putNorm(shapes, layer + "pre_norm");
-			shapes.put(layer + "self_attn.to_qkv.weight",
+			putNorm(shapes, layerKey(i, PRE_NORM));
+			shapes.put(layerKey(i, SELF_ATTN + TO_QKV),
 					new int[] {attentionVariant.getSelfAttentionSections() * dim, dim});
-			shapes.put(layer + "self_attn.to_out.weight", new int[] {dim, dim});
-			putQueryKeyNorms(shapes, layer + "self_attn.");
+			shapes.put(layerKey(i, SELF_ATTN + TO_OUT), new int[] {dim, dim});
+			putQueryKeyNorms(shapes, layerKey(i, SELF_ATTN));
 			if (crossAttention) {
-				putNorm(shapes, layer + "cross_attend_norm");
-				shapes.put(layer + "cross_attn.to_q.weight",
+				putNorm(shapes, layerKey(i, CROSS_ATTEND_NORM));
+				shapes.put(layerKey(i, CROSS_ATTN + TO_Q),
 						new int[] {attentionVariant.getCrossQuerySections() * dim, dim});
-				shapes.put(layer + "cross_attn.to_kv.weight",
+				shapes.put(layerKey(i, CROSS_ATTN + TO_KV),
 						new int[] {attentionVariant.getCrossContextSections() * dim, dim});
-				shapes.put(layer + "cross_attn.to_out.weight", new int[] {dim, dim});
-				putQueryKeyNorms(shapes, layer + "cross_attn.");
+				shapes.put(layerKey(i, CROSS_ATTN + TO_OUT), new int[] {dim, dim});
+				putQueryKeyNorms(shapes, layerKey(i, CROSS_ATTN));
 			}
-			putNorm(shapes, layer + "ff_norm");
-			shapes.put(layer + "ff.ff.0.proj.weight", new int[] {8 * dim, dim});
-			shapes.put(layer + "ff.ff.0.proj.bias", new int[] {8 * dim});
-			shapes.put(layer + "ff.ff.2.weight", new int[] {dim, 4 * dim});
-			shapes.put(layer + "ff.ff.2.bias", new int[] {dim});
+			putNorm(shapes, layerKey(i, FF_NORM));
+			shapes.put(layerKey(i, FF_KEYS.get(0)), new int[] {8 * dim, dim});
+			shapes.put(layerKey(i, FF_KEYS.get(1)), new int[] {8 * dim});
+			shapes.put(layerKey(i, FF_KEYS.get(2)), new int[] {dim, 4 * dim});
+			shapes.put(layerKey(i, FF_KEYS.get(3)), new int[] {dim});
 			if (conditioningMode == ConditioningMode.ADALN) {
-				shapes.put(layer + "to_scale_shift_gate", new int[] {modulation});
+				shapes.put(layerKey(i, SCALE_SHIFT_GATE), new int[] {modulation});
 			}
 			if (localAddCondDim > 0) {
-				shapes.put(layer + "to_local_embed.0.weight", new int[] {dim, localAddCondDim});
-				shapes.put(layer + "to_local_embed.0.bias", new int[] {dim});
-				shapes.put(layer + "to_local_embed.2.weight", new int[] {dim, dim});
-				shapes.put(layer + "to_local_embed.2.bias", new int[] {dim});
+				putMlp(shapes, layerKeys(i, LOCAL_EMBED_KEYS), localAddCondDim, dim, dim);
 			}
 		}
 
-		shapes.put(transformer + "project_out.weight", new int[] {ioChannels * patchSize, dim});
-		shapes.put(root + "postprocess_conv.weight", new int[] {ioChannels, ioChannels, 1});
+		shapes.put(PROJECT_OUT_KEY, new int[] {ioChannels * patchSize, dim});
+		shapes.put(POSTPROCESS_CONV_KEY, new int[] {ioChannels, ioChannels, 1});
 		return shapes;
+	}
+
+	/**
+	 * The key of a parameter of one transformer block.
+	 *
+	 * @param layer the block index
+	 * @param name  the parameter's name within the block, such as {@link #PRE_NORM} or
+	 *              {@code SELF_ATTN + TO_QKV}
+	 * @return the checkpoint key
+	 */
+	static String layerKey(int layer, String name) {
+		return TRANSFORMER_KEY + "layers." + layer + "." + name;
+	}
+
+	/**
+	 * The keys of several parameters of one transformer block, in the order of their names.
+	 *
+	 * @param layer the block index
+	 * @param names the parameters' names within the block
+	 * @return the checkpoint keys
+	 */
+	static List<String> layerKeys(int layer, List<String> names) {
+		return names.stream().map(name -> layerKey(layer, name)).collect(Collectors.toUnmodifiableList());
+	}
+
+	/**
+	 * The key of the scale ({@code gamma}) of a block normalization, which every normalization family
+	 * carries.
+	 *
+	 * @param prefix the key of the normalization module
+	 * @return the key of its scale
+	 */
+	String normScaleKey(String prefix) {
+		return prefix + ".gamma";
+	}
+
+	/**
+	 * The key of the shift ({@code beta}) of a block normalization, which only layer normalization
+	 * carries.
+	 *
+	 * @param prefix the key of the normalization module
+	 * @return the key of its shift, or {@code null} under RMS normalization
+	 */
+	String normShiftKey(String prefix) {
+		return normalization == NormalizationType.RMS ? null : prefix + ".beta";
+	}
+
+	/**
+	 * The key of the scale of a query/key normalization, which the RMS normalization module stores
+	 * as {@code gamma} and the layer normalization module as {@code weight}.
+	 *
+	 * @param prefix the key of the normalization module
+	 * @return the key of its scale
+	 */
+	String queryKeyNormScaleKey(String prefix) {
+		return prefix + (normalization == NormalizationType.RMS ? ".gamma" : ".weight");
+	}
+
+	/**
+	 * The key of the shift of a query/key normalization, which only the layer normalization module
+	 * carries, as {@code bias}.
+	 *
+	 * @param prefix the key of the normalization module
+	 * @return the key of its shift, or {@code null} under RMS normalization
+	 */
+	String queryKeyNormShiftKey(String prefix) {
+		return normalization == NormalizationType.RMS ? null : prefix + ".bias";
+	}
+
+	/**
+	 * Adds the parameters of a two-layer MLP to a shape map: its first weight {@code [hidden, in]}, then
+	 * its second weight {@code [out, hidden]}, each followed by its bias when {@code keys} names one.
+	 *
+	 * @param shapes the map to add to
+	 * @param keys   the MLP's keys as {@link #mlpKeys} lists them
+	 * @param in     input features
+	 * @param hidden hidden features
+	 * @param out    output features
+	 */
+	private static void putMlp(Map<String, int[]> shapes, List<String> keys, int in, int hidden, int out) {
+		boolean biases = keys.size() == 4;
+		shapes.put(keys.get(0), new int[] {hidden, in});
+		if (biases) shapes.put(keys.get(1), new int[] {hidden});
+		shapes.put(keys.get(biases ? 2 : 1), new int[] {out, hidden});
+		if (biases) shapes.put(keys.get(3), new int[] {out});
+	}
+
+	/**
+	 * The keys of a two-layer MLP module whose layers sit at indices 0 and 2 (index 1 being its
+	 * activation): the first weight and, with {@code biases}, its bias, then the second weight and bias.
+	 *
+	 * @param prefix the key of the module, ending in a dot
+	 * @param biases whether the layers carry biases
+	 * @return the keys
+	 */
+	private static List<String> mlpKeys(String prefix, boolean biases) {
+		return biases
+				? List.of(prefix + "0.weight", prefix + "0.bias", prefix + "2.weight", prefix + "2.bias")
+				: List.of(prefix + "0.weight", prefix + "2.weight");
 	}
 
 	/**
@@ -513,9 +682,10 @@ public final class DiffusionTransformerConfig {
 	 * @param prefix the key prefix of the normalization module
 	 */
 	private void putNorm(Map<String, int[]> shapes, String prefix) {
-		shapes.put(prefix + ".gamma", new int[] {embedDim});
-		if (normalization != NormalizationType.RMS) {
-			shapes.put(prefix + ".beta", new int[] {embedDim});
+		shapes.put(normScaleKey(prefix), new int[] {embedDim});
+		String shift = normShiftKey(prefix);
+		if (shift != null) {
+			shapes.put(shift, new int[] {embedDim});
 		}
 	}
 
@@ -529,12 +699,11 @@ public final class DiffusionTransformerConfig {
 	 */
 	private void putQueryKeyNorms(Map<String, int[]> shapes, String prefix) {
 		int dimHead = embedDim / numHeads;
-		for (String norm : new String[] {"q_norm", "k_norm"}) {
-			if (normalization == NormalizationType.RMS) {
-				shapes.put(prefix + norm + ".gamma", new int[] {dimHead});
-			} else {
-				shapes.put(prefix + norm + ".weight", new int[] {dimHead});
-				shapes.put(prefix + norm + ".bias", new int[] {dimHead});
+		for (String norm : List.of(Q_NORM, K_NORM)) {
+			shapes.put(queryKeyNormScaleKey(prefix + norm), new int[] {dimHead});
+			String shift = queryKeyNormShiftKey(prefix + norm);
+			if (shift != null) {
+				shapes.put(shift, new int[] {dimHead});
 			}
 		}
 	}

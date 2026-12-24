@@ -241,12 +241,34 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 */
 	public Map<String, int[]> weightShapes() {
 		Map<String, int[]> shapes = new LinkedHashMap<>(encoderConfig.weightShapes(ENCODER_RESAMPLING));
-		shapes.put(ENCODER_PROJECTION + ".weight", new int[] {latentDim, encoderConfig.getOutChannels()});
-		shapes.put(ENCODER_PROJECTION + ".bias", new int[] {latentDim});
-		shapes.put(DECODER_PROJECTION + ".weight", new int[] {decoderConfig.getInChannels(), latentDim});
-		shapes.put(DECODER_PROJECTION + ".bias", new int[] {decoderConfig.getInChannels()});
+		int[] encoderProjection = encoderProjectionShape();
+		shapes.put(ENCODER_PROJECTION + ".weight", encoderProjection);
+		shapes.put(ENCODER_PROJECTION + ".bias", new int[] {encoderProjection[0]});
+		int[] decoderProjection = decoderProjectionShape();
+		shapes.put(DECODER_PROJECTION + ".weight", decoderProjection);
+		shapes.put(DECODER_PROJECTION + ".bias", new int[] {decoderProjection[0]});
 		shapes.putAll(decoderConfig.weightShapes(DECODER_RESAMPLING));
 		return shapes;
+	}
+
+	/**
+	 * The weight shape of the encoder's latent projection, from the encoder's output channels to the
+	 * latent: {@code [latentDim, encoderOutChannels]}.
+	 *
+	 * @return the weight shape
+	 */
+	private int[] encoderProjectionShape() {
+		return new int[] {latentDim, encoderConfig.getOutChannels()};
+	}
+
+	/**
+	 * The weight shape of the decoder's latent projection, from the latent to the decoder's input
+	 * channels: {@code [decoderInChannels, latentDim]}.
+	 *
+	 * @return the weight shape
+	 */
+	private int[] decoderProjectionShape() {
+		return new int[] {decoderConfig.getInChannels(), latentDim};
 	}
 
 	/**
@@ -355,7 +377,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("samples", samples);
 		args.put("patch_size", pretransform.getPatchSize());
 		args.put("resampling", transformerResamplingBlock(batchSize, frames, encoderConfig, weights, ENCODER_RESAMPLING));
-		args.put("projection", latentProjection(ENCODER_PROJECTION));
+		args.put("projection", latentProjection(ENCODER_PROJECTION, encoderProjectionShape()));
 		args.put("bottleneck", bottleneck.bottleneck(batchSize, latentLen));
 		return buildStages("same_encoder", ENCODER_PROJECTION, shape(batchSize, getChannels(), samples), args);
 	}
@@ -388,25 +410,25 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("frames", frames);
 		args.put("patch_size", pretransform.getPatchSize());
 		args.put("bottleneck_decode", bottleneck.decode(batchSize, latentLen));
-		args.put("projection", latentProjection(DECODER_PROJECTION));
+		args.put("projection", latentProjection(DECODER_PROJECTION, decoderProjectionShape()));
 		args.put("resampling", transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, DECODER_RESAMPLING));
 		return buildStages("same_decoder", DECODER_PROJECTION, shape(batchSize, latentDim, latentLen), args);
 	}
 
 	/**
 	 * The weights of a per-frame latent projection: the group under {@code key}, holding
-	 * {@code weight} and, when the checkpoint stores one, {@code bias}, at the shapes
-	 * {@link #weightShapes()} gives them. The projection itself is the {@code channel_projection} layer
+	 * {@code weight} of the given shape and, when the checkpoint stores one, {@code bias}, as
+	 * {@link #weightShapes()} lists them. The projection itself is the {@code channel_projection} layer
 	 * that {@value #AUTOENCODER_ASSET} calls; this method only rejects a weight of the wrong size, which
 	 * the dense projection would otherwise read with the wrong extents.
 	 *
-	 * @param key weight key prefix
+	 * @param key      weight key prefix
+	 * @param expected the weight shape, {@code [out, in]}
 	 * @return the projection's group of weights
 	 * @throws IllegalArgumentException if {@code key.weight} is missing or does not hold the values of
-	 *                                  its shape in {@link #weightShapes()}
+	 *                                  {@code expected}
 	 */
-	private WeightGroup latentProjection(String key) {
-		int[] expected = weightShapes().get(key + ".weight");
+	private WeightGroup latentProjection(String key, int[] expected) {
 		PackedCollection weight = weights.get(key + ".weight");
 		if (weight == null || weight.getShape().getTotalSize() != shape(expected).getTotalSize()) {
 			throw new IllegalArgumentException(key + ".weight must have shape " + Arrays.toString(expected));

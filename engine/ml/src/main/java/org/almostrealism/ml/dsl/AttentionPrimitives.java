@@ -192,12 +192,12 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 				throw new PdslParseException("sequence_window_mask() expects a [batch, heads, queries, keys]"
 						+ " score shape, got " + scoresShape);
 			}
-			if (Algebraic.isZero(windowLogitMask(scoresShape, left, right))) {
+			CollectionProducer mask = windowLogitMask(scoresShape, left, right);
+			if (Algebraic.isZero(mask)) {
 				return passThrough(scoresShape);
 			}
 
-			return layer("windowMask", scoresShape, scoresShape,
-					logits -> add(c(logits), windowLogitMask(scoresShape, left, right)));
+			return layer("windowMask", scoresShape, scoresShape, logits -> add(c(logits), mask));
 		};
 	}
 

@@ -477,8 +477,8 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	/**
 	 * Builds the self-attention of a variant and runs it once: through {@link #selfAttention} when
 	 * {@code lambda} is {@code null}, and otherwise, since the paired variant's own lambda is one,
-	 * through the section-taking {@link #differentialSequenceAttention} with the paired sections
-	 * ({@link #PAIRED_DIFFERENTIAL_SECTIONS}) and the given lambda.
+	 * through {@link #differentialSequenceAttention} with the paired variant's sections and the given
+	 * lambda.
 	 *
 	 * @param heads   the number of heads
 	 * @param seqLen  the sequence length
@@ -501,7 +501,7 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 			model.add(selfAttention(BATCH, seqLen, dim, heads, variant, qkv, out, qNorm, null, kNorm, null,
 					invFreq, null, ProjectionFactory.dense(), NormalizationType.RMS, null, false));
 		} else {
-			model.add(differentialSequenceAttention(BATCH, seqLen, dim, heads, PAIRED_DIFFERENTIAL_SECTIONS,
+			model.add(differentialSequenceAttention(BATCH, seqLen, dim, heads, AttentionVariant.PAIRED_DIFFERENTIAL,
 					qkv, out, qNorm, null, kNorm, null, invFreq, lambda,
 					ProjectionFactory.dense(), NormalizationType.RMS, null));
 		}

@@ -967,8 +967,8 @@ What the medium model adds is general, not medium-specific:
   projection is `[q, q_diff]`, its context projection `[k, k_diff, v]`, and its output is the same
   difference. Both differential variants build the `differential_attention*` layers of
   `pdsl/differential_attention.pdsl`, which take the indices of the five sections, so the two
-  layouts differ only in the indices bound (`DifferentialAttentionFeatures.DIFFERENTIAL_SECTIONS`,
-  `PAIRED_DIFFERENTIAL_SECTIONS`); the cross-attention is `differential_cross_attention*`, whose
+  layouts differ only in the indices bound, which each variant carries
+  (`AttentionVariant.getDifferentialSections()`); the cross-attention is `differential_cross_attention*`, whose
   context projection is laid out by the same `crossAttentionOperands` stage standard
   cross-attention uses. The older `DIFFERENTIAL` variant (learned weight, standard cross-attention)
   is unchanged.

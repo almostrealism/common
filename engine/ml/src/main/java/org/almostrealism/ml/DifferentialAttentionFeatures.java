@@ -78,27 +78,14 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	String DIFFERENTIAL_ATTENTION_ASSET = "/pdsl/differential_attention.pdsl";
 
 	/**
-	 * Indices of the sections {@code Q1, K1, V, Q2, K2} within the fused projection of
-	 * {@link AttentionVariant#DIFFERENTIAL}, whose sections are laid out {@code [Q1, K1, K2, V, Q2]}.
-	 */
-	int[] DIFFERENTIAL_SECTIONS = {0, 1, 3, 4, 2};
-
-	/**
-	 * Indices of the sections {@code Q1, K1, V, Q2, K2} within the fused projection of
-	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL}, laid out {@code [Q1, K1, V, Q2, K2]} as the
-	 * reference's {@code to_qkv(x).chunk(5)} yields {@code q, k, v, q_diff, k_diff}.
-	 */
-	int[] PAIRED_DIFFERENTIAL_SECTIONS = {0, 1, 2, 3, 4};
-
-	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Routes both differential variants to {@link #differentialSequenceAttention(int, int, int, int,
-	 * int[], PackedCollection, PackedCollection, PackedCollection, PackedCollection, PackedCollection,
-	 * PackedCollection, PackedCollection, Producer, ProjectionFactory, NormalizationType, Producer)}:
-	 * {@link AttentionVariant#DIFFERENTIAL} with its sections {@link #DIFFERENTIAL_SECTIONS} and the
-	 * given lambda, {@link AttentionVariant#PAIRED_DIFFERENTIAL} with its sections
-	 * {@link #PAIRED_DIFFERENTIAL_SECTIONS} and the lambda of one that defines it. Every other variant
+	 * AttentionVariant, PackedCollection, PackedCollection, PackedCollection, PackedCollection,
+	 * PackedCollection, PackedCollection, PackedCollection, Producer, ProjectionFactory, NormalizationType,
+	 * Producer)}, which reads the section layout from the variant:
+	 * {@link AttentionVariant#DIFFERENTIAL} with the given lambda, {@link AttentionVariant#PAIRED_DIFFERENTIAL}
+	 * with the lambda of one that defines it. Every other variant
 	 * (including {@link AttentionVariant#STANDARD}) is deferred to the base implementation, so the
 	 * default path remains unchanged.</p>
 	 *
@@ -118,8 +105,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 								Producer<PackedCollection> diffLambda, ProjectionFactory projectionFactory,
 								NormalizationType qkNorm, Producer<PackedCollection> paddingMask,
 								boolean causal) {
-		if ((variant == AttentionVariant.DIFFERENTIAL || variant == AttentionVariant.PAIRED_DIFFERENTIAL)
-				&& causal) {
+		if (variant != null && variant.isDifferential() && causal) {
 			throw new UnsupportedOperationException(
 					"Causal masking is not supported by differential attention");
 		}
@@ -127,17 +113,17 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		if (variant == AttentionVariant.PAIRED_DIFFERENTIAL) {
 			if (diffLambda != null) {
 				throw new IllegalArgumentException(variant + " subtracts its second map with a lambda of one; "
-						+ "build differentialSequenceAttention with PAIRED_DIFFERENTIAL_SECTIONS for another lambda");
+						+ "build differentialSequenceAttention with the variant for another lambda");
 			}
 
-			return differentialSequenceAttention(batchSize, seqLen, dim, heads, PAIRED_DIFFERENTIAL_SECTIONS,
+			return differentialSequenceAttention(batchSize, seqLen, dim, heads, variant,
 					toQkvWeight, toOutWeight,
 					qNormWeight, qNormBias, kNormWeight, kNormBias,
 					invFreq, constant(shape(batchSize, heads), 1.0), projectionFactory, qkNorm, paddingMask);
 		}
 
 		if (variant == AttentionVariant.DIFFERENTIAL) {
-			return differentialSequenceAttention(batchSize, seqLen, dim, heads, DIFFERENTIAL_SECTIONS,
+			return differentialSequenceAttention(batchSize, seqLen, dim, heads, variant,
 					toQkvWeight, toOutWeight,
 					qNormWeight, qNormBias, kNormWeight, kNormBias,
 					invFreq, diffLambda, projectionFactory, qkNorm, paddingMask);
@@ -332,15 +318,18 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 												PackedCollection invFreq,
 												Producer<PackedCollection> diffLambda,
 												ProjectionFactory projectionFactory) {
-		return differentialSequenceAttention(batchSize, seqLen, dim, heads,
+		return differentialSequenceAttention(batchSize, seqLen, dim, heads, AttentionVariant.DIFFERENTIAL,
 				toQkvWeight, toOutWeight,
 				qNormWeight, qNormBias, kNormWeight, kNormBias,
 				invFreq, diffLambda, projectionFactory, NormalizationType.LAYER, null);
 	}
 
 	/**
-	 * Builds a differential self-attention block with a selectable query/key normalization family
-	 * and an optional padding mask; this is the fully specified overload the others route to.
+	 * Builds a differential self-attention block with a selectable section layout, query/key
+	 * normalization family and an optional padding mask; this is the fully specified overload the
+	 * others route to. The {@code variant} gives the layout of the fused projection
+	 * ({@link AttentionVariant#getDifferentialSections()}): checkpoints lay the five sections out in
+	 * different orders, and a layout is bound rather than applied by permuting the checkpoint's rows.
 	 * The mask zeroes the shared value vectors at padded positions, and the query/key normalization
 	 * is skipped when neither of its weights is supplied, exactly as
 	 * {@link AttentionFeatures#sequenceAttention} does for standard attention.
@@ -362,7 +351,8 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * @param seqLen            sequence length
 	 * @param dim               model dimension
 	 * @param heads             number of attention heads
-	 * @param toQkvWeight       fused {@code dim*5} projection weights ({@code [Q1, K1, K2, V, Q2]})
+	 * @param variant           the differential variant, whose section layout the projection follows
+	 * @param toQkvWeight       fused {@code dim*5} projection weights, laid out as {@code variant} says
 	 * @param toOutWeight       output projection weights
 	 * @param qNormWeight       query normalization weights ({@code null} for no query/key normalization)
 	 * @param qNormBias         query normalization biases ({@code null} for none)
@@ -378,9 +368,11 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * @throws IllegalArgumentException if {@code diffLambda} is {@code null} or does not hold one value
 	 *                                  per head, or only one of {@code qNormWeight} and
 	 *                                  {@code kNormWeight} is supplied
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
+	 * @throws UnsupportedOperationException if {@code batchSize} is not 1, or {@code variant} is not
+	 *                                       differential
 	 */
 	default Block differentialSequenceAttention(int batchSize, int seqLen, int dim, int heads,
+												AttentionVariant variant,
 												PackedCollection toQkvWeight, PackedCollection toOutWeight,
 												PackedCollection qNormWeight, PackedCollection qNormBias,
 												PackedCollection kNormWeight, PackedCollection kNormBias,
@@ -389,51 +381,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 												ProjectionFactory projectionFactory,
 												NormalizationType qkNorm,
 												Producer<PackedCollection> paddingMask) {
-		return differentialSequenceAttention(batchSize, seqLen, dim, heads, DIFFERENTIAL_SECTIONS,
-				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, diffLambda,
-				projectionFactory, qkNorm, paddingMask);
-	}
-
-	/**
-	 * Builds a differential self-attention block over a fused projection whose five sections are laid
-	 * out in any order: {@code sections} gives the indices of {@code Q1, K1, V, Q2, K2} among them, as
-	 * {@link #DIFFERENTIAL_SECTIONS} does for {@link AttentionVariant#DIFFERENTIAL} and
-	 * {@link #PAIRED_DIFFERENTIAL_SECTIONS} for {@link AttentionVariant#PAIRED_DIFFERENTIAL}. A layout is a
-	 * property of the checkpoint, so it is bound rather than applied by permuting the checkpoint's rows.
-	 * Otherwise this is the overload without {@code sections}: the lambda is a fixed factor.
-	 *
-	 * @param batchSize         batch dimension
-	 * @param seqLen            sequence length
-	 * @param dim               model dimension
-	 * @param heads             number of attention heads
-	 * @param sections          indices of {@code Q1, K1, V, Q2, K2} among the five projected sections
-	 * @param toQkvWeight       fused {@code dim*5} projection weights, laid out as {@code sections} says
-	 * @param toOutWeight       output projection weights
-	 * @param qNormWeight       query normalization weights ({@code null} for no query/key normalization)
-	 * @param qNormBias         query normalization biases ({@code null} for none)
-	 * @param kNormWeight       key normalization weights ({@code null} exactly when {@code qNormWeight} is)
-	 * @param kNormBias         key normalization biases ({@code null} for none)
-	 * @param invFreq           RoPE inverse frequencies
-	 * @param diffLambda        per-head lambda, applied as a fixed factor (shape {@code [heads]})
-	 * @param projectionFactory factory for creating projection layers
-	 * @param qkNorm            family of the query/key normalization
-	 * @param paddingMask       per-position validity, or {@code null} for no masking
-	 * @return the differential self-attention block
-	 * @throws IllegalArgumentException if {@code diffLambda} is {@code null} or does not hold one value
-	 *                                  per head, or only one of {@code qNormWeight} and
-	 *                                  {@code kNormWeight} is supplied
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
-	 */
-	default Block differentialSequenceAttention(int batchSize, int seqLen, int dim, int heads, int[] sections,
-												PackedCollection toQkvWeight, PackedCollection toOutWeight,
-												PackedCollection qNormWeight, PackedCollection qNormBias,
-												PackedCollection kNormWeight, PackedCollection kNormBias,
-												PackedCollection invFreq,
-												Producer<PackedCollection> diffLambda,
-												ProjectionFactory projectionFactory,
-												NormalizationType qkNorm,
-												Producer<PackedCollection> paddingMask) {
-		return differentialSequenceAttention(batchSize, seqLen, dim, heads, sections,
+		return differentialSequenceAttention(batchSize, seqLen, dim, heads, variant.getDifferentialSections(),
 				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, diffLambda,
 				null, null, null, null, projectionFactory, qkNorm, paddingMask);
 	}
@@ -448,9 +396,10 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * PackedCollection, double) differentialLambda}{@code (λ_q1, λ_k1, λ_q2, λ_k2, λ_init)}; the four
 	 * vectors are registered as the weights of the lambda-scaling stage, which is what carries the
 	 * gradient back to them. The forward pass is identical to passing the same lambda as a fixed
-	 * producer to the {@link #differentialSequenceAttention(int, int, int, int, PackedCollection,
+	 * producer to the {@link #differentialSequenceAttention(int, int, int, int, AttentionVariant,
 	 * PackedCollection, PackedCollection, PackedCollection, PackedCollection, PackedCollection,
-	 * PackedCollection, Producer, ProjectionFactory, NormalizationType, Producer) producer overload};
+	 * PackedCollection, PackedCollection, Producer, ProjectionFactory, NormalizationType, Producer)
+	 * producer overload} with {@link AttentionVariant#DIFFERENTIAL};
 	 * only the backward pass differs, delivering a gradient to {@code λ_q1}, {@code λ_k1}, {@code λ_q2}
 	 * and {@code λ_k2} instead of treating them as constants. With a lambda of zero the block still
 	 * reduces to standard scaled-dot-product attention over {@code [Q1, K1, V]}.</p>
@@ -493,7 +442,8 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 												Producer<PackedCollection> paddingMask) {
 		Producer<PackedCollection> diffLambda =
 				differentialLambda(lambdaQ1, lambdaK1, lambdaQ2, lambdaK2, lambdaInit);
-		return differentialSequenceAttention(batchSize, seqLen, dim, heads, DIFFERENTIAL_SECTIONS,
+		return differentialSequenceAttention(batchSize, seqLen, dim, heads,
+				AttentionVariant.DIFFERENTIAL.getDifferentialSections(),
 				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, diffLambda,
 				lambdaQ1, lambdaK1, lambdaQ2, lambdaK2, projectionFactory, qkNorm, paddingMask);
 	}
