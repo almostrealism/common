@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Tree;
 import io.almostrealism.util.FrequencyCache;
 import org.almostrealism.audio.AudioLibrary;
@@ -67,7 +68,10 @@ import java.util.stream.Collectors;
  * ({@link AudioLibrary#describeClip(WaveDataProvider)}) give a tree whose first
  * level is the library's items that sound most like that clip, with the clip's
  * own file (if any) as the root's resource path. Such a root has no identifier,
- * so no score against it is stored on the library's items.
+ * so no score against it is stored on the library's items. A root made by
+ * {@link #forClip} owns the clip's details, and {@link #destroy() destroying} it
+ * releases them; destroying any other node releases nothing, since its details
+ * belong to the library.
  * <p>
  * Example usage:
  * <pre>
@@ -81,7 +85,7 @@ import java.util.stream.Collectors;
  * @see WaveDetails
  * @see Tree
  */
-public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
+public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, ConsoleFeatures {
 	/**
 	 * Comparator for sorting similarity scores in descending order.
 	 * Higher similarity values appear first.
@@ -161,6 +165,13 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	private List<WaveDetailsNode> children;
 
 	/**
+	 * Whether this node created its {@link #details} ({@link #forClip}) and is the only
+	 * holder of them, so {@link #destroy()} releases their native feature memory. The
+	 * details of every other node are the library's own and are never released here.
+	 */
+	private boolean ownsDetails;
+
+	/**
 	 * Creates a node for the audio file at the given path.
 	 * <p>
 	 * The {@link WaveDetails} are retrieved from the library synchronously.
@@ -229,11 +240,10 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * computed. Nothing is added to the library.
 	 * <p>
 	 * The described details hold native feature memory that only the returned root
-	 * refers to, so the caller owns it and releases it with
-	 * {@link WaveDetails#releaseFeatureData()} once the root is no longer needed (its
-	 * children are the library's own items and are not released). If computing the
-	 * first level fails, the described details are released here before the failure
-	 * is rethrown, since no root is returned to release them later.
+	 * refers to, so the root owns them: {@link #destroy() destroying} the root once it
+	 * is no longer needed releases them (its children are the library's own items and
+	 * are not released). If computing the first level fails, the root is destroyed
+	 * here before the failure is rethrown, since it is never returned.
 	 *
 	 * @param library      the library whose items become the root's children
 	 * @param provider     the audio of the clip
@@ -247,15 +257,29 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		WaveDetails query = library.describeClip(provider);
 		if (query == null) return null;
 
+		WaveDetailsNode root = new WaveDetailsNode(library, query, resourcePath,
+				childLimit, Collections.emptySet());
+		root.ownsDetails = true;
+
 		try {
-			WaveDetailsNode root = new WaveDetailsNode(library, query, resourcePath,
-					childLimit, Collections.emptySet());
 			root.prepareChildren();
 			return root;
 		} catch (RuntimeException e) {
-			query.releaseFeatureData();
+			root.destroy();
 			throw e;
 		}
+	}
+
+	/**
+	 * Releases the native feature memory of this node's details when this node owns
+	 * them (a root made by {@link #forClip}); for any other node, whose details are the
+	 * library's own, nothing is released. The children are never released, and a
+	 * destroyed root's children must not be {@link #refreshChildren() refreshed}.
+	 */
+	@Override
+	public void destroy() {
+		if (ownsDetails) details.releaseFeatureData();
+		Destroyable.super.destroy();
 	}
 
 	/**

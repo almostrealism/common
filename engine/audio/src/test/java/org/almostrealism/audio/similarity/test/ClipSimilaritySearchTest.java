@@ -416,8 +416,10 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	/**
 	 * {@link WaveDetailsNode#forClip} describes a clip outside the library and returns a root
 	 * whose first level is already computed, closest pitch first, with the clip's file as its
-	 * resource path. When ranking the library fails, the failure reaches the caller and the
-	 * described clip's features are released, since no root is returned to release them.
+	 * resource path. The root owns the described clip: destroying it releases the clip's
+	 * features, while destroying a child (a library sound) releases nothing. When ranking the
+	 * library fails, the failure reaches the caller and the described clip's features are
+	 * released, since no root is returned to release them.
 	 */
 	@Test(timeout = 120000)
 	public void clipRootListsTheClosestSoundAndReleasesOnFailure() throws IOException {
@@ -449,8 +451,19 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		Assert.assertEquals(query.getPath(), root.getResourcePath());
 		List<String> children = root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
 		Assert.assertEquals("the closest pitch is the first child: " + children, low, children.get(0));
-		Assert.assertFalse("a returned root's features are the caller's to release",
+		Assert.assertFalse("a returned root keeps its features until it is destroyed",
 				describedFeatures.get(0).isDestroyed());
+
+		WaveDetailsNode child = root.getChildren().iterator().next();
+		PackedCollection childFeatures = child.getDetails().getFeatureData();
+		Assert.assertNotNull("the library sound has features", childFeatures);
+		child.destroy();
+		Assert.assertFalse("destroying a library sound's node releases nothing", childFeatures.isDestroyed());
+
+		root.destroy();
+		Assert.assertTrue("destroying the root releases the described clip's features",
+				describedFeatures.get(0).isDestroyed());
+		Assert.assertFalse("destroying the root leaves the library's sounds", childFeatures.isDestroyed());
 
 		failRanking[0] = true;
 		assertRejects(IllegalStateException.class, () -> WaveDetailsNode.forClip(library,
