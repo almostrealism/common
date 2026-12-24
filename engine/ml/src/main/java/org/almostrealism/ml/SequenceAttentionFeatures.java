@@ -29,9 +29,12 @@ import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Full-sequence multi-head attention: self-attention over a whole sequence with a fused QKV
@@ -51,6 +54,12 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * that the key's softmax weight underflows to zero in single precision.
 	 */
 	double MASKED_LOGIT_PENALTY = 1e9;
+
+	/**
+	 * The operands of standard cross-attention, as indices of the sections {@code K, V} of its context
+	 * projection: the keys and then the values (see {@link #crossAttentionOperands}).
+	 */
+	int[] STANDARD_CROSS_OPERANDS = {0, 1};
 
 	/**
 	 * Classpath location of the asset describing parallel (full-sequence) scaled dot-product
@@ -480,37 +489,89 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		// 2. Apply Q normalization
 		crossAttention.add(norm(normType, qNormWeight, qNormBias, 1e-6));
 
-		// 3. Process context input through separate branch for K and V
-		SequentialBlock contextBranch = contextInput.branch();
-		contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
-				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
-		contextBranch.reshape(batchSize, contextSeqLen, 2, dim);
+		// 3. Project the context on a branch into normalized keys and values, one row per head
+		List<Block> kv = crossAttentionOperands(batchSize, contextSeqLen, dim, heads, toKvWeight,
+				STANDARD_CROSS_OPERANDS, 1, kNormWeight, kNormBias, contextInput, projectionFactory, normType);
 
-		List<Block> kv = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim), 0);
-		SequentialBlock k = (SequentialBlock) kv.get(0).reshape(batchSize, contextSeqLen, heads, dimHead);
-		SequentialBlock v = (SequentialBlock) kv.get(1).reshape(batchSize, contextSeqLen, heads, dimHead);
-
-		// 4. Permute K and V to (batch, heads, contextSeqLen, dimHead)
-		k.permute(0, 2, 1, 3);
-		v.permute(0, 2, 1, 3);
-
-		// 5. Apply K normalization (no rotary for context keys/values)
-		k.add(norm(normType, kNormWeight, kNormBias, 1e-6));
-
-		// 6. Attend over the context, with K and V as gradient-carrying graph operands
+		// 4. Attend over the context, with K and V as gradient-carrying graph operands
 		crossAttention.add(scaledDotProductAttention(
 				batchSize, querySeqLen, contextSeqLen,
-				heads, dimHead, k, v, attentionScores));
+				heads, dimHead, kv.get(0), kv.get(1), attentionScores));
 
-		// 7. Rearrange back to (batch, querySeqLen, dim)
+		// 5. Rearrange back to (batch, querySeqLen, dim)
 		crossAttention.permute(0, 2, 1, 3)
 				.reshape(batchSize, querySeqLen, dim);
 
-		// 8. Output projection
+		// 6. Output projection
 		crossAttention.add(projectionFactory.create(queryShape, toOutWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_OUT));
 
 		return crossAttention;
+	}
+
+	/**
+	 * Projects the context of a cross-attention into the per-head operands its products read: on a
+	 * {@link Block#branch() branch} of {@code contextInput}, the fused context projection
+	 * {@code toKvWeight} (whose rows hold {@code toKvWeight.length(0) / dim} sections of width
+	 * {@code dim}) is applied and laid out one section per slot, the sections named by {@code operands}
+	 * are selected in that order, and each becomes a block of shape
+	 * {@code [batch, heads, contextSeqLen, dimHead]}; the first {@code keys} of them are keys and are
+	 * normalized with the key normalization (context positions are not rotated). The blocks are graph
+	 * operands, so a backward pass reaches the context projection.
+	 *
+	 * <p>A block feeds one product (see {@link #scaledDotProductAttention(int, int, int, int, int, Block,
+	 * Block, Receptor)}), so a section two products read is named twice in {@code operands}. When
+	 * {@code operands} names every section once and in order, as {@link #STANDARD_CROSS_OPERANDS} does,
+	 * the projected context is split directly; otherwise one cell lays out the selected sections
+	 * first.</p>
+	 *
+	 * @param batchSize         batch dimension
+	 * @param contextSeqLen     context sequence length
+	 * @param dim               model dimension, the width of each section
+	 * @param heads             number of attention heads
+	 * @param toKvWeight        fused context projection weights, {@code [sections * dim, contextDim]}
+	 * @param operands          the section of each operand, in operand order
+	 * @param keys              how many leading operands are keys, to be normalized
+	 * @param kNormWeight       key normalization weights
+	 * @param kNormBias         key normalization biases ({@code null} for none)
+	 * @param contextInput      context block to attend over
+	 * @param projectionFactory factory for creating the context projection
+	 * @param normType          family of the key normalization
+	 * @return the operand blocks, in the order of {@code operands}
+	 */
+	default List<Block> crossAttentionOperands(int batchSize, int contextSeqLen, int dim, int heads,
+											   PackedCollection toKvWeight, int[] operands, int keys,
+											   PackedCollection kNormWeight, PackedCollection kNormBias,
+											   Block contextInput, ProjectionFactory projectionFactory,
+											   NormalizationType normType) {
+		int dimHead = dim / heads;
+		int sections = toKvWeight.getShape().length(0) / dim;
+		TraversalPolicy sectionShape = shape(batchSize, contextSeqLen, 1, dim);
+
+		SequentialBlock contextBranch = contextInput.branch();
+		contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
+				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
+		contextBranch.reshape(batchSize, contextSeqLen, sections, dim);
+		if (!Arrays.equals(operands, IntStream.range(0, sections).toArray())) {
+			contextBranch.add(layer("crossAttentionOperands", shape(batchSize, contextSeqLen, sections, dim),
+					shape(batchSize, contextSeqLen, operands.length, dim),
+					in -> concat(2, IntStream.of(operands)
+							.mapToObj(section -> c(in).subset(sectionShape, 0, 0, section, 0))
+							.toArray(Producer[]::new))));
+		}
+
+		List<Block> split = contextBranch.split(sectionShape, 0);
+		List<Block> blocks = new ArrayList<>();
+		for (int i = 0; i < split.size(); i++) {
+			SequentialBlock operand = (SequentialBlock) split.get(i).reshape(batchSize, contextSeqLen, heads, dimHead);
+			operand.permute(0, 2, 1, 3);
+			if (i < keys) {
+				operand.add(norm(normType, kNormWeight, kNormBias, 1e-6));
+			}
+			blocks.add(operand);
+		}
+
+		return blocks;
 	}
 
 	/**
@@ -798,18 +859,15 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * the same for every batch and head. It is the mask the PDSL {@code sequence_causal_mask()} stage
 	 * adds to the scores of the causal attention layers of {@link #SDPA_ASSET}.
 	 *
+	 * <p>Causal attention is the window that reaches every earlier key and no later one, so this is
+	 * {@link #windowLogitMask} with {@code left} spanning the sequence and {@code right = 0}: one
+	 * construction, and one kernel, for both masks.</p>
+	 *
 	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
 	 * @return a producer of the mask with shape {@code scoresShape}
 	 */
 	default CollectionProducer causalLogitMask(TraversalPolicy scoresShape) {
-		int queryAxis = scoresShape.getDimensions() - 2;
-		int keyAxis = scoresShape.getDimensions() - 1;
-		int batch = scoresShape.length(0);
-		CollectionProducer queryIndex = broadcast(scoresShape, queryAxis,
-				integers(0, scoresShape.length(queryAxis)).repeat(0, batch));
-		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
-				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
-		return greaterThan(keyIndex, queryIndex, c(-MASKED_LOGIT_PENALTY), c(0.0));
+		return windowLogitMask(scoresShape, scoresShape.length(scoresShape.getDimensions() - 2) - 1, 0);
 	}
 
 	/**
@@ -818,11 +876,15 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * {@code i - left <= j <= i + right}, and {@link #MASKED_LOGIT_PENALTY -MASKED_LOGIT_PENALTY}
 	 * everywhere else, so each query attends only to the keys of its window. This is the mask of
 	 * sliding-window attention with a window of {@code (left, right)} positions, as flash
-	 * attention's {@code window_size} names it; {@code left = 0} and an unbounded {@code right} would
-	 * be the transpose of {@link #causalLogitMask}. It is computed by comparing two index producers
+	 * attention's {@code window_size} names it; {@code left} spanning the sequence and {@code right = 0}
+	 * is the {@link #causalLogitMask causal mask}. It is computed by comparing two index producers
 	 * broadcast over the query and key axes, is the same for every batch and head, and is the mask
 	 * the PDSL {@code sequence_window_mask(left, right)} stage adds to the scores of the windowed
 	 * attention layers of {@link #SDPA_ASSET}.
+	 *
+	 * <p>A side of the window that reaches past every key excludes none, and contributes no term: the
+	 * mask compares the indices only for the bounds that exclude a key, and is zero when neither does
+	 * (see {@link #windowExcludesKeys}).</p>
 	 *
 	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
 	 * @param left        how many keys before the query's own position are attended
@@ -843,10 +905,35 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 				integers(0, scoresShape.length(queryAxis)).repeat(0, batch));
 		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
 				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
-		CollectionProducer afterWindow = greaterThan(keyIndex, queryIndex.add(c(right)),
-				c(-MASKED_LOGIT_PENALTY), c(0.0));
-		CollectionProducer beforeWindow = greaterThan(queryIndex, keyIndex.add(c(left)),
-				c(-MASKED_LOGIT_PENALTY), c(0.0));
-		return afterWindow.add(beforeWindow);
+
+		CollectionProducer mask = null;
+		if (right < scoresShape.length(keyAxis) - 1) {
+			mask = greaterThan(keyIndex, right == 0 ? queryIndex : queryIndex.add(c(right)),
+					c(-MASKED_LOGIT_PENALTY), c(0.0));
+		}
+		if (left < scoresShape.length(queryAxis) - 1) {
+			CollectionProducer beforeWindow = greaterThan(queryIndex, left == 0 ? keyIndex : keyIndex.add(c(left)),
+					c(-MASKED_LOGIT_PENALTY), c(0.0));
+			mask = mask == null ? beforeWindow : mask.add(beforeWindow);
+		}
+
+		return mask == null ? zeros(scoresShape) : mask;
+	}
+
+	/**
+	 * Whether a window of {@code (left, right)} positions excludes any key from any query of a logit
+	 * tensor of the given shape: it does unless it reaches back from the last query to the first key and
+	 * forward from the first query to the last key. A window that excludes nothing leaves the
+	 * attention it restricts unchanged, as attention over independent chunks is the window spanning
+	 * each chunk.
+	 *
+	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
+	 * @param left        how many keys before the query's own position are attended
+	 * @param right       how many keys after the query's own position are attended
+	 * @return whether {@link #windowLogitMask} masks any logit
+	 */
+	default boolean windowExcludesKeys(TraversalPolicy scoresShape, int left, int right) {
+		int dims = scoresShape.getDimensions();
+		return left < scoresShape.length(dims - 2) - 1 || right < scoresShape.length(dims - 1) - 1;
 	}
 }

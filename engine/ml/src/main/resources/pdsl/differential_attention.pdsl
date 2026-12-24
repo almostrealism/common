@@ -67,12 +67,11 @@
  *   LayerNorm        attention_map_qk_layernorm     differential_attention_qk_layernorm
  *   RMSNorm          attention_map_qk_rmsnorm       differential_attention_qk_rmsnorm
  *   DynamicTanh      attention_map_qk_dyt           in /pdsl/resampling_transformer.pdsl
- *                    attention_map_qk_dyt_windowed  (the same map over a sliding window)
  *
- * Each differential attention layer has a _sections form that takes the indices of the five
- * sections of the fused projection, for checkpoints that lay them out in another order (see
- * differential_attention_sections). The cross-attention forms, differential_cross_attention_qk_*,
- * attend over an external context with two query sections and a context projected to K1 K2 V.
+ * Every differential attention layer takes the indices of the five sections of the fused projection,
+ * since checkpoints lay them out in different orders (see differential_attention). The
+ * cross-attention forms, differential_cross_attention_qk_*, attend over an external context with two
+ * query sections and a context projected to K1 K2 V.
  *
  * Both query sections share the query normalization weights and both key sections share the key
  * normalization weights. LayerNorm and RMSNorm use an epsilon of 1e-6; DynamicTanh computes no
@@ -178,49 +177,26 @@ layer attention_map_qk_rmsnorm(batch: int, seq_len: int, heads: int, head_dim: i
 }
 
 /**
- * One attention map with a DynamicTanh of every query and key row before the rotation:
- * [batch, seq_len, sections, dim] -> [batch, heads, seq_len, head_dim]. As attention_map, with one
- * stage added on each of the query and key paths:
+ * One attention map with a DynamicTanh of every query and key row before the rotation, restricted to
+ * a window: [batch, seq_len, sections, dim] -> [batch, heads, seq_len, head_dim]. As attention_map,
+ * with one stage added on each of the query and key paths and the score half sdpa_scores_windowed:
  *
  *   dynamic_tanh(alpha, weight, bias)         every element of each head_dim row squashed to
  *                                             weight ⊙ tanh(alpha · x) + bias, with no row statistic;
  *                                             after head_rows, before sequence_rope
+ *   sdpa_scores_windowed(window, window)      each position attends only to the keys at most
+ *                                             `window` positions before or after it; a window of
+ *                                             seq_len - 1 or more spans the sequence and masks nothing
+ *
+ * The rotation is by the position in the whole sequence, as the reference rotates before its
+ * windowed attention.
  */
 layer attention_map_qk_dyt(batch: int, seq_len: int, heads: int, head_dim: int,
                            query: int, key: int, value: int,
                            q_norm_alpha: weight, q_norm_weight: weight, q_norm_bias: weight,
                            k_norm_alpha: weight, k_norm_weight: weight, k_norm_bias: weight,
-                           inv_freq: weight, padding_mask: weight, key_mask: weight) {
-    branch keys {
-        head_rows(batch, seq_len, heads, head_dim, key)
-        dynamic_tanh(k_norm_alpha, k_norm_weight, k_norm_bias)
-        sequence_rope(inv_freq)
-    }
-    branch values {
-        head_rows(batch, seq_len, heads, head_dim, value)
-        scale(padding_mask, 2)
-    }
-
-    head_rows(batch, seq_len, heads, head_dim, query)
-    dynamic_tanh(q_norm_alpha, q_norm_weight, q_norm_bias)
-    sequence_rope(inv_freq)
-    sdpa_scores(keys, key_mask, head_dim)
-    sdpa_context(values)
-}
-
-/**
- * One attention map with a DynamicTanh of every query and key row, restricted to a sliding window:
- * [batch, seq_len, sections, dim] -> [batch, heads, seq_len, head_dim]. As attention_map_qk_dyt,
- * with the score half sdpa_scores_windowed, so each position attends only to the keys at most
- * `window` positions before or after it. The rotation is by the position in the whole sequence,
- * as the reference rotates before its windowed attention.
- */
-layer attention_map_qk_dyt_windowed(batch: int, seq_len: int, heads: int, head_dim: int,
-                                    query: int, key: int, value: int,
-                                    q_norm_alpha: weight, q_norm_weight: weight, q_norm_bias: weight,
-                                    k_norm_alpha: weight, k_norm_weight: weight, k_norm_bias: weight,
-                                    inv_freq: weight, padding_mask: weight, key_mask: weight,
-                                    window: int) {
+                           inv_freq: weight, padding_mask: weight, key_mask: weight,
+                           window: int) {
     branch keys {
         head_rows(batch, seq_len, heads, head_dim, key)
         dynamic_tanh(k_norm_alpha, k_norm_weight, k_norm_bias)
@@ -253,20 +229,20 @@ layer attention_map_qk_dyt_windowed(batch: int, seq_len: int, heads: int, head_d
  *                                  the heads of each position joined
  *   out_projection                 the output projection                     [batch, seq_len, dim]
  *
- * Checkpoints lay the five sections out in different orders. The layers without the _sections
- * suffix use Q1 K1 K2 V Q2 (sections 0, 1, 3, 4, 2 here); the Stable Audio 3 and SAME checkpoints,
- * whose reference projects to_qkv(x).chunk(5) as q, k, v, q_diff, k_diff, use Q1 K1 V Q2 K2
- * (sections 0, 1, 2, 3, 4). A layout is a property of the checkpoint, so it is bound as arguments
- * rather than by permuting the checkpoint's rows: an adapter trained against the released
- * projection then still lines up with it.
+ * Checkpoints lay the five sections out in different orders, so q1, k1, value, q2 and k2 are the
+ * indices of the sections. The differential transformer's own layout is Q1 K1 K2 V Q2 (sections
+ * 0, 1, 3, 4, 2); the Stable Audio 3 and SAME checkpoints, whose reference projects
+ * to_qkv(x).chunk(5) as q, k, v, q_diff, k_diff, use Q1 K1 V Q2 K2 (sections 0, 1, 2, 3, 4). A
+ * layout is a property of the checkpoint, so it is bound as arguments rather than by permuting the
+ * checkpoint's rows: an adapter trained against the released projection then still lines up with it.
  */
-layer differential_attention_sections(batch: int, seq_len: int, heads: int, head_dim: int,
-                                      q1: int, k1: int, value: int, q2: int, k2: int,
-                                      qkv_projection: projection, out_projection: projection,
-                                      inv_freq: weight, padding_mask: weight, key_mask: weight,
-                                      lambda: producer([batch, heads]),
-                                      lambda_q1: weight, lambda_k1: weight,
-                                      lambda_q2: weight, lambda_k2: weight) {
+layer differential_attention(batch: int, seq_len: int, heads: int, head_dim: int,
+                             q1: int, k1: int, value: int, q2: int, k2: int,
+                             qkv_projection: projection, out_projection: projection,
+                             inv_freq: weight, padding_mask: weight, key_mask: weight,
+                             lambda: producer([batch, heads]),
+                             lambda_q1: weight, lambda_k1: weight,
+                             lambda_q2: weight, lambda_k2: weight) {
     qkv_projection
     reshape([batch, seq_len, 5, heads * head_dim])
 
@@ -286,17 +262,17 @@ layer differential_attention_sections(batch: int, seq_len: int, heads: int, head
 /**
  * Differential self-attention with a LayerNorm of every query and key row and the sections of the
  * fused projection at the given indices: [batch, seq_len, dim] -> same. As
- * differential_attention_sections, with both maps built by attention_map_qk_layernorm.
+ * differential_attention, with both maps built by attention_map_qk_layernorm.
  */
-layer differential_attention_sections_qk_layernorm(batch: int, seq_len: int, heads: int, head_dim: int,
-                                                   q1: int, k1: int, value: int, q2: int, k2: int,
-                                                   qkv_projection: projection, out_projection: projection,
-                                                   q_norm_weight: weight, q_norm_bias: weight,
-                                                   k_norm_weight: weight, k_norm_bias: weight,
-                                                   inv_freq: weight, padding_mask: weight, key_mask: weight,
-                                                   lambda: producer([batch, heads]),
-                                                   lambda_q1: weight, lambda_k1: weight,
-                                                   lambda_q2: weight, lambda_k2: weight) {
+layer differential_attention_qk_layernorm(batch: int, seq_len: int, heads: int, head_dim: int,
+                                          q1: int, k1: int, value: int, q2: int, k2: int,
+                                          qkv_projection: projection, out_projection: projection,
+                                          q_norm_weight: weight, q_norm_bias: weight,
+                                          k_norm_weight: weight, k_norm_bias: weight,
+                                          inv_freq: weight, padding_mask: weight, key_mask: weight,
+                                          lambda: producer([batch, heads]),
+                                          lambda_q1: weight, lambda_k1: weight,
+                                          lambda_q2: weight, lambda_k2: weight) {
     qkv_projection
     reshape([batch, seq_len, 5, heads * head_dim])
 
@@ -322,19 +298,19 @@ layer differential_attention_sections_qk_layernorm(batch: int, seq_len: int, hea
 /**
  * Differential self-attention with an RMSNorm of every query and key row and the sections of the
  * fused projection at the given indices: [batch, seq_len, dim] -> same. As
- * differential_attention_sections, with both maps built by attention_map_qk_rmsnorm. With sections
+ * differential_attention, with both maps built by attention_map_qk_rmsnorm. With sections
  * 0, 1, 2, 3, 4 and a lambda of one it is the self-attention of the Stable Audio 3 Medium diffusion
  * transformer.
  */
-layer differential_attention_sections_qk_rmsnorm(batch: int, seq_len: int, heads: int, head_dim: int,
-                                                 q1: int, k1: int, value: int, q2: int, k2: int,
-                                                 qkv_projection: projection, out_projection: projection,
-                                                 q_norm_weight: weight, q_norm_bias: weight,
-                                                 k_norm_weight: weight, k_norm_bias: weight,
-                                                 inv_freq: weight, padding_mask: weight, key_mask: weight,
-                                                 lambda: producer([batch, heads]),
-                                                 lambda_q1: weight, lambda_k1: weight,
-                                                 lambda_q2: weight, lambda_k2: weight) {
+layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, head_dim: int,
+                                        q1: int, k1: int, value: int, q2: int, k2: int,
+                                        qkv_projection: projection, out_projection: projection,
+                                        q_norm_weight: weight, q_norm_bias: weight,
+                                        k_norm_weight: weight, k_norm_bias: weight,
+                                        inv_freq: weight, padding_mask: weight, key_mask: weight,
+                                        lambda: producer([batch, heads]),
+                                        lambda_q1: weight, lambda_k1: weight,
+                                        lambda_q2: weight, lambda_k2: weight) {
     qkv_projection
     reshape([batch, seq_len, 5, heads * head_dim])
 
@@ -358,62 +334,6 @@ layer differential_attention_sections_qk_rmsnorm(batch: int, seq_len: int, heads
 }
 
 /**
- * Differential self-attention without query/key normalization, sections Q1 K1 K2 V Q2:
- * [batch, seq_len, dim] -> same. differential_attention_sections with sections 0, 1, 3, 4, 2.
- */
-layer differential_attention(batch: int, seq_len: int, heads: int, head_dim: int,
-                             qkv_projection: projection, out_projection: projection,
-                             inv_freq: weight, padding_mask: weight, key_mask: weight,
-                             lambda: producer([batch, heads]),
-                             lambda_q1: weight, lambda_k1: weight,
-                             lambda_q2: weight, lambda_k2: weight) {
-    differential_attention_sections(batch, seq_len, heads, head_dim, 0, 1, 3, 4, 2,
-                                    qkv_projection, out_projection, inv_freq, padding_mask, key_mask,
-                                    lambda, lambda_q1, lambda_k1, lambda_q2, lambda_k2)
-}
-
-/**
- * Differential self-attention with a LayerNorm of every query and key row (the normalization of the
- * Stable Audio diffusion transformer's attention), sections Q1 K1 K2 V Q2:
- * [batch, seq_len, dim] -> same. differential_attention_sections_qk_layernorm with sections
- * 0, 1, 3, 4, 2.
- */
-layer differential_attention_qk_layernorm(batch: int, seq_len: int, heads: int, head_dim: int,
-                                          qkv_projection: projection, out_projection: projection,
-                                          q_norm_weight: weight, q_norm_bias: weight,
-                                          k_norm_weight: weight, k_norm_bias: weight,
-                                          inv_freq: weight, padding_mask: weight, key_mask: weight,
-                                          lambda: producer([batch, heads]),
-                                          lambda_q1: weight, lambda_k1: weight,
-                                          lambda_q2: weight, lambda_k2: weight) {
-    differential_attention_sections_qk_layernorm(batch, seq_len, heads, head_dim, 0, 1, 3, 4, 2,
-                                                 qkv_projection, out_projection,
-                                                 q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
-                                                 inv_freq, padding_mask, key_mask,
-                                                 lambda, lambda_q1, lambda_k1, lambda_q2, lambda_k2)
-}
-
-/**
- * Differential self-attention with an RMSNorm of every query and key row, sections Q1 K1 K2 V Q2:
- * [batch, seq_len, dim] -> same. differential_attention_sections_qk_rmsnorm with sections
- * 0, 1, 3, 4, 2.
- */
-layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, head_dim: int,
-                                        qkv_projection: projection, out_projection: projection,
-                                        q_norm_weight: weight, q_norm_bias: weight,
-                                        k_norm_weight: weight, k_norm_bias: weight,
-                                        inv_freq: weight, padding_mask: weight, key_mask: weight,
-                                        lambda: producer([batch, heads]),
-                                        lambda_q1: weight, lambda_k1: weight,
-                                        lambda_q2: weight, lambda_k2: weight) {
-    differential_attention_sections_qk_rmsnorm(batch, seq_len, heads, head_dim, 0, 1, 3, 4, 2,
-                                               qkv_projection, out_projection,
-                                               q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
-                                               inv_freq, padding_mask, key_mask,
-                                               lambda, lambda_q1, lambda_k1, lambda_q2, lambda_k2)
-}
-
-/**
  * One map of a differential cross-attention: the queries of one section of the projected sequence
  * attend over keys and values computed from a context the caller binds.
  * [batch, query_len, 2, dim] -> [batch, heads, query_len, head_dim].
@@ -425,14 +345,14 @@ layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, he
  *                                                                            [batch, heads, query_len, context_len]
  *   sdpa_context(values)              the weights times the values           [batch, heads, query_len, head_dim]
  *
- * keys and values are [batch, heads, context_len, head_dim]: tensors, or blocks of the same graph
- * (branches of the context input), which the score and context products read as operands so a
- * backward pass reaches their projection. Each block feeds one product, so the two maps of one
+ * keys and values are [batch, heads, context_len, head_dim] blocks of the same graph (branches of
+ * the context input), which the score and context products read as operands so a backward pass
+ * reaches their projection. Each block feeds one product, so the two maps of one
  * differential cross-attention take separate value blocks.
  */
 layer cross_attention_map_qk_layernorm(batch: int, query_len: int, heads: int, head_dim: int,
                                        query: int, q_norm_weight: weight, q_norm_bias: weight,
-                                       keys: weight, values: weight, key_mask: weight) {
+                                       keys: block, values: block, key_mask: weight) {
     head_rows(batch, query_len, heads, head_dim, query)
     layernorm(q_norm_weight, q_norm_bias, 1e-6)
     sdpa_scores(keys, key_mask, head_dim)
@@ -447,7 +367,7 @@ layer cross_attention_map_qk_layernorm(batch: int, query_len: int, heads: int, h
  */
 layer cross_attention_map_qk_rmsnorm(batch: int, query_len: int, heads: int, head_dim: int,
                                      query: int, q_norm_weight: weight, q_norm_bias: weight,
-                                     keys: weight, values: weight, key_mask: weight) {
+                                     keys: block, values: block, key_mask: weight) {
     head_rows(batch, query_len, heads, head_dim, query)
     rmsnorm(q_norm_weight, q_norm_bias, 1e-6)
     sdpa_scores(keys, key_mask, head_dim)
@@ -478,7 +398,7 @@ layer cross_attention_map_qk_rmsnorm(batch: int, query_len: int, heads: int, hea
 layer differential_cross_attention_qk_layernorm(batch: int, query_len: int, heads: int, head_dim: int,
                                                 q_projection: projection, out_projection: projection,
                                                 q_norm_weight: weight, q_norm_bias: weight,
-                                                k1: weight, k2: weight, v1: weight, v2: weight,
+                                                k1: block, k2: block, v1: block, v2: block,
                                                 key_mask: weight, lambda: producer([batch, heads])) {
     q_projection
     reshape([batch, query_len, 2, heads * head_dim])
@@ -509,7 +429,7 @@ layer differential_cross_attention_qk_layernorm(batch: int, query_len: int, head
 layer differential_cross_attention_qk_rmsnorm(batch: int, query_len: int, heads: int, head_dim: int,
                                               q_projection: projection, out_projection: projection,
                                               q_norm_weight: weight, q_norm_bias: weight,
-                                              k1: weight, k2: weight, v1: weight, v2: weight,
+                                              k1: block, k2: block, v1: block, v2: block,
                                               key_mask: weight, lambda: producer([batch, heads])) {
     q_projection
     reshape([batch, query_len, 2, heads * head_dim])

@@ -79,14 +79,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void autoencoderReadsThePublishedTensors() {
-		int latent = SAMEAutoEncoder.LARGE_LATENT_DIM;
-		SAMEAutoEncoder autoencoder = new SAMEAutoEncoder(new StateDictionary(new HashMap<>()),
-				new PatchedPretransform(2, 256), SAMEAutoEncoder.largeEncoderConfig(),
-				SAMEAutoEncoder.largeDecoderConfig(), latent,
-				new SoftNormBottleneck(latent, new PackedCollection(shape(1, latent, 1)),
-						new PackedCollection(shape(1, latent, 1))));
-
-		Map<String, int[]> actual = autoencoder.weightShapes();
+		Map<String, int[]> actual = largeAutoencoder().weightShapes();
 		assertSameManifest(publishedAutoencoder(), actual);
 
 		Map<String, int[]> decoder = new LinkedHashMap<>();
@@ -161,7 +154,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		ResamplingConfig decoder = SAMEAutoEncoder.largeDecoderConfig();
 		assertEquals(ResamplingConfig.AttentionWindow.SLIDING, encoder.getWindow());
 		assertFalse(encoder.isChunkMidpointShift());
-		assertEquals(1, encoder.getSlidingWindow());
+		assertEquals(encoder.getSubChunkSize(), encoder.getWindowPositions());
 		assertEquals(0, encoder.getSinusoidalBlocks());
 		assertEquals(8, decoder.getSinusoidalBlocks());
 		int sinusoidal = 0;
@@ -169,8 +162,34 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 			if (decoder.isSinusoidal(i)) sinusoidal++;
 		}
 		assertEquals(7, sinusoidal);
-		assertEquals(0, SAMEAutoEncoder.smallEncoderConfig().getSlidingWindow());
+		assertEquals(0, SAMEAutoEncoder.smallEncoderConfig().getWindowPositions());
 		assertEquals(0, SAMEAutoEncoder.smallDecoderConfig().getWindowPositions());
+	}
+
+	/**
+	 * {@link StableAudio3#MEDIUM_MAX_SAMPLES} is the length SAME-L aligns the 380 seconds of the
+	 * published model table to, so it is reproducible from the autoencoder rather than a free constant.
+	 */
+	@Test(timeout = 60000)
+	public void mediumMaximumIsTheAlignedPublishedDuration() {
+		SAMEAutoEncoder autoencoder = largeAutoencoder();
+		assertEquals(StableAudio3.MEDIUM_MAX_SAMPLES,
+				autoencoder.alignedAudioLength(StableAudio3.SAMPLE_RATE, 380.0));
+		assertEquals(StableAudio3.MEDIUM_MAX_SAMPLES, autoencoder.alignedAudioLength(StableAudio3.MEDIUM_MAX_SAMPLES));
+	}
+
+	/**
+	 * A SAME-L autoencoder over an empty state dictionary, for reading its manifest and alignment.
+	 *
+	 * @return the autoencoder
+	 */
+	private SAMEAutoEncoder largeAutoencoder() {
+		int latent = SAMEAutoEncoder.LATENT_DIM;
+		return new SAMEAutoEncoder(new StateDictionary(new HashMap<>()),
+				new PatchedPretransform(2, 256), SAMEAutoEncoder.largeEncoderConfig(),
+				SAMEAutoEncoder.largeDecoderConfig(), latent,
+				new SoftNormBottleneck(latent, new PackedCollection(shape(1, latent, 1)),
+						new PackedCollection(shape(1, latent, 1))));
 	}
 
 	/**

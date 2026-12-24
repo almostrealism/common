@@ -945,6 +945,11 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 			args.put("seq_len", SEQ_LEN);
 			args.put("heads", HEADS);
 			args.put("head_dim", DIM_HEAD);
+			args.put("q1", DIFFERENTIAL_SECTIONS[0]);
+			args.put("k1", DIFFERENTIAL_SECTIONS[1]);
+			args.put("value", DIFFERENTIAL_SECTIONS[2]);
+			args.put("q2", DIFFERENTIAL_SECTIONS[3]);
+			args.put("k2", DIFFERENTIAL_SECTIONS[4]);
 			args.put("qkv_projection", dense.create(inputShape, qkv, AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
 			args.put("out_projection", dense.create(inputShape, out, AdapterConfig.TargetLayer.SELF_ATTENTION_OUT));
 			args.put("q_norm_weight", qNormWeight);

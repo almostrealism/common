@@ -66,7 +66,8 @@ public class ResamplingConfig {
 		/**
 		 * Sliding-window attention (used by SAME-L): the whole segmented sequence is one attention
 		 * batch element, and each position attends to the positions at most
-		 * {@link ResamplingConfig#getWindowPositions()} before or after it. The chunk size plays no part.
+		 * {@link ResamplingConfig#getWindowPositions()} before or after it. The chunk size is one segment,
+		 * which only aligns the input.
 		 */
 		SLIDING
 	}
@@ -131,8 +132,9 @@ public class ResamplingConfig {
 	 * Creates a sliding-window resampling block configuration: every position of the segmented
 	 * sequence attends to the positions of the {@code slidingWindow} segments on either side of its
 	 * own, and the feed-forward of the layers {@link #isSinusoidal(int)} selects from
-	 * {@code sinusoidalBlocks} is gated by {@code sin(pi x)}. There are no chunks, so neither a chunk size nor a midpoint shift applies
-	 * (the chunk size is recorded as one segment, {@code stride}).
+	 * {@code sinusoidalBlocks} is gated by {@code sin(pi x)}. Attention is not folded into chunks, so no
+	 * midpoint shift applies, and the chunk size is one segment, {@code stride}: the unit the input is
+	 * aligned to ({@link #getPaddedInputLength(int)}).
 	 *
 	 * @param inChannels       number of channels of the block input
 	 * @param outChannels      number of channels of the block output
@@ -187,10 +189,6 @@ public class ResamplingConfig {
 		if ((window == AttentionWindow.SLIDING) != (slidingWindow > 0)) {
 			throw new IllegalArgumentException("A sliding window of " + slidingWindow
 					+ " segments does not match the " + window + " attention window");
-		}
-
-		if (window == AttentionWindow.SLIDING && chunkMidpointShift) {
-			throw new IllegalArgumentException("A midpoint shift applies only to chunked attention");
 		}
 
 		if (sinusoidalBlocks < 0 || sinusoidalBlocks > depth) {
@@ -264,9 +262,6 @@ public class ResamplingConfig {
 
 	/** Returns the attention windowing strategy. */
 	public AttentionWindow getWindow() { return window; }
-
-	/** Returns the sliding window on each side in segments, or zero for chunked attention. */
-	public int getSlidingWindow() { return slidingWindow; }
 
 	/** Returns the reference's {@code sinusoidal_blocks}, from which {@link #isSinusoidal(int)} selects layers. */
 	public int getSinusoidalBlocks() { return sinusoidalBlocks; }
@@ -413,23 +408,16 @@ public class ResamplingConfig {
 	}
 
 	/**
-	 * The input sequence length after zero-padding to the block's alignment requirement. With chunked
-	 * attention the encoder pads to a multiple of {@code chunkSize} and the decoder (in
-	 * transposed/segment-input space) to a multiple of {@code chunkSize / stride}; with sliding-window
-	 * attention the encoder pads to a whole segment, a multiple of {@code stride}, and the decoder
-	 * needs no padding.
+	 * The input sequence length after zero-padding to the block's alignment requirement. The encoder
+	 * pads to a multiple of {@code chunkSize}; the decoder pads (in transposed/segment-input space) to
+	 * a multiple of {@code chunkSize / stride}. A {@link #sliding} configuration's chunk is one segment,
+	 * so its encoder pads to whole segments and its decoder needs no padding.
 	 *
 	 * @param seqLen the unpadded input sequence length
 	 * @return the padded sequence length
 	 */
 	public int getPaddedInputLength(int seqLen) {
-		int modulo;
-		if (window == AttentionWindow.SLIDING) {
-			modulo = encoder ? stride : 1;
-		} else {
-			modulo = encoder ? chunkSize : chunkSize / stride;
-		}
-
+		int modulo = encoder ? chunkSize : chunkSize / stride;
 		return ((seqLen + modulo - 1) / modulo) * modulo;
 	}
 

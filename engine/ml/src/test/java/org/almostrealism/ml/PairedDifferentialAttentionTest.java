@@ -267,6 +267,17 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 				ProjectionFactory.dense(), NormalizationType.RMS);
 	}
 
+	/**
+	 * The paired variant's lambda is one by definition, so a self-attention request that supplies a
+	 * lambda is rejected rather than silently applying either value.
+	 */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void selfAttentionRejectsSuppliedLambda() {
+		selfAttention(BATCH, 2, 2, 1, AttentionVariant.PAIRED_DIFFERENTIAL, gaussian(10, 2), gaussian(2, 2),
+				null, null, null, null, PackedCollection.of(0.0), constant(shape(BATCH, 1), 0.0),
+				ProjectionFactory.dense(), NormalizationType.RMS, null, false);
+	}
+
 	/** The paired variant is not causal, so a causal self-attention request is rejected. */
 	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
 	public void causalSelfAttentionIsRejected() {
@@ -297,6 +308,34 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 				}
 			}
 		}
+	}
+
+	/**
+	 * The causal mask is the window that reaches every earlier key and no later one: it equals
+	 * {@code windowLogitMask(shape, queries - 1, 0)} element for element, and is zero exactly where the
+	 * key is not after the query. A window spanning every key excludes none and masks nothing.
+	 */
+	@Test(timeout = 60000)
+	public void causalMaskIsTheWindowWithNoLaterKeys() {
+		int length = 4;
+		TraversalPolicy scores = shape(1, 2, length, length);
+		double[] causal = causalLogitMask(scores).evaluate().doubleStream().toArray();
+		double[] window = windowLogitMask(scores, length - 1, 0).evaluate().doubleStream().toArray();
+		assertClose("causal vs window", window, causal, 0.0);
+		for (int h = 0; h < 2; h++) {
+			for (int i = 0; i < length; i++) {
+				for (int j = 0; j < length; j++) {
+					assertEquals("head " + h + " query " + i + " key " + j,
+							j <= i ? 0.0 : -MASKED_LOGIT_PENALTY, causal[(h * length + i) * length + j], 1.0);
+				}
+			}
+		}
+
+		assertFalse(windowExcludesKeys(scores, length - 1, length - 1));
+		assertTrue(windowExcludesKeys(scores, length - 1, length - 2));
+		assertTrue(windowExcludesKeys(scores, length - 2, length - 1));
+		double[] spanning = windowLogitMask(scores, length, length).evaluate().doubleStream().toArray();
+		assertClose("spanning window", new double[spanning.length], spanning, 0.0);
 	}
 
 	/** A window extending a negative number of positions before the query is rejected. */
@@ -337,7 +376,10 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	}
 
 	/**
-	 * Builds the self-attention of a variant through {@link #selfAttention} and runs it once.
+	 * Builds the self-attention of a variant and runs it once: through {@link #selfAttention} when
+	 * {@code lambda} is {@code null}, and otherwise, since the paired variant's own lambda is one,
+	 * through the section-taking {@link #differentialSequenceAttention} with the paired sections
+	 * ({@link #PAIRED_DIFFERENTIAL_SECTIONS}) and the given lambda.
 	 *
 	 * @param heads   the number of heads
 	 * @param seqLen  the sequence length
@@ -347,7 +389,7 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	 * @param qNorm   the RMS query norm scale, or {@code null} for no query/key normalization
 	 * @param kNorm   the RMS key norm scale, or {@code null}
 	 * @param invFreq the rotary inverse frequencies
-	 * @param lambda  the per-head lambda, or {@code null} for the variant's own
+	 * @param lambda  the per-head lambda of the paired layout, or {@code null} for the variant's own
 	 * @param input   the sequence, {@code [1, seqLen, dim]}
 	 * @return the output, flattened
 	 */
@@ -356,8 +398,14 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 							 PackedCollection invFreq, Producer<PackedCollection> lambda, PackedCollection input) {
 		int dim = out.getShape().length(0);
 		Model model = new Model(shape(BATCH, seqLen, dim));
-		model.add(selfAttention(BATCH, seqLen, dim, heads, variant, qkv, out, qNorm, null, kNorm, null,
-				invFreq, lambda, ProjectionFactory.dense(), NormalizationType.RMS, null, false));
+		if (lambda == null) {
+			model.add(selfAttention(BATCH, seqLen, dim, heads, variant, qkv, out, qNorm, null, kNorm, null,
+					invFreq, null, ProjectionFactory.dense(), NormalizationType.RMS, null, false));
+		} else {
+			model.add(differentialSequenceAttention(BATCH, seqLen, dim, heads, PAIRED_DIFFERENTIAL_SECTIONS,
+					qkv, out, qNorm, null, kNorm, null, invFreq, lambda,
+					ProjectionFactory.dense(), NormalizationType.RMS, null));
+		}
 		try (CompiledModel compiled = model.compile(false)) {
 			return compiled.forward(input).doubleStream().toArray();
 		}

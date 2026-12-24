@@ -143,7 +143,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 
 	/**
 	 * Creates a generator over the given components, compiled for clips of up to
-	 * {@code maxSeconds}.
+	 * {@code maxSeconds}, for models whose longest clip is {@code maxSamples} samples.
 	 *
 	 * @param config             the transformer architecture; its latent length is replaced by the
 	 *                           length derived from {@code maxSeconds}
@@ -156,29 +156,6 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 *                           embedding at every padded prompt position instead of masking padded
 	 *                           positions out. A conditioner that instead zero-fills padding (and
 	 *                           relies on the mask to exclude it from attention) is not supported here
-	 * @param autoencoder        the latent autoencoder whose decoder is compiled here
-	 * @param sampleRate         the audio sample rate in Hz; must be finite and positive
-	 * @param maxSeconds         the longest duration to generate, in seconds; rejected when it spans
-	 *                           less than one sample, and when it needs, with the headroom, more
-	 *                           than {@link #MAX_SAMPLES} samples
-	 * @param headroomSeconds    seconds of latent generated beyond the requested duration
-	 */
-	public StableAudio3(DiffusionTransformerConfig config, StateDictionary transformerWeights,
-						AudioAttentionConditioner conditioner, SAMEAutoEncoder autoencoder,
-						double sampleRate, double maxSeconds, double headroomSeconds) {
-		this(config, transformerWeights, conditioner, autoencoder,
-				sampleRate, maxSeconds, headroomSeconds, MAX_SAMPLES);
-	}
-
-	/**
-	 * Creates a generator over the given components, compiled for clips of up to
-	 * {@code maxSeconds}, for models whose longest clip is {@code maxSamples} samples.
-	 *
-	 * @param config             the transformer architecture; its latent length is replaced by the
-	 *                           length derived from {@code maxSeconds}
-	 * @param transformerWeights the transformer weights, released by {@link #destroy()}
-	 * @param conditioner        the prompt and duration conditioner, released by {@link #destroy()}
-	 *                           (see the constructor without {@code maxSamples})
 	 * @param autoencoder        the latent autoencoder whose decoder is compiled here
 	 * @param sampleRate         the audio sample rate in Hz; must be finite and positive
 	 * @param maxSeconds         the longest duration to generate, in seconds; rejected when it spans
@@ -273,7 +250,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 		return new StableAudio3(smallTransformer(config.getHiddenSize(), config.getMaxLength() + 1),
 				transformerWeights, smallConditioner(conditionerWeights, promptEncoderWeights),
 				SAMEAutoEncoder.small(autoencoderWeights),
-				SAMPLE_RATE, maxSeconds, HEADROOM_SECONDS);
+				SAMPLE_RATE, maxSeconds, HEADROOM_SECONDS, MAX_SAMPLES);
 	}
 
 	/**

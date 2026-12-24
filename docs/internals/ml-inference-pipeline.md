@@ -901,8 +901,11 @@ In `DiffusionTransformer`, cross-attention uses fused KV projection for the cont
 
 ```java
 // DiffusionTransformer
-crossKv = createWeight("...cross_attn.to_kv.weight", 2 * dim, dim);
+crossKv = createWeight("...cross_attn.to_kv.weight");
 ```
+
+`createWeight` reads the expected shape of each key, here `(2 * dim, dim)`, from the
+configuration's weight manifest (`DiffusionTransformerConfig.weightShapes()`).
 
 The fused KV weight projects the context to `2 * dim`, which is then split into
 separate K and V tensors:
@@ -1001,11 +1004,15 @@ The learned-resampling transformer of the SAME autoencoder
 fused projection of five sections laid out `Q1 K1 V Q2 K2`, then `accum_blocks` over two
 `attention_map_qk_dyt` maps of `differential_attention.pdsl` (the second negated, a lambda of one),
 the head merge and the output projection, all inside an `accum`; then an `accum` around a
-`dynamic_tanh` norm and the `glu_feed_forward` layer of `feed_forward.pdsl` with a SiLU gate. Every
-attention chunk is a batch entry of the attention. `resamplingLayerBlock` binds the chunk geometry,
-the layer's group of the checkpoint (each stage reads its tensors by path), the groups of the two
-feed-forward projections and an all-ones mask; `addResamplingTransformerStack` builds one layer per
-layer, the second half of them over chunks shifted by half a chunk.
+`dynamic_tanh` norm and the `glu_feed_forward` layer of `feed_forward.pdsl` with the gate the caller
+binds (SiLU, or `sine_gate` for the sinusoidal layers of SAME-L). Every attention chunk is a batch
+entry of the attention, and each map restricts a position to a window of keys: a chunked block binds
+a window spanning its chunk, which masks nothing, and a sliding-window block makes the whole sequence
+one chunk with the reference's window. `resamplingLayerBlock` binds the chunk geometry, the window,
+the gate, the layer's group of the checkpoint (each stage reads its tensors by path), the groups of
+the two feed-forward projections and an all-ones mask; `addResamplingTransformerStack` builds one
+layer per layer, for a chunked block with midpoint shift the second half of them over chunks shifted
+by half a chunk.
 
 ---
 

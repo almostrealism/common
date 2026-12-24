@@ -203,6 +203,13 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	private final DiffusionTransformerConfig config;
 
 	/**
+	 * Every parameter this model reads, mapped to its shape: the configuration's
+	 * {@link DiffusionTransformerConfig#weightShapes() weight manifest}, from which
+	 * {@link #createWeight(String)} takes the shape of each weight.
+	 */
+	private final Map<String, int[]> weightShapes;
+
+	/**
 	 * Per-position validity of the latent sequence, shape {@code [batch, audioSeqLen]} with one for
 	 * a valid position and zero for padding, captured as a leaf of the compiled graph; {@code null}
 	 * when the model takes no padding mask. Filled with ones at construction so that a caller who
@@ -478,6 +485,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		this.timestepEncoding = config.getTimestepEncoding();
 		this.normalization = config.getNormalization();
 		this.config = config;
+		this.weightShapes = config.weightShapes();
 		this.audioSeqLen = config.getAudioSeqLen();
 		this.condSeqLen = config.getCondSeqLen();
 		this.localAddCond = localAddCondDim > 0 ?
@@ -520,8 +528,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		Block condEmbed = null;
 		if (condTokenDim > 0 && condSeqLen > 0) {
 			condEmbed = siluMlp(shape(batchSize, condSeqLen, condTokenDim),
-					createWeight("model.model.to_cond_embed.0.weight", embedDim, condTokenDim), null,
-					createWeight("model.model.to_cond_embed.2.weight", embedDim, embedDim), null);
+					createWeight("model.model.to_cond_embed.0.weight"), null,
+					createWeight("model.model.to_cond_embed.2.weight"), null);
 			model.addInput(condEmbed);
 		} else if (condTokenDim > 0) {
 			// Cross-attention conditioning weights exist in the StateDictionary but
@@ -533,8 +541,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		Block globalEmbed = null;
 		if (globalCondDim > 0) {
 			globalEmbed = siluMlp(shape(batchSize, globalCondDim),
-					createWeight("model.model.to_global_embed.0.weight", embedDim, globalCondDim), null,
-					createWeight("model.model.to_global_embed.2.weight", embedDim, embedDim), null);
+					createWeight("model.model.to_global_embed.0.weight"), null,
+					createWeight("model.model.to_global_embed.2.weight"), null);
 			model.addInput(globalEmbed);
 		}
 
@@ -587,14 +595,14 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		args.put("dim", embedDim);
 		args.put("memory", numMemoryTokens);
 		args.put("preprocess_conv",
-				createWeight("model.model.preprocess_conv.weight", ioChannels, ioChannels, 1));
+				createWeight("model.model.preprocess_conv.weight"));
 		args.put("project_in",
-				createWeight("model.model.transformer.project_in.weight", embedDim, ioChannels * patchSize));
+				createWeight("model.model.transformer.project_in.weight"));
 		args.put("conditioning", conditioning);
 
 		if (memory) {
 			args.put("memory_tokens",
-					createWeight("model.model.transformer.memory_tokens", numMemoryTokens, embedDim));
+					createWeight("model.model.transformer.memory_tokens"));
 		} else {
 			// Irrelevant when disabled; expected-unused so validateWeights() accepts checkpoints carrying it
 			unusedWeights.remove("model.model.transformer.memory_tokens");
@@ -628,9 +636,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		Map<String, Object> args = stageArguments();
 		args.put("prefix", prefix);
 		args.put("project_out",
-				createWeight("model.model.transformer.project_out.weight", ioChannels * patchSize, embedDim));
+				createWeight("model.model.transformer.project_out.weight"));
 		args.put("postprocess_conv",
-				createWeight("model.model.postprocess_conv.weight", ioChannels, ioChannels, 1));
+				createWeight("model.model.postprocess_conv.weight"));
 
 		postTransformerState = new PackedCollection(shape(batchSize, seqLen, ioChannels * patchSize));
 		args.put("post_transformer", postTransformerState);
@@ -675,10 +683,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return A block that takes a scalar diffusion timestep and returns an embedding of size {@link #embedDim}
 	 */
 	protected Block timestampEmbedding() {
-		PackedCollection timestampEmbeddingInWeight = createWeight("model.model.to_timestep_embed.0.weight", embedDim, TIMESTEP_FEATURE_DIM);
-		PackedCollection timestampEmbeddingInBias = createWeight("model.model.to_timestep_embed.0.bias", embedDim);
-		PackedCollection timestampEmbeddingOutWeight = createWeight("model.model.to_timestep_embed.2.weight", embedDim, embedDim);
-		PackedCollection timestampEmbeddingOutBias = createWeight("model.model.to_timestep_embed.2.bias", embedDim);
+		PackedCollection timestampEmbeddingInWeight = createWeight("model.model.to_timestep_embed.0.weight");
+		PackedCollection timestampEmbeddingInBias = createWeight("model.model.to_timestep_embed.0.bias");
+		PackedCollection timestampEmbeddingOutWeight = createWeight("model.model.to_timestep_embed.2.weight");
+		PackedCollection timestampEmbeddingOutBias = createWeight("model.model.to_timestep_embed.2.bias");
 
 		Block features;
 
@@ -688,7 +696,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 					EXPO_TIMESTEP_MIN_FREQ, EXPO_TIMESTEP_MAX_FREQ);
 		} else {
 			features = fourierFeatures(batchSize, 1, TIMESTEP_FEATURE_DIM,
-					createWeight(TIMESTEP_FEATURES_KEY, TIMESTEP_FEATURE_DIM / 2, 1));
+					createWeight(TIMESTEP_FEATURES_KEY));
 		}
 
 		return timestepEmbedding(batchSize, embedDim, features,
@@ -738,10 +746,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	protected void addTransformerBlocks(Model model, Block condEmbed,
 										Producer<PackedCollection> conditioning,
 										int dim, int seqLen) {
-		int dimHead = dim / numHeads;
-
 		PackedCollection invFreq =
-				createWeight("model.model.transformer.rotary_pos_emb.inv_freq", dimHead / 4);
+				createWeight("model.model.transformer.rotary_pos_emb.inv_freq");
 
 		boolean hasCrossAttention = condTokenDim > 0 && condEmbed != null;
 
@@ -784,10 +790,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		if (adaLN) {
 			embeddedConditioning = globalConditioningEmbedding(conditioning,
-					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[0], dim, dim),
-					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[1], dim),
-					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[2], MODULATION_COMPONENTS * dim, dim),
-					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[3], MODULATION_COMPONENTS * dim),
+					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[0]),
+					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[1]),
+					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[2]),
+					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[3]),
 					batchSize, dim);
 		}
 
@@ -810,15 +816,14 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		for (int i = 0; i < depth; i++) {
 			// Create and track all weights for this transformer block
-			PackedCollection preNormWeight = normScale("model.model.transformer.layers." + i + ".pre_norm", dim);
-			PackedCollection preNormBias = normShift("model.model.transformer.layers." + i + ".pre_norm", dim);
-			PackedCollection qkv = createWeight("model.model.transformer.layers." + i + ".self_attn.to_qkv.weight",
-					config.getSelfAttentionSections() * dim, dim);
-			PackedCollection wo = createWeight("model.model.transformer.layers." + i + ".self_attn.to_out.weight", dim, dim);
-			PackedCollection selfAttQNormWeight = qkNormScale("model.model.transformer.layers." + i + ".self_attn.q_norm", dimHead);
-			PackedCollection selfAttQNormBias = qkNormShift("model.model.transformer.layers." + i + ".self_attn.q_norm", dimHead);
-			PackedCollection selfAttKNormWeight = qkNormScale("model.model.transformer.layers." + i + ".self_attn.k_norm", dimHead);
-			PackedCollection selfAttKNormBias = qkNormShift("model.model.transformer.layers." + i + ".self_attn.k_norm", dimHead);
+			PackedCollection preNormWeight = normScale("model.model.transformer.layers." + i + ".pre_norm");
+			PackedCollection preNormBias = normShift("model.model.transformer.layers." + i + ".pre_norm");
+			PackedCollection qkv = createWeight("model.model.transformer.layers." + i + ".self_attn.to_qkv.weight");
+			PackedCollection wo = createWeight("model.model.transformer.layers." + i + ".self_attn.to_out.weight");
+			PackedCollection selfAttQNormWeight = qkNormScale("model.model.transformer.layers." + i + ".self_attn.q_norm");
+			PackedCollection selfAttQNormBias = qkNormShift("model.model.transformer.layers." + i + ".self_attn.q_norm");
+			PackedCollection selfAttKNormWeight = qkNormScale("model.model.transformer.layers." + i + ".self_attn.k_norm");
+			PackedCollection selfAttKNormBias = qkNormShift("model.model.transformer.layers." + i + ".self_attn.k_norm");
 
 			// Cross-attention weights (if needed)
 			PackedCollection crossAttPreNormWeight = null;
@@ -832,26 +837,23 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			PackedCollection crossAttKNormBias = null;
 
 			if (hasCrossAttention) {
-				crossAttPreNormWeight = normScale("model.model.transformer.layers." + i + ".cross_attend_norm", dim);
-				crossAttPreNormBias = normShift("model.model.transformer.layers." + i + ".cross_attend_norm", dim);
-				crossWq = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_q.weight",
-						config.getCrossQuerySections() * dim, dim);
-				crossKv = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_kv.weight",
-						config.getCrossContextSections() * dim, dim);
-				crossWo = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_out.weight", dim, dim);
-				crossAttQNormWeight = qkNormScale("model.model.transformer.layers." + i + ".cross_attn.q_norm", dimHead);
-				crossAttQNormBias = qkNormShift("model.model.transformer.layers." + i + ".cross_attn.q_norm", dimHead);
-				crossAttKNormWeight = qkNormScale("model.model.transformer.layers." + i + ".cross_attn.k_norm", dimHead);
-				crossAttKNormBias = qkNormShift("model.model.transformer.layers." + i + ".cross_attn.k_norm", dimHead);
+				crossAttPreNormWeight = normScale("model.model.transformer.layers." + i + ".cross_attend_norm");
+				crossAttPreNormBias = normShift("model.model.transformer.layers." + i + ".cross_attend_norm");
+				crossWq = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_q.weight");
+				crossKv = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_kv.weight");
+				crossWo = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_out.weight");
+				crossAttQNormWeight = qkNormScale("model.model.transformer.layers." + i + ".cross_attn.q_norm");
+				crossAttQNormBias = qkNormShift("model.model.transformer.layers." + i + ".cross_attn.q_norm");
+				crossAttKNormWeight = qkNormScale("model.model.transformer.layers." + i + ".cross_attn.k_norm");
+				crossAttKNormBias = qkNormShift("model.model.transformer.layers." + i + ".cross_attn.k_norm");
 			}
 
-			int hiddenDim = dim * 4;
-			PackedCollection ffnPreNormWeight = normScale("model.model.transformer.layers." + i + ".ff_norm", dim);
-			PackedCollection ffnPreNormBias = normShift("model.model.transformer.layers." + i + ".ff_norm", dim);
-			PackedCollection w1 = createWeight("model.model.transformer.layers." + i + ".ff.ff.0.proj.weight", 2 * hiddenDim, dim);
-			PackedCollection ffW1Bias = createWeight("model.model.transformer.layers." + i + ".ff.ff.0.proj.bias", 2 * hiddenDim);
-			PackedCollection w2 = createWeight("model.model.transformer.layers." + i + ".ff.ff.2.weight", dim, hiddenDim);
-			PackedCollection ffW2Bias = createWeight("model.model.transformer.layers." + i + ".ff.ff.2.bias", dim);
+			PackedCollection ffnPreNormWeight = normScale("model.model.transformer.layers." + i + ".ff_norm");
+			PackedCollection ffnPreNormBias = normShift("model.model.transformer.layers." + i + ".ff_norm");
+			PackedCollection w1 = createWeight("model.model.transformer.layers." + i + ".ff.ff.0.proj.weight");
+			PackedCollection ffW1Bias = createWeight("model.model.transformer.layers." + i + ".ff.ff.0.proj.bias");
+			PackedCollection w2 = createWeight("model.model.transformer.layers." + i + ".ff.ff.2.weight");
+			PackedCollection ffW2Bias = createWeight("model.model.transformer.layers." + i + ".ff.ff.2.bias");
 
 			Receptor<PackedCollection> attentionCapture = null;
 
@@ -865,7 +867,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 			if (adaLN) {
 				PackedCollection scaleShiftGate =
-						requireAdaLNWeight(scaleShiftGateKey(i), MODULATION_COMPONENTS * dim);
+						requireAdaLNWeight(scaleShiftGateKey(i));
 				modulation = packedModulation(embeddedConditioning, scaleShiftGate, batchSize, dim);
 			}
 
@@ -874,10 +876,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			if (localCondInput != null) {
 				String localPrefix = "model.model.transformer.layers." + i + ".to_local_embed.";
 				localAddition = localConditioningEmbedding(localCondInput,
-						createWeight(localPrefix + "0.weight", dim, localAddCondDim),
-						createWeight(localPrefix + "0.bias", dim),
-						createWeight(localPrefix + "2.weight", dim, dim),
-						createWeight(localPrefix + "2.bias", dim),
+						createWeight(localPrefix + "0.weight"),
+						createWeight(localPrefix + "0.bias"),
+						createWeight(localPrefix + "2.weight"),
+						createWeight(localPrefix + "2.bias"),
 						batchSize, audioSeqLen, prependedTokens, dim);
 			}
 
@@ -1132,22 +1134,20 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * The scale parameter of a block normalization layer, which every normalization family carries.
 	 *
 	 * @param prefix key prefix of the normalization module
-	 * @param size   number of features
 	 * @return the scale weight
 	 */
-	private PackedCollection normScale(String prefix, int size) {
-		return createWeight(prefix + ".gamma", size);
+	private PackedCollection normScale(String prefix) {
+		return createWeight(prefix + ".gamma");
 	}
 
 	/**
 	 * The shift parameter of a block normalization layer, which only layer normalization carries.
 	 *
 	 * @param prefix key prefix of the normalization module
-	 * @param size   number of features
 	 * @return the shift weight, or {@code null} under RMS normalization
 	 */
-	private PackedCollection normShift(String prefix, int size) {
-		return normalization == NormalizationType.RMS ? null : createWeight(prefix + ".beta", size);
+	private PackedCollection normShift(String prefix) {
+		return normalization == NormalizationType.RMS ? null : createWeight(prefix + ".beta");
 	}
 
 	/**
@@ -1155,22 +1155,20 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * normalization module and as {@code gamma} by the RMS normalization module.
 	 *
 	 * @param prefix key prefix of the normalization module
-	 * @param size   number of features
 	 * @return the scale weight
 	 */
-	private PackedCollection qkNormScale(String prefix, int size) {
-		return createWeight(prefix + (normalization == NormalizationType.RMS ? ".gamma" : ".weight"), size);
+	private PackedCollection qkNormScale(String prefix) {
+		return createWeight(prefix + (normalization == NormalizationType.RMS ? ".gamma" : ".weight"));
 	}
 
 	/**
 	 * The shift parameter of a query/key normalization, which only layer normalization carries.
 	 *
 	 * @param prefix key prefix of the normalization module
-	 * @param size   number of features
 	 * @return the shift weight, or {@code null} under RMS normalization
 	 */
-	private PackedCollection qkNormShift(String prefix, int size) {
-		return normalization == NormalizationType.RMS ? null : createWeight(prefix + ".bias", size);
+	private PackedCollection qkNormShift(String prefix) {
+		return normalization == NormalizationType.RMS ? null : createWeight(prefix + ".bias");
 	}
 
 	/**
@@ -1188,11 +1186,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * Retrieves a weight required by {@link ConditioningMode#ADALN}, failing with a mode-specific
 	 * message when a non-null state dictionary lacks it.
 	 *
-	 * @param key  Weight key in the state dictionary
-	 * @param dims Expected tensor dimensions
-	 * @return The weight tensor, wrapped in a range view matching the expected shape
+	 * @param key Weight key in the state dictionary
+	 * @return The weight tensor, wrapped in a range view matching its shape in the weight manifest
 	 */
-	protected PackedCollection requireAdaLNWeight(String key, int... dims) {
+	protected PackedCollection requireAdaLNWeight(String key) {
 		if (stateDictionary != null && !stateDictionary.containsKey(key)) {
 			throw new IllegalArgumentException(key +
 					" not found in StateDictionary; the global_cond_embedder and per-layer " +
@@ -1201,17 +1198,26 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 					"adaLN modulation weights.");
 		}
 
-		return createWeight(key, dims);
+		return createWeight(key);
 	}
 
 	/**
-	 * Retrieves a weight tensor from the state dictionary with shape validation.
+	 * Retrieves a weight tensor from the state dictionary at the shape the configuration's weight
+	 * manifest ({@link DiffusionTransformerConfig#weightShapes()}) gives it, so the manifest is the one
+	 * statement of which parameters the transformer reads and at what shapes.
 	 *
-	 * @param key  Weight key in the state dictionary
-	 * @param dims Expected tensor dimensions
-	 * @return The weight tensor, wrapped in a range view matching the expected shape
+	 * @param key Weight key in the state dictionary
+	 * @return The weight tensor, wrapped in a range view matching its shape in the manifest
+	 * @throws IllegalStateException if the manifest does not list {@code key}, which means the
+	 *                               transformer reads a parameter its configuration does not declare
 	 */
-	protected PackedCollection createWeight(String key, int... dims) {
+	protected PackedCollection createWeight(String key) {
+		int[] dims = weightShapes.get(key);
+		if (dims == null) {
+			throw new IllegalStateException(key + " is read by the transformer but is not in the weight "
+					+ "manifest of its configuration");
+		}
+
 		return createWeight(key, shape(dims));
 	}
 

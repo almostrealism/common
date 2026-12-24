@@ -187,7 +187,8 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		String key = layerKey(PREFIX, 0);
 		PackedCollection input = seeded(chunkShape(config, CHUNKS), INPUT_SEED);
 
-		double[] assembly = values(evalBlock(resamplingLayerBlock(CHUNKS, config, weights, key), input));
+		double[] assembly = values(evalBlock(
+				resamplingLayerBlock(CHUNKS, config.getEffectiveChunkSize(), 0, config, weights, key), input));
 		double[] asset = values(evalBlock(assetLayer(config, CHUNKS, weights, key), input));
 		assertClose("asset vs Java assembly", assembly, asset, PARITY_TOLERANCE);
 	}
@@ -235,13 +236,14 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		int length = 12;
 		PackedCollection input = seeded(shape(1, length, config.getDim()), INPUT_SEED);
 
-		double[] windowed = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER_WINDOWED,
-				1, length, config, weights, key), input));
+		assertFalse("layer 0 is gated by SiLU", config.isSinusoidal(0));
+		assertTrue("layer 1 is gated sinusoidally", config.isSinusoidal(1));
+
+		double[] windowed = values(evalBlock(resamplingLayerBlock(1, length, 0, config, weights, key), input));
 		assertClose("windowed layer vs host reference",
 				hostLayer(config, weights, key, 1, values(input), 3, false), windowed, HOST_TOLERANCE);
 
-		double[] sine = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER_WINDOWED_SINE,
-				1, length, config, weights, key), input));
+		double[] sine = values(evalBlock(resamplingLayerBlock(1, length, 1, config, weights, key), input));
 		assertClose("sinusoidal windowed layer vs host reference",
 				hostLayer(config, weights, key, 1, values(input), 3, true), sine, HOST_TOLERANCE);
 		double change = 0.0;
@@ -253,8 +255,9 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 
 	/**
 	 * A window that reaches every position leaves nothing out: over four positions, every pair of
-	 * which is within the window of three, the sliding-window layer equals the unwindowed layer over
-	 * one chunk of the same four positions.
+	 * which is within the window of three, the sliding-window layer equals the host reference with no
+	 * window at all, and equals the same layer over one chunk of those four positions, which a chunked
+	 * configuration builds with a window spanning its chunk.
 	 */
 	@Test(timeout = 300000)
 	public void windowSpanningTheSequenceIsOrdinaryAttention() {
@@ -264,11 +267,16 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		int length = 4;
 		PackedCollection input = seeded(shape(1, length, config.getDim()), INPUT_SEED);
 
-		double[] windowed = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER_WINDOWED,
-				1, length, config, weights, key), input));
-		double[] whole = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER,
-				1, length, config, weights, key), input));
-		assertClose("window spanning the sequence vs unwindowed layer", whole, windowed, PARITY_TOLERANCE);
+		double[] windowed = values(evalBlock(resamplingLayerBlock(1, length, 0, config, weights, key), input));
+		assertClose("window spanning the sequence vs unwindowed host reference",
+				hostLayer(config, weights, key, 1, values(input), -1, false), windowed, HOST_TOLERANCE);
+
+		ResamplingConfig chunked = new ResamplingConfig(config.getInChannels(), config.getOutChannels(),
+				config.getHeads(), config.getDimHead(), config.getStride(), config.getStride(), config.getDepth(),
+				config.isEncoder(), config.isVariableStride(), false, config.getFfMult(), config.getMappingKernel(),
+				ResamplingConfig.AttentionWindow.CHUNKED);
+		double[] whole = values(evalBlock(resamplingLayerBlock(1, length, 0, chunked, weights, key), input));
+		assertClose("window spanning the sequence vs one chunk", whole, windowed, PARITY_TOLERANCE);
 	}
 
 	/**
@@ -320,7 +328,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 
 		GradientRecorder recorder = new GradientRecorder();
 		Model model = new Model(shape, recorder);
-		model.add(resamplingLayerBlock(chunks, config, weights, key));
+		model.add(resamplingLayerBlock(chunks, config.getEffectiveChunkSize(), 0, config, weights, key));
 		try (CompiledModel compiled = model.compile(true, true)) {
 			compiled.forward(input);
 			double[] inputGradient = values(compiled.backward(outputGradient));
@@ -377,7 +385,8 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		ResamplingConfig config = layerConfig();
 		StateDictionary weights = seededWeights(config, WEIGHT_SEED, WEIGHT_SCALE);
 		PackedCollection input = seeded(chunkShape(config, CHUNKS), INPUT_SEED);
-		double[] output = values(evalBlock(resamplingLayerBlock(CHUNKS, config, weights, layerKey(PREFIX, 0)), input));
+		double[] output = values(evalBlock(resamplingLayerBlock(CHUNKS, config.getEffectiveChunkSize(), 0,
+				config, weights, layerKey(PREFIX, 0)), input));
 
 		double[] samples = new double[MASTER_LAYER_SAMPLES.length];
 		for (int i = 0; i < samples.length; i++) {
@@ -423,7 +432,8 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		int chunks = 2;
 		PackedCollection input = seeded(chunkShape(config, chunks), INPUT_SEED);
 
-		double[] layer = values(evalBlock(resamplingLayerBlock(chunks, config, weights, key), input));
+		double[] layer = values(evalBlock(
+				resamplingLayerBlock(chunks, config.getEffectiveChunkSize(), 0, config, weights, key), input));
 		double[] host = hostLayer(config, weights, key, chunks, values(input));
 		assertClose("SAME-S layer vs host reference", host, layer, HOST_TOLERANCE);
 	}
@@ -448,7 +458,8 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	/**
 	 * Builds the asset's layer the way a caller binds it, independently of
 	 * {@link TransformerResamplingFeatures#resamplingLayerBlock}: the layer's checkpoint group, the
-	 * groups of the two feed-forward projections and an all-ones mask.
+	 * groups of the two feed-forward projections, an all-ones mask, a window spanning the chunk and the
+	 * SiLU gate.
 	 *
 	 * @param config  the resampling configuration
 	 * @param chunks  the number of attention chunks
@@ -468,6 +479,8 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		args.put("ff_in", weights.group(key + ".ff.ff.0.proj"));
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
 		args.put("every_position", new PackedCollection(shape(chunks, chunkLength)).fill(1.0));
+		args.put("window", chunkLength - 1);
+		args.put("gate_activation", silu());
 
 		PdslLoader loader = new PdslLoader();
 		return loader.buildLayer(loader.parseResource(ASSET), LAYER, chunkShape(config, chunks), args);

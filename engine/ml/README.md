@@ -965,14 +965,20 @@ What the medium model adds is general, not medium-specific:
   self-attention projection is `[q, k, v, q_diff, k_diff]` and its output is
   `softmax(q kᵀ) v − softmax(q_diff k_diffᵀ) v` with a weight of one; the cross-attention query
   projection is `[q, q_diff]`, its context projection `[k, k_diff, v]`, and its output is the same
-  difference. The sections and the difference are the PDSL layers
-  `differential_attention_sections*` and `differential_cross_attention*` of
-  `pdsl/differential_attention.pdsl`. The older `DIFFERENTIAL` variant (learned weight, standard
-  cross-attention) is unchanged.
+  difference. Both differential variants build the `differential_attention*` layers of
+  `pdsl/differential_attention.pdsl`, which take the indices of the five sections, so the two
+  layouts differ only in the indices bound (`DifferentialAttentionFeatures.DIFFERENTIAL_SECTIONS`,
+  `PAIRED_DIFFERENTIAL_SECTIONS`); the cross-attention is `differential_cross_attention*`, whose
+  context projection is laid out by the same `crossAttentionOperands` stage standard
+  cross-attention uses. The older `DIFFERENTIAL` variant (learned weight, standard cross-attention)
+  is unchanged.
 - `ResamplingConfig.sliding(...)` — a resampling block whose attention sees `window · (stride + 1)`
   positions on either side, expressed as a band mask on the logits
   (`sequence_window_mask` / `sdpa_scores_windowed`), and whose last `sinusoidalBlocks − 1`
-  layers gate their feed-forward with `sin(πx)` (`sine_gate` in `pdsl/feed_forward.pdsl`).
+  layers gate their feed-forward with `sin(πx)` (`sine_gate` in `pdsl/feed_forward.pdsl`). Chunked
+  and sliding-window blocks build the same `resampling_transformer_layer`: a chunked block binds a
+  window spanning its chunk, which masks nothing, and the causal mask is the window with no keys
+  after the query (`SequenceAttentionFeatures.windowLogitMask`).
 - `DiffusionTransformerConfig.weightShapes()` and `SAMEAutoEncoder.weightShapes()` — every tensor
   the model reads, under the checkpoint's own name. `StableAudio3MediumCheckpointTest` checks them
   against the published names and shapes; `extract_sa3_weights.py --variant medium` checks a real

@@ -26,6 +26,7 @@ import org.almostrealism.ml.TransformerResamplingFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.WeightGroup;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -90,8 +91,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	/** Weight key prefix of the decoder's latent projection. */
 	private static final String DECODER_PROJECTION = "decoder.layers.1";
 
-	/** Latent channel count of {@link #large SAME-L}. */
-	public static final int LARGE_LATENT_DIM = 256;
+	/** Latent channel count of the released configurations, {@link #small SAME-S} and {@link #large SAME-L}. */
+	public static final int LATENT_DIM = 256;
 
 	/** Weight key prefix of the decoder's learned-resampling block. */
 	private static final String DECODER_RESAMPLING = "decoder.layers.3";
@@ -147,9 +148,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * @return the autoencoder
 	 */
 	public static SAMEAutoEncoder small(StateDictionary weights) {
-		int latentDim = 256;
 		return new SAMEAutoEncoder(weights, new PatchedPretransform(2, 256),
-				smallEncoderConfig(), smallDecoderConfig(), latentDim, new SoftNormBottleneck(weights, latentDim));
+				smallEncoderConfig(), smallDecoderConfig(), LATENT_DIM, new SoftNormBottleneck(weights, LATENT_DIM));
 	}
 
 	/**
@@ -194,8 +194,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 */
 	public static SAMEAutoEncoder large(StateDictionary weights) {
 		return new SAMEAutoEncoder(weights, new PatchedPretransform(2, 256),
-				largeEncoderConfig(), largeDecoderConfig(), LARGE_LATENT_DIM,
-				new SoftNormBottleneck(weights, LARGE_LATENT_DIM));
+				largeEncoderConfig(), largeDecoderConfig(), LATENT_DIM,
+				new SoftNormBottleneck(weights, LATENT_DIM));
 	}
 
 	/**
@@ -342,7 +342,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("samples", samples);
 		args.put("patch_size", pretransform.getPatchSize());
 		args.put("resampling", transformerResamplingBlock(batchSize, frames, encoderConfig, weights, ENCODER_RESAMPLING));
-		args.put("projection", latentProjection(ENCODER_PROJECTION, encoderConfig.getOutChannels(), latentDim));
+		args.put("projection", latentProjection(ENCODER_PROJECTION));
 		args.put("bottleneck", bottleneck.bottleneck(batchSize, latentLen));
 		return buildStages("same_encoder", ENCODER_PROJECTION, shape(batchSize, getChannels(), samples), args);
 	}
@@ -375,29 +375,28 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("frames", frames);
 		args.put("patch_size", pretransform.getPatchSize());
 		args.put("bottleneck_decode", bottleneck.decode(batchSize, latentLen));
-		args.put("projection", latentProjection(DECODER_PROJECTION, latentDim, decoderConfig.getInChannels()));
+		args.put("projection", latentProjection(DECODER_PROJECTION));
 		args.put("resampling", transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, DECODER_RESAMPLING));
 		return buildStages("same_decoder", DECODER_PROJECTION, shape(batchSize, latentDim, latentLen), args);
 	}
 
 	/**
 	 * The weights of a per-frame latent projection: the group under {@code key}, holding
-	 * {@code weight} ({@code [out, in]}) and, when the checkpoint stores one, {@code bias}
-	 * ({@code [out]}). The projection itself is the {@code channel_projection} layer that
-	 * {@value #AUTOENCODER_ASSET} calls; this method only rejects a weight of the wrong size, which the
-	 * dense projection would otherwise read with the wrong extents.
+	 * {@code weight} and, when the checkpoint stores one, {@code bias}, at the shapes
+	 * {@link #weightShapes()} gives them. The projection itself is the {@code channel_projection} layer
+	 * that {@value #AUTOENCODER_ASSET} calls; this method only rejects a weight of the wrong size, which
+	 * the dense projection would otherwise read with the wrong extents.
 	 *
 	 * @param key weight key prefix
-	 * @param in  input channels
-	 * @param out output channels
 	 * @return the projection's group of weights
-	 * @throws IllegalArgumentException if {@code key.weight} is missing or does not hold
-	 *                                  {@code out * in} values
+	 * @throws IllegalArgumentException if {@code key.weight} is missing or does not hold the values of
+	 *                                  its shape in {@link #weightShapes()}
 	 */
-	private WeightGroup latentProjection(String key, int in, int out) {
+	private WeightGroup latentProjection(String key) {
+		int[] expected = weightShapes().get(key + ".weight");
 		PackedCollection weight = weights.get(key + ".weight");
-		if (weight == null || weight.getShape().getTotalSize() != out * in) {
-			throw new IllegalArgumentException(key + ".weight must have shape [" + out + ", " + in + "]");
+		if (weight == null || weight.getShape().getTotalSize() != shape(expected).getTotalSize()) {
+			throw new IllegalArgumentException(key + ".weight must have shape " + Arrays.toString(expected));
 		}
 
 		return weights.group(key);

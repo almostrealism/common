@@ -173,7 +173,8 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * a large negative bias so its softmax weight underflows to zero, and every key inside it is left
 	 * unchanged, so each position attends only to its neighbours. Applied to a whole sequence it is
 	 * the exact form of sliding-window attention; its memory grows with the square of the sequence,
-	 * like every full-sequence score tensor.
+	 * like every full-sequence score tensor. A window that excludes no key (one spanning every chunk of
+	 * chunked attention, for example) masks nothing, and the stage passes the scores through.
 	 *
 	 * @param args two arguments: the number of positions before and after the query that are attended
 	 * @param ctx  the call context
@@ -190,6 +191,10 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 				throw new PdslParseException("sequence_window_mask() expects a [batch, heads, queries, keys]"
 						+ " score shape, got " + scoresShape);
 			}
+			if (!windowExcludesKeys(scoresShape, left, right)) {
+				return passThrough(scoresShape);
+			}
+
 			return layer("windowMask", scoresShape, scoresShape,
 					logits -> add(c(logits), windowLogitMask(scoresShape, left, right)));
 		};
