@@ -67,7 +67,8 @@ Paths under `…/` are in `flowtree/runtime/src/main/java/io/flowtree/`. MCP too
   caller's own workstream, because two agent sessions would commit to the same branch at once.
   The collision guard also refuses a target that has a job in flight. The `queue_behind_inflight`
   flag, which lifted that guard without ordering anything, has been removed and is refused
-  (`submit_preflight.removed_queue_flag_refusal`).
+  (`submit_preflight.removed_queue_flag_refusal`). `queue_on_branch` replaces it: the controller
+  queues the job behind the branch's in-flight work (`io.flowtree.api.BranchQueue`).
 - **Shell jobs.** `workstream_submit_task(job_type="shell", command=...)` runs a command on a
   Node that satisfies the required labels (`ShellCommandJob`, `ShellCommandSubmissionHandler`),
   posts its output as a workstream message and never commits. With `self_notify`, the shell
@@ -268,9 +269,13 @@ writing and review to do, or is waiting on a long-running shell job.
 - **Needs:** a job that starts only when another has finished, and is cancelled if it fails.
 - **Today:** nothing. In December 2026 four steps submitted with `queue_behind_inflight` ran
   concurrently (pull request #1404), because the flag lifted the collision guard without ordering
-  anything. It has since been removed and is refused, which ends the illusion but orders nothing.
-- **Missing:** job dependencies as a submit parameter. The orchestrator-guardrails plan
-  (pull request #1404) proposes them.
+  anything. It has since been removed and is refused. A submission with `queue_on_branch` is
+  now held by the controller in a per-branch queue and started when the branch is free, one at
+  a time in submission order; it holds, and is reported, when the job ahead fails, unless
+  `run_if_ahead_fails` was chosen. This orders work on one branch only.
+- **Missing:** dependencies between jobs on different branches, and cancelling a dependent job
+  when the one it waits for fails. The orchestrator-guardrails plan (pull request #1404)
+  proposes them.
 
 ### 14. Fanning out a parameter sweep and gathering the results — Not yet
 

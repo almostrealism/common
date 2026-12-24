@@ -242,6 +242,26 @@ and `tracker_update_task` refuse it there, mirroring what close-out acts on (a
 refuse when the pull-request lookup fails. Pass `allow_merged_branch=True` only
 when closing the task with that merge is intended.
 
+### Likely duplicates
+
+A task an agent files into a project (a `follow-up:` or `goals:` source, through
+`POST /v1/follow-up-tasks` or `POST /v1/tasks`) is first compared with the
+project's open tasks. When some have closely matching titles the task is not
+created: the `409` reply lists them in `possible_duplicates`, each with its
+`similarity` and `same_workstream` (filed from, or linked to, the filer's own
+workstream), and their ids in `not_duplicate_of`. Repeating the request with
+`not_duplicate_of` naming those ids creates the task, and its reply lists them
+again as `similar_tasks`. A task derived from a goal document is not held up by
+an earlier task of the same document unless the two titles are the same, since
+that is another item of the same plan. A person's task is never held up.
+
+The comparison (`task_title.TaskTitle`) is cheap and deterministic: the
+weighted share of title tokens two titles have in common, where an identifier
+(`Type.method()`, `CamelCase`, `snake_case`, a capitalised name) counts three
+times as much as a word, two titles must share at least two tokens, and two
+titles that both carry numbers and not the same ones (`1/4` and `2/4`) never
+match.
+
 ### Artifacts
 
 A task carries **artifacts** — additive, immutable records of work on it that
