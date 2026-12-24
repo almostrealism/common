@@ -34,6 +34,12 @@ from workstream_submit_tools import _agent_dispatched_labels
 # the ``state`` field is absent from the controller's response.
 _STALLED_WARNING_SECONDS = 6 * 3600
 
+# How long a listing enriched with pull-request state or lifecycle may take.
+# The controller waits for GitHub for at most _ENRICHMENT_DEADLINE_MS and then
+# answers with what it knows, so the deadline sits well inside this timeout.
+_ENRICHED_LISTING_TIMEOUT_S = 45
+_ENRICHMENT_DEADLINE_MS = 30_000
+
 # Why archiving, restoring and deleting a workstream are left to people. The
 # harnesses grant none of them to an agent, not even a dispatch-capable one.
 _WORKSTREAM_LIFECYCLE_REASON = (
@@ -212,11 +218,15 @@ def workstream_list(
             repository has more PRs than that page holds, it also asks
             GitHub by head branch for each listed branch, since the page
             may omit a branch's older PRs, up to 100 such lookups per
-            listing (each cached for up to an hour). An entry whose pull requests are not known —
-            GitHub unreachable, or the branch past that per-listing
-            budget — has no ``prCount``; repeat the listing to fill it
-            in. Off by default because the GitHub calls are the first
-            thing a slow listing can pay for.
+            listing (each cached for up to an hour). The controller waits
+            for GitHub for at most 30 s and then answers with what it
+            knows, continuing the lookups in the background. An entry
+            whose pull requests are not known — GitHub unreachable, the
+            branch past that per-listing budget, or not yet looked up at
+            the deadline — has no ``prCount``; that means unknown, never
+            "no pull requests" (only ``prCount: 0`` means none). Repeat the
+            listing to fill it in. Off by default because the GitHub calls
+            are the first thing a slow listing can pay for.
         include_lifecycle: When ``True``, each entry carries ``lifecycle``
             and ``lifecycleReason``. ``lifecycle`` is one of
             ``"standing"`` / ``"orchestrator"`` / ``"active"`` /
@@ -234,7 +244,9 @@ def workstream_list(
             returns only workstreams whose branch has a merged PR and
             no job in the last ``idle_days``; ``"active"`` returns
             workstreams with an open PR; ``"idle"`` returns workstreams
-            with no PR and no recent job; ``"standing"`` and
+            known to have no PR and no recent job (a row whose PRs are not
+            known is ``"unknown"`` and never matches it; treat such a row
+            as undecided, not as idle); ``"standing"`` and
             ``"orchestrator"`` return workstreams with that explicit
             ``kind``. Applied server-side after enrichment. Setting this
             implies ``include_lifecycle=True`` — the classification the
@@ -289,10 +301,16 @@ def workstream_list(
     if lifecycle:
         params["lifecycle"] = lifecycle
 
+    enriched = "includePullRequestState" in params or "includeLifecycle" in params
+    if enriched:
+        params["enrichmentDeadlineMs"] = str(_ENRICHMENT_DEADLINE_MS)
     path = "/api/workstreams"
     if params:
         path += "?" + urlencode(params)
-    result = server._controller_get(path)
+    if enriched:
+        result = server._controller_get(path, timeout=_ENRICHED_LISTING_TIMEOUT_S)
+    else:
+        result = server._controller_get(path)
 
     if isinstance(result, list):
         entries = server._filter_workstreams_by_scope(result)
@@ -412,7 +430,13 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
             failed jobs left rescued work, ``pending_rescues`` lists each one
             (``jobId``, ``rescueRef``, ``failedAt``, ``laterSuccess``, and the
             ``validationRefusal`` that refused it, if any) with a
-            ``pending_rescues_warning``. Set
+            ``pending_rescues_warning``. Jobs waiting in the branch's queue
+            (submitted with ``queue_on_branch``, or ordered behind that queue by
+            the controller) are listed in ``queued_jobs``, each with its
+            ``queueId``, ``state`` (``QUEUED``, ``HELD`` or ``STARTING``),
+            ``position``, ``behindJobId`` / ``behindQueueId`` and, when held,
+            the ``reason``; a ``queued_jobs_warning`` names any that are held.
+            A queued job is not pending and is never reported as ``LOST``. Set
             ``False`` to skip the extra controller and GitHub reads.
 
     Returns:
@@ -470,6 +494,18 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
                     f"{len(lost)} job(s) are LOST — accepted by the controller "
                     f"but never started on any worker: {names}."
                 )
+
+        queued = server._controller_get(
+            f"/api/workstreams/{workstream_id}/jobs/queued")
+        if isinstance(queued, list):
+            waiting = [j for j in queued if isinstance(j, dict) and j.get("queued")]
+            result["queued_jobs"] = waiting
+            held = [j for j in waiting if j.get("state") == "HELD"]
+            if held:
+                names = ", ".join(str(j.get("queueId")) for j in held)
+                result["queued_jobs_warning"] = (
+                    f"{len(held)} queued job(s) are HELD and will not start until "
+                    f"the owner or an orchestrator releases or withdraws them: {names}.")
 
         # Failed jobs whose work waits on a rescue branch or patch for a decision.
         rescues = server._controller_get(f"/api/workstreams/{workstream_id}/rescues")

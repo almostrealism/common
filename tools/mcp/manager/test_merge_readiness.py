@@ -97,6 +97,10 @@ class DeriveTest(unittest.TestCase):
         result = self.readiness(pull(labels=("ci: needs attention",)))
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
 
+    def test_an_owner_action_hold_blocks(self):
+        result = self.readiness(pull(labels=("ci: owner action",)))
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
     def test_a_draft_label_left_on_a_pr_just_marked_ready_is_not_ready(self):
         result = self.readiness(pull(labels=("ci: ready to launch",)))
         self.assertEqual(result["merge_readiness"], merge_readiness.CI_IN_PROGRESS)

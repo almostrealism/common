@@ -23,7 +23,12 @@
 #
 # Optional environment variables (forwarded verbatim to submit-agent-job.sh):
 #   STARTED_AFTER, DESCRIPTION, PROTECT_TEST_FILES, ENFORCE_CHANGES,
-#   REPO_URL, CREATE_WORKSTREAM, TRIGGER_COMMIT
+#   REPO_URL, CREATE_WORKSTREAM, TRIGGER_COMMIT, FAILING_GATES
+#
+# FAILING_GATES is the comma-separated list of gates (CI job names) a pass is
+# sent for, when one route covers several gates (the quality-gates route). The
+# controller uses it to keep holding a gate that awaits the owner while still
+# dispatching a pass for any other gate that failed.
 #
 # TRIGGER_COMMIT is the commit that triggered this run; the controller uses it
 # to tell a commit a remediation pass produced from one it did not, resetting
@@ -65,6 +70,7 @@ cp "$PROMPT_FILE" "$OUT_DIR/agent-prompt.txt"
     [ -n "${REPO_URL:-}" ] && printf 'REPO_URL=%s\n' "$REPO_URL"
     [ -n "${CREATE_WORKSTREAM:-}" ] && printf 'CREATE_WORKSTREAM=%s\n' "$CREATE_WORKSTREAM"
     [ -n "${TRIGGER_COMMIT:-}" ] && printf 'TRIGGER_COMMIT=%s\n' "$TRIGGER_COMMIT"
+    [ -n "${FAILING_GATES:-}" ] && printf 'FAILING_GATES=%s\n' "$FAILING_GATES"
 } > "$OUT_DIR/submit.env"
 
 echo "::notice::Staged auto-resolve request: ${DESCRIPTION:-(no description)}"
