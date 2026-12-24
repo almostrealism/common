@@ -474,7 +474,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 					sssSamplingOffsets, sssSourceOffsets);
 			CollectionProducer voiced2D = chain.filterVolumePadded(cp(sssPaddedAudio), cp(sssPaddedCutoff),
 					chain.getEnvelopeCurves().volumeEnvelopeCurve(sssVolumeAdsr, sssSamplingOffsets));
-			CollectionProducer placed = chain.scatterAdd(voiced2D.reshape(shape(n * targetLength)),
+			CollectionProducer placed = chain.sumRowsAtOffsets(voiced2D.reshape(shape(n * targetLength)),
 					sssDestOffsets, n, targetLength, targetLength);
 
 			OperationList stages = new OperationList("sssDispatch");
@@ -835,7 +835,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 					chain.getEnvelopeCurves().volumeEnvelopeCurve(volumeAdsr, samplingOffsets);
 			voiced = voiced.multiply(volumeEnv2D.reshape(shape(totalSamples)));
 		}
-		return chain.scatterAdd(voiced, destOffsets, n, targetLength, windowWidth);
+		return chain.sumRowsAtOffsets(voiced, destOffsets, n, targetLength, windowWidth);
 	}
 
 	/**
@@ -917,7 +917,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * placement: identical to {@link #buildBatchedSssChain} through the
 	 * volume-envelope stage, but the per-note {@code [targetLength]} voiced rows
 	 * are scattered into a {@code [windowWidth]} output at their per-note
-	 * destination offsets (the {@link BatchedSignalChainFactory#scatterAdd} mechanism)
+	 * destination offsets (the {@link BatchedSignalChainFactory#sumRowsAtOffsets} mechanism)
 	 * instead of being summed in alignment. This is the full real-time pattern
 	 * render form: one fused kernel from three source layers to a placed, summed
 	 * output window. No intermediate buffer is materialized between the chain and
@@ -941,7 +941,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 														 int windowWidth) {
 		CollectionProducer voiced2D = chain.voiced(sources, ratios, wrapCurves(layerEnvelopes),
 				cp(filterCutoffs), cp(volumeEnvelopes), null, null);
-		return chain.scatterAdd(voiced2D.reshape(shape(n * targetLength)),
+		return chain.sumRowsAtOffsets(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
 	}
 
@@ -1053,7 +1053,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 				chain.getEnvelopeCurves().layerEnvelopeCurves(layerEnvParams, samplingOffsets),
 				chain.getEnvelopeCurves().filterCutoffCurve(filterAdsr, samplingOffsets),
 				chain.getEnvelopeCurves().volumeEnvelopeCurve(volumeAdsr, samplingOffsets), samplingOffsets, sourceOffsets);
-		return chain.scatterAdd(voiced2D.reshape(shape(n * targetLength)),
+		return chain.sumRowsAtOffsets(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
 	}
 }

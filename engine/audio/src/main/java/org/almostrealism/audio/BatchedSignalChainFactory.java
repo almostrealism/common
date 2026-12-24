@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -34,7 +35,7 @@ import org.almostrealism.time.TemporalFeatures;
  *       summed over the layers</li>
  *   <li><b>Filter and volume envelope</b> ({@link #filterVolume}, {@link #filterVolumePadded})
  *       — padded-row FIR low-pass with a per-sample cutoff, then the per-sample volume gain</li>
- *   <li><b>Accumulate</b> ({@link #reduceAligned}, {@link #scatterAdd}) — sum over the note
+ *   <li><b>Accumulate</b> ({@link #reduceAligned}, {@link #sumRowsAtOffsets}) — sum over the note
  *       axis, either aligned or placed at per-note destination offsets</li>
  * </ol>
  *
@@ -141,12 +142,9 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 									   PackedCollection samplingOffsets, PackedCollection sourceOffsets) {
 		int totalSamples = n * targetLength;
 
-		CollectionProducer outIdx = integers(0, totalSamples);
-		// noteIdx = floor(outIdx / targetLength)
-		CollectionProducer noteIdx = floor(outIdx.multiply(c(1.0 / targetLength)));
-		// sampleIdx = outIdx - noteIdx * targetLength, shifted by the note's sampling offset
+		CollectionProducer noteIdx = envelopeCurves.noteIndex();
 		CollectionProducer sampleIdx = envelopeCurves.effectiveSampleIdx(
-				outIdx.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, totalSamples);
+				envelopeCurves.frameIndex(), noteIdx, samplingOffsets, totalSamples);
 		// Per-row ratio: ratios[noteIdx]
 		CollectionProducer perNoteRatio = c(shape(totalSamples), cp(ratios), noteIdx);
 		CollectionProducer srcPos = sampleIdx.multiply(perNoteRatio);
@@ -289,7 +287,7 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	/**
 	 * Aligned accumulate-reduce: sum across the note axis, {@code [n, targetLength] → [targetLength]},
 	 * by permuting to {@code [targetLength, n]} and reducing the note axis. This is the
-	 * placement-free reduction; {@link #scatterAdd} is its offset-aware generalization.
+	 * placement-free reduction; {@link #sumRowsAtOffsets} is its offset-aware generalization.
 	 *
 	 * @param voiced2D per-note voiced audio, shape {@code [n, targetLength]}
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [targetLength]}
@@ -299,17 +297,23 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	}
 
 	/**
-	 * Offset-aware scatter-add over an uncompiled {@code flatRows} producer (flat shape
+	 * Offset-aware sum of dense rows over an uncompiled {@code flatRows} producer (flat shape
 	 * {@code [noteCount * rowLength]}): places each note's row into a {@code [windowWidth]}
 	 * output at the note's destination offset, summing overlaps, so it can be fused directly
 	 * onto an upstream chain and compiled as a single kernel. This is the batched form of the
 	 * per-note ranged accumulate {@code PatternFeatures.sumToDestination} performs.
 	 *
+	 * <p>It is a gather-and-reduce producer, unlike the accumulating
+	 * {@link org.almostrealism.algebra.MatrixFeatures#scatterAdd} operation, which adds the
+	 * entries of a sparse matrix into a destination with atomic writes in its own kernel and so
+	 * cannot be fused onto the chain that computes the rows.</p>
+	 *
 	 * <p>For output frame {@code f} and note {@code n}, the contribution is
 	 * {@code rows[n, f - destOffsets[n]]} when {@code 0 <= f - destOffsets[n] < rowLength}, and
 	 * {@code 0} otherwise. A row whose placement runs past {@code windowWidth} is truncated.
-	 * The index split uses {@code divide} (not multiply-by-reciprocal) so the integer
-	 * {@code floor} is exact for any {@code windowWidth}.</p>
+	 * The note and frame of each intermediate element come from
+	 * {@link #indices(TraversalPolicy, int)} over the {@code [noteCount, windowWidth]} grid, so the
+	 * split is exact for any {@code windowWidth}.</p>
 	 *
 	 * @param flatRows    per-note rows, flat shape {@code [noteCount * rowLength]}
 	 * @param destOffsets per-note destination offsets in frames, shape {@code [noteCount]}
@@ -318,16 +322,15 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 * @param windowWidth width of the output window in frames
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [windowWidth]}
 	 */
-	public CollectionProducer scatterAdd(CollectionProducer flatRows,
-										 PackedCollection destOffsets,
-										 int noteCount, int rowLength, int windowWidth) {
+	public CollectionProducer sumRowsAtOffsets(CollectionProducer flatRows,
+											   PackedCollection destOffsets,
+											   int noteCount, int rowLength, int windowWidth) {
 		int total = noteCount * windowWidth;
 
-		// Flat intermediate index t in [0, noteCount * windowWidth), laid out
-		// [noteCount, windowWidth]; the final reduction sums the note axis.
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) windowWidth)));
-		CollectionProducer f = t.subtract(noteIdx.multiply(c((double) windowWidth)));
+		// Intermediate elements laid out [noteCount, windowWidth]; the final reduction sums the note axis.
+		TraversalPolicy grid = shape(noteCount, windowWidth);
+		CollectionProducer noteIdx = indices(grid, 0).reshape(shape(total));
+		CollectionProducer f = indices(grid, 1).reshape(shape(total));
 
 		// Per-row destination offset, gathered by note index.
 		CollectionProducer destOff = c(shape(total), cp(destOffsets), noteIdx);

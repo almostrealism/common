@@ -25,7 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Verifies {@link BatchedSignalChainFactory#scatterAdd}, the offset-aware
+ * Verifies {@link BatchedSignalChainFactory#sumRowsAtOffsets}, the offset-aware
  * scatter-add that places each note's row into the output window at its
  * destination offset. This is the batched generalization of the per-note ranged
  * accumulate in {@code PatternFeatures.sumToDestination}; correctness here is the
@@ -62,7 +62,7 @@ public class BatchedScatterAddTest extends TestSuiteBase implements TemporalFeat
 		PackedCollection destOffsets = pack(0, 2, 5);
 
 		PackedCollection out = renderer(noteCount, rowLength)
-				.getSignalChain().scatterAdd(cp(rows).reshape(shape(noteCount * rowLength)),
+				.getSignalChain().sumRowsAtOffsets(cp(rows).reshape(shape(noteCount * rowLength)),
 						destOffsets, noteCount, rowLength, windowWidth)
 				.get().evaluate();
 
@@ -91,7 +91,7 @@ public class BatchedScatterAddTest extends TestSuiteBase implements TemporalFeat
 		PackedCollection destOffsets = pack(0, 0);
 
 		PackedCollection out = renderer(noteCount, rowLength)
-				.getSignalChain().scatterAdd(cp(rows).reshape(shape(noteCount * rowLength)),
+				.getSignalChain().sumRowsAtOffsets(cp(rows).reshape(shape(noteCount * rowLength)),
 						destOffsets, noteCount, rowLength, windowWidth)
 				.get().evaluate();
 

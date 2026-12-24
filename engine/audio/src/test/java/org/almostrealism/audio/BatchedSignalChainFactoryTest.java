@@ -27,8 +27,9 @@ import org.junit.Test;
 /**
  * Verifies the layer-merge stage of {@link BatchedSignalChainFactory#merged} in both of its
  * forms (with per-layer envelopes, as the SSS chain uses it, and with {@code null} envelopes,
- * as the percussion chain uses it), its refusal of an empty layer list, and the padded row
- * length the filter stage reads.
+ * as the percussion chain uses it), its refusal of an empty layer list, the padded row
+ * length the filter stage reads, and the batched resample's note-row split for a target length
+ * whose reciprocal is inexact.
  *
  * <p>The fixture is two notes with two layers each, {@code sourceLength} 5 and
  * {@code targetLength} 4. Layer A reads both notes at ratio 1; layer B reads both notes at
@@ -98,6 +99,38 @@ public class BatchedSignalChainFactoryTest extends TestSuiteBase {
 				.evaluate();
 
 		assertEquals(pack(1, 1, 5, 3, 105, 160, 215, 270).reshape(shape(N, TARGET_LENGTH)), out);
+	}
+
+	/**
+	 * The batched resample assigns every output frame to its own note row for a target length
+	 * whose reciprocal is not exact. With 237 frames per note, {@code k * 237 * (1.0 / 237)}
+	 * rounds below {@code k} in both float and double, and on a backend with approximate division
+	 * {@code floor(k * 237 / 237.0)} does as well, so recovering the note from the flat index with
+	 * either form read the first frame of note {@code k} from note {@code k - 1}. Each source row
+	 * holds the constant {@code note + 1}, and at ratio 1 every resampled frame of a row must
+	 * equal that constant.
+	 */
+	@Test(timeout = 120000)
+	@TestDepth(1)
+	public void resampleAssignsEveryFrameToItsOwnNoteForAnInexactReciprocal() {
+		int notes = 4;
+		int targetLength = 237;
+		int sourceLength = targetLength + 2;
+
+		PackedCollection source = indices(shape(notes, sourceLength), 0).add(c(1.0)).evaluate()
+				.reshape(shape(notes, sourceLength));
+		PackedCollection ratios = pack(1.0, 1.0, 1.0, 1.0);
+
+		BatchedSignalChainFactory chain = new BatchedSignalChainFactory(notes, sourceLength, targetLength,
+				OutputLine.sampleRate, 2);
+		PackedCollection out = chain.resample(source, ratios, null, null).evaluate();
+
+		for (int note = 0; note < notes; note++) {
+			Assert.assertEquals("first frame of note " + note,
+					note + 1.0, out.toDouble(note * targetLength), 1e-9);
+			Assert.assertEquals("last frame of note " + note,
+					note + 1.0, out.toDouble((note + 1) * targetLength - 1), 1e-9);
+		}
 	}
 
 	/** A merge needs at least one layer; an empty layer list is refused before any graph is built. */
