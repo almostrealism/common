@@ -18,14 +18,20 @@ package org.almostrealism.persist.assets.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.persist.assets.GgmlType;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.IntToDoubleFunction;
 
 /**
@@ -253,6 +259,58 @@ public class GgufQuantizationTest extends TestSuiteBase {
 			Assert.assertTrue(e.getMessage(), e.getMessage().contains("producer(\"w\")"));
 		}
 		weights.destroy();
+	}
+
+	/**
+	 * Every operation that represents the whole dictionary as collections refuses one holding a
+	 * quantised tensor, rather than silently writing or returning a model that lacks it: the map
+	 * of all weights, saving the dictionary, and saving a {@link ModelBundle} of it.
+	 */
+	@Test(timeout = 120000)
+	public void quantisedDictionaryIsNotWrittenWithoutItsQuantisedWeights() throws IOException {
+		StateDictionary weights = load(GgmlType.Q8_0, new long[] { 32 }, new byte[34]);
+		Path out = Files.createTempDirectory("gguf-quantised");
+		try {
+			assertQuantisedRefused(weights::getAllWeights, "returned as a map of collections");
+			assertQuantisedRefused(() -> weights.save(out.resolve("weights.pb")), "saved as protobuf collections");
+			assertQuantisedRefused(() -> ModelBundle.forBaseModel(weights).build().save(out.resolve("bundle.pb")),
+					"returned as a map of collections");
+			Assert.assertFalse(Files.exists(out.resolve("weights.pb")));
+			Assert.assertFalse(Files.exists(out.resolve("bundle.pb")));
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
+	 * A GGUF dictionary holding no quantised tensor still returns all of its weights as
+	 * collections, with their values.
+	 */
+	@Test(timeout = 120000)
+	public void unquantisedDictionaryReturnsAllWeights() throws IOException {
+		ByteBuffer data = GgufTestFile.le(16);
+		for (int i = 0; i < 4; i++) data.putFloat(i * 1.5f);
+
+		StateDictionary weights = load(GgmlType.F32, new long[] { 4 }, data.array());
+		try {
+			Map<String, PackedCollection> all = weights.getAllWeights();
+			Assert.assertEquals(Set.of("w"), all.keySet());
+			Assert.assertArrayEquals(new double[] { 0.0, 1.5, 3.0, 4.5 }, all.get("w").toArray(), 0.0);
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
+	 * Requires an operation to fail because the dictionary holds a quantised tensor.
+	 *
+	 * @param operation the operation
+	 * @param expected  text the failure's message must contain
+	 */
+	private static void assertQuantisedRefused(ThrowingRunnable operation, String expected) {
+		UnsupportedOperationException e = Assert.assertThrows(UnsupportedOperationException.class, operation);
+		Assert.assertTrue(e.getMessage(), e.getMessage().startsWith("1 weights are held in a block-quantised form"));
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains(expected));
 	}
 
 	/**

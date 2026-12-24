@@ -707,14 +707,33 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
-	 * Get all weights held as collections as a map (for compatibility with existing code).
-	 * Weights held in a block-quantised form are not included; see {@link #getQuantized}.
+	 * Get all weights as a map of collections (for compatibility with existing code).
+	 * A weight held in a block-quantised form has no collection of values, so a dictionary
+	 * holding any such weight cannot answer this completely and fails rather than return a map
+	 * that silently lacks them; callers such as {@link ModelBundle} encode this map as the
+	 * whole of the model's weights.
 	 *
-	 * @return Map of all weights held as collections
+	 * @return Map of all weights
+	 * @throws UnsupportedOperationException if any weight is held in a block-quantised form
 	 */
 	public Map<String, PackedCollection> getAllWeights() {
-		// TODO(review): silently omits quantised weights; ModelBundle encodes this map, so a GGUF bundle loses them (save() throws instead)
+		requireNoQuantized("returned as a map of collections");
 		return new HashMap<>(weights);
+	}
+
+	/**
+	 * Fails when any weight of this dictionary is held in a block-quantised form, for an
+	 * operation that can only represent weights held as collections.
+	 *
+	 * @param operation what cannot be done with block-quantised weights, completing the
+	 *                  sentence "... weights are held in a block-quantised form, which cannot be"
+	 * @throws UnsupportedOperationException if any weight is held in a block-quantised form
+	 */
+	private void requireNoQuantized(String operation) {
+		if (!quantized.isEmpty()) {
+			throw new UnsupportedOperationException(quantized.size() + " weights are held in a"
+					+ " block-quantised form, which cannot be " + operation);
+		}
 	}
 
 	/**
@@ -724,6 +743,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weight PackedCollection containing the weight data
 	 */
 	public void put(String key, PackedCollection weight) {
+		// TODO(review): a key held quantised stays in quantized, so get(key) still throws after put; remove it (decide on destroy)
 		if (weights == null) {
 			weights = new HashMap<>();
 		}
@@ -749,10 +769,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @throws UnsupportedOperationException if any weight is held in a block-quantised form
 	 */
 	public void save(Path outputPath, Precision precision) throws IOException {
-		if (!quantized.isEmpty()) {
-			throw new UnsupportedOperationException(quantized.size() + " weights are held in a"
-					+ " block-quantised form, which cannot be saved as protobuf collections");
-		}
+		requireNoQuantized("saved as protobuf collections");
 
 		Collections.CollectionLibraryData libraryData = encode(weights, precision, sourceEncodings);
 		try (OutputStream out = Files.newOutputStream(outputPath)) {
