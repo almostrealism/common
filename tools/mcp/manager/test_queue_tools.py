@@ -178,6 +178,38 @@ class TestQueuedSubmission(unittest.TestCase):
         self.assertLess(error.index("queue_on_branch"), error.index("concurrent_on_branch"))
         mock_post.assert_not_called()
 
+    def test_collision_refusal_lists_jobs_and_labels(self):
+        """The refusal names every in-flight job, its age when known, and the PR labels."""
+        refusal = submit_preflight.collision_refusal({
+            "jobs": [
+                {"jobId": "job-a", "state": "STARTED", "ageText": "5m ago",
+                 "description": "first"},
+                {"jobId": "job-b", "state": "PENDING", "description": "second"},
+            ],
+            "labels": ["ci: auto-fix", "ci: auto-review"],
+            "pr": {"number": 12, "url": "https://example.invalid/pr/12"},
+        })
+        self.assertFalse(refusal["ok"])
+        self.assertEqual("collision", refusal["refusal"])
+        error = refusal["error"]
+        self.assertIn("In-flight jobs:", error)
+        self.assertIn("  - job-a (STARTED, 5m ago): first", error)
+        self.assertIn("  - job-b (PENDING): second", error)
+        self.assertIn("Pull request #12 (https://example.invalid/pr/12)", error)
+        self.assertIn("ci: auto-fix, ci: auto-review", error)
+        self.assertEqual(2, len(refusal["next_steps"]))
+        self.assertIn("queue_on_branch=true", refusal["next_steps"][0])
+        self.assertIn("concurrent_on_branch=true", refusal["next_steps"][1])
+
+    def test_collision_refusal_omits_absent_sections(self):
+        """No jobs, or labels without a PR, leave those sections out of the refusal."""
+        for descriptor in ({}, {"jobs": None, "labels": ["ci: auto-fix"], "pr": None}):
+            refusal = submit_preflight.collision_refusal(descriptor)
+            self.assertEqual("collision", refusal["refusal"])
+            self.assertNotIn("In-flight jobs:", refusal["error"])
+            self.assertNotIn("Pull request #", refusal["error"])
+            self.assertIn("queue_on_branch=true", refusal["error"])
+
 
 class TestQueueTools(unittest.TestCase):
 
