@@ -623,6 +623,33 @@ jobs:
           fi
           bash "$LOCK" origin/master
 
+      # The dependency and module structure of pom.xml files changes only on a
+      # structure/... branch (check-pom-structure.sh). The script and the
+      # classifier it runs are read from the merge base, else origin/master, so
+      # a branch cannot exempt itself by editing either; the PR head's copy is
+      # used only while neither trusted tree has one (the introducing branch).
+      - name: Check the pom.xml structure lock
+        if: github.ref != 'refs/heads/master'
+        run: |
+          REL=tools/ci/agent-protection/check-pom-structure.sh
+          BRANCH="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if ! MERGE_BASE=$(git merge-base origin/master HEAD); then
+            echo "::error::No merge base between origin/master and HEAD — the pom.xml structure lock cannot be checked"
+            exit 1
+          fi
+          TRUSTED=$(mktemp -d)
+          for REF in "$MERGE_BASE" origin/master HEAD; do
+            if git cat-file -e "${REF}:${REL}" 2>/dev/null; then
+              git show "${REF}:${REL}" > "$TRUSTED/check-pom-structure.sh"
+              break
+            fi
+          done
+          if [ ! -s "$TRUSTED/check-pom-structure.sh" ]; then
+            echo "::notice::${REL} exists neither on origin/master nor on this branch — the pom.xml structure lock is not applied to this run."
+            exit 0
+          fi
+          bash "$TRUSTED/check-pom-structure.sh" origin/master "$BRANCH"
+
   # ─── Superseded test runs ─────────────────────────────────────────
   # A push makes any test run still working on an older commit of the branch
   # pointless: that commit can no longer merge. Test runs have their own
@@ -2518,6 +2545,12 @@ jobs:
       # these cover what such a session may still run.
       - name: Run branch upstream hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_branch_upstream_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The pom.xml structure rule (structure/... branches only) is one
+      # classifier shared by the edit hook, the shell-write check and the
+      # changes job; tools/tests/test_pom_structure_lock.py covers the CI side.
+      - name: Run pom.xml structure hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_pom_structure_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       - name: Run exfiltration guard CI-verifier tests
         run: bash tools/ci/agent-protection/test-verify-exfiltration-guard.sh 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
@@ -5668,7 +5701,12 @@ jobs:
           # the per-PR cap when the branch gains a commit no pass produced.
           TRIGGER_COMMIT: ${{ needs.changes.outputs.head_sha }}
           DESCRIPTION: "Resolve quality gate failures"
+        # FAILING_GATES names each gate the failure list reports ("- <gate>: ..."),
+        # so the controller can hold one gate awaiting the owner and still send a
+        # pass for another.
         run: |
+          FAILING_GATES=$( { sed -n 's/^- \([A-Za-z0-9_-]*\):.*/\1/p' "${{ runner.temp }}/quality-gate-failures.txt" 2>/dev/null || true; } | sort -u | paste -sd, -)
+          export FAILING_GATES
           ./tools/ci/stage-submit-request.sh "${{ runner.temp }}/agent-prompt.txt" auto-review-request
 
       # ── Docs-only review path ───────────────────────────────────

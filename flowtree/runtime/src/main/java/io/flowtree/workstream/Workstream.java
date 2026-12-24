@@ -706,6 +706,12 @@ public class Workstream {
         repositories.setDependentRepos(dependentRepos);
     }
 
+    /** The repositories a job checks out, {@code primaryRepo} ({@code null}: this workstream's own) first; see {@link RepositoryBinding#checkouts}. */
+    public List<String> checkouts(String primaryRepo) { return repositories.checkouts(primaryRepo); }
+
+    /** Sets {@code factory}'s checkouts to {@link #checkouts(String)}, the first as primary; see {@link RepositoryBinding#configureCheckouts}. */
+    public void configureCheckouts(CodingAgentJob.Factory factory, String primaryRepo) { repositories.configureCheckouts(factory, primaryRepo); }
+
     /**
      * Returns the workstream IDs of completion listeners that should be
      * woken up automatically when a job on this workstream reaches a
@@ -915,11 +921,10 @@ public class Workstream {
         }
         if (baseBranch != null) factory.setBaseBranch(baseBranch);
         if (workingDirectory != null) factory.setWorkingDirectory(workingDirectory);
-        if (getRepoUrl() != null) factory.setRepoUrl(getRepoUrl());
         if (gitUserName != null) factory.setGitUserName(gitUserName);
         if (gitUserEmail != null) factory.setGitUserEmail(gitUserEmail);
         if (planningDocument != null) factory.setPlanningDocument(planningDocument);
-        if (getDependentRepos() != null && !getDependentRepos().isEmpty()) factory.setDependentRepos(getDependentRepos());
+        repositories.configureCheckouts(factory, null);
         factory.setUseTmux(useTmux);
         if (maxWallClockHours != null) factory.setMaxWallClockHours(maxWallClockHours);
         return factory;
@@ -1092,7 +1097,7 @@ public class Workstream {
      * aliases ({@code steward}) are stored as the role they stand for and
      * duplicates are dropped; see {@link TrackerRoles}. Callers taking the
      * list from a request should reject it first with
-     * {@link #unknownTrackerCapability(List)}.
+     * {@link TrackerRoles#firstUnknown(List)}.
      *
      * @param trackerCapabilities the roles to grant; {@code null} grants none
      * @throws IllegalArgumentException if a value is neither a known role nor
@@ -1100,18 +1105,6 @@ public class Workstream {
      */
     public void setTrackerCapabilities(List<String> trackerCapabilities) {
         this.trackerCapabilities = new TrackerRoles(trackerCapabilities).roles();
-    }
-
-    /**
-     * Returns the first entry of {@code capabilities} that is not an accepted
-     * tracker role; see {@link TrackerRoles#firstUnknown(List)}.
-     *
-     * @param capabilities the proposed roles; may be {@code null}
-     * @return the first unknown value ({@code "null"} for a null entry), or
-     *         {@code null} when every entry is accepted
-     */
-    public static String unknownTrackerCapability(List<String> capabilities) {
-        return TrackerRoles.firstUnknown(capabilities);
     }
 
     /**

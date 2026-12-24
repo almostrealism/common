@@ -24,6 +24,7 @@ import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -223,14 +224,15 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         Workstream owner = notifier.getWorkstreams().values().iterator().next();
         List<String[]> calls = new ArrayList<>();
 
-        assertTrue(handler(notifier, (ownerRepo, branch) -> {
+        Assert.assertEquals(WorkstreamRegistrationHandler.PullRequestState.OPEN, handler(notifier, (ownerRepo, branch) -> {
             calls.add(new String[] { ownerRepo, branch });
             return prs("open");
-        }).primaryPullRequestMayBeOpen(owner, BRANCH));
-        assertFalse(handler(notifier, (ownerRepo, branch) -> prs("closed"))
-                .primaryPullRequestMayBeOpen(owner, BRANCH));
-        assertTrue("an unknown PR state must be treated as possibly open",
-                handler(notifier, (ownerRepo, branch) -> null).primaryPullRequestMayBeOpen(owner, BRANCH));
+        }).primaryPullRequestState(owner, BRANCH));
+        Assert.assertEquals(WorkstreamRegistrationHandler.PullRequestState.NONE, handler(notifier, (ownerRepo, branch) -> prs("closed"))
+                .primaryPullRequestState(owner, BRANCH));
+        Assert.assertEquals("a failed lookup must be reported as unknown, not as no pull request",
+                WorkstreamRegistrationHandler.PullRequestState.UNKNOWN,
+                handler(notifier, (ownerRepo, branch) -> null).primaryPullRequestState(owner, BRANCH));
         assertEquals(1, calls.size());
         assertEquals(DOWNSTREAM_OWNER_REPO, calls.get(0)[0]);
         assertEquals(BRANCH, calls.get(0)[1]);

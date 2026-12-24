@@ -564,6 +564,77 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
+     * A warm that outlasts its deadline returns at the deadline, with the
+     * branches looked up before it answered and the rest unknown, and goes on
+     * in the background: once GitHub answers, the branches it was waiting for
+     * are filled in without being looked up a second time.
+     */
+    @Test(timeout = 30000)
+    public void warmReturnsAtItsDeadlineAndKeepsFillingTheCache() throws Exception {
+        String repo = seedRepository("deadline-cache", 150);
+        PullRequestStateCache cache = new PullRequestStateCache();
+        Hold hold = new Hold(new CountDownLatch(1), new CountDownLatch(1));
+        holds.put(repo + ":feature/b-3", hold);
+        List<Workstream> workstreams = List.of(workstream(repo, "feature/b-1"),
+                workstream(repo, "feature/b-3"), workstream(repo, "feature/b-4"));
+
+        long started = System.nanoTime();
+        boolean finished = cache.warmWithin(handler, workstreams, 2_000L);
+        long waitedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertFalse("the held lookup keeps the warm from finishing", finished);
+        assertTrue("the warm returned at its deadline: " + waitedMs + " ms", waitedMs < 10_000L);
+        assertTrue(hold.arrived().await(10, TimeUnit.SECONDS));
+        assertEquals(1, cache.pullRequests(repo, "feature/b-1").size());
+        assertNull("not yet answered", cache.pullRequests(repo, "feature/b-3"));
+        assertNull("not yet looked up", cache.pullRequests(repo, "feature/b-4"));
+
+        hold.release().countDown();
+        assertTrue("the next warm waits for the one still running",
+                cache.warmWithin(handler, workstreams, 10_000L));
+        for (String branch : List.of("feature/b-1", "feature/b-3", "feature/b-4")) {
+            assertEquals(1, cache.pullRequests(repo, branch).size());
+            assertEquals("looked up once: " + branch, 1, headRequestCount(repo, branch));
+        }
+    }
+
+    /**
+     * A listing whose enrichment reaches the caller's
+     * {@code enrichmentDeadlineMs} is answered at that deadline: the rows
+     * resolved so far carry their {@code prCount}, the others carry none and
+     * the lifecycle {@code unknown}, never {@code prCount: 0} or {@code idle}.
+     * The next listing reports every row.
+     */
+    @Test(timeout = 60000)
+    public void listingAtItsDeadlineReportsUnresolvedRowsAsUnknown() throws Exception {
+        String repo = seedRepository("deadline-listing", 150);
+        Hold hold = new Hold(new CountDownLatch(1), new CountDownLatch(1));
+        holds.put(repo + ":feature/b-3", hold);
+        String[] branches = {"feature/b-1", "feature/b-3", "feature/b-4"};
+
+        long started = System.nanoTime();
+        JsonNode during = list(repo, Map.of("enrichmentDeadlineMs", "3000"), branches);
+        long waitedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertTrue("answered at the deadline: " + waitedMs + " ms", waitedMs < 15_000L);
+        assertEquals(3, during.size());
+        assertEquals(1, rowFor(during, "feature/b-1").path("prCount").asInt(-1));
+        for (String branch : List.of("feature/b-3", "feature/b-4")) {
+            JsonNode row = rowFor(during, branch);
+            assertFalse("an unresolved row has no prCount: " + branch, row.has("prCount"));
+            assertFalse(row.has("pullRequestState"));
+            assertEquals("unknown", row.path("lifecycle").asText());
+        }
+
+        hold.release().countDown();
+        JsonNode after = list(repo, Map.of("enrichmentDeadlineMs", "20000"), branches);
+        for (String branch : branches) {
+            assertEquals(1, rowFor(after, branch).path("prCount").asInt(-1));
+            assertEquals("merged", rowFor(after, branch).path("lifecycle").asText());
+        }
+    }
+
+    /**
      * Warms one cache from two threads: the first listing's repository-wide
      * request is held at the stub while pull request 2 merges and a second
      * listing, {@code advanceMs} later, fetches the newer page. The held, older
@@ -716,6 +787,19 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      * @return the listing, parsed
      */
     private JsonNode list(String repo, String... branches) throws IOException {
+        return list(repo, Map.of(), branches);
+    }
+
+    /**
+     * Lists one workstream per branch on {@code repo} with pull-request state
+     * and lifecycle enrichment and the further query parameters {@code extra}.
+     *
+     * @param repo     the {@code owner/repo} the workstreams live on
+     * @param extra    further query parameters, such as {@code enrichmentDeadlineMs}
+     * @param branches the workstreams' branches
+     * @return the listing, parsed
+     */
+    private JsonNode list(String repo, Map<String, String> extra, String... branches) throws IOException {
         Map<String, Workstream> workstreams = new LinkedHashMap<>();
         for (int i = 0; i < branches.length; i++) {
             Workstream ws = new Workstream("ws-" + i, "C" + i, "channel-" + i);
@@ -723,8 +807,10 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
             ws.setDefaultBranch(branches[i]);
             workstreams.put(ws.getWorkstreamId(), ws);
         }
-        IHTTPSession session = session(Map.of(
-                "includePullRequestState", "true", "includeLifecycle", "true"));
+        Map<String, String> params = new HashMap<>(extra);
+        params.put("includePullRequestState", "true");
+        params.put("includeLifecycle", "true");
+        IHTTPSession session = session(params);
         return MAPPER.readTree(WorkstreamListing.toJson(session, workstreams, null, handler));
     }
 

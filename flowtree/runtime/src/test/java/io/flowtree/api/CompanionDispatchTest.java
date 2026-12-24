@@ -260,6 +260,69 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * Path-addressed path: a submission to {@code /api/workstreams/{id}/submit}
+     * names its workstream as surely as the body's {@code workstreamId} does,
+     * so on a branch it shares with the owner it is not refused as ambiguous
+     * and is dispatched on the named workstream.
+     */
+    @Test(timeout = 15000)
+    public void pathAddressedSubmissionBesideAnIdlePeerIsNotRefused() throws IOException {
+        notifier.registerWorkstream(workstream("ws-stray", COMPANION_REPO));
+
+        JsonNode response = ok(openPost("/api/workstreams/ws-stray/submit", "{\"prompt\":\"Fix it.\","
+                + "\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO + "\"}"));
+
+        assertFalse(response.toString(), response.has("skipped"));
+        Assert.assertEquals("ws-stray", response.get("workstreamId").asText());
+        Assert.assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * Concurrency path: a companion submission that chooses to run beside the
+     * branch's in-flight work ({@code concurrentOnBranch}) is dispatched on the
+     * owner while the owner's job runs, as it would be on any branch.
+     */
+    @Test(timeout = 15000)
+    public void concurrentCompanionSubmissionIsDispatchedBesideTheOwnersJob() throws IOException {
+        inFlight.put("ws-owner", List.of("job-running"));
+
+        JsonNode response = ok(submitCompanion(",\"concurrentOnBranch\":true"));
+
+        assertFalse(response.toString(), response.has("skipped"));
+        Assert.assertEquals("ws-owner", response.get("workstreamId").asText());
+        assertTrue(response.get("companionDispatch").asBoolean());
+        Assert.assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * Lookup-failure path: when the owner's primary pull request cannot be
+     * looked up, a settled companion review is skipped, and the response says
+     * the pull request was unknown rather than reporting it open.
+     *
+     * @throws IOException if the response cannot be read
+     */
+    @Test(timeout = 15000)
+    public void unknownPrimaryPullRequestIsReportedAsUnknown() throws IOException {
+        NotifierRegistry registry = new NotifierRegistry(notifier, null);
+        String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
+                + "\",\"settleWithoutReview\":true}";
+        WorkstreamRegistrationHandler.Registration resolution =
+                WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
+
+        CompanionDispatch.Decision unknown = dispatch(registry, null).decide(body, resolution, BRANCH, COMPANION_REPO, null);
+        CompanionDispatch.Decision open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
+                .decide(body, resolution, BRANCH, COMPANION_REPO, null);
+
+        JsonNode unknownJson = MAPPER.readTree(unknown.response().getData());
+        assertTrue(unknownJson.toString(), unknownJson.get("skipped").asBoolean());
+        assertTrue(unknownJson.get("primaryPullRequestUnknown").asBoolean());
+        Assert.assertEquals("ws-owner", unknownJson.get("workstreamId").asText());
+        JsonNode openJson = MAPPER.readTree(open.response().getData());
+        assertTrue(openJson.get("skipped").asBoolean());
+        assertFalse("an open pull request is not an unknown one", openJson.has("primaryPullRequestUnknown"));
+    }
+
+    /**
      * Plan-implementation path: registering the companion branch with a
      * planning document resolves to the owner and neither creates a workstream
      * nor changes the owner.
@@ -288,9 +351,9 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
         CompanionDispatch.Decision closed = dispatch(registry, Collections.emptyList())
-                .decide(body, resolution, BRANCH, COMPANION_REPO);
+                .decide(body, resolution, BRANCH, COMPANION_REPO, null);
         CompanionDispatch.Decision unknown = dispatch(registry, null)
-                .decide(body, resolution, BRANCH, COMPANION_REPO);
+                .decide(body, resolution, BRANCH, COMPANION_REPO, null);
 
         assertNull("no open primary PR: the review is dispatched", closed.response());
         assertTrue(closed.companion());

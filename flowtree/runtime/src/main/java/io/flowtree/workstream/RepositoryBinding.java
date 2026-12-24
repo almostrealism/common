@@ -20,6 +20,7 @@ import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.CodingAgentJob;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
@@ -125,6 +126,48 @@ final class RepositoryBinding implements ConsoleFeatures {
             if (new RepositoryUrl(dependent).isSameRepository(new RepositoryUrl(repoUrl))) return true;
         }
         return false;
+    }
+
+    /**
+     * Returns the repositories a job on this binding checks out, each listed
+     * once by repository identity. The primary checkout comes first:
+     * {@code primaryRepo} when given, otherwise this binding's own primary
+     * repository (absent when neither is set). Every other repository of the
+     * binding follows as a dependent checkout, this binding's own primary
+     * included when the job's primary checkout is another repository, so
+     * a job that works in a dependent repository still checks out the
+     * repository its workstream tracks.
+     *
+     * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
+     * @return the checkouts, primary first; never {@code null}
+     */
+    List<String> checkouts(String primaryRepo) {
+        String primary = primaryRepo != null && !primaryRepo.isEmpty() ? primaryRepo : repoUrl;
+        List<String> checkouts = new ArrayList<>();
+        if (primary != null) checkouts.add(primary);
+        List<String> bound = new ArrayList<>();
+        if (repoUrl != null) bound.add(repoUrl);
+        if (dependentRepos != null) bound.addAll(dependentRepos);
+        for (String repo : bound) {
+            RepositoryUrl candidate = new RepositoryUrl(repo);
+            if (checkouts.stream().noneMatch(c -> new RepositoryUrl(c).isSameRepository(candidate))) checkouts.add(repo);
+        }
+        return checkouts;
+    }
+
+    /**
+     * Configures a job factory to check out {@link #checkouts(String)}: the
+     * primary checkout, when there is one, as the factory's repository and
+     * the rest as its dependent repositories.
+     *
+     * @param factory     the job factory to configure
+     * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
+     */
+    void configureCheckouts(CodingAgentJob.Factory factory, String primaryRepo) {
+        List<String> checkouts = checkouts(primaryRepo);
+        boolean hasPrimary = (primaryRepo != null && !primaryRepo.isEmpty()) || repoUrl != null;
+        if (hasPrimary) factory.setRepoUrl(checkouts.remove(0));
+        if (!checkouts.isEmpty()) factory.setDependentRepos(checkouts);
     }
 
     /**
