@@ -45,7 +45,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
@@ -184,9 +183,14 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * Guards every access to {@link #hnswIndex}. The index wraps native memory
 	 * that {@link #setIndexModel} and {@link #close} release with
 	 * {@link HnswIndex#destroy()}; serializing all reads, writes and the
-	 * destruction on this single monitor keeps a model change (which can run on
+	 * destruction on this single lock keeps a model change (which can run on
 	 * a different thread than the one inserting or searching) from racing an
-	 * in-flight operation into a use-after-destroy or a lost update.
+	 * in-flight operation into a use-after-destroy or a lost update. Every
+	 * site acquires it with {@code lock()} and releases it in a {@code finally}
+	 * block; {@link #flush()} is the one that acquires it inside the store's
+	 * monitor and releases it after leaving the monitor, which is why this is a
+	 * {@link ReentrantLock} rather than a monitor. No path acquires it while
+	 * already holding it.
 	 */
 	private final ReentrantLock hnswLock = new ReentrantLock();
 
@@ -311,7 +315,8 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 *         loaded), {@code false} if the call was a no-op
 	 */
 	public boolean setIndexModel(String model) {
-		return withVectorIndex(() -> {
+		hnswLock.lock();
+		try {
 			if (closed) {
 				throw new IllegalStateException("Cannot change the index model of a closed store");
 			}
@@ -341,7 +346,9 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 
 			indexModel = model;
 			return true;
-		});
+		} finally {
+			hnswLock.unlock();
+		}
 	}
 
 	/**
@@ -372,11 +379,14 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 		pendingBatchBytes += record.getSerializedSize() + computeVarintSize(record.getSerializedSize());
 		index.put(id, new RecordPointer(pendingBatchId, -1));
 
-		withVectorIndex(() -> {
+		hnswLock.lock();
+		try {
 			if (hnswIndex != null && hnswIndex.contains(id)) {
 				hnswIndex.remove(id);
 			}
-		});
+		} finally {
+			hnswLock.unlock();
+		}
 
 		if (pendingBatchBytes >= targetBatchSize) {
 			flushPendingBatch();
@@ -394,10 +404,13 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	@Override
 	public synchronized void put(String id, T record, PackedCollection vector) {
 		put(id, record);
-		withVectorIndex(() -> {
+		hnswLock.lock();
+		try {
 			ensureHnswIndex(vector.getMemLength());
 			hnswIndex.insert(id, vector);
-		});
+		} finally {
+			hnswLock.unlock();
+		}
 	}
 
 	/**
@@ -411,7 +424,8 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * @throws IllegalStateException if the store has been closed
 	 */
 	public void insertEmbedding(String id, PackedCollection vector) {
-		withVectorIndex(() -> {
+		hnswLock.lock();
+		try {
 			if (closed) {
 				throw new IllegalStateException("Cannot insert an embedding into a closed store");
 			}
@@ -421,7 +435,9 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 				hnswIndex.remove(id);
 			}
 			hnswIndex.insert(id, vector);
-		});
+		} finally {
+			hnswLock.unlock();
+		}
 	}
 
 	/**
@@ -432,7 +448,12 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * @return {@code true} if a vector entry is indexed for this identifier
 	 */
 	public boolean hasIndexedEmbedding(String id) {
-		return withVectorIndex(() -> hnswIndex != null && hnswIndex.contains(id));
+		hnswLock.lock();
+		try {
+			return hnswIndex != null && hnswIndex.contains(id);
+		} finally {
+			hnswLock.unlock();
+		}
 	}
 
 	/**
@@ -442,7 +463,12 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * @return the number of indexed embeddings
 	 */
 	public int indexedEmbeddingCount() {
-		return withVectorIndex(() -> hnswIndex == null ? 0 : hnswIndex.size());
+		hnswLock.lock();
+		try {
+			return hnswIndex == null ? 0 : hnswIndex.size();
+		} finally {
+			hnswLock.unlock();
+		}
 	}
 
 	@Override
@@ -481,17 +507,21 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 *         descending similarity
 	 */
 	public List<HnswIndex.IdScore> searchIdentifiers(PackedCollection queryVector, int topK) {
-		List<HnswIndex.IdScore> candidates = withVectorIndex(() -> {
+		List<HnswIndex.IdScore> candidates;
+		hnswLock.lock();
+		try {
 			// A query of another dimensionality comes from another model than the
 			// indexed vectors, so nothing in the index is comparable to it (the
 			// empty-result-on-width-mismatch contract is documented on DiskStore.search).
 			if (hnswIndex == null || hnswIndex.size() == 0
 					|| hnswIndex.getDimension() != queryVector.getMemLength()) {
-				return new ArrayList<HnswIndex.IdScore>();
+				return new ArrayList<>();
 			}
 
-			return hnswIndex.search(queryVector, topK);
-		});
+			candidates = hnswIndex.search(queryVector, topK);
+		} finally {
+			hnswLock.unlock();
+		}
 
 		List<HnswIndex.IdScore> stored = new ArrayList<>(candidates.size());
 		for (HnswIndex.IdScore candidate : candidates) {
@@ -562,11 +592,14 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 			removePendingRecord(id);
 		}
 
-		withVectorIndex(() -> {
+		hnswLock.lock();
+		try {
 			if (hnswIndex != null) {
 				hnswIndex.remove(id);
 			}
-		});
+		} finally {
+			hnswLock.unlock();
+		}
 	}
 
 	@Override
@@ -634,7 +667,8 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 
 				flushOrSaveIndex();
 
-				withVectorIndex(() -> {
+				hnswLock.lock();
+				try {
 					saveHnswIndex();
 					closed = true;
 
@@ -642,7 +676,9 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 						hnswIndex.destroy();
 						hnswIndex = null;
 					}
-				});
+				} finally {
+					hnswLock.unlock();
+				}
 
 				List<Integer> cachedIds = new ArrayList<>();
 				batchCache.forEach((k, v) -> cachedIds.add(k));
@@ -716,41 +752,20 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	}
 
 	/**
-	 * Save the HNSW index to disk if it exists.
+	 * Save the HNSW index to disk if it exists. Must be called holding
+	 * {@link #hnswLock}: both callers, {@link #flush()} and {@link #close()},
+	 * already hold it so that the save belongs to the snapshot they took, and
+	 * this method does not acquire it again.
+	 *
+	 * @throws IllegalStateException if the calling thread does not hold {@link #hnswLock}
 	 */
 	private void saveHnswIndex() {
-		withVectorIndex(() -> {
-			if (hnswIndex != null) {
-				replaceAtomically(new File(rootDir, HNSW_FILE_NAME), hnswIndex::save);
-			}
-		});
-	}
+		if (!hnswLock.isHeldByCurrentThread()) {
+			throw new IllegalStateException("The vector index is saved only under the vector-index lock");
+		}
 
-	/**
-	 * Runs an action holding the vector-index lock, which is reentrant.
-	 *
-	 * @param action the action
-	 */
-	private void withVectorIndex(Runnable action) {
-		withVectorIndex(() -> {
-			action.run();
-			return null;
-		});
-	}
-
-	/**
-	 * Computes a value holding the vector-index lock, which is reentrant.
-	 *
-	 * @param action computes the value
-	 * @param <R>    the value type
-	 * @return the value
-	 */
-	private <R> R withVectorIndex(Supplier<R> action) {
-		hnswLock.lock();
-		try {
-			return action.get();
-		} finally {
-			hnswLock.unlock();
+		if (hnswIndex != null) {
+			replaceAtomically(new File(rootDir, HNSW_FILE_NAME), hnswIndex::save);
 		}
 	}
 

@@ -20,6 +20,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -661,5 +662,19 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 		StringBuilder nul = new StringBuilder();
 		JsonFieldExtractor.appendLongMapJson(nul, "busy", null);
 		Assert.assertEquals(",\"busy\":{}", nul.toString());
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#ifBooleanPresent} applies a present field, including an explicit
+	 * {@code false}, and never invokes the action for an absent field.
+	 */
+	@Test(timeout = 10000)
+	public void ifBooleanPresentAppliesOnlyPresentFields() {
+		List<Boolean> applied = new ArrayList<>();
+		String body = "{\"on\":true,\"off\":false}";
+		JsonFieldExtractor.ifBooleanPresent(body, "on", applied::add);
+		JsonFieldExtractor.ifBooleanPresent(body, "off", applied::add);
+		JsonFieldExtractor.ifBooleanPresent(body, "missing", applied::add);
+		Assert.assertEquals(List.of(true, false), applied);
 	}
 }

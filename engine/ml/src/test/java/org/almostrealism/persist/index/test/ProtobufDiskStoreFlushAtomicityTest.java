@@ -227,6 +227,41 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A put with a vector and a close that both arrive while a flush is writing
+	 * the vector index wait for that flush and then complete. The close persists
+	 * the record and the vector the put stored, so the reopened store holds both
+	 * records with their vectors.
+	 *
+	 * @throws Exception if a thread fails
+	 */
+	@Test(timeout = 30000)
+	public void putAndCloseDuringFlushArePersistedTogether() throws Exception {
+		AtomicReference<Thread> putter = new AtomicReference<>();
+		AtomicReference<Thread> closer = new AtomicReference<>();
+
+		HookedStore store = new HookedStore(tempDir);
+		store.put("r0", makeRecord("r0", "zero", 0), vec(1, 0, 0, 0));
+		store.hook = () -> {
+			store.hook = null;
+			putter.set(start(() -> store.put("r1", makeRecord("r1", "one", 1), vec(0, 1, 0, 0))));
+			awaitWaiting(putter.get());
+			closer.set(start(store::close));
+			awaitWaiting(closer.get());
+		};
+
+		store.flush();
+		join(putter.get(), closer.get());
+
+		try (ProtobufDiskStore<TestRecordProto.TestRecord> reopened = open(tempDir)) {
+			Assert.assertEquals(makeRecord("r0", "zero", 0), reopened.get("r0"));
+			Assert.assertEquals(makeRecord("r1", "one", 1), reopened.get("r1"));
+			Assert.assertTrue(reopened.hasIndexedEmbedding("r0"));
+			Assert.assertTrue("the vector put during the flush is saved by the close",
+					reopened.hasIndexedEmbedding("r1"));
+		}
+	}
+
+	/**
 	 * A store directory written before {@link ProtobufDiskStore#flush()} saved the
 	 * vector index under the store's monitor reads back with the same records and
 	 * vectors, and opening, flushing and closing it rewrites no batch file. The

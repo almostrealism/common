@@ -21,11 +21,14 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Where each piece of content is, and how current that answer is.
@@ -49,8 +52,8 @@ import java.util.stream.Collectors;
  * that is already indexed does not change what a lookup returns, so it does not
  * count. A file deleted (or restored) on disk without the index being told does
  * change what a lookup returns, because a lookup skips a recorded file that is
- * gone; the index notices this for every identifier looked up since the count
- * last moved, as described on {@link #getGeneration()}.</p>
+ * gone; the index notices this for every identifier looked up since the entries
+ * last changed, as described on {@link #getGeneration()}.</p>
  *
  * <p>A file is recorded once however it is spelled: a path that is not in
  * canonical form remembers its canonical form when it is recorded, so another
@@ -102,7 +105,7 @@ public class ContentIndex implements ContentGroups {
 		if (identifier == null || identifier.isBlank()) return null;
 
 		Snapshot current = snapshot;
-		if (current == null || !current.records(identifier)) return null;
+		if (current == null || !current.primary().containsKey(identifier)) return null;
 
 		File file = current.resolve(identifier);
 		File previous = resolved.put(identifier, file == null ? UNRESOLVED : file);
@@ -174,7 +177,7 @@ public class ContentIndex implements ContentGroups {
 		if (file == null || snapshot == null) return;
 
 		Builder updated = new Builder(snapshot);
-		boolean changed = updated.detach(updated.sameFile(file), null);
+		boolean changed = updated.detach(updated.sameFile(file, canonicalForm(file)), null);
 		publish(updated.snapshot(), changed);
 	}
 
@@ -192,8 +195,7 @@ public class ContentIndex implements ContentGroups {
 
 		return current.paths().entrySet().stream()
 				.filter(e -> e.getValue().size() > 1)
-				.map(e -> new ContentGroup(e.getKey(), e.getValue().stream()
-						.filter(File::isFile)
+				.map(e -> new ContentGroup(e.getKey(), current.existing(e.getKey())
 						.sorted(Comparator.comparing(File::getPath))
 						.toList()))
 				.filter(group -> group.files().size() > 1)
@@ -206,9 +208,7 @@ public class ContentIndex implements ContentGroups {
 		Snapshot current = snapshot;
 		if (current == null || identifier == null) return List.of();
 
-		return current.paths().getOrDefault(identifier, List.of()).stream()
-				.filter(File::isFile)
-				.toList();
+		return current.existing(identifier).toList();
 	}
 
 	/**
@@ -220,11 +220,17 @@ public class ContentIndex implements ContentGroups {
 		this.snapshot = updated;
 		if (advance) {
 			resolved.clear();
-			this.generation++;
+			advance();
 		}
 	}
 
-	/** Advances the generation because what a lookup returns has changed. */
+	/**
+	 * Advances the generation because what a lookup returns has changed. This is
+	 * the only place the generation moves. A change to the entries
+	 * ({@link #publish}) also forgets the remembered lookups; a change noticed on
+	 * disk ({@link #fileFor}, {@link #noticeResolutionChanges}) does not, because
+	 * the remembered lookups then already hold the new answers.
+	 */
 	private synchronized void advance() {
 		this.generation++;
 	}
@@ -322,25 +328,25 @@ public class ContentIndex implements ContentGroups {
 	private record Snapshot(Map<String, File> primary, Map<String, List<File>> paths,
 							Map<File, File> canonical) {
 		/**
-		 * Returns whether any path is recorded for the identifier.
+		 * Returns the paths recorded for the identifier that still exist, in
+		 * recording order, primary first.
 		 *
-		 * @param identifier the content identifier
-		 * @return true if the identifier has a recorded path
+		 * @param identifier the content identifier, not {@code null}
+		 * @return the existing recorded paths
 		 */
-		private boolean records(String identifier) {
-			return paths.containsKey(identifier);
+		private Stream<File> existing(String identifier) {
+			return paths.getOrDefault(identifier, List.of()).stream().filter(File::isFile);
 		}
 
 		/**
-		 * Returns the first path recorded for the identifier that still exists.
+		 * Returns the first of the {@link #existing} paths of the identifier, which is
+		 * what a lookup of it returns.
 		 *
-		 * @param identifier the content identifier
+		 * @param identifier the content identifier, not {@code null}
 		 * @return the file, or {@code null} if none is recorded or none exists
 		 */
 		private File resolve(String identifier) {
-			return paths.getOrDefault(identifier, List.of()).stream()
-					.filter(File::isFile)
-					.findFirst().orElse(null);
+			return existing(identifier).findFirst().orElse(null);
 		}
 	}
 
@@ -377,18 +383,8 @@ public class ContentIndex implements ContentGroups {
 		 * is never recorded as two copies of itself, however each was spelled, and
 		 * no recorded path is resolved again to find out.
 		 *
-		 * @param file the file
-		 * @return the test
-		 */
-		private Predicate<File> sameFile(File file) {
-			return sameFile(file, canonicalForm(file));
-		}
-
-		/**
-		 * Returns {@link #sameFile(File)} for a file whose canonical form is already known.
-		 *
 		 * @param file     the file
-		 * @param resolved its canonical form
+		 * @param resolved its canonical form, from {@link ContentIndex#canonicalForm}
 		 * @return the test
 		 */
 		private Predicate<File> sameFile(File file, File resolved) {
@@ -419,6 +415,28 @@ public class ContentIndex implements ContentGroups {
 		 * @return true if the identifier is recorded
 		 */
 		public boolean contains(String identifier) { return primary.containsKey(identifier); }
+
+		/**
+		 * {@link #record Records} every provider and returns those whose content still needs
+		 * analysis. Content found under several paths is returned once, so a count of what is
+		 * returned counts items rather than paths; a provider with no identifier (an unreadable
+		 * file) is always returned.
+		 *
+		 * @param providers the providers to record
+		 * @param analysed  whether an identifier's content has already been analysed; never
+		 *                  given {@code null}
+		 * @param <P>       the provider type
+		 * @return the providers whose content is not yet analysed, one per identifier
+		 */
+		public <P extends FileWaveDataProvider> List<P> recordPending(Stream<P> providers, Predicate<String> analysed) {
+			List<P> pending = new ArrayList<>();
+			Set<String> queued = new HashSet<>();
+			providers.forEach(provider -> {
+				String identifier = record(provider);
+				if (identifier == null || (!analysed.test(identifier) && queued.add(identifier))) pending.add(provider);
+			});
+			return pending;
+		}
 
 		/**
 		 * Replaces the index this builder came from with what has been recorded,
