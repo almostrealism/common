@@ -191,7 +191,6 @@ def is_answered(comment_bodies: list, latest_association: Optional[str] = None) 
     """
     if len(comment_bodies) < 2:
         return False
-    # TODO(review): github_tools.github_pr_review_comments docstring still omits the write-access rule.
     return (latest_association in TRUSTED_ASSOCIATIONS
             and (comment_bodies[-1] or "").rstrip(TRAILING_WHITESPACE).endswith(AGENT_REPLY_MARKER))
 
