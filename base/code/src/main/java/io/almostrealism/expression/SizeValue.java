@@ -41,6 +41,15 @@ public class SizeValue extends StaticReference<Integer> {
 		super(Integer.class, null, referent);
 	}
 
+	/**
+	 * Returns the array variable whose size this expression represents.
+	 *
+	 * @return the array variable
+	 */
+	public ArrayVariable<?> getArray() {
+		return (ArrayVariable<?>) getReferent();
+	}
+
 	@Override
 	public String getExpression(LanguageOperations lang) {
 		return lang.getVariableSizeName((ArrayVariable) getReferent());

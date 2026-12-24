@@ -1,0 +1,284 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.hardware.test;
+
+import io.almostrealism.code.ExpressionAssignment;
+import io.almostrealism.code.Precision;
+import io.almostrealism.expression.StaticReference;
+import io.almostrealism.scope.Repeated;
+import io.almostrealism.scope.Scope;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.jvm.JavaDataContext;
+import org.almostrealism.hardware.jvm.UnsupportedConstructException;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+
+/**
+ * Tests of the Java backend against values derived by hand. Each computation runs in an
+ * isolated {@link JavaDataContext}, and each test checks that the kernel was actually delivered
+ * to the {@link org.almostrealism.hardware.jvm.JavaComputeContext}, so that a pass cannot come from another backend.
+ */
+public class JavaComputeContextTest extends TestSuiteBase {
+
+	/**
+	 * Element-wise arithmetic: {@code (a + b) * 2 - a / b}.
+	 * With a = [1, 2, 3, 4] and b = [0.5, 4, -1, 2]: a + b = [1.5, 6, 2, 6], doubled
+	 * [3, 12, 4, 12]; a / b = [2, 0.5, -3, 2]; the difference is [1, 11.5, 7, 10].
+	 */
+	@Test(timeout = 60000)
+	public void arithmetic() {
+		double[] result = java(() -> {
+			PackedCollection a = pack(1, 2, 3, 4);
+			PackedCollection b = pack(0.5, 4, -1, 2);
+			return cp(a).add(cp(b)).multiply(2.0).subtract(cp(a).divide(cp(b))).evaluate().toArray();
+		});
+
+		assertValues(new double[] { 1, 11.5, 7, 10 }, result);
+	}
+
+	/**
+	 * A comparison selecting between two values. With a = [1, 5, 3] and b = [2, 5, 1],
+	 * {@code a > b} holds only for the last element, and {@code a >= b} for the last two.
+	 */
+	@Test(timeout = 60000)
+	public void comparisonsAndConditionals() {
+		double[] strict = java(() -> cp(pack(1, 5, 3))
+				.greaterThan(cp(pack(2, 5, 1)), c(10.0), c(-10.0)).evaluate().toArray());
+		double[] inclusive = java(() -> cp(pack(1, 5, 3))
+				.greaterThan(cp(pack(2, 5, 1)), c(10.0), c(-10.0), true).evaluate().toArray());
+
+		assertValues(new double[] { -10, -10, 10 }, strict);
+		assertValues(new double[] { -10, 10, 10 }, inclusive);
+	}
+
+	/**
+	 * Standard math functions at points where their values are exact: sqrt of [0, 1, 4] is
+	 * [0, 1, 2]; [0, 1, 4] squared is [0, 1, 16]; exp(0) = 1 and log(1) = 0; sin(0) = 0 and
+	 * cos(0) = 1; tan(pi / 4) = 1; tanh(ln 2) = (4 - 1) / (4 + 1) = 0.6, since
+	 * exp(2 ln 2) = 4 (ln 2 is written as the literal 0.6931471805599453); floor of [1.5, -1.5] is [1, -2]; abs of [-3, 2] is [3, 2]; the element-wise
+	 * maximum and minimum of [1, 5] and [2, 4] are [2, 5] and [1, 4].
+	 */
+	@Test(timeout = 60000)
+	public void mathFunctions() {
+		assertValues(new double[] { 0, 1, 2 }, java(() -> cp(pack(0, 1, 4)).sqrt().evaluate().toArray()));
+		assertValues(new double[] { 0, 1, 16 }, java(() -> cp(pack(0, 1, 4)).pow(2.0).evaluate().toArray()));
+		assertValues(new double[] { 1 }, java(() -> cp(pack(0.0)).exp().evaluate().toArray()));
+		assertValues(new double[] { 0 }, java(() -> cp(pack(1.0)).log().evaluate().toArray()));
+		assertValues(new double[] { 0 }, java(() -> sin(cp(pack(0.0))).evaluate().toArray()));
+		assertValues(new double[] { 1 }, java(() -> cos(cp(pack(0.0))).evaluate().toArray()));
+		assertValues(new double[] { 1 }, java(() -> tan(cp(pack(Math.PI / 4))).evaluate().toArray()));
+		assertValues(new double[] { 0.6 }, java(() -> tanh(cp(pack(0.6931471805599453))).evaluate().toArray()));
+		assertValues(new double[] { 1, -2 }, java(() -> floor(cp(pack(1.5, -1.5))).evaluate().toArray()));
+		assertValues(new double[] { 3, 2 }, java(() -> cp(pack(-3, 2)).abs().evaluate().toArray()));
+		assertValues(new double[] { 2, 5 }, java(() -> max(cp(pack(1, 5)), cp(pack(2, 4))).evaluate().toArray()));
+		assertValues(new double[] { 1, 4 }, java(() -> min(cp(pack(1, 5)), cp(pack(2, 4))).evaluate().toArray()));
+	}
+
+	/**
+	 * Indexing and traversal. The transpose of [[1, 2, 3], [4, 5, 6]] read row by row is
+	 * [1, 4, 2, 5, 3, 6]; the sums of its two rows are [6, 15]; the 2-element subset of
+	 * [10, 20, 30, 40] at position 1 is [20, 30]; repeating [7, 8] twice gives [7, 8, 7, 8].
+	 */
+	@Test(timeout = 60000)
+	public void indexingAndTraversal() {
+		assertValues(new double[] { 1, 4, 2, 5, 3, 6 }, java(() ->
+				cp(pack(1, 2, 3, 4, 5, 6)).reshape(shape(2, 3)).transpose().evaluate().toArray()));
+		assertValues(new double[] { 6, 15 }, java(() ->
+				cp(pack(1, 2, 3, 4, 5, 6)).reshape(shape(2, 3)).sum(1).evaluate().toArray()));
+		assertValues(new double[] { 20, 30 }, java(() ->
+				subset(shape(2), cp(pack(10, 20, 30, 40)), 1).evaluate().toArray()));
+		assertValues(new double[] { 7, 8, 7, 8 }, java(() ->
+				cp(pack(7, 8)).repeat(2).evaluate().toArray()));
+	}
+
+	/**
+	 * Assignment into an existing collection: [1, 2, 3] plus 1 is written into a destination
+	 * that started at zero, which then holds [2, 3, 4].
+	 */
+	@Test(timeout = 60000)
+	public void assignment() {
+		double[] result = java(() -> {
+			PackedCollection source = pack(1, 2, 3);
+			PackedCollection destination = new PackedCollection(3);
+			a(3, p(destination), cp(source).add(1.0)).get().run();
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 2, 3, 4 }, result);
+	}
+
+	/**
+	 * A kernel over a parallel index larger than the number of workers: element i of
+	 * {@code 2 * i + 1} over the integers 0 to 999 is 2i + 1, for every i.
+	 */
+	@Test(timeout = 60000)
+	public void parallelKernel() {
+		int n = 1000;
+		double[] result = java(() -> integers(0, n).multiply(2.0).add(1.0).evaluate().toArray());
+
+		Assert.assertEquals(n, result.length);
+		for (int i = 0; i < n; i++) {
+			Assert.assertEquals("element " + i, 2.0 * i + 1.0, result[i], 0.0);
+		}
+	}
+
+	/**
+	 * A reduction executed as a loop: the sum of 1 to 1000 is 1000 * 1001 / 2 = 500500. The
+	 * test also checks that a delivered scope contained a {@link Repeated} loop, so that the
+	 * loop construct, and not only a reduction unrolled into one expression, was executed.
+	 */
+	@Test(timeout = 60000)
+	public void loop() {
+		List<Scope<?>> delivered = new ArrayList<>();
+		double[] result = java(() -> integers(1, 1001).reshape(shape(1, 1000)).sum(1).evaluate().toArray(), delivered);
+
+		assertValues(new double[] { 500500 }, result);
+		Assert.assertTrue("no delivered scope contained a loop",
+				delivered.stream().anyMatch(JavaComputeContextTest::containsLoop));
+	}
+
+	/**
+	 * A scope that refers to a name nothing declares is rejected when it is delivered, with an
+	 * exception that names the construct, instead of reading a default value.
+	 */
+	@Test(timeout = 60000)
+	public void undeclaredNameIsRejected() {
+		JavaDataContext context = new JavaDataContext("JAVA-test", Precision.FP64, 1024);
+		context.init();
+
+		try {
+			Scope<?> scope = new Scope<>("undeclared");
+			scope.getStatements().add(new ExpressionAssignment<>(true,
+					new StaticReference<>(Double.class, "x"),
+					new StaticReference<>(Double.class, "neverDeclared")));
+
+			UnsupportedConstructException e = Assert.assertThrows(UnsupportedConstructException.class,
+					() -> context.getComputeContext().deliver(scope));
+			Assert.assertEquals("reference to an undeclared name", e.getConstruct());
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("neverDeclared"));
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * A kind of scope the interpreter has no definition for is rejected with an exception
+	 * naming its class.
+	 */
+	@Test(timeout = 60000)
+	public void unknownScopeIsRejected() {
+		JavaDataContext context = new JavaDataContext("JAVA-test", Precision.FP64, 1024);
+		context.init();
+
+		try {
+			Scope<Object> scope = new Scope<>("outer");
+			scope.add(new UnknownScope());
+
+			UnsupportedConstructException e = Assert.assertThrows(UnsupportedConstructException.class,
+					() -> context.getComputeContext().deliver(scope));
+			Assert.assertTrue(e.getConstruct(), e.getConstruct().contains("UnknownScope"));
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/** Half precision is not reproduced, and the context refuses it when initialized. */
+	@Test(timeout = 60000)
+	public void halfPrecisionIsRejected() {
+		JavaDataContext context = new JavaDataContext("JAVA-test", Precision.FP16, 1024);
+		Assert.assertThrows(UnsupportedConstructException.class, context::init);
+	}
+
+	/**
+	 * Runs a computation in an isolated Java context and checks that it delivered at least one
+	 * kernel to that context.
+	 *
+	 * @param computation the computation, returning its result
+	 * @return the result
+	 */
+	protected double[] java(Callable<double[]> computation) {
+		return java(computation, new ArrayList<>());
+	}
+
+	/**
+	 * Runs a computation in an isolated Java context, collecting the scopes it delivered, and
+	 * checks that there was at least one.
+	 *
+	 * @param computation the computation, returning its result
+	 * @param delivered   receives the delivered scopes
+	 * @return the result
+	 */
+	protected double[] java(Callable<double[]> computation, List<Scope<?>> delivered) {
+		try {
+			double[] result = new BackendComparison().java(() -> {
+				Assert.assertTrue(Hardware.getLocalHardware().getDataContext() instanceof JavaDataContext);
+				return computation.call();
+			}, delivered);
+
+			Assert.assertFalse("no kernel was delivered to the Java backend", delivered.isEmpty());
+			return result;
+		} catch (RuntimeException | Error e) {
+			throw e;
+		} catch (Exception e) {
+			throw new RuntimeException(e);
+		}
+	}
+
+	/**
+	 * Asserts that values are equal to the expected values, element by element.
+	 *
+	 * @param expected the expected values
+	 * @param actual   the values computed
+	 */
+	protected static void assertValues(double[] expected, double[] actual) {
+		Assert.assertEquals("length", expected.length, actual.length);
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertEquals("element " + i, expected[i], actual[i], 1e-6);
+		}
+	}
+
+	/**
+	 * Returns whether a scope, or any scope within it or required by it, is a loop.
+	 *
+	 * @param scope the scope
+	 * @return whether a {@link Repeated} was found
+	 */
+	protected static boolean containsLoop(Scope<?> scope) {
+		if (scope instanceof Repeated) return true;
+		for (Scope<?> child : scope.getChildren()) {
+			if (containsLoop(child)) return true;
+		}
+
+		for (Scope<?> required : scope.getRequiredScopes()) {
+			if (containsLoop(required)) return true;
+		}
+
+		return false;
+	}
+
+	/** A kind of scope the Java backend has no interpretation for. */
+	private static class UnknownScope extends Scope<Object> {
+		/** Creates the scope. */
+		UnknownScope() { super("unknown"); }
+	}
+}

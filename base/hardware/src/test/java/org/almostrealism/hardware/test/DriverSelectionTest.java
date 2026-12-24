@@ -76,6 +76,31 @@ public class DriverSelectionTest {
 		Assert.assertTrue(selection.isRequired(ComputeRequirement.CL));
 	}
 
+	/** The Java backend is selected by naming it, and naming it commits to it. */
+	@Test(timeout = 30000)
+	public void javaIsSelectedByName() {
+		DriverSelection selection = DriverSelection.parse("java,native", false, false);
+
+		Assert.assertEquals(Arrays.asList(ComputeRequirement.JAVA, ComputeRequirement.JNI),
+				selection.getRequirements());
+		Assert.assertTrue(selection.isRequired(ComputeRequirement.JAVA));
+		Assert.assertEquals(Arrays.asList(ComputeRequirement.JAVA),
+				DriverSelection.parse("JAVA", false, false).getRequirements());
+	}
+
+	/** The Java backend is never a default: neither the wildcard nor an absent value offers it. */
+	@Test(timeout = 30000)
+	public void javaIsNeverADefault() {
+		Assert.assertFalse(DriverSelection.parse("*", false, false)
+				.getRequirements().contains(ComputeRequirement.JAVA));
+		Assert.assertFalse(DriverSelection.parse("*", true, false)
+				.getRequirements().contains(ComputeRequirement.JAVA));
+		Assert.assertFalse(DriverSelection.parse("*", false, true)
+				.getRequirements().contains(ComputeRequirement.JAVA));
+		Assert.assertFalse(DriverSelection.parse(null, false, false)
+				.getRequirements().contains(ComputeRequirement.JAVA));
+	}
+
 	/**
 	 * {@code cl,*} means "anything available, but OpenCL must be among it" —
 	 * OpenCL is committed to while the wildcard's additions are not.

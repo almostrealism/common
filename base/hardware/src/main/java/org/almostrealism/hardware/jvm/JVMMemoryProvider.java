@@ -135,6 +135,23 @@ public class JVMMemoryProvider extends AbstractMemoryProvider<Memory> {
 	}
 
 	/**
+	 * Returns the storage of memory this provider allocated, which a backend executing on the
+	 * host reads and writes in place.
+	 *
+	 * @param mem memory allocated by this provider
+	 * @return the array holding its elements
+	 * @throws IllegalArgumentException if the memory was not allocated by this provider
+	 */
+	public double[] getStorage(Memory mem) {
+		if (mem.getProvider() != this) {
+			throw new IllegalArgumentException(mem.getProvider().getName() +
+					" memory is not held by " + getName());
+		}
+
+		return ((JVMMemory) mem).data;
+	}
+
+	/**
 	 * Copies data from source memory to destination memory.
 	 *
 	 * <p>If both source and destination are {@link JVMMemory}, performs

@@ -21,5 +21,13 @@
  * in ordinary Java arrays. It is used when no GPU or native memory backend is
  * available, enabling code paths that would normally require GPU memory to
  * function on systems without accelerator hardware.</p>
+ *
+ * <p>It also holds the Java backend ({@link org.almostrealism.hardware.jvm.JavaDataContext},
+ * {@link org.almostrealism.hardware.jvm.JavaComputeContext}), which executes scopes by
+ * interpreting their scope and expression trees on host threads, reading and writing the
+ * storage of {@link org.almostrealism.hardware.jvm.JVMMemoryProvider}. It needs no native
+ * compiler or library, and serves as an independent reference for the generating backends. It
+ * is selected only by name ({@code AR_HARDWARE_DRIVER=java}); its design is described in the
+ * README beside this file.</p>
  */
 package org.almostrealism.hardware.jvm;

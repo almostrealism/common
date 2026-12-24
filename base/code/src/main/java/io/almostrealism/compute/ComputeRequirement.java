@@ -46,7 +46,12 @@ public enum ComputeRequirement {
 	/** External process execution. Supports FP64. */
 	EXTERNAL,
 	/** Profiling-only mode (no real computation). Supports FP64. */
-	PROFILING;
+	PROFILING,
+	/**
+	 * Pure Java execution: the delivered scope is interpreted on host threads, with no native
+	 * compiler, library or device. Supports FP64.
+	 */
+	JAVA;
 
 	/**
 	 * Returns the concrete backend that serves this requirement on the current platform.
@@ -93,6 +98,8 @@ public enum ComputeRequirement {
 			case EXTERNAL:
 				return Precision.FP64;
 			case PROFILING:
+				return Precision.FP64;
+			case JAVA:
 				return Precision.FP64;
 			default:
 				throw new IllegalStateException("Unexpected value: " + this);

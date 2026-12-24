@@ -20,6 +20,7 @@ import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.Precision;
+import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ctx.AcceleratorDataContext;
 import org.almostrealism.io.SystemUtils;
@@ -121,6 +122,16 @@ public class MetalDataContext extends AcceleratorDataContext<MetalMemoryProvider
 	 */
 	@Override
 	public Precision getPrecision() { return fp16 ? Precision.FP16 : Precision.FP32; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Also claims {@link ComputeRequirement#MTL}, the backend this context is.</p>
+	 */
+	@Override
+	public boolean supports(ComputeRequirement requirement) {
+		return requirement == ComputeRequirement.MTL || super.supports(requirement);
+	}
 
 	/**
 	 * Returns the Metal device for this context.
