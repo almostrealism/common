@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.test;
 
+import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.audio.TimeStretchFeatures;
 import org.almostrealism.audio.data.WaveData;
@@ -76,6 +77,106 @@ public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStr
 		// where the richer transient-aware graph runs near real time; the CPU-media lane is faster
 		assertTrue("1s mono stretch took " + bestMillis + " ms, far slower than expected",
 				bestMillis < 4000.0);
+	}
+
+	/**
+	 * Stretches mono tones of increasing length, up to three minutes, and asserts that the warm
+	 * per-second cost of the longest stays within twice that of the one-second clip. Each length is
+	 * stretched once cold (compiling whatever that length needs) and then timed warm, while a sampler
+	 * records the peak device memory the stretch holds. A per-second cost that grows with length is
+	 * the signature of a phase-propagation scan that is quadratic in the frame count; a cold time that
+	 * stays far above the warm time at every length is the signature of kernels compiled per length.
+	 */
+	@Test(timeout = 2400000)
+	public void perSecondCostIsFlatWithLength() {
+		if (skipLongTests) return;
+
+		int[] seconds = {1, 5, 20, 60, 180};
+		double[] perSecond = new double[seconds.length];
+		for (int i = 0; i < seconds.length; i++) {
+			WaveData clip = tone(seconds[i] * SAMPLE_RATE);
+			long coldStart = System.nanoTime();
+			timeStretch(clip, 1.5).destroy();
+			double coldMillis = (System.nanoTime() - coldStart) / 1_000_000.0;
+
+			MemorySampler sampler = new MemorySampler();
+			sampler.start();
+			long warmStart = System.nanoTime();
+			timeStretch(clip, 1.5).destroy();
+			double warmMillis = (System.nanoTime() - warmStart) / 1_000_000.0;
+			long peak = sampler.finish();
+
+			perSecond[i] = warmMillis / seconds[i];
+			log("length=" + seconds[i] + "s cold=" + String.format("%.0f", coldMillis) + "ms warm=" +
+					String.format("%.0f", warmMillis) + "ms perSecond=" + String.format("%.1f", perSecond[i]) +
+					"ms peakDeviceMemory=" + (peak / (1024 * 1024)) + "MiB");
+			clip.destroy();
+		}
+
+		double growth = perSecond[seconds.length - 1] / perSecond[0];
+		log("per-second cost growth from 1s to " + seconds[seconds.length - 1] + "s: " + String.format("%.2f", growth) + "x");
+		assertTrue("per-second cost grew " + growth + "x with length", growth < 2.0);
+	}
+
+	/**
+	 * Samples the {@linkplain MemoryProvider#getAllocatedMemory() allocated memory} of every memory
+	 * provider of the local hardware's data context on a background thread and keeps the largest reading,
+	 * so a test can report the peak device memory an operation holds, above what was held when the
+	 * sampler was created, while it runs.
+	 */
+	private static class MemorySampler extends Thread {
+		/** Whether sampling should continue. */
+		private volatile boolean running = true;
+
+		/** The reading when the sampler was created, in bytes. */
+		private final long baseline;
+
+		/** The largest reading so far, in bytes. */
+		private volatile long peak;
+
+		/** Creates a daemon sampler, taking the baseline reading. */
+		MemorySampler() {
+			setDaemon(true);
+			baseline = sample();
+			peak = baseline;
+		}
+
+		/**
+		 * Reads the memory currently allocated by every memory provider of the local hardware.
+		 *
+		 * @return the allocated memory, in bytes
+		 */
+		private long sample() {
+			return Hardware.getLocalHardware().getDataContext().getMemoryProviders().stream()
+					.mapToLong(MemoryProvider::getAllocatedMemory).sum();
+		}
+
+		@Override
+		public void run() {
+			while (running) {
+				peak = Math.max(peak, sample());
+				try {
+					Thread.sleep(5);
+				} catch (InterruptedException e) {
+					return;
+				}
+			}
+		}
+
+		/**
+		 * Stops sampling and returns the peak reading above the baseline, including one final sample.
+		 *
+		 * @return the peak additional allocated device memory, in bytes
+		 */
+		long finish() {
+			running = false;
+			try {
+				join();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			return Math.max(0, Math.max(peak, sample()) - baseline);
+		}
 	}
 
 	/**

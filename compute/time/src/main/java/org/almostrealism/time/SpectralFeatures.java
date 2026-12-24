@@ -250,6 +250,20 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	}
 
 	/**
+	 * Converts complex data to polar form: each [real, imaginary] pair becomes a
+	 * [{@link #complexMagnitude magnitude}, {@link #phase phase}] pair. A computation that reads
+	 * both the magnitude and the phase of a spectrum many times can evaluate this once and read
+	 * the pairs, rather than recomputing the square root and arctangent for every reader.
+	 *
+	 * @param complex Producer of complex data with shape [..., 2] where the last
+	 *                dimension contains [real, imaginary] pairs
+	 * @return A producer of [magnitude, phase] pairs, shaped like {@code complex}
+	 */
+	default CollectionProducer polar(Producer<PackedCollection> complex) {
+		return complexFromParts(complexMagnitude(complex), phase(complex)).reshape(shape(complex));
+	}
+
+	/**
 	 * Averages a power spectrum over shells of constant {@code |k|}. Bin {@code b} holds the mean
 	 * power of the cells whose wavenumber magnitude is nearest to {@code b * dk}, where {@code dk} is
 	 * the {@link SpectralGrid#getRadialBinWidth() radial bin width}; cells beyond the last bin (the corners of the

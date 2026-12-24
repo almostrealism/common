@@ -472,6 +472,60 @@ public interface TemporalFeatures extends SpectrogramFeatures {
 	}
 
 	/**
+	 * Resamples a window of a signal with a Blackman-windowed sinc interpolator, so that a signal
+	 * read at a lower rate than it was sampled at is low-pass filtered first instead of folding the
+	 * content above the new Nyquist frequency back into the band. Output sample {@code i} is the
+	 * signal at the fractional position {@code t = start + i * step} of the window, formed from the
+	 * {@code taps} window samples {@code m} nearest to it as
+	 * {@code sum x[m] * cutoff * sinc(cutoff * (t - m)) * blackman((t - m) / (taps / 2))}, where
+	 * {@code sinc(u) = sin(pi u) / (pi u)}. A {@code cutoff} of one passes everything below the
+	 * window's own Nyquist frequency; reading at {@code step} samples per output sample, a cutoff of
+	 * at most {@code 1 / step} removes what the output cannot represent.
+	 *
+	 * <p>The window must hold every sample the taps reach: {@code start} at least {@code taps / 2}
+	 * and {@code start + (outLength - 1) * step + taps / 2 + 1} at most its length. The position,
+	 * step and cutoff are inputs rather than constants, so one compiled kernel serves every block
+	 * of a signal and every rate whose filter fits in {@code taps}.</p>
+	 *
+	 * @param window    the signal samples, shaped {@code [length]}
+	 * @param start     the position of the first output sample within the window, shaped {@code [1]}
+	 * @param step      the number of window samples per output sample, shaped {@code [1]}
+	 * @param cutoff    the pass band, as a fraction of the window's Nyquist frequency, shaped {@code [1]}
+	 * @param outLength the number of output samples
+	 * @param taps      the number of window samples each output sample is formed from; even
+	 * @return the resampled signal, shaped {@code [outLength]}
+	 */
+	default CollectionProducer bandLimitedResample(Producer<PackedCollection> window,
+												   Producer<PackedCollection> start,
+												   Producer<PackedCollection> step,
+												   Producer<PackedCollection> cutoff,
+												   int outLength, int taps) {
+		if (taps < 2 || taps % 2 != 0) {
+			throw new IllegalArgumentException("Resampling taps must be even and positive, not " + taps);
+		}
+
+		int half = taps / 2;
+		int entries = outLength * taps;
+		CollectionProducer output = integers(0, outLength).reshape(shape(outLength)).traverse(1).repeat(taps)
+				.reshape(shape(entries));
+		CollectionProducer tap = integers(0, taps).reshape(shape(taps)).repeat(outLength).reshape(shape(entries));
+		CollectionProducer time = output.multiply(repeat(entries, step).reshape(shape(entries)))
+				.add(repeat(entries, start).reshape(shape(entries)));
+		CollectionProducer sample = floor(time).add(tap).subtract(c(half - 1.0));
+		CollectionProducer distance = time.subtract(sample);
+		CollectionProducer band = repeat(entries, cutoff).reshape(shape(entries));
+
+		CollectionProducer angle = distance.multiply(c(PI));
+		CollectionProducer sinc = greaterThan(abs(distance), c(1e-9),
+				sin(angle.multiply(band)).divide(angle), band);
+		CollectionProducer phase = distance.multiply(c(PI / half));
+		CollectionProducer blackman = c(0.42).add(cos(phase).multiply(c(0.5)))
+				.add(cos(phase.multiply(c(2.0))).multiply(c(0.08)));
+		CollectionProducer weighted = c(shape(entries), window, sample).multiply(sinc).multiply(blackman);
+		return sum(weighted.reshape(shape(outLength, taps)).traverse(1)).reshape(shape(outLength));
+	}
+
+	/**
 	 * Generates high-pass filter coefficients by spectral inversion of low-pass.
 	 *
 	 * @param cutoff Producer providing cutoff frequency in Hz

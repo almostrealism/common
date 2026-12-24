@@ -676,7 +676,8 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * {@code (((a * high) mod n) * r mod n + (a * low) mod n) mod n}. Every intermediate is then
 	 * below {@code n * r}, which stays exact in single precision for every {@code n} up to
 	 * {@code 2^16}. The split itself is exact too: {@code b - low} is a multiple of {@code r}, so
-	 * dividing it by {@code r} leaves no remainder to round.</p>
+	 * dividing it by {@code r} leaves no remainder to round. When {@code b} is a constant, its two
+	 * digits are formed once, exactly, when the computation is built rather than by the kernel.</p>
 	 *
 	 * @param a the first factor, integers in {@code [0, n)}
 	 * @param b the second factor, integers in {@code [0, n)}
@@ -691,8 +692,17 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 
 		double radix = Math.ceil(Math.sqrt(n));
 
-		CollectionProducer low = b.mod(radix);
-		CollectionProducer high = b.subtract(low).divide(radix);
+		CollectionProducer low;
+		CollectionProducer high;
+		OptionalDouble constant = Algebraic.getConstant(b);
+		if (constant.isPresent()) {
+			double lowValue = constant.getAsDouble() % radix;
+			low = CollectionFeatures.getInstance().c(lowValue);
+			high = CollectionFeatures.getInstance().c((constant.getAsDouble() - lowValue) / radix);
+		} else {
+			low = b.mod(radix);
+			high = b.subtract(low).divide(radix);
+		}
 
 		CollectionProducer highPart = a.multiply(high).mod(modulus).multiply(radix).mod(modulus);
 		CollectionProducer lowPart = a.multiply(low).mod(modulus);

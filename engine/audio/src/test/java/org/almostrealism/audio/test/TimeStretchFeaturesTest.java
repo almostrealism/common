@@ -18,6 +18,7 @@ package org.almostrealism.audio.test;
 
 import org.almostrealism.audio.TimeStretchFeatures;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestFeatures;
@@ -38,6 +39,9 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 
 	/** The sample rate of the synthetic test signals, in Hz. */
 	private static final int SAMPLE_RATE = 44100;
+
+	/** The signal-to-noise ratio of a full-scale sine quantised to 16 bits, {@code 6.02 * 16 + 1.76} dB. */
+	private static final double SIXTEEN_BIT_SNR = 6.02 * 16 + 1.76;
 
 	/**
 	 * A time-stretched sine keeps its frequency across a range of ratios. This is the defining
@@ -341,9 +345,9 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	/**
 	 * Time-stretching a click train keeps its transients temporally resolvable: the output has the
 	 * same number of impulse peaks as the input, and their spacing scales by the ratio. This is the
-	 * property that justifies choosing a method that does not merge or lose percussive onsets; the
-	 * further sharpening of each onset (a transient-aware hop reset) is a tracked refinement that
-	 * does not change these counts.
+	 * property that justifies choosing a method that does not merge or lose percussive onsets. The
+	 * transient-aware hop reset also keeps most of each onset's energy near it; its pre-echo and
+	 * spread are measured against the plain phase vocoder by {@code PhaseVocoderTransientTest}.
 	 */
 	@Test(timeout = 240000)
 	public void clickTrainTransientsStayResolvable() {
@@ -592,6 +596,68 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 		assertCents("final second", frequency / SAMPLE_RATE, measured, 5.0);
 		assertTrue("SNR " + snr + " dB", snr > 40.0);
 		assertTrue("final-second SNR " + finalSnr + " dB", finalSnr > 40.0);
+	}
+
+	/**
+	 * A minute of a high tone keeps its accuracy to the end. At unity ratio its signal-to-noise
+	 * ratio against the source, over the whole minute and over the final second alone, exceeds that
+	 * of 16-bit quantisation, so any phase drift stays below 16-bit resolution; stretched by 1.5, its
+	 * final second keeps the tone's frequency within a few cents and its RMS within 1% of
+	 * {@code 1/sqrt(2)}. On a single-precision backend this needs every phase bounded and nothing
+	 * rounded accumulated along the frame axis: an unbounded scan reaches millions of radians, and
+	 * wrapping in radians, or summing a rounded deviation every frame, drifts linearly (to final
+	 * seconds of 68 dB and 96 dB respectively). Run with {@code AR_HARDWARE_PRECISION=FP32}.
+	 */
+	@Test(timeout = 1200000)
+	public void minuteToneKeepsAccuracyToTheEnd() {
+		if (skipLongTests) return;
+
+		int frequency = 9000;
+		int length = 60 * SAMPLE_RATE;
+		WaveData source = exactTone(frequency, length);
+		double[] input = source.getData().toArray(0, length);
+		int end = length - DEFAULT_FFT_SIZE;
+
+		WaveData unity = timeStretch(source, 1.0);
+		double[] output = unity.getData().toArray(0, length);
+		double wholeSnr = snr(input, output, DEFAULT_FFT_SIZE, end);
+		double finalSnr = snr(input, output, length - SAMPLE_RATE, end);
+		unity.destroy();
+
+		WaveData stretched = timeStretch(source, 1.5);
+		int stretchedLength = stretched.getFrameCount();
+		int stretchedEnd = stretchedLength - DEFAULT_FFT_SIZE;
+		double measured = measureFrequency(stretched.getData(), stretchedEnd - SAMPLE_RATE, stretchedEnd);
+		double level = rms(stretched.getData(), stretchedEnd - SAMPLE_RATE, stretchedEnd);
+		log("precision=" + Hardware.getLocalHardware().getPrecision() + ", unity snr=" + wholeSnr +
+				" dB, final-second snr=" + finalSnr + " dB; ratio 1.5 final-second frequency=" +
+				measured * SAMPLE_RATE + " Hz, rms=" + level);
+		stretched.destroy();
+
+		assertTrue("SNR " + wholeSnr + " dB", wholeSnr > SIXTEEN_BIT_SNR);
+		assertTrue("final-second SNR " + finalSnr + " dB", finalSnr > SIXTEEN_BIT_SNR);
+		assertCents("final second at ratio 1.5", frequency / (double) SAMPLE_RATE, measured, 5.0);
+		assertEquals(Math.sqrt(0.5), level, 0.01 * Math.sqrt(0.5));
+	}
+
+	/**
+	 * Generates a unit sine of a whole number of hertz whose phase is exact at every sample on any
+	 * backend: the phase of sample {@code i}, in cycles, is {@code ((i mod SAMPLE_RATE) * frequency
+	 * mod SAMPLE_RATE) / SAMPLE_RATE}, formed from integers that a single-precision backend holds
+	 * exactly. {@link #tone} forms {@code i * 2*pi*f/SAMPLE_RATE} directly, an argument that single
+	 * precision rounds by a tenth of a radian after a minute, so its later samples are a jittered
+	 * rather than a steady tone.
+	 *
+	 * @param frequency the frequency, in hertz
+	 * @param length    the number of samples
+	 * @return the tone at {@link #SAMPLE_RATE}
+	 */
+	private WaveData exactTone(int frequency, int length) {
+		PackedCollection data = new PackedCollection(shape(length));
+		CollectionProducer cycle = multiplyMod(integers(0, length).mod((double) SAMPLE_RATE),
+				c((double) frequency), SAMPLE_RATE);
+		sin(cycle.multiply(2.0 * Math.PI / SAMPLE_RATE)).into(data.traverseEach()).evaluate();
+		return new WaveData(data, SAMPLE_RATE);
 	}
 
 	/**

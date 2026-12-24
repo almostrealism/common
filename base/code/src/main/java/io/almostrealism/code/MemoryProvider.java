@@ -46,6 +46,20 @@ public interface MemoryProvider<T extends Memory> extends Named {
 	int getNumberSize();
 
 	/**
+	 * Returns the bytes this provider currently holds in memory it allocated and has not yet
+	 * released.
+	 *
+	 * <p>The default reports zero, which is exact for a provider that, like the default
+	 * {@link #allocate(int)}, never allocates: one that only wraps existing external data holds
+	 * no storage of its own. Providers that own storage override this.</p>
+	 *
+	 * @return the allocated bytes
+	 */
+	default long getAllocatedMemory() {
+		return 0;
+	}
+
+	/**
 	 * Allocates a new memory region capable of holding the specified number of elements.
 	 *
 	 * <p>The default implementation rejects allocation: a provider that only wraps

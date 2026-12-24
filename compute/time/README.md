@@ -394,7 +394,65 @@ Short-Time Fourier Transform, as domain-agnostic frequency-domain operations exp
   by the hop ratio: it keeps the magnitudes, measures each bin's instantaneous-frequency phase
   advance, accumulates it along the frame axis with a per-bin cumulative sum
   (`MatrixFeatures.cumulativeRowSum`) and scales it by the hop ratio, so every partial keeps its
-  frequency while the duration changes.
+  frequency while the duration changes. A transient onset restarts the phase from the measured
+  analysis phase.
+
+### Block-wise and streaming phase vocoder
+
+`phaseVocoder` is the whole-signal form of a computation made of per-block stages, which a
+block-wise stretch runs over a fixed number of frames at a time:
+
+| Stage | Produces |
+|-------|----------|
+| `polar(stft(...))` (`SpectralFeatures.polar`) | each bin's magnitude and phase |
+| `phaseVocoderSegments(polarFrames, firstFrame)` | the most recent onset (segment start) of each frame |
+| `phaseVocoderPhase(polarFrames, segments, carry, Ha, Hs)` | the synthesis phases, in turns wrapped to `[-0.5, 0.5)` |
+| `phaseVocoderLock(polarFrames, phase)` | the phases with identity phase locking: each bin keeps its nearest agreeing peak's phase offset |
+| `phaseVocoderSpectra(polarFrames, phase, firstFrame, frameCount)` | the synthesis spectra |
+| `overlapAccumulate(previous, spectra, ...)` / `normalizedOverlap` | the COLA-normalised overlap-add, block by block |
+
+A block holds `B` target frames preceded by `PHASE_VOCODER_CONTEXT` context frames, enough for the
+local onset detector to see the same history it sees in the whole signal. Two pieces of state cross
+from block to block on the device: the wrapped synthesis phase of the last frame, and the overlap-add
+tail later frames still reach. Phases are kept in turns, so wrapping subtracts an exact integer
+rather than a rounded `2*pi`, and the scan along the frame axis sums only integers (the whole turns
+each deviation wrap removes); the advance since a segment start telescopes to one analysis-phase
+difference plus `((Hs * J) mod Ha) / Ha` for an integer `J`, formed exactly with `multiplyMod`.
+Nothing rounded accumulates, so a single-precision backend keeps its accuracy however long the
+signal is: a 60 s 9 kHz tone at unity ratio measures 125 dB SNR in FP32 (121 dB over its final
+second, both above 16-bit quantisation), and at ratio 1.5 its final second matches the FP64 run's
+frequency and level to six digits. The cost per frame is proportional to `B` and independent of the
+signal length.
+
+Identity phase locking (Laroche and Dolson) gives each bin the phase its nearest spectral peak was
+given plus the analysis phase offset between them, so the bins of one partial stay coherent instead
+of beating against each other. A peak is a bin louder than two bins either side, searched up to
+`PHASE_LOCK_RADIUS` bins away, and a bin locks to it only when their analysis phase advances agree
+within `PHASE_LOCK_TOLERANCE` turns, so a neighbouring partial's bins are not captured. The search
+is one maximum per bin over integer keys in a window of `2 * radius + 1` neighbours, a view of the
+per-bin values rather than a gather, so it is linear in the radius. The phases carried to the next block stay unlocked, so locking never feeds back into
+the scan. On a one-second sum of separated sinusoids (440, 1230 and 5000 Hz) the fitted
+signal-to-residual ratio rises from 33-41 dB to 68-76 dB at ratios 1.25 to 1.75; on partials
+3.7 bins apart it rises by 3.2-3.8 dB (`PhaseVocoderQualityTest`).
+
+`StreamingPhaseVocoder` runs those stages as five kernels compiled once per frame size, hop pair
+and block size, consuming a signal in pieces of any size. The only host work is copying samples into
+a fixed input window and handing completed output to a consumer. Fed a whole signal, it produces the
+whole-signal `stft -> phaseVocoder -> istft` output up to rounding (`StreamingPhaseVocoderTest`
+measures about `1e-15` in double precision, including at block boundaries).
+
+### Band-limited resampling
+
+`TemporalFeatures.bandLimitedResample(window, start, step, cutoff, outLength, taps)` reads a signal
+at positions `start + i * step` through a Blackman-windowed sinc of `taps` taps with a given cutoff
+(as a fraction of the input Nyquist frequency), entirely on the device. `BandLimitedResampler(fromRate,
+toRate)` applies it to a whole signal in fixed blocks of 512 output samples, compiling one kernel per
+tap count (32 zero crossings either side, widened by the step when it decimates, so the cutoff of
+`0.9 / step` is met with the same transition width). With the rate ratio `P / Q` in lowest terms,
+the host loop only positions each block's input window at `floor(b * 512 * P / Q)`; the fractional
+starts `((b * 512 * P) mod Q) / Q` are computed on the device with `multiplyMod`, so positions stay
+exact however long the signal is. Since every output sample is formed from its own taps, block
+boundaries are invisible in the output.
 
 The audio-facing `WaveData` time-stretch and pitch-shift primitives in the audio module are built
 on these; see [Audio Module](../../engine/audio/README.md).
@@ -521,7 +579,8 @@ TemporalRunner.enableIsolation = false;
 - `TemporalFeatures` - Convenience methods for creating operations (extends `SpectrogramFeatures`)
 - `SpectrogramFeatures` - 1-D FFT/IFFT, DFT, STFT, mel filterbanks, log-mel spectrograms (HTK and Whisper), onset strength
 - `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation
-- `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`)
+- `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`), whole-signal and per block
+- `StreamingPhaseVocoder` - Block-wise, streaming phase-vocoder time-stretch with fixed kernels and memory
 - `Updatable` - Simple periodic update interface (legacy)
 
 ### Data Structures
