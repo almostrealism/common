@@ -295,7 +295,7 @@ public class ModelBundle implements Destroyable {
 		// Decode weights
 		Map<String, PackedCollection> weightsMap = new HashMap<>();
 		for (Collections.CollectionLibraryEntry entry : bundle.getWeights().getCollectionsList()) {
-			PackedCollection collection = CollectionEncoder.decode(entry.getCollection());
+			PackedCollection collection = CollectionEncoder.decode(entry.getKey(), entry.getCollection(), false);
 			if (collection != null) {
 				weightsMap.put(entry.getKey(), collection);
 			}
