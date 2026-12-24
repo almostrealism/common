@@ -1042,6 +1042,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	/**
 	 * @return  The Triangle object stored by this Mesh object with the specified index.
 	 */
+	@Override
 	public ShadableSurface getSurface(int index) { return this.getTriangle(index, false); }
 	
 	/**

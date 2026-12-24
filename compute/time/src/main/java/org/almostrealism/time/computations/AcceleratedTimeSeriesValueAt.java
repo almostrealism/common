@@ -111,7 +111,7 @@ public class AcceleratedTimeSeriesValueAt extends CollectionProducerComputationB
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
 		Scope<PackedCollection> scope = createScope(Scope::new);
 
-		ArrayVariable<?> outputVariable = (ArrayVariable) getOutputVariable();
+		ArrayVariable<?> outputVariable = getOutputVariable();
 
 		Expression left = new StaticReference(Integer.class, getVariableName(0));
 		Expression right = new StaticReference(Integer.class, getVariableName(1));
