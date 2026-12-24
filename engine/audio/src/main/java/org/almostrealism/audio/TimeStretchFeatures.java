@@ -173,6 +173,14 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * rate can still leave the resampled length a frame or so from the source length, so it is
 	 * cropped, or zero-extended at the end, to the source length.</p>
 	 *
+	 * <p>A source shorter than two frames of {@link #DEFAULT_FFT_SIZE} is analysed with a halved
+	 * frame (see {@link #timeStretch(WaveData, double, int, int)}). The stretched length, and so the
+	 * resampling rate and the pitch factor {@code alpha'}, are unchanged, but the content inside it
+	 * is re-timed at the halved hops' integer ratio, which may differ from {@code alpha'} by up to
+	 * 2%. For such a clip a source instant {@code t} therefore returns to within {@code 0.02 * t} of
+	 * {@code t} rather than within a sample: at most about 80 samples, since the clip is shorter
+	 * than {@code 2 * DEFAULT_FFT_SIZE} frames.</p>
+	 *
 	 * @param source the audio to shift
 	 * @param alpha  the frequency ratio; must be positive and finite
 	 * @return a new {@link WaveData} of the pitch-shifted audio at the source sample rate
@@ -186,7 +194,6 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		int sampleRate = source.getSampleRate();
-		// TODO(review): a halved short-clip frame re-times content at a hop ratio up to 2% off alpha'
 		WaveData stretched = timeStretch(source, alpha);
 		try {
 			int channels = source.getChannelCount();
