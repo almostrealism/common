@@ -347,8 +347,7 @@ To audit the current state:
 ```bash
 CI_RUN="base/hardware base/io engine/utils engine/utils-http engine/ml engine/render \
 engine/audio extern/ml-onnx studio/music studio/compose studio/spatial studio/experiments studio/bioscience \
-flowtree/api flowtree/base flowtree/python flowtree/agents flowtree/graphpersist \
-flowtree/runtime tools"
+tools $(python3 tools/ci/flowtree-modules.py 2>/dev/null | tr ',' ' ')"
 for f in $(find . -maxdepth 3 -name pom.xml | grep -v target | sort); do
   m=$(dirname $f | sed 's|^\./||'); [ "$m" = "." ] && continue
   n=$(find "$m/src/test" -name '*Test*.java' 2>/dev/null | wc -l); [ "$n" -eq 0 ] && continue
@@ -356,14 +355,38 @@ for f in $(find . -maxdepth 3 -name pom.xml | grep -v target | sort); do
 done
 ```
 
-Keep `CI_RUN` above in sync with the `-pl` arguments in the job steps.
+Keep `CI_RUN` above in sync with the `-pl` arguments in the job steps. The
+flowtree modules need no entry: `test-flowtree` reads them from the reactor (below),
+and the audit does the same.
 
 ## What the `test-flowtree` job covers
 
-Runs one Maven invocation over **every** flowtree module —
-`flowtree/api,flowtree/base,flowtree/python,flowtree/agents,flowtree/graphpersist,flowtree/runtime`
-— and uploads JaCoCo coverage as `coverage-flowtree`. `api` and `python` carry
-no tests today and are listed anyway, per the rule above. Gated on the same
+Runs one Maven invocation over **every** flowtree module and uploads JaCoCo
+coverage as `coverage-flowtree`. The module list is not written in the workflow:
+the "Resolve the flowtree modules" step runs `tools/ci/flowtree-modules.py`, which
+reads the root `pom.xml`'s `<modules>` and passes every entry under `flowtree/` to
+`-pl`. A module added to the family, such as the controller module the FlowTree
+controller separation creates or a separate module for the coding-agent jobs, is
+tested from the commit that adds it to the reactor, with no CI change. The step
+fails, with an `::error::` per problem, when one of today's six modules
+(`flowtree/api`, `base`, `python`, `agents`, `graphpersist`, `runtime`, its
+`--require` floor) is no longer in the reactor, when a `flowtree/<name>/pom.xml`
+exists that the reactor does not list, or when a reactor module has no `pom.xml`.
+It prints a notice for each `--planned` module (`flowtree/controller`,
+`flowtree/jobs`) saying whether it exists yet; that list only reports. Removing a
+module from the family therefore takes a `ci/` change to the floor, as removing
+it from the old explicit list did. `api` and `python` carry no tests today and are
+tested anyway, per the rule above.
+
+After the tests, "Require the platform barrier tests to have run" runs
+`tools/ci/require-tests-ran.py` for each test class that is a FlowTree platform
+barrier (today `PlatformIndependenceTest`, the reference ban the controller
+separation plan adds to the runtime). While a class has no source the step prints
+a notice and passes. Once it exists, its module must hold a surefire report for it
+with at least one case and none skipped, failed or in error, so a `@TestProperties`
+flag the `pipeline` profile skips, an assumption, or a move out of the reactor's
+test path cannot switch the barrier off while the job stays green. A barrier test
+class with another name is added to that step on a `ci/` branch. Gated on the same
 validation prerequisites as the `test` job (`code-policy-check`,
 `test-timeout-check`, `duplicate-code-check`, `test-integrity-check`) and runs in
 parallel with `test`. Extracted from `build` because flowtree tests are slow and
