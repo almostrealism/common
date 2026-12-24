@@ -70,7 +70,7 @@ import java.util.Map;
  * embedding, and batches of more than one video.</p>
  */
 public class Magi1Denoiser implements SequenceAttentionFeatures {
-	// TODO(review): consider implementing DiffusionModel (generalized for per-chunk t) so DiffusionSampler can drive it
+	// Tracked follow-up: "Make Magi1Denoiser a DiffusionModel (generalize DiffusionModel for a per-chunk time vector)"
 
 	/** The configuration. */
 	private final Magi1Config config;

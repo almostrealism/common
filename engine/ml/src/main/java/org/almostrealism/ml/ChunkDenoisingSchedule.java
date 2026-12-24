@@ -98,7 +98,7 @@ public class ChunkDenoisingSchedule {
 	 * @throws IllegalArgumentException if the shift is below one or the counts are invalid
 	 */
 	public static ChunkDenoisingSchedule shiftedSquare(int chunks, int steps, int window, double shift) {
-		// TODO(review): this time grid is the role of SamplingStrategy.getTimesteps; consider sourcing it there
+		// Tracked follow-up: "Source ChunkDenoisingSchedule's shifted-square time grid from a SamplingStrategy"
 		if (!(shift >= 1.0)) {
 			throw new IllegalArgumentException("The resolution shift must be at least one, not " + shift);
 		}
