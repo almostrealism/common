@@ -66,17 +66,51 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 
 		for (boolean flip : new boolean[] { true, false }) {
 			double[] actual = run(timestepFeatures(3, 8, flip, 0.0, 1.0), timesteps);
-			double[] expected = new double[3 * 8];
-			for (int b = 0; b < 3; b++) {
-				double t = timesteps.toDouble(b);
-				for (int i = 0; i < 4; i++) {
-					double argument = t * Math.exp(-Math.log(10000) * i / 4.0);
-					expected[b * 8 + i] = flip ? Math.cos(argument) : Math.sin(argument);
-					expected[b * 8 + 4 + i] = flip ? Math.sin(argument) : Math.cos(argument);
-				}
-			}
-			assertMatches("timesteps flip=" + flip, expected, actual);
+			assertMatches("timesteps flip=" + flip, expectedTimestepFeatures(timesteps, 8, flip, 0.0, 1.0), actual);
 		}
+	}
+
+	/**
+	 * The scale multiplies the timestep before the frequencies, as the U-Net uses it to embed a
+	 * fraction of the training schedule as a step index, and the shift changes the frequency spacing.
+	 */
+	@Test(timeout = 120000)
+	public void timestepFeaturesApplyTheScaleAndFrequencyShift() {
+		PackedCollection timesteps = pack(0.0, 0.25, 0.999).reshape(shape(3, 1));
+		double[] actual = run(timestepFeatures(3, 8, true, 1.0, 1000.0), timesteps);
+		double[] expected = expectedTimestepFeatures(timesteps, 8, true, 1.0, 1000.0);
+		assertMatches("timesteps scale=1000 shift=1", expected, actual);
+
+		double[] unscaled = run(timestepFeatures(3, 8, true, 1.0, 1.0), timesteps);
+		Assert.assertNotEquals("the scale must change the features", expected[8], unscaled[8], 1e-3);
+	}
+
+	/**
+	 * Computes the sinusoidal timestep features on the host from their definition: frequency
+	 * {@code i} is {@code exp(-ln(10000) * i / (half - shift))} and the argument is
+	 * {@code scale * t * frequency}.
+	 *
+	 * @param timesteps the timesteps, one per batch entry
+	 * @param width     the feature width
+	 * @param flip      whether the cosines come first
+	 * @param shift     the frequency spacing shift
+	 * @param scale     the factor applied to the timestep
+	 * @return the expected features, {@code [batch, width]} flattened
+	 */
+	private static double[] expectedTimestepFeatures(PackedCollection timesteps, int width, boolean flip,
+													 double shift, double scale) {
+		int batch = timesteps.getShape().getTotalSize();
+		int half = width / 2;
+		double[] expected = new double[batch * width];
+		for (int b = 0; b < batch; b++) {
+			double t = timesteps.toDouble(b);
+			for (int i = 0; i < half; i++) {
+				double argument = scale * t * Math.exp(-Math.log(10000) * i / (half - shift));
+				expected[b * width + i] = flip ? Math.cos(argument) : Math.sin(argument);
+				expected[b * width + half + i] = flip ? Math.sin(argument) : Math.cos(argument);
+			}
+		}
+		return expected;
 	}
 
 	/** Timestep features hold a sine and a cosine per frequency, so their width must be even and positive. */
