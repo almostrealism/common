@@ -17,50 +17,44 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.expression.Rectify;
+import io.almostrealism.expression.Floor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 /**
- * A computation that rectifies each element of a {@link PackedCollection}, {@code max(x, 0)}.
+ * A computation that rounds each element of a {@link PackedCollection} down to the nearest integer.
  *
- * <p>Chain rule: {@code d/dx[max(f(x), 0)] = [f(x) > 0] * f'(x)}, where the step {@code [f(x) > 0]}
- * is one where the input is positive and zero elsewhere (the subgradient chosen at the kink is
- * zero). Declaring that step as the element-wise partial lets a reduced delta scale the upstream
- * weight by it and pass it on to the input, rather than forming and contracting the diagonal
- * Jacobian of the rectifier, which is as large as the square of the input.</p>
+ * <p>The floor is constant between integers, so its derivative is zero everywhere it is defined.</p>
  *
  * @see UnaryCollectionComputation
- * @see Rectify
+ * @see org.almostrealism.collect.CollectionFeatures#floor(Producer)
  *
  * @author Michael Murray
  */
-public class CollectionRectifyComputation extends UnaryCollectionComputation {
-
+public class CollectionFloorComputation extends UnaryCollectionComputation {
 	/**
-	 * Creates a rectify computation for the given input with the specified output shape.
+	 * Constructs a floor computation.
 	 *
 	 * @param shape the output shape
-	 * @param input the input producer to rectify
+	 * @param input the input producer
 	 */
-	public CollectionRectifyComputation(TraversalPolicy shape, Producer<PackedCollection> input) {
-		super("rectify", shape, Rectify::of, input);
+	public CollectionFloorComputation(TraversalPolicy shape, Producer<PackedCollection> input) {
+		super("floor", shape, Floor::of, input);
 	}
 
 	/**
-	 * Returns the derivative of the rectifier at the input: one where the input is positive and
-	 * zero elsewhere.
+	 * Returns zero for every element, the derivative of a piecewise constant function.
 	 *
 	 * @return the cofactor of the chain rule
 	 */
 	@Override
 	protected CollectionProducer getCofactor() {
-		return greaterThan(getInputs().get(1), c(0.0), c(1.0), c(0.0));
+		return zeros(getShape());
 	}
 
 	@Override
 	protected UnaryCollectionComputation create(TraversalPolicy shape, Producer<PackedCollection> input) {
-		return new CollectionRectifyComputation(shape, input);
+		return new CollectionFloorComputation(shape, input);
 	}
 }

@@ -442,7 +442,7 @@ requires.
 | Loop integration | Adapter lambda around `step(Producer)` | Is a `Temporal` |
 | Connectivity | Caller-formed `Producer` (any form) | Borrowed dense `[n, n]` matrix, optional row scale |
 | Synaptic delay | `delaySteps` through the ring | None |
-| Noise | Poisson drive (`CounterRandom`) | External `getInput()` collection |
+| Noise | Poisson drive (`CounterRandom`) | External `getDrive()` collection |
 
 Use the rate model for population-level dynamics at the level of cell types, where a dense
 matrix fits. `CellTypeRateModelTest` in `studio/bioscience` runs it on the 11,751-type MaleCNS

@@ -16,42 +16,61 @@
 
 package org.almostrealism.layers.test;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.DefaultGradientPropagation;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
- * Pins {@link ParameterUpdate#isEnabled()}: every update reports that it changes the weights
- * unless it is {@link ParameterUpdate#disabled()}, whose application is an empty operation list
- * that leaves the weights as they were.
+ * Pins {@link ParameterUpdate#isAppliedTo}: every update is applied to writable memory unless it
+ * is {@link ParameterUpdate#disabled()}, whose application is an empty operation list that leaves
+ * the weights as they were, and stays so when it is made to exclude something else.
  */
 public class ParameterUpdateTest extends TestSuiteBase {
 
-	/** The factory updates and a caller-written lambda are all enabled. */
+	/** The factory updates and a caller-written lambda are all applied to writable memory. */
 	@Test(timeout = 30000)
-	public void updatesAreEnabledByDefault() {
-		Assert.assertTrue(ParameterUpdate.scaled(0.1).isEnabled());
-		Assert.assertTrue(ParameterUpdate.scaled(cp(PackedCollection.of(0.5))).isEnabled());
-		Assert.assertTrue(ParameterUpdate.of(gradient -> gradient).isEnabled());
+	public void updatesAreAppliedByDefault() {
+		PackedCollection weights = PackedCollection.of(1.0, 2.0, 3.0);
+		Assert.assertTrue(ParameterUpdate.scaled(0.1).isAppliedTo(weights));
+		Assert.assertTrue(ParameterUpdate.scaled(cp(PackedCollection.of(0.5))).isAppliedTo(weights));
+		Assert.assertTrue(ParameterUpdate.of(gradient -> gradient).isAppliedTo(weights));
 
-		ParameterUpdate<PackedCollection> custom = (name, weights, gradient) -> new OperationList();
-		Assert.assertTrue(custom.isEnabled());
+		ParameterUpdate<PackedCollection> custom = (name, w, gradient) -> new OperationList();
+		Assert.assertTrue(custom.isAppliedTo(weights));
 	}
 
-	/** {@link ParameterUpdate#disabled()} is not enabled, and each call is independently so. */
+	/** A disabled update is applied to nothing, also when it excludes some other data. */
 	@Test(timeout = 30000)
-	public void disabledIsNotEnabled() {
-		Assert.assertFalse(ParameterUpdate.disabled().isEnabled());
-		Assert.assertFalse(new ParameterUpdate.Disabled().isEnabled());
+	public void disabledIsAppliedToNothing() {
+		PackedCollection weights = PackedCollection.of(1.0, 2.0, 3.0);
+		PackedCollection other = PackedCollection.of(4.0);
+		Assert.assertFalse(ParameterUpdate.disabled().isAppliedTo(weights));
+		Assert.assertFalse(ParameterUpdate.disabled().excluding(List.of(other)).isAppliedTo(weights));
+	}
+
+	/** A layer whose update is disabled treats its weight as frozen, and so forms no gradient for it. */
+	@Test(timeout = 30000)
+	public void disabledFreezesLayerWeights() {
+		Producer<PackedCollection> weights = cp(PackedCollection.of(1.0, 2.0, 3.0));
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("scale",
+				in -> c(in).multiply(weights), Stream.of(weights));
+		propagation.setParameterUpdate(ParameterUpdate.scaled(0.1));
+		Assert.assertFalse(propagation.isFrozen(0));
+		propagation.setParameterUpdate(ParameterUpdate.disabled());
+		Assert.assertTrue(propagation.isFrozen(0));
 	}
 
 	/**
-	 * Running a disabled update leaves the weights unchanged, while an enabled update applied to
+	 * Running a disabled update leaves the weights unchanged, while a scaled update applied to
 	 * the same weights changes them.
 	 */
 	@Test(timeout = 60000)

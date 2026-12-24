@@ -19,26 +19,23 @@ package org.almostrealism.collect;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.collect.UniformCollectionExpression;
-import io.almostrealism.expression.Absolute;
-import io.almostrealism.expression.Floor;
-import io.almostrealism.expression.Max;
-import io.almostrealism.expression.Min;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.util.DescribableParent;
 import org.almostrealism.algebra.computations.ScalarMatrixComputation;
 import org.almostrealism.collect.computations.AtomicConstantComputation;
+import org.almostrealism.collect.computations.CollectionAbsoluteComputation;
 import org.almostrealism.collect.computations.CollectionAddComputation;
 import org.almostrealism.collect.computations.CollectionExponentComputation;
 import org.almostrealism.collect.computations.CollectionExponentialComputation;
+import org.almostrealism.collect.computations.CollectionExtremumComputation;
+import org.almostrealism.collect.computations.CollectionFloorComputation;
 import org.almostrealism.collect.computations.CollectionLogarithmComputation;
 import org.almostrealism.collect.computations.CollectionMinusComputation;
+import org.almostrealism.collect.computations.CollectionModuloComputation;
 import org.almostrealism.collect.computations.CollectionProductComputation;
 import org.almostrealism.collect.computations.CollectionQuotientComputation;
-import org.almostrealism.collect.computations.CollectionRectifyComputation;
-import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.collect.computations.EpsilonConstantComputation;
 import org.almostrealism.collect.computations.SingleConstantComputation;
 import org.almostrealism.io.Console;
@@ -600,11 +597,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} computing the floor of each element
 	 */
 	default CollectionProducer floor(Producer<PackedCollection> value) {
-		TraversalPolicy shape = shape(value);
-		return new DefaultTraversableExpressionComputation(
-				"floor", shape,
-				args -> new UniformCollectionExpression("floor", shape, in -> Floor.of(in[0]), args[1]),
-				value);
+		return new CollectionFloorComputation(shape(value), value);
 	}
 
 	/**
@@ -618,10 +611,10 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer min(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute("min",
-				shape -> args -> new UniformCollectionExpression("min", shape,
-								in -> Min.of(in[0], in[1]), args[1], args[2]),
-				a, b);
+		return CollectionFeatures.getInstance().compute((shape, args) ->
+						new CollectionExtremumComputation(largestTotalSize(args), false,
+								args.get(0), args.get(1)),
+				null, a, b);
 	}
 
 	/**
@@ -635,23 +628,22 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer max(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute("max",
-				shape -> args -> new UniformCollectionExpression("max", shape,
-								in -> Max.of(in[0], in[1]), args[1], args[2]),
-				a, b);
+		return CollectionFeatures.getInstance().compute((shape, args) ->
+						new CollectionExtremumComputation(largestTotalSize(args), true,
+								args.get(0), args.get(1)),
+				null, a, b);
 	}
 
 	/**
 	 * Applies element-wise rectification (ReLU) to a collection producer, clamping all
-	 * negative values to zero and leaving non-negative values unchanged. The computation
-	 * declares its element-wise partial (one where the input is positive, zero elsewhere), so
-	 * a reduced delta through it scales the upstream weight instead of forming a Jacobian.
+	 * negative values to zero and leaving non-negative values unchanged. This is the
+	 * {@link #max(Producer, Producer) maximum} with zero, and builds that computation.
 	 *
 	 * @param a the collection producer to rectify
 	 * @return a {@link CollectionProducer} computing max(0, x) for each element of {@code a}
 	 */
 	default CollectionProducer rectify(Producer<PackedCollection> a) {
-		return new CollectionRectifyComputation(shape(a), a);
+		return max(a, CollectionFeatures.getInstance().c(0.0));
 	}
 
 	/**
@@ -663,8 +655,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} computing {@code a mod b} element-wise
 	 */
 	default CollectionProducer mod(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute("mod", shape -> args ->
-						mod(shape, args[1], args[2]), a, b);
+		return CollectionFeatures.getInstance().compute((shape, args) ->
+						new CollectionModuloComputation(largestTotalSize(args), args.get(0), args.get(1)),
+				null, a, b);
 	}
 
 	/**
@@ -704,11 +697,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * }</pre>
 	 */
 	default CollectionProducer abs(Producer<PackedCollection> value) {
-		TraversalPolicy shape = shape(value);
-		return new DefaultTraversableExpressionComputation(
-				"abs", shape, true,
-				args -> new UniformCollectionExpression("abs", shape, in -> Absolute.of(in[0]), args[1]),
-				value);
+		return new CollectionAbsoluteComputation(shape(value), value);
 	}
 
 	/**

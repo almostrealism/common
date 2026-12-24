@@ -74,12 +74,12 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 	 */
 	private double[] run(RatePopulation population, double extraDrive) {
 		Random random = new Random(5);
-		a(cp(population.getRates()), rand(shape(N), random).multiply(5.0)).get().run();
-		a(cp(population.getInput()), rand(shape(N), random).multiply(2.0).add(3.0 + extraDrive)).get().run();
+		a(cp(population.getState()), rand(shape(N), random).multiply(5.0)).get().run();
+		a(cp(population.getDrive()), rand(shape(N), random).multiply(2.0).add(3.0 + extraDrive)).get().run();
 		SimulationRunner runner = new SimulationRunner(population, DT);
 		runner.run(STEPS);
 		runner.destroy();
-		return population.getRates().toArray();
+		return population.getState().toArray();
 	}
 
 	/**
@@ -188,8 +188,6 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 		Assert.assertSame(gain, first.get("gain"));
 		Assert.assertSame(bias, first.get("bias"));
 		Assert.assertFalse(first.containsValue(tau));
-		Assert.assertSame(population.getRates(), population.getState());
-		Assert.assertSame(population.getInput(), population.getDrive());
 
 		try {
 			first.put("tau", tau);
@@ -215,9 +213,9 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 	public void destroyReleasesOnlyOwnedParameters() {
 		PackedCollection weights = weights();
 		RatePopulation scalar = new RatePopulation(weights, null, GAIN, DT, TAU, RMAX);
-		PackedCollection ownedGain = scalar.getGainValues();
+		PackedCollection ownedGain = scalar.getGain();
 		PackedCollection ownedBias = scalar.getBias();
-		PackedCollection ownedTau = scalar.getTimeConstants();
+		PackedCollection ownedTau = scalar.getTimeConstant();
 		scalar.destroy();
 		Assert.assertTrue(ownedGain.isDestroyed());
 		Assert.assertTrue(ownedBias.isDestroyed());
@@ -296,28 +294,24 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The deprecated scalar getters return the scalar constructor's values and refuse a
-	 * population built from collections, rather than reading device memory.
+	 * The gain and time constant of a population are the collections its step reads, whichever
+	 * constructor built it, so a population trained in place never reports the values it was built
+	 * with instead.
 	 */
 	@Test(timeout = 60000)
-	public void scalarGettersRequireScalarConstructor() {
+	public void accessorsFollowTheParameters() {
 		PackedCollection weights = weights();
 		RatePopulation scalar = new RatePopulation(weights, null, GAIN, DT, TAU, RMAX);
-		assertEquals(GAIN, scalar.getGain(), 0.0);
-		assertEquals(Math.exp(-DT / TAU), scalar.getDecay(), 0.0);
+		Assert.assertSame(scalar.getParameters().get("gain"), scalar.getGain());
+		assertEquals(GAIN, scalar.getGain().toDouble(0), 0.0);
 
-		PackedCollection gain = filled(N, GAIN);
-		PackedCollection bias = new PackedCollection(N);
-		PackedCollection tau = filled(N, TAU);
-		RatePopulation borrowed = new RatePopulation(weights, null, gain, bias, tau, DT, RMAX);
-		try {
-			borrowed.getGain();
-			Assert.fail("getGain must refuse a population built from collections");
-		} catch (IllegalStateException expected) {
-			// expected
+		scalar.getGain().fill(2.0 * GAIN);
+		scalar.getTimeConstant().fill(2.0 * TAU);
+		assertEquals(2.0 * GAIN, scalar.getGain().toDouble(0), 0.0);
+		for (double decay : scalar.decay().evaluate().toArray()) {
+			assertEquals(Math.exp(-DT / (2.0 * TAU)), decay, 1e-6);
 		}
 
-		Try.runAll(List.of(scalar::destroy, borrowed::destroy, weights::destroy,
-				gain::destroy, bias::destroy, tau::destroy));
+		Try.runAll(List.of(scalar::destroy, weights::destroy));
 	}
 }

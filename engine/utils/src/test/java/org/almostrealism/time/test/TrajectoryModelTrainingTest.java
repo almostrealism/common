@@ -89,7 +89,7 @@ public class TrajectoryModelTrainingTest extends TrajectoryTestBase {
 		for (int s = 0; s < SAMPLES; s++) {
 			PackedCollection drive = driveSequence(random, STEPS);
 			PackedCollection initial = uniform(random, 0.0, 4.0, N);
-			teacherModel.submitForward(null, drive, initial);
+			complete(teacherModel.submitForward(null, drive, initial));
 			PackedCollection target = new PackedCollection(teacherModel.getOutputShape());
 			cp(teacherModel.getOutput()).into(target).evaluate();
 			owned.add(drive);
@@ -116,6 +116,7 @@ public class TrajectoryModelTrainingTest extends TrajectoryTestBase {
 		Assert.assertTrue("bias moved from " + biasBefore + " only to " + biasAfter, biasAfter < biasBefore / 2.0);
 
 		List<Runnable> releases = new ArrayList<>();
+		releases.add(optimizer::destroy);
 		releases.add(model::destroy);
 		releases.add(teacherModel::destroy);
 		releases.add(teacher::destroy);

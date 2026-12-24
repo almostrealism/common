@@ -131,9 +131,9 @@ import java.util.function.Supplier;
  *
  * <h2>Example</h2>
  * <pre>{@code
- * Temporal population = ...;   // tick() updates the population state as Producers
+ * DifferentiableTemporal population = ...;   // tick() updates the population state as Producers
  * SimulationRunner runner = new SimulationRunner(population, 1e-4);
- * SimulationRunner.Recording rates = runner.record(cp(population.getRates()), 10, 1000);
+ * SimulationRunner.Recording rates = runner.record(cp(population.getState()), 10, 1000);
  * runner.run(10000);
  * PackedCollection samples = rates.getBuffer();   // read on the host after run returns
  * runner.destroy();
@@ -157,10 +157,10 @@ public class SimulationRunner extends TemporalRunner {
 	/** Whether {@link #step} was allocated by this runner and is released by {@link #destroy()}. */
 	private final boolean ownsStep;
 
-	/** Whether setup has run since construction or the last {@link #reset()}. */
+	/** Whether setup has been submitted since construction or the last {@link #reset()}. */
 	private boolean setupDone;
 
-	/** The number of steps run since construction or the last {@link #reset()}. */
+	/** The number of steps submitted since construction or the last {@link #reset()}. */
 	private long stepCount;
 
 	/** Compiled boundary inputs, each with its interval. */
@@ -309,9 +309,9 @@ public class SimulationRunner extends TemporalRunner {
 	}
 
 	/**
-	 * Returns the number of steps run since construction or the last {@link #reset()}. This is
-	 * the host-side count used for scheduling; it equals the device counter once the counter reset
-	 * has run, that is, from the first {@link #run(long)} after construction or {@link #reset()}.
+	 * Returns the number of steps submitted since construction or the last {@link #reset()}. This is
+	 * the host-side count used for scheduling; it equals the device counter once a run has
+	 * completed, the first run after construction or {@link #reset()} being what resets that counter.
 	 *
 	 * @return the host step count
 	 */
@@ -453,9 +453,30 @@ public class SimulationRunner extends TemporalRunner {
 	}
 
 	/**
-	 * Runs {@code steps} steps of the simulation. This is the simulation loop: each iteration
+	 * Runs {@code steps} steps of the simulation: issues them as {@link #submit(long, Semaphore)}
+	 * does and waits once for the last completion, so the state may be read when this method
+	 * returns.
+	 *
+	 * @param steps the number of steps to run; must not be negative
+	 * @throws IllegalArgumentException if {@code steps} is negative
+	 * @throws IllegalStateException    if a recording would exceed its capacity
+	 */
+	public void run(long steps) {
+		Semaphore completion = submit(steps, null);
+		if (completion != null) completion.waitFor();
+	}
+
+	/**
+	 * Issues {@code steps} steps of the simulation, ordered after {@code dependsOn}, and returns
+	 * their completion without waiting for it, so that a caller chains a run with the work around
+	 * it. This is the simulation loop: each iteration
 	 * dispatches compiled operations and performs {@code long} arithmetic for scheduling, and
 	 * nothing in it evaluates a producer or reads device memory.
+	 *
+	 * <p>The {@link #getStepCount() step count} and the recordings' sample counts are those of the
+	 * steps issued, so a later run is scheduled, and checked against the capacities, as if this
+	 * one had finished. The state, the step counter and the recordings must not be read or written
+	 * on the host until the completion has fired.</p>
 	 *
 	 * <p>Everything the loop issues is a {@link Submittable}, submitted in the order of the loop
 	 * with the completion of the work submitted before it: due listeners, due inputs, due
@@ -466,16 +487,17 @@ public class SimulationRunner extends TemporalRunner {
 	 * Metal, accumulates many steps into one command buffer). A boundary listener is host code,
 	 * so it takes part as a host submission (see {@link Submittable#of(Runnable)}), which waits
 	 * for the work ahead of it, runs, and leaves nothing in flight: that is the one place in a
-	 * step where the host waits, and only at steps where a listener is due. The run ends with a
-	 * single wait for the last completion, so the state may be read when this method returns.
+	 * step where the host waits, and only at steps where a listener is due.
 	 * If a submission fails, the work already submitted is waited for before the failure
 	 * propagates.</p>
 	 *
-	 * @param steps the number of steps to run; must not be negative
+	 * @param steps     the number of steps to run; must not be negative
+	 * @param dependsOn the completion the first operation must be ordered after, or {@code null}
+	 * @return the completion of the last operation, or {@code null} if nothing remains in flight
 	 * @throws IllegalArgumentException if {@code steps} is negative
 	 * @throws IllegalStateException    if a recording would exceed its capacity
 	 */
-	public void run(long steps) {
+	public Semaphore submit(long steps, Semaphore dependsOn) {
 		if (steps < 0) {
 			throw new IllegalArgumentException("Cannot run a negative number of steps (" + steps + ")");
 		}
@@ -484,11 +506,11 @@ public class SimulationRunner extends TemporalRunner {
 			recording.checkCapacity(stepCount, steps);
 		}
 
-		runSetupIfPending();
-		Submittable compiledStep = Submittable.of(super.getContinue());
-		Semaphore pending = null;
+		Semaphore pending = submitSetupIfPending(dependsOn);
 
 		try {
+			Submittable compiledStep = Submittable.of(super.getContinue());
+
 			for (long i = 0; i < steps; i++) {
 				long index = stepCount;
 
@@ -522,31 +544,60 @@ public class SimulationRunner extends TemporalRunner {
 			throw e;
 		}
 
-		if (pending != null) pending.waitFor();
+		return pending;
 	}
 
 	/**
-	 * Returns the simulation to its initial condition: the host step count and every recording's
-	 * sample count return to zero, the system's setup (and the counter reset) run again before
-	 * the next step, and, if the system is a {@link Lifecycle}, its {@link Lifecycle#reset()} is
-	 * called, as {@link Temporal#iter(int, boolean)} does. Compiled operations are kept, so a
-	 * second simulation needs no recompilation.
+	 * Returns the simulation to its initial condition, as {@link #reset(Semaphore)} does, and
+	 * waits for the reset to complete.
 	 */
 	public void reset() {
-		stepCount = 0;
-		setupDone = false;
-		recordings.forEach(Recording::reset);
-		if (system instanceof Lifecycle) ((Lifecycle) system).reset();
+		Semaphore completion = reset(null);
+		if (completion != null) completion.waitFor();
 	}
 
 	/**
-	 * Dispatches the compiled setup (the system's setup and the counter reset) if it has not run
-	 * since construction or the last {@link #reset()}.
+	 * Issues the return of the simulation to its initial condition, ordered after
+	 * {@code dependsOn}: the host step count and every recording's sample count return to zero,
+	 * the system's setup (and the counter reset) run again before the next step, and, if the
+	 * system is a {@link Lifecycle}, its {@link Lifecycle#reset()} is called, as
+	 * {@link Temporal#iter(int, boolean)} does. That call is host code, so it is a host submission
+	 * (see {@link Submittable#of(Runnable)}). Compiled operations are kept, so a second simulation
+	 * needs no recompilation.
+	 *
+	 * @param dependsOn the completion the reset must be ordered after, or {@code null}
+	 * @return the completion of the reset, or {@code null} if nothing remains in flight
 	 */
-	protected void runSetupIfPending() {
-		if (setupDone) return;
-		getCompiledSetup().run();
+	public Semaphore reset(Semaphore dependsOn) {
+		stepCount = 0;
+		setupDone = false;
+
+		List<Submittable> resets = new ArrayList<>();
+		recordings.forEach(recording -> resets.add(recording::reset));
+		if (system instanceof Lifecycle) resets.add(Submittable.of(((Lifecycle) system)::reset));
+		return Submittable.chain(resets, dependsOn);
+	}
+
+	/**
+	 * Submits the compiled setup (the system's setup and the counter reset), ordered after
+	 * {@code dependsOn}, if it has not been submitted since construction or the last
+	 * {@link #reset()}.
+	 *
+	 * @param dependsOn the completion the setup must be ordered after, or {@code null}
+	 * @return the completion of the setup, or {@code dependsOn} if it was not pending
+	 */
+	protected Semaphore submitSetupIfPending(Semaphore dependsOn) {
+		if (setupDone) return dependsOn;
+
+		Semaphore completion = Submittable.of(getCompiledSetup()).submit(dependsOn);
 		setupDone = true;
+		return completion;
+	}
+
+	/** Runs the setup if it is pending (see {@link #submitSetupIfPending}) and waits for it. */
+	protected void runSetupIfPending() {
+		Semaphore completion = submitSetupIfPending(null);
+		if (completion != null) completion.waitFor();
 	}
 
 	/**
@@ -650,10 +701,11 @@ public class SimulationRunner extends TemporalRunner {
 	 * <p>The recording owns a buffer of shape {@code (capacity, width)}, where {@code width} is
 	 * the size of the recorded producer, and a device-resident sample index. One write is a
 	 * single compiled operation list: a {@link CollectionSlotUpdateComputation} that replaces row
-	 * {@code index} (a position with a stride of {@code width}) of the buffer with the recorded values, assigned back over the buffer, then
-	 * an advance of the index. Each output element of the slot update reads only its own element
-	 * of the buffer, so writing the buffer in the kernel that reads it is safe. The cost of a
-	 * write is proportional to {@code capacity * width}.</p>
+	 * {@code index} (a position with a stride of {@code width}) of the buffer with the recorded
+	 * values, assigned back over the buffer, then an advance of the index. Each output element of
+	 * the slot update reads only its own element of the buffer, so writing the buffer in the
+	 * kernel that reads it is safe. The cost of a write is proportional to
+	 * {@code capacity * width}.</p>
 	 */
 	public static class Recording implements Destroyable {
 		/** The number of steps between samples. */
@@ -670,7 +722,7 @@ public class SimulationRunner extends TemporalRunner {
 		private final Runnable write;
 		/** The compiled reset of {@link #index} to zero. */
 		private final Runnable resetIndex;
-		/** The number of samples written, kept on the host for capacity checks. */
+		/** The number of samples submitted, kept on the host for capacity checks. */
 		private long sampleCount;
 
 		/**
@@ -752,7 +804,7 @@ public class SimulationRunner extends TemporalRunner {
 		/** Returns the number of elements per sample. */
 		public int getWidth() { return width; }
 
-		/** Returns the number of samples written so far. */
+		/** Returns the number of samples submitted so far, all written once the run has completed. */
 		public long getSampleCount() { return sampleCount; }
 
 		/**
@@ -804,10 +856,16 @@ public class SimulationRunner extends TemporalRunner {
 			return written;
 		}
 
-		/** Returns the sample index to zero. */
-		protected void reset() {
-			resetIndex.run();
+		/**
+		 * Submits the return of the sample index to zero, ordered after {@code dependsOn}.
+		 *
+		 * @param dependsOn the completion the reset must be ordered after, or {@code null}
+		 * @return the completion of the reset, or {@code null} if it has already completed
+		 */
+		protected Semaphore reset(Semaphore dependsOn) {
+			Semaphore completion = Submittable.of(resetIndex).submit(dependsOn);
 			sampleCount = 0;
+			return completion;
 		}
 
 		/** Releases the compiled operations and the buffers. */

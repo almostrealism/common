@@ -18,6 +18,7 @@ package org.almostrealism.time;
 
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Setup;
@@ -28,6 +29,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemoryRegionList;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -57,15 +59,14 @@ import java.util.function.Supplier;
  * <p>Every graph is the size of one forward step plus its reduced delta: no Jacobian is formed and
  * nothing spans more than one step.</p>
  *
- * <h2>Boundary inputs</h2>
+ * <h2>Boundary input</h2>
  * <p>{@link #runner(double, OperationProfile)} builds the runner that steps this adjoint over the
- * adjoint's own step counter and adds two boundary inputs to it, in this order. The
- * <em>final-state restore</em>, due only before adjoint step 0, writes the recorded final state {@code r_T} into the system's state, so that the first readout injection reads it
- * whatever happened to the (borrowed) system since the forward. The <em>readout injection</em>,
+ * adjoint's own step counter and adds one boundary input to it. The <em>readout injection</em>,
  * due before adjoint steps {@code m = 0, k, 2k, ...} (exactly the forward times {@code T − m} that
  * are positive multiples of {@code k}), adds {@code h.delta(r, OUT, G_j)} to {@code λ} with
  * {@code j = (T − m)/k − 1}. Before step {@code m} the state holds {@code r_{T−m}}: the final state
- * before step 0, and the row step {@code m − 1} restored afterwards.</p>
+ * before step 0, written by {@link #setup()}, and the row step {@code m − 1} restored
+ * afterwards.</p>
  *
  * <h2>Contracts</h2>
  * <ul>
@@ -74,7 +75,8 @@ import java.util.function.Supplier;
  *       read the drive (before an injection the drive holds the row one step later than the one
  *       the forward paired with that readout) or a parameter (its readout contribution to the
  *       parameter gradient would be missing, because the injection accumulates into {@code λ}
- *       only).</li>
+ *       only). The constructor rejects a readout that reads the memory of the drive or of a
+ *       target.</li>
  *   <li><strong>Parameters.</strong> The restore covers the state, not the parameters: every VJP
  *       reads {@code θ} at its current value. Running the sweep again after the parameters were
  *       updated pairs the old trajectory with the new parameters.</li>
@@ -85,9 +87,12 @@ import java.util.function.Supplier;
  * </ul>
  *
  * <h2>Lifecycle</h2>
- * <p>The adjoint owns {@code λ}, {@code λNext} and the accumulators, which its setup (run by the
- * runner before the first step and again after a reset) zeroes together with the drive gradient,
- * and its step counter; {@link #destroy()} releases all of them. It borrows the system, the
+ * <p>The setup, run by the runner before the first step of a sweep and again after a reset, puts
+ * the system and the adjoint in the state a sweep starts from: it writes the recorded final state
+ * {@code r_T} into the system's state, whatever happened to the (borrowed) system since the
+ * forward, and zeroes {@code λ}, the accumulators and the drive gradient. The adjoint owns
+ * {@code λ}, {@code λNext}, the accumulators and its step counter; {@link #destroy()} releases all
+ * of them. It borrows the system, the
  * trajectory, drive and final-state buffers, the readout, the loss gradient, the drive gradient
  * and the targets, and releases none of them. A runner it builds belongs to the caller, who
  * destroys it before the adjoint.</p>
@@ -157,36 +162,31 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	 * @param driveGradient   the buffer the drive gradient is written into, {@code T} rows of
 	 *                        the drive
 	 * @param targets         the producers to accumulate the parameter gradient for
-	 * @throws IllegalArgumentException if a size or interval is inconsistent
+	 * @throws IllegalArgumentException if a shape or interval is inconsistent, or the readout reads
+	 *                                  the memory of the drive or of a target
 	 */
 	public TemporalAdjoint(DifferentiableTemporal system, int steps,
 						   PackedCollection trajectory, PackedCollection drives,
 						   PackedCollection finalState, CollectionProducer readout, int readoutInterval,
 						   PackedCollection lossGradient, PackedCollection driveGradient,
 						   List<Producer<PackedCollection>> targets) {
-		if (steps <= 0 || readoutInterval <= 0) {
-			throw new IllegalArgumentException("steps (" + steps + ") and readoutInterval ("
-					+ readoutInterval + ") must be positive");
-		} else if (steps % readoutInterval != 0) {
-			throw new IllegalArgumentException("steps (" + steps
-					+ ") must be a multiple of readoutInterval (" + readoutInterval + ")");
-		}
-
-		long stateSize = system.getState().getShape().getTotalSizeLong();
-		long driveSize = system.getDrive().getShape().getTotalSizeLong();
-		long width = shape(readout).getTotalSizeLong();
+		int readouts = readoutCount(steps, readoutInterval);
+		int stateSize = system.getState().getShape().getTotalSize();
+		int driveSize = system.getDrive().getShape().getTotalSize();
+		int width = shape(readout).getTotalSize();
 
 		this.system = system;
 		this.steps = steps;
 		this.readoutInterval = readoutInterval;
-		this.trajectory = Shape.requireSize("trajectory", trajectory, steps * stateSize);
-		this.drives = Shape.requireSize("drives", drives, steps * driveSize);
-		this.finalState = Shape.requireSize("finalState", finalState, stateSize);
+		this.trajectory = Shape.requireShape("trajectory", trajectory, shape(steps, stateSize));
+		this.drives = Shape.requireShape("drives", drives, shape(steps, driveSize));
+		this.finalState = Shape.requireShape("finalState", finalState, shape(1, stateSize));
 		this.readout = readout;
-		this.lossGradient = Shape.requireSize("lossGradient", lossGradient,
-				(steps / readoutInterval) * width);
-		this.driveGradient = Shape.requireSize("driveGradient", driveGradient, steps * driveSize);
+		this.lossGradient = Shape.requireShape("lossGradient", lossGradient, shape(readouts, width));
+		this.driveGradient = Shape.requireShape("driveGradient", driveGradient, shape(steps, driveSize));
 		this.targets = Collections.unmodifiableList(new ArrayList<>(targets));
+		requireStateReadout();
+
 		this.step = new PackedCollection(1);
 		this.lambda = new PackedCollection(system.getState().getShape());
 		this.lambdaNext = new PackedCollection(system.getState().getShape());
@@ -197,6 +197,48 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 		}
 
 		this.accumulators = Collections.unmodifiableList(acc);
+	}
+
+	/**
+	 * Returns the number of readouts a run of {@code steps} steps records at one every
+	 * {@code readoutInterval} steps, rejecting a horizon and interval that do not fit each other.
+	 *
+	 * @param steps           the forward horizon {@code T}
+	 * @param readoutInterval the readout interval {@code k}
+	 * @return {@code T / k}
+	 * @throws IllegalArgumentException if either is not positive, or {@code T} is not a multiple of
+	 *                                  {@code k}
+	 */
+	public static int readoutCount(int steps, int readoutInterval) {
+		if (steps <= 0) {
+			throw new IllegalArgumentException("steps must be positive (" + steps + ")");
+		} else if (readoutInterval <= 0) {
+			throw new IllegalArgumentException("readoutInterval must be positive (" + readoutInterval + ")");
+		} else if (steps % readoutInterval != 0) {
+			throw new IllegalArgumentException("steps (" + steps
+					+ ") must be a multiple of readoutInterval (" + readoutInterval + ")");
+		}
+
+		return steps / readoutInterval;
+	}
+
+	/**
+	 * Throws if the readout reads the memory of the drive or of a target, whose contribution to
+	 * the gradient through the readout the injection would silently omit.
+	 */
+	private void requireStateReadout() {
+		MemoryRegionList reads = MemoryRegionList.providers(Process.asProcess(readout));
+
+		if (reads.overlaps(MemoryRegionList.providers(Process.asProcess(cp(system.getDrive()))))) {
+			throw new IllegalArgumentException("readout must be a function of the state alone, but reads the drive");
+		}
+
+		for (Producer<PackedCollection> target : targets) {
+			if (reads.overlaps(MemoryRegionList.providers(Process.asProcess(target)))) {
+				throw new IllegalArgumentException(
+						"readout must be a function of the state alone, but reads a target");
+			}
+		}
 	}
 
 	/** Returns the system whose step is differentiated. */
@@ -264,13 +306,17 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	}
 
 	/**
-	 * Zeroes {@code λ}, every accumulator and the drive gradient.
+	 * Prepares a sweep: writes the recorded final state {@code r_T} into the system's state, which
+	 * the first readout injection reads, and zeroes {@code λ}, every accumulator and the drive
+	 * gradient.
 	 *
 	 * @return the setup operations
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
+		PackedCollection state = system.getState();
 		OperationList setup = new OperationList("Temporal Adjoint Setup");
+		setup.add(a("adjointRestoreFinalState", cp(state), cp(finalState).reshape(state.getShape())));
 		setup.add(a("zeroAdjoint", cp(lambda), zeros(lambda.getShape())));
 		for (PackedCollection acc : accumulators) {
 			setup.add(a("zeroAccumulator", cp(acc), zeros(acc.getShape())));
@@ -315,16 +361,6 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	}
 
 	/**
-	 * Returns the final-state restore: the recorded {@code r_T} written into the system's state.
-	 *
-	 * @return the restore operation
-	 */
-	public Supplier<Runnable> finalStateRestore() {
-		PackedCollection state = system.getState();
-		return a("adjointRestoreFinalState", cp(state), cp(finalState).reshape(state.getShape()));
-	}
-
-	/**
 	 * Returns the readout injection: {@code λ += h.delta(r, OUT, G_j)} with
 	 * {@code j = (T − m)/k − 1}, read from the loss gradient with an integer row offset.
 	 *
@@ -342,10 +378,8 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 
 	/**
 	 * Builds the runner that steps this adjoint: a {@link SimulationRunner} over this adjoint and
-	 * its step counter, with the final-state restore (interval {@code T}) and then the readout
-	 * injection (interval {@code k}) as boundary inputs. They are added in that order so that the
-	 * injection due before adjoint step 0 reads {@code r_T}. The runner borrows the counter; the
-	 * caller owns the runner and destroys it before this adjoint.
+	 * its step counter, with the readout injection (interval {@code k}) as a boundary input. The
+	 * runner borrows the counter; the caller owns the runner and destroys it before this adjoint.
 	 *
 	 * @param dt      the duration of one step, the forward's time step
 	 * @param profile the profile the runner compiles with, or {@code null} for none
@@ -353,7 +387,6 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	 */
 	public SimulationRunner runner(double dt, OperationProfile profile) {
 		SimulationRunner runner = new SimulationRunner(this, dt, step, profile);
-		runner.addInput(steps, finalStateRestore());
 		runner.addInput(readoutInterval, readoutInjection());
 		return runner;
 	}

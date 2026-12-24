@@ -45,7 +45,7 @@ one-step producer (see [Automatic Differentiation](automatic-differentiation.md)
 | `TemporalAdjoint` | `compute/time` | The backward sweep as a `Temporal`, `Setup` and `Destroyable`, stepped by its own `SimulationRunner` |
 | `TrainableModel` | `domain/graph` | The four members `ModelOptimizer` uses; `CompiledModel` and `TrajectoryModel` implement it |
 | `TrajectoryModel` | `domain/graph` | Forward runner, recordings, adjoint runner and parameter updates behind `TrainableModel` and `Learning` |
-| `ParameterUpdate.isEnabled()` | `domain/graph` | `false` only for `ParameterUpdate.disabled()`, so a frozen parameter gets no accumulator and no VJP |
+| `ParameterUpdate.isAppliedTo(data)` | `domain/graph` | Whether an update changes a parameter's memory: false for `disabled()`, for data an update is `excluding`, and for read-only memory. A parameter its update is not applied to gets no accumulator and no VJP |
 | `RatePopulation` | `domain/graph` | The first `DifferentiableTemporal`: gain, bias and time constant are device-read collections |
 
 ---
@@ -55,15 +55,15 @@ one-step producer (see [Automatic Differentiation](automatic-differentiation.md)
 | Loop | Owner |
 |---|---|
 | Epochs × samples, validation, early stopping | `ModelOptimizer.optimize(epochs)`, unchanged |
-| Forward steps `t = 0 … T−1` | The forward `SimulationRunner.run(T)` inside `TrajectoryModel.submitForward` |
-| Adjoint steps `m = 0 … T−1` | The adjoint `SimulationRunner.run(T)` inside `TrajectoryModel.submitBackward` |
+| Forward steps `t = 0 … T−1` | The forward `SimulationRunner.submit(T, …)` inside `TrajectoryModel.submitForward` |
+| Adjoint steps `m = 0 … T−1` | The adjoint `SimulationRunner.submit(T, …)` inside `TrajectoryModel.submitBackward` |
 
 `TrajectoryModel`, `TemporalAdjoint` and the system contain no loop over epochs, samples or steps.
 A user trains a population as any other model:
 
 ```java
 RatePopulation population = new RatePopulation(weights, rowScale, gain, bias, tau, dt, rMax);
-TrajectoryModel model = new TrajectoryModel(population, dt, T, cp(population.getRates()), k);
+TrajectoryModel model = new TrajectoryModel(population, dt, T, cp(population.getState()), k);
 model.setParameterUpdate("gain", new AdamOptimizer(0.05, 0.9, 0.999));
 model.setParameterUpdate("bias", new AdamOptimizer(0.05, 0.9, 0.999));
 
@@ -80,10 +80,12 @@ and bias to a teacher's readouts.
 
 ## 4. The forward pass
 
-`submitForward(dependsOn, drive, initialState?)` is one host submission
-(`Submittable.of`): it copies the caller's drive sequence and initial state (zeros when none is
-given) into owned buffers through `CollectionContainer`s set inside the submission, resets the
-forward runner and runs `T` steps. The forward runner has:
+`submitForward(dependsOn, drive, initialState?)` chains every operation of the pass on the one
+before it and returns the last completion without waiting for it: it copies the caller's drive
+sequence and initial state (zeros when none is given) into owned buffers through
+`CollectionContainer`s bound as the pass is issued, resets the forward runner
+(`SimulationRunner.reset(dependsOn)`) and issues `T` steps (`SimulationRunner.submit`). The forward
+runner has:
 
 - a boundary input at interval `T` writing the initial state, due only before step 0, so it runs
   *after* the system's `Lifecycle.reset()` and `Setup.setup()` (either may clear the state);
@@ -94,7 +96,8 @@ forward runner and runs `T` steps. The forward runner has:
 - an after-step recording of the readout `h` at interval `k`: the model output, `(T/k, width)`.
 
 The backward pass reads only these recordings, never the caller's collections, so a caller may
-rebind the drive and initial state for the next pass as soon as a call returns.
+bind another drive and initial state for the next pass as soon as a call returns. The contents of
+the collections given to a pass must not change until its completion has fired.
 
 ---
 
@@ -105,7 +108,7 @@ It is four kinds of operation, each a global synchronization per the step contra
 
 1. **Restore**: row `t` of the trajectory into the state, row `t` of the drive recording into the
    drive.
-2. **Parameter and drive VJPs**: each enabled parameter's accumulator gains
+2. **Parameter and drive VJPs**: each trained parameter's accumulator gains
    `F.delta(θ, OUT, λ)`; row `t` of the drive gradient is written by a
    `CollectionSlotUpdateComputation`.
 3. **State VJP**: `λNext = F.delta(r, OUT, λ)`, a coupled read of `λ` (through `Wᵀ`), so into a
@@ -113,30 +116,29 @@ It is four kinds of operation, each a global synchronization per the step contra
 4. **Copy back**: `λ = λNext`.
 
 The adjoint builds its own runner, `TemporalAdjoint.runner(dt, profile)`, over a step counter
-the adjoint owns, and adds two boundary inputs to it in this order:
-
-- the **final-state restore**, interval `T` (due only before adjoint step 0), writes the recorded
-  `r_T` into the state, so the first injection reads it whatever happened to the borrowed system
-  since the forward;
-- the **readout injection**, interval `k`, adds `h.delta(r, OUT, G_j)` to `λ` with
-  `j = (T − m)/k − 1`. It is due before adjoint steps `0, k, 2k, ...`, which are exactly the
-  forward times that are positive multiples of `k`.
+the adjoint owns. Its setup, which the runner runs before the first step and again after every
+reset, zeroes `λ`, the accumulators and the drive gradient and writes the recorded `r_T` into the
+state, so the first injection reads it whatever happened to the borrowed system since the forward.
+The runner has one boundary input, the **readout injection** at interval `k`, which adds
+`h.delta(r, OUT, G_j)` to `λ` with `j = (T − m)/k − 1`. It is due before adjoint steps
+`0, k, 2k, ...`, which are exactly the forward times that are positive multiples of `k`.
 
 After `run(T)` the accumulators hold `∂L/∂θ`, `λ` holds `∂L/∂r_0`, the drive gradient holds
 `∂L/∂u_t` for every `t`, and the state holds `r_0`. The model then copies `λ` out and applies the
-compiled update list, `update.apply(name, p(θ), p(accumulator))` for each enabled parameter.
+compiled update list, `update.apply(name, p(θ), p(accumulator))` for each trained parameter.
 
 ### Contracts
 
 - **Readout.** `h` must be a function of the state alone. Before an injection the drive holds the
   row one step later than the one the forward paired with that readout, and a parameter read by
-  `h` would get no readout contribution to its gradient.
-- **Parameters at the time of the sweep.** The final-state restore brings back `r_T`, not `θ`. A
+  `h` would get no readout contribution to its gradient, so `TemporalAdjoint` rejects a readout
+  that reads the memory of the drive or of a target.
+- **Parameters at the time of the sweep.** The setup of a sweep restores `r_T`, not `θ`. A
   second backward after one forward reproduces the first's gradients only if the first's updates
   left `θ` unchanged, as for a repeated `CompiledModel` backward. `ModelOptimizer` issues one
   backward per forward.
 - **Trainable set fixed at the first backward.** `SimulationRunner` builds its step in its
-  constructor, so the adjoint (one VJP per enabled parameter) is built on the first
+  constructor, so the adjoint (one VJP per trained parameter) is built on the first
   `submitBackward`. A `setParameterUpdate` call after that throws `IllegalStateException`.
 - **`dt`.** `TrajectoryModel` takes the runners' `dt` from the caller; it is not checked against the
   system's own time step.
@@ -150,21 +152,22 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
 ```
 
 `g` and `τ` hold one value or one per unit, `b` one per unit, all read from device memory. A
-one-value `g` or `τ` is repeated to `n` values in the graph (`repeat`), so its gradient is the sum
-over units and has shape `(1)`. `getParameters()` returns `"weights"`, `"gain"`, `"bias"`. A raw
+one-value `g` or `τ` is broadcast by the product or quotient that reads it, so its gradient is the
+sum over units and has shape `(1)`. `getParameters()` returns `"weights"`, `"gain"`, `"bias"`. A raw
 time constant is never a parameter, because an arbitrary update could drive it to zero or below
 (`τ ≤ 0` breaks the bound on the rates or makes the decay's gradient not finite); its gradient is
 still available from `TemporalAdjoint` with `cp(τ)` as an explicit target. A trainable time
 constant is log-parameterized: `RatePopulation.withLogTimeConstant(...)` takes `ρ = log τ`, forms
 `τ = exp(ρ)` in the graph, and adds `"logTimeConstant"` as a fourth parameter, so `τ > 0` for any
 update. The scalar constructor
-allocates one-value gain and time constant and a zero bias, so the scalar and per-unit populations
-are one program; `getGain()`/`getDecay()` remain, deprecated, for the scalar constructor only.
+allocates one-value gain and time constant and a zero bias, which the step reads as it reads
+borrowed ones; `getGain()`, `getBias()` and `getTimeConstant()` return the collections themselves.
 
 The adjoint's state VJP of this step forms no computation larger than the step itself
-(`TemporalAdjointTest.stateGradientFormsNoJacobian`). That required the rectifier to declare its
-element-wise partial (`CollectionRectifyComputation`, cofactor `[x > 0]`); before it did, the
-reduced delta of `rectify` contracted an `n × n` diagonal Jacobian.
+(`TemporalAdjointTest.stateGradientFormsNoJacobian`). The rectifier in it is `max(x, 0)`, and the
+element-wise maximum and minimum (`CollectionExtremumComputation`) declare their element-wise
+partial, one for the operand that is selected and zero for the other, so no diagonal `n × n`
+Jacobian is contracted.
 
 ---
 
@@ -205,8 +208,7 @@ against the FP64 rates.
 - **One state collection.** A system with several state vectors packs them into one.
 - **No trainable readout.** See the readout contract.
 - **Spiking systems** have no surrogate gradient and do not implement `DifferentiableTemporal`.
-- **Passes are host submissions.** Each pass ends with a host wait; passes on one model must be
-  ordered by their `dependsOn`.
+- **Passes share the model's buffers.** Passes on one model must be ordered by their `dependsOn`.
 - **FP32 finite differences.** The tests compare against central differences with
   `ε, rtol, atol = 1e-6, 1e-5, 1e-9` at FP64 and `1e-2, 2e-2, 1e-5` at FP32; their fixtures keep
   every value of order one so an FP32 forward pass's rounding stays below the FP32 row.
@@ -223,7 +225,7 @@ against the FP64 rates.
 | `domain/graph/src/main/java/org/almostrealism/model/TrainableModel.java` | What `ModelOptimizer` drives |
 | `domain/graph/src/main/java/org/almostrealism/model/TrajectoryModel.java` | The trajectory model |
 | `domain/graph/src/main/java/org/almostrealism/graph/RatePopulation.java` | The differentiable rate population |
-| `compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionRectifyComputation.java` | The rectifier with its element-wise partial |
+| `compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionExtremumComputation.java` | The element-wise maximum and minimum, and so the rectifier, with their element-wise partials |
 | `engine/utils/src/test/java/org/almostrealism/time/test/TemporalAdjointTest.java` | The adjoint against finite differences and a closed form |
 | `engine/utils/src/test/java/org/almostrealism/time/test/TrajectoryModelTest.java` | The finite-difference harness and the model's contracts |
 | `engine/utils/src/test/java/org/almostrealism/time/test/TrajectoryModelTrainingTest.java` | Training through `ModelOptimizer` |

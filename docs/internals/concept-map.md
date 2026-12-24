@@ -348,7 +348,7 @@ drives training), and a *connectome* is the weighted wiring between units. The f
 | Type | Declared as | Module (package) | Members |
 |---|---|---|---|
 | `Temporal` | `extends TemporalFeatures` | `compute/time` (`org.almostrealism.time`) | `tick() : Supplier<Runnable>` — one state-advancing step, no argument |
-| `RatePopulation` | `implements Temporal, LayerFeatures, Destroyable` | `domain/graph` (`org.almostrealism.graph`) | `tick()` (owns its drive `getInput()`), `couplingInput()`, `activate(..)` |
+| `RatePopulation` | `implements DifferentiableTemporal, LayerFeatures, Destroyable` | `domain/graph` (`org.almostrealism.graph`) | `tick()`, `nextState()`, `getState()`, `getDrive()` (owned), `couplingInput()`, `activate(..)` |
 | `LeakyIntegrateAndFirePopulation` | `implements LayerFeatures, Destroyable` | `domain/graph` (`org.almostrealism.graph`) | `step(Producer) : OperationList` (takes the step's synaptic input), `delayedSpikes()`, `reset()` |
 | `ExponentialSynapseNeurons` | `implements Block` | `domain/biology` (`org.almostrealism.biology.neuron`) | a pipeline-stage `Block` (input/output shape, forward/backward `Cell`) |
 | `PoissonInput` | `implements Block` | `domain/biology` (`org.almostrealism.biology.neuron`) | a `Block` that injects Poisson kicks |
@@ -361,7 +361,7 @@ Notes on the declarations:
 - The step contract that is already aligned is `Temporal`: a population stepped by
   `SimulationRunner` with a no-argument, state-advancing `tick()` *is a* `Temporal`.
   `RatePopulation` and `ConnectomeNetwork` declare it; each binds its external drive at
-  construction — `RatePopulation` allocates and owns a `getInput()` collection, while
+  construction — `RatePopulation` allocates and owns a `getDrive()` collection, while
   `ConnectomeNetwork` retains a caller-supplied drive (or, with none, a silent one it allocates)
   — so their step needs no argument.
 - `ExponentialSynapseNeurons` and `PoissonInput` are single-signal pipeline stages, so they are

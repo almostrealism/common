@@ -167,6 +167,8 @@ input), then the chain-rule matrix, then `deltaMatrix` as the last resort.
 | `CollectionAddComputation` | `deltaDependent` | each operand receives the same weight (derivative 1) |
 | `CollectionProductComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | product rule: `deltaElement(i)` is the product of the *other* operands at that element |
 | `CollectionQuotientComputation` | `deltaElement` | quotient rule: `1/b` w.r.t. the numerator, `-a/b²` w.r.t. the denominator |
+| `CollectionExtremumComputation` | `deltaElement` | element-wise `max`/`min` (and so `rectify`, which is `max(x, 0)`, and `bound`): one w.r.t. the operand selected, zero w.r.t. the other |
+| `CollectionModuloComputation` | `deltaElement` | `1` w.r.t. the dividend, minus the whole quotient w.r.t. the divisor |
 | `CollectionSumComputation` | `deltaDependent` | every element of a group gets the group output's weight; a tangent is summed over each group |
 | `PackedCollectionRepeat` | `deltaDependent` | each input element appears in `r` copies with derivative 1, so `OUT` sums the copies' weights and `IN` repeats the input's tangent |
 | `CollectionMaxComputation` | `deltaDependent` | the derivative of the selected (argmax) element; `max` is not linear |
@@ -174,7 +176,7 @@ input), then the chain-rule matrix, then `deltaMatrix` as the last resort.
 | `CollectionConcatenateComputation` | `deltaDependent` (for `OUT`) | each input receives the part of the weight lying over it along the concatenation axis (a `subset` of the weight), and its own `OUT` delta carries that part on; the parts reaching the target are summed |
 | `CollectionExponentComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | power rule: `deltaElement(1)` is `v·u^(v-1)`, the partial for the base; no partial is given for an exponent that depends on the target |
 | `CollectionMinusComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | `-1` at every element, so a reduced delta negates the weight or the tangent; every `subtract` goes through it |
-| `UnaryCollectionComputation` (sine, cosine, hyperbolic tangent), `CollectionExponentialComputation`, `CollectionLogarithmComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | the cofactor `g'(f(x))` — `cos x`, `-sin x`, `1 - tanh² x`, `eˣ`, `1/x` — which the `NONE` rule also multiplies by |
+| `UnaryCollectionComputation` (sine, cosine, hyperbolic tangent, absolute value, floor), `CollectionExponentialComputation`, `CollectionLogarithmComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | the cofactor `g'(f(x))` — `cos x`, `-sin x`, `1 - tanh² x`, `sign x`, `0`, `eˣ`, `1/x` — which the `NONE` rule also multiplies by |
 
 The product computation shows the pattern clearly: `deltaElement(i)` returns the product of every
 *other* operand, which the dispatcher turns into both reduced deltas and the Jacobian. The override
@@ -319,9 +321,10 @@ The layer system turns these deltas into a trainable backward pass.
   `LoRAProjectionFactory` never freeze the weights they are given. For a frozen weight
   `DefaultGradientPropagation` forms no gradient at all and applies no update. Every other
   weight's gradient is applied by its `ParameterUpdate`;
-  `ParameterUpdate.disabled()` is a no-op update, which still forms the gradient and discards it,
-  so it suits a model that is never trained (or a test that only records gradients), not a weight
-  that must stay fixed while the rest of the model trains. Every weight's
+  `ParameterUpdate.disabled()` is applied to no memory, so every weight it is installed on is
+  frozen: it suits a model that is never trained. A weight that must stay fixed while the rest of
+  the model trains is frozen by the model instead. To observe gradients without applying them,
+  install an update whose operation records them. Every trained weight's
   gradient is formed from the weights the forward pass used before any update is applied: the
   gradient of one weight may read another (the four vectors a learned differential-attention lambda
   is built from, for instance), so the gradient of a later weight whose process tree may read the

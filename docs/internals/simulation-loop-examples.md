@@ -101,6 +101,8 @@ Each boundary between operations is a global synchronization.
 
 Every one of these is submitted, chained on the completion of the work submitted before it, and
 `run` waits once, after the last step (see [asynchronous-submission.md](asynchronous-submission.md)).
+A caller that has more work to issue calls `submit(steps, dependsOn)` and `reset(dependsOn)`
+instead, which return a completion to chain on; `run` and `reset()` are those followed by a wait.
 A listener is host code, so it is submitted through `Submittable.of`: it runs once everything
 submitted before it has completed, and that is the only place the host waits inside a run. Device
 work a listener would do belongs in an input, so it stays on the chain. The runner never decides

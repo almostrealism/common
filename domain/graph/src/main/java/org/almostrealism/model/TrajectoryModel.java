@@ -64,22 +64,25 @@ import java.util.Map;
  *   <li>{@link #submitBackward} copies the loss gradient into an owned buffer, resets the adjoint
  *       runner, runs {@code T} adjoint steps, copies {@code ∂L/∂r_0} out and applies the parameter
  *       updates. The adjoint reads only what the forward recorded, never the caller's drive,
- *       initial state or gradient collections, so a caller may rebind them for the next pass as
+ *       initial state or gradient collections, so a caller may bind others for the next pass as
  *       soon as a call returns.</li>
  * </ul>
- * <p>Each pass is one host submission ({@link Submittable#of(Runnable)}), because it contains a
- * {@link SimulationRunner#run(long)} that ends in a wait. Passes on one model must be ordered by
- * their {@code dependsOn}, as {@code ModelOptimizer} orders them.</p>
+ * <p>Every operation of a pass is chained on the one before it, the steps through
+ * {@link SimulationRunner#submit(long, Semaphore)}, and the pass returns the completion of the
+ * last without waiting for it. Passes on one model must be ordered by their {@code dependsOn}, as
+ * {@code ModelOptimizer} orders them. The contents of the collections given to a pass must not
+ * change, and its results must not be read, until its completion has fired.</p>
  *
  * <h2>Parameters</h2>
  * <p>The model holds one {@link ParameterUpdate} slot per entry of
  * {@link DifferentiableTemporal#getParameters()}, each initially {@link ParameterUpdate#disabled()},
  * so a model on which nothing is set trains nothing. {@link #setParameterUpdate(ParameterUpdate)}
  * installs an update on every parameter; {@link #setParameterUpdate(String, ParameterUpdate)}
- * replaces one. A parameter whose update is not {@link ParameterUpdate#isEnabled() enabled}, or
- * is not {@link ParameterUpdate#isAppliedTo(org.almostrealism.hardware.MemoryData) applied to} the
- * parameter's collection (as for an update {@link ParameterUpdate#excluding(java.util.Collection)
- * excluding} frozen weights), gets no accumulator, no VJP operation and no update. The adjoint,
+ * replaces one. A parameter whose update is not {@link
+ * ParameterUpdate#isAppliedTo(org.almostrealism.hardware.MemoryData) applied to} the parameter's
+ * collection (a disabled update, one {@link ParameterUpdate#excluding(java.util.Collection)
+ * excluding} frozen weights, or any update of read-only memory) gets no accumulator, no VJP
+ * operation and no update. The adjoint,
  * its runner and the update list are built on the first {@link #submitBackward}, from the slots
  * as they stand then; a setter called after that throws, because the set of accumulators is
  * fixed.</p>
@@ -87,7 +90,8 @@ import java.util.Map;
  * <h2>Contracts</h2>
  * <ul>
  *   <li>The readout {@code h} is a function of the state alone (see {@link TemporalAdjoint}); a
- *       trainable readout is not supported.</li>
+ *       trainable readout is not supported, and the first backward pass rejects a readout that
+ *       reads the drive or a trained parameter.</li>
  *   <li>A second backward after one forward reproduces the first's gradients only when the
  *       first's updates left the parameters unchanged: the final state is restored, the
  *       parameters are not.</li>
@@ -235,14 +239,10 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 						   CollectionProducer readout, int readoutInterval, OperationProfile profile) {
 		if (!(dt > 0.0)) {
 			throw new IllegalArgumentException("dt must be positive (" + dt + ")");
-		} else if (steps <= 0) {
-			throw new IllegalArgumentException("steps must be positive (" + steps + ")");
-		} else if (readoutInterval <= 0) {
-			throw new IllegalArgumentException("readoutInterval must be positive (" + readoutInterval + ")");
-		} else if (steps % readoutInterval != 0) {
-			throw new IllegalArgumentException("steps (" + steps
-					+ ") must be a multiple of readoutInterval (" + readoutInterval + ")");
-		} else if (readout == null) {
+		}
+
+		int readouts = TemporalAdjoint.readoutCount(steps, readoutInterval);
+		if (readout == null) {
 			throw new IllegalArgumentException("readout must not be null");
 		}
 
@@ -258,15 +258,19 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		this.updates = slots;
 
 		try {
-			buildForward();
+			buildForward(readouts);
 		} catch (RuntimeException | Error e) {
 			destroy();
 			throw e;
 		}
 	}
 
-	/** Allocates the owned buffers and builds the forward runner, its inputs and recordings. */
-	private void buildForward() {
+	/**
+	 * Allocates the owned buffers and builds the forward runner, its inputs and recordings.
+	 *
+	 * @param readouts the number of readouts a pass records, {@code T/k}
+	 */
+	private void buildForward(int readouts) {
 		PackedCollection state = system.getState();
 		PackedCollection drive = system.getDrive();
 		TraversalPolicy stateShape = state.getShape();
@@ -275,7 +279,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 
 		driveSequence = new PackedCollection(shape(steps, driveSize));
 		initialState = new PackedCollection(stateShape);
-		lossGradient = new PackedCollection(shape(steps / readoutInterval, width));
+		lossGradient = new PackedCollection(shape(readouts, width));
 		driveGradient = new PackedCollection(shape(steps, driveSize));
 		initialStateGradient = new PackedCollection(stateShape);
 		forwardStep = new PackedCollection(1);
@@ -296,7 +300,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		trajectory = forward.recordBeforeStep(cp(state), 1, steps);
 		drives = forward.recordBeforeStep(cp(drive), 1, steps);
 		finalState = forward.record(cp(state), steps, 1);
-		output = forward.record(readout, readoutInterval, steps / readoutInterval);
+		output = forward.record(readout, readoutInterval, readouts);
 	}
 
 	/**
@@ -307,7 +311,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		List<String> trainable = new ArrayList<>();
 		List<Producer<PackedCollection>> targets = new ArrayList<>();
 		updates.forEach((name, update) -> {
-			if (update.isEnabled() && update.isAppliedTo(parameters.get(name))) {
+			if (update.isAppliedTo(parameters.get(name))) {
 				trainable.add(name);
 				targets.add(cp(parameters.get(name)));
 			}
@@ -327,7 +331,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 					cp(adjoint.getAccumulators().get(i))));
 		}
 
-		parameterUpdates = list.isEmpty() ? () -> { } : list.get();
+		parameterUpdates = list.get();
 	}
 
 	/** Returns the system being trained. */
@@ -428,7 +432,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	 * @param dependsOn the completion the pass must be ordered after, or {@code null}
 	 * @param input     the drive sequence, {@code (T, n_in)}
 	 * @param args      optionally the initial state, in the state's shape, as argument 0
-	 * @return the completion of the pass ({@code null}: the pass has run when this returns)
+	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 * @throws IllegalArgumentException if a collection has the wrong shape
 	 */
 	@Override
@@ -437,28 +441,14 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		Shape.requireShape("drive sequence", input, driveSequence.getShape());
 		PackedCollection initial = args.length > 0 ? args[0] : null;
 		if (initial != null) Shape.requireShape("initial state", initial, initialState.getShape());
-		return Submittable.of(() -> runForward(input, initial)).submit(dependsOn);
-	}
 
-	/**
-	 * Copies the bound collections into the owned buffers and runs the forward.
-	 *
-	 * @param drive   the drive sequence of this pass
-	 * @param initial the initial state of this pass, or {@code null} for zeros
-	 */
-	private void runForward(PackedCollection drive, PackedCollection initial) {
-		driveInput.set(drive);
-		copyDrive.run();
-
-		if (initial == null) {
-			zeroInitialState.run();
-		} else {
-			initialStateInput.set(initial);
-			copyInitialState.run();
-		}
-
-		forward.reset();
-		forward.run(steps);
+		driveInput.set(input);
+		if (initial != null) initialStateInput.set(initial);
+		return Submittable.chain(List.of(
+				Submittable.of(copyDrive),
+				Submittable.of(initial == null ? zeroInitialState : copyInitialState),
+				forward::reset,
+				pending -> forward.submit(steps, pending)), dependsOn);
 	}
 
 	/**
@@ -466,29 +456,23 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	 *
 	 * @param dependsOn the completion the pass must be ordered after, or {@code null}
 	 * @param gradient  the gradient of the loss with respect to the output, {@code (T/k, width)}
-	 * @return the completion of the pass ({@code null}: the pass has run when this returns)
-	 * @throws IllegalArgumentException if the gradient has the wrong shape
+	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
+	 * @throws IllegalArgumentException if the gradient has the wrong shape, or, on the first call,
+	 *                                  if the readout reads the drive or a trained parameter
 	 */
 	@Override
 	public Semaphore submitBackward(Semaphore dependsOn, PackedCollection gradient) {
 		requireLive();
 		Shape.requireShape("gradient", gradient, lossGradient.getShape());
 		if (adjoint == null) buildAdjoint();
-		return Submittable.of(() -> runBackward(gradient)).submit(dependsOn);
-	}
 
-	/**
-	 * Copies the bound gradient, runs the adjoint, copies {@code λ} out and applies the updates.
-	 *
-	 * @param gradient the loss gradient of this pass
-	 */
-	private void runBackward(PackedCollection gradient) {
 		gradientInput.set(gradient);
-		copyLossGradient.run();
-		adjointRunner.reset();
-		adjointRunner.run(steps);
-		copyAdjointState.run();
-		parameterUpdates.run();
+		return Submittable.chain(List.of(
+				Submittable.of(copyLossGradient),
+				adjointRunner::reset,
+				pending -> adjointRunner.submit(steps, pending),
+				Submittable.of(copyAdjointState),
+				Submittable.of(parameterUpdates)), dependsOn);
 	}
 
 	/**

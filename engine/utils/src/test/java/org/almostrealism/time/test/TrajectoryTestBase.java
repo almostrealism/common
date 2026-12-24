@@ -19,6 +19,7 @@ package org.almostrealism.time.test;
 import io.almostrealism.code.Precision;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.RatePopulation;
@@ -58,6 +59,15 @@ public abstract class TrajectoryTestBase extends TestSuiteBase implements Gradie
 
 	/** The maximum rate of every population. */
 	protected static final double RMAX = 6.0;
+
+	/**
+	 * Waits for a submission, so that its results may be read.
+	 *
+	 * @param completion the completion of the submission, or {@code null} if it left nothing in flight
+	 */
+	protected static void complete(Semaphore completion) {
+		if (completion != null) completion.waitFor();
+	}
 
 	/** The smallest pre-activation every fixture keeps, so no difference crosses the kink. */
 	protected static final double KINK_MARGIN = 0.3;
@@ -333,7 +343,7 @@ public abstract class TrajectoryTestBase extends TestSuiteBase implements Gradie
 		CollectionProducer preActivation() {
 			CollectionProducer g = gain.getMemLength() == 1
 					? repeat(N, cp(gain)).reshape(shape(N)) : cp(gain);
-			return g.multiply(population.couplingInput()).add(cp(bias)).add(cp(population.getInput()));
+			return g.multiply(population.couplingInput()).add(cp(bias)).add(cp(population.getDrive()));
 		}
 
 		@Override

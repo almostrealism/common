@@ -157,9 +157,9 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 	}
 
 	/**
-	 * Checks a {@link org.almostrealism.graph.RatePopulation}'s accumulated gradients with respect to the coupling matrix,
-	 * gain, bias, time constant and row scale, its adjoint state {@code ∂L/∂r_0} and sampled rows of
-	 * its drive gradient, against central differences.
+	 * Checks a {@link org.almostrealism.graph.RatePopulation}'s accumulated gradients with respect
+	 * to the coupling matrix, gain, bias, time constant and row scale, its adjoint state
+	 * {@code ∂L/∂r_0} and sampled rows of its drive gradient, against central differences.
 	 *
 	 * @param steps    the horizon
 	 * @param interval the readout interval
@@ -294,7 +294,7 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		double[] drive = run.driveGradient.toArray();
 
 		run.loss();
-		p.population.getRates().fill(-50.0);
+		p.population.getState().fill(-50.0);
 		run.backward();
 		Assert.assertArrayEquals(gain, run.adjoint.getAccumulators().get(0).toArray(), 1e-9);
 		Assert.assertArrayEquals(lambda, run.adjoint.getAdjointState().toArray(), 1e-9);
@@ -360,6 +360,47 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		run.destroy();
 		system.destroy();
 		matrix.destroy();
+	}
+
+	/**
+	 * A readout that reads the drive, or a target the gradient is accumulated for, is rejected when
+	 * the adjoint is built, because the injection would leave its contribution out of the gradient;
+	 * the same readout is accepted when the collection it reads is not a target.
+	 */
+	@Test(timeout = 120000)
+	public void rejectsReadoutOfMoreThanState() {
+		Population p = new Population(51, true);
+		CollectionProducer state = identityReadout(p.population);
+		CollectionProducer drive = state.add(cp(p.population.getDrive()).subset(shape(4), 0));
+		CollectionProducer gain = state.multiply(cp(p.gain).subset(shape(4), 0));
+
+		assertReadoutRejected(p, drive, List.of());
+		assertReadoutRejected(p, gain, List.of(cp(p.bias), cp(p.gain)));
+
+		RecordedRun run = new RecordedRun(p.population, 2, 1, gain, 2);
+		run.buildAdjoint(List.of(cp(p.bias)));
+		run.destroy();
+		p.destroy();
+	}
+
+	/**
+	 * Asserts that no adjoint can be built with the given readout and targets.
+	 *
+	 * @param p       the population
+	 * @param readout the readout
+	 * @param targets the targets
+	 */
+	private void assertReadoutRejected(Population p, CollectionProducer readout,
+									   List<Producer<PackedCollection>> targets) {
+		RecordedRun run = new RecordedRun(p.population, 2, 1, readout, 2);
+		try {
+			run.buildAdjoint(targets);
+			Assert.fail("The readout must be rejected");
+		} catch (IllegalArgumentException expected) {
+			log(expected.getMessage());
+		} finally {
+			run.destroy();
+		}
 	}
 
 	/**

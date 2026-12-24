@@ -19,6 +19,7 @@ package org.almostrealism.bioscience.connectome.test;
 import io.almostrealism.code.Precision;
 import io.almostrealism.error.Try;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -98,7 +99,7 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 			SimulationRunner runner = new SimulationRunner(population, DT);
 			double[] actual = responseRates(runner, population, driven, STEPS);
 
-			cp(population.getInput()).into(input).evaluate();
+			cp(population.getDrive()).into(input).evaluate();
 			SimulationRunner reference = new SimulationRunner(constants, DT);
 			reference.run(STEPS);
 			double[] expected = rates.toArray();
@@ -137,14 +138,14 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 			SimulationRunner driveSetup = new SimulationRunner(population, DT);
 			responseRates(driveSetup, population, driven, 0);
 			driveSetup.destroy();
-			PackedCollection drive = repeat(HORIZON, cp(population.getInput()))
+			PackedCollection drive = repeat(HORIZON, cp(population.getDrive()))
 					.reshape(shape(HORIZON, n)).evaluate();
 
 			PackedCollection gradient = rand(shape(HORIZON / READOUT_INTERVAL, n), new Random(7))
 					.multiply(2.0).subtract(1.0).evaluate();
 			List<PackedCollection> captured = new ArrayList<>();
 			TrajectoryModel model = new TrajectoryModel(population, DT, HORIZON,
-					cp(population.getRates()), READOUT_INTERVAL, profile);
+					cp(population.getState()), READOUT_INTERVAL, profile);
 			for (String name : List.of("gain", "bias")) {
 				PackedCollection g = new PackedCollection(population.getParameters().get(name).getShape());
 				captured.add(g);
@@ -153,17 +154,17 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 			}
 
 			long compileStart = System.nanoTime();
-			model.submitForward(null, drive);
-			model.submitBackward(null, gradient);
+			complete(model.submitForward(null, drive));
+			complete(model.submitBackward(null, gradient));
 			double firstPassSeconds = (System.nanoTime() - compileStart) / 1e9;
 
 			long forwardNanos = 0;
 			long backwardNanos = 0;
 			for (int r = 0; r < REPETITIONS; r++) {
 				long start = System.nanoTime();
-				model.submitForward(null, drive);
+				complete(model.submitForward(null, drive));
 				long middle = System.nanoTime();
-				model.submitBackward(null, gradient);
+				complete(model.submitBackward(null, gradient));
 				long end = System.nanoTime();
 				forwardNanos += middle - start;
 				backwardNanos += end - middle;
@@ -197,5 +198,14 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 		} finally {
 			profile.save("results/cellTypeTrajectory.xml");
 		}
+	}
+
+	/**
+	 * Waits for a submission, so that its duration covers the work it issued.
+	 *
+	 * @param completion the completion of the submission, or {@code null} if it left nothing in flight
+	 */
+	private static void complete(Semaphore completion) {
+		if (completion != null) completion.waitFor();
 	}
 }

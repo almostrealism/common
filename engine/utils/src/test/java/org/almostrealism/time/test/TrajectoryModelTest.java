@@ -22,6 +22,7 @@ import io.almostrealism.lifecycle.Lifecycle;
 import io.almostrealism.lifecycle.Setup;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.TrajectoryModel;
@@ -111,7 +112,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		 * @return the mean of the squared differences
 		 */
 		double loss() {
-			model.submitForward(null, drive, initial);
+			complete(model.submitForward(null, drive, initial));
 			double[] y = model.getOutput().toArray();
 			double[] t = target.toArray();
 			double sum = 0.0;
@@ -133,7 +134,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 
 		/** Runs a backward pass with the loss gradient of the current output. */
 		void backward() {
-			model.submitBackward(null, lossGradient());
+			complete(model.submitBackward(null, lossGradient()));
 		}
 
 		/**
@@ -311,8 +312,8 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		h.loss();
 		h.backward();
 
-		a(cp(p.population.getRates()), cp(h.initial)).get().run();
-		a(cp(p.population.getInput()), cp(h.drive).reshape(shape(N))).get().run();
+		a(cp(p.population.getState()), cp(h.initial)).get().run();
+		a(cp(p.population.getDrive()), cp(h.drive).reshape(shape(N))).get().run();
 		CollectionProducer loss = p.population.nextState().subset(shape(4), 0)
 				.subtract(cp(h.target).reshape(shape(4))).pow(2.0).sum().divide(4.0);
 		double[] direct = loss.delta(cp(p.bias)).evaluate().toArray();
@@ -488,7 +489,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		PackedCollection wrongGradient = new PackedCollection(shape(3, 4));
 
 		try {
-			h.model.submitForward(null, wrongDrive);
+			complete(h.model.submitForward(null, wrongDrive));
 			Assert.fail("A drive of the wrong shape must be rejected");
 		} catch (IllegalArgumentException expected) {
 			log(expected.getMessage());
@@ -496,7 +497,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 
 		h.loss();
 		try {
-			h.model.submitBackward(null, wrongGradient);
+			complete(h.model.submitBackward(null, wrongGradient));
 			Assert.fail("A gradient of the wrong shape must be rejected");
 		} catch (IllegalArgumentException expected) {
 			log(expected.getMessage());
@@ -541,13 +542,13 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		first.captureAll();
 		PackedCollection secondDrive = driveSequence(new Random(99), 10);
 
-		first.model.submitForward(null, first.drive);
+		complete(first.model.submitForward(null, first.drive));
 		first.backward();
-		first.model.submitForward(null, secondDrive);
+		complete(first.model.submitForward(null, secondDrive));
 		double[] reused = first.model.getOutput().toArray();
 
 		Harness fresh = new Harness(p.population, 10, 5, identityReadout(p.population), 3);
-		fresh.model.submitForward(null, secondDrive);
+		complete(fresh.model.submitForward(null, secondDrive));
 		Assert.assertArrayEquals(fresh.model.getOutput().toArray(), reused, 1e-9);
 
 		Try.runAll(List.of(first::destroy, fresh::destroy, secondDrive::destroy, p::destroy));
@@ -570,19 +571,54 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		PackedCollection g1 = uniform(random, -1.0, 1.0, 2, 4);
 		PackedCollection g2 = uniform(random, -1.0, 1.0, 2, 4);
 
-		h.model.submitForward(null, h.drive, h.initial);
-		h.model.submitBackward(null, g1);
-		h.model.submitBackward(null, g2);
+		complete(h.model.submitForward(null, h.drive, h.initial));
+		complete(h.model.submitBackward(null, g1));
+		complete(h.model.submitBackward(null, g2));
 		Map<String, double[]> repeated = h.snapshot();
 
 		Harness fresh = new Harness(p.population, 10, 5, tanhReadout(p.population, projection), 4);
 		fresh.captureAll();
-		fresh.model.submitForward(null, h.drive, h.initial);
-		fresh.model.submitBackward(null, g2);
+		complete(fresh.model.submitForward(null, h.drive, h.initial));
+		complete(fresh.model.submitBackward(null, g2));
 		assertSameGradients(fresh.snapshot(), repeated, 1e-9);
 
 		Try.runAll(List.of(h::destroy, fresh::destroy, g1::destroy, g2::destroy,
 				projection::destroy, p::destroy));
+	}
+
+	/**
+	 * Several passes issued one after another, each ordered only by the completion of the pass
+	 * before it and given its own collections, leave the gradients that passes waited for one at a
+	 * time leave: nothing a pass issues relies on the host having waited for the pass before it.
+	 */
+	@Test(timeout = 300000)
+	public void chainedPassesMatchWaitedPasses() {
+		Population p = new Population(74, true);
+		Harness waited = new Harness(p.population, 10, 5, identityReadout(p.population), 5);
+		Harness chained = new Harness(p.population, 10, 5, identityReadout(p.population), 5);
+		waited.captureAll();
+		chained.captureAll();
+		Random random = new Random(13);
+		PackedCollection otherDrive = driveSequence(random, 10);
+		PackedCollection g1 = uniform(random, -1.0, 1.0, 2, 4);
+		PackedCollection g2 = uniform(random, -1.0, 1.0, 2, 4);
+
+		complete(waited.model.submitForward(null, otherDrive));
+		complete(waited.model.submitBackward(null, g1));
+		complete(waited.model.submitForward(null, waited.drive, waited.initial));
+		complete(waited.model.submitBackward(null, g2));
+
+		Semaphore pending = chained.model.submitForward(null, otherDrive);
+		pending = chained.model.submitBackward(pending, g1);
+		pending = chained.model.submitForward(pending, waited.drive, waited.initial);
+		Assert.assertNotNull("the forward pass was waited for before it returned", pending);
+		pending = chained.model.submitBackward(pending, g2);
+		Assert.assertNotNull("the backward pass was waited for before it returned", pending);
+		complete(pending);
+
+		assertSameGradients(waited.snapshot(), chained.snapshot(), 1e-9);
+		Try.runAll(List.of(waited::destroy, chained::destroy, otherDrive::destroy,
+				g1::destroy, g2::destroy, p::destroy));
 	}
 
 	/**
@@ -600,7 +636,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Map<String, double[]> untouched = h.snapshot();
 
 		h.loss();
-		a(cp(p.population.getInput()), rand(shape(N), new Random(1)).multiply(3.0)).get().run();
+		a(cp(p.population.getDrive()), rand(shape(N), new Random(1)).multiply(3.0)).get().run();
 		SimulationRunner foreign = new SimulationRunner(p.population, DT);
 		foreign.run(17);
 		foreign.destroy();
@@ -689,7 +725,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Assert.assertTrue(driveGradient.isDestroyed());
 		Assert.assertTrue(initialGradient.isDestroyed());
 		Assert.assertTrue(lambda.isDestroyed());
-		for (PackedCollection c : List.of(p.population.getRates(), p.population.getInput(),
+		for (PackedCollection c : List.of(p.population.getState(), p.population.getDrive(),
 				p.weights, p.gain, p.bias, p.tau, h.drive, h.initial, h.gradients.get(0))) {
 			Assert.assertFalse(c.isDestroyed());
 		}
@@ -697,7 +733,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		SimulationRunner runner = new SimulationRunner(p.population, DT);
 		runner.run(3);
 		runner.destroy();
-		Assert.assertEquals(N, p.population.getRates().toArray().length);
+		Assert.assertEquals(N, p.population.getState().toArray().length);
 		Assert.assertEquals(5 * N, h.drive.toArray().length);
 
 		Try.runAll(List.of(early::destroy, h::destroy, p::destroy));

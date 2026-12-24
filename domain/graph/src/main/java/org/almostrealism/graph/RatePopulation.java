@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
@@ -52,8 +53,8 @@ import java.util.function.Supplier;
  *
  * <h2>Parameters</h2>
  * <p>The gain, bias and time constant are collections read from device memory, so a trainer can
- * update them in place and the scalar and per-unit populations are one program. A one-value gain
- * or time constant is repeated to {@code n} values in the graph ({@code repeat}), so the gradient
+ * update them in place whichever constructor built the population. A one-value gain or time
+ * constant is broadcast to every unit by the product or quotient that reads it, so the gradient
  * with respect to it is the sum over units and has the collection's shape {@code (1)}. The decay
  * {@code d = exp(-dt / tau)} is formed in the graph, so its gradient with respect to {@code tau}
  * follows from the written formula.</p>
@@ -135,12 +136,6 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	/** Whether {@link #gain}, {@link #bias} and {@link #timeConstant} are owned by this population. */
 	private final boolean ownsParameters;
 
-	/** The gain given to the scalar constructor, or {@code NaN} for the collection constructor. */
-	private final double scalarGain;
-
-	/** The decay given by the scalar constructor's time constant, or {@code NaN}. */
-	private final double scalarDecay;
-
 	/** The time step. */
 	private final double dt;
 
@@ -162,7 +157,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	/**
 	 * Creates a population with one gain and one time constant for every unit and no bias. The
 	 * gain, a zero bias and the time constant are allocated as collections owned by the
-	 * population, so the step is the same program as for per-unit values. Its activation is the
+	 * population, so the step reads them as it reads borrowed ones. Its activation is the
 	 * saturating rectifier {@code f(x) = rMax * tanh(max(x, 0) / rMax)} unless a subclass overrides
 	 * {@link #activate(CollectionProducer)}.
 	 *
@@ -179,7 +174,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	public RatePopulation(PackedCollection weights, Producer<PackedCollection> rowScale,
 						  double gain, double dt, double tau, double rMax) {
 		this(weights, rowScale, PackedCollection.of(gain), new PackedCollection(weights.getShape().length(0)),
-				PackedCollection.of(tau), false, true, gain, tau, dt, rMax);
+				PackedCollection.of(tau), false, true, tau, dt, rMax);
 	}
 
 	/**
@@ -201,7 +196,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	public RatePopulation(PackedCollection weights, Producer<PackedCollection> rowScale,
 						  PackedCollection gain, PackedCollection bias, PackedCollection timeConstant,
 						  double dt, double rMax) {
-		this(weights, rowScale, gain, bias, timeConstant, false, false, Double.NaN, Double.NaN, dt, rMax);
+		this(weights, rowScale, gain, bias, timeConstant, false, false, Double.NaN, dt, rMax);
 	}
 
 	/**
@@ -223,12 +218,12 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 													 PackedCollection gain, PackedCollection bias,
 													 PackedCollection logTimeConstant, double dt, double rMax) {
 		return new RatePopulation(weights, rowScale, gain, bias, logTimeConstant, true, false,
-				Double.NaN, Double.NaN, dt, rMax);
+				Double.NaN, dt, rMax);
 	}
 
 	/**
 	 * Shared constructor. When {@code ownsParameters} is set the gain, bias and time constant were
-	 * allocated by the scalar constructor from {@code scalarGain} and {@code scalarTau}; they are
+	 * allocated by the scalar constructor, the last from {@code scalarTau}; they are
 	 * released here if an argument is rejected, and by {@link #destroy()} otherwise.
 	 *
 	 * @param weights        the coupling matrix
@@ -238,14 +233,13 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	 * @param timeConstant   the time constant, or its logarithm, 1 or {@code n} values
 	 * @param logarithmic    whether {@code timeConstant} holds {@code log(tau)}
 	 * @param ownsParameters whether the gain, bias and time constant belong to this population
-	 * @param scalarGain     the scalar constructor's gain, or {@code NaN}
 	 * @param scalarTau      the scalar constructor's time constant, or {@code NaN}
 	 * @param dt             the time step
 	 * @param rMax           the maximum rate
 	 */
 	private RatePopulation(PackedCollection weights, Producer<PackedCollection> rowScale,
 						   PackedCollection gain, PackedCollection bias, PackedCollection timeConstant,
-						   boolean logarithmic, boolean ownsParameters, double scalarGain, double scalarTau,
+						   boolean logarithmic, boolean ownsParameters, double scalarTau,
 						   double dt, double rMax) {
 		TraversalPolicy shape = weights.getShape();
 		this.count = shape.length(0);
@@ -265,10 +259,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 
 			requireUnitOrBroadcast("gain", gain);
 			requireUnitOrBroadcast("timeConstant", timeConstant);
-			if (bias.getShape().getTotalSizeLong() != count) {
-				throw new IllegalArgumentException("bias holds " + bias.getShape().getTotalSizeLong()
-						+ " values; it must hold one per unit (" + count + ")");
-			}
+			Shape.requireShape("bias", bias, shape(count));
 		} catch (IllegalArgumentException e) {
 			if (ownsParameters) {
 				throw Try.runAfterFailure(e, gain::destroy, bias::destroy, timeConstant::destroy);
@@ -284,8 +275,6 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 		this.timeConstant = timeConstant;
 		this.logTimeConstant = logarithmic;
 		this.ownsParameters = ownsParameters;
-		this.scalarGain = scalarGain;
-		this.scalarDecay = ownsParameters ? Math.exp(-dt / scalarTau) : Double.NaN;
 		this.dt = dt;
 		this.rMax = rMax;
 		this.rates = new PackedCollection(shape(count));
@@ -348,28 +337,12 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	}
 
 	/**
-	 * Returns a producer of one value per unit from a collection of 1 or {@code count} values. A
-	 * single value is repeated explicitly, so that the gradient with respect to it is the sum of
-	 * the per-unit gradients.
-	 *
-	 * @param values a collection of 1 or {@code count} values
-	 * @return a producer of {@code count} values
-	 */
-	protected CollectionProducer perUnit(PackedCollection values) {
-		if (values.getShape().getTotalSizeLong() == 1) {
-			return repeat(count, cp(values)).reshape(shape(count));
-		}
-
-		return cp(values).reshape(shape(count));
-	}
-
-	/**
 	 * Returns the per-step decay of every unit, {@code exp(-dt / tau)}, formed in the graph.
 	 *
 	 * @return a producer of {@code count} decay factors
 	 */
 	public CollectionProducer decay() {
-		CollectionProducer tau = logTimeConstant ? exp(perUnit(timeConstant)) : perUnit(timeConstant);
+		CollectionProducer tau = logTimeConstant ? exp(cp(timeConstant)) : cp(timeConstant);
 		return exp(constant(shape(count), -dt).divide(tau));
 	}
 
@@ -381,7 +354,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	 */
 	@Override
 	public CollectionProducer nextState() {
-		CollectionProducer target = activate(perUnit(gain).multiply(couplingInput())
+		CollectionProducer target = activate(couplingInput().multiply(cp(gain))
 				.add(cp(bias)).add(cp(input)));
 		CollectionProducer d = decay();
 		return d.multiply(cp(rates)).add(constant(shape(count), 1.0).subtract(d).multiply(target));
@@ -404,45 +377,11 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	/** Returns the number of units. */
 	public int getCount() { return count; }
 
-	/**
-	 * Returns the per-step decay factor {@code exp(-dt / tau)} given to the scalar constructor.
-	 *
-	 * @return the decay of a population built with one scalar time constant
-	 * @throws IllegalStateException if the population was built with a time-constant collection,
-	 *                               whose values are device memory the host does not read
-	 * @deprecated the time constant is a collection; use {@link #getTimeConstants()}
-	 */
-	@Deprecated
-	public double getDecay() {
-		if (!ownsParameters) {
-			throw new IllegalStateException("The decay is defined only for the scalar constructor");
-		}
-
-		return scalarDecay;
-	}
-
 	/** Returns the maximum rate, the upper bound of the activation. */
 	public double getMaxRate() { return rMax; }
 
-	/**
-	 * Returns the gain given to the scalar constructor.
-	 *
-	 * @return the gain of a population built with one scalar gain
-	 * @throws IllegalStateException if the population was built with a gain collection, whose
-	 *                               values are device memory the host does not read
-	 * @deprecated the gain is a collection; use {@link #getGainValues()}
-	 */
-	@Deprecated
-	public double getGain() {
-		if (!ownsParameters) {
-			throw new IllegalStateException("The scalar gain is defined only for the scalar constructor");
-		}
-
-		return scalarGain;
-	}
-
 	/** Returns the gain collection, 1 or {@code count} values. */
-	public PackedCollection getGainValues() { return gain; }
+	public PackedCollection getGain() { return gain; }
 
 	/** Returns the bias collection, {@code count} values. */
 	public PackedCollection getBias() { return bias; }
@@ -453,7 +392,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	 *
 	 * @return the time-constant collection
 	 */
-	public PackedCollection getTimeConstants() { return timeConstant; }
+	public PackedCollection getTimeConstant() { return timeConstant; }
 
 	/** Returns whether the time constant is held as its logarithm and is a trainable parameter. */
 	public boolean isLogTimeConstant() { return logTimeConstant; }
@@ -468,24 +407,18 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	 * Returns the rate of each unit, {@code [count]}. The caller may write an initial state into
 	 * it before a simulation starts.
 	 *
-	 * @return the rates
+	 * @return the rates, the state of the step
 	 */
-	public PackedCollection getRates() { return rates; }
+	@Override
+	public PackedCollection getState() { return rates; }
 
 	/**
 	 * Returns the external drive of each unit, {@code [count]}, initially zero. It is read by
 	 * every step, so writing it (directly before a run, or through a boundary input) changes the
 	 * drive from the next step on.
 	 *
-	 * @return the input collection
+	 * @return the input collection, the drive of the step
 	 */
-	public PackedCollection getInput() { return input; }
-
-	/** Returns the rates, the state of the {@link DifferentiableTemporal} step. */
-	@Override
-	public PackedCollection getState() { return rates; }
-
-	/** Returns the input, the drive of the {@link DifferentiableTemporal} step. */
 	@Override
 	public PackedCollection getDrive() { return input; }
 

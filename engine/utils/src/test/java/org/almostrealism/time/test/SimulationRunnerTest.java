@@ -420,6 +420,47 @@ public class SimulationRunnerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Runs and resets issued one after another are chained on each other's completions: the
+	 * counts used for scheduling are those of the steps issued, the first operation of the second
+	 * run is ordered after the first run, a run after a chained reset starts from the setup, and
+	 * the state is that of the last run once its completion has fired.
+	 */
+	@Test(timeout = 120000)
+	public void runsAndResetsAreChained() {
+		CountedSystem system = new CountedSystem();
+		SimulationRunner runner = new SimulationRunner(system, DT);
+		SimulationRunner.Recording recording = runner.record(cp(system.x), 1, 5);
+		ChainProbe probe = new ChainProbe();
+		runner.addInput(1, () -> probe);
+
+		Semaphore first = runner.submit(3, null);
+		Assert.assertNotNull("the run was waited for before it returned", first);
+		assertEquals(3, runner.getStepCount());
+		assertEquals(3, recording.getSampleCount());
+
+		Semaphore second = runner.submit(2, first);
+		Assert.assertSame("the second run was not chained on the first", first, probe.received.get(3));
+		assertEquals(5, runner.getStepCount());
+
+		Semaphore reset = runner.reset(second);
+		assertEquals(0, runner.getStepCount());
+		assertEquals(0, recording.getSampleCount());
+		Semaphore last = runner.submit(4, reset);
+		if (last != null) last.waitFor();
+
+		assertEquals(2, system.setups.get());
+		assertEquals(0, probe.hostRuns.get());
+		assertEquals(4, system.x.toDouble(0), 0.0);
+		assertEquals(4, runner.getStep().toDouble(0), 0.0);
+		assertEquals(4, recording.getSampleCount());
+		for (int j = 0; j < 4; j++) {
+			assertEquals(j + 1, recording.getBuffer().toDouble(j), 0.0);
+		}
+
+		runner.destroy();
+	}
+
+	/**
 	 * When dispatching fails partway through a step, {@code run} waits for the work already
 	 * dispatched before the failure propagates, so nothing is still running against state the
 	 * caller may release; a failure of that work is attached to the propagating one as
