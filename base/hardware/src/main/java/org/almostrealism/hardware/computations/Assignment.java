@@ -501,7 +501,9 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 *
 	 * <p>A destination that is not a provider, such as a dynamically indexed view, is never
 	 * written this way: evaluating it would produce a temporary rather than the memory it views.
-	 * {@link #get()} therefore consults this method only for a provider destination.</p>
+	 * {@link #get()} therefore consults this method only for a provider destination, whose memory
+	 * is read with {@link Provider#valueOf(Supplier, Class)} without evaluating anything; a provider
+	 * whose value is not a {@link MemoryBank} is compiled with the assignment.</p>
 	 *
 	 * @return a runnable that writes the destination directly, or null to compile the assignment
 	 */
@@ -524,9 +526,9 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 			return null;
 		}
 
-		MemoryBank destination = (MemoryBank) out.get().evaluate();
+		MemoryBank destination = Provider.valueOf(out, MemoryBank.class);
 
-		if (!destination.isRegularLayout()) {
+		if (destination == null || !destination.isRegularLayout()) {
 			return null;
 		}
 

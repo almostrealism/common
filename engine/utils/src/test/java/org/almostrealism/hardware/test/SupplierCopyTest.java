@@ -328,6 +328,25 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A copy of fewer elements than its target has is rejected when it would be an {@link Assignment},
+	 * which writes its whole destination, and otherwise writes only the requested leading elements.
+	 */
+	@Test(timeout = 120000)
+	public void producerCopyIntoLongerTarget() {
+		try (PackedCollection src = integers(1, 5).evaluate();
+			 PackedCollection dst = new PackedCollection(8)) {
+			if (enableAssignmentCopy) {
+				IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+						() -> copy("partial", p(src), p(dst), 4));
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains("Cannot copy 4"));
+			} else {
+				copy("partial", p(src), p(dst), 4).get().run();
+				Assert.assertArrayEquals(new double[] { 1, 2, 3, 4, 0, 0, 0, 0 }, dst.toArray(), 0.0);
+			}
+		}
+	}
+
+	/**
 	 * An assignment whose supplier returns fewer elements than it traverses fails with the reason,
 	 * rather than accessing memory out of bounds or waiting forever for the argument.
 	 */
