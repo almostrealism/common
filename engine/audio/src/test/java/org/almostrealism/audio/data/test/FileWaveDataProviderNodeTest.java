@@ -24,6 +24,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -146,5 +147,30 @@ public class FileWaveDataProviderNodeTest extends TestSuiteBase {
 				root.resolve("loop"), sub.resolve("up"))) {
 			Assert.assertTrue("link left in place: " + link, Files.isSymbolicLink(link));
 		}
+	}
+
+	/**
+	 * A directory whose entries cannot be listed has no children, so a walk from it
+	 * visits only the directory itself and finds no provider, rather than failing. The directory is modelled by a file
+	 * that reports being a directory but lists nothing, which is what an unreadable
+	 * directory reports for any user, so the outcome does not depend on who runs
+	 * the test.
+	 */
+	@Test(timeout = 60000)
+	public void unlistableDirectoryHasNoChildren() {
+		File unlistable = new File("unlistable-library") {
+			@Override
+			public boolean isDirectory() { return true; }
+
+			@Override
+			public File[] listFiles() { return null; }
+		};
+
+		FileWaveDataProviderNode node = new FileWaveDataProviderNode(unlistable);
+		Assert.assertFalse(node.isLeaf());
+		Assert.assertTrue(node.getChildren().isEmpty());
+		Assert.assertEquals("a walk visits only the directory itself",
+				List.of(node), node.children().toList());
+		Assert.assertNull(node.get());
 	}
 }
