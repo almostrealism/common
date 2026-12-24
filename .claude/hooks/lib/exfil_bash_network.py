@@ -1233,7 +1233,11 @@ class _SshResolver:
         chain_real = {os.path.realpath(p) for p in chain_paths}
         chain_ids = {_file_identity(p) for p in chain_paths} - {None}
         reached = [_path_parts(p) for p in set(chain_paths) | chain_real]
-        globs = [_path_parts(g) for g in _glob_spellings(include_globs)]
+        spellings = _glob_spellings(include_globs) if self.ctx.ssh_chain_writes else set()
+        if spellings is None:
+            raise _GuardError(f"{self.prog}: an SSH config Include glob reaches more directories "
+                              f"than the poison check will follow; the config cannot be vouched for")
+        globs = [_path_parts(g) for g in spellings]
         for token, cwd in self.ctx.ssh_chain_writes:
             resolved = _resolve_config_path(token, cwd, home)
             if (resolved is None or resolved in chain_paths
@@ -1385,19 +1389,31 @@ def _path_parts(path):
 
 
 def _glob_spellings(include_globs):
-    """Each Include glob as written and with its literal leading directories
-    resolved through ``realpath``, so a write to the real directory behind a
-    symlinked Include directory matches too."""
+    """Each Include glob as written and as it reads through every directory
+    symlink on its way: for each existing directory a leading part of the
+    pattern names (literally or by a glob), the rest of the pattern below that
+    directory's ``realpath``, so a write to the real directory behind a
+    symlinked directory the glob traverses matches too. ``None`` when there are
+    more spellings than the scan will read, which the caller treats as poison."""
     spellings = set()
-    for pattern in include_globs:
-        spellings.add(os.path.normpath(pattern))
+    pending = [os.path.normpath(pattern) for pattern in include_globs]
+    while pending:
+        pattern = pending.pop()
+        if pattern in spellings:
+            continue
+        spellings.add(pattern)
+        if len(spellings) > _MAX_INCLUDE_GLOB_MATCHES:
+            return None
         parts = pattern.split(os.sep)
-        literal = 0
-        while literal < len(parts) and not glob.has_magic(parts[literal]):
-            literal += 1
-        prefix = os.sep.join(parts[:literal]) or os.sep
-        rest = parts[literal:]
-        spellings.add(os.path.normpath(os.path.join(os.path.realpath(prefix), *rest)))
+        for cut in range(2, len(parts)):
+            prefix = os.sep.join(parts[:cut])
+            directories = glob.glob(prefix) if glob.has_magic(prefix) else [prefix]
+            if len(directories) > _MAX_INCLUDE_GLOB_MATCHES:
+                return None
+            for directory in directories:
+                real = os.path.realpath(directory)
+                if real != os.path.normpath(directory):
+                    pending.append(os.path.normpath(os.path.join(real, *parts[cut:])))
     return spellings
 
 

@@ -826,6 +826,22 @@ class IncludeGlobPoisonTests(SshAliasFixture):
         self.user_config("Include ~/.ssh/conf.d/*\n")
         self.assertPoisoned(self._WRITE + real + "/x; ssh amd-halo")
 
+    def test_write_through_a_symlink_the_glob_matches_blocks(self):
+        real = os.path.join(self.root, "real_host_dir")
+        os.makedirs(real)
+        os.symlink(real, os.path.join(self.home, ".ssh", "linked"))
+        nested = os.path.join(self.root, "nested_real")
+        os.makedirs(os.path.join(nested, "inner"))
+        os.makedirs(os.path.join(self.home, ".ssh", "hosts"))
+        os.symlink(nested, os.path.join(self.home, ".ssh", "hosts", "site"))
+        for include, target in (("Include ~/.ssh/*/config\n", real + "/config"),
+                                ("Include ~/.ssh/l*/c?nfig\n", real + "/config"),
+                                ("Include ~/.ssh/hosts/*/*/conf\n", nested + "/inner/conf"),
+                                ("Include ~/.ssh/hosts/*/inner/*\n", nested + "/inner/x")):
+            with self.subTest(include=include, target=target):
+                self.user_config(include)
+                self.assertPoisoned(self._WRITE + target + "; ssh amd-halo")
+
     def test_copy_into_the_include_directory_blocks(self):
         self._conf_d()
         source = self._write("payload", "Host *\n  HostName amd-halo\n")
