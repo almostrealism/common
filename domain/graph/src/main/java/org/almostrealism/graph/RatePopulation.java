@@ -17,8 +17,8 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -26,7 +26,6 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.time.Temporal;
 
-import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -69,8 +68,8 @@ import java.util.function.Supplier;
  * back over the rates. The population owns no loop; a {@code SimulationRunner} steps it.</p>
  *
  * <h2>Lifecycle</h2>
- * <p>The population owns its rates, next-state and input collections and releases them in
- * {@link #destroy()}. It borrows the weight matrix and the row scale; the caller manages their
+ * <p>The population owns its rates, next-state and input collections, declared
+ * {@link Owned}, and {@link #destroy()} releases them. It borrows the weight matrix and the row scale; the caller manages their
  * lifetime and must keep them alive while a compiled step that reads them is in use.</p>
  *
  * <p>It is a stateful system rather than a single-signal graph element, so it is neither a
@@ -99,13 +98,16 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	private final double rMax;
 
 	/** The rate of each unit, {@code [count]}. */
-	private final PackedCollection rates;
+	@Owned
+	private PackedCollection rates;
 
 	/** The next-state buffer the update writes before it is copied back, {@code [count]}. */
-	private final PackedCollection next;
+	@Owned
+	private PackedCollection next;
 
 	/** The external drive of each unit, {@code [count]}. */
-	private final PackedCollection input;
+	@Owned
+	private PackedCollection input;
 
 	/**
 	 * Creates a population. Its activation is the saturating rectifier
@@ -219,10 +221,4 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	 * @return the input collection
 	 */
 	public PackedCollection getInput() { return input; }
-
-	/** Releases the rates, next-state and input collections. */
-	@Override
-	public void destroy() {
-		Try.runAll(List.of(rates::destroy, next::destroy, input::destroy));
-	}
 }

@@ -17,6 +17,7 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -53,7 +54,7 @@ import java.util.function.Supplier;
  * read from it by the gate stages, so they are constants of the backward pass: the router weights and
  * the top-{@code k} selection receive no gradient, while the incoming gradient passes through this
  * stage unchanged and reaches every member's input through the gates. The scores and
- * {@link #getGates() gates} collections are this block's own state, allocated when it is built and
+ * {@link #getGates() gates} collections are this block's own {@link Owned} state, allocated when it is built and
  * released when it is {@linkplain #destroy() destroyed}.</p>
  *
  * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, int, boolean)
@@ -64,10 +65,12 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	private final int rows;
 
 	/** Every row's score for every member, {@code [rows, members]}, written by the forward pass. */
-	private final PackedCollection scores;
+	@Owned
+	private PackedCollection scores;
 
 	/** The gate of every member for every row, {@code [members, rows]}, written by the forward pass. */
-	private final PackedCollection gates;
+	@Owned
+	private PackedCollection gates;
 
 	/**
 	 * Creates the routing stage for an input of the given shape.
@@ -168,18 +171,5 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	 */
 	private CollectionProducer perRow(CollectionProducer values) {
 		return repeat(members, values.reshape(shape(rows, 1)).traverse(1)).reshape(shape(rows, members));
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Releases the {@code scores} and {@code gates} collections this stage allocated to make and
-	 * carry its routing decision.</p>
-	 */
-	@Override
-	public void destroy() {
-		super.destroy();
-		scores.destroy();
-		gates.destroy();
 	}
 }

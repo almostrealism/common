@@ -451,6 +451,32 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Destroying a layout releases the positions it computed, a second destroy is harmless, and
+	 * the embeddings the caller supplied still read their values.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesPositionsAndKeepsEmbeddings() {
+		Map<String, PackedCollection> embeddings = clusteredEmbeddings();
+		try {
+			SimilarityLayout layout = new SimilarityLayout(embeddings);
+			PackedCollection coordinates = layout.getCoordinates();
+			Assert.assertFalse(coordinates.isDestroyed());
+
+			layout.destroy();
+			layout.destroy();
+
+			Assert.assertTrue(coordinates.isDestroyed());
+			Assert.assertNull(layout.getCoordinates());
+			for (PackedCollection embedding : embeddings.values()) {
+				Assert.assertFalse(embedding.isDestroyed());
+				Assert.assertEquals(WIDTH, embedding.toArray().length);
+			}
+		} finally {
+			destroyAll(embeddings);
+		}
+	}
+
+	/**
 	 * Asserts that a read throws {@link IndexOutOfBoundsException}.
 	 *
 	 * @param read the read

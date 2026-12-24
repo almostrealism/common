@@ -17,6 +17,7 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -48,7 +49,7 @@ import java.util.function.Supplier;
  * gradient through it.</p>
  *
  * <p>The {@code chosen} and {@code gates} collections exist only to carry this stage's decision to
- * the stages that read it; they are this block's own state, allocated when it is built and released
+ * the stages that read it; they are this block's own {@link Owned} state, allocated when it is built and released
  * when it is {@linkplain #destroy() destroyed} with the {@link org.almostrealism.model.Model} that
  * contains it.</p>
  *
@@ -56,11 +57,13 @@ import java.util.function.Supplier;
  */
 public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 
-	/** The chosen members' positions, {@code [k]}, written by the forward pass. */
-	private final PackedCollection chosen;
+	/** The chosen members' positions, {@code [k]}, written by the forward pass and released with this stage. */
+	@Owned
+	private PackedCollection chosen;
 
-	/** The chosen members' gates, {@code [k]}, written by the forward pass. */
-	private final PackedCollection gates;
+	/** The chosen members' gates, {@code [k]}, written by the forward pass and released with this stage. */
+	@Owned
+	private PackedCollection gates;
 
 	/**
 	 * Creates the routing stage for an input of the given shape.
@@ -146,18 +149,5 @@ public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 				weights.divide(repeat(k, pool.sum()).reshape(shape(k))), p(gates), false));
 		ops.add(getDownstream().push(in));
 		return ops;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Releases the {@code chosen} and {@code gates} collections this stage allocated to carry its
-	 * routing decision.</p>
-	 */
-	@Override
-	public void destroy() {
-		super.destroy();
-		chosen.destroy();
-		gates.destroy();
 	}
 }

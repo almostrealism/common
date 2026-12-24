@@ -18,6 +18,7 @@ package org.almostrealism.render;
 
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -32,7 +33,6 @@ import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Stream;
 
 /**
  * Renders an {@link ImplicitSurface} into an RGB image with one program per pixel: the camera
@@ -91,7 +91,8 @@ import java.util.stream.Stream;
  * per frame before that kernel, and is optimized so that its reductions are isolated in
  * kernels of their own.</p>
  *
- * <p>The renderer owns the per-pixel state and the image it writes, and releases them when
+ * <p>The renderer owns the per-pixel state and the image it writes, declares them
+ * {@link Owned}, and releases them when
  * it is {@link #destroy() destroyed}; the collections returned by {@link #getImage()},
  * {@link #getDistance()}, {@link #getReflectance()} and {@link #getBracketEnd()} are views
  * of that state and are no longer valid afterwards.</p>
@@ -155,41 +156,52 @@ public class ImplicitSurfaceRenderer implements CodeFeatures, RGBFeatures, Destr
 	private double maximumDistance;
 
 	/** The ray of every pixel, {@code (n, 6)}. */
-	private final PackedCollection rays;
+	@Owned
+	private PackedCollection rays;
 
 	/** The distance of the current probe along every ray, {@code (n, 1)}. */
-	private final PackedCollection probe;
+	@Owned
+	private PackedCollection probe;
 
 	/** The near end of the bracket of every ray, where the surface value is positive. */
-	private final PackedCollection near;
+	@Owned
+	private PackedCollection near;
 
 	/**
 	 * The far end of the bracket of every ray, where the surface value is not positive, or
 	 * {@link #unclosedDistance()} while the bracket has not closed. After the march, the far
 	 * end of a miss is moved to its near end.
 	 */
-	private final PackedCollection far;
+	@Owned
+	private PackedCollection far;
 
 	/** The surface value at the probe, or at the near end of the bracket. */
-	private final PackedCollection value;
+	@Owned
+	private PackedCollection value;
 
 	/** The surface value at the far end of the bracket. */
-	private final PackedCollection farValue;
+	@Owned
+	private PackedCollection farValue;
 
 	/** 1 for every ray that hits the surface and 0 for every ray that misses it. */
-	private final PackedCollection hit;
+	@Owned
+	private PackedCollection hit;
 
 	/** The Lipschitz bound of the surface, {@code (1)}. */
-	private final PackedCollection bound;
+	@Owned
+	private PackedCollection bound;
 
 	/** The distance to the hit along every ray, or -1 for a miss, {@code (n, 1)}. */
-	private final PackedCollection distance;
+	@Owned
+	private PackedCollection distance;
 
 	/** The Fresnel reflectance of every hit, or 0 for a miss, {@code (n, 1)}. */
-	private final PackedCollection reflectance;
+	@Owned
+	private PackedCollection reflectance;
 
 	/** The color of every pixel, {@code (n, 3)}. */
-	private final PackedCollection image;
+	@Owned
+	private PackedCollection image;
 
 	/**
 	 * Creates a renderer of the given surface, with no point lights, a dim white ambient
@@ -575,17 +587,6 @@ public class ImplicitSurfaceRenderer implements CodeFeatures, RGBFeatures, Destr
 	 */
 	protected CollectionProducer constant(PackedCollection value) {
 		return c(repeatItems(shape(width * height, 3).traverse(1), cp(value)));
-	}
-
-	/**
-	 * Releases the per-pixel state and the image owned by this renderer. The views returned
-	 * by {@link #getImage()}, {@link #getDistance()}, {@link #getReflectance()} and
-	 * {@link #getBracketEnd()} are no longer valid afterwards.
-	 */
-	@Override
-	public void destroy() {
-		Stream.of(rays, probe, near, far, value, farValue, hit, bound, distance, reflectance, image)
-				.forEach(PackedCollection::destroy);
 	}
 
 	/**

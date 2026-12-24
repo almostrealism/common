@@ -17,6 +17,7 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
@@ -44,6 +45,9 @@ import java.util.function.Supplier;
  *   <li>Resets the cached value and pushes the read value downstream</li>
  * </ol>
  *
+ * <p>The cell creates its ring buffer and cursors, declares them {@link Owned}, and
+ * {@link #destroy()} releases them; the delay and scale producers belong to the caller.</p>
+ *
  * @see SummationCell
  * @see AcceleratedTimeSeries
  * @author Michael Murray
@@ -55,10 +59,12 @@ public class AdjustableDelayCell extends SummationCell implements TemporalFeatur
 	/** Audio sample rate in Hz, used to convert delay in seconds to frames. */
 	private final int sampleRate;
 
-	/** Ring buffer storing past samples for the delay line. */
-	private final AcceleratedTimeSeries buffer;
+	/** Ring buffer storing past samples for the delay line, created and released by this cell. */
+	@Owned
+	private AcceleratedTimeSeries buffer;
 
-	/** Read and write cursor pair for the ring buffer. */
+	/** Read and write cursor pair for the ring buffer, created and released by this cell. */
+	@Owned
 	private CursorPair cursors;
 
 	/** Producer for the delay duration (in seconds). */
@@ -225,14 +231,5 @@ public class AdjustableDelayCell extends SummationCell implements TemporalFeatur
 	public void reset() {
 		super.reset();
 		buffer.reset();
-	}
-
-	/**
-	 * Releases the native memory held by this delay cell's buffer and cursors.
-	 */
-	@Override
-	public void destroy() {
-		buffer.destroy();
-		cursors.destroy();
 	}
 }
