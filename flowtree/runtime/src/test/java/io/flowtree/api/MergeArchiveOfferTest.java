@@ -896,6 +896,25 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
     }
 
     /**
+     * A pull-request lookup that throws still announces the merge, and the
+     * offer is deferred rather than made as though nothing were open.
+     */
+    @Test(timeout = 30000)
+    public void throwingPullRequestLookupDefersOffer() {
+        handler.setPullRequests((ownerRepo, branch) -> {
+            throw new IllegalStateException("listing failed");
+        });
+
+        Delivery delivery = deliverClosed("d-lookup-throws", true);
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        assertEquals(Disposition.DEFERRED, delivery.archiveOffer().disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, delivery.archiveOffer().reason());
+        assertTrue(trackerQueries.isEmpty());
+        assertFalse(workstream.isArchived());
+    }
+
+    /**
      * A pull-request lookup that does not answer in time neither holds the
      * delivery past GitHub's window nor lets the offer through.
      */

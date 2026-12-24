@@ -306,7 +306,6 @@ public class GitHubTokenValidator implements ConsoleFeatures {
 		return null;
 	}
 
-
 	/**
 	 * Makes a GET request to the GitHub API.
 	 *
