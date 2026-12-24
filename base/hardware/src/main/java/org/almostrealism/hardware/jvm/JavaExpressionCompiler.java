@@ -43,6 +43,7 @@ import io.almostrealism.expression.Max;
 import io.almostrealism.expression.MaximumValue;
 import io.almostrealism.expression.Min;
 import io.almostrealism.expression.MinimumValue;
+import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.Minus;
 import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.Negation;
@@ -471,6 +472,9 @@ final class JavaExpressionCompiler {
 		} else if (e instanceof SizeValue) {
 			int slot = arraySlot(((SizeValue) e).getArray().getName());
 			return JavaValue.integer(f -> f.getArraySize(slot));
+		} else if (e instanceof OffsetValue) {
+			int slot = arraySlot(((OffsetValue) e).getArray().getName());
+			return JavaValue.integer(f -> f.getArrayOffset(slot));
 		} else if (e instanceof LaneIndex) {
 			throw new UnsupportedConstructException("lane index", "lane kernels are not executed");
 		} else if (e instanceof KernelIndex) {
@@ -486,21 +490,6 @@ final class JavaExpressionCompiler {
 		Symbol symbol = lookup(name);
 		if (symbol != null && !symbol.array) {
 			return symbol.read();
-		}
-
-		// TODO(review): offset/size found by parsing "<name>Offset"/"<name>Size"; prefer a typed node like SizeValue
-		if (name != null && name.endsWith("Offset")) {
-			Symbol array = lookup(name.substring(0, name.length() - "Offset".length()));
-			if (array != null && array.array) {
-				int slot = array.slot;
-				return JavaValue.integer(f -> f.getArrayOffset(slot));
-			}
-		} else if (name != null && name.endsWith("Size")) {
-			Symbol array = lookup(name.substring(0, name.length() - "Size".length()));
-			if (array != null && array.array) {
-				int slot = array.slot;
-				return JavaValue.integer(f -> f.getArraySize(slot));
-			}
 		}
 
 		throw new UnsupportedConstructException("reference to an undeclared name", String.valueOf(name));

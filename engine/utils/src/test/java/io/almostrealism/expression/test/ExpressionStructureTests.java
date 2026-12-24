@@ -34,6 +34,7 @@ import io.almostrealism.expression.LongConstant;
 import io.almostrealism.expression.Mask;
 import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.NAryExpression;
+import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.Quotient;
 import io.almostrealism.expression.StaticReference;
@@ -67,6 +68,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -257,6 +259,29 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 		Assert.assertEquals(Optional.of(true), s.ref().matches(s.ref()).booleanValue());
 		Assert.assertEquals(Optional.of(false), a.ref().matches(element(a, 2)).booleanValue());
 		Assert.assertEquals(Optional.of(false), element(a, 2).matches(a.ref()).booleanValue());
+	}
+
+	/**
+	 * The offset of an array is a typed {@link OffsetValue} naming that array, not a bare
+	 * reference to a name: it renders as the {@code <name>Offset} parameter of generated code,
+	 * depends on its array, is never negative, and cannot be assigned.
+	 */
+	@Test(timeout = 30000)
+	public void offsetValueNamesItsArray() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(8));
+
+		Expression<Integer> offset = a.getOffsetValue();
+		Assert.assertTrue(offset instanceof OffsetValue);
+		Assert.assertSame(a, ((OffsetValue) offset).getArray());
+		Assert.assertEquals("aOffset", offset.getExpression(new LanguageOperationsStub()));
+		Assert.assertTrue(offset.getDependencies().contains(a));
+		Assert.assertFalse(offset.getDependencies().contains(b));
+		Assert.assertEquals(OptionalLong.of(0), offset.lowerBound(null));
+
+		Assert.assertTrue(offset.compare(a.getOffsetValue()));
+		Assert.assertFalse(offset.compare(b.getOffsetValue()));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> offset.assign(e(1)));
 	}
 
 	/**

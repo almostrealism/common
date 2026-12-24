@@ -17,8 +17,11 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.ExpressionAssignment;
+import io.almostrealism.code.InstructionSet;
 import io.almostrealism.code.Precision;
+import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
@@ -155,6 +158,66 @@ public class JavaComputeContextTest extends TestSuiteBase {
 		assertValues(new double[] { 500500 }, result);
 		Assert.assertTrue("no delivered scope contained a loop",
 				delivered.stream().anyMatch(JavaComputeContextTest::containsLoop));
+	}
+
+	/**
+	 * The offset and size of an argument are read from the typed {@link OffsetValue} and
+	 * {@link io.almostrealism.expression.SizeValue} nodes of its array. The argument {@code x}
+	 * is the 2-element view of a 5-element collection starting at position 3, so a kernel that
+	 * writes {@code x}'s offset and size into {@code out} leaves [3, 2] there.
+	 */
+	@Test(timeout = 60000)
+	public void argumentOffsetAndSize() {
+		double[] result = java(() -> {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(2));
+			ArrayVariable<Double> x = new ArrayVariable<>(Double.class, "x", e(2));
+
+			Scope<Void> scope = new Scope<>("offsetAndSize");
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), x.getOffsetValue().toDouble()));
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(1)), x.length().toDouble()));
+
+			PackedCollection destination = new PackedCollection(2);
+			PackedCollection view = new PackedCollection(5).range(shape(2), 3);
+			List<ArrayVariable<? extends Object>> arguments = scope.getArgumentVariables();
+			Object[] values = arguments.stream()
+					.map(a -> a.getName().equals("out") ? destination : view)
+					.toArray();
+			Assert.assertEquals(2, values.length);
+
+			InstructionSet instructions = Hardware.getLocalHardware().getComputeContext().deliver(scope);
+			instructions.get(scope.getName(), values.length).accept(values, null).waitFor();
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 3, 2 }, result);
+	}
+
+	/**
+	 * A reference to a name ending in {@code Offset} is not taken for the offset of the array
+	 * whose name precedes the suffix: offsets are read only from {@link OffsetValue} nodes, so
+	 * an undeclared {@code xOffset} is rejected even though an array {@code x} is declared.
+	 */
+	@Test(timeout = 60000)
+	public void offsetIsNotFoundByName() {
+		JavaDataContext context = new JavaDataContext("JAVA-test", Precision.FP64, 1024);
+		context.init();
+
+		try {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(2));
+			ArrayVariable<Double> x = new ArrayVariable<>(Double.class, "x", e(2));
+
+			Scope<Void> scope = new Scope<>("offsetByName");
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), x.reference(e(0))));
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(1)),
+					new StaticReference<>(Integer.class, "xOffset").toDouble()));
+
+			UnsupportedConstructException e = Assert.assertThrows(UnsupportedConstructException.class,
+					() -> context.getComputeContext().deliver(scope));
+			Assert.assertEquals("reference to an undeclared name", e.getConstruct());
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("xOffset"));
+		} finally {
+			context.destroy();
+		}
 	}
 
 	/**
