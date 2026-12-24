@@ -20,6 +20,8 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.uml.Signature;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
@@ -32,6 +34,7 @@ import org.almostrealism.optimize.ValueTarget;
 import org.almostrealism.stats.DistributionFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -262,6 +265,30 @@ public class LayersTests extends TestSuiteBase implements LayerFeatures, Distrib
 		double[] actualArray = actualOutput.toArray(0, size);
 		for (int i = 0; i < size; i++) {
 			assertEquals(expectedOutput[i], actualArray[i]);
+		}
+	}
+
+	/**
+	 * Adjacent copies of each run are one request with one program: the computation form of
+	 * {@link LayerFeatures#repeatEach(CollectionProducer, int, int)} builds the same computation
+	 * as repeating the runs with {@link CollectionProducer#repeat(int, int)}, and puts the
+	 * {@code n} copies of every run next to each other.
+	 */
+	@Test(timeout = 60000)
+	public void repeatEachIsTheRepeatOfTheRuns() {
+		PackedCollection input = PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+		CollectionProducer each = repeatEach(cp(input), 3, 2);
+		CollectionProducer repeated = cp(input).reshape(shape(2, 3)).repeat(1, 2).reshape(shape(12));
+
+		Assert.assertEquals(repeated.getClass(), each.getClass());
+		Assert.assertNotNull(Signature.of(repeated));
+		Assert.assertEquals(Signature.of(repeated), Signature.of(each));
+		Assert.assertEquals(shape(repeated), shape(each));
+
+		double[] expected = { 1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 4.0, 5.0, 6.0 };
+		double[] actual = each.evaluate().toArray();
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], actual[i]);
 		}
 	}
 

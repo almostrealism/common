@@ -468,13 +468,18 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * centred on its mean and divided by the square root of its variance plus {@code eps}, and
 	 * the run is then scaled by {@code weight} and shifted by {@code bias}.
 	 *
+	 * <p>With one group whose run is the last axis of {@code input} this is LayerNorm; the
+	 * weight and bias are producers, so a checkpoint that stores its scale as an offset from one
+	 * (a zero-centred LayerNorm) passes {@code cp(weight).add(1.0)} and the conversion stays in
+	 * the graph.</p>
+	 *
 	 * @param input  the input, a whole number of runs of {@code size} elements
 	 * @param size   the elements of each run, which is also the number of parameters
 	 * @param groups the normalization groups of each run, a divisor of {@code size}
 	 * @param weight the per-element scale, {@code size} values, or {@code null} for none
 	 * @param bias   the per-element shift, {@code size} values, or {@code null} for none
 	 * @param eps    the constant added to the variance
-	 * @return the normalized runs, shape {@code (runs, size)} traversed by run
+	 * @return the normalized input, in the shape of {@code input}
 	 */
 	default CollectionProducer norm(CollectionProducer input, int size, int groups,
 									Producer<PackedCollection> weight, Producer<PackedCollection> bias,
@@ -485,7 +490,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 
 		if (weight != null) out = out.multiply(perFeature(out, weight));
 		if (bias != null) out = out.add(perFeature(out, bias));
-		return out;
+		return out.reshape(input.getShape());
 	}
 
 	/**
@@ -791,29 +796,6 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	private CollectionProducer perFeature(CollectionProducer view, Producer<PackedCollection> parameter) {
 		TraversalPolicy viewShape = shape(view);
 		return repeat(viewShape.length(0), parameter).reshape(viewShape);
-	}
-
-	/**
-	 * Layer-normalizes every run of the last axis of {@code input} as a computation rather than a
-	 * layer: each run of {@code size} features is centred on its mean, divided by the square root
-	 * of its variance plus {@code eps}, scaled by {@code weight} and shifted by {@code bias}: the
-	 * single-group {@link #norm(CollectionProducer, int, int, Producer, Producer, double) norm}
-	 * computation, which the norm layer applies too, over the last axis of {@code input}. The
-	 * weight and bias are producers, so a model whose checkpoint stores the scale as an offset
-	 * from one (a zero-centred LayerNorm) passes {@code cp(weight).add(1.0)} and the conversion
-	 * stays in the graph.
-	 *
-	 * @param input  the input, whose last axis holds the features of each run
-	 * @param weight the per-feature scale, {@code size} values, or {@code null} for none
-	 * @param bias   the per-feature shift, {@code size} values, or {@code null} for none
-	 * @param eps    the constant added to the variance
-	 * @return the normalized input, in the shape of {@code input}
-	 */
-	default CollectionProducer layerNorm(CollectionProducer input, Producer<PackedCollection> weight,
-										 Producer<PackedCollection> bias, double eps) {
-		TraversalPolicy shape = input.getShape();
-		int size = shape.length(shape.getDimensions() - 1);
-		return norm(input, size, 1, weight, bias, eps).reshape(shape);
 	}
 
 	/**

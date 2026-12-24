@@ -222,17 +222,17 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 			Assert.assertEquals(1, flat.getShape().getDimensions());
 			Assert.assertEquals(SIZE, flat.getShape().length(0));
 
-			PackedCollection transposedLayout = dictionary.require("layer.experts.3.w", shape(3, 2));
-			Assert.assertEquals(3, transposedLayout.getShape().length(0));
-			Assert.assertEquals(2, transposedLayout.getShape().length(1));
+			PackedCollection regrouped = dictionary.require("layer.experts.3.w", shape(3, 2));
+			Assert.assertEquals(3, regrouped.getShape().length(0));
+			Assert.assertEquals(2, regrouped.getShape().length(1));
 			for (int j = 0; j < SIZE; j++) {
 				Assert.assertEquals(300.0 + j, flat.toDouble(j), 0.0);
-				Assert.assertEquals(300.0 + j, transposedLayout.toDouble(j), 0.0);
+				Assert.assertEquals(300.0 + j, regrouped.toDouble(j), 0.0);
 			}
 
 			stored.setMem(4, -7.0);
 			Assert.assertEquals(-7.0, flat.toDouble(4), 0.0);
-			Assert.assertEquals(-7.0, transposedLayout.toDouble(4), 0.0);
+			Assert.assertEquals(-7.0, regrouped.toDouble(4), 0.0);
 
 			try {
 				dictionary.require("layer.experts.3.w", shape(SIZE + 1));

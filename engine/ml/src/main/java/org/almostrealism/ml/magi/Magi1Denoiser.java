@@ -128,8 +128,7 @@ public class Magi1Denoiser implements SequenceAttentionFeatures, DiffusionTransf
 	 * @return the normalized input
 	 */
 	protected CollectionProducer centredNorm(CollectionProducer input, String prefix) {
-		return layerNorm(input, cp(weight(prefix + ".weight")).add(1.0), cp(weight(prefix + ".bias")),
-				Magi1Config.LAYER_NORM_EPS);
+		return checkpointNorm(input, cp(weight(prefix + ".weight")).add(1.0), prefix);
 	}
 
 	/**
@@ -140,7 +139,22 @@ public class Magi1Denoiser implements SequenceAttentionFeatures, DiffusionTransf
 	 * @return the normalized input
 	 */
 	protected CollectionProducer plainNorm(CollectionProducer input, String prefix) {
-		return layerNorm(input, cp(weight(prefix + ".weight")), cp(weight(prefix + ".bias")),
+		return checkpointNorm(input, cp(weight(prefix + ".weight")), prefix);
+	}
+
+	/**
+	 * A LayerNorm of the checkpoint: the single-group
+	 * {@link #norm(CollectionProducer, int, int, Producer, Producer, double) norm} over the last
+	 * axis of {@code input}, with the given scale and the published shift of the norm.
+	 *
+	 * @param input  the input, normalized along its last axis
+	 * @param scale  the scale, as the checkpoint convention of the norm derives it
+	 * @param prefix the published name of the norm, without {@code .bias}
+	 * @return the normalized input
+	 */
+	private CollectionProducer checkpointNorm(CollectionProducer input, CollectionProducer scale, String prefix) {
+		TraversalPolicy shape = input.getShape();
+		return norm(input, shape.length(shape.getDimensions() - 1), 1, scale, cp(weight(prefix + ".bias")),
 				Magi1Config.LAYER_NORM_EPS);
 	}
 

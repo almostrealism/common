@@ -535,25 +535,6 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Converts a generic producer to a {@link CollectionProducer}.
-	 *
-	 * @param producer the producer to convert
-	 * @return the producer as a {@link CollectionProducer}
-	 * @throws UnsupportedOperationException if the producer cannot be converted
-	 */
-	default CollectionProducer c(Producer producer) {
-		if (producer instanceof CollectionProducer) {
-			return (CollectionProducer) producer;
-		} else if (producer instanceof Shape) {
-			return new ReshapeProducer(((Shape) producer).getShape().getTraversalAxis(), producer);
-		} else if (producer != null) {
-			throw new UnsupportedOperationException(producer.getClass() + " cannot be converted to a CollectionProducer");
-		} else {
-			throw new UnsupportedOperationException();
-		}
-	}
-
-	/**
 	 * Retrieves the value at a specific relative index from a collection producer.
 	 *
 	 * @param supplier the collection producer to read from

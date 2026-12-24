@@ -218,7 +218,7 @@ distilled model adds `t_embedder(step size)` to the timestep embedding ([DIT]
 | 3-axis rotary embedding | 1-D RoPE with explicit angle tables; a CLAP2-specific 2-D table | `RotationFeatures.axialRotaryAngles` (any number of axes, offset and rescaled coordinates, learnable bands) |
 | Block-causal (chunk) attention mask | token-causal and per-key masks only | `SequenceAttentionFeatures.chunkCausalLogitMask` with per-chunk lookback |
 | Attention with an arbitrary additive mask; GQA at sequence level | PDSL SDPA (key mask + causal flag), no GQA in sequence attention | `scaledDotProductAttention(q, k, v, mask)`, `groupedQueryHeads` |
-| LayerNorm as a computation; zero-centred LayerNorm | layer form only | `NormalizationLayerFeatures.layerNorm(input, weight, bias, eps)` (the 1p form is `cp(w).add(1.0)`) |
+| LayerNorm as a computation; zero-centred LayerNorm | layer form only | `NormalizationLayerFeatures.norm(input, size, groups, weight, bias, eps)`, the computation the norm layer applies; LayerNorm is one group over the last axis (the 1p form is `cp(w).add(1.0)`) |
 | SiLU / exact GELU as computations | layer form only | `ActivationFeatures.silu(CollectionProducer)`, `geluErf(CollectionProducer)` |
 | Chunk-wise staggered noise schedule | samplers take one scalar `t` per step | `ChunkDenoisingSchedule`, whose time grid is `DistributionShift.schedule` of the Flux shift with a squared spacing |
 | Denoiser layer, conditioning, embeddings | — | `org.almostrealism.ml.magi.Magi1Denoiser`, `Magi1Config` |
