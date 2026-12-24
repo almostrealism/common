@@ -654,7 +654,7 @@ that caused the wait, so the design also changes routing.
 - **Note (later plan).** The owner has since ruled that the FlowTree platform must not depend on
   the controller. [PLAN-20261224-flowtree-controller-separation.md](PLAN-20261224-flowtree-controller-separation.md)
   proposes the busy-aware relay as a platform fix (its A6 and M9) and questions peer-status
-  fields that only the controller reads (its M3 and B5 questions 2 and 12). Settle this item
+  fields that only the controller reads (its M3 and B5 questions 3 and 4). Settle this item
   against that plan before implementing either.
 - **Host admission.** A server joins the dispatchable pool only after a self-test: clone the
   primary repository read-only, then report the result. A host that fails it reports

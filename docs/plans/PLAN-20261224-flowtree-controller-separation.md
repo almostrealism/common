@@ -93,7 +93,10 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
    - Since #1445 merged, an agent may create the new modules and move `<dependency>`
      entries on a `structure/` branch.
    - The CI changes go on the companion branch `ci/flowtree-controller-module`. It merges
-     before step 2 and works with or without the new modules.
+     before step 2 and works with or without the new modules. It is open as #1515.
+   - One change only the owner can make comes before step 2: a locked policy detector
+     exempts three FlowTree files by path, and steps 2 and 3 move them (B1 "The locked
+     detector's path list").
 8. **The first pull request** (B1 "Step 0+1"):
    - Two build barriers. An Enforcer ban stops the runtime from gaining any banned
      artifact. A `PlatformIndependenceTest` stops platform classes from referencing job
@@ -103,7 +106,8 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
      - `JobCustody` into `io.flowtree.controller`;
      - the seven controller classes now in `io.flowtree.jobs` into `io.flowtree.controller`;
      - the worker-process protocol into `io.flowtree.node`;
-     - the records jobs read from `github`/`workstream` into a job-side package;
+     - the records jobs read from `github`/`workstream` into a job-side package, after
+       their own two controller-facing methods are taken out;
      - the javadoc-only controller import in `CodingAgentJobFactory` removed, and the job
        classes' javadoc links to `Workstream` and `FlowTreeController` reworded.
    - The reference check's allowlist has one edge left: `ServerLauncher` →
@@ -338,6 +342,9 @@ Jetty dependency leaves the runtime together with `airflow` at B1 step 3.
   depend on:
   - `jobs/BranchPullRequests` and `jobs/PullRequestDetector` use `github.PullRequest`,
     and `BranchPullRequests` also uses `github.ReviewThread`;
+  - those two records reach further into the controller themselves:
+    `PullRequest.slackLink()` uses `slack.SlackText`, and `ReviewThread.toFinding()` returns
+    `github.PullRequestEscalation.Finding`;
   - `jobs/ConversationCatchUp` uses `workstream.WorkstreamMailbox`;
   - `jobs/CodingAgentJobFactory.java:27` imports `workstream.Workstream`, for javadoc only;
   - fully qualified javadoc links, with no import, from `McpConfigBuilder`,
@@ -479,7 +486,8 @@ Pull requests older than #1465 were not rechecked, so whether each is still open
 confirmed before B4 is acted on. A further recheck found #1445 still open, and found that
 #1512 and #1513, opened later, change nothing under `flowtree/`. At the owner-decision
 revision (A0), #1445, #1444 and #1452 had merged and every other row was still open. #1514,
-opened later, is not a FlowTree pull request.
+opened later, is not a FlowTree pull request. #1515 is the companion CI change (B1); it
+changes nothing under `flowtree/`.
 
 ### #1466 in detail
 
@@ -771,10 +779,19 @@ branch the owner wants for it.
     `describeStatus` (`:998`); `RelayHandOffs.get` and `HandOff` (`node/RelayHandOffs.java:52,98`);
     `NodeStatusReport.heldJobs`, `hasFreeSlot` and `canRun` (`node/NodeStatusReport.java:185,194,206`).
   - Its test is different: `node/JobCustodyTest` calls the package-private
-    `NodeGroup.getRelayNode()` (`node/NodeGroup.java:1031`). The cases that test custody
-    decisions move with the class and build their state through the public API. The cases
-    that test the platform's own hand-off ledger and held-ids report stay in
-    `io.flowtree.node` as platform tests.
+    `NodeGroup.getRelayNode()` (`node/NodeGroup.java:1031`), and its `relay` helper calls
+    the package-private `Node.relayJobToPeer(Connection)`. The cases that test custody
+    decisions move with the class and build their state through the public API: a relayed
+    job is recorded with the public `RelayHandOffs.record`, reached through
+    `NodeGroup.getHandOffs()`. The cases that test the platform's own hand-off ledger and
+    held-ids report (`groupReportsEveryJobItHolds`, `peerStatusDiagnosticsCarryReportAge`)
+    stay in `io.flowtree.node` as platform tests, together with a case that keeps the
+    helper's assertion that `relayJobToPeer` succeeds and records the hand-off.
+  - The test fixture `node/LabeledTestJob` is package-private and becomes public, because
+    the moved cases use it from another package.
+  - `NodeGroup` and `RelayHandOffs` link to `JobCustody` in javadoc by its simple name,
+    which stops resolving as soon as the class leaves the package. Both are reworded in
+    this step.
   - Every assertion is kept. A test file that is split or moved is a rename, and an
     assertion that would be lost fails `test-integrity-check` (Pattern 2).
 - **(b) The seven controller classes in `io.flowtree.jobs` → `io.flowtree.controller`.**
@@ -785,7 +802,11 @@ branch the owner wants for it.
     `controller`). Two job classes link to them in javadoc only:
     `jobs/JobCompletionEvent.java:46,199` and `jobs/ShellCommandJob.java:111`. Those
     links are reworded in this pull request, not fully qualified: a qualified link would
-    break again when the jobs leave the runtime at step 3.
+    break again when the controller leaves the runtime at step 2. `workstream/Workstream`
+    links to `CompletionListenerFanout` by its old qualified name; that link is updated.
+  - Their tests move with them, including `jobs/CompletionListenerWakeUpSlackThreadTest`.
+    `jobs/TruncationCallSitesTest` calls the package-private
+    `CompletionListenerFanout.buildWakeUpPrompt`, so at least that case moves too.
 - **(c) The worker-process protocol → `io.flowtree.node`.**
   - `CodingAgentJobWorker` and `ContainerWorkerResult` become platform classes with
     platform names: a worker main and its result framing.
@@ -809,6 +830,10 @@ branch the owner wants for it.
       and registers through `META-INF/services`.
     - The legacy-format tests move to the job side with it. The platform tests keep the
       current format.
+    - Four of the current-format tests in `ContainerWorkerResultTest` also build a
+      `CodingAgentJobOutput` (one pins its wire encoding), and so do the worker's own test
+      and three cases of `DockerNodeTest`. They compile until step 3, which says what
+      happens to them.
   - The two launch scripts that run the worker class by name change in the same pull
     request: `flowtree/runtime/agent/entrypoint.sh:136-138` and
     `flowtree/runtime/agent/host/account-worker.sh:95-98`. So do the class-name mentions
@@ -821,7 +846,19 @@ branch the owner wants for it.
   - `github.PullRequest` and `github.ReviewThread` move. `WorkstreamMailbox.Message` is a
     record nested in the controller's `workstream.WorkstreamMailbox`, and
     `ConversationCatchUp` reads it through `WorkstreamMailbox.Message.fromJson`. It is
-    extracted into a top-level record rather than moved with its enclosing class.
+    extracted into a top-level record rather than moved with its enclosing class. Its
+    `provenance` component has the type `WorkstreamMailbox.Provenance`, another nested
+    record, which is extracted with it.
+  - **Two methods stay on the controller side.** Moved as they are, `PullRequest` and
+    `ReviewThread` would take controller references into the job package, so the
+    job-to-controller allowlist below would not be empty and step 2 would be a dependency
+    cycle. Each method has only controller callers, so it moves to the controller type that
+    needs it:
+    - `PullRequest.slackLink()` (uses `slack.SlackText`), called only by
+      `github.GitHubWebhookEvent`;
+    - `ReviewThread.toFinding()` (returns `github.PullRequestEscalation.Finding`), called
+      only by `github.ReviewThreadListing`. The natural home is a factory on `Finding`,
+      beside its existing `reviewComment`.
   - The controller classes that name these records import them from the job side, which
     is the allowed direction.
 - **(e) Javadoc links from job classes to controller classes are reworded.**
@@ -846,10 +883,26 @@ branch the owner wants for it.
   - The other fully qualified links in `io.flowtree.jobs` to controller packages are in
     `CompletionListenerFanout` (`workstream.ListenerCycleChecker`,
     `api.FlowTreeApiEndpoint`), which move (b) takes to the controller, so they stay valid.
+<!-- TODO(review): ConversationCatchUp also links to WorkstreamMailbox itself; reword both links and drop its import. -->
 - **(f)** Reword the javadoc links from platform classes to classes that moved:
-  `node/ColimaNode.java:25` and the `@see`/`{@link}` tags in `WorkerProcessNode`,
-  `DockerNode` and `AccountProcessLauncher`. Reword `fs/OutputServer.java:78`
-  (`CodingAgentJobOutput`) in platform terms as well.
+  `node/ColimaNode.java:25`, the `@see`/`{@link}` tags in `WorkerProcessNode` and
+  `DockerNode`, and the links to `JobCustody` in `NodeGroup` and `RelayHandOffs` (move (a)).
+  Update the `{@code CodingAgentJobWorker}` mentions in `AccountNode`,
+  `AccountProcessLauncher` and `DockerCliContainerLauncher`, which nothing checks. Reword
+  `fs/OutputServer.java:78` (`CodingAgentJobOutput`) in platform terms as well.
+
+**Checked by compiling.** A docs review applied the class moves of (a) to (d) to a scratch
+copy of the runtime's sources, adjusting only packages and imports, and compiled it:
+- With all moves made in one module, the main sources compile. No main class loses access to
+  a package-private member.
+- With the eight controller packages then removed, the only main-code errors left are the
+  ones (d) and (e) name (`slackLink`, `toFinding`, `WorkstreamMailbox.Message`, the
+  `Workstream` import) and links in javadoc.
+- With the job packages removed as well, and `ar-flowtree-agents` off the class path, the
+  only main-code errors left are `ServerLauncher`'s default factory, the working-directory
+  constant and the legacy result decoder, which (c) and step 3 handle, and links in javadoc.
+- The tests do not split as cleanly. Steps 2 and 3 list the ones that need work.
+- `ServiceLoader` registration, scripts and run-time behaviour were not exercised.
 
 **The barriers (B3 items 1 and 2) and their initial allowlists, recomputed for the tree
 after the moves:**
@@ -977,6 +1030,8 @@ So steps 2 and 3 are each made on a `structure/` branch by an agent. Their CI ed
 Preconditions:
 - Step 0+1 has merged.
 - `ci/flowtree-controller-module` has merged, with its step-2 part (below).
+- The locked detector accepts the new path of `SlackApiWorkstreamTest` (below, "The locked
+  detector's path list").
 - B5 question 1 (the deploy assets) is answered.
 
 **`pom.xml` edits, exactly:**
@@ -993,9 +1048,10 @@ Preconditions:
      - NanoHTTPD (the `api` handlers import it directly);
      - `junit` (test);
      - `ar-flowtree-runtime` with `<type>test-jar</type>` (test). The controller's tests
-       use the runtime's test fixtures: for example `controller/LostJobRecoveryTest`
-       calls `node/JobCustodyTest`'s `newGroup`, `connectPeer` and `queueJob`
-       (`flowtree/runtime/src/test/java/io/flowtree/controller/LostJobRecoveryTest.java:29,298-302`).
+       use the runtime's test fixtures: the custody tests moved by step 1(a), whose helpers
+       `controller/LostJobRecoveryTest` calls, use `test/HeaderOnlySocket` and
+       `node/LabeledTestJob`, and the moved job tests below use
+       `jobs/GitManagedJobSerializationTest`.
      The list is confirmed with `mvn dependency:analyze` on the step-2 tree, so every
      directly imported artifact is declared.
    - Plugin configuration: the `ban-gson-transitive` skip, moved from the runtime
@@ -1017,9 +1073,28 @@ Preconditions:
   step 1(b).
 - Their tests (`flowtree/runtime/src/test/java/io/flowtree/{api,controller,slack,workstream,channel,submission,tracker,github}`)
   and the custody-decision tests split off in step 1(a).
+- **Tests in `io.flowtree.jobs` that use controller classes.** They no longer compile in the
+  runtime once the controller leaves it:
+  - `CodingAgentJobControlDefaultsTest`, `CodingAgentJobPermissionBypassWireTest` and
+    `WorkstreamDefaultUseTmuxFallbackTest` (`Workstream`);
+  - `CodingAgentJobMixedPhaseConfigTest` (`PhaseConfigResolver`);
+  - `TruncationCallSitesTest` (`JobStatsStore`, `SlackText`, `Workstream`);
+  - `QuotedCiOutputBlockTest` (`PromptTestInstructionLinter`) and two cases of
+    `CodingAgentJobBlockedExitTest` (`BlockReportRegistry`).
+
+  Each moves to the controller module's test tree, whole or only the cases that need the
+  controller. They keep the package `io.flowtree.jobs` there, because some call
+  package-private job methods (for example `CodingAgentJob.resolveRunner`).
+- **Tests that read controller sources by path.** `McpToolDiscoveryTest.locateModuleSource`
+  looks under `flowtree/runtime`, and `WorkstreamConfigSchemaAlignmentTest` names
+  `flowtree/runtime/src/main/java/io/flowtree/{api,submission}/…`. Both assert that the file
+  is found, so they fail rather than skip. Their locators look in the controller module.
 - The controller's resources in `flowtree/runtime/src/main/resources`
-  (`workstreams-example.yaml`, `slack-app-manifest.json`, `slack-tokens-example.json`),
-  each confirmed by its reader before it moves.
+  (`workstreams-example.yaml`, `slack-app-manifest.json`, `slack-tokens-example.json` with
+  the `.gitignore` that covers its filled-in copy, `signalwire-example.properties`), each
+  confirmed by its reader before it moves. `SlackIntegrationTest` reads the manifest from
+  the class path. The documents and comments that give the examples' paths are found with
+  `git grep 'runtime/src/main/resources'`.
 - The barrier gains a fifth check: no class of those eight packages may exist in the
   runtime module. Without it, a pull request still open at this point could add a new
   file under the runtime's old `controller` directory that references only platform
@@ -1033,9 +1108,15 @@ Preconditions:
 - The main class keeps its name (`io.flowtree.controller.FlowTreeController`), because
   the packages move unchanged.
 - Documentation: the module graph and critical facts in `.github/CLAUDE.md`; the module
-  map in the root `CLAUDE.md`; `flowtree/CLAUDE.md` "Where things live"; the `CI_RUN`
-  audit list and "What the `test-flowtree` job covers" in `docs/ci/analysis-jobs.md`;
-  and the B3 item 4 passages that describe the moved code.
+  map in the root `CLAUDE.md`; `flowtree/CLAUDE.md` "Where things live"; and the B3 item 4
+  passages that describe the moved code. `docs/ci/analysis-jobs.md` needs no edit once the
+  companion has merged, because its audit list is derived too.
+- Documents that give the path of a moved source file. `git grep 'runtime/src/main/java'`
+  lists them; the main one is the table in `flowtree/README.md`.
+- `docs/mcp/server.py`: its `flowtree` module points only at `flowtree/runtime`, and its
+  `STANDALONE_MD_ROOTS` list (kept in step by hand with the one in
+  `tools/mcp/common/docs_retriever.py`) names only the runtime's documents. The controller
+  module's README is added to both lists, or documentation search will not find it.
 - The deploy assets move only if B5 question 1 says so. The files that name them are
   listed under question 1.
 
@@ -1056,6 +1137,8 @@ Preconditions:
 Preconditions:
 - Step 2 has merged.
 - `ci/flowtree-controller-module`'s step-3 part has merged.
+- The locked detector accepts the new paths of `OrganizationalPlacementRule` and its test
+  ("The locked detector's path list").
 - B5 question 2 (the Jython CLI) is answered.
 
 **`pom.xml` edits, exactly:**
@@ -1069,20 +1152,38 @@ Preconditions:
      - `jetty-server`, moved from `flowtree/runtime/pom.xml:111`. Its only importer is
        `airflow/AirflowJobFactory` (A1);
      - `junit` (test);
-     - `ar-flowtree-runtime` `test-jar` (test).
+     - `ar-flowtree-runtime` `test-jar` (test), only if the cases moved out of platform
+       tests (below) need its fixtures. Today's job tests need none.
      Confirmed with `mvn dependency:analyze`, as in step 2.
 3. `flowtree/runtime/pom.xml`:
    - Remove `ar-flowtree-agents` (`:33`) and `jetty-server`.
    - Remove `ar-flowtree-python` (`:39`) unless B5 question 2 keeps the CLI's Jython
      feature in the runtime.
    - Add the removed artifacts to the dependency ban (plugin configuration).
-4. `flowtree/controller/pom.xml`: add `ar-flowtree-jobs`.
+4. `flowtree/controller/pom.xml`: add `ar-flowtree-jobs`, and its `test-jar` (test) for the
+   job test helpers that step 2 took from the runtime's. `flowtree/jobs/pom.xml` gets the
+   same `maven-jar-plugin` execution as the runtime.
 
 **Code moves:**
 - `io.flowtree.jobs` (the runtime's part), `io.flowtree.git`, `airflow`,
   `CodingAgentClient`, `Manager`, `test/SubmitJobMain`, the step-1(c) legacy
   result-line decoder and its `META-INF/services` entry, and the job tests. The job tests
   include `jobs/AgentJobEndToEndTest`, which the CI fault catalogue runs (below).
+- The job resources: `io/flowtree/jobs/hpc-design-rules.md`, which
+  `HpcDesignRuleCatalogue` loads from its own package, and the test fixtures in
+  `io/flowtree/jobs/hpc-calibration/`.
+- **Platform tests that use job classes.** They do not compile in the runtime without the
+  jobs:
+  - `fs/OutputServerTest`, `node/DockerNodeTest`, and the tests of the worker and its result
+    framing (`CodingAgentJobOutput`);
+  - `test/ServerTest` (`ExternalProcessJob`), and `CodingAgentClientTest`, which moves with
+    its class.
+
+  The cases about a coding-agent type (the wire encoding of `CodingAgentJobOutput`, for
+  example) move to `flowtree/jobs`. The cases about platform behaviour stay and use a
+  neutral test job or output, with every assertion kept.
+- `McpToolClassificationParityTest` reads `McpConfigBuilder` by its `flowtree/runtime` path;
+  its locator changes.
 - `ServerLauncher` stops naming `AirflowJobFactory`. A one-argument start becomes the
   same as `-p` (no factory). The three fleet launch scripts that start a Server with one
   argument now pass the factory class explicitly, so the fleet's behaviour does not
@@ -1136,7 +1237,31 @@ finds `AgentJobEndToEndTest` in `flowtree/jobs`.
 - The documentation and instructions (B3 item 4) are rewritten in the same pull request
   as each move they describe, and in full at step 2.
 
+#### The locked detector's path list
+
+`PlanningDocumentReferenceDetector` (`engine/utils`) fails the code-policy check when a Java
+source contains the path of the plans directory. It exempts a few files by their full path,
+and three of those are files this plan moves:
+
+| File | Path exempted today | Moves at |
+|---|---|---|
+| `SlackApiWorkstreamTest` | `flowtree/runtime/src/test/java/io/flowtree/slack/` | step 2, to `flowtree/controller` |
+| `OrganizationalPlacementRule` | `flowtree/runtime/src/main/java/io/flowtree/jobs/` | step 3, to `flowtree/jobs` |
+| `OrganizationalPlacementRulePromptTest` | `flowtree/runtime/src/test/java/io/flowtree/jobs/` | step 3, to `flowtree/jobs` |
+
+- At its new path each file is a violation, so steps 2 and 3 fail as soon as they move it.
+- No agent can fix this. The detector is one of the protected files of
+  `test-integrity-check`, and neither a `structure/` nor a `ci/` branch lifts that lock.
+  Rewriting the three files to hide the path from the detector would be circumvention.
+- **What it needs:** one small pull request by the owner, run with the workflow's
+  `override_integrity_checks` input, that adds the three new paths beside the old ones. It is
+  correct before and after each move, so it can merge at any time before step 2. The old
+  entries can be dropped in any later change to the detector.
+
 #### The companion `ci/flowtree-controller-module` change
+
+It is open as #1515. Items 1, 2, 4 and 5 below are in it; item 3 is not, because question 1 is
+unanswered.
 
 Steps 2 and 3 need CI changes. A `structure/` branch may not make them (CI-file lock), and
 the `ci/` branch may not make the pom edits (pom-structure lock), so they are separate
@@ -1156,8 +1281,15 @@ merges.
        breaks master until step 2 merges.
      - A list that leaves it out stops running the controller's tests the moment step 2
        moves them out of the runtime, and nothing turns red.
+     - In #1515 this is `tools/ci/flowtree-modules.py`. It fails if one of today's six
+       modules leaves the reactor, or if a `flowtree/*/pom.xml` exists that the root pom does
+       not list.
+     - #1515 also adds a step that requires a clean Surefire report for
+       `PlatformIndependenceTest` as soon as a class of that name exists: at least one case,
+       none skipped or failed. Step 0+1 must therefore use exactly that name, and a barrier
+       test added later under another name needs a `ci/` change to be covered.
   2. `docs/ci/analysis-jobs.md` describes the derived list. The `CI_RUN` audit snippet
-     there (`:348-358`) is updated by each step with its module.
+     there derives its FlowTree entries from the same script, so the steps do not edit it.
   3. Only if B5 question 1 moves the deploy assets in step 2:
      - `deploy.yaml`'s `COMPOSE_FILE` (`:217`, `:276`) and its `docker compose -f`
        (`:259`) use whichever of the old and new compose paths exists;
@@ -1170,16 +1302,17 @@ merges.
        (`:250`, `:281`, `:299-302`).
      - `check-seam.sh:35` names `flowtree/runtime/src/test/java/io/flowtree/jobs/AgentJobEndToEndTest.java`.
      - Both instead find the module and the file by locating the test class under
-       `*/src/test/java`. `module=` becomes optional.
-  5. Nothing else. The derived list of item 1 already includes `flowtree/jobs`, and the
-     agent-isolation path list (`analysis.yaml:560-567`) names `DockerNode` and
-     `DockerCliContainerLauncher`, which stay in the runtime (B2, worker Node kinds).
+       `*/src/test/java`. `module=` is no longer needed (#1515 removes it).
+  5. Nothing else is required. The derived list of item 1 already includes `flowtree/jobs`,
+     and the agent-isolation path list (`analysis.yaml:560-567`) names `DockerNode` and
+     `DockerCliContainerLauncher`, which stay in the runtime (B2, worker Node kinds). #1515
+     still matches those two by file name in any FlowTree module, which is harmless.
 - Items 1-5 can be one pull request merged before step 2, or items 4-5 can follow before
   step 3. In either case each part merges before the step that needs it.
 
 **Order:**
 1. Step 0+1. It has no CI dependency.
-2. The companion, items 1-3.
+2. The companion, items 1-3, and the owner's detector change (above), in either order.
 3. Step 2.
 4. The companion, items 4-5, if not already merged.
 5. Step 3.
@@ -1531,6 +1664,9 @@ given for each.
        `git grep -e 'flowtree/runtime/controller' -e 'start-controller'` lists them.
    - If they stay, step 2 is a Java-and-pom move, and the controller module's deploy
      files live in the runtime's directory for a while.
+
+   Not a question but an action only the owner can take, also needed before step 2: the
+   detector change in B1 "The locked detector's path list".
 
 **Blocking step 3:**
 
