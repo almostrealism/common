@@ -83,7 +83,9 @@ public class GptOssCheckpoint implements WeightGroup, Setup, Destroyable {
 	 * @param published the checkpoint as published
 	 * @param config    the configuration whose layers and experts the checkpoint holds
 	 * @throws IllegalArgumentException if an expert tensor of a layer is missing, or its shape is
-	 *                                  not the published one for {@code config}
+	 *                                  not the published one for {@code config}, or the published
+	 *                                  checkpoint already holds a name of an expert member; the
+	 *                                  decoded tensors allocated so far are released first
 	 */
 	public GptOssCheckpoint(StateDictionary published, GptOssConfig config) {
 		this.config = config;
@@ -115,12 +117,12 @@ public class GptOssCheckpoint implements WeightGroup, Setup, Destroyable {
 					removed.add(name + "_bias");
 				}
 			}
+
+			this.weights = published.restructured(removed, added);
 		} catch (RuntimeException e) {
 			destroy();
 			throw e;
 		}
-
-		this.weights = published.restructured(removed, added);
 	}
 
 	/**

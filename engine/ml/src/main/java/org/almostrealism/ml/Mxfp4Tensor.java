@@ -21,6 +21,8 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.stream.IntStream;
+
 /**
  * A tensor stored in the MXFP4 format of the Open Compute Project Microscaling (MX) specification,
  * as published checkpoints of mixture-of-experts models (gpt-oss) store their expert weights.
@@ -56,6 +58,14 @@ public class Mxfp4Tensor implements CollectionFeatures {
 			0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
 			-0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0
 	};
+
+	/**
+	 * The factor of each scale byte, {@code 2^(e - 127)} by {@code e}. A table rather than a
+	 * device {@code pow}, which is not exact in single precision, keeps every decoded value the
+	 * exact power-of-two multiple of its code that the format defines.
+	 */
+	private static final double[] SCALE_VALUES = IntStream.range(0, 256)
+			.mapToDouble(e -> Math.scalb(1.0, e - SCALE_BIAS)).toArray();
 
 	/** The packed values, {@code [..., groups, 16]} byte values. */
 	private final PackedCollection blocks;
@@ -124,7 +134,8 @@ public class Mxfp4Tensor implements CollectionFeatures {
 		CollectionProducer magnitudes = rows(shape(values, 1),
 				c(shape(FP4_VALUES.length, 1), FP4_VALUES), codes).reshape(shape(count, BLOCK_SIZE));
 
-		CollectionProducer factors = pow(c(2.0), cp(scales).reshape(shape(count)).subtract(SCALE_BIAS));
+		CollectionProducer factors = rows(shape(count, 1),
+				c(shape(SCALE_VALUES.length, 1), SCALE_VALUES), cp(scales).reshape(shape(count, 1)));
 		CollectionProducer blockFactors = repeat(BLOCK_SIZE, factors.reshape(shape(count, 1)).traverse(1))
 				.reshape(shape(count, BLOCK_SIZE));
 		return magnitudes.multiply(blockFactors).reshape(getShape());

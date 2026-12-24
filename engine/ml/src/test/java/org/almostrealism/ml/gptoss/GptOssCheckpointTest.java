@@ -168,6 +168,25 @@ public class GptOssCheckpointTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A published checkpoint that already holds a name the checkpoint would give an expert member
+	 * is rejected by that name rather than having the published tensor silently replaced.
+	 */
+	@Test(timeout = 60000)
+	public void collidingExpertMemberIsRejected() {
+		GptOssConfig config = smallConfig();
+		GptOssSyntheticCheckpoint synthetic = new GptOssSyntheticCheckpoint(config, 14);
+		String name = "model.layers.0.mlp.experts.2.down_proj.bias";
+		synthetic.put(name, synthetic.zero(config.dim));
+
+		try (StateDictionary published = synthetic.toStateDictionary()) {
+			new GptOssCheckpoint(published, config).destroy();
+			Assert.fail("a published " + name + " was replaced by the decoded expert");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(name));
+		}
+	}
+
 	/** The published gpt-oss-20b configuration is read field by field. */
 	@Test(timeout = 60000)
 	public void publishedConfigurationIsRead() throws Exception {
