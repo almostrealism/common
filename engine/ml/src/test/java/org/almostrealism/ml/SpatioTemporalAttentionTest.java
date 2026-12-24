@@ -19,6 +19,7 @@ package org.almostrealism.ml;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -191,6 +192,107 @@ public class SpatioTemporalAttentionTest extends TestSuiteBase implements Sequen
 				}
 			}
 			assertTrue("second chunk of head " + h + " sees its own keys", secondChunk > 1e-3);
+		}
+	}
+
+	/**
+	 * With a single axis the table is that axis's block alone, without a concatenation: 4
+	 * positions with coordinate {@code (i - 1) * 0.5} and the bands 2 and 3 give
+	 * {@code angles[i, b] = (i - 1) * 0.5 * band[b]}.
+	 */
+	@Test(timeout = 60000)
+	public void singleAxisAngles() {
+		PackedCollection angles = axialRotaryAngles(new int[] { 4 }, new double[] { 1 },
+				new double[] { 0.5 }, cp(pack(2.0, 3.0))).evaluate();
+		assertEquals(4, angles.getShape().length(0));
+		assertEquals(2, angles.getShape().length(1));
+
+		double[] band = { 2.0, 3.0 };
+		for (int i = 0; i < 4; i++) {
+			for (int b = 0; b < 2; b++) {
+				assertEquals("position " + i + " band " + b, (i - 1) * 0.5 * band[b],
+						angles.toDouble(i * 2 + b), 1e-6);
+			}
+		}
+	}
+
+	/**
+	 * Per-axis arrays of different lengths, no axes at all, or an empty axis are rejected before
+	 * any computation is built.
+	 */
+	@Test(timeout = 60000)
+	public void axialAnglesRejectMalformedGrids() {
+		CollectionProducer bands = cp(pack(1.0));
+		Assert.assertThrows("no axes", IllegalArgumentException.class, () ->
+				axialRotaryAngles(new int[0], new double[0], new double[0], bands));
+		Assert.assertThrows("missing origin", IllegalArgumentException.class, () ->
+				axialRotaryAngles(new int[] { 2, 2 }, new double[] { 0 }, new double[] { 1, 1 }, bands));
+		Assert.assertThrows("missing scale", IllegalArgumentException.class, () ->
+				axialRotaryAngles(new int[] { 2, 2 }, new double[] { 0, 0 }, new double[] { 1 }, bands));
+		Assert.assertThrows("empty axis", IllegalArgumentException.class, () ->
+				axialRotaryAngles(new int[] { 2, 0 }, new double[] { 0, 0 }, new double[] { 1, 1 }, bands));
+	}
+
+	/**
+	 * Logits that are not 4-dimensional, chunks of no tokens, and query or key extents that are
+	 * not whole chunks are rejected.
+	 */
+	@Test(timeout = 60000)
+	public void chunkMaskRejectsPartialChunks() {
+		Assert.assertThrows("2-d logits", IllegalArgumentException.class, () -> chunkCausalLogitMask(shape(6, 8), 2, 0, null));
+		Assert.assertThrows("empty chunks", IllegalArgumentException.class, () -> chunkCausalLogitMask(shape(1, 1, 6, 8), 0, 1, null));
+		Assert.assertThrows("partial query chunk", IllegalArgumentException.class, () -> chunkCausalLogitMask(shape(1, 1, 5, 8), 2, 0, null));
+		Assert.assertThrows("partial key chunk", IllegalArgumentException.class, () -> chunkCausalLogitMask(shape(1, 1, 6, 7), 2, 0, null));
+	}
+
+	/**
+	 * Query heads that are not a multiple of the groups are rejected, and as many query heads as
+	 * groups return the grouped heads unchanged.
+	 */
+	@Test(timeout = 60000)
+	public void groupedHeadsValidateAndPassThrough() {
+		CollectionProducer grouped = cp(new PackedCollection(shape(1, 2, 3, 4)).randnFill());
+		Assert.assertThrows("3 heads over 2 groups", IllegalArgumentException.class, () -> groupedQueryHeads(grouped, 3));
+		assertTrue("one head per group is the grouped heads", grouped == groupedQueryHeads(grouped, 2));
+	}
+
+	/**
+	 * Splitting {@code (rows, heads, d)} into heads places element {@code (r, h, i)} at
+	 * {@code (0, h, r, i)}, and merging back gives {@code (rows, heads * d)} with the original
+	 * values in their original order.
+	 */
+	@Test(timeout = 60000)
+	public void attentionHeadsAndRowsAreInverse() {
+		int rows = 3;
+		int heads = 2;
+		int d = 4;
+		PackedCollection input = new PackedCollection(shape(rows, heads, d)).randnFill();
+
+		PackedCollection split = attentionHeads(cp(input)).evaluate();
+		assertEquals(4, split.getShape().getDimensions());
+		assertEquals(1, split.getShape().length(0));
+		assertEquals(heads, split.getShape().length(1));
+		assertEquals(rows, split.getShape().length(2));
+		assertEquals(d, split.getShape().length(3));
+
+		double[] original = input.toArray();
+		double[] byHead = split.toArray();
+		for (int r = 0; r < rows; r++) {
+			for (int h = 0; h < heads; h++) {
+				for (int i = 0; i < d; i++) {
+					assertEquals("row " + r + " head " + h + " element " + i,
+							original[(r * heads + h) * d + i], byHead[(h * rows + r) * d + i], 0.0);
+				}
+			}
+		}
+
+		PackedCollection merged = attentionRows(attentionHeads(cp(input))).evaluate();
+		assertEquals(2, merged.getShape().getDimensions());
+		assertEquals(rows, merged.getShape().length(0));
+		assertEquals(heads * d, merged.getShape().length(1));
+		double[] restored = merged.toArray();
+		for (int i = 0; i < original.length; i++) {
+			assertEquals("element " + i, original[i], restored[i], 0.0);
 		}
 	}
 }
