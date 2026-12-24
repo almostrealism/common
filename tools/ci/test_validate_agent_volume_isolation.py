@@ -159,14 +159,15 @@ def test_shared_undefined_variable_is_flagged():
     assert any("share a volume source" in m for m in violations)
 
 
-# --- Env interpolation with a default resolves to the default. ---
-# TODO(review): a set FOO or T now overrides the default; clear them with monkeypatch.delenv.
+# --- Env interpolation with a default resolves to the default when unset. ---
 
-def test_resolve_env_uses_default():
+def test_resolve_env_uses_default(monkeypatch):
+    monkeypatch.delenv("FOO", raising=False)
     assert v.resolve_env("${FOO:-/x}/agent-1") == "/x/agent-1"
 
 
-def test_resolve_env_distinct_suffixes_do_not_overlap():
+def test_resolve_env_distinct_suffixes_do_not_overlap(monkeypatch):
+    monkeypatch.delenv("T", raising=False)
     a = v.resolve_env("${T:-/d}/agent-1")
     b = v.resolve_env("${T:-/d}/agent-2")
     assert not v.paths_overlap(a, b)
