@@ -290,7 +290,8 @@ public class AudioGenerator extends ConditionalAudioSystem {
 	 * <p>
 	 * If position is null, performs pure generation from noise.
 	 * If position is provided, performs sample-based generation by interpolating
-	 * samples (which must be added via addAudio() or addFeatures() first).
+	 * samples (which must be added via addAudio() or addFeatures() first). The composed start
+	 * latent is made here and released once the audio is evaluated; the pipeline never owns it.
 	 *
 	 * @param position PackedCollection representing the position in latent space [composerDim], or null for pure generation
 	 * @param tokenIds Tokenized prompt for conditioning
@@ -298,6 +299,7 @@ public class AudioGenerator extends ConditionalAudioSystem {
 	 * @return Generated audio as WaveData
 	 */
 	public WaveData generateAudio(PackedCollection position, long[] tokenIds, long seed) {
+		PackedCollection composed = null;
 		try {
 			if (position == null) {
 				log("Generating audio with seed " + seed +
@@ -311,8 +313,8 @@ public class AudioGenerator extends ConditionalAudioSystem {
 			// reports the batched latent shape its sampler and model expect.
 			PackedCollection interpolatedLatent = null;
 			if (position != null) {
-				interpolatedLatent = composer.getInterpolatedLatent(cp(position)).evaluate()
-						.reshape(generator.getLatentShape());
+				composed = composer.getInterpolatedLatent(cp(position)).evaluate();
+				interpolatedLatent = composed.reshape(generator.getLatentShape());
 			}
 
 			// Conditioning, diffusion and decoding are the pipeline's - NO LOOP HERE
@@ -321,6 +323,7 @@ public class AudioGenerator extends ConditionalAudioSystem {
 					: generator.generateFrom(seed, tokenIds, getAudioDuration(), strength, interpolatedLatent);
 			return new WaveData(audio.evaluate(), (int) Math.round(generator.getSampleRate()));
 		} finally {
+			if (composed != null) composed.destroy();
 			if (progressMonitor != null) {
 				progressMonitor.accept(1.0);
 			}

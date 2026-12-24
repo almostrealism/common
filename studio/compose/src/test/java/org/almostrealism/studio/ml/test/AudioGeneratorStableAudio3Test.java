@@ -20,8 +20,12 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.NormalizationType;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
+import org.almostrealism.ml.audio.AudioDiffusionPipeline;
 import org.almostrealism.ml.audio.ConditioningMode;
+import org.almostrealism.ml.audio.DiffusionModel;
+import org.almostrealism.ml.audio.DiffusionSampler;
 import org.almostrealism.ml.audio.DiffusionTransformerConfig;
 import org.almostrealism.ml.audio.SAMEAutoEncoder;
 import org.almostrealism.ml.audio.StableAudio3;
@@ -148,6 +152,39 @@ public class AudioGeneratorStableAudio3Test extends TestSuiteBase {
 	}
 
 	/**
+	 * The start latent the generator composes for a blend belongs to the generator, not to the
+	 * pipeline, which neither modifies nor releases it: it is released once the audio is
+	 * evaluated, while generating from noise hands the pipeline no start latent at all.
+	 */
+	@Test(timeout = 300000)
+	public void releasesTheComposedStartLatent() {
+		SAMEAutoEncoder autoencoder = new SAMEAutoEncoderTestFixture().quietAutoEncoder(LATENT, new Random(47));
+		StableAudio3 model = model(autoencoder);
+		RecordingPipeline pipeline = new RecordingPipeline(model);
+		CompiledModelAutoEncoder encoder = CompiledModelAutoEncoder.encoderOnly(autoencoder, 1,
+				model.getAudioLength(), SAMPLE_RATE, MAX_SECONDS);
+		AudioGenerator generator = new AudioGenerator(null, pipeline, encoder, COMPOSER_DIM, 3L);
+		TraversalPolicy unbatched = model.getLatentShape().subset(1);
+		try {
+			generator.setAudioDurationSeconds(SECONDS);
+			generator.generateAudio(null, PROMPT, 17L);
+			assertTrue("generating from noise passes no start latent", pipeline.start == null);
+
+			generator.getComposer().addSource(cp(encode(encoder, 53).reshape(unbatched)), cp(pack(1.0, 0.0)));
+			generator.getComposer().addSource(cp(encode(encoder, 59).reshape(unbatched)), cp(pack(0.0, 1.0)));
+			generator.setStrength(0.5);
+
+			WaveData blended = generator.generateAudio(pack(0.25, 0.75), PROMPT, 17L);
+			assertTrue("a blend passes the composed start latent", pipeline.start != null);
+			assertEquals(model.getLatentShape(), pipeline.start.getShape());
+			assertTrue("the composed start latent is released", pipeline.start.isDestroyed());
+			assertFalse("the audio outlives the start latent", blended.getData().isDestroyed());
+		} finally {
+			generator.destroy();
+		}
+	}
+
+	/**
 	 * Asserts that two clips are the same audio, sample for sample, and that the comparison is
 	 * meaningful: the clip has the requested length, is not silent, and is not saturated at the
 	 * generator's clamp, where unequal latents would decode to equal samples.
@@ -221,6 +258,55 @@ public class AudioGeneratorStableAudio3Test extends TestSuiteBase {
 
 		return new StableAudio3(config, null, new FixedConditioner(), autoencoder,
 				SAMPLE_RATE, MAX_SECONDS, HEADROOM).setSteps(2).setVerbose(false);
+	}
+
+	/**
+	 * A pipeline that delegates to a model and records the start latent of its latest generation.
+	 */
+	private static class RecordingPipeline implements AudioDiffusionPipeline {
+		/** The model every call is delegated to. */
+		private final AudioDiffusionPipeline model;
+
+		/** The start latent of the latest generation, or {@code null} after a generation from noise. */
+		private PackedCollection start;
+
+		/**
+		 * Creates a pipeline delegating to the given model.
+		 *
+		 * @param model the model
+		 */
+		RecordingPipeline(AudioDiffusionPipeline model) { this.model = model; }
+
+		@Override
+		public double getSampleRate() { return model.getSampleRate(); }
+
+		@Override
+		public TraversalPolicy getLatentShape() { return model.getLatentShape(); }
+
+		@Override
+		public AudioAttentionConditioner getConditioner() { return model.getConditioner(); }
+
+		@Override
+		public DiffusionModel getDiffusionModel() { return model.getDiffusionModel(); }
+
+		@Override
+		public DiffusionSampler getSampler() { return model.getSampler(); }
+
+		@Override
+		public CollectionProducer generate(long seed, long[] prompt, double seconds) {
+			start = null;
+			return model.generate(seed, prompt, seconds);
+		}
+
+		@Override
+		public CollectionProducer generateFrom(long seed, long[] prompt, double seconds,
+											   double strength, PackedCollection startLatent) {
+			start = startLatent;
+			return model.generateFrom(seed, prompt, seconds, strength, startLatent);
+		}
+
+		@Override
+		public void destroy() { model.destroy(); }
 	}
 
 	/**
