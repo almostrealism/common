@@ -61,19 +61,23 @@ when renaming it) read `AudioFileType.supportedExtensions()` or
 
 **WAV.** `WavFile` reads three `fmt ` format codes: integer PCM (1), IEEE float
 (3; 32- and 64-bit samples), and `WAVE_FORMAT_EXTENSIBLE` (0xFFFE). An extensible
-header's 22-byte extension supplies the valid bits per sample, the channel mask
-(`WavFile.getChannelMask()`) and a sub-format GUID, which must be the standard PCM
+header's 22-byte extension supplies the valid bits per sample (zero leaves them
+unspecified, and the whole container is taken as valid), the channel mask
+(`WavFile.getChannelMask()`, metadata only: channels are decoded in file order) and a sub-format GUID, which must be the standard PCM
 or IEEE-float `KSDATAFORMAT_SUBTYPE`; its bits-per-sample field is the container
 width, so 24 valid bits in a 32-bit container read as 24-bit PCM does. Integer
 samples are scaled by their container's range as above; float samples are stored
 normalised and are read unscaled, so a float sample of `k / 2^15` decodes to the
 same value as a 16-bit sample of `k`. Float samples are only available through the
-normalised `readFrames` overloads; the integer ones refuse them. Every other
+normalised `readFrames` overloads; the integer ones refuse them, and return
+integer samples as stored, so a sample narrower than its container keeps its
+`WavFile.getPaddingBits()` zero low bits. Every other
 format code or sub-format (ADPCM, µ-law, ...) is reported as unreadable. A format
-chunk too short for what it declares, valid bits wider than the container, a float
-width other than 32 or 64 bits, a block align that disagrees with the channels and
-container, or a data chunk longer than the bytes left in the file fails with an
-`IOException` before any sample memory is allocated.
+chunk too short for what it declares, valid bits wider than the container, a
+container wider than 64 bits, a float width other than 32 or 64 bits, a block align
+that disagrees with the channels and container, or a data chunk longer than the
+bytes left in the file fails with an `IOException` before any sample memory is
+allocated.
 
 **AIFF / AIFF-C.** `COMM` gives the header; `SSND` the samples. AIFF-C is read for
 the compression types that store plain samples: `NONE`/`twos` (big-endian),

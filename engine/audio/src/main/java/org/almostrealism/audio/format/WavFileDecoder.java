@@ -27,8 +27,8 @@ import java.nio.FloatBuffer;
 /**
  * Reads RIFF/WAVE files with {@link WavFile}. The header is the WAVE
  * {@code fmt }/{@code data} header, and decoding reads frames straight into the
- * staging buffer with {@link WavFile}'s own normalisation, so WAV loading is
- * exactly what it was before other formats were added.
+ * staging buffer with {@link WavFile}'s own normalisation, which covers integer
+ * PCM, IEEE float and extensible headers wrapping either.
  */
 final class WavFileDecoder implements AudioFileDecoder {
 	@Override

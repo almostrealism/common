@@ -23,19 +23,22 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 
 /**
- * The sample layout a WAV file's {@code fmt } chunk declares: channel count, sample
- * rate, block align, container and valid bits per sample, whether samples are IEEE
- * floating point, and the channel mask of an extensible header.
+ * The sample layout of a WAV file, as its {@code fmt } chunk declares it: channel count,
+ * sample rate, block align, container and valid bits per sample, whether samples are IEEE
+ * floating point, and the channel mask of an extensible header. {@link WavFile} holds one
+ * for the file it is reading or writing and keeps no copy of these values itself.
  *
- * <p>Three format codes are accepted: integer PCM (1), IEEE float (3), and
+ * <p>When reading, three format codes are accepted: integer PCM (1), IEEE float (3), and
  * {@code WAVE_FORMAT_EXTENSIBLE} (0xFFFE), whose 22-byte extension supplies the
  * valid bits per sample, the channel mask and a sub-format GUID that must be the
  * standard PCM or IEEE-float {@code KSDATAFORMAT_SUBTYPE}. For an extensible header
  * the bits-per-sample field is the container width and the valid bits may be fewer
  * (24 valid bits in a 32-bit container); the samples are left-justified in their
- * container as plain PCM narrower than its bytes is. Float samples must be 32 or 64
- * bits with every bit valid. Any other code or sub-format, a chunk shorter than what
- * it declares, or sizes that disagree with each other is an {@link IOException}.</p>
+ * container as plain PCM narrower than its bytes is. An extensible header that declares
+ * zero valid bits leaves them unspecified, and every bit of the container is taken as
+ * valid. A container is at most 64 bits wide, however few of its bits are valid. Float samples must be 32 or 64 bits with
+ * every bit valid. Any other code or sub-format, a chunk shorter than what it
+ * declares, or sizes that disagree with each other is an {@link IOException}.</p>
  */
 final class WavFormat {
 	/** Format code of integer PCM samples. */
@@ -68,13 +71,30 @@ final class WavFormat {
 	private final boolean floatingPoint;
 	/** The speaker positions of an extensible header's channels, or 0. */
 	private final long channelMask;
-	/** The number of chunk bytes read to parse this format. */
-	private final int bytesRead;
+
+	/**
+	 * Creates the layout of plain integer PCM samples stored in the fewest whole bytes
+	 * that hold them, which is the layout {@link WavFile} writes.
+	 *
+	 * @param channels   the number of channels
+	 * @param sampleRate the sample rate in Hz
+	 * @param validBits  the number of significant bits in each sample
+	 */
+	WavFormat(int channels, long sampleRate, int validBits) {
+		this.channels = channels;
+		this.sampleRate = sampleRate;
+		this.validBits = validBits;
+		this.bytesPerSample = (validBits + 7) / 8;
+		this.blockAlign = bytesPerSample * channels;
+		this.floatingPoint = false;
+		this.channelMask = 0;
+	}
 
 	/**
 	 * Reads a {@code fmt } chunk body of {@code chunkSize} bytes from {@code stream},
-	 * consuming at most {@link #EXTENSIBLE_SIZE} bytes whatever the declared size; the
-	 * caller skips the rest of the chunk.
+	 * leaving the stream at the end of the body. At most {@link #EXTENSIBLE_SIZE} bytes
+	 * are held in memory whatever the declared size. The pad byte that follows an
+	 * odd-sized chunk is not part of its body and is not consumed.
 	 *
 	 * @param stream    the stream, positioned at the start of the chunk body
 	 * @param chunkSize the size the chunk header declares
@@ -142,8 +162,8 @@ final class WavFormat {
 		validBits = valid;
 		channelMask = mask;
 		bytesPerSample = (containerBits + 7) / 8;
-		bytesRead = wanted;
 		validate(containerBits);
+		stream.skipNBytes(chunkSize - wanted);
 	}
 
 	/**
@@ -158,13 +178,17 @@ final class WavFormat {
 
 		if (floatingPoint) {
 			if ((containerBits != 32 && containerBits != 64) || validBits != containerBits) {
-				throw new IOException("IEEE floating-point samples of " + validBits + " valid bits in "
-						+ containerBits + " are not supported; only 32- and 64-bit floats are");
+				throw new IOException("IEEE floating-point samples of " + validBits + " valid bits in a "
+						+ containerBits + "-bit container are not supported; only 32- and 64-bit floats are");
 			}
 		} else {
 			if (validBits < 2) throw new IOException("Valid Bits specified in header is less than 2");
 			if (validBits > 64)
 				throw new IOException("Valid Bits specified in header is greater than 64, this is greater than a long can hold");
+			if (containerBits > 64) {
+				throw new IOException("The header declares a " + containerBits
+						+ "-bit container, wider than the 64 bits a sample can be read into");
+			}
 		}
 
 		if (bytesPerSample * channels != blockAlign)
@@ -204,12 +228,22 @@ final class WavFormat {
 	/** Returns the number of significant bits in each sample. */
 	int getValidBits() { return validBits; }
 
+	/**
+	 * Returns the number of unused low bits below each sample, which is stored
+	 * left-justified in its container.
+	 */
+	int getPaddingBits() { return 8 * bytesPerSample - validBits; }
+
 	/** Returns whether samples are IEEE floating point. */
 	boolean isFloatingPoint() { return floatingPoint; }
 
+	/**
+	 * Returns whether samples are signed. The WAVE format stores integer samples in a
+	 * single byte as unsigned and every wider sample as signed, so this depends on the
+	 * container and not on how many of its bits are valid.
+	 */
+	boolean isSigned() { return bytesPerSample > 1; }
+
 	/** Returns the speaker positions of an extensible header's channels, or 0. */
 	long getChannelMask() { return channelMask; }
-
-	/** Returns the number of chunk bytes read to parse this format. */
-	int getBytesRead() { return bytesRead; }
 }

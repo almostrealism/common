@@ -191,6 +191,144 @@ public class WavFormatVariantsTest extends TestSuiteBase {
 
 		assertRejected(flt, "floating-point", w -> w.readFrames(new int[SAMPLES_16.length], SAMPLES_16.length));
 		assertRejected(flt, "floating-point", w -> w.readFrames(new long[SAMPLES_16.length], SAMPLES_16.length));
+		assertRejected(flt, "floating-point", w -> w.readFrames(new int[1][SAMPLES_16.length], SAMPLES_16.length));
+		assertRejected(flt, "floating-point", w -> w.readFrames(new long[1][SAMPLES_16.length], SAMPLES_16.length));
+	}
+
+	/**
+	 * The interleaved and the per-channel {@code double} readers return float
+	 * samples unscaled.
+	 *
+	 * @throws IOException if the fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void floatFileReadsIntoDoubleArrays() throws IOException {
+		Path dir = Files.createTempDirectory("wav-float-double");
+		int[] interleaved = interleave(SAMPLES_16, reversed(SAMPLES_16));
+		File flt = write(dir, "float32.wav", riff(basicFormat(IEEE_FLOAT, 2, 32), floats(interleaved, 15)));
+		int frames = SAMPLES_16.length;
+
+		try (WavFile w = WavFile.openWavFile(flt)) {
+			double[] flat = new double[interleaved.length];
+			Assert.assertEquals(frames, w.readFrames(flat, frames));
+			Assert.assertArrayEquals(normalised(interleaved, 15), flat, 0.0);
+		}
+
+		try (WavFile w = WavFile.openWavFile(flt)) {
+			double[][] channels = new double[2][frames];
+			Assert.assertEquals(frames, w.readFrames(channels, frames));
+			Assert.assertArrayEquals(normalised(SAMPLES_16, 15), channels[0], 0.0);
+			Assert.assertArrayEquals(normalised(reversed(SAMPLES_16), 15), channels[1], 0.0);
+		}
+	}
+
+	/**
+	 * The integer readers return each sample's whole container, so 24 valid bits in a
+	 * 32-bit container read as the 24-bit values once shifted by the padding bits.
+	 *
+	 * @throws IOException if the fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void integerFramesHoldTheWholeContainer() throws IOException {
+		Path dir = Files.createTempDirectory("wav-ext-int");
+		File ext = write(dir, "ext-pcm24in32.wav",
+				riff(extensibleFormat(1, 32, 24, 0x4, PCM), integers(SAMPLES_24, 4, 8)));
+
+		try (WavFile w = WavFile.openWavFile(ext)) {
+			int[] stored = new int[SAMPLES_24.length];
+			Assert.assertEquals(stored.length, w.readFrames(stored, stored.length));
+			Assert.assertEquals(8, w.getPaddingBits());
+
+			for (int i = 0; i < stored.length; i++) {
+				Assert.assertEquals(SAMPLES_24[i] << 8, stored[i]);
+				Assert.assertEquals(SAMPLES_24[i], stored[i] >> w.getPaddingBits());
+			}
+		}
+	}
+
+	/**
+	 * Eight valid bits in a 16-bit container are signed and scaled by the container,
+	 * not read as the unsigned samples of an 8-bit container.
+	 *
+	 * @throws IOException if the fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void eightValidBitsInWiderContainerAreSigned() throws IOException {
+		Path dir = Files.createTempDirectory("wav-ext-pcm8in16");
+		int[] samples = {0, 64, -64, 127, -128, 1, -1, 32};
+		File ext = write(dir, "ext-pcm8in16.wav",
+				riff(extensibleFormat(1, 16, 8, 0x4, PCM), integers(samples, 2, 8)));
+
+		assertDecodes(ext, 1, normalised(samples, 7));
+	}
+
+	/**
+	 * An extensible header declaring zero valid bits uses the container width.
+	 *
+	 * @throws IOException if the fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void zeroValidBitsMeansWholeContainer() throws IOException {
+		Path dir = Files.createTempDirectory("wav-ext-valid0");
+		File ext = write(dir, "ext-valid0.wav",
+				riff(extensibleFormat(1, 16, 0, 0x4, PCM), integers(SAMPLES_16, 2, 0)));
+
+		assertDecodes(ext, 1, normalised(SAMPLES_16, 15));
+		try (WavFile w = WavFile.openWavFile(ext)) {
+			Assert.assertEquals(16, w.getValidBits());
+		}
+	}
+
+	/**
+	 * Format chunks longer than their fields need (the usual 18-byte float chunk, an
+	 * odd-sized one with its pad byte, and an extensible one with trailing bytes)
+	 * leave the reader at the next chunk.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void longerFormatChunksAreSkippedToTheirEnd() throws IOException {
+		Path dir = Files.createTempDirectory("wav-long-fmt");
+		double[] expected = normalised(SAMPLES_16, 15);
+
+		for (int size : new int[]{17, 18, 41, 60}) {
+			byte[] fmt = Arrays.copyOf(basicFormat(IEEE_FLOAT, 1, 32), size);
+			assertDecodes(write(dir, "float-" + size + ".wav", riff(fmt, floats(SAMPLES_16, 15))), 1, expected);
+		}
+
+		for (int size : new int[]{41, 60}) {
+			byte[] fmt = Arrays.copyOf(extensibleFormat(1, 16, 16, 0x4, PCM), size);
+			assertDecodes(write(dir, "ext-" + size + ".wav", riff(fmt, integers(SAMPLES_16, 2, 0))), 1, expected);
+		}
+	}
+
+	/**
+	 * A container too wide to read a sample from, or one that is not whole bytes, is
+	 * rejected even when its valid bits are acceptable; so are float samples with
+	 * unused bits, and zero or out-of-range basic fields.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void unreadableSampleLayoutsFail() throws IOException {
+		Path dir = Files.createTempDirectory("wav-layouts");
+
+		assertRejected(write(dir, "wide.wav",
+				riff(extensibleFormat(1, 72, 24, 0x4, PCM), new byte[72])), "72-bit container", null);
+		assertRejected(write(dir, "partial.wav",
+				riff(extensibleFormat(1, 20, 20, 0x4, PCM), new byte[24])), "whole bytes", null);
+		assertRejected(write(dir, "float-valid.wav",
+				riff(extensibleFormat(1, 32, 24, 0x4, IEEE_FLOAT), new byte[32])), "floating-point", null);
+		assertRejected(write(dir, "channels.wav",
+				riff(basicFormat(PCM, 0, 16), new byte[16])), "Number of channels", null);
+		assertRejected(write(dir, "bits-low.wav",
+				riff(basicFormat(PCM, 1, 1), new byte[16])), "less than 2", null);
+		assertRejected(write(dir, "bits-high.wav",
+				riff(basicFormat(PCM, 1, 72), new byte[72])), "greater than 64", null);
+
+		byte[] noAlign = basicFormat(PCM, 1, 16);
+		putLe(noAlign, 12, 0, 2);
+		assertRejected(write(dir, "align.wav", riff(noAlign, new byte[16])), "Block Align", null);
 	}
 
 	/**
