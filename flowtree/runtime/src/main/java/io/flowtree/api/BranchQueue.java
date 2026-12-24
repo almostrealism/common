@@ -23,6 +23,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.BranchQueueStore;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.QueuedJob;
@@ -30,7 +31,6 @@ import io.flowtree.controller.QueuedJob.State;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.JobCompletionListener;
 import io.flowtree.slack.NotifierRegistry;
-import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
@@ -38,8 +38,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -60,11 +62,13 @@ import java.util.function.Supplier;
  * When nothing is in flight and nothing is queued, it starts at once; otherwise
  * it is recorded as a {@link QueuedJob} behind that work and answered with
  * {@code queued: true}, its {@code queueId}, its position and what it waits on.
- * "In flight" is every running or pending job of every workstream that commits
- * to the same repository branch (the resolved workstream and
- * {@link io.flowtree.slack.NotifierRegistry#findAllCommittingToBranch}), which
- * includes every agent CI dispatched to the branch, since CI dispatches through
- * the same submit path. A submission that sets {@value #CONCURRENT_ON_BRANCH} is
+ * "In flight" is every running or pending job, of any workstream, that
+ * {@link BranchSubmissionGate#jobsInFlight} finds on the same repository branch:
+ * the queue and the gate share one answer, so a submission that asked to queue
+ * is queued rather than refused, and an entry is never started while the gate
+ * would refuse it. That includes every agent CI dispatched to the branch, since
+ * CI dispatches through the same submit path, and a job another workstream was
+ * submitted for with an explicit branch. A submission that sets {@value #CONCURRENT_ON_BRANCH} is
  * the explicit choice to run beside in-flight work and is never queued.</p>
  *
  * <p><b>A branch the queue manages.</b> While a branch has entries waiting, or a
@@ -154,8 +158,11 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     /** Supplies the job store that says what is running or pending; may supply {@code null}. */
     private final Supplier<JobStatsStore> jobs;
 
-    /** The workstreams: which commit to a repository branch, and where a workstream's notices go. */
+    /** Where a workstream's notices go. */
     private final NotifierRegistry notifiers;
+
+    /** Says which jobs are in flight on a branch, by the same predicate that refuses a submission. */
+    private final BranchSubmissionGate gate;
 
     /** Submits a request body by the ordinary submit path and returns the response JSON. */
     private final Function<String, String> submitter;
@@ -174,14 +181,16 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      *
      * @param jobs           supplies the job store
      * @param notifiers      the workstreams, and their notice channels
+     * @param gate           the gate whose answer says which jobs are in flight on a branch
      * @param submitter      submits a body by the ordinary path and returns the response JSON
      * @param canDispatch    whether a worker is connected
      * @param lostThreshold  the wait after which a pending job counts as lost
      */
-    BranchQueue(Supplier<JobStatsStore> jobs, NotifierRegistry notifiers, Function<String, String> submitter,
-                BooleanSupplier canDispatch, Duration lostThreshold) {
+    BranchQueue(Supplier<JobStatsStore> jobs, NotifierRegistry notifiers, BranchSubmissionGate gate,
+                Function<String, String> submitter, BooleanSupplier canDispatch, Duration lostThreshold) {
         this.jobs = jobs;
         this.notifiers = notifiers;
+        this.gate = gate;
         this.submitter = submitter;
         this.canDispatch = canDispatch;
         this.lostThreshold = lostThreshold;
@@ -316,7 +325,13 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         List<QueuedJob> onBranch = refreshed(queue, jobStore, repoUrl, branch);
         List<QueuedJob> waiting = onBranch.stream().filter(e -> e.state().isWaiting()).toList();
         boolean managed = !onBranch.isEmpty();
-        List<InFlight> inFlight = inFlight(jobStore, workstreamId, repoUrl, branch);
+        List<InFlight> inFlight;
+        try {
+            inFlight = inFlight(jobStore, workstreamId, repoUrl, branch);
+        } catch (JobStateUnavailableException e) {
+            // Unknown is not "none": the gate, asked next on the same path, refuses the submission and says why.
+            return null;
+        }
         if (continuing.get()) return admitContinuation(queue, body, workstreamId, repoUrl, branch, asked, waiting, inFlight);
         if (waiting.isEmpty() && inFlight.isEmpty()) {
             if (asked) starting = newEntry(body, workstreamId, repoUrl, branch, true, null, queue.nextSeq(), false);
@@ -448,7 +463,11 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
-     * Makes one step on a branch's queue, under the lock.
+     * Makes one step on a branch's queue, under the lock. When which jobs are in
+     * flight cannot be read, the branch counts as busy: unknown is not "none",
+     * so the head entry keeps its place and the next tick or completion tries it
+     * again, and an owner's release or withdrawal that called this is still
+     * answered with its recorded outcome.
      *
      * @return {@code true} when the step finished an entry without starting a
      *         job, so the next entry may go now
@@ -467,7 +486,13 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                     + " whether a job was created. Check the workstream's jobs, then release or withdraw it.");
             return false;
         }
-        List<InFlight> inFlight = inFlight(jobStore, head.workstreamId(), repoUrl, branch);
+        List<InFlight> inFlight;
+        try {
+            inFlight = inFlight(jobStore, head.workstreamId(), repoUrl, branch);
+        } catch (JobStateUnavailableException e) {
+            warn("Queue on " + branch + " waits: " + e.getMessage());
+            return false;
+        }
         if (!inFlight.isEmpty()) {
             String newest = inFlight.get(0).jobId();
             if (!newest.equals(head.aheadJobId())) queue.save(head = head.withAhead(newest));
@@ -493,7 +518,11 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
-     * Replays an entry's submission through the ordinary submit path.
+     * Replays an entry's submission through the ordinary submit path. A
+     * submission the {@link BranchSubmissionGate} refuses (the branch is taken,
+     * or whether it is taken cannot be read) has not had its turn: the entry
+     * goes back to {@link State#QUEUED} at its place and is tried again when the
+     * queue next advances, rather than being finished as skipped.
      *
      * @return {@code true} when the submission was skipped by a submit guard, so
      *         the entry is done and the next may go
@@ -522,6 +551,11 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             return false;
         }
         String reason = JsonFieldExtractor.extractString(response, "reason");
+        if (BranchSubmissionGate.COLLISION.equals(JsonFieldExtractor.extractString(response, "refusal"))) {
+            queue.save(entry.withState(State.QUEUED, null, QueuedJob.CONTROLLER, Instant.now()));
+            warn("Queue entry " + entry.queueId() + " on " + entry.branch() + " stays queued: " + reason);
+            return false;
+        }
         if (JsonFieldExtractor.extractBoolean(response, "skipped")) {
             queue.save(entry.withState(State.DONE, "Skipped when its turn came: " + reason,
                     QueuedJob.CONTROLLER, Instant.now()));
@@ -671,24 +705,28 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
-     * Returns every running or pending job of every workstream committing to
-     * the branch, newest first.
+     * Returns every running or pending job the gate finds on the branch, newest
+     * first. A job the job store does not list as running or pending (one held
+     * only in memory) is still in flight, with no known start and not lost.
      */
     private List<InFlight> inFlight(JobStatsStore jobStore, String workstreamId, String repoUrl, String branch) {
-        Set<String> workstreams = new LinkedHashSet<>();
-        if (workstreamId != null) workstreams.add(workstreamId);
-        for (Workstream committer : notifiers.findAllCommittingToBranch(branch, repoUrl)) {
-            workstreams.add(committer.getWorkstreamId());
+        Map<String, Set<String>> byWorkstream = new LinkedHashMap<>();
+        for (BranchSubmissionGate.BlockingJob job : gate.jobsInFlight(workstreamId, repoUrl, branch)) {
+            byWorkstream.computeIfAbsent(job.workstreamId(), id -> new LinkedHashSet<>()).add(job.jobId());
         }
         Instant now = Instant.now();
         List<InFlight> inFlight = new ArrayList<>();
-        for (String id : workstreams) {
-            for (ActiveJob job : jobStore.getActiveJobs(id)) {
-                inFlight.add(new InFlight(job.jobId(), job.startedAt(), false));
+        for (Map.Entry<String, Set<String>> workstream : byWorkstream.entrySet()) {
+            Set<String> unlisted = new LinkedHashSet<>(workstream.getValue());
+            for (ActiveJob job : jobStore.getActiveJobs(workstream.getKey())) {
+                if (unlisted.remove(job.jobId())) inFlight.add(new InFlight(job.jobId(), job.startedAt(), false));
             }
-            for (PendingJob job : jobStore.getPendingJobs(id)) {
-                inFlight.add(new InFlight(job.jobId(), job.submittedAt(), job.isLost(lostThreshold, now)));
+            for (PendingJob job : jobStore.getPendingJobs(workstream.getKey())) {
+                if (unlisted.remove(job.jobId())) {
+                    inFlight.add(new InFlight(job.jobId(), job.submittedAt(), job.isLost(lostThreshold, now)));
+                }
             }
+            unlisted.forEach(jobId -> inFlight.add(new InFlight(jobId, null, false)));
         }
         inFlight.sort(Comparator.comparing(InFlight::since, Comparator.nullsFirst(Comparator.naturalOrder())).reversed());
         return inFlight;

@@ -642,6 +642,54 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
                 + "\",\"queueOnBranch\":true}", 400);
     }
 
+    /**
+     * A job another workstream was submitted for with this branch named
+     * explicitly (not that workstream's own branch) holds the queue, as it
+     * holds the branch gate: a submission that asked to queue is queued behind
+     * it rather than refused, and starts once that job ends.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void explicitBranchJobOfAnotherWorkstreamHoldsTheQueue() throws IOException {
+        Workstream other = workstream("ws-branch-queue-other", REPO);
+        other.setDefaultBranch("feature/other");
+        notifier.registerWorkstream(other);
+        stats.recordJobSubmitted("other-job", other.getWorkstreamId(), "explicit-branch work", "ci", Map.of(),
+                Instant.now(), BRANCH, REPO);
+
+        String queued = submit("after-other", queue());
+        Assert.assertTrue(queued, queued.contains("\"queued\":true"));
+        Assert.assertFalse(queued, queued.contains("\"refusal\""));
+        String entry = queueId(queued);
+        Assert.assertEquals("other-job", field(entry(entry), "behindJobId"));
+        Assert.assertTrue("nothing starts beside the other workstream's job", server.queued.isEmpty());
+
+        endpoint.completeJob(other.getWorkstreamId(),
+                new JobCompletionEvent("other-job", JobCompletionEvent.Status.SUCCESS, "done"));
+        Assert.assertEquals(List.of("after-other"), prompts());
+        Assert.assertEquals("STARTED", field(entry(entry), "state"));
+    }
+
+    /**
+     * A job of a workstream whose own branch is this one, but which was
+     * submitted for another branch, does not hold the queue: the queue, like
+     * the gate, judges each job by the branch recorded for it.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void jobRecordedForAnotherBranchDoesNotHoldTheQueue() throws IOException {
+        Workstream sibling = workstream("ws-branch-queue-sibling", REPO);
+        notifier.registerWorkstream(sibling);
+        stats.recordJobSubmitted("sibling-job", sibling.getWorkstreamId(), "work elsewhere", "ci", Map.of(),
+                Instant.now(), "feature/elsewhere", REPO);
+
+        String started = submit("now", queue());
+        Assert.assertFalse(started, started.contains("\"queued\""));
+        Assert.assertEquals(List.of("now"), prompts());
+    }
+
     /** The request fields that ask to queue. */
     private static String queue() {
         return ",\"queueOnBranch\":true";
@@ -766,10 +814,15 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         wire(endpoint, notifier);
     }
 
-    /** Wires an endpoint to the server, store and data directory and registers the workstream. */
+    /**
+     * Wires an endpoint and its notifier to the server, store and data
+     * directory, as the controller does (both read the one job store), and
+     * registers the workstream.
+     */
     private void wire(FlowTreeApiEndpoint target, SlackNotifier registry) {
         target.setServer(server);
         target.setStatsStore(stats);
+        registry.setStatsStore(stats);
         target.setDataDirectory(dataDir);
         registry.registerWorkstream(workstream(WORKSTREAM_ID, REPO));
     }
