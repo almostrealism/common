@@ -86,6 +86,7 @@ public final class PhaseSwitchOverrides {
      * @param field the switch's field name
      * @return the switch value, or {@code null} when absent
      */
+    // TODO(review): same presence-gated read as master's JsonFieldExtractor.ifBooleanPresent; consider one helper.
     private static Boolean named(String body, String field) {
         return JsonFieldExtractor.hasField(body, field) ? JsonFieldExtractor.extractBoolean(body, field) : null;
     }

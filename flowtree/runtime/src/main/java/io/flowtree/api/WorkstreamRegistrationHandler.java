@@ -19,6 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.ChannelRegistry;
 import io.flowtree.channel.ChannelSubscriptions;
@@ -101,6 +102,12 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      * subscription is created when unknown; {@code null} when none is open.
      */
     private final ChannelRegistry channels;
+    /**
+     * Gates registrations made through the agent-facing token boundary and
+     * records every registration; {@code null} only in tests that exercise
+     * neither, in which case nothing is gated or recorded.
+     */
+    private final RegistrationGate gate;
 
     /**
      * Constructs a new handler bound to the given notifier registry.
@@ -120,7 +127,7 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
                                   GitHubProxyHandler.BodyReader bodyReader,
                                   GitHubProxyHandler.ErrorResponder badRequest,
                                   BiFunction<String, String, List<PullRequest>> branchPullRequestLookup) {
-        this(notifiers, orgToWorkspaceId, listener, bodyReader, badRequest, branchPullRequestLookup, null);
+        this(notifiers, orgToWorkspaceId, listener, bodyReader, badRequest, branchPullRequestLookup, null, null);
     }
 
     /**
@@ -142,6 +149,31 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
                                   GitHubProxyHandler.ErrorResponder badRequest,
                                   BiFunction<String, String, List<PullRequest>> branchPullRequestLookup,
                                   ChannelRegistry channels) {
+        this(notifiers, orgToWorkspaceId, listener, bodyReader, badRequest, branchPullRequestLookup,
+                channels, null);
+    }
+
+    /**
+     * Constructs a new handler that gates and records registrations with {@code gate}.
+     *
+     * @param notifiers               the workspace notifier registry
+     * @param orgToWorkspaceId        GitHub-org to workspace-ID lookup; never {@code null}
+     * @param listener                Slack listener for YAML persistence (may be {@code null})
+     * @param bodyReader              reads the request body of a session
+     * @param badRequest              builds the 400 response for a rejected request
+     * @param branchPullRequestLookup lists a repository's pull requests for a branch
+     * @param channels                the memory channel registry, or {@code null}
+     * @param gate                    the registration gate, or {@code null} for none
+     */
+    WorkstreamRegistrationHandler(NotifierRegistry notifiers,
+                                  Map<String, String> orgToWorkspaceId,
+                                  SlackListener listener,
+                                  GitHubProxyHandler.BodyReader bodyReader,
+                                  GitHubProxyHandler.ErrorResponder badRequest,
+                                  BiFunction<String, String, List<PullRequest>> branchPullRequestLookup,
+                                  ChannelRegistry channels,
+                                  RegistrationGate gate) {
+        this.gate = gate;
         this.channels = channels;
         this.notifiers = notifiers;
         this.orgToWorkspaceId = orgToWorkspaceId;
@@ -210,6 +242,14 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
         }
         PhaseConfigBundle registeredBundle = workstream.getPhaseConfigBundle();
         PhaseConfigResolver.appendBundleJson(json, registeredBundle);
+        if (registration.gateAnswer() != null) {
+            registration.gateAnswer().fields().forEachRemaining(field -> {
+                if (!"ok".equals(field.getKey())) {
+                    json.append(",").append(JsonFieldExtractor.MAPPER.valueToTree(field.getKey()))
+                        .append(":").append(field.getValue());
+                }
+            });
+        }
         json.append("}");
 
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -245,6 +285,8 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
         private final boolean matchedAsDependentRepo;
         /** The failure response, or {@code null} when registration succeeded. */
         private final Response failure;
+        /** The registration gate's answer fields for a gated creation, or {@code null}. */
+        private final ObjectNode gateAnswer;
 
         /**
          * Creates a registration outcome. Callers should use the static
@@ -259,6 +301,24 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
          */
         private Registration(Workstream workstream, String channelId, String channelName,
                              boolean existing, boolean matchedAsDependentRepo, Response failure) {
+            this(workstream, channelId, channelName, existing, matchedAsDependentRepo, failure, null);
+        }
+
+        /**
+         * Creates a registration outcome carrying the registration gate's answer.
+         *
+         * @param workstream             the resolved workstream, or {@code null} on failure
+         * @param channelId              the created Slack channel ID, or {@code null}
+         * @param channelName            the Slack channel name, or {@code null}
+         * @param existing               whether the workstream already existed
+         * @param matchedAsDependentRepo whether the match was a dependent-repo match
+         * @param failure                the failure response, or {@code null} on success
+         * @param gateAnswer             the gate's answer fields, or {@code null}
+         */
+        private Registration(Workstream workstream, String channelId, String channelName,
+                             boolean existing, boolean matchedAsDependentRepo, Response failure,
+                             ObjectNode gateAnswer) {
+            this.gateAnswer = gateAnswer;
             this.workstream = workstream;
             this.channelId = channelId;
             this.channelName = channelName;
@@ -287,8 +347,26 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
          */
         boolean matchedAsDependentRepo() { return matchedAsDependentRepo; }
 
-        /** Returns the failure response, or {@code null} when registration succeeded. */
+        /**
+         * Returns the response that answers the request in place of a
+         * workstream — a failure, or a registration gate's clearance to
+         * dispatch — or {@code null} when a workstream was resolved.
+         */
         Response failure() { return failure; }
+
+        /** Returns the registration gate's answer fields for a gated creation, or {@code null}. */
+        ObjectNode gateAnswer() { return gateAnswer; }
+
+        /**
+         * Returns a copy of this outcome carrying the registration gate's answer fields.
+         *
+         * @param answer the gate's answer fields
+         * @return the outcome
+         */
+        Registration withGateAnswer(ObjectNode answer) {
+            return new Registration(workstream, channelId, channelName, existing,
+                    matchedAsDependentRepo, failure, answer);
+        }
 
         /**
          * Returns an outcome describing a workstream created by this call.
@@ -412,6 +490,22 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
                 + " one created without a repository would have nothing to check out."));
         }
 
+        // A submission forwarded by ar-manager carries its caller's identity, and a
+        // workstream registered as a side effect of it would skip the registration
+        // gate; such a caller registers through workstream_register instead.
+        if (RegistrationGate.isGated(body)) {
+            // Same key as RegistrationGate.CALLER_FIELD, written literally because the submit-key
+            // parity scanner resolves only constants declared in the file it reads.
+            String caller = JsonFieldExtractor.extractString(body, "registrationCaller");
+            return Registration.failed(NanoHTTPD.newFixedLengthResponse(Response.Status.CONFLICT,
+                "application/json", "{\"ok\":false,\"refusal\":\"registration-required\",\"error\":"
+                + "\"No workstream exists for branch " + JsonFieldExtractor.escapeJson(targetBranch)
+                + " (requested by " + JsonFieldExtractor.escapeJson(caller)
+                + "). A submission made through ar-manager cannot create one: carry the work on the"
+                + " existing workstream it belongs to (change that workstream's branch with"
+                + " workstream_update_config if needed), or register a workstream with"
+                + " workstream_register, which records and checks the justification.\"}"));
+        }
         Registration created = register(
                 registrationRequest(targetBranch, repoUrl,
                         JsonFieldExtractor.extractString(body, "baseBranch"),
@@ -619,7 +713,7 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      * exact match always wins, so a workstream that genuinely tracks
      * {@code (branch, repo)} is never returned as a dependent-repo match.</p>
      *
-     * <p>A genuinely new branch (no exact match above) whose
+     * <p>A genuinely new branch (neither match above) whose
      * {@code planningDocument} a non-archived workstream on the same repository
      * already owns is refused rather than registered, naming that workstream
      * (see {@link NotifierRegistry#findByRepoAndPlanningDocument}). A workstream
@@ -672,6 +766,21 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      * documents its outcomes. Must run only through that method: nothing here
      * keeps a second caller from creating the same workstream between this
      * call's lookup and its store.
+     *
+     * <p>A registration from the agent-facing token boundary must pass the
+     * {@link RegistrationGate}, which records it, before anything is created.
+     * Both reuse outcomes — the exact match and the dependent-repo match —
+     * create nothing, so they are answered before the gate and recorded as
+     * {@code EXISTING}; no token is issued or spent for them. A confirming
+     * call spends its confirmation token at the gate, so every refusal of the request itself — phase configuration, completion-listener
+     * cycle, channel-subscription names and limits — runs before the gate, and
+     * no Slack channel is created until the gate has let the call through. The
+     * planning-document refusal stays after the gate: for a gated call the
+     * gate's own duplicate-work check already refuses (and records) a plan
+     * another workstream owns, on a normalised path, before any token is
+     * spent, so the handler's check is reached by a gated call only when an
+     * owner override let it through — and an override is spent by the
+     * creation it allows, not by a refusal.</p>
      *
      * @param body          the raw request body JSON
      * @param defaultBranch the branch the workstream tracks; must be non-empty
@@ -763,55 +872,27 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
         // across every workspace so callers don't race-create duplicates if
         // the workspace derivation ever differs between calls.
         Workstream existing = notifiers.findByBranchAndRepo(defaultBranch, repoUrl);
+        boolean gated = gate != null && RegistrationGate.isGated(body);
         if (existing != null) {
             log("Workstream already exists for branch " + defaultBranch
                 + ": " + existing.getWorkstreamId() + " — returning existing");
+            if (gated) gate.recordExisting(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId), existing);
             return Registration.alreadyRegistered(existing);
         }
 
-        // Refuse a workstream whose plan a non-archived one already owns (see
-        // findByRepoAndPlanningDocument). Guarded on a non-empty
-        // planningDocument: a registration naming no plan cannot collide.
-        if (planningDocument != null && !planningDocument.isEmpty()) {
-            Workstream planOwner =
-                notifiers.findByRepoAndPlanningDocument(repoUrl, planningDocument);
-            if (planOwner != null) {
-                log("Refusing to register branch " + defaultBranch
-                    + ": planning document " + planningDocument
-                    + " is already owned by workstream " + planOwner.getWorkstreamId());
-                return Registration.failed(badRequest.respond(
-                    "A non-archived workstream already owns this planning document: "
-                    + planOwner.getWorkstreamId() + " (branch "
-                    + planOwner.getDefaultBranch() + "). A workstream is a collection"
-                    + " of work that fits together and lives for many days while a"
-                    + " project completes — not a commit, and not a PR per change."
-                    + " Owner input on active work, a doc tweak, or a single change"
-                    + " belongs on that existing workstream: send a task to "
-                    + planOwner.getWorkstreamId() + " instead. Register a new"
-                    + " workstream only for a genuinely new project, with its own"
-                    + " planning document."));
-            }
-        }
-
         // Reuse a workstream that already covers this branch as a dependent
-        // repo instead of creating a suffixed duplicate (see method javadoc).
+        // repo (see method javadoc). Like the exact match it creates nothing,
+        // so it is answered before the gate and recorded as EXISTING.
         Workstream covering = dependentOwner(defaultBranch, repoUrl);
-        if (covering != null) return Registration.dependentRepoMatch(covering);
-
-        // Auto-create Slack channel if a name is provided — must be created
-        // on the target workspace's notifier so the channel lives in the
-        // right Slack.
-        String channelId = null;
-        if (channelName != null && !channelName.isEmpty()) {
-            channelId = targetNotifier.createChannel(channelName);
+        if (covering != null) {
+            if (gated) gate.recordExisting(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId), covering);
+            return Registration.dependentRepoMatch(covering);
         }
 
-        Workstream workstream;
-        if (channelId != null) {
-            workstream = new Workstream(channelId, "#" + channelName);
-        } else {
-            workstream = new Workstream(null, channelName);
-        }
+        // Every request-shape refusal runs before the gate and before any
+        // Slack channel exists: a confirming call's token is spent by the
+        // gate, so nothing after it may answer 400 for the request itself.
+        Workstream workstream = new Workstream(null, channelName);
 
         workstream.setDefaultBranch(defaultBranch);
 
@@ -865,7 +946,54 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
         String cycleErr = checkListenerCycle(workstream, completionListeners);
         if (cycleErr != null) return Registration.failed(badRequest.respond(cycleErr));
         workstream.setCompletionListeners(completionListeners);
-        String channelErr = applyChannelSubscriptions(workstream, body);
+        ChannelSubscriptions subscriptions;
+        try {
+            subscriptions = proposedSubscriptions(workstream, body);
+        } catch (IllegalArgumentException e) {
+            return Registration.failed(badRequest.respond(e.getMessage()));
+        }
+
+        RegistrationGate.Decision decision = null;
+        if (gated) {
+            decision = gate.evaluate(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId));
+            if (!decision.proceeds() || decision.dispatchOnly()) return Registration.failed(decision.response());
+        }
+
+        // Refuse a workstream whose plan a non-archived one already owns (see
+        // findByRepoAndPlanningDocument and this method's javadoc).
+        if (planningDocument != null && !planningDocument.isEmpty()) {
+            Workstream planOwner =
+                notifiers.findByRepoAndPlanningDocument(repoUrl, planningDocument);
+            if (planOwner != null) {
+                log("Refusing to register branch " + defaultBranch
+                    + ": planning document " + planningDocument
+                    + " is already owned by workstream " + planOwner.getWorkstreamId());
+                return Registration.failed(badRequest.respond(
+                    "A non-archived workstream already owns this planning document: "
+                    + planOwner.getWorkstreamId() + " (branch "
+                    + planOwner.getDefaultBranch() + "). A workstream is a collection"
+                    + " of work that fits together and lives for many days while a"
+                    + " project completes — not a commit, and not a PR per change."
+                    + " Owner input on active work, a doc tweak, or a single change"
+                    + " belongs on that existing workstream: send a task to "
+                    + planOwner.getWorkstreamId() + " instead. Register a new"
+                    + " workstream only for a genuinely new project, with its own"
+                    + " planning document."));
+            }
+        }
+
+        // Auto-create Slack channel if a name is provided — must be created
+        // on the target workspace's notifier so the channel lives in the
+        // right Slack.
+        String channelId = null;
+        if (channelName != null && !channelName.isEmpty()) {
+            channelId = targetNotifier.createChannel(channelName);
+        }
+        if (channelId != null) {
+            workstream.setChannelId(channelId);
+            workstream.setChannelName("#" + channelName);
+        }
+        String channelErr = createSubscribedChannels(workstream, subscriptions);
         if (channelErr != null) return Registration.failed(badRequest.respond(channelErr));
         // Dispatch capability: the default is false; only opt-in workstreams
         // can register or update child workstreams. The flag is purely a
@@ -944,7 +1072,13 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
         log("Registered workstream via API: " + workstream.getWorkstreamId()
             + " (branch=" + defaultBranch + ", channel=" + channelName + ")");
 
-        return Registration.created(workstream, channelId, channelName);
+        if (gate != null) {
+            gate.recordCreated(body, workstream, decision).ifPresent(reason ->
+                log("Registration ledger write failed for " + workstream.getWorkstreamId()
+                    + "; the workstream is registered but its creation is not in the ledger: " + reason));
+        }
+        Registration created = Registration.created(workstream, channelId, channelName);
+        return decision == null ? created : created.withGateAnswer(decision.body());
     }
 
     /**
@@ -1210,23 +1344,58 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      * @return an error message, or {@code null} when applied
      */
     private String applyChannelSubscriptions(Workstream workstream, String body) {
+        ChannelSubscriptions proposed;
+        try {
+            proposed = proposedSubscriptions(workstream, body);
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+        return createSubscribedChannels(workstream, proposed);
+    }
+
+    /**
+     * Reads and validates the {@code subscribedChannels} /
+     * {@code syndicationChannels} arrays of a request body without changing
+     * anything: the names are validated with {@link ChannelSubscriptions} and
+     * the per-channel subscriber limit is checked against the live workstreams.
+     * A field that is absent keeps the workstream's current value.
+     *
+     * @param workstream the workstream being registered or updated; its
+     *                   workspace must already be set
+     * @param body       the request body
+     * @return the proposed subscriptions, or {@code null} when the body names
+     *         neither field
+     * @throws IllegalArgumentException with a client-facing message when a
+     *         name is invalid or a channel would exceed its subscriber limit
+     */
+    private ChannelSubscriptions proposedSubscriptions(Workstream workstream, String body) {
         boolean hasSubscribed = JsonFieldExtractor.hasField(body, "subscribedChannels");
         boolean hasSyndication = JsonFieldExtractor.hasField(body, "syndicationChannels");
         if (!hasSubscribed && !hasSyndication) return null;
         ChannelSubscriptions current = workstream.getChannelSubscriptions();
-        ChannelSubscriptions proposed;
-        try {
-            proposed = new ChannelSubscriptions(
-                    hasSubscribed ? JsonFieldExtractor.extractStringArray(body, "subscribedChannels")
-                            : current.subscribed(),
-                    hasSyndication ? JsonFieldExtractor.extractStringArray(body, "syndicationChannels")
-                            : current.syndication());
-        } catch (IllegalArgumentException e) {
-            return e.getMessage();
-        }
+        ChannelSubscriptions proposed = new ChannelSubscriptions(
+                hasSubscribed ? JsonFieldExtractor.extractStringArray(body, "subscribedChannels")
+                        : current.subscribed(),
+                hasSyndication ? JsonFieldExtractor.extractStringArray(body, "syndicationChannels")
+                        : current.syndication());
         String limitErr = proposed.checkSubscriberLimit(workstream.getWorkstreamId(),
                 workstream.getWorkspaceId(), notifiers);
-        if (limitErr != null) return limitErr;
+        if (limitErr != null) throw new IllegalArgumentException(limitErr);
+        return proposed;
+    }
+
+    /**
+     * Creates every channel of already-validated subscriptions that is unknown
+     * in the workstream's workspace, then stores the subscriptions on the
+     * workstream. Nothing is changed when an error is returned.
+     *
+     * @param workstream the workstream being registered or updated
+     * @param proposed   the subscriptions from {@link #proposedSubscriptions},
+     *                   or {@code null} for none to apply
+     * @return an error message, or {@code null} when applied
+     */
+    private String createSubscribedChannels(Workstream workstream, ChannelSubscriptions proposed) {
+        if (proposed == null) return null;
         String workspaceId = workstream.getWorkspaceId();
         if (channels != null && channels.isOpen() && workspaceId != null && !workspaceId.isEmpty()) {
             try {

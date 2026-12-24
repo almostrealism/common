@@ -119,9 +119,8 @@ public final class JobOptionOverrides {
 
         if (JsonFieldExtractor.hasField(body, "maxWallClockHours"))
             factory.setMaxWallClockHours(JsonFieldExtractor.extractInt(body, "maxWallClockHours"));
-        if (JsonFieldExtractor.hasField(body, "sensitiveFileProtectionEnabled"))
-            factory.setSensitiveFileProtectionEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "sensitiveFileProtectionEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "sensitiveFileProtectionEnabled",
+                factory::setSensitiveFileProtectionEnabled);
 
         int maxReviewPasses = JsonFieldExtractor.extractInt(body, "maxReviewPasses");
         if (maxReviewPasses > 0) factory.setMaxReviewPasses(maxReviewPasses);
