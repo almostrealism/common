@@ -212,6 +212,16 @@ public interface RigidBody {
 		/** The compiled {@link #update(double)} step, built on first use for the current memory. */
 		private Evaluable<? extends PackedCollection> integration;
 
+		/**
+		 * The linear impulse followed by the angular impulse applied by {@link #applyImpulses()},
+		 * shaped {@code (6)}.
+		 */
+		@Owned
+		private PackedCollection impulses;
+
+		/** The compiled response to {@link #impulses}, built on first use for the current memory. */
+		private Evaluable<? extends PackedCollection> impulseResponse;
+
 		/** Coefficient of restitution (bounciness) for collision response. */
 		private double e;
 
@@ -249,6 +259,7 @@ public interface RigidBody {
 		public State() {
 			this.step = new PackedCollection(1);
 			this.next = new PackedCollection(shape(1, STATE_ROWS, 3));
+			this.impulses = new PackedCollection(shape(6));
 			List<PackedCollection> banks = List.of(new PackedCollection(shape(1, STATE_ROWS, 3)),
 					new PackedCollection(shape(1, 3, 3)), new PackedCollection(shape(1, PROPERTY_COUNT)));
 			bind(banks.get(0), banks.get(1), banks.get(2), 0);
@@ -315,6 +326,7 @@ public interface RigidBody {
 			this.inverseInertia = nextInertia;
 			this.properties = nextProperties;
 			this.integration = null;
+			this.impulseResponse = null;
 
 			this.x = new Vector(states, index * stateSize + LOCATION * 3);
 			this.r = new Vector(states, index * stateSize + ROTATION * 3);
@@ -380,7 +392,7 @@ public interface RigidBody {
 		 * @param impulse  the impulse vector to add to linear momentum
 		 * @see #linearImpulse(Producer)
 		 */
-		public void linearImpulse(Vector impulse) { linearImpulse(cp(impulse)); }
+		public void linearImpulse(Vector impulse) { impulse(impulse, new Vector()); }
 
 		/**
 		 * Applies an angular impulse to the body: the angular momentum grows by the impulse and
@@ -388,20 +400,44 @@ public interface RigidBody {
 		 *
 		 * @param impulse  the angular impulse vector to add to angular momentum
 		 */
-		public void angularImpulse(Vector impulse) {
-			impulse(zeros(shape(3)), cp(impulse));
+		public void angularImpulse(Vector impulse) { impulse(new Vector(), impulse); }
+
+		/**
+		 * Applies a linear and an angular impulse, given as values, to the body. The values are
+		 * copied into the impulse buffer of this state, so no computation of them is compiled.
+		 *
+		 * @param linear  the impulse to add to linear momentum
+		 * @param angular the impulse to add to angular momentum
+		 * @see #impulse(Producer, Producer)
+		 */
+		public void impulse(Vector linear, Vector angular) {
+			impulses.setFrom(0, linear);
+			impulses.setFrom(3, angular);
+			applyImpulses();
 		}
 
 		/**
-		 * Applies a linear and an angular impulse to the body in one computation.
+		 * Applies a linear and an angular impulse to the body in one computation. The impulses are
+		 * evaluated into a buffer of this state, and the response to them is compiled once for the
+		 * current memory of the state and reused by every later impulse.
 		 *
 		 * @param linear  the impulse to add to linear momentum, shaped {@code (3)}
 		 * @param angular the impulse to add to angular momentum, shaped {@code (3)}
 		 */
 		public void impulse(Producer<PackedCollection> linear, Producer<PackedCollection> angular) {
-			// TODO(review): builds and compiles a new kernel on every call; consider caching like update()
-			advance(applyImpulse(cp(data), cp(inverseInertia), cp(properties),
-					reshape(shape(1, 3), linear), reshape(shape(1, 3), angular)).get());
+			concat(shape(6), linear, angular).into(impulses).evaluate();
+			applyImpulses();
+		}
+
+		/** Adds the impulses held in {@link #impulses} to the momenta and refreshes the velocities. */
+		private void applyImpulses() {
+			if (impulseResponse == null) {
+				impulseResponse = Process.optimized(applyImpulse(cp(data), cp(inverseInertia),
+						cp(properties), cp(impulses.range(shape(1, 3), 0)),
+						cp(impulses.range(shape(1, 3), 3)))).get();
+			}
+
+			advance(impulseResponse);
 		}
 
 		/**

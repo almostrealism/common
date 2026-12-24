@@ -128,6 +128,75 @@ public class RigidBodySystemTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Successive impulses of every form accumulate, each acting only on its own momentum, while
+	 * the response to them is compiled once and reused. With mass {@code 2}, inertia
+	 * {@code diag(2, 4, 5)} and velocity {@code (1, 0, 0)}:
+	 * <ul>
+	 *   <li>a linear impulse {@code (0, 4, 0)} as a computation gives {@code p = (2, 4, 0)},
+	 *       {@code v = (1, 2, 0)}</li>
+	 *   <li>an angular impulse {@code (2, 4, 5)} gives {@code l = (2, 4, 5)}, {@code w = (1, 1, 1)}
+	 *       and leaves the linear momentum alone</li>
+	 *   <li>a linear impulse {@code (2, 0, 0)} as a value gives {@code p = (4, 4, 0)},
+	 *       {@code v = (2, 2, 0)} and leaves the angular momentum alone</li>
+	 *   <li>both at once, {@code (0, 0, -2)} and {@code (0, -4, 0)}, give {@code p = (4, 4, -2)},
+	 *       {@code v = (2, 2, -1)}, {@code l = (2, 0, 5)} and {@code w = (1, 0, 1)}</li>
+	 * </ul>
+	 */
+	@Test(timeout = 120000)
+	public void repeatedImpulsesAccumulate() {
+		RigidBody.State state = new RigidBody.State();
+		state.init(ZERO, ZERO, new Vector(1.0, 0.0, 0.0), ZERO, ZERO, ZERO,
+				2.0, new TransformMatrix(new double[][] {
+						{2.0, 0.0, 0.0, 0.0},
+						{0.0, 4.0, 0.0, 0.0},
+						{0.0, 0.0, 5.0, 0.0},
+						{0.0, 0.0, 0.0, 1.0}}), 1.0);
+
+		state.linearImpulse(vector(0.0, 4.0, 0.0));
+		assertVector(2.0, 4.0, 0.0, state.getLinearMomentum());
+		assertVector(1.0, 2.0, 0.0, state.getLinearVelocity());
+		assertVector(0.0, 0.0, 0.0, state.getAngularMomentum());
+
+		state.angularImpulse(new Vector(2.0, 4.0, 5.0));
+		assertVector(2.0, 4.0, 0.0, state.getLinearMomentum());
+		assertVector(2.0, 4.0, 5.0, state.getAngularMomentum());
+		assertVector(1.0, 1.0, 1.0, state.getAngularVelocity());
+
+		state.linearImpulse(new Vector(2.0, 0.0, 0.0));
+		assertVector(4.0, 4.0, 0.0, state.getLinearMomentum());
+		assertVector(2.0, 2.0, 0.0, state.getLinearVelocity());
+		assertVector(2.0, 4.0, 5.0, state.getAngularMomentum());
+
+		state.impulse(vector(0.0, 0.0, -2.0), vector(0.0, -4.0, 0.0));
+		assertVector(4.0, 4.0, -2.0, state.getLinearMomentum());
+		assertVector(2.0, 2.0, -1.0, state.getLinearVelocity());
+		assertVector(2.0, 0.0, 5.0, state.getAngularMomentum());
+		assertVector(1.0, 0.0, 1.0, state.getAngularVelocity());
+		assertVector(0.0, 0.0, 0.0, state.getLocation());
+	}
+
+	/**
+	 * An impulse applied after the state has moved into the bank of a system acts on the bank,
+	 * although an impulse was already applied while the state held its own memory: mass
+	 * {@code 2}, velocity {@code (1, 0, 0)}, an impulse {@code (0, 4, 0)} before the system is
+	 * built and {@code (0, 0, 2)} after it give velocity {@code (1, 2, 1)}, so one step of
+	 * {@code 0.5} moves the body to {@code (0.5, 1, 0.5)}.
+	 */
+	@Test(timeout = 120000)
+	public void impulseAfterBindingActsOnTheBank() {
+		RigidSphere s = sphere(ZERO, new Vector(1.0, 0.0, 0.0), 2.0, 1.0);
+		s.getState().linearImpulse(new Vector(0.0, 4.0, 0.0));
+
+		RigidBodySystem system = new RigidBodySystem(List.of(s), body -> zeros(shape(3)));
+		s.getState().linearImpulse(new Vector(0.0, 0.0, 2.0));
+		assertVector(1.0, 2.0, 1.0, s.getState().getLinearVelocity());
+
+		system.step(0.5);
+		assertVector(0.5, 1.0, 0.5, s.getState().getLocation());
+		assertVector(1.0, 2.0, 1.0, s.getState().getLinearVelocity());
+	}
+
+	/**
 	 * Integrating three bodies together in a system gives the same states as integrating each one
 	 * on its own, and the bodies move apart without touching, so no impulse is applied.
 	 */
