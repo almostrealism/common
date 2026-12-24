@@ -17,7 +17,7 @@ checkpoints still load but a bf16 checkpoint raises a clear error.
 The `collections_pb2.py` file is **not checked into git** because it's generated code.
 Every script that writes or reads protobuf shards needs it, including the reference
 dumpers (`dump_same_references.py`, `dump_same_resampling_weights.py`,
-`dump_sa3_dit_reference.py`, `dump_t5gemma_reference.py`).
+`dump_sa3_dit_reference.py`, `dump_t5gemma_reference.py`, `dump_rave_references.py`).
 Generate it from the proto definition (or run `generate_protobuf_python.sh`):
 
 ```bash
@@ -187,6 +187,53 @@ python engine/ml/scripts/dump_same_references.py \
 searches. Never write the dumps to a tracked path such as `src/test/resources`: they are
 regenerable and must not be committed. The model load dominates the cost of a rerun (a few
 seconds), so regenerating many times is cheap once the environment and cache exist.
+
+## RAVE weights and reference dumps
+
+`dump_rave_references.py` reads a published RAVE training checkpoint through the reference
+implementation and writes the two directories `RaveAutoEncoderParityTest` needs: the weights that
+`org.almostrealism.ml.audio.RaveAutoEncoder` loads, and the output of every stage for a seeded
+input, with the noise the reference decoder drew. It targets the original (v1) mono 48 kHz
+configuration, `RaveConfig.published()`. The architecture, and what is still unconfirmed about the
+checkpoint, are in [the design document](../docs/rave-autoencoder.md).
+
+Before starting, read the licence of the reference implementation and of the checkpoint you use. The
+code is understood to be for non-commercial use only, and each model has terms of its own.
+
+```bash
+# 1. An environment with the reference implementation, importable as "rave". CPU-only torch is enough.
+python3 -m venv /tmp/rave-venv && source /tmp/rave-venv/bin/activate
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+pip install numpy protobuf safetensors ml_dtypes
+pip install acids-rave      # or put a checkout of the reference repository on PYTHONPATH
+
+# 2. The generated protobuf module, once (see Generated Files above).
+(cd engine/ml/scripts && ./generate_protobuf_python.sh)
+
+# 3. Print the checkpoint's names and shapes. This writes nothing.
+python engine/ml/scripts/dump_rave_references.py --checkpoint /path/to/model.ckpt --list-only
+
+# 4. Write the weights and references, by default to git-ignored directories under engine/ml/target.
+python engine/ml/scripts/dump_rave_references.py --checkpoint /path/to/model.ckpt
+```
+
+The checkpoint must be a training checkpoint (`.ckpt`): an exported TorchScript file (`.ts`) does not
+have the module structure the script reads. The original configuration may need the release of the
+reference implementation that the checkpoint was trained with, if a later one no longer loads it.
+
+The script does not judge the layout. `RaveConfig.weightShapes()` is the only statement of it, and
+`RaveAutoEncoder` rejects weights with a missing name or another shape, naming the first one. Either
+the checkpoint is then of another variant or `RaveConfig` is wrong about the published layout; the
+list from step 3 says what to correct.
+
+Then run `RaveAutoEncoderParityTest` in `engine/ml`. It searches the default directories, or those
+named by `AR_RAVE_WEIGHTS` and `AR_RAVE_REFERENCES` (system property or environment variable), and is
+skipped with a message naming what is missing when there are none. A failure names the first stage
+that differs. `mvn clean` deletes the default directories, so pass `--weights-out` and
+`--references-out` to keep the dump elsewhere, outside the repository. Never commit either.
+
+`test_dump_rave_references.py` covers the selection of the weights and the noise layout with synthetic arrays, and
+needs neither torch nor a checkpoint.
 
 ## CLAP2 audio-text weights and reference dumps
 

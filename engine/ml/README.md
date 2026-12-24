@@ -946,6 +946,29 @@ Other Stable Audio 3 building blocks:
   The fold and unfold are the `patch_encode` and `patch_decode` layers of the PDSL asset
   `pdsl/audio/patch_transform.pdsl`.
 
+### RAVE Audio Autoencoder
+
+**`RaveAutoEncoder`** builds the encoder and decoder of RAVE, a small convolutional variational
+autoencoder for mono audio, for inference: a filter bank splits the audio into sub-bands, strided
+convolutions compress them to a latent, and the decoder sums a waveform scaled by a loudness with
+filtered noise. The caller supplies the white noise, so decoding is a function of its inputs. The
+stages are the layers of `pdsl/audio/rave.pdsl`, and `RaveConfig` holds the sizes and the checkpoint
+name of every weight.
+
+```java
+RaveConfig config = RaveConfig.published();
+RaveAutoEncoder rave = new RaveAutoEncoder(config, new StateDictionary(weightsDir));
+int samples = config.alignedAudioLength(48000);
+
+Model encoder = new Model(shape(1, 1, samples));
+encoder.add(rave.encoder(1, samples));
+PackedCollection latent = encoder.compile(false).forward(audio);  // [1, 128, frames]
+```
+
+It has not yet been compared with a published checkpoint. [The design document](docs/rave-autoencoder.md)
+states what is unconfirmed, the licence of the published code and weights, the measurements and the
+stages that follow.
+
 ## Integration with Other Modules
 
 ### Graph Module

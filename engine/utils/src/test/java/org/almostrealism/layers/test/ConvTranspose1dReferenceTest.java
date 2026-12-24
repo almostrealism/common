@@ -232,4 +232,30 @@ public class ConvTranspose1dReferenceTest extends TestSuiteBase {
 	public void testStride16Tiny() {
 		runReferenceCase("stride16_tiny", 2, 1, 2, 16, 16, 7, 15);
 	}
+
+	/**
+	 * A kernel longer than the stride but not a multiple of it, so the number of input samples that
+	 * reach an output sample differs between output samples.
+	 */
+	@Test(timeout = 60000)
+	public void kernelNotMultipleOfStride() {
+		runReferenceCase("kernel5_stride2", 2, 3, 5, 5, 2, 1, 1);
+		runReferenceCase("kernel7_stride3", 3, 2, 4, 7, 3, 2, 0);
+	}
+
+	/**
+	 * A kernel shorter than the stride, which leaves output samples that no input sample reaches.
+	 */
+	@Test(timeout = 60000)
+	public void kernelShorterThanStride() {
+		runReferenceCase("kernel2_stride3", 2, 2, 4, 2, 3, 0, 0);
+	}
+
+	/**
+	 * Padding that removes whole input samples from both ends of the output.
+	 */
+	@Test(timeout = 60000)
+	public void paddingBeyondKernel() {
+		runReferenceCase("padding5", 2, 2, 8, 4, 2, 5, 0);
+	}
 }

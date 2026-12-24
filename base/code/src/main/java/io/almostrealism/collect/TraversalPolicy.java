@@ -395,12 +395,21 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	/**
 	 * Given an index in the input space,
 	 * return a position in the output space.
+	 *
+	 * <p>Each axis uses the remainder left by the axes before it twice, so the expression doubles
+	 * with every axis. An axis of length one, other than the first, leaves the remainder as it is
+	 * and has the coordinate zero, and adds nothing.</p>
 	 */
 	public Expression[] position(Expression index) {
 		Expression internalPos[] = new Expression[getDimensions()];
 
 		Expression remaining = index;
 		for (int i = 0; i < internalPos.length; i++) {
+			if (i > 0 && inputSizeLong(i) == inputSizeLong(i + 1)) {
+				internalPos[i] = e(0);
+				continue;
+			}
+
 			Expression s = e(inputSizeLong(i + 1));
 			internalPos[i] = Quotient.of(remaining, s);
 			remaining = Sum.of(remaining, Minus.of(Product.of(internalPos[i], s)));

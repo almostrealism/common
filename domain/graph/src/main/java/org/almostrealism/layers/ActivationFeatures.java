@@ -277,6 +277,73 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
+	 * Creates a leaky ReLU layer factory: f(x) = x for positive x and slope * x otherwise.
+	 *
+	 * @param slope        the slope of the negative part
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the activation layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> leakyRelu(double slope, ComputeRequirement... requirements) {
+		return shape -> leakyRelu(shape, slope, requirements);
+	}
+
+	/**
+	 * Creates a leaky ReLU layer, f(x) = x for positive x and slope * x otherwise, for the given
+	 * shape. With a slope of zero this is the {@link #relu(TraversalPolicy, ComputeRequirement...)
+	 * ReLU} layer, and that is the layer returned.
+	 *
+	 * @param shape        the input and output shape
+	 * @param slope        the slope of the negative part
+	 * @param requirements optional compute requirements
+	 * @return the activation layer
+	 */
+	default CellularLayer leakyRelu(TraversalPolicy shape, double slope, ComputeRequirement... requirements) {
+		if (slope == 0.0) return relu(shape, requirements);
+
+		return layer("leakyRelu", shape, shape, input -> {
+			CollectionProducer x = c(input).traverseEach();
+			return rectify(x).multiply(c(1.0 - slope)).add(x.multiply(c(slope))).reshape(shape);
+		}, requirements);
+	}
+
+	/**
+	 * Creates an exponentiated sigmoid layer factory: f(x) = maximum * sigmoid(x)^exponent + floor.
+	 * It maps an unbounded activation to a positive amplitude. Raising the sigmoid to a power near
+	 * ln(10) makes the amplitude grow steadily in decibels over the useful range of x, and the floor
+	 * keeps its logarithm finite, which is why synthesizer controls (loudness, filter magnitudes)
+	 * are produced this way.
+	 *
+	 * @param exponent     the power the sigmoid is raised to
+	 * @param maximum      the amplitude approached for large x
+	 * @param floor        the amplitude approached for very negative x
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the activation layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> expSigmoid(double exponent, double maximum, double floor,
+																ComputeRequirement... requirements) {
+		return shape -> expSigmoid(shape, exponent, maximum, floor, requirements);
+	}
+
+	/**
+	 * Creates an exponentiated sigmoid layer, f(x) = maximum * sigmoid(x)^exponent + floor, for the
+	 * given shape.
+	 *
+	 * @param shape        the input and output shape
+	 * @param exponent     the power the sigmoid is raised to
+	 * @param maximum      the amplitude approached for large x
+	 * @param floor        the amplitude approached for very negative x
+	 * @param requirements optional compute requirements
+	 * @return the activation layer
+	 * @see #expSigmoid(double, double, double, ComputeRequirement...)
+	 */
+	default CellularLayer expSigmoid(TraversalPolicy shape, double exponent, double maximum, double floor,
+									 ComputeRequirement... requirements) {
+		return layer("expSigmoid", shape, shape,
+				input -> pow(sigmoid(traverseEach(input)), c(exponent))
+						.multiply(c(maximum)).add(c(floor)).reshape(shape), requirements);
+	}
+
+	/**
 	 * Creates a SiLU (Sigmoid Linear Unit) activation layer factory.
 	 * SiLU is defined as: f(x) = x * sigmoid(x)
 	 *

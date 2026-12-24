@@ -502,6 +502,45 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	}
 
 	/**
+	 * Builds the constant matrix that turns a filter's magnitude response into its impulse response.
+	 * The response is given at {@code bins} frequencies evenly spaced from 0 to the Nyquist frequency,
+	 * and the filter is the inverse real FFT of it, of length {@code 2 (bins - 1)} with zero phase,
+	 * under a Hann window centered on time zero. The matrix has shape {@code [taps, bins]}, so the
+	 * impulse response of a magnitude response {@code [bins]} is one matrix product, and a filter
+	 * whose response changes from frame to frame costs one product per frame rather than an FFT.
+	 *
+	 * <p>The {@code taps} are a circular time axis: tap {@code n} below {@code bins - 1} is time
+	 * {@code n}, the last {@code bins - 1} taps are the times just before zero, and the taps between
+	 * are zero.</p>
+	 *
+	 * @param bins the number of frequencies the magnitude response is given at, at least two
+	 * @param taps the length of the impulse response, at least {@code 2 (bins - 1)}
+	 * @return the matrix, shape {@code [taps, bins]}
+	 * @throws IllegalArgumentException if there are fewer than two bins, or the taps cannot hold the
+	 *                                  impulse response
+	 */
+	default CollectionProducer zeroPhaseFilterBasis(int bins, int taps) {
+		int half = bins - 1;
+		if (bins < 2 || taps < 2 * half) {
+			throw new IllegalArgumentException("A response at " + bins + " frequencies requires at least "
+					+ Math.max(2, 2 * half) + " taps and two frequencies, not " + taps + " taps");
+		}
+
+		CollectionProducer index = integers(0, taps * bins);
+		CollectionProducer tap = floor(index.divide(c((double) bins)));
+		CollectionProducer bin = mod(index, c((double) bins));
+
+		CollectionProducer time = min(tap, c((double) taps).subtract(tap));
+		CollectionProducer angle = time.multiply(c(Math.PI / half));
+		CollectionProducer window = cos(angle).add(c(1.0)).multiply(c(0.5))
+				.multiply(lessThan(time, c((double) half)));
+		CollectionProducer interior = greaterThan(bin, c(0.0)).multiply(lessThan(bin, c((double) half)));
+		CollectionProducer weight = interior.add(c(1.0)).divide(c(2.0 * half));
+
+		return cos(angle.multiply(bin)).multiply(weight).multiply(window).reshape(shape(taps, bins));
+	}
+
+	/**
 	 * Computes the circular autocorrelation of a real signal by the Wiener&ndash;Khinchin theorem,
 	 * {@code ifft(|fft(x)|^2)}: a forward FFT, the power spectrum, and an inverse FFT. Lag {@code 0}
 	 * is the signal energy {@code sum(x^2)}, and lag {@code l} is {@code sum_i x[i] x[(i + l) mod n]}

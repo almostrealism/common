@@ -31,6 +31,20 @@ import java.util.Arrays;
  * @see org.almostrealism.collect.CollectionFeatures#permute(io.almostrealism.relation.Producer, int...)
  */
 public class CollectionPermuteTests extends TestSuiteBase {
+	/** Reversal applies to the last axis alone, and twice in succession changes nothing. */
+	@Test(timeout = 30000)
+	public void reverseLastAxis() {
+		try (PackedCollection input = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0)
+				.reshape(2, 2, 3)) {
+			PackedCollection reversed = reverse(cp(input)).evaluate();
+			assertEquals(shape(2, 2, 3), reversed.getShape().extentShape());
+			assertTrue(Arrays.toString(reversed.toArray()), Arrays.equals(
+					new double[] {3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10}, reversed.toArray()));
+			assertTrue("reversing twice", Arrays.equals(input.toArray(),
+					reverse(reverse(cp(input))).evaluate().toArray()));
+		}
+	}
+
 	/**
 	 * Reordering complies with the {@code into(destination)} contract: evaluating the permutation
 	 * into a destination whose shape is regular physically restructures that destination's memory,

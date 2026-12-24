@@ -22,12 +22,15 @@ import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.model.Block;
 
 /**
- * VAE Bottleneck for the Oobleck Autoencoder.
+ * The bottleneck of a variational autoencoder whose encoder outputs the parameters of the latent
+ * distribution.
  *
- * <p>The bottleneck takes the encoder output (128 channels) and splits it into
- * mean and log-variance components (64 channels each). For inference, we use
+ * <p>The bottleneck takes the encoder output, twice as many channels as the latent has, and splits
+ * it into the mean and the scale of the latent. For inference, we use
  * only the mean for deterministic output. For training, the reparameterization
  * trick would be used: z = mean + std * epsilon.</p>
+ *
+ * <p>The latent has 64 channels, as in the Oobleck autoencoder, unless another number is given.</p>
  *
  * <h2>Architecture</h2>
  * <pre>
@@ -52,16 +55,17 @@ import org.almostrealism.model.Block;
  * @see OobleckEncoder
  * @see OobleckDecoder
  * @see OobleckAutoEncoder
+ * @see RaveAutoEncoder
  */
 public class VAEBottleneck implements Bottleneck, LayerFeatures {
 
-	/** Encoder output dimension (mean + logvar concatenated). */
-	private static final int ENCODER_DIM = 128;
+	/** Latent dimension (mean or logvar individually) of the Oobleck autoencoder. */
+	private static final int OOBLECK_LATENT_DIM = 64;
 
-	/** Latent dimension (mean or logvar individually). */
-	private static final int LATENT_DIM = 64;
+	/** Latent dimension; the encoder output has twice as many channels. */
+	private final int latentDim;
 
-	/** Block that extracts the mean (first {@value #LATENT_DIM} channels) from encoder output. */
+	/** Block that extracts the mean, the first half of the channels, from encoder output. */
 	private final Block bottleneck;
 
 	/** Batch size this bottleneck was configured for. */
@@ -71,36 +75,46 @@ public class VAEBottleneck implements Bottleneck, LayerFeatures {
 	private final int seqLength;
 
 	/**
-	 * Creates a VAE bottleneck for inference (deterministic, uses mean only).
+	 * Creates a VAE bottleneck for inference (deterministic, uses mean only) with the latent
+	 * dimension of the Oobleck autoencoder.
 	 *
 	 * @param batchSize Batch size
 	 * @param seqLength Latent sequence length
 	 */
 	public VAEBottleneck(int batchSize, int seqLength) {
+		this(batchSize, seqLength, OOBLECK_LATENT_DIM);
+	}
+
+	/**
+	 * Creates a VAE bottleneck for inference (deterministic, uses mean only).
+	 *
+	 * @param batchSize Batch size
+	 * @param seqLength Latent sequence length
+	 * @param latentDim Latent dimension, half the channels of the encoder output
+	 */
+	public VAEBottleneck(int batchSize, int seqLength, int latentDim) {
 		this.batchSize = batchSize;
 		this.seqLength = seqLength;
+		this.latentDim = latentDim;
 		this.bottleneck = buildBottleneck(batchSize, seqLength);
 	}
 
 	/**
-	 * Builds the bottleneck block, which extracts the mean component (first {@value #LATENT_DIM}
-	 * channels) from the {@value #ENCODER_DIM}-channel encoder output for deterministic inference.
+	 * Builds the bottleneck block, which extracts the mean component (the first half of the
+	 * channels) from the encoder output for deterministic inference.
 	 *
 	 * @param batchSize Batch size
 	 * @param seqLength Latent sequence length
 	 * @return The bottleneck block
 	 */
 	private Block buildBottleneck(int batchSize, int seqLength) {
-		TraversalPolicy inputShape = shape(batchSize, ENCODER_DIM, seqLength);
-		TraversalPolicy outputShape = shape(batchSize, LATENT_DIM, seqLength);
+		TraversalPolicy inputShape = shape(batchSize, getInputDim(), seqLength);
+		TraversalPolicy outputShape = shape(batchSize, latentDim, seqLength);
 
-		// For inference: extract mean (first 64 channels), ignore logvar
+		// For inference: extract the mean (the first half of the channels), ignore logvar
 		return layer("vaeBottleneck", inputShape.traverseEach(), outputShape.traverseEach(),
 				input -> {
 					CollectionProducer in = c(input);
-					// Extract first 64 channels (mean)
-					// Input shape: (batch, 128, seqLength)
-					// Output shape: (batch, 64, seqLength)
 					return subset(outputShape, in, 0, 0, 0).traverseEach();
 				});
 	}
@@ -117,7 +131,7 @@ public class VAEBottleneck implements Bottleneck, LayerFeatures {
 
 	/**
 	 * Builds a bottleneck block for the given batch size and latent sequence length. The transform
-	 * is the same deterministic {@value #ENCODER_DIM} to {@value #LATENT_DIM} mean split used by
+	 * is the same deterministic mean split used by
 	 * {@link #getBottleneck()}; the parameters allow a block to be built for a configuration other
 	 * than the one supplied at construction.
 	 *
@@ -133,21 +147,21 @@ public class VAEBottleneck implements Bottleneck, LayerFeatures {
 	/**
 	 * Gets the input dimension (encoder output channels).
 	 *
-	 * @return Input dimension (128)
+	 * @return Input dimension, twice the latent dimension
 	 */
 	@Override
 	public int getInputDim() {
-		return ENCODER_DIM;
+		return 2 * latentDim;
 	}
 
 	/**
 	 * Gets the output dimension (latent channels).
 	 *
-	 * @return Output dimension (64)
+	 * @return Output dimension
 	 */
 	@Override
 	public int getOutputDim() {
-		return LATENT_DIM;
+		return latentDim;
 	}
 
 	/**

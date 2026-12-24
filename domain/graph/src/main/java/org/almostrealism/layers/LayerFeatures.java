@@ -1019,6 +1019,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * Creates a layer factory that adds a tensor to its input, the tensor's shape matching the
 	 * input's trailing axes and repeated across the leading ones: a {@code [13, 1280]} table of
 	 * position embeddings added to every chunk of a {@code [chunks, 13, 1280]} input, for example.
+	 * A tensor of one value is added to every element of an input of any shape.
 	 * The tensor is an operand, not a parameter of the layer, so it receives no gradient; the
 	 * input's gradient passes through unchanged.
 	 *
@@ -1026,15 +1027,16 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param requirements optional compute requirements
 	 * @return a function that creates the layer for any input whose trailing axes are the
 	 *         tensor's shape
-	 * @throws IllegalArgumentException when the layer is created, if the input's trailing axes
-	 *                                  do not match the tensor's shape
+	 * @throws IllegalArgumentException when the layer is created, if the tensor has more than one
+	 *                                  value and the input's trailing axes do not match its shape
 	 */
 	default Function<TraversalPolicy, CellularLayer> addBroadcast(Producer<PackedCollection> addend,
 																  ComputeRequirement... requirements) {
 		TraversalPolicy addendShape = shape(addend);
 		return inputShape -> {
 			int leading = inputShape.getDimensions() - addendShape.getDimensions();
-			if (leading < 0 || !inputShape.subset(leading).equalsIgnoreAxis(addendShape)) {
+			if (addendShape.getTotalSizeLong() != 1 &&
+					(leading < 0 || !inputShape.subset(leading).equalsIgnoreAxis(addendShape))) {
 				throw new IllegalArgumentException("Cannot add " + addendShape + " to every "
 						+ "trailing block of " + inputShape);
 			}

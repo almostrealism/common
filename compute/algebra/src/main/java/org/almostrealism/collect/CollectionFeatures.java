@@ -450,6 +450,23 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
+	 * Reverses the order of the elements along the last axis of a collection, independently for
+	 * every position of the leading axes: {@code [[1, 2, 3], [4, 5, 6]]} becomes
+	 * {@code [[3, 2, 1], [6, 5, 4]]}. To reverse another axis,
+	 * {@link #permute(Producer, int...) permute} it to the end first.
+	 *
+	 * @param collection the collection to reverse
+	 * @return the reversed collection, in the shape of {@code collection}
+	 */
+	default CollectionProducer reverse(Producer<PackedCollection> collection) {
+		TraversalPolicy shape = shape(collection).extentShape();
+		int size = shape.length(shape.getDimensions() - 1);
+		CollectionProducer index = integers(0, shape.getTotalSize());
+		CollectionProducer position = index.mod(c((double) size));
+		return c(shape, collection, index.add(size - 1.0).subtract(position.multiply(2.0)));
+	}
+
+	/**
 	 * Concatenates the given producers into an output with the given explicit shape.
 	 *
 	 * <p>When the inputs exactly cover the output along the concatenation axis (and

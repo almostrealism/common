@@ -197,4 +197,12 @@ public class ConvTranspose1dBackwardTest extends TestSuiteBase {
 	public void gradientStride1Padding0() {
 		assertGradientsMatch("stride1_padding0", 2, 3, 4, 3, 1, 0, 0);
 	}
+
+	/**
+	 * Transposed convolution whose kernel is not a multiple of its stride.
+	 */
+	@Test(timeout = 120000)
+	public void gradientKernelNotMultipleOfStride() {
+		assertGradientsMatch("kernel3_stride2", 2, 3, 4, 3, 2, 1, 1);
+	}
 }

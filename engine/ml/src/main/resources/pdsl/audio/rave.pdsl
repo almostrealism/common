@@ -1,0 +1,136 @@
+/**
+ * RAVE: a convolutional variational autoencoder over the sub-bands of a mono signal, fast enough to
+ * run in real time (Caillon and Esling, "RAVE: A variational autoencoder for fast and high-quality
+ * neural audio synthesis"). The layers below are the stages; RaveAutoEncoder binds each stage's
+ * weights and chains them. engine/ml/docs/rave-autoencoder.md describes the architecture.
+ *
+ *   encoder, for the published configuration            decoder
+ *   [batch, 1, samples]                                 [batch, 128, frames]
+ *   rave_encoder_input    -> [batch, 64, samples / 16]  rave_decoder_input  -> [batch, 1024, frames]
+ *   rave_encoder_stage x4 -> [batch, 1024, frames]      rave_decoder_stage x4 -> [batch, 64, frames * 128]
+ *     strides 4, 4, 4, 2, doubling the channels           strides 2, 4, 4, 4, halving the channels
+ *   rave_encoder_output   -> [batch, 256, frames]       rave_synthesis -> [batch, 16, frames * 128]
+ *   bottleneck (the mean) -> [batch, 128, frames]       rave_output    -> [batch, 1, frames * 2048]
+ *
+ * Every convolution of the network is centered: it pads both ends of the sequence alike, by half
+ * the reach of its kernel. A `checkpoint` parameter is the group of weights of one stage, under the
+ * names RaveConfig gives them.
+ */
+
+import "/pdsl/audio/filter_bank.pdsl"
+
+/**
+ * Input of the encoder: [batch, 1, frames * bands] -> [batch, channels, frames]. Splits the signal
+ * into sub-bands, turns the odd ones the right way up and widens them to the first stage.
+ */
+layer rave_encoder_input(batch: int, frames: int, bands: int, filters: weight,
+                         reach_before: int, reach_after: int, input: checkpoint) {
+    filter_bank_analysis(batch, frames, bands, filters, reach_before, reach_after)
+    subband_inversion()
+    conv1d(input.weight, input.bias, 1, 3, 3, 1, 1)
+}
+
+/**
+ * One encoder stage: [batch, channels, length] -> [batch, 2 * channels, length / stride]. The
+ * kernel spans 2 * stride + 1 samples and is padded by `stride` at both ends.
+ */
+layer rave_encoder_stage(stage: checkpoint, stride: int) {
+    batch_norm(stage.norm.weight, stage.norm.bias, stage.norm.running_mean, stage.norm.running_var, 0.00001)
+    leaky_relu(0.2)
+    conv1d(stage.down.weight, stage.down.bias, stride, stride, stride, 1, 1)
+}
+
+/**
+ * Output of the encoder: [batch, channels, frames] -> [batch, 2 * latent, frames]. The mean and the
+ * scale of the latent come from separate halves of the channels, which is what the two groups are.
+ */
+layer rave_encoder_output(output: checkpoint) {
+    leaky_relu(0.2)
+    conv1d(output.weight, output.bias, 1, 2, 2, 1, 2)
+}
+
+/** Input of the decoder: [batch, latent, frames] -> [batch, channels, frames]. */
+layer rave_decoder_input(input: checkpoint) {
+    conv1d(input.weight, input.bias, 1, 3, 3, 1, 1)
+}
+
+/**
+ * Residual unit: [batch, channels, length] -> the same shape. Two kernel-3 convolutions, the first
+ * dilated, are added to their input.
+ */
+layer rave_residual_unit(unit: checkpoint, dilation: int) {
+    accum {
+        leaky_relu(0.2)
+        conv1d(unit.dilated.weight, unit.dilated.bias, 1, dilation, dilation, dilation, 1)
+        leaky_relu(0.2)
+        conv1d(unit.plain.weight, unit.plain.bias, 1, 1, 1, 1, 1)
+    }
+}
+
+/**
+ * One decoder stage: [batch, channels, length] -> [batch, channels / 2, length * stride]. The
+ * transposed kernel spans two strides, and three residual units widen the reach by dilating their
+ * first convolution by 1, 3 and 9.
+ */
+layer rave_decoder_stage(stage: checkpoint, stride: int) {
+    leaky_relu(0.2)
+    conv_transpose1d(stage.up.weight, stage.up.bias, stride, stride / 2, 0)
+    rave_residual_unit(stage.unit0, 1)
+    rave_residual_unit(stage.unit1, 3)
+    rave_residual_unit(stage.unit2, 9)
+}
+
+/**
+ * Noise branch: [batch, channels, length] -> [batch, bands, length]. Three strided convolutions
+ * give every band the magnitude response of a filter, at a few frequencies, once per frame of
+ * noise_stride ^ 3 sub-band samples. filter_basis turns the responses into impulse responses, one
+ * matrix product per band and frame, written as a kernel-1 convolution with a group per band, and
+ * the excitation, white noise in [-1, 1], is filtered with them frame by frame.
+ */
+layer rave_noise(batch: int, length: int, bands: int, noise: checkpoint, noise_stride: int,
+                 filter_basis: weight, excitation: producer([batch, bands, length])) {
+    conv1d(noise.conv0.weight, noise.conv0.bias, noise_stride, 1, 1, 1, 1)
+    leaky_relu(0.2)
+    conv1d(noise.conv1.weight, noise.conv1.bias, noise_stride, 1, 1, 1, 1)
+    leaky_relu(0.2)
+    conv1d(noise.conv2.weight, noise.conv2.bias, noise_stride, 1, 1, 1, 1)
+    add(-5.0)
+    exp_sigmoid(2.3, 2.0, 0.0000001)
+    conv1d(filter_basis, 1, 0, 0, 1, bands)
+    convolve_frames(excitation)
+}
+
+/**
+ * Synthesis: [batch, channels, length] -> [batch, bands, length]. The sum of a waveform branch,
+ * bounded to [-1, 1] and scaled by one loudness shared by every band, and the noise branch.
+ */
+layer rave_synthesis(batch: int, length: int, bands: int, synthesis: checkpoint,
+                     noise_stride: int, filter_basis: weight,
+                     excitation: producer([batch, bands, length])) {
+    accum_blocks(
+        product(
+            {
+                conv1d(synthesis.waveform.weight, synthesis.waveform.bias, 1, 3, 3, 1, 1)
+                tanh_act()
+            },
+            {
+                conv1d(synthesis.loudness.weight, synthesis.loudness.bias, 1, 1, 1, 1, 1)
+                exp_sigmoid(2.3, 2.0, 0.0000001)
+                reshape([batch, length])
+                repeat_each(bands)
+                reshape([batch, bands, length])
+            }
+        ),
+        { rave_noise(batch, length, bands, synthesis.noise, noise_stride, filter_basis, excitation) }
+    )
+}
+
+/**
+ * Output of the decoder: [batch, bands, frames] -> [batch, 1, frames * bands]. Turns the odd
+ * sub-bands back over and reassembles the signal.
+ */
+layer rave_output(batch: int, frames: int, bands: int, filters: weight,
+                  reach_before: int, reach_after: int) {
+    subband_inversion()
+    filter_bank_synthesis(batch, frames, bands, filters, reach_before, reach_after)
+}

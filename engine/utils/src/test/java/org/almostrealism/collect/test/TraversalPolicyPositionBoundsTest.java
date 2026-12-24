@@ -17,6 +17,9 @@
 package org.almostrealism.collect.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.expression.StaticReference;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -56,6 +59,30 @@ public class TraversalPolicyPositionBoundsTest extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			// expected
 		}
+	}
+
+	/**
+	 * The expression of a position has the values {@link TraversalPolicy#position(int)} returns,
+	 * wherever axes of length one are, and such an axis after the first one adds nothing to it.
+	 */
+	@Test(timeout = 30000)
+	public void unitAxesDoNotEnlargeThePositionExpression() {
+		for (TraversalPolicy shape : new TraversalPolicy[] {
+				new TraversalPolicy(1, 3, 1, 1, 4, 1), new TraversalPolicy(2, 1, 3), new TraversalPolicy(1, 1) }) {
+			for (int i = 0; i < shape.getTotalInputSize(); i++) {
+				int[] expected = shape.position(i);
+				Expression[] actual = shape.position(new IntegerConstant(i));
+				for (int axis = 0; axis < expected.length; axis++) {
+					Assert.assertEquals(expected[axis], actual[axis].intValue().getAsInt());
+				}
+			}
+		}
+
+		Expression<?> index = new StaticReference<>(Integer.class, "index");
+		Expression[] plain = new TraversalPolicy(2, 3, 4).position(index);
+		Expression[] padded = new TraversalPolicy(2, 1, 3, 1, 4, 1).position(index);
+		Assert.assertEquals(plain[1].countNodes(), padded[2].countNodes());
+		Assert.assertEquals(plain[2].countNodes(), padded[4].countNodes());
 	}
 
 	/**

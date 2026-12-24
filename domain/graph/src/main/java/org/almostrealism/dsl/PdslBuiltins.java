@@ -49,8 +49,9 @@ import java.util.function.Supplier;
 /**
  * The PDSL language's BUILT-IN FUNCTION LIBRARY: the standard, domain-agnostic
  * layer constructors every PDSL program can call without registering a primitive
- * (dense, conv1d, conv_transpose1d, rmsnorm, layernorm, dynamic_tanh, softmax, log_softmax,
- * embedding, the activations including snake, the trigonometric cos and sin, slice, lerp,
+ * (dense, conv1d, conv_transpose1d, subband_inversion, convolve_frames, batch_norm, rmsnorm,
+ * layernorm, dynamic_tanh, softmax, log_softmax, embedding, the activations including leaky_relu,
+ * exp_sigmoid and snake, the trigonometric cos and sin, slice, lerp,
  * reshape, permute, identity, scale, modulate, blend, concat_input, prepend, repeat, repeat_each,
  * sum_channels, capture, cache_write,
  * cache_read, scaled_dot_product, sqrt, shape, range, zeros). {@link PdslInterpreter} evaluates a call's
@@ -105,6 +106,9 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "conv1d": return callConv1d(args);
 			case "conv2d": return callConv2d(args);
 			case "conv_transpose1d": return callConvTranspose1d(args);
+			case "subband_inversion": return callSubbandInversion(args);
+			case "convolve_frames": return callConvolveFrames(producerArg(args, 0, 1, "convolve_frames"));
+			case "batch_norm": return callBatchNorm(args);
 			case "rmsnorm": return callRmsnorm(args);
 			case "layernorm": return callLayernorm(args);
 			case "dynamic_tanh": return callDynamicTanh(args);
@@ -117,6 +121,8 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "gelu_erf": return callActivation("gelu_erf");
 			case "sigmoid": return callActivation("sigmoid");
 			case "tanh_act": return callActivation("tanh_act");
+			case "leaky_relu": return callLeakyRelu(args);
+			case "exp_sigmoid": return callExpSigmoid(args);
 			case "snake": return callSnake(args);
 			case "cos": return callTrigonometric("cos", args);
 			case "sin": return callTrigonometric("sin", args);
@@ -657,23 +663,34 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * weight when it binds the argument, exactly as it resolves any other stored weight, so this
 	 * primitive is the plain convolution and carries no normalization decision.</p>
 	 *
-	 * @param args {@code (weight, bias, stride, padding)} or {@code (weight, stride, padding)}
-	 *             when the convolution has no bias
+	 * <p>The longer form gives the two ends of the sequence their own padding and adds a dilation
+	 * and a number of channel groups, with the weight then of shape
+	 * {@code [out_channels, in_channels / groups, kernel]}; the shorter one is the same call with
+	 * equal padding, no dilation and one group. A causal convolution is one padded by
+	 * {@code (kernel - 1) * dilation} before the sequence and by nothing after it.</p>
+	 *
+	 * @param args {@code (weight, bias, stride, padding)} or
+	 *             {@code (weight, bias, stride, padding_before, padding_after, dilation, groups)},
+	 *             either without the bias when the convolution has none
 	 * @return a factory that creates the convolution for a 3-D {@code [batch, channels, length]}
 	 *         input shape
 	 * @see org.almostrealism.layers.ConvolutionLayerFeatures#convolution1d
 	 */
 	private Function<TraversalPolicy, Block> callConv1d(List<Object> args) {
-		ConvolutionArguments conv = new ConvolutionArguments("conv1d", 1, args,
-				"[out_channels, in_channels, kernel]", "stride", "padding");
-		int outChannels = conv.weightLength(0);
-		int inChannels = conv.weightLength(1);
-		int kernelSize = conv.weightLength(2);
+		boolean detailed = args.size() > 4;
+		PdslConvolutionArguments conv = detailed ?
+				new PdslConvolutionArguments("conv1d", 1, args, "[out_channels, in_channels / groups, kernel]",
+						"stride", "padding_before", "padding_after", "dilation", "groups") :
+				new PdslConvolutionArguments("conv1d", 1, args, "[out_channels, in_channels, kernel]",
+						"stride", "padding");
+		int before = conv.setting(1);
+		int after = detailed ? conv.setting(2) : before;
+		int dilation = detailed ? conv.setting(3) : 1;
+		int groups = detailed ? conv.setting(4) : 1;
 		return inputShape -> {
-			conv.checkInput(inputShape, inChannels);
-			return convolution1d(inputShape.length(0), inChannels, outChannels,
-					inputShape.length(2), kernelSize, conv.setting(0), conv.setting(1),
-					conv.weights(), conv.bias());
+			conv.checkInput(inputShape, conv.weightLength(1) * groups);
+			return convolution1d(inputShape, conv.weights(), conv.bias(),
+					conv.setting(0), before, after, dilation, groups);
 		};
 	}
 
@@ -693,7 +710,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 *      PackedCollection, PackedCollection, int, int, io.almostrealism.compute.ComputeRequirement...)
 	 */
 	private Function<TraversalPolicy, Block> callConv2d(List<Object> args) {
-		ConvolutionArguments conv = new ConvolutionArguments("conv2d", 2, args,
+		PdslConvolutionArguments conv = new PdslConvolutionArguments("conv2d", 2, args,
 				"[out_channels, in_channels, kernel, kernel]", "stride", "padding");
 		int inChannels = conv.weightLength(1);
 		return inputShape -> {
@@ -722,7 +739,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * @see org.almostrealism.layers.ConvolutionLayerFeatures#convTranspose1d
 	 */
 	private Function<TraversalPolicy, Block> callConvTranspose1d(List<Object> args) {
-		ConvolutionArguments conv = new ConvolutionArguments("conv_transpose1d", 1, args,
+		PdslConvolutionArguments conv = new PdslConvolutionArguments("conv_transpose1d", 1, args,
 				"[in_channels, out_channels, kernel]", "stride", "padding", "output_padding");
 		int inChannels = conv.weightLength(0);
 		int outChannels = conv.weightLength(1);
@@ -736,122 +753,30 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	}
 
 	/**
-	 * The evaluated arguments of a convolution built-in: the weight, with two channel axes and one
-	 * axis per spatial axis of the convolution, the bias, which a call may leave out, and the
-	 * integer settings that follow them — the stride and padding, and for a transposed convolution
-	 * its output padding. A call carries the bias exactly when it has one argument more than the
-	 * weight and the settings alone.
+	 * Builds a sub-band inversion block factory, which mirrors the spectrum of every odd band of a
+	 * critically sampled filter bank by negating the even samples of it.
+	 *
+	 * @param args must be empty
+	 * @return a factory that creates the inversion for a 3-D {@code [batch, bands, length]} input
+	 * @see org.almostrealism.layers.ConvolutionLayerFeatures#subbandInversion
 	 */
-	private static final class ConvolutionArguments {
-		/** The built-in name, for error messages. */
-		private final String name;
-
-		/** The number of spatial axes the convolution slides along: 1 or 2. */
-		private final int spatialAxes;
-
-		/** The weight, whose axes give the channel counts and the kernel size. */
-		private final PackedCollection weights;
-
-		/** The bias, or {@code null} for a convolution without one. */
-		private final PackedCollection bias;
-
-		/** The integer settings, in call order. */
-		private final int[] settings;
-
-		/**
-		 * Reads a convolution call's arguments.
-		 *
-		 * @param name         the built-in name, for error messages
-		 * @param spatialAxes  the number of spatial axes the convolution slides along
-		 * @param args         the evaluated arguments
-		 * @param weightLayout the weight's axes, for error messages
-		 * @param settingNames the integer settings that follow the weight and the bias, in order
-		 * @throws PdslParseException if the argument count fits neither form, or the weight does
-		 *                            not have two axes more than the spatial axes
-		 */
-		private ConvolutionArguments(String name, int spatialAxes, List<Object> args,
-									 String weightLayout, String... settingNames) {
-			String settingList = String.join(", ", settingNames);
-			if (args.size() != settingNames.length + 1 && args.size() != settingNames.length + 2) {
-				throw new PdslParseException(name + "() expects (weight, bias, " + settingList
-						+ ") or (weight, " + settingList + "), got " + args.size());
-			}
-
-			this.name = name;
-			this.spatialAxes = spatialAxes;
-			this.weights = (PackedCollection) args.get(0);
-			this.bias = args.size() == settingNames.length + 2 ? (PackedCollection) args.get(1) : null;
-			this.settings = new int[settingNames.length];
-			int first = args.size() - settingNames.length;
-			for (int i = 0; i < settings.length; i++) {
-				settings[i] = toInt(args.get(first + i));
-			}
-
-			if (weights.getShape().getDimensions() != spatialAxes + 2) {
-				throw new PdslParseException(name + "() weight must be " + weightLayout
-						+ ", got " + weights.getShape());
-			}
+	private Function<TraversalPolicy, Block> callSubbandInversion(List<Object> args) {
+		if (!args.isEmpty()) {
+			throw new PdslParseException("subband_inversion() expects no arguments, got " + args.size());
 		}
+		return inputShape -> subbandInversion(inputShape);
+	}
 
-		/**
-		 * Returns the weight, whose axes give the channel counts and the kernel size.
-		 *
-		 * @return the weight
-		 */
-		private PackedCollection weights() {
-			return weights;
-		}
-
-		/**
-		 * Returns the bias.
-		 *
-		 * @return the bias, or {@code null} for a convolution without one
-		 */
-		private PackedCollection bias() {
-			return bias;
-		}
-
-		/**
-		 * Returns the weight's length along one axis.
-		 *
-		 * @param axis the axis
-		 * @return the weight's length along {@code axis}
-		 */
-		private int weightLength(int axis) {
-			return weights.getShape().length(axis);
-		}
-
-		/**
-		 * Returns one of the integer settings.
-		 *
-		 * @param index the setting's position among the settings, in call order
-		 * @return the setting
-		 */
-		private int setting(int index) {
-			return settings[index];
-		}
-
-		/**
-		 * Checks a stage's input shape: {@code [batch, channels, length]} for one spatial axis and
-		 * {@code [batch, channels, height, width]} for two, with as many channels as the weight
-		 * takes.
-		 *
-		 * @param inputShape the stage's input shape
-		 * @param channels   the number of input channels the weight takes
-		 * @throws PdslParseException if the shape does not have two axes more than the spatial
-		 *                            axes, or its channel count differs
-		 */
-		private void checkInput(TraversalPolicy inputShape, int channels) {
-			if (inputShape.getDimensions() != spatialAxes + 2) {
-				throw new PdslParseException(name + "() expects a "
-						+ (spatialAxes == 1 ? "[batch, channels, length]" : "[batch, channels, height, width]")
-						+ " input shape, got " + inputShape);
-			}
-			if (inputShape.length(1) != channels) {
-				throw new PdslParseException(name + "() weight expects " + channels
-						+ " input channels but the input shape " + inputShape + " has " + inputShape.length(1));
-			}
-		}
+	/**
+	 * Builds a block factory that filters an excitation signal with the impulse responses the stage
+	 * receives, one response per channel and frame.
+	 *
+	 * @param excitation the {@code [batch, channels, frames * taps]} signal to filter
+	 * @return a factory that creates the filter for a {@code [batch, channels * taps, frames]} input
+	 * @see org.almostrealism.layers.ConvolutionLayerFeatures#framewiseConvolution
+	 */
+	private Function<TraversalPolicy, Block> callConvolveFrames(CollectionProducer excitation) {
+		return inputShape -> framewiseConvolution(inputShape, excitation);
 	}
 
 	/**
@@ -1246,6 +1171,58 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	}
 
 	/**
+	 * Builds a leaky ReLU block factory: the input where it is positive, and {@code slope} times the
+	 * input elsewhere.
+	 *
+	 * @param args one argument: the slope of the negative part
+	 * @return a factory that creates the activation for any input shape
+	 * @see org.almostrealism.layers.ActivationFeatures#leakyRelu(TraversalPolicy, double,
+	 *      io.almostrealism.compute.ComputeRequirement...)
+	 */
+	private Function<TraversalPolicy, CellularLayer> callLeakyRelu(List<Object> args) {
+		if (args.size() != 1) {
+			throw new PdslParseException("leaky_relu() expects 1 argument (slope), got " + args.size());
+		}
+		return leakyRelu(toDouble(args.get(0)));
+	}
+
+	/**
+	 * Builds an exponentiated sigmoid block factory, {@code maximum * sigmoid(x)^exponent + floor},
+	 * which maps an unbounded activation to a positive amplitude.
+	 *
+	 * @param args three arguments: the exponent, the maximum and the floor
+	 * @return a factory that creates the activation for any input shape
+	 * @see org.almostrealism.layers.ActivationFeatures#expSigmoid(TraversalPolicy, double, double,
+	 *      double, io.almostrealism.compute.ComputeRequirement...)
+	 */
+	private Function<TraversalPolicy, CellularLayer> callExpSigmoid(List<Object> args) {
+		if (args.size() != 3) {
+			throw new PdslParseException(
+					"exp_sigmoid() expects 3 arguments (exponent, maximum, floor), got " + args.size());
+		}
+		return expSigmoid(toDouble(args.get(0)), toDouble(args.get(1)), toDouble(args.get(2)));
+	}
+
+	/**
+	 * Builds an inference batch normalization block factory, which normalizes every channel (axis 1
+	 * of the input) by the mean and variance recorded for it during training.
+	 *
+	 * @param args {@code (weight, bias, running_mean, running_variance, epsilon)}, the tensors with
+	 *             one value per channel
+	 * @return a factory that creates the normalization for any input with a batch and a channel axis
+	 * @see org.almostrealism.layers.NormalizationLayerFeatures#batchNorm
+	 */
+	private Function<TraversalPolicy, CellularLayer> callBatchNorm(List<Object> args) {
+		if (args.size() != 5) {
+			throw new PdslParseException("batch_norm() expects 5 arguments (weight, bias, running_mean, "
+					+ "running_variance, epsilon), got " + args.size());
+		}
+		return inputShape -> batchNorm(inputShape,
+				(PackedCollection) args.get(0), (PackedCollection) args.get(1),
+				(PackedCollection) args.get(2), (PackedCollection) args.get(3), toDouble(args.get(4)));
+	}
+
+	/**
 	 * Builds an element-wise trigonometric block factory ({@code cos} or {@code sin}), applying the
 	 * function to every element of the input and preserving its shape. The sine and cosine
 	 * computations each define their own producer-level derivative, so a block built from one
@@ -1490,9 +1467,10 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 	/**
 	 * Builds a layer factory that adds a tensor to its input, repeated across the input's leading
-	 * axes: the tensor's shape must be the input's trailing axes.
+	 * axes: the tensor's shape must be the input's trailing axes. A number, or a tensor of one
+	 * value, is added to every element.
 	 *
-	 * @param args {@code (addend)}: a collection or a producer
+	 * @param args {@code (addend)}: a number, a collection or a producer
 	 * @return a factory that creates the addition for an input whose trailing axes are the
 	 *         addend's shape
 	 * @see org.almostrealism.layers.LayerFeatures#addBroadcast

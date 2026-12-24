@@ -1,0 +1,46 @@
+/**
+ * Critically sampled filter bank: split a mono signal into `bands` sub-bands, each at 1 / bands of
+ * its rate, and reassemble it. The filters are those of a CosineModulatedFilterBank, whose
+ * analysis() and synthesis() are the weights bound here and whose getAnalysisPadding() and
+ * getSynthesisPadding() are the paddings.
+ *
+ * Both directions are in polyphase form. Folding runs of `bands` samples into channels first turns
+ * the bank into one ordinary convolution from `bands` channels to `bands` channels at the sub-band
+ * rate, so no sample that decimation would discard is ever computed. The fold is the parameter-free
+ * patch transform of /pdsl/audio/patch_transform.pdsl.
+ *
+ * Decimation leaves every odd band with its spectrum reversed. A model that treats all bands alike
+ * follows the analysis with subband_inversion() and precedes the synthesis with it.
+ */
+
+import "/pdsl/audio/patch_transform.pdsl"
+
+/**
+ * Analysis: [batch, 1, frames * bands] -> [batch, bands, frames].
+ *
+ *   patch_encode                     fold the samples into channels     [batch, bands, frames]
+ *   conv1d(weights, stride 1, ...)   filter every band                  [batch, bands, frames]
+ *
+ * `reach_before` and `reach_after` are the zero frames placed before and after the folded signal,
+ * the bank's analysis and synthesis paddings.
+ */
+layer filter_bank_analysis(batch: int, frames: int, bands: int, weights: weight,
+                           reach_before: int, reach_after: int) {
+    patch_encode(batch, 1, frames * bands, bands)
+    conv1d(weights, 1, reach_before, reach_after, 1, 1)
+}
+
+/**
+ * Synthesis: [batch, bands, frames] -> [batch, 1, frames * bands]; the transpose of the analysis.
+ *
+ *   conv1d(weights, stride 1, ...)   spread every band over the samples [batch, bands, frames]
+ *   patch_decode                     unfold the channels into samples   [batch, 1, frames * bands]
+ *
+ * `reach_before` and `reach_after` are the bank's synthesis and analysis paddings, the reverse of
+ * the order in filter_bank_analysis, which is what leaves the round trip without delay.
+ */
+layer filter_bank_synthesis(batch: int, frames: int, bands: int, weights: weight,
+                            reach_before: int, reach_after: int) {
+    conv1d(weights, 1, reach_before, reach_after, 1, 1)
+    patch_decode(batch, 1, frames, bands)
+}

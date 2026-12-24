@@ -653,6 +653,55 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	}
 
 	/**
+	 * Creates a batch normalization layer for inference: every channel is shifted and scaled by the
+	 * mean and variance recorded for it during training, then by its learned affine parameters,
+	 * {@code y = weight * (x - mean) / sqrt(variance + epsilon) + bias}. No statistic is computed over
+	 * the input, so an output depends only on the input at its own position, and the recorded
+	 * statistics are not updated.
+	 *
+	 * @param shape        the input and output shape, whose first axis is the batch and second the
+	 *                     channels
+	 * @param weight       the learned scale of each channel
+	 * @param bias         the learned shift of each channel
+	 * @param mean         the recorded mean of each channel
+	 * @param variance     the recorded variance of each channel
+	 * @param epsilon      the value added to the variance
+	 * @param requirements optional compute requirements
+	 * @return the normalization layer
+	 * @throws IllegalArgumentException if any parameter does not hold one value per channel
+	 */
+	default CellularLayer batchNorm(TraversalPolicy shape, PackedCollection weight, PackedCollection bias,
+									PackedCollection mean, PackedCollection variance, double epsilon,
+									ComputeRequirement... requirements) {
+		int channels = shape.getDimensions() < 2 ? 0 : shape.length(1);
+		for (PackedCollection parameter : List.of(weight, bias, mean, variance)) {
+			if (parameter.getShape().getTotalSize() != channels) {
+				throw new IllegalArgumentException("Batch normalization of " + shape
+						+ " requires one value per channel, not " + parameter.getShape());
+			}
+		}
+
+		return layer("batchNorm", shape, shape, input -> {
+			CollectionProducer deviation = sqrt(cp(variance).add(c(epsilon)));
+			return c(input).subtract(perChannel(shape, cp(mean)))
+					.multiply(perChannel(shape, cp(weight).divide(deviation)))
+					.add(perChannel(shape, cp(bias)));
+		}, List.of(weight, bias), requirements);
+	}
+
+	/**
+	 * Expands one value per channel to a whole {@code (batch, channels, ...)} shape.
+	 *
+	 * @param shape  the target shape
+	 * @param values the values, one per channel
+	 * @return the values expanded to {@code shape}
+	 */
+	private CollectionProducer perChannel(TraversalPolicy shape, CollectionProducer values) {
+		TraversalPolicy flat = shape(shape.length(1));
+		return broadcast(shape, 1, values.reshape(flat).repeat(shape.length(0)));
+	}
+
+	/**
 	 * Creates a {@code DynamicTanh} (DyT) normalization layer factory, deriving the layer
 	 * shape from the input at construction time.
 	 *

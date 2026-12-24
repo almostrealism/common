@@ -520,7 +520,8 @@ TemporalRunner.enableIsolation = false;
 - `Temporal` - Tick-based execution interface
 - `TemporalFeatures` - Convenience methods for creating operations (extends `SpectrogramFeatures`)
 - `SpectrogramFeatures` - 1-D FFT/IFFT, DFT, STFT, mel filterbanks, log-mel spectrograms (HTK and Whisper), onset strength
-- `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation
+- `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation, impulse responses from magnitude responses (`zeroPhaseFilterBasis`)
+- `CosineModulatedFilterBank` - Critically sampled sub-band filter bank (PQMF), as the weights of polyphase 1-D convolutions
 - `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`)
 - `Updatable` - Simple periodic update interface (legacy)
 
