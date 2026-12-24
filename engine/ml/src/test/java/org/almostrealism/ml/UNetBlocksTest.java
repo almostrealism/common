@@ -79,6 +79,25 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		}
 	}
 
+	/** Timestep features hold a sine and a cosine per frequency, so their width must be even and positive. */
+	@Test(timeout = 60000)
+	public void timestepFeaturesRejectAnOddWidth() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> timestepFeatures(1, 7, true, 0.0, 1.0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> timestepFeatures(1, 0, true, 0.0, 1.0));
+	}
+
+	/** The attention heads must divide the width of the projections. */
+	@Test(timeout = 60000)
+	public void projectedAttentionRejectsHeadsThatDoNotDivideTheWidth() {
+		Random random = new Random(17);
+		AttentionWeights w = new AttentionWeights(random, 4, 4);
+		Assert.assertThrows(IllegalArgumentException.class, () -> projectedSelfAttention(1, 5, 3,
+				w.q, null, w.k, null, w.v, null, w.out, w.outBias));
+		PackedCollection context = gaussian(shape(1, 2, 4), random);
+		Assert.assertThrows(IllegalArgumentException.class, () -> projectedCrossAttention(1, 5, 2, 3,
+				w.q, null, w.k, null, w.v, null, w.out, w.outBias, cp(context), null));
+	}
+
 	/** A residual block that changes its channels runs its skip path through a 1x1 convolution. */
 	@Test(timeout = 180000)
 	public void resnetBlockWithShortcutMatchesTheFormula() {

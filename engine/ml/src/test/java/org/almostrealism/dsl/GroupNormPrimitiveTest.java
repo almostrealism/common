@@ -90,7 +90,8 @@ public class GroupNormPrimitiveTest extends TestSuiteBase implements ModelTestFe
 
 	/**
 	 * The built-in takes exactly four arguments, and the normalization rejects groups that do not
-	 * divide the channels and parameters that do not hold one value per channel.
+	 * divide the channels (including zero groups), parameters that do not hold one value per channel,
+	 * and an input with no positions after its channels.
 	 */
 	@Test(timeout = 60000)
 	public void groupNormRejectsAnInvalidCall() {
@@ -103,6 +104,10 @@ public class GroupNormPrimitiveTest extends TestSuiteBase implements ModelTestFe
 		Assert.assertThrows("group_norm() should reject a parameter per position", IllegalArgumentException.class,
 				() -> build("normalize_groups", shape(1, 6, 2, 2), 3,
 						new PackedCollection(shape(4)).fill(1.0), null));
+		Assert.assertThrows("group_norm() should reject zero groups", IllegalArgumentException.class,
+				() -> build("normalize_groups", shape(1, 6, 2, 2), 0, weights, null));
+		Assert.assertThrows("group_norm() should reject an input without positions after the channels",
+				IllegalArgumentException.class, () -> build("normalize_groups", shape(1, 6), 3, weights, null));
 	}
 
 	/**
