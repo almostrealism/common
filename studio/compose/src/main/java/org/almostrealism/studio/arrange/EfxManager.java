@@ -125,7 +125,7 @@ public class EfxManager implements CellFeatures {
 				4.0, 6.0);
 
 		delayTimes = chromosome(IntStream.range(0, channels)
-				.mapToObj(i -> chromosome.addChoiceGene(c, 1))
+				.mapToObj(i -> chromosome.addChoiceGene(p(c), 1))
 				.collect(Collectors.toList()));
 
 		delayLevels = chromosome(IntStream.range(0, channels).mapToObj(i -> {

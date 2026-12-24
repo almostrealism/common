@@ -74,47 +74,64 @@ public class TimeCellTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Tests that {@link TimeCell#rephaseLeft()} rewrites only the looping
-	 * counter to {@code right - floor(right / duration) * duration} against the
-	 * cell's own loop duration, read at run time, matching the formula the host
-	 * previously evaluated, and leaves it unchanged for a non-positive duration.
+	 * Tests that {@link TimeCell#tick()} rephases the looping counter to
+	 * {@code (right + 1) mod duration} when the value behind the loop duration
+	 * producer changes from one positive value to another between ticks, wraps
+	 * the looping counter normally while the duration is unchanged, and stops
+	 * wrapping for a non-positive duration.
 	 */
 	@Test(timeout = 60000)
-	public void rephaseLeft() {
+	public void tickRephasesOnLoopDurationChange() {
 		PackedCollection loopDuration = new PackedCollection(1);
 		TimeCell cell = new TimeCell(null, p(loopDuration));
-		Runnable rephase = cell.rephaseLeft().get();
+		Runnable tick = cell.tick().get();
 
-		cell.setFrame(1000.0);
 		loopDuration.fill(300.0);
-		rephase.run();
+		cell.setFrame(999.0);
+		tick.run();
 		Assert.assertEquals(100.0, cell.getFrame(), 0.0);
 
 		loopDuration.fill(400.0);
-		rephase.run();
-		Assert.assertEquals(200.0, cell.getFrame(), 0.0);
+		tick.run();
+		Assert.assertEquals(201.0, cell.getFrame(), 0.0);
+
+		tick.run();
+		Assert.assertEquals(202.0, cell.getFrame(), 0.0);
 
 		double duration = 441.5;
-		cell.setFrame(5000.0);
+		cell.setFrame(4999.0);
 		loopDuration.fill(duration);
-		rephase.run();
+		tick.run();
 		assertEquals(5000.0 - Math.floor(5000.0 / duration) * duration, cell.getFrame());
 
-		cell.setFrame(777.0);
+		cell.setFrame(776.0);
 		loopDuration.clear();
-		rephase.run();
+		tick.run();
 		Assert.assertEquals(777.0, cell.getFrame(), 0.0);
 	}
 
 	/**
-	 * Tests that {@link TimeCell#rephaseLeft()} leaves the frame counter untouched
-	 * for a cell that has no loop duration.
+	 * Tests that {@link TimeCell#tick()} keeps the wrap state of the looping
+	 * counter, rather than rephasing it from the total counter, when the loop
+	 * duration was not positive on the previous tick.
 	 */
 	@Test(timeout = 60000)
-	public void rephaseLeftWithoutLoopDuration() {
-		TimeCell cell = new TimeCell();
-		cell.setFrame(777.0);
-		cell.rephaseLeft().get().run();
-		Assert.assertEquals(777.0, cell.getFrame(), 0.0);
+	public void tickDoesNotRephaseAfterNonPositiveDuration() {
+		PackedCollection loopDuration = new PackedCollection(1);
+		TimeCell cell = new TimeCell(null, p(loopDuration));
+		Runnable tick = cell.tick().get();
+
+		loopDuration.fill(100.0);
+		cell.setFrame(149.0);
+		tick.run();
+		Assert.assertEquals(50.0, cell.getFrame(), 0.0);
+
+		loopDuration.clear();
+		tick.run();
+		Assert.assertEquals(51.0, cell.getFrame(), 0.0);
+
+		loopDuration.fill(30.0);
+		tick.run();
+		Assert.assertEquals(22.0, cell.getFrame(), 0.0);
 	}
 }

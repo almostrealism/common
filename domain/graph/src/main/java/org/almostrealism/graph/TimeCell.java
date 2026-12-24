@@ -20,7 +20,6 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Pair;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.computations.TimeCellReset;
 import org.almostrealism.hardware.OperationList;
@@ -84,6 +83,13 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	private PackedCollection resets;
 
 	/**
+	 * The loop duration observed by the previous {@link #tick()}, so that a tick can detect
+	 * that the value behind the loop duration producer has changed and rephase the looping
+	 * counter. Zero until the first tick.
+	 */
+	private PackedCollection previousLoopDuration;
+
+	/**
 	 * Creates a new TimeCell with default settings and a single reset slot.
 	 */
 	public TimeCell() {
@@ -98,6 +104,7 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	public TimeCell(int maxResets) {
 		this.time = new Pair();
 		this.resets = new PackedCollection(maxResets);
+		this.previousLoopDuration = new PackedCollection(1);
 		initResets();
 	}
 
@@ -188,6 +195,14 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	 * left value wraps around using modulo arithmetic. Scheduled resets are
 	 * also checked and applied if the current frame matches a reset point.</p>
 	 *
+	 * <p>When the value behind the loop duration producer has changed from one
+	 * positive value to a different positive value since the previous tick, the
+	 * looping counter is rephased instead: it is re-derived from the total
+	 * counter as {@code (right + 1) mod loopDuration}, so that the cell stays
+	 * aligned to the global frame grid rather than carrying a wrap state
+	 * computed against the previous loop duration. The comparison and the
+	 * rephase are part of the tick itself; nothing is read back to the host.</p>
+	 *
 	 * @return a supplier that provides the tick operation
 	 */
 	@Override
@@ -199,15 +214,23 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 					add(cp(time), c(1.0).repeat(2))));
 		} else {
 			Producer<PackedCollection> ld = c(loopDuration, 0);
-			Producer<PackedCollection> left = cp(time.range(shape(1)));
-			left = add(left, c(1.0));
-			left = greaterThanConditional(ld, c(0.0), mod(left, ld), left, false);
+			Producer<PackedCollection> previous = cp(previousLoopDuration);
 
 			Producer<PackedCollection> right = cp(time.range(shape(1), 1));
 			right = add(right, c(1.0));
 
+			Producer<PackedCollection> left = cp(time.range(shape(1)));
+			left = add(left, c(1.0));
+
+			Producer<PackedCollection> wrapped = mod(left, ld);
+			Producer<PackedCollection> rephased = mod(right, ld);
+			Producer<PackedCollection> next = greaterThanConditional(previous, c(0.0),
+					equals(previous, ld, wrapped, rephased), wrapped, false);
+			left = greaterThanConditional(ld, c(0.0), next, left, false);
+
 			tick.add(a(cp(time.range(shape(1))), left));
 			tick.add(a(cp(time.range(shape(1), 1)), right));
+			tick.add(a(cp(previousLoopDuration), ld));
 		}
 
 		tick.add(new TimeCellReset(p(time), resets));
@@ -238,38 +261,6 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	public void setFrame(double frame) {
 		double f = Math.floor(frame);
 		time.fill(f);
-	}
-
-	/**
-	 * Re-derives the looping frame counter from the total frame counter
-	 * using this cell's own loop duration. This is intended to be run
-	 * after the value behind the loop duration producer changes
-	 * mid-playback, so that the channel rephases to the global frame grid
-	 * rather than carrying a wrap state computed against the previous
-	 * loop duration.
-	 *
-	 * <p>The total counter (the non-wrapping right value) is left
-	 * untouched; only the looping left counter is rewritten to
-	 * {@code right - floor(right / loopDuration) * loopDuration}.
-	 * The left counter is left unchanged when the loop duration is
-	 * non-positive, and the returned operation does nothing when the
-	 * cell has no loop duration.</p>
-	 *
-	 * <p>The rephase is computed on the device from the counters and the
-	 * loop duration the cell already holds; nothing is read back to or
-	 * computed on the host.</p>
-	 *
-	 * @return the operation that rewrites the looping counter
-	 */
-	public Supplier<Runnable> rephaseLeft() {
-		if (loopDuration == null) return new OperationList("TimeCell Rephase");
-
-		CollectionProducer left = cp(time.range(shape(1)));
-		CollectionProducer right = cp(time.range(shape(1), 1));
-		CollectionProducer duration = c(loopDuration, 0);
-		CollectionProducer rephased = right.subtract(floor(right.divide(duration)).multiply(duration));
-		return a(cp(time.range(shape(1))),
-				greaterThanConditional(duration, c(0.0), rephased, left, false));
 	}
 
 	/**
@@ -308,7 +299,9 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 		Destroyable.super.destroy();
 		if (time != null) time.destroy();
 		if (resets != null) resets.destroy();
+		if (previousLoopDuration != null) previousLoopDuration.destroy();
 		time = null;
 		resets = null;
+		previousLoopDuration = null;
 	}
 }

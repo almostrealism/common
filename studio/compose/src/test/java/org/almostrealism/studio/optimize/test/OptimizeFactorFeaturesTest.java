@@ -87,24 +87,24 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 	/** {@code factorForRepeat} must encode beats as a base-2 logarithm scaled into the unit range. */
 	@Test(timeout = 60000)
 	public void repeatFactorEncodesLogBeats() {
-		Assert.assertEquals(0.5, factorForRepeat(1.0), EPS);
-		Assert.assertEquals(2.0 / 16 + 0.5, factorForRepeat(4.0), EPS);
+		Assert.assertEquals(0.5, eval(factorForRepeat(c(1.0))), EPS);
+		Assert.assertEquals(2.0 / 16 + 0.5, eval(factorForRepeat(c(4.0))), EPS);
 
-		double f = factorForRepeat(8.0);
+		double f = eval(factorForRepeat(c(8.0)));
 		Assert.assertEquals(8.0, Math.pow(2.0, 16 * (f - 0.5)), 1.0e-6);
 	}
 
 	/**
-	 * The device encoding of a set of repeat choices must match the scalar encoding of
-	 * each choice: these are the factors a channel's repeat-duration choice gene offers.
+	 * Encoding a set of repeat choices at once must encode each element independently:
+	 * these are the factors a channel's repeat-duration choice gene offers.
 	 */
 	@Test(timeout = 60000)
-	public void repeatFactorProducerMatchesScalarEncoding() {
-		PackedCollection factors = factorForRepeat(cp(pack(8.0, 16.0, 32.0))).evaluate();
+	public void repeatFactorEncodesEachChoice() {
+		PackedCollection factors = factorForRepeat(c(8.0, 16.0, 32.0)).evaluate();
 		Assert.assertEquals(3, factors.getMemLength());
-		Assert.assertEquals(factorForRepeat(8.0), factors.toDouble(0), EPS);
-		Assert.assertEquals(factorForRepeat(16.0), factors.toDouble(1), EPS);
-		Assert.assertEquals(factorForRepeat(32.0), factors.toDouble(2), EPS);
+		Assert.assertEquals(3.0 / 16 + 0.5, factors.toDouble(0), EPS);
+		Assert.assertEquals(4.0 / 16 + 0.5, factors.toDouble(1), EPS);
+		Assert.assertEquals(5.0 / 16 + 0.5, factors.toDouble(2), EPS);
 	}
 
 	/** Delay seconds must encode with multiplier 60 and exponent 3. */
@@ -175,13 +175,13 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 
 	/**
 	 * {@code durationAdjustment} starts at the initial speed factor and halves it at each
-	 * elapsed interval past the offset. Here {@code factorForRepeat(1.0)} encodes an
+	 * elapsed interval past the offset. Here {@code factorForRepeat(c(1.0))} encodes an
 	 * initial factor of one, the interval is four samples and the offset is ten samples;
 	 * the factor stays at one until the offset, then halves at each four-sample interval.
 	 */
 	@Test(timeout = 120000)
 	public void durationAdjustmentHalvesEachInterval() {
-		Producer<PackedCollection> rp = c(factorForRepeat(1.0));
+		Producer<PackedCollection> rp = factorForRepeat(c(1.0));
 		Producer<PackedCollection> interval = c(4.0);
 		Producer<PackedCollection> offset = c(10.0);
 

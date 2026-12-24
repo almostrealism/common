@@ -76,10 +76,9 @@ public class DurationAdjustmentTest extends TestSuiteBase implements CellFeature
 
 		TimeCell clock = new TimeCell();
 
-		double repeat = factorForRepeat(1.0);
 		double speedUp = 4;
 
-		Producer<PackedCollection> r = c(repeat);
+		Producer<PackedCollection> r = factorForRepeat(c(1.0));
 		Producer<PackedCollection> su = c(speedUp);
 
 		Producer<PackedCollection> adjust = durationAdjustment(r, su, c(0.0), clock.time(sr));

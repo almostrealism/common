@@ -44,7 +44,7 @@ import org.almostrealism.collect.PackedCollection;
  * <h2>Example Usage</h2>
  * <pre>{@code
  * // Define discrete choices
- * PackedCollection strategies = PackedCollection.of(1.0, 2.0, 3.0);  // 3 strategy values
+ * Producer<PackedCollection> strategies = c(1.0, 2.0, 3.0);  // 3 strategy values
  *
  * // Create underlying gene that produces values in [0, 1]
  * Gene<PackedCollection> continuousGene = HeredityFeatures.getInstance().g(0.0, 0.5, 1.0);
@@ -58,13 +58,16 @@ import org.almostrealism.collect.PackedCollection;
  * Factor<PackedCollection> factor = choiceGene.valueAt(1);
  * }</pre>
  *
- * @see ProjectedChromosome#addChoiceGene(PackedCollection, int)
+ * @see ProjectedChromosome#addChoiceGene(Producer, int)
  * @see Gene
  * @see GeneParameters
  */
 public class ChoiceGene implements Gene<PackedCollection>, GeneParameters, ScalarFeatures, CollectionFeatures {
-	/** The discrete set of candidate values that continuous gene outputs are mapped onto. */
-	private PackedCollection choices;
+	/**
+	 * The discrete set of candidate values that continuous gene outputs are mapped onto. The
+	 * choices are read by the factor's computation, so they may themselves be computed.
+	 */
+	private Producer<PackedCollection> choices;
 	/** The underlying gene providing continuous factor values used to index into {@code choices}. */
 	private Gene<PackedCollection> values;
 
@@ -72,9 +75,9 @@ public class ChoiceGene implements Gene<PackedCollection>, GeneParameters, Scala
 	 * Constructs a new {@code ChoiceGene} that wraps the given gene and maps to the given choices.
 	 *
 	 * @param values the underlying gene providing continuous values
-	 * @param choices the collection of discrete choices to select from
+	 * @param choices the producer of the discrete choices to select from
 	 */
-	public ChoiceGene(Gene<PackedCollection> values, PackedCollection choices) {
+	public ChoiceGene(Gene<PackedCollection> values, Producer<PackedCollection> choices) {
 		this.choices = choices;
 		this.values = values;
 	}
@@ -121,10 +124,10 @@ public class ChoiceGene implements Gene<PackedCollection>, GeneParameters, Scala
 				// Map the continuous value in [0, 1] onto a choice index, clamping to the
 				// last valid index so that the inclusive upper bound 1.0 selects the final
 				// choice rather than reading one position past the end of the collection.
-				int choiceCount = choices.getMemLength();
+				int choiceCount = shape(choices).getTotalSize();
 				Producer<PackedCollection> index =
 						min(multiply(value, c(choiceCount)), c(choiceCount - 1));
-				return c(shape(1), p(choices), index);
+				return c(shape(1), choices, index);
 			}
 
 			@Override

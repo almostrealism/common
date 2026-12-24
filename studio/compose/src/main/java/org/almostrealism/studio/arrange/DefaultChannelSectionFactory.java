@@ -25,6 +25,7 @@ import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.filter.EnvelopeFeatures;
 import org.almostrealism.studio.optimize.FixedFilterChromosome;
 import org.almostrealism.studio.optimize.OptimizeFactorFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.TimeCell;
 import org.almostrealism.graph.temporal.WaveCell;
@@ -59,6 +60,9 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 	/** Maximum frequency rise value for the low-pass filter envelope, in Hz. */
 	public static double MAX_FILTER_RISE = 18000;
 
+	/** Candidate sample-repeat durations in beats. */
+	public static final double[] repeatChoices = new double[] { 8, 16, 32 };
+
 	/** Time cell driving the clock used by wave cells and envelope computations. */
 	private TimeCell clock;
 
@@ -77,7 +81,7 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 	/** Per-channel low-pass filter exponent gene values. */
 	private final Chromosome<PackedCollection> lowPassFilterExp;
 
-	/** Per-channel sample repeat duration genes (chosen from repeats of 8, 16 or 32 beats). */
+	/** Per-channel sample repeat duration genes (chosen from {@link #repeatChoices}). */
 	private final Chromosome<PackedCollection> simpleDuration;
 
 	/** Per-channel repeat speed-up duration genes. */
@@ -164,10 +168,10 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			return g;
 		}).collect(Collectors.toList()));
 
-		PackedCollection repeat = factorForRepeat(cp(pack(8.0, 16.0, 32.0))).evaluate();
+		CollectionProducer repeat = factorForRepeat(c(repeatChoices));
 
 		this.simpleDuration = chromosome(IntStream.range(0, channels)
-				.mapToObj(i -> chromosome.addChoiceGene(repeat,1))
+				.mapToObj(i -> chromosome.addChoiceGene(repeat, 1))
 				.collect(Collectors.toList()));
 
 		this.simpleDurationSpeedUp = chromosome(IntStream.range(0, channels).mapToObj(i -> {
@@ -309,9 +313,9 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			dependencies.add(cells);
 
 			OperationList process = new OperationList();
-			process.add(copy("DefaultChannelSection Input", () -> source.get().evaluate(), () -> input, samples));
+			process.add(copy("DefaultChannelSection Input", source, p(input), samples));
 			process.add(cells.export(output));
-			process.add(copy("DefaultChannelSection Output", () -> output, () -> destination.get().evaluate(), samples));
+			process.add(copy("DefaultChannelSection Output", p(output), destination, samples));
 			return process;
 		}
 

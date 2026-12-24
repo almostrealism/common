@@ -53,7 +53,7 @@ public class ChoiceGeneTests extends TestSuiteBase implements HeredityFeatures {
 		PackedCollection buffer = PackedCollection.of(10.0, 20.0, 30.0, 999.0);
 		PackedCollection choices = buffer.range(shape(3));
 
-		ChoiceGene gene = new ChoiceGene(g(1.0), choices);
+		ChoiceGene gene = new ChoiceGene(g(1.0), p(choices));
 
 		double selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate().toDouble(0);
 
@@ -69,7 +69,7 @@ public class ChoiceGeneTests extends TestSuiteBase implements HeredityFeatures {
 	public void minValueSelectsFirstChoice() {
 		PackedCollection choices = PackedCollection.of(10.0, 20.0, 30.0);
 
-		ChoiceGene gene = new ChoiceGene(g(0.0), choices);
+		ChoiceGene gene = new ChoiceGene(g(0.0), p(choices));
 
 		double selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate().toDouble(0);
 
@@ -86,7 +86,7 @@ public class ChoiceGeneTests extends TestSuiteBase implements HeredityFeatures {
 	public void midValueSelectsMiddleChoice() {
 		PackedCollection choices = PackedCollection.of(10.0, 20.0, 30.0);
 
-		ChoiceGene gene = new ChoiceGene(g(0.5), choices);
+		ChoiceGene gene = new ChoiceGene(g(0.5), p(choices));
 
 		double selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate().toDouble(0);
 
