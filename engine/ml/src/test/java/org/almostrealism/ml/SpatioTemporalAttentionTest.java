@@ -136,15 +136,14 @@ public class SpatioTemporalAttentionTest extends TestSuiteBase implements Sequen
 	 */
 	@Test(timeout = 60000)
 	public void keyMaskBroadcastsValidityPerBatch() {
-		double[] validity = { 1, 0, 1, 0, 1, 1 };
-		PackedCollection mask = keyLogitMask(shape(2, 2, 2, 3),
-				cp(pack(validity).reshape(shape(2, 3)))).evaluate();
+		PackedCollection validity = pack(1.0, 0.0, 1.0, 0.0, 1.0, 1.0).reshape(shape(2, 3));
+		PackedCollection mask = keyLogitMask(shape(2, 2, 2, 3), cp(validity)).evaluate();
 		assertEquals(24, mask.getShape().getTotalSize());
 
 		for (int b = 0; b < 2; b++) {
 			for (int row = 0; row < 4; row++) {
 				for (int k = 0; k < 3; k++) {
-					double expected = validity[b * 3 + k] > 0 ? 0.0 : -MASKED_LOGIT_PENALTY;
+					double expected = validity.toDouble(b * 3 + k) > 0 ? 0.0 : -MASKED_LOGIT_PENALTY;
 					assertEquals("batch " + b + " row " + row + " key " + k,
 							expected, mask.toDouble((b * 4 + row) * 3 + k), 1e3);
 				}
