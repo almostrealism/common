@@ -17,7 +17,6 @@
 package org.almostrealism.util;
 
 import io.almostrealism.compute.Process;
-import io.almostrealism.profile.CompilationTimingListener;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.profile.OperationSource;
 import io.almostrealism.relation.Producer;
@@ -125,14 +124,8 @@ public interface ProgramTestFeatures {
 		OperationProfileNode profile = new OperationProfileNode("compiledPrograms");
 		Hardware.getLocalHardware().getComputer().evictAllInstructions();
 
-		CompilationTimingListener previous = AbstractComputeContext.compilationTimingListener;
-		AbstractComputeContext.compilationTimingListener = profile.getCompilationListener();
-
-		try {
-			Process.optimized(producer).get().evaluate();
-		} finally {
-			AbstractComputeContext.compilationTimingListener = previous;
-		}
+		AbstractComputeContext.observeCompilations(profile.getCompilationListener(),
+				() -> Process.optimized(producer).get().evaluate());
 
 		Map<String, List<OperationSource>> sources = profile.getOperationSources();
 		Assert.assertNotNull("compiling " + producer.getClass().getSimpleName() + " produced no program", sources);

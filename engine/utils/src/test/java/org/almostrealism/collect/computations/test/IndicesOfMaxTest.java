@@ -20,6 +20,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.profile.OperationSource;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
@@ -399,6 +400,30 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 			} catch (IllegalArgumentException expected) {
 				log("rejected k=" + k + ": " + expected.getMessage());
 			}
+		}
+	}
+
+	/**
+	 * An input that declares no shape is rejected when the search is constructed, naming the
+	 * operation, rather than being read as a single value.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsAnUnshapedInput() {
+		PackedCollection values = pack(1.0, 2.0);
+		Producer<PackedCollection> unshaped = () -> args -> values;
+
+		try {
+			new IndexOfMaxComputation(unshaped, 1);
+			Assert.fail("indexOfMax accepted an input without a shape");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("indexOfMax "));
+		}
+
+		try {
+			new IndexOfMinComputation(unshaped, 1);
+			Assert.fail("indexOfMin accepted an input without a shape");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("indexOfMin "));
 		}
 	}
 
