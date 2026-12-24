@@ -15,6 +15,7 @@
  */
 
 package org.almostrealism.studio.ml;
+import org.almostrealism.ml.audio.AudioDiffusionPipeline;
 import org.almostrealism.ml.audio.PingPongSamplingStrategy;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
 import org.almostrealism.ml.audio.DiffusionModel;
@@ -22,6 +23,7 @@ import org.almostrealism.ml.audio.DiffusionSampler;
 import org.almostrealism.ml.audio.AutoEncoder;
 
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.Tokenizer;
@@ -35,10 +37,15 @@ import java.util.function.DoubleConsumer;
  * <p>This class extends {@link ConditionalAudioSystem} to provide complete audio generation
  * from text prompts, optionally incorporating sample-based initialization for style transfer.
  *
- * <p><b>This class does NOT own the sampling loop.</b> It delegates to
- * {@link AudioDiffusionGenerator} which in turn delegates to {@link DiffusionSampler}.
+ * <p><b>This class does NOT own the sampling loop.</b> It delegates to an
+ * {@link AudioDiffusionPipeline} which in turn delegates to {@link DiffusionSampler}. The older
+ * model is driven through an {@link AudioDiffusionGenerator} built here; any other pipeline, such
+ * as native {@link org.almostrealism.ml.audio.StableAudio3}, is supplied directly with
+ * {@link #AudioGenerator(Tokenizer, AudioDiffusionPipeline, AutoEncoder, int, long)}. The latent
+ * shape the composed start latent takes is the pipeline's, and the audio is exactly what the
+ * pipeline produces for the same seed, prompt, duration and strength.
  *
- * <p>To create an instance, you must provide:
+ * <p>To create an instance for the older model, you must provide:
  * <ul>
  *   <li>{@link Tokenizer} - for text tokenization (e.g., SentencePieceTokenizer)</li>
  *   <li>{@link AudioAttentionConditioner} - for conditioning (e.g., OnnxAudioConditioner)</li>
@@ -63,8 +70,8 @@ public class AudioGenerator extends ConditionalAudioSystem {
 	/** Composer used to interpolate between latent audio representations. */
 	private AudioComposer composer;
 
-	/** The underlying diffusion generator that drives latent denoising. */
-	private AudioDiffusionGenerator generator;
+	/** The underlying diffusion pipeline that conditions, drives latent denoising and decodes. */
+	private AudioDiffusionPipeline generator;
 
 	/** Strength parameter controlling how much the seed audio is preserved (0 = preserve, 1 = full noise). */
 	private double strength;
@@ -101,7 +108,8 @@ public class AudioGenerator extends ConditionalAudioSystem {
 						  int composerDim,
 						  long composerSeed) {
 		super(tokenizer, conditioner, autoencoder, ditStates);
-		initialize(composerDim, composerSeed);
+		initialize(new AudioDiffusionGenerator(getConditioner(), getDiffusionModel(), getAutoencoder(),
+				new PingPongSamplingStrategy(), NUM_STEPS, DIT_X_SHAPE), composerDim, composerSeed);
 	}
 
 	/**
@@ -124,28 +132,46 @@ public class AudioGenerator extends ConditionalAudioSystem {
 						  int composerDim,
 						  long composerSeed) {
 		super(tokenizer, conditioner, autoencoder, ditModel);
-		initialize(composerDim, composerSeed);
+		initialize(new AudioDiffusionGenerator(getConditioner(), getDiffusionModel(), getAutoencoder(),
+				new PingPongSamplingStrategy(), NUM_STEPS, DIT_X_SHAPE), composerDim, composerSeed);
 	}
 
 	/**
-	 * Initializes the composer and diffusion generator shared by all constructors.
+	 * Creates an AudioGenerator that drives a complete diffusion pipeline, such as native
+	 * {@link org.almostrealism.ml.audio.StableAudio3}. Sources are latents of the pipeline's latent
+	 * space without the batch axis, encoded at the audio length the pipeline is compiled for: added
+	 * with {@link #addFeatures}, or with {@link #addAudio} when {@code autoencoder} encodes to that
+	 * unbatched shape. The composed latent takes the pipeline's
+	 * {@link AudioDiffusionPipeline#getLatentShape() latent shape}, and decoding is the pipeline's.
+	 * {@link #destroy()} releases the pipeline and the autoencoder.
 	 *
+	 * @param tokenizer the tokenizer for prompt text
+	 * @param pipeline the diffusion pipeline to drive
+	 * @param autoencoder the encoder of source audio into the pipeline's latent space
 	 * @param composerDim dimension of the latent interpolation space
 	 * @param composerSeed random seed for the audio composer
 	 */
-	private void initialize(int composerDim, long composerSeed) {
+	public AudioGenerator(Tokenizer tokenizer,
+						  AudioDiffusionPipeline pipeline,
+						  AutoEncoder autoencoder,
+						  int composerDim,
+						  long composerSeed) {
+		super(tokenizer, autoencoder, pipeline);
+		initialize(pipeline, composerDim, composerSeed);
+	}
+
+	/**
+	 * Initializes the composer and diffusion pipeline shared by all constructors.
+	 *
+	 * @param pipeline the diffusion pipeline generation delegates to
+	 * @param composerDim dimension of the latent interpolation space
+	 * @param composerSeed random seed for the audio composer
+	 */
+	private void initialize(AudioDiffusionPipeline pipeline, int composerDim, long composerSeed) {
 		composer = new AudioComposer(getAutoencoder(), composerDim, composerSeed);
 		audioDurationSeconds = 10.0;
 		strength = 0.5;
-
-		// Delegate to AudioDiffusionGenerator with PingPong strategy
-		this.generator = new AudioDiffusionGenerator(
-				getDiffusionModel(),
-				getAutoencoder(),
-				new PingPongSamplingStrategy(),
-				NUM_STEPS,
-				DIT_X_SHAPE
-		);
+		generator = pipeline;
 	}
 
 	/** Returns the target audio generation duration in seconds. */
@@ -207,7 +233,8 @@ public class AudioGenerator extends ConditionalAudioSystem {
 	/**
 	 * Add pre-encoded latent features as a starting point for generation.
 	 *
-	 * @param features PackedCollection of latent features [64, 256]
+	 * @param features PackedCollection of unbatched latent features, the pipeline's latent shape
+	 *                 without its leading batch axis (for example [64, 256] for the older model)
 	 */
 	public void addFeatures(PackedCollection features) {
 		composer.addSource(cp(features));
@@ -280,30 +307,19 @@ public class AudioGenerator extends ConditionalAudioSystem {
 						" (duration = " + getAudioDuration() + ", strength = " + getStrength() + ")");
 			}
 
-			// 1. Process tokens through conditioners
-			AudioAttentionConditioner.ConditionerOutput conditionerOutputs =
-					getConditioner().runConditioners(tokenIds, getAudioDuration());
-
-			PackedCollection crossAttnCond = conditionerOutputs.getCrossAttentionInput();
-			PackedCollection globalCond = conditionerOutputs.getGlobalCond();
-
-			// 2. Generate interpolated latent from samples (if position provided).
-			// The composer works in unbatched autoencoder-latent space (e.g. [64, 256]);
-			// reshape it into the diffusion model's batched latent shape so the sampler
-			// and model receive exactly the shape they expect.
+			// The composer works in unbatched autoencoder-latent space; the pipeline
+			// reports the batched latent shape its sampler and model expect.
 			PackedCollection interpolatedLatent = null;
 			if (position != null) {
 				interpolatedLatent = composer.getInterpolatedLatent(cp(position)).evaluate()
-						.reshape(DIT_X_SHAPE);
+						.reshape(generator.getLatentShape());
 			}
 
-			// 3. Run diffusion - DELEGATE TO AudioDiffusionGenerator - NO LOOP HERE
-			if (interpolatedLatent == null) {
-				return generator.generate(seed, crossAttnCond, globalCond);
-			} else {
-				return generator.generateFrom(interpolatedLatent, strength, seed,
-						crossAttnCond, globalCond);
-			}
+			// Conditioning, diffusion and decoding are the pipeline's - NO LOOP HERE
+			CollectionProducer audio = interpolatedLatent == null
+					? generator.generate(seed, tokenIds, getAudioDuration())
+					: generator.generateFrom(seed, tokenIds, getAudioDuration(), strength, interpolatedLatent);
+			return new WaveData(audio.evaluate(), (int) Math.round(generator.getSampleRate()));
 		} finally {
 			if (progressMonitor != null) {
 				progressMonitor.accept(1.0);
@@ -321,11 +337,11 @@ public class AudioGenerator extends ConditionalAudioSystem {
 	}
 
 	/**
-	 * Returns the underlying AudioDiffusionGenerator.
+	 * Returns the diffusion pipeline generation delegates to.
 	 *
-	 * @return The AudioDiffusionGenerator
+	 * @return the pipeline
 	 */
-	public AudioDiffusionGenerator getGenerator() {
+	public AudioDiffusionPipeline getGenerator() {
 		return generator;
 	}
 }

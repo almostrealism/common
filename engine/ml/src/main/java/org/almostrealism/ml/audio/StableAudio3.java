@@ -16,7 +16,8 @@
 
 package org.almostrealism.ml.audio;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -49,7 +50,7 @@ import org.almostrealism.model.Model;
  * <p>Classifier-free guidance is off by default, as in the released pipeline; enabling it runs the
  * conditioner a second time on the negative prompt and the transformer twice per step.</p>
  */
-public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable {
+public class StableAudio3 implements AudioDiffusionPipeline, CodeFeatures, ConsoleFeatures {
 
 	/** Sample rate of the released models. */
 	public static final int SAMPLE_RATE = 44100;
@@ -68,6 +69,21 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 
 	/** Low-noise log-SNR bound of the released inference schedule. */
 	public static final double LOG_SNR_END = 2.0;
+
+	/**
+	 * The prefix of the released transformer weight names in front of the module names of an
+	 * adapter checkpoint, for {@link org.almostrealism.ml.AdapterCheckpoint#applyTo}: the reference
+	 * code names the transformer's modules relative to the diffusion model, as in
+	 * {@code transformer.layers.0.self_attn.to_qkv}.
+	 */
+	public static final String TRANSFORMER_ADAPTER_PREFIX = "model.model.";
+
+	/**
+	 * The prefix of the released conditioner weight names in front of the module names of an
+	 * adapter checkpoint, which the reference code names relative to the conditioner, as in
+	 * {@code conditioners.seconds_total.embedder.embedding.1}.
+	 */
+	public static final String CONDITIONER_ADAPTER_PREFIX = "conditioner.";
 
 	/** Every instance generates one clip at a time. */
 	private static final int BATCH = 1;
@@ -89,6 +105,12 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 
 	/** The denoiser, compiled for {@link #latentLen} latent frames. */
 	private final DiffusionTransformer transformer;
+
+	/**
+	 * The sampler that owns the sampling loop, shared by every generation. The ping-pong schedule
+	 * depends only on the number of inference steps, so {@link #setSteps(int)} sets that count here.
+	 */
+	private final DiffusionSampler sampler;
 
 	/** The latent decoder, compiled for {@link #latentLen} latent frames. */
 	private final CompiledModel decoder;
@@ -117,9 +139,6 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	/** Latent length the models are compiled for, in frames. */
 	private final int latentLen;
 
-	/** Sampling steps. */
-	private int steps = DEFAULT_STEPS;
-
 	/** Guidance scale; one disables guidance. */
 	private double guidanceScale = 1.0;
 
@@ -131,6 +150,9 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 
 	/** Whether generation progress is logged. */
 	private boolean verbose = true;
+
+	/** Whether an inpainting replaces the kept frames of the sampled latent with the source's. */
+	private boolean preserveSource = true;
 
 	/**
 	 * Creates a generator over the given components, compiled for clips of up to
@@ -206,6 +228,11 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 
 		this.transformer = new DiffusionTransformer(
 				config.withSequenceLengths(latentLen, config.getCondSeqLen()), transformerWeights);
+
+		this.sampler = new DiffusionSampler(transformer,
+				new PingPongSamplingStrategy(LogSNRShift.fixed(LOG_SNR_START, LOG_SNR_END)),
+				DEFAULT_STEPS, shape(BATCH, latentDim, latentLen))
+				.setVerbose(verbose);
 
 		Model decoderModel = new Model(shape(BATCH, latentDim, latentLen));
 		decoderModel.add(autoencoder.decoder(BATCH, latentLen));
@@ -292,7 +319,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 			throw new IllegalArgumentException("steps must be positive");
 		}
 
-		this.steps = steps;
+		sampler.setNumInferenceSteps(steps);
 		return this;
 	}
 
@@ -353,6 +380,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 */
 	public StableAudio3 setVerbose(boolean verbose) {
 		this.verbose = verbose;
+		sampler.setVerbose(verbose);
 		return this;
 	}
 
@@ -361,7 +389,44 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 *
 	 * @return the sample rate in Hz
 	 */
+	@Override
 	public double getSampleRate() { return sampleRate; }
+
+	/**
+	 * Returns the batched latent shape, {@code [1, getLatentDim(), getLatentLength()]}: the shape of
+	 * the start latent accepted by {@link #generateFrom(long, long[], double, double, PackedCollection)}.
+	 *
+	 * @return the latent shape
+	 */
+	@Override
+	public TraversalPolicy getLatentShape() { return shape(BATCH, latentDim, latentLen); }
+
+	/**
+	 * Returns the prompt and duration conditioner, released by {@link #destroy()}.
+	 *
+	 * @return the conditioner
+	 */
+	@Override
+	public AudioAttentionConditioner getConditioner() { return conditioner; }
+
+	/**
+	 * Returns the transformer, compiled for {@link #getLatentLength()} frames and released by
+	 * {@link #destroy()}.
+	 *
+	 * @return the transformer
+	 */
+	@Override
+	public DiffusionTransformer getDiffusionModel() { return transformer; }
+
+	/**
+	 * Returns the sampler shared by every generation, for configuration such as a progress
+	 * callback. Its step count and verbosity follow {@link #setSteps(int)} and
+	 * {@link #setVerbose(boolean)}; guidance is set on it for the duration of each generation.
+	 *
+	 * @return the sampler
+	 */
+	@Override
+	public DiffusionSampler getSampler() { return sampler; }
 
 	/**
 	 * Returns the number of latent frames the models are compiled for.
@@ -456,6 +521,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 *                spanning at least one sample at {@link #getSampleRate()}
 	 * @return the audio, shape {@code [channels, samples]}, with values in {@code [-1, 1]}
 	 */
+	@Override
 	public CollectionProducer generate(long seed, long[] prompt, double seconds) {
 		return diffuse(seed, prompt, seconds, 1.0, null);
 	}
@@ -508,6 +574,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 * @throws IllegalArgumentException if {@code strength} is outside {@code [0, 1]} or
 	 *                                  {@code startLatent} does not have the model's latent shape
 	 */
+	@Override
 	public CollectionProducer generateFrom(long seed, long[] prompt, double seconds,
 										   double strength, PackedCollection startLatent) {
 		if (startLatent == null) {
@@ -518,9 +585,138 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	}
 
 	/**
+	 * Generates a clip that keeps part of a source clip and generates the rest, conditioning the
+	 * transformer on the source through its local additive input, as the released inpainting model
+	 * was trained: that input holds the keep mask, one where a latent frame is kept and zero where
+	 * it is generated, followed by the source latent multiplied by the mask. The generated region
+	 * is {@code [startSeconds, endSeconds)} of the clip; everything else up to {@code seconds} is
+	 * kept, and the frames past {@code seconds} are generated, as in the released pipeline. See
+	 * {@link #keepMask(double, double, double)} for how the mask is formed.
+	 *
+	 * <p>When {@link #setPreserveSource(boolean) source preservation} is on, which it is by
+	 * default, the kept frames of the sampled latent are replaced by the source's before decoding,
+	 * so the kept region decodes to the autoencoder's reconstruction of the source. With it off the
+	 * kept region is whatever the model generates there, as in the released pipeline, which relies
+	 * on the model alone to reproduce it.</p>
+	 *
+	 * <p>The source latent is the encoding, with the autoencoder this instance decodes with, of the
+	 * source clip at {@link #getAudioLength()} samples, of shape {@link #getLatentShape()}. It is
+	 * neither modified nor released. The producer reads the decoder's output buffer, which the next
+	 * call overwrites, so it must be evaluated before the next generation.</p>
+	 *
+	 * @param seed         seed of the initial noise and the ping-pong noise injections
+	 * @param prompt       token ids of the prompt; {@code null} or empty selects the unconditional prompt
+	 * @param seconds      the duration in seconds, at most the duration this instance was built for
+	 * @param source       the source latent
+	 * @param startSeconds the start of the generated region, in seconds
+	 * @param endSeconds   the end of the generated region, in seconds
+	 * @return the audio, shape {@code [channels, samples]}, with values in {@code [-1, 1]}
+	 * @throws IllegalArgumentException if the source does not have the latent shape, the region is
+	 *                                  empty or reversed, or the transformer has no local additive
+	 *                                  input of one more channel than the latent
+	 */
+	public CollectionProducer inpaint(long seed, long[] prompt, double seconds, PackedCollection source,
+									  double startSeconds, double endSeconds) {
+		return inpaint(seed, prompt, seconds, source, keepMask(seconds, startSeconds, endSeconds));
+	}
+
+	/**
+	 * Continues a source clip: keeps its first {@code keepSeconds} and generates the rest of the
+	 * clip, exactly as {@link #inpaint(long, long[], double, PackedCollection, double, double)}
+	 * generating from {@code keepSeconds} to the end of the latent.
+	 *
+	 * @param seed        seed of the initial noise and the ping-pong noise injections
+	 * @param prompt      token ids of the prompt; {@code null} or empty selects the unconditional prompt
+	 * @param seconds     the duration in seconds, at most the duration this instance was built for
+	 * @param source      the source latent, of shape {@link #getLatentShape()}
+	 * @param keepSeconds the length of the kept beginning, in seconds
+	 * @return the audio, shape {@code [channels, samples]}, with values in {@code [-1, 1]}
+	 * @throws IllegalArgumentException as for {@link #inpaint(long, long[], double, PackedCollection, double, double)}
+	 */
+	public CollectionProducer continuation(long seed, long[] prompt, double seconds, PackedCollection source,
+										   double keepSeconds) {
+		return inpaint(seed, prompt, seconds, source, keepSeconds, samples / sampleRate);
+	}
+
+	/**
+	 * Generates a clip that keeps the latent frames of a source where a keep mask is one and
+	 * generates those where it is zero; see
+	 * {@link #inpaint(long, long[], double, PackedCollection, double, double)}.
+	 *
+	 * @param seed     seed of the initial noise and the ping-pong noise injections
+	 * @param prompt   token ids of the prompt; {@code null} or empty selects the unconditional prompt
+	 * @param seconds  the duration in seconds, at most the duration this instance was built for
+	 * @param source   the source latent, of shape {@link #getLatentShape()}
+	 * @param keepMask one value per latent frame: one to keep, zero to generate
+	 * @return the audio, shape {@code [channels, samples]}, with values in {@code [-1, 1]}
+	 * @throws IllegalArgumentException if the source or the mask has another shape, or the
+	 *                                  transformer has no local additive input of one more channel
+	 *                                  than the latent
+	 */
+	public CollectionProducer inpaint(long seed, long[] prompt, double seconds, PackedCollection source,
+									  Producer<PackedCollection> keepMask) {
+		if (source == null || !source.getShape().equalsIgnoreAxis(getLatentShape())) {
+			throw new IllegalArgumentException("The source latent must have shape " + getLatentShape() +
+					(source == null ? "" : ", not " + source.getShape()));
+		}
+
+		if (shape(keepMask).getTotalSize() != latentLen) {
+			throw new IllegalArgumentException("The keep mask has " + shape(keepMask).getTotalSize() +
+					" values for " + latentLen + " latent frames");
+		}
+
+		if (transformer.getLocalAddCond() == null ||
+				transformer.getLocalAddCond().getShape().length(1) != latentDim + 1) {
+			throw new IllegalArgumentException("Inpainting needs a local additive input of " + (latentDim + 1) +
+					" channels: the keep mask and the masked latent");
+		}
+
+		return decode(sampleLatent(seed, prompt, seconds, 1.0, null, source, keepMask), null, seconds);
+	}
+
+	/**
+	 * The keep mask of a generated region, one value per latent frame: one where the frame is kept
+	 * and zero where it is generated. As in the released pipeline, the mask is formed over the
+	 * audio samples, zero over {@code [startSeconds, endSeconds)} and past {@code seconds}, and
+	 * each latent frame takes the value of its first sample (nearest-neighbour downsampling).
+	 *
+	 * @param seconds      the duration of the clip in seconds; frames past it are generated
+	 * @param startSeconds the start of the generated region, in seconds
+	 * @param endSeconds   the end of the generated region, in seconds
+	 * @return the producer of the mask, {@link #getLatentLength()} values
+	 * @throws IllegalArgumentException if the region is not finite, or its end is not after its start
+	 */
+	public CollectionProducer keepMask(double seconds, double startSeconds, double endSeconds) {
+		if (!Double.isFinite(startSeconds) || !Double.isFinite(endSeconds) || startSeconds < 0.0 ||
+				endSeconds <= startSeconds) {
+			throw new IllegalArgumentException("The generated region [" + startSeconds + ", " + endSeconds +
+					") is empty or reversed");
+		}
+
+		int start = Math.min(seconds(startSeconds), samples);
+		int end = Math.min(seconds(endSeconds), samples);
+		CollectionProducer position = integers(0, latentLen).multiply(c(downsamplingRatio));
+		CollectionProducer generated = greaterThanOrEqual(position, c(start)).multiply(lessThan(position, c(end)));
+		return c(1.0).subtract(generated).multiply(lessThan(position, c(seconds(seconds))));
+	}
+
+	/**
+	 * Sets whether {@link #inpaint} replaces the kept frames of the sampled latent with the
+	 * source's before decoding. It is on by default; off, the kept region is left to the model,
+	 * as in the released pipeline.
+	 *
+	 * @param preserve whether to replace the kept frames with the source's
+	 * @return this generator
+	 */
+	public StableAudio3 setPreserveSource(boolean preserve) {
+		this.preserveSource = preserve;
+		return this;
+	}
+
+	/**
 	 * Runs the conditioning, the sampling loop and the decoder for one clip. The latent is sampled
 	 * from noise when {@code startLatent} is {@code null} and from {@code startLatent} at the given
-	 * strength otherwise; only latents the sampler allocated are released here, never the caller's.
+	 * strength otherwise.
 	 *
 	 * @param seed        seed of the initial noise and the ping-pong noise injections
 	 * @param prompt      token ids of the prompt; {@code null} or empty selects the unconditional prompt
@@ -531,6 +727,52 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 */
 	private CollectionProducer diffuse(long seed, long[] prompt, double seconds,
 									   double strength, PackedCollection startLatent) {
+		return decode(sampleLatent(seed, prompt, seconds, strength, startLatent, null, null), startLatent, seconds);
+	}
+
+	/**
+	 * Decodes a sampled latent, releases it unless it is the caller's start latent, and returns the
+	 * decoded audio clamped to {@code [-1, 1]} and truncated to the duration.
+	 *
+	 * @param latent      the sampled latent
+	 * @param startLatent the caller's start latent, which is not released, or {@code null}
+	 * @param seconds     the duration in seconds
+	 * @return the audio, shape {@code [channels, samples]}
+	 */
+	private CollectionProducer decode(PackedCollection latent, PackedCollection startLatent, double seconds) {
+		PackedCollection audio;
+		try {
+			audio = decoder.forward(latent);
+		} finally {
+			if (latent != startLatent) latent.destroy();
+		}
+
+		int outputSamples = seconds(seconds);
+		return bound(cp(audio).reshape(channels, samples).subset(shape(channels, outputSamples), 0, 0), -1.0, 1.0);
+	}
+
+	/**
+	 * Runs the conditioning and the sampling loop for one clip and returns the sampled latent. The
+	 * latent is sampled from noise when {@code startLatent} is {@code null} and from
+	 * {@code startLatent} at the given strength otherwise. With a keep mask, the transformer's local
+	 * additive input holds the mask and the masked source for the duration of the sampling, and is
+	 * cleared afterwards, so a later generation without one sees the zeros plain generation
+	 * supplies; with {@link #setPreserveSource(boolean) source preservation} the kept frames of the
+	 * result are the source's. Every collection allocated here other than the returned latent is
+	 * released on every path, including a failure.
+	 *
+	 * @param seed        seed of the initial noise and the ping-pong noise injections
+	 * @param prompt      token ids of the prompt; {@code null} or empty selects the unconditional prompt
+	 * @param seconds     the duration in seconds
+	 * @param strength    the strength of the diffusion from {@code startLatent}; unused without one
+	 * @param startLatent the latent to start from, or {@code null} to start from noise
+	 * @param source      the source latent of an inpainting, or {@code null}
+	 * @param keepMask    the keep mask of an inpainting, or {@code null}
+	 * @return the sampled latent, which the caller releases unless it is {@code startLatent}
+	 */
+	protected PackedCollection sampleLatent(long seed, long[] prompt, double seconds, double strength,
+											PackedCollection startLatent, PackedCollection source,
+											Producer<PackedCollection> keepMask) {
 		if (!Double.isFinite(seconds) || seconds <= 0.0 || seconds > maxSeconds) {
 			throw new IllegalArgumentException("Duration " + seconds + " is outside (0, " + maxSeconds + "]");
 		}
@@ -549,17 +791,12 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 
 		transformer.setValidLength(validFrames(seconds));
 
-		DiffusionSampler sampler = new DiffusionSampler(transformer,
-				new PingPongSamplingStrategy(LogSNRShift.fixed(LOG_SNR_START, LOG_SNR_END)),
-				steps, shape(BATCH, latentDim, latentLen))
-				.setVerbose(verbose);
-
 		PackedCollection context = null;
 		PackedCollection global = null;
 		PackedCollection negativeContext = null;
 		PackedCollection negativeGlobal = null;
-		PackedCollection audio;
 		PackedCollection latent = null;
+		boolean completed = false;
 		try {
 			// getCrossAttentionMask() is intentionally not read here; see the constructor's
 			// @param conditioner javadoc for why this generator does not need it.
@@ -574,19 +811,60 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 				sampler.setGuidance(new ClassifierFreeGuidance(guidanceScale), negativeContext, negativeGlobal);
 			}
 
+			if (keepMask != null) {
+				a(cp(transformer.getLocalAddCond()), localCondition(source, keepMask)).get().run();
+			}
+
 			latent = startLatent == null ? sampler.sample(seed, context, global)
 					: sampler.sampleFrom(startLatent, strength, seed, context, global);
-			audio = decoder.forward(latent);
+
+			if (keepMask != null && preserveSource) {
+				PackedCollection sampled = latent;
+				latent = new PackedCollection(getLatentShape());
+				try {
+					a(cp(latent), cp(sampled).multiply(c(1.0).subtract(frameMask(keepMask)))
+							.add(cp(source).multiply(frameMask(keepMask)))).get().run();
+				} finally {
+					if (sampled != startLatent) sampled.destroy();
+				}
+			}
+
+			completed = true;
+			return latent;
 		} finally {
-			if (latent != null && latent != startLatent) latent.destroy();
+			if (keepMask != null) transformer.getLocalAddCond().clear();
+			sampler.setGuidance(null, null, null);
+			if (!completed && latent != null && latent != startLatent) latent.destroy();
 			if (context != null) context.destroy();
 			if (global != null) global.destroy();
 			if (negativeContext != null) negativeContext.destroy();
 			if (negativeGlobal != null) negativeGlobal.destroy();
 		}
+	}
 
-		int outputSamples = seconds(seconds);
-		return bound(cp(audio).reshape(channels, samples).subset(shape(channels, outputSamples), 0, 0), -1.0, 1.0);
+	/**
+	 * The local additive input of an inpainting, {@code [1, latentDim + 1, latentLength]}: the keep
+	 * mask followed by the source latent multiplied by it, the order in which the released model
+	 * names them ({@code inpaint_mask}, {@code inpaint_masked_input}).
+	 *
+	 * @param source   the source latent
+	 * @param keepMask the keep mask, one value per latent frame
+	 * @return the producer of the local additive input
+	 */
+	protected CollectionProducer localCondition(PackedCollection source, Producer<PackedCollection> keepMask) {
+		CollectionProducer masked = cp(source).reshape(latentDim, latentLen)
+				.multiply(frameMask(keepMask).reshape(latentDim, latentLen));
+		return concat(0, c(keepMask).reshape(1, latentLen), masked).reshape(BATCH, latentDim + 1, latentLen);
+	}
+
+	/**
+	 * A keep mask repeated over every latent channel, in the latent's shape.
+	 *
+	 * @param keepMask the keep mask, one value per latent frame
+	 * @return the producer of the repeated mask, shape {@link #getLatentShape()}
+	 */
+	private CollectionProducer frameMask(Producer<PackedCollection> keepMask) {
+		return c(keepMask).reshape(latentLen).repeat(latentDim).reshape(getLatentShape());
 	}
 
 	/**

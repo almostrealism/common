@@ -15,6 +15,8 @@
  */
 
 package org.almostrealism.studio.ml;
+import org.almostrealism.ml.audio.AudioAttentionConditioner;
+import org.almostrealism.ml.audio.AudioDiffusionPipeline;
 import org.almostrealism.ml.audio.DDIMSamplingStrategy;
 import org.almostrealism.ml.audio.SamplingStrategy;
 import org.almostrealism.ml.audio.DiffusionModel;
@@ -27,6 +29,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -46,6 +49,12 @@ import java.nio.file.Path;
  * <p><b>This class does NOT own the sampling loop.</b> {@link DiffusionSampler} owns
  * the sampling loop.
  *
+ * <p>Given a conditioner, it is also an {@link AudioDiffusionPipeline}: prompt token ids and a
+ * duration are conditioned and the result is generated exactly as by the conditioning overloads of
+ * {@link #generate(long, PackedCollection, PackedCollection)} and
+ * {@link #generateFrom(PackedCollection, double, long, PackedCollection, PackedCollection)}. Its
+ * collaborators are owned by the caller, so {@link #destroy()} releases nothing.
+ *
  * <h2>Usage</h2>
  * <pre>{@code
  * // Create generator
@@ -64,13 +73,22 @@ import java.nio.file.Path;
  * @see AutoEncoder
  * @author Michael Murray
  */
-public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatures {
+public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleFeatures, CollectionFeatures {
 
 	/** Audio sample rate used for encoding and decoding. */
 	private static final int SAMPLE_RATE = 44100;
 
+	/** The conditioner for prompt token ids, or {@code null} for unconditional use only. */
+	private final AudioAttentionConditioner conditioner;
+
+	/** The denoiser driven by {@link #sampler}. */
+	private final DiffusionModel diffusionModel;
+
 	/** The autoencoder used to decode latent tensors back into audio. */
 	private final AutoEncoder autoEncoder;
+
+	/** The batched shape of the latent tensor that is denoised. */
+	private final TraversalPolicy latentShape;
 
 	/** The diffusion sampler that drives the denoising loop. */
 	private final DiffusionSampler sampler;
@@ -128,7 +146,30 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 								   SamplingStrategy strategy,
 								   int numSteps,
 								   TraversalPolicy latentShape) {
+		this(null, diffusionModel, autoEncoder, strategy, numSteps, latentShape);
+	}
+
+	/**
+	 * Creates an audio generator with a custom sampling strategy and a conditioner, so that it can
+	 * generate from prompt token ids as an {@link AudioDiffusionPipeline}.
+	 *
+	 * @param conditioner Conditioner for prompt token ids and duration; {@code null} for unconditional use only
+	 * @param diffusionModel Diffusion model for generation
+	 * @param autoEncoder AutoEncoder for decoding latents to audio
+	 * @param strategy Sampling strategy
+	 * @param numSteps Number of diffusion steps
+	 * @param latentShape Shape of the latent tensor
+	 */
+	public AudioDiffusionGenerator(AudioAttentionConditioner conditioner,
+								   DiffusionModel diffusionModel,
+								   AutoEncoder autoEncoder,
+								   SamplingStrategy strategy,
+								   int numSteps,
+								   TraversalPolicy latentShape) {
+		this.conditioner = conditioner;
+		this.diffusionModel = diffusionModel;
 		this.autoEncoder = autoEncoder;
+		this.latentShape = latentShape;
 
 		// Create sampler - IT OWNS THE LOOP
 		this.sampler = new DiffusionSampler(
@@ -187,7 +228,7 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 		PackedCollection latent = sampler.sample(seed, crossAttnCond, globalCond);
 
 		// Decode to audio
-		return decodeLatent(latent);
+		return new WaveData(decodeAudio(latent), SAMPLE_RATE);
 	}
 
 	/**
@@ -223,7 +264,62 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 				crossAttnCond, globalCond);
 
 		// Decode to audio
-		return decodeLatent(latent);
+		return new WaveData(decodeAudio(latent), SAMPLE_RATE);
+	}
+
+	/**
+	 * Conditions the prompt for the duration and generates from noise, as
+	 * {@link #generate(long, PackedCollection, PackedCollection)} does with that conditioning.
+	 *
+	 * @param seed    random seed
+	 * @param prompt  token ids of the prompt; {@code null} is passed to the conditioner as no tokens
+	 * @param seconds the duration the conditioner encodes
+	 * @return the decoded audio, shape {@code [2, samples]}
+	 * @throws IllegalStateException if this generator was created without a conditioner
+	 */
+	@Override
+	public CollectionProducer generate(long seed, long[] prompt, double seconds) {
+		// TODO(review): check whether the caller's evaluate() of cp(decoded) copies, leaving decoded unreleased
+		AudioAttentionConditioner.ConditionerOutput condition = condition(prompt, seconds);
+		return cp(generate(seed, condition.getCrossAttentionInput(), condition.getGlobalCond()).getData());
+	}
+
+	/**
+	 * Conditions the prompt for the duration and generates from a start latent, as
+	 * {@link #generateFrom(PackedCollection, double, long, PackedCollection, PackedCollection)} does
+	 * with that conditioning.
+	 *
+	 * @param seed        random seed
+	 * @param prompt      token ids of the prompt; {@code null} is passed to the conditioner as no tokens
+	 * @param seconds     the duration the conditioner encodes
+	 * @param strength    how much to change (0 = keep original, 1 = full generation)
+	 * @param startLatent the latent to start from, of {@link #getLatentShape()}
+	 * @return the decoded audio, shape {@code [2, samples]}
+	 * @throws IllegalStateException if this generator was created without a conditioner
+	 */
+	@Override
+	public CollectionProducer generateFrom(long seed, long[] prompt, double seconds,
+										   double strength, PackedCollection startLatent) {
+		AudioAttentionConditioner.ConditionerOutput condition = condition(prompt, seconds);
+		return cp(generateFrom(startLatent, strength, seed,
+				condition.getCrossAttentionInput(), condition.getGlobalCond()).getData());
+	}
+
+	/**
+	 * Runs the conditioner over prompt token ids and a duration.
+	 *
+	 * @param prompt  the token ids; {@code null} is passed as no tokens
+	 * @param seconds the duration
+	 * @return the conditioning
+	 * @throws IllegalStateException if this generator was created without a conditioner
+	 */
+	protected AudioAttentionConditioner.ConditionerOutput condition(long[] prompt, double seconds) {
+		if (conditioner == null) {
+			throw new IllegalStateException("Generating from a prompt requires a conditioner; " +
+					"create the generator with one, or pass conditioning directly");
+		}
+
+		return conditioner.runConditioners(prompt == null ? new long[0] : prompt, seconds);
 	}
 
 	/**
@@ -241,9 +337,12 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 	}
 
 	/**
-	 * Decodes a latent to audio using the AutoEncoder.
+	 * Decodes a latent to stereo audio using the AutoEncoder.
+	 *
+	 * @param latent the batched latent
+	 * @return the audio, shape {@code [2, samples]}
 	 */
-	private WaveData decodeLatent(PackedCollection latent) {
+	private PackedCollection decodeAudio(PackedCollection latent) {
 		if (verbose) log("Decoding latent to audio...");
 
 		long start = System.currentTimeMillis();
@@ -266,7 +365,7 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 					(audioLength / (double) SAMPLE_RATE) + " seconds of audio)");
 		}
 
-		return new WaveData(stereoData, SAMPLE_RATE);
+		return stereoData;
 	}
 
 	/**
@@ -286,10 +385,43 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 	}
 
 	/**
+	 * Returns the audio sample rate of the decoded audio.
+	 *
+	 * @return the sample rate in Hz
+	 */
+	@Override
+	public double getSampleRate() { return SAMPLE_RATE; }
+
+	/**
+	 * Returns the batched shape of the latent the sampler denoises.
+	 *
+	 * @return the latent shape
+	 */
+	@Override
+	public TraversalPolicy getLatentShape() { return latentShape; }
+
+	/**
+	 * Returns the conditioner for prompt token ids.
+	 *
+	 * @return the conditioner, or {@code null} if this generator is unconditional
+	 */
+	@Override
+	public AudioAttentionConditioner getConditioner() { return conditioner; }
+
+	/**
+	 * Returns the denoiser the sampler drives.
+	 *
+	 * @return the diffusion model
+	 */
+	@Override
+	public DiffusionModel getDiffusionModel() { return diffusionModel; }
+
+	/**
 	 * Returns the underlying sampler for advanced configuration.
 	 *
 	 * @return The DiffusionSampler
 	 */
+	@Override
 	public DiffusionSampler getSampler() {
 		return sampler;
 	}
