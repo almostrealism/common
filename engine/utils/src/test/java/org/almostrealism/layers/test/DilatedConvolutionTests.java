@@ -171,6 +171,44 @@ public class DilatedConvolutionTests extends TestSuiteBase implements LayerFeatu
 	}
 
 	/**
+	 * The output length follows {@code (L + 2p - d(k - 1) - 1) / s + 1}, and the convolution
+	 * rejects an input that is not rank three, filters whose input channels differ from the
+	 * input's, and a configuration whose dilated kernel is longer than the padded input.
+	 */
+	@Test(timeout = 60000)
+	public void convolutionRejectsInvalidShapes() {
+		Assert.assertEquals(10, convolution1dOutputLength(10, 3, 1, 1, 1));
+		Assert.assertEquals(6, convolution1dOutputLength(10, 3, 1, 0, 2));
+		Assert.assertEquals(5, convolution1dOutputLength(10, 3, 2, 1, 1));
+		Assert.assertEquals(1, convolution1dOutputLength(5, 3, 1, 0, 2));
+
+		PackedCollection w = pack(1, 1, 1, 1, 1, 1).reshape(1, 2, 3);
+		PackedCollection flat = pack(1, 2, 3, 4, 5, 6).reshape(2, 3);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> convolution1d(cp(flat), w, null, 1, 0, 1));
+
+		PackedCollection oneChannel = pack(1, 2, 3, 4, 5, 6).reshape(1, 1, 6);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> convolution1d(cp(oneChannel), w, null, 1, 0, 1));
+
+		PackedCollection shortSignal = pack(1, 2, 3, 4).reshape(1, 2, 2);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> convolution1d(cp(shortSignal), w, null, 1, 0, 2));
+	}
+
+	/**
+	 * A length-preserving convolution pads by {@code d(k - 1) / 2}, and needs an odd kernel.
+	 */
+	@Test(timeout = 60000)
+	public void lengthPreservingPaddingBounds() {
+		Assert.assertEquals(0, lengthPreservingPadding(1, 4));
+		Assert.assertEquals(1, lengthPreservingPadding(3, 1));
+		Assert.assertEquals(5, lengthPreservingPadding(3, 5));
+		Assert.assertEquals(6, lengthPreservingPadding(5, 3));
+		Assert.assertThrows(IllegalArgumentException.class, () -> lengthPreservingPadding(4, 1));
+	}
+
+	/**
 	 * Checks one convolution configuration against {@link ConvolutionReference}.
 	 *
 	 * @param batch    batch size

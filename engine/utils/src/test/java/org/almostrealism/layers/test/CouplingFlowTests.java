@@ -66,6 +66,21 @@ public class CouplingFlowTests extends TestSuiteBase implements LayerFeatures {
 		Assert.assertArrayEquals(new double[] {1, 4}, forward.doubleStream().toArray(), 1e-6);
 	}
 
+	/**
+	 * A coupling rejects an odd channel count, and a network whose statistics have neither
+	 * half nor all of the channels.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsInvalidShapes() {
+		PackedCollection odd = pack(1, 2, 3).reshape(1, 3, 1);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> affineCoupling(cp(odd), x0 -> x0, false));
+
+		PackedCollection x = pack(1, 2, 3, 4, 5, 6, 7, 8).reshape(1, 4, 2);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> affineCoupling(cp(x), x0 -> concat(1, x0, x0, x0), false));
+	}
+
 	/** The channel flip reverses the channels and is its own inverse. */
 	@Test(timeout = 60000)
 	public void flipIsInvolution() {

@@ -49,6 +49,22 @@ public class HarmonicSourceTests extends TestSuiteBase implements HarmonicSource
 		}
 	}
 
+	/**
+	 * The oscillator bank rejects a fundamental that is not {@code [batch, frames]}, and initial
+	 * phases that do not supply one value per harmonic of every batch entry.
+	 */
+	@Test(timeout = 60000)
+	public void oscillatorsRejectInvalidShapes() {
+		PackedCollection flat = pack(125.0, 125.0);
+		PackedCollection phase0 = pack(0.0, 0.0).reshape(1, 2);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> harmonicOscillators(cp(flat), cp(phase0), 4, RATE, 2));
+
+		PackedCollection f0 = pack(125.0, 125.0).reshape(1, 2);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> harmonicOscillators(cp(f0), cp(phase0), 4, RATE, 3));
+	}
+
 	/** Varying frame frequencies and several harmonics match the running-phase definition. */
 	@Test(timeout = 120000)
 	public void oscillatorsMatchRunningPhase() {

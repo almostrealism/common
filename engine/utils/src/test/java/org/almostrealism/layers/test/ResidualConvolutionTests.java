@@ -150,6 +150,40 @@ public class ResidualConvolutionTests extends TestSuiteBase implements LayerFeat
 	}
 
 	/**
+	 * A stack with no layers, with a residual/skip convolution count that differs from the
+	 * layer count, or whose conditioning projection supplies the wrong number of channels is
+	 * rejected, as is a dilated block whose convolution arrays do not match its dilations.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsMismatchedParameters() {
+		Random random = new Random(59);
+		PackedCollection x = randn(random, BATCH, HIDDEN, LENGTH);
+		ConvolutionWeights[] in = {weights(random, 2 * HIDDEN, HIDDEN, 3), weights(random, 2 * HIDDEN, HIDDEN, 3)};
+		ConvolutionWeights[] rs = {weights(random, 2 * HIDDEN, HIDDEN, 1), weights(random, HIDDEN, HIDDEN, 1)};
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> gatedResidualStack(cp(x), null,
+				new ConvolutionWeights[0], new ConvolutionWeights[0], null, 1));
+		Assert.assertThrows(IllegalArgumentException.class, () -> gatedResidualStack(cp(x), null,
+				in, new ConvolutionWeights[] {rs[0]}, null, 1));
+
+		PackedCollection g = randn(random, BATCH, 3, 1);
+		ConvolutionWeights tooNarrow = weights(random, 2 * HIDDEN, 3, 1);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> gatedResidualStack(cp(x), cp(g), in, rs, tooNarrow, 1));
+
+		PackedCollection wrongLength = randn(random, BATCH, 3, 2);
+		ConvolutionWeights cond = weights(random, 2 * HIDDEN * in.length, 3, 1);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> gatedResidualStack(cp(x), cp(wrongLength), in, rs, cond, 1));
+
+		ConvolutionWeights[] block = {weights(random, HIDDEN, HIDDEN, 3)};
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> dilatedResidualBlock(cp(x), block, null, new int[] {1, 3}, 0.1));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> dilatedResidualBlock(cp(x), block, new ConvolutionWeights[0], new int[] {1}, 0.1));
+	}
+
+	/**
 	 * Host evaluation of the gated residual stack formula of
 	 * {@link org.almostrealism.layers.ResidualConvolutionFeatures#gatedResidualStack}.
 	 *
