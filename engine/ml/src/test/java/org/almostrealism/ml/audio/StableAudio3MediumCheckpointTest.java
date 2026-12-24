@@ -101,17 +101,17 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	public void attentionVariantFixesProjectionSections() {
 		DiffusionTransformerConfig standard = StableAudio3.smallTransformer(COND_DIM, COND_SEQ_LEN);
 		assertEquals(AttentionVariant.STANDARD, standard.getAttentionVariant());
-		assertEquals(3, standard.getSelfAttentionSections());
-		assertEquals(1, standard.getCrossQuerySections());
-		assertEquals(2, standard.getCrossContextSections());
+		assertEquals(3, standard.getAttentionVariant().getSelfAttentionSections());
+		assertEquals(1, standard.getAttentionVariant().getCrossQuerySections());
+		assertEquals(2, standard.getAttentionVariant().getCrossContextSections());
 		assertEquals(AttentionVariant.STANDARD, standard.withAttentionVariant(null).getAttentionVariant());
 
 		DiffusionTransformerConfig paired = standard.withAttentionVariant(AttentionVariant.PAIRED_DIFFERENTIAL)
 				.withSequenceLengths(16, 9).withMemoryTokens(4).withPaddingMask(false);
 		assertEquals(AttentionVariant.PAIRED_DIFFERENTIAL, paired.getAttentionVariant());
-		assertEquals(5, paired.getSelfAttentionSections());
-		assertEquals(2, paired.getCrossQuerySections());
-		assertEquals(3, paired.getCrossContextSections());
+		assertEquals(5, paired.getAttentionVariant().getSelfAttentionSections());
+		assertEquals(2, paired.getAttentionVariant().getCrossQuerySections());
+		assertEquals(3, paired.getAttentionVariant().getCrossContextSections());
 		Assert.assertArrayEquals(new int[] {5 * 1024, 1024},
 				paired.weightShapes().get("model.model.transformer.layers.0.self_attn.to_qkv.weight"));
 	}
@@ -137,7 +137,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		ResamplingConfig.sliding(1536, 512, 24, 64, 16, 12, false, true, 3.0, 1, 1, 13);
 	}
 
-	/** The reserved sliding window cannot be selected through the chunked constructor, which has no window. */
+	/** The sliding window cannot be selected through the chunked constructor, which has no window. */
 	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void chunkedConstructorRejectsSlidingWindow() {
 		new ResamplingConfig(512, 768, 12, 64, 16, 32, 6, true, true, false, 3.0, 1,
@@ -155,13 +155,12 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		assertEquals(ResamplingConfig.AttentionWindow.SLIDING, encoder.getWindow());
 		assertFalse(encoder.isChunkMidpointShift());
 		assertEquals(encoder.getSubChunkSize(), encoder.getWindowPositions());
-		assertEquals(0, encoder.getSinusoidalBlocks());
-		assertEquals(8, decoder.getSinusoidalBlocks());
-		int sinusoidal = 0;
-		for (int i = 0; i < decoder.getDepth(); i++) {
-			if (decoder.isSinusoidal(i)) sinusoidal++;
+		assertEquals(12, encoder.getDepth());
+		assertEquals(12, decoder.getDepth());
+		for (int i = 0; i < 12; i++) {
+			assertFalse("encoder layer " + i, encoder.isSinusoidal(i));
+			assertEquals("decoder layer " + i, i >= 5, decoder.isSinusoidal(i));
 		}
-		assertEquals(7, sinusoidal);
 		assertEquals(0, SAMEAutoEncoder.smallEncoderConfig().getWindowPositions());
 		assertEquals(0, SAMEAutoEncoder.smallDecoderConfig().getWindowPositions());
 	}

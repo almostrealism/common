@@ -34,14 +34,14 @@ public enum AttentionVariant {
 	 * Standard multi-head scaled-dot-product self-attention: a single fused {@code to_qkv}
 	 * projection of width {@code dim * 3} and one softmax attention map.
 	 */
-	STANDARD,
+	STANDARD(3, 1, 2),
 
 	/**
 	 * Differential attention: a doubled query/key projection (width {@code dim * 5}) producing
 	 * two softmax attention maps whose difference, scaled by a learned per-head lambda, forms
 	 * the attention weights. Cross-attention stays standard.
 	 */
-	DIFFERENTIAL,
+	DIFFERENTIAL(5, 1, 2),
 
 	/**
 	 * Differential attention in both the self- and the cross-attention, each with its own pair of
@@ -51,5 +51,48 @@ public enum AttentionVariant {
 	 * projection (width {@code dim * 2}) holds {@code [Q1, Q2]} and its context projection (width
 	 * {@code dim * 3}) holds {@code [K1, K2, V]}.
 	 */
-	PAIRED_DIFFERENTIAL
+	PAIRED_DIFFERENTIAL(5, 2, 3);
+
+	/** Sections of the fused self-attention projection. */
+	private final int selfAttentionSections;
+
+	/** Sections of the cross-attention query projection. */
+	private final int crossQuerySections;
+
+	/** Sections of the cross-attention context projection. */
+	private final int crossContextSections;
+
+	/**
+	 * Creates a variant from the widths of its projections, each in sections of the model width.
+	 *
+	 * @param selfAttentionSections sections of the fused self-attention projection
+	 * @param crossQuerySections    sections of the cross-attention query projection
+	 * @param crossContextSections  sections of the cross-attention context projection
+	 */
+	AttentionVariant(int selfAttentionSections, int crossQuerySections, int crossContextSections) {
+		this.selfAttentionSections = selfAttentionSections;
+		this.crossQuerySections = crossQuerySections;
+		this.crossContextSections = crossContextSections;
+	}
+
+	/**
+	 * Width of the fused self-attention projection ({@code to_qkv}), as a multiple of the model width.
+	 *
+	 * @return the number of sections
+	 */
+	public int getSelfAttentionSections() { return selfAttentionSections; }
+
+	/**
+	 * Width of the cross-attention query projection ({@code to_q}), as a multiple of the model width.
+	 *
+	 * @return the number of sections
+	 */
+	public int getCrossQuerySections() { return crossQuerySections; }
+
+	/**
+	 * Width of the cross-attention context projection ({@code to_kv}), as a multiple of the model width.
+	 *
+	 * @return the number of sections
+	 */
+	public int getCrossContextSections() { return crossContextSections; }
 }

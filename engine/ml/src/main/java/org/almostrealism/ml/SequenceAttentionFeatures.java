@@ -30,11 +30,9 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.IntStream;
 
 /**
  * Full-sequence multi-head attention: self-attention over a whole sequence with a fused QKV
@@ -54,12 +52,6 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * that the key's softmax weight underflows to zero in single precision.
 	 */
 	double MASKED_LOGIT_PENALTY = 1e9;
-
-	/**
-	 * The operands of standard cross-attention, as indices of the sections {@code K, V} of its context
-	 * projection: the keys and then the values (see {@link #crossAttentionOperands}).
-	 */
-	int[] STANDARD_CROSS_OPERANDS = {0, 1};
 
 	/**
 	 * Classpath location of the asset describing parallel (full-sequence) scaled dot-product
@@ -491,7 +483,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 
 		// 3. Project the context on a branch into normalized keys and values, one row per head
 		List<Block> kv = crossAttentionOperands(batchSize, contextSeqLen, dim, heads, toKvWeight,
-				STANDARD_CROSS_OPERANDS, 1, kNormWeight, kNormBias, contextInput, projectionFactory, normType);
+				1, kNormWeight, kNormBias, contextInput, projectionFactory, normType);
 
 		// 4. Attend over the context, with K and V as gradient-carrying graph operands
 		crossAttention.add(scaledDotProductAttention(
@@ -513,54 +505,45 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * Projects the context of a cross-attention into the per-head operands its products read: on a
 	 * {@link Block#branch() branch} of {@code contextInput}, the fused context projection
 	 * {@code toKvWeight} (whose rows hold {@code toKvWeight.length(0) / dim} sections of width
-	 * {@code dim}) is applied and laid out one section per slot, the sections named by {@code operands}
-	 * are selected in that order, and each becomes a block of shape
-	 * {@code [batch, heads, contextSeqLen, dimHead]}; the first {@code keys} of them are keys and are
-	 * normalized with the key normalization (context positions are not rotated). The blocks are graph
-	 * operands, so a backward pass reaches the context projection.
+	 * {@code dim}, the keys of each attention map and then the values) is applied and split into its
+	 * sections, and each becomes a block of shape {@code [batch, heads, contextSeqLen, dimHead]}; the
+	 * first {@code keys} of them are normalized with the key normalization (context positions are not
+	 * rotated). The blocks are graph operands, so a backward pass reaches the context projection. A
+	 * section that several products read is given to the others through its {@link Block#branch()}.
 	 *
-	 * <p>A block feeds one product (see {@link #scaledDotProductAttention(int, int, int, int, int, Block,
-	 * Block, Receptor)}), so a section two products read is named twice in {@code operands}. When
-	 * {@code operands} names every section once and in order, as {@link #STANDARD_CROSS_OPERANDS} does,
-	 * the projected context is split directly; otherwise one cell lays out the selected sections
-	 * first.</p>
+	 * <p>The last key section is the main path of the {@link SequentialBlock#split(TraversalPolicy, int)
+	 * split}, whose gradient must arrive last: a product delivers the gradient of its values before
+	 * that of its keys, and the maps run backward in order, so the keys of the last map end the
+	 * backward pass. A graph that consumes the operands in another order is rejected when its
+	 * backward pass is built.</p>
 	 *
 	 * @param batchSize         batch dimension
 	 * @param contextSeqLen     context sequence length
 	 * @param dim               model dimension, the width of each section
 	 * @param heads             number of attention heads
 	 * @param toKvWeight        fused context projection weights, {@code [sections * dim, contextDim]}
-	 * @param operands          the section of each operand, in operand order
-	 * @param keys              how many leading operands are keys, to be normalized
+	 * @param keys              how many leading sections are keys, to be normalized; at least one
 	 * @param kNormWeight       key normalization weights
 	 * @param kNormBias         key normalization biases ({@code null} for none)
 	 * @param contextInput      context block to attend over
 	 * @param projectionFactory factory for creating the context projection
 	 * @param normType          family of the key normalization
-	 * @return the operand blocks, in the order of {@code operands}
+	 * @return the operand blocks, in the order of the sections of the projection
 	 */
 	default List<Block> crossAttentionOperands(int batchSize, int contextSeqLen, int dim, int heads,
-											   PackedCollection toKvWeight, int[] operands, int keys,
+											   PackedCollection toKvWeight, int keys,
 											   PackedCollection kNormWeight, PackedCollection kNormBias,
 											   Block contextInput, ProjectionFactory projectionFactory,
 											   NormalizationType normType) {
 		int dimHead = dim / heads;
 		int sections = toKvWeight.getShape().length(0) / dim;
-		TraversalPolicy sectionShape = shape(batchSize, contextSeqLen, 1, dim);
 
 		SequentialBlock contextBranch = contextInput.branch();
 		contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
 		contextBranch.reshape(batchSize, contextSeqLen, sections, dim);
-		if (!Arrays.equals(operands, IntStream.range(0, sections).toArray())) {
-			contextBranch.add(layer("crossAttentionOperands", shape(batchSize, contextSeqLen, sections, dim),
-					shape(batchSize, contextSeqLen, operands.length, dim),
-					in -> concat(2, IntStream.of(operands)
-							.mapToObj(section -> c(in).subset(sectionShape, 0, 0, section, 0))
-							.toArray(Producer[]::new))));
-		}
 
-		List<Block> split = contextBranch.split(sectionShape, 0);
+		List<Block> split = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim), keys - 1);
 		List<Block> blocks = new ArrayList<>();
 		for (int i = 0; i < split.size(); i++) {
 			SequentialBlock operand = (SequentialBlock) split.get(i).reshape(batchSize, contextSeqLen, heads, dimHead);
@@ -883,8 +866,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * attention layers of {@link #SDPA_ASSET}.
 	 *
 	 * <p>A side of the window that reaches past every key excludes none, and contributes no term: the
-	 * mask compares the indices only for the bounds that exclude a key, and is zero when neither does
-	 * (see {@link #windowExcludesKeys}).</p>
+	 * mask compares the indices only for the bounds that exclude a key. When neither does, the result
+	 * is a producer {@link io.almostrealism.collect.Algebraic#isZero(Object) known to be zero}, by
+	 * which a caller can tell that the window leaves attention unrestricted.</p>
 	 *
 	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
 	 * @param left        how many keys before the query's own position are attended
@@ -918,22 +902,5 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		}
 
 		return mask == null ? zeros(scoresShape) : mask;
-	}
-
-	/**
-	 * Whether a window of {@code (left, right)} positions excludes any key from any query of a logit
-	 * tensor of the given shape: it does unless it reaches back from the last query to the first key and
-	 * forward from the first query to the last key. A window that excludes nothing leaves the
-	 * attention it restricts unchanged, as attention over independent chunks is the window spanning
-	 * each chunk.
-	 *
-	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
-	 * @param left        how many keys before the query's own position are attended
-	 * @param right       how many keys after the query's own position are attended
-	 * @return whether {@link #windowLogitMask} masks any logit
-	 */
-	default boolean windowExcludesKeys(TraversalPolicy scoresShape, int left, int right) {
-		int dims = scoresShape.getDimensions();
-		return left < scoresShape.length(dims - 2) - 1 || right < scoresShape.length(dims - 1) - 1;
 	}
 }

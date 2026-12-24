@@ -989,13 +989,19 @@ What the medium model adds is general, not medium-specific:
 five-second clip and logs build-and-compile time, kernel count and peak memory. On an Apple
 Silicon Metal host it compiled every stage in under 2.5 seconds with 49 to 78 kernels. The medium
 transformer step peaked at 7.1 GB of tracked device memory (2.8 GB for the small one), mostly its
-5.8 GB of weights. The SAME-L decode peaked at 21.7 GB (0.9 GB for SAME-S). Its sliding window
-is a dense band mask over the whole segment, and a blocked form is tracked as a separate task.
+5.8 GB of weights. The SAME-L decode peaked at 21.7 GB (0.9 GB for SAME-S).
+
+**Long clips cannot be decoded yet, including the longest the released model produces.** The SAME-L
+sliding window is a dense band mask over the whole segment, so decode memory grows with the square of
+the clip length: a single score tensor is `24 · (17 · frames)²` values (4096 samples per frame),
+about 14 GB for a minute of audio with its headroom and about 460 GB at `MEDIUM_MAX_SAMPLES`. A blocked form, whose
+memory would grow linearly, is tracked as a separate task.
 
 Unsettled, and stated as such where used: the longest clip (the release's model table says 380
-seconds, its model overview about 4.75 minutes; `MEDIUM_MAX_SAMPLES` uses 380 seconds), and the
+seconds, its model overview about 4.75 minutes; `MEDIUM_MAX_SAMPLES` uses 380 seconds), the
 published SAME-L parameter count (1.7B in the model overview; the published decoder port states
-426M, which this structure reproduces exactly). `StableAudio3MediumParityTest` needs reference
+426M, which this structure reproduces exactly), and the conditioner (taken to be the small model's;
+not checked against the gated medium checkpoint). `StableAudio3MediumParityTest` needs reference
 fixtures produced as described in `scripts/README.md`; it has not yet been run against the
 released weights.
 

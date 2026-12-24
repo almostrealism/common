@@ -274,10 +274,7 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 			assertEquals(15, audio.getShape().length(1));
 			assertFinite(audio);
 
-			double peak = 0.0;
-			for (int i = 0; i < audio.getShape().getTotalSize(); i++) {
-				peak = Math.max(peak, Math.abs(audio.toDouble(i)));
-			}
+			double peak = cp(audio).flatten().abs().max().evaluate().toDouble();
 			assertTrue("audio must stay within the clamp", peak <= 1.0);
 			assertTrue("audio must not be silent", peak > 0.0);
 		} finally {

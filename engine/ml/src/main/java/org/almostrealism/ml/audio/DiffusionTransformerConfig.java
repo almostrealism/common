@@ -416,36 +416,6 @@ public final class DiffusionTransformerConfig {
 	public AttentionVariant getAttentionVariant() { return attentionVariant; }
 
 	/**
-	 * Width of the self-attention fused projection, as a multiple of {@code embedDim}: three sections
-	 * ({@code Q, K, V}) for standard attention and five for the differential variants.
-	 *
-	 * @return the number of {@code embedDim}-wide sections of {@code to_qkv}
-	 */
-	public int getSelfAttentionSections() {
-		return attentionVariant == AttentionVariant.STANDARD ? 3 : 5;
-	}
-
-	/**
-	 * Width of the cross-attention query projection, as a multiple of {@code embedDim}: two query
-	 * sections for {@link AttentionVariant#PAIRED_DIFFERENTIAL}, one otherwise.
-	 *
-	 * @return the number of {@code embedDim}-wide sections of the cross-attention {@code to_q}
-	 */
-	public int getCrossQuerySections() {
-		return attentionVariant == AttentionVariant.PAIRED_DIFFERENTIAL ? 2 : 1;
-	}
-
-	/**
-	 * Width of the cross-attention context projection, as a multiple of {@code embedDim}: keys and
-	 * values, plus a second key section for {@link AttentionVariant#PAIRED_DIFFERENTIAL}.
-	 *
-	 * @return the number of {@code embedDim}-wide sections of the cross-attention {@code to_kv}
-	 */
-	public int getCrossContextSections() {
-		return attentionVariant == AttentionVariant.PAIRED_DIFFERENTIAL ? 3 : 2;
-	}
-
-	/**
 	 * The parameters a {@link DiffusionTransformer} with this configuration reads from a checkpoint,
 	 * mapped from the checkpoint's own key to the tensor shape it must have: the conditioning
 	 * projections, the input and output stages, the rotary frequencies, the memory tokens, the
@@ -500,13 +470,16 @@ public final class DiffusionTransformerConfig {
 		for (int i = 0; i < depth; i++) {
 			String layer = transformer + "layers." + i + ".";
 			putNorm(shapes, layer + "pre_norm");
-			shapes.put(layer + "self_attn.to_qkv.weight", new int[] {getSelfAttentionSections() * dim, dim});
+			shapes.put(layer + "self_attn.to_qkv.weight",
+					new int[] {attentionVariant.getSelfAttentionSections() * dim, dim});
 			shapes.put(layer + "self_attn.to_out.weight", new int[] {dim, dim});
 			putQueryKeyNorms(shapes, layer + "self_attn.");
 			if (crossAttention) {
 				putNorm(shapes, layer + "cross_attend_norm");
-				shapes.put(layer + "cross_attn.to_q.weight", new int[] {getCrossQuerySections() * dim, dim});
-				shapes.put(layer + "cross_attn.to_kv.weight", new int[] {getCrossContextSections() * dim, dim});
+				shapes.put(layer + "cross_attn.to_q.weight",
+						new int[] {attentionVariant.getCrossQuerySections() * dim, dim});
+				shapes.put(layer + "cross_attn.to_kv.weight",
+						new int[] {attentionVariant.getCrossContextSections() * dim, dim});
 				shapes.put(layer + "cross_attn.to_out.weight", new int[] {dim, dim});
 				putQueryKeyNorms(shapes, layer + "cross_attn.");
 			}

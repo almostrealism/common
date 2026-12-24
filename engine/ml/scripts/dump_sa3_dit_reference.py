@@ -241,7 +241,8 @@ def main():
                              "and is checked against the config's embed_dim")
     parser.add_argument("--out", default=None,
                         help="Output directory for the reference dumps. Defaults to the "
-                             "git-ignored build-output path %(default)s. Do NOT point this "
+                             "git-ignored build-output path target/test-classes/sa3-dit-references "
+                             "(sa3-medium-dit-references for --variant medium). Do NOT point this "
                              "at a tracked source path -- these dumps are regenerable "
                              "artifacts and must never be committed.")
     parser.add_argument("--seed", type=int, default=1234, help="Torch seed for the fixed latent")

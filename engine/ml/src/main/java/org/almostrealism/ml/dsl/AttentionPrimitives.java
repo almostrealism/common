@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.dsl;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -41,8 +42,8 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  *
  * <p>The language core in {@code ar-graph} holds only domain-agnostic built-ins. These primitives
  * build the stages of attention ({@code attention_scores}, {@code causal_mask},
- * {@code weighted_values}, {@code sequence_causal_mask}, {@code key_mask}) and of rotary position
- * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
+ * {@code weighted_values}, {@code sequence_causal_mask}, {@code sequence_window_mask},
+ * {@code key_mask}) and of rotary position embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
  * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
  * {@link AttentionFeatures} and {@link RotationFeatures} method of the same purpose. This class is
  * a {@link PdslExtension} named in {@code META-INF/services}, so every {@link PdslInterpreter}
@@ -191,7 +192,7 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 				throw new PdslParseException("sequence_window_mask() expects a [batch, heads, queries, keys]"
 						+ " score shape, got " + scoresShape);
 			}
-			if (!windowExcludesKeys(scoresShape, left, right)) {
+			if (Algebraic.isZero(windowLogitMask(scoresShape, left, right))) {
 				return passThrough(scoresShape);
 			}
 

@@ -16,7 +16,9 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
@@ -26,11 +28,13 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Random;
+import java.util.function.DoubleSupplier;
 
 /**
  * Tests of {@link AttentionVariant#PAIRED_DIFFERENTIAL}, the differential attention of the Stable
@@ -58,6 +62,15 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 
 	/** Agreement required between two framework computations of the same function. */
 	private static final double FRAMEWORK_TOLERANCE = 1e-5;
+
+	/** Step of the central finite differences the analytic gradients are compared with. */
+	private static final double FINITE_DIFFERENCE_STEP = 1e-2;
+
+	/** Permitted gradient error relative to the largest gradient magnitude of a section. */
+	private static final double GRADIENT_TOLERANCE = 0.02;
+
+	/** Magnitude a section's largest gradient must exceed, so that a zero gradient cannot pass. */
+	private static final double MINIMUM_GRADIENT = 1e-3;
 
 	/** Source of the random weights and inputs. */
 	private final Random random = new Random(7L);
@@ -173,23 +186,107 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		PackedCollection qNorm = cp(PackedCollection.of(1.0, 1.0)).multiply(g).evaluate();
 		PackedCollection kNorm = PackedCollection.of(1.0, 1.0);
 
-		double[] differential = runCross(1, 2, 2, toQ, toKv, identity, qNorm, kNorm,
-				unitLambda(BATCH, 1), sequence, sequence);
+		double[] differential = runCross(1, 2, 2, toQ, toKv, identity, qNorm, null, kNorm, null,
+				NormalizationType.RMS, constant(shape(BATCH, 1), 1.0), sequence, sequence);
 		assertClose("lambda one", new double[] {-0.25, 0.25, 0.25, -0.25}, differential, TOLERANCE);
 
-		double[] firstMapOnly = runCross(1, 2, 2, toQ, toKv, identity, qNorm, kNorm,
-				constant(shape(BATCH, 1), 0.0), sequence, sequence);
+		double[] firstMapOnly = runCross(1, 2, 2, toQ, toKv, identity, qNorm, null, kNorm, null,
+				NormalizationType.RMS, constant(shape(BATCH, 1), 0.0), sequence, sequence);
 		assertClose("lambda zero", new double[] {0.5, 0.5, 0.5, 0.5}, firstMapOnly, TOLERANCE);
 	}
 
 	/**
 	 * With a lambda of zero the differential cross-attention is ordinary cross-attention over its
-	 * first query section and its first key and value sections: random weights and RMS norms, against
-	 * {@link #sequenceCrossAttention} given {@code to_q}'s first {@code dim} rows and the {@code K1}
-	 * and {@code V} rows of {@code to_kv}.
+	 * first query section and its first key and value sections, with RMS query/key norms.
 	 */
 	@Test(timeout = 300000)
 	public void crossAttentionWithZeroLambdaIsOrdinaryCrossAttention() {
+		assertZeroLambdaIsOrdinaryCrossAttention(NormalizationType.RMS);
+	}
+
+	/**
+	 * As {@link #crossAttentionWithZeroLambdaIsOrdinaryCrossAttention}, with layer normalization of the
+	 * queries and keys, which carries biases and builds the asset's other cross-attention layer.
+	 */
+	@Test(timeout = 300000)
+	public void layerNormCrossAttentionWithZeroLambdaIsOrdinaryCrossAttention() {
+		assertZeroLambdaIsOrdinaryCrossAttention(NormalizationType.LAYER);
+	}
+
+	/**
+	 * The backward pass of the differential cross-attention reaches every section of both fused
+	 * projections: the gradients of {@code Q1}, {@code Q2}, {@code K1}, {@code K2} and {@code V}, and of
+	 * the output projection, match central finite differences of {@code L = sum(output * G)}. The value
+	 * section is an operand of both maps, so its gradient is right only if both contribute.
+	 */
+	@Test(timeout = 600000)
+	public void crossAttentionDeliversGradientsToEverySection() {
+		int heads = 2;
+		int dim = 8;
+		int section = dim * dim;
+		TraversalPolicy inputShape = shape(BATCH, 3, dim);
+		TraversalPolicy contextShape = shape(BATCH, 4, dim);
+		PackedCollection toQ = randn(shape(2 * dim, dim), 0.0, 0.5, random).evaluate();
+		PackedCollection toKv = randn(shape(3 * dim, dim), 0.0, 0.5, random).evaluate();
+		PackedCollection out = randn(shape(dim, dim), 0.0, 0.5, random).evaluate();
+		PackedCollection qNorm = PackedCollection.of(1.0, 0.8, 1.2, 0.9);
+		PackedCollection kNorm = PackedCollection.of(0.9, 1.1, 0.7, 1.0);
+		PackedCollection input = randn(inputShape, 0.0, 1.0, random).evaluate();
+		PackedCollection contextInput = randn(contextShape, 0.0, 1.0, random).evaluate();
+		PackedCollection outputGradient = randn(inputShape, 0.0, 1.0, random).evaluate();
+
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(inputShape, recorder);
+		SequentialBlock context = new SequentialBlock(contextShape);
+		model.addInput(context);
+		model.sequential().add(differentialCrossAttention(BATCH, 3, 4, dim, heads,
+				toQ, toKv, out, qNorm, null, kNorm, null, context, constant(shape(BATCH, heads), 1.0),
+				ProjectionFactory.dense(), NormalizationType.RMS));
+
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input, contextInput);
+			compiled.backward(outputGradient);
+			double[] queryGradient = recorder.gradientOfSize(2 * section);
+			double[] contextGradient = recorder.gradientOfSize(3 * section);
+			double[] outGradient = recorder.gradientOfSize(section);
+
+			Evaluable<PackedCollection> loss = multiply(cv(inputShape, 0), cv(inputShape, 1)).sum().get();
+			DoubleSupplier objective = () ->
+					loss.evaluate(compiled.forward(input, contextInput), outputGradient).toDouble();
+			assertSectionGradients(new String[] {"Q1", "Q2"}, section,
+					centralDifferences(toQ, FINITE_DIFFERENCE_STEP, objective), queryGradient);
+			assertSectionGradients(new String[] {"K1", "K2", "V"}, section,
+					centralDifferences(toKv, FINITE_DIFFERENCE_STEP, objective), contextGradient);
+			assertSectionGradients(new String[] {"out"}, section,
+					centralDifferences(out, FINITE_DIFFERENCE_STEP, objective), outGradient);
+		}
+	}
+
+	/**
+	 * Asserts, section by section, that the gradient of a fused projection matches its finite
+	 * differences and is not trivially zero.
+	 *
+	 * @param names    the names of the sections, in the order the projection holds them
+	 * @param size     the number of values of each section
+	 * @param numeric  the finite differences of the whole projection
+	 * @param analytic the gradient the backward pass delivered to the whole projection
+	 */
+	private void assertSectionGradients(String[] names, int size, double[] numeric, double[] analytic) {
+		assertEquals("values of " + Arrays.toString(names), names.length * size, analytic.length);
+		for (int i = 0; i < names.length; i++) {
+			assertGradientMatches(names[i], Arrays.copyOfRange(numeric, i * size, (i + 1) * size),
+					Arrays.copyOfRange(analytic, i * size, (i + 1) * size), GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
+		}
+	}
+
+	/**
+	 * Asserts that the differential cross-attention with a lambda of zero equals
+	 * {@link #sequenceCrossAttention} given {@code to_q}'s first {@code dim} rows and the {@code K1} and
+	 * {@code V} rows of {@code to_kv}, over random weights.
+	 *
+	 * @param normType the family of the query/key norms; layer normalization is given biases
+	 */
+	private void assertZeroLambdaIsOrdinaryCrossAttention(NormalizationType normType) {
 		int heads = 2;
 		int dimHead = 4;
 		int dim = heads * dimHead;
@@ -200,6 +297,8 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		PackedCollection out = gaussian(dim, dim);
 		PackedCollection qNorm = gaussian(dimHead);
 		PackedCollection kNorm = gaussian(dimHead);
+		PackedCollection qBias = normType == NormalizationType.LAYER ? gaussian(dimHead) : null;
+		PackedCollection kBias = normType == NormalizationType.LAYER ? gaussian(dimHead) : null;
 		PackedCollection input = gaussian(BATCH, seqLen, dim);
 		PackedCollection context = gaussian(BATCH, contextLen, dim);
 
@@ -211,12 +310,12 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		Model contextModel = new Model(shape(BATCH, contextLen, dim));
 		SequentialBlock contextBlock = contextModel.sequential();
 		Block standard = sequenceCrossAttention(BATCH, seqLen, contextLen, dim, heads,
-				standardQ, standardKv, out, qNorm, null, kNorm, null,
-				contextBlock, null, ProjectionFactory.dense(), NormalizationType.RMS);
+				standardQ, standardKv, out, qNorm, qBias, kNorm, kBias,
+				contextBlock, null, ProjectionFactory.dense(), normType);
 		double[] expected = forward(contextModel, standard, context, input);
 
-		double[] actual = runCross(heads, seqLen, contextLen, toQ, toKv, out, qNorm, kNorm,
-				constant(shape(BATCH, heads), 0.0), context, input);
+		double[] actual = runCross(heads, seqLen, contextLen, toQ, toKv, out, qNorm, qBias, kNorm, kBias,
+				normType, constant(shape(BATCH, heads), 0.0), context, input);
 		assertClose("zero lambda vs standard cross-attention", expected, actual, FRAMEWORK_TOLERANCE);
 	}
 
@@ -229,13 +328,13 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	/** The differential cross-attention requires a query norm. */
 	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void crossAttentionRequiresQueryNorm() {
-		buildCross(1, null, null, unitLambda(BATCH, 2));
+		buildCross(1, null, null, constant(shape(BATCH, 2), 1.0));
 	}
 
 	/** The differential cross-attention supports a batch of one only. */
 	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
 	public void crossAttentionRejectsLargerBatch() {
-		buildCross(2, null, PackedCollection.of(1.0, 1.0), unitLambda(1, 2));
+		buildCross(2, null, PackedCollection.of(1.0, 1.0), constant(shape(1, 2), 1.0));
 	}
 
 	/**
@@ -244,7 +343,7 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	 */
 	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
 	public void crossAttentionRejectsScoreCapture() {
-		buildCross(1, protein -> () -> () -> { }, PackedCollection.of(1.0, 1.0), null);
+		buildCross(1, scores -> () -> () -> { }, PackedCollection.of(1.0, 1.0), null);
 	}
 
 	/** Without a score receptor the paired cross-attention builds a block of the query's shape. */
@@ -331,9 +430,9 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 			}
 		}
 
-		assertFalse(windowExcludesKeys(scores, length - 1, length - 1));
-		assertTrue(windowExcludesKeys(scores, length - 1, length - 2));
-		assertTrue(windowExcludesKeys(scores, length - 2, length - 1));
+		assertTrue(Algebraic.isZero(windowLogitMask(scores, length - 1, length - 1)));
+		assertFalse(Algebraic.isZero(windowLogitMask(scores, length - 1, length - 2)));
+		assertFalse(Algebraic.isZero(windowLogitMask(scores, length - 2, length - 1)));
 		double[] spanning = windowLogitMask(scores, length, length).evaluate().doubleStream().toArray();
 		assertClose("spanning window", new double[spanning.length], spanning, 0.0);
 	}
@@ -412,7 +511,7 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	}
 
 	/**
-	 * Builds {@link #differentialCrossAttention} with RMS norms and runs it once over a context.
+	 * Builds {@link #differentialCrossAttention} and runs it once over a context.
 	 *
 	 * @param heads      the number of heads
 	 * @param seqLen     the query sequence length
@@ -421,21 +520,25 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	 * @param toKv       the {@code [K1, K2, V]} context projection
 	 * @param out        the output projection
 	 * @param qNorm      the query norm scale
+	 * @param qBias      the query norm bias, or {@code null} for none
 	 * @param kNorm      the key norm scale
+	 * @param kBias      the key norm bias, or {@code null} for none
+	 * @param normType   the family of the query/key norms
 	 * @param lambda     the per-head lambda
 	 * @param context    the context, {@code [1, contextLen, dim]}
 	 * @param input      the queries' sequence, {@code [1, seqLen, dim]}
 	 * @return the output, flattened
 	 */
 	private double[] runCross(int heads, int seqLen, int contextLen, PackedCollection toQ, PackedCollection toKv,
-							  PackedCollection out, PackedCollection qNorm, PackedCollection kNorm,
+							  PackedCollection out, PackedCollection qNorm, PackedCollection qBias,
+							  PackedCollection kNorm, PackedCollection kBias, NormalizationType normType,
 							  Producer<PackedCollection> lambda, PackedCollection context, PackedCollection input) {
 		int dim = out.getShape().length(0);
 		Model contextModel = new Model(shape(BATCH, contextLen, dim));
 		SequentialBlock contextBlock = contextModel.sequential();
 		Block attention = differentialCrossAttention(BATCH, seqLen, contextLen, dim, heads,
-				toQ, toKv, out, qNorm, null, kNorm, null, contextBlock, lambda,
-				ProjectionFactory.dense(), NormalizationType.RMS);
+				toQ, toKv, out, qNorm, qBias, kNorm, kBias, contextBlock, lambda,
+				ProjectionFactory.dense(), normType);
 		return forward(contextModel, attention, context, input);
 	}
 

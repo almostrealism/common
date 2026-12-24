@@ -13,6 +13,8 @@
  *   causal_scores()                sequence_causal_mask on [batch, heads, queries, keys] scores
  *   causal_weights()               sequence_causal_mask then softmax: causal attention weights
  *   causal_with_argument()         sequence_causal_mask given an argument, rejected
+ *   window_scores(left, right)     sequence_window_mask on [batch, heads, queries, keys] scores
+ *   window_with_one_side(left)     sequence_window_mask given one argument, rejected
  */
 
 layer sdp_branch_keys(factor: float) {
@@ -55,4 +57,12 @@ layer causal_weights() {
 
 layer causal_with_argument() {
     sequence_causal_mask(1)
+}
+
+layer window_scores(left: int, right: int) {
+    sequence_window_mask(left, right)
+}
+
+layer window_with_one_side(left: int) {
+    sequence_window_mask(left)
 }

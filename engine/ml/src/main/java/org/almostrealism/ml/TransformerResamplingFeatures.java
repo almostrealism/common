@@ -346,9 +346,8 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * chunks {@code [numChunks, effChunk, dim]}; the reshapes between segmented and chunked space are
 	 * metadata-only {@link #reshape(TraversalPolicy, TraversalPolicy) reshape blocks}.
 	 *
-	 * <p>With {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention there is no
-	 * chunk fold: each batch entry's whole segmented sequence is one attention batch element and every
-	 * layer restricts each position to its {@link ResamplingConfig#getWindowPositions() window}; the
+	 * <p>With {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention the chunk is
+	 * each batch entry's whole segmented sequence, one attention batch element, and every layer restricts each position to its {@link ResamplingConfig#getWindowPositions() window}; the
 	 * layers {@link ResamplingConfig#isSinusoidal(int)} selects use the sinusoidal feed-forward.</p>
 	 *
 	 * <p>When {@link ResamplingConfig#isChunkMidpointShift()} is set, the first half of the layers run
@@ -369,14 +368,8 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		int depth = config.getDepth();
 		int segLen = block.getOutputShape().length(1);
 
-		if (config.getWindow() == ResamplingConfig.AttentionWindow.SLIDING) {
-			for (int i = 0; i < depth; i++) {
-				block.add(resamplingLayerBlock(batchSize, segLen, i, config, weights, layerKey(keyPrefix, i)));
-			}
-			return;
-		}
-
-		int effChunk = config.getEffectiveChunkSize();
+		int effChunk = config.getWindow() == ResamplingConfig.AttentionWindow.SLIDING ?
+				segLen : config.getEffectiveChunkSize();
 		TraversalPolicy segmentedShape = shape(batchSize, segLen, dim);
 		int numChunks = (batchSize * segLen) / effChunk;
 		TraversalPolicy chunkShape = shape(numChunks, effChunk, dim);

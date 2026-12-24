@@ -120,6 +120,46 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * When the main half of a split is not the one whose gradient arrives last, the other half's
+	 * gradient would miss the sum the main half sends upstream. Building that backward pass is
+	 * rejected instead of training the projection on part of its gradient.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void splitRejectsGradientAfterTheMainPiece() {
+		TraversalPolicy shape = shape(SIZE);
+		Model model = new Model(shape, ParameterUpdate.disabled());
+		SequentialBlock context = new SequentialBlock(shape);
+		model.addInput(context);
+		attendToProjection(model, context.branch(), randomWeights(new Random(51)), 1);
+
+		IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
+				() -> model.compile(true, true));
+		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("arrives last"));
+	}
+
+	/**
+	 * Compiling a model again builds another backward pass over the same branches, which is accepted
+	 * and delivers the whole gradient. The recorder holds one buffer for every pass that is built, so
+	 * the unused one of the first compilation is dropped before the second.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void splitAcceptsASecondCompilation() {
+		TraversalPolicy shape = shape(SIZE);
+		List<PackedCollection> captured = new ArrayList<>();
+		Model model = new Model(shape, gradientRecorder(captured));
+		SequentialBlock context = new SequentialBlock(shape);
+		model.addInput(context);
+
+		PackedCollection weights = randomWeights(new Random(61));
+		attendToProjection(model, context.branch(), weights);
+
+		model.compile(true, true);
+		Assert.assertEquals("gradients wired by the first compilation", 1, captured.size());
+		captured.clear();
+		assertRecordedGradient(model, weights, captured, new Random(62));
+	}
+
+	/**
 	 * A {@link BranchBlock} compiled for inference only never builds a backward pass, so it never
 	 * allocates the gradient accumulation buffer that only the backward pass reads. The forward pass
 	 * still runs and the block destroys cleanly even though the buffer was never created.
@@ -182,9 +222,23 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	 * @param weights the {@code (2 SIZE, SIZE)} projection
 	 */
 	private void attendToProjection(Model model, SequentialBlock branch, PackedCollection weights) {
+		attendToProjection(model, branch, weights, 0);
+	}
+
+	/**
+	 * As {@link #attendToProjection(Model, SequentialBlock, PackedCollection)}, with a choice of the
+	 * half that stays on the branch's own chain. Only the first half's gradient arrives last.
+	 *
+	 * @param model    the model whose main chain reads the halves
+	 * @param branch   the branch of the auxiliary input to project
+	 * @param weights  the {@code (2 SIZE, SIZE)} projection
+	 * @param mainHalf the index of the half that is the main path of the split
+	 */
+	private void attendToProjection(Model model, SequentialBlock branch, PackedCollection weights,
+									int mainHalf) {
 		branch.add(dense(weights));
 		branch.reshape(2, SIZE);
-		List<Block> halves = branch.split(shape(1, SIZE), 0);
+		List<Block> halves = branch.split(shape(1, SIZE), mainHalf);
 		Block a = halves.get(0).reshape(SIZE);
 		Block b = halves.get(1).reshape(SIZE);
 

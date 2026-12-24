@@ -63,6 +63,9 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 * published repository states, rounded up to whole frames of 4096 samples. This is not settled:
 	 * the same repository's model overview gives the medium model about 4.75 minutes, and the
 	 * sample size of the gated model configuration has not been checked against either.
+	 *
+	 * <p>This describes the released model, not what this implementation can decode: see
+	 * {@link #medium} for how the memory of a decode limits the clip length.</p>
 	 */
 	public static final int MEDIUM_MAX_SAMPLES = 16760832;
 
@@ -258,6 +261,13 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 * transformer ({@link #mediumTransformer}) and SAME-L ({@link SAMEAutoEncoder#large}), for clips of
 	 * up to {@link #MEDIUM_MAX_SAMPLES} samples.
 	 *
+	 * <p>Long clips, including the longest the released model produces, cannot be decoded yet. Each
+	 * SAME-L decoder layer scores every position against every other and masks those outside its
+	 * sliding window, so memory grows with the square of the clip length: one score tensor holds
+	 * {@code 24 * (17 * frames)^2} values, for frames of 4096 samples and including the
+	 * {@link #HEADROOM_SECONDS headroom}. In single precision that is about 14 GB for a minute of
+	 * audio and about 460 GB at {@link #MEDIUM_MAX_SAMPLES}.</p>
+	 *
 	 * @param transformerWeights   the transformer weights, as extracted with the {@code dit} target
 	 * @param conditionerWeights   the conditioner weights, as extracted with the {@code conditioner} target
 	 * @param promptEncoderWeights the T5Gemma encoder weights
@@ -277,9 +287,10 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	}
 
 	/**
-	 * The released conditioner, which the small and the medium model share: the T5Gemma prompt encoder, the learned embedding substituted at
-	 * padded prompt positions, and the exponential Fourier duration embedder, which together produce
-	 * the cross-attention context and the global conditioning the transformer reads.
+	 * The released conditioner, which the small and the medium model share: the T5Gemma prompt
+	 * encoder, the learned embedding substituted at padded prompt positions, and the exponential
+	 * Fourier duration embedder, which together produce the cross-attention context and the global
+	 * conditioning the transformer reads.
 	 *
 	 * <p>Separate from {@link #small} so the conditioner can be built, and compared against a
 	 * reference, without also loading the transformer and the autoencoder.</p>

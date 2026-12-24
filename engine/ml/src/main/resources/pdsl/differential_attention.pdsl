@@ -391,8 +391,8 @@ layer cross_attention_map_qk_rmsnorm(batch: int, query_len: int, heads: int, hea
  *
  * The context's fused projection (to_kv, sections K1 K2 V in the reference's
  * to_kv(context).chunk(3) order) runs on the caller's side, on a branch of the context input, and
- * arrives here as the key blocks k1 and k2, already normalized, and two value blocks v1 and v2 of
- * the same V section. The query normalization weights are shared by both query sections, as the
+ * arrives here as the key blocks k1 and k2, already normalized, and two value blocks v1 and v2 that
+ * both carry the V section, v1 being a branch of v2. The query normalization weights are shared by both query sections, as the
  * key normalization weights are by both key sections.
  */
 layer differential_cross_attention_qk_layernorm(batch: int, query_len: int, heads: int, head_dim: int,

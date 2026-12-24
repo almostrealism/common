@@ -91,13 +91,6 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	int[] PAIRED_DIFFERENTIAL_SECTIONS = {0, 1, 2, 3, 4};
 
 	/**
-	 * The operands of differential cross-attention, as indices of the sections {@code K1, K2, V} of its
-	 * context projection: the two key sections and the value section once for each map,
-	 * {@code [K1, K2, V, V]} (see {@link #crossAttentionOperands}).
-	 */
-	int[] DIFFERENTIAL_CROSS_OPERANDS = {0, 1, 2, 2};
-
-	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Routes both differential variants to {@link #differentialSequenceAttention(int, int, int, int,
@@ -140,7 +133,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 			return differentialSequenceAttention(batchSize, seqLen, dim, heads, PAIRED_DIFFERENTIAL_SECTIONS,
 					toQkvWeight, toOutWeight,
 					qNormWeight, qNormBias, kNormWeight, kNormBias,
-					invFreq, unitLambda(batchSize, heads), projectionFactory, qkNorm, paddingMask);
+					invFreq, constant(shape(batchSize, heads), 1.0), projectionFactory, qkNorm, paddingMask);
 		}
 
 		if (variant == AttentionVariant.DIFFERENTIAL) {
@@ -183,7 +176,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 
 			return differentialCrossAttention(batchSize, querySeqLen, contextSeqLen, dim, heads,
 					toQWeight, toKvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias,
-					contextInput, unitLambda(batchSize, heads), projectionFactory, normType);
+					contextInput, constant(shape(batchSize, heads), 1.0), projectionFactory, normType);
 		}
 
 		return AttentionFeatures.super.crossAttention(variant, batchSize, querySeqLen, contextSeqLen, dim, heads,
@@ -200,13 +193,12 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * sections the key normalization.
 	 *
 	 * <p>The context is projected by {@link #crossAttentionOperands}, the context stage standard
-	 * cross-attention uses as well, with the operand layout {@link #DIFFERENTIAL_CROSS_OPERANDS}: its
-	 * key sections (normalized, one row per head) and its value section are graph operands of the two
-	 * maps' products, so a backward pass reaches the context projection. Each operand feeds one product,
-	 * so the value section is laid out twice ({@code [K1, K2, V, V]}) rather than read by both maps. The
-	 * structure is the
-	 * {@code differential_cross_attention} layer of {@link #DIFFERENTIAL_ATTENTION_ASSET} for the
-	 * normalization family.</p>
+	 * cross-attention uses as well: its key sections (normalized, one row per head) and its value section
+	 * are graph operands of the two maps' products, so a backward pass reaches the context projection.
+	 * Both maps read the one value section, the first map on a {@link Block#branch() branch} of it,
+	 * because the first map runs backward first and the section's main path must end that pass. The
+	 * structure is the {@code differential_cross_attention} layer of
+	 * {@link #DIFFERENTIAL_ATTENTION_ASSET} for the normalization family.</p>
 	 *
 	 * @param batchSize         batch dimension
 	 * @param querySeqLen       query sequence length
@@ -252,7 +244,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		int dimHead = dim / heads;
 		TraversalPolicy queryShape = shape(batchSize, querySeqLen, dim);
 		List<Block> operands = crossAttentionOperands(batchSize, contextSeqLen, dim, heads, toKvWeight,
-				DIFFERENTIAL_CROSS_OPERANDS, 2, kNormWeight, kNormBias, contextInput, projectionFactory, normType);
+				2, kNormWeight, kNormBias, contextInput, projectionFactory, normType);
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("batch", batchSize);
@@ -267,8 +259,8 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		args.put("q_norm_bias", qNormBias);
 		args.put("k1", operands.get(0));
 		args.put("k2", operands.get(1));
-		args.put("v1", operands.get(2));
-		args.put("v2", operands.get(3));
+		args.put("v1", operands.get(2).branch());
+		args.put("v2", operands.get(2));
 		args.put("key_mask", everyPositionValid(batchSize, contextSeqLen));
 		args.put("lambda", lambda);
 
@@ -276,18 +268,6 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
 				"differential_cross_attention" + queryKeyNormalization(qNormWeight, normType),
 				queryShape, args);
-	}
-
-	/**
-	 * A lambda of one for every head, {@code [batch, heads]}: the fixed weight with which
-	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL} subtracts its second attention map.
-	 *
-	 * @param batchSize the batch dimension
-	 * @param heads     the number of heads
-	 * @return the constant all-ones lambda
-	 */
-	default Producer<PackedCollection> unitLambda(int batchSize, int heads) {
-		return constant(shape(batchSize, heads), 1.0);
 	}
 
 	/**

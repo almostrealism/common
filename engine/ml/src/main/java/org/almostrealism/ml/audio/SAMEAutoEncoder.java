@@ -148,8 +148,23 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * @return the autoencoder
 	 */
 	public static SAMEAutoEncoder small(StateDictionary weights) {
+		return released(weights, smallEncoderConfig(), smallDecoderConfig());
+	}
+
+	/**
+	 * Creates a released configuration: the stereo pretransform of patch 256, the 256-channel latent and
+	 * the {@link SoftNormBottleneck} read from the weights, which every release shares, around the
+	 * resampling blocks in which they differ.
+	 *
+	 * @param weights loaded weights under the reference key layout
+	 * @param encoder the encoder resampling block
+	 * @param decoder the decoder resampling block
+	 * @return the autoencoder
+	 */
+	private static SAMEAutoEncoder released(StateDictionary weights,
+											ResamplingConfig encoder, ResamplingConfig decoder) {
 		return new SAMEAutoEncoder(weights, new PatchedPretransform(2, 256),
-				smallEncoderConfig(), smallDecoderConfig(), LATENT_DIM, new SoftNormBottleneck(weights, LATENT_DIM));
+				encoder, decoder, LATENT_DIM, new SoftNormBottleneck(weights, LATENT_DIM));
 	}
 
 	/**
@@ -193,9 +208,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * @return the autoencoder
 	 */
 	public static SAMEAutoEncoder large(StateDictionary weights) {
-		return new SAMEAutoEncoder(weights, new PatchedPretransform(2, 256),
-				largeEncoderConfig(), largeDecoderConfig(), LATENT_DIM,
-				new SoftNormBottleneck(weights, LATENT_DIM));
+		return released(weights, largeEncoderConfig(), largeDecoderConfig());
 	}
 
 	/**

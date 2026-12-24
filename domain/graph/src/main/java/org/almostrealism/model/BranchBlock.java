@@ -32,7 +32,9 @@ import org.almostrealism.layers.Tracking;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -46,6 +48,12 @@ import java.util.function.Supplier;
  * <p>During the backward pass each child pushes its gradient into a shared accumulator
  * buffer ({@link #gradient()}). Once all gradients have been summed the backward cell
  * pushes the accumulated gradient upstream and then zeroes the buffer for the next step.</p>
+ *
+ * <p>The gradient of the main path (the downstream receptor of {@link #getForward()}) is what sends
+ * the sum upstream, so it must be the last to arrive. The order is that in which the backward pass
+ * pushes its gradients while it is built, and a child whose gradient would arrive after the sum has
+ * been sent is rejected there with an {@link IllegalStateException}: its contribution would
+ * otherwise be missing from this step and be added to the next one.</p>
  *
  * @see Block
  * @see SequentialBlock
@@ -82,6 +90,12 @@ public class BranchBlock implements Block, Learning, Tracking {
 	/** Receptor that adds each child's gradient into the {@link #gradient() accumulation buffer}. */
 	private final Receptor<PackedCollection> aggregator;
 
+	/** The children whose gradients have arrived in the backward pass being built. */
+	private final Set<Block> contributors;
+
+	/** Whether the backward pass being built has already sent the accumulated gradient upstream. */
+	private boolean released;
+
 	/**
 	 * Creates a new branch block for data of the given shape.
 	 *
@@ -98,6 +112,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 		};
 
 		this.children = new ArrayList<>();
+		this.contributors = Collections.newSetFromMap(new IdentityHashMap<>());
 
 		if (DefaultGradientPropagation.enableDiagnosticGrad) {
 			this.aggregator = (input) -> {
@@ -208,12 +223,13 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 *
 	 * <p>Returns a lazily constructed backward cell. When pushed with a gradient, it accumulates
 	 * the gradient into the shared buffer, then forwards the accumulated value upstream and
-	 * clears the buffer.</p>
+	 * clears the buffer. A child's gradient pushed after that is rejected.</p>
 	 */
 	@Override
 	public Cell<PackedCollection> getBackward() {
 		if (backwards == null) {
 			backwards = Cell.of((input, next) -> {
+				released = true;
 				OperationList op = new OperationList("BranchBlock Backward");
 				op.add(aggregator.push(input));
 				op.add(next.push(p(gradient())));
@@ -238,10 +254,33 @@ public class BranchBlock implements Block, Learning, Tracking {
 	}
 
 	/**
+	 * Notes that the backward pass being built has reached the given child, and rejects the child when
+	 * the sum it belongs to has already been sent upstream. A child that contributes again starts
+	 * another backward pass, as when the model is compiled a second time.
+	 *
+	 * @param child the child whose gradient has arrived
+	 * @throws IllegalStateException if the main path's gradient arrived before this one
+	 */
+	private void recordContribution(Block child) {
+		if (!contributors.add(child)) {
+			contributors.clear();
+			contributors.add(child);
+			released = false;
+		}
+
+		if (released) {
+			throw new IllegalStateException("The gradient of branch " + children.indexOf(child) + " of " + shape
+					+ " arrived after the gradient of the main path had sent the sum upstream; "
+					+ "the main path must be the one whose gradient arrives last");
+		}
+	}
+
+	/**
 	 * Appends a child block to this branch.
 	 *
 	 * <p>The child's backward cell is wired to push its gradient into the shared
-	 * {@link #aggregator} for accumulation. If this branch already holds a {@link ParameterUpdate}
+	 * {@link #aggregator} for accumulation, which must happen before the main path's gradient
+	 * arrives (see {@link #recordContribution}). If this branch already holds a {@link ParameterUpdate}
 	 * and the child implements {@link Learning}, the child receives it too.</p>
 	 *
 	 * @param <T> the concrete type of the child block
@@ -250,7 +289,10 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 */
 	public <T extends Block> T append(T l) {
 		children.add(l);
-		l.getBackward().setReceptor(aggregator);
+		l.getBackward().setReceptor(input -> {
+			recordContribution(l);
+			return aggregator.push(input);
+		});
 		if (parameterUpdate != null && l instanceof Learning) {
 			((Learning) l).setParameterUpdate(parameterUpdate);
 		}

@@ -328,6 +328,11 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * Splits the current output into sub-blocks of the given shape, optionally keeping one in the main path.
 	 *
+	 * <p>In a backward pass the gradient of the main sub-block sends the sum of all of them upstream
+	 * (see {@link BranchBlock}), so the main sub-block must be the one whose gradient arrives last.
+	 * Building a backward pass in which another arrives later fails with an
+	 * {@link IllegalStateException}.</p>
+	 *
 	 * @param subsetShape the shape of each sub-block; must evenly divide the current output shape
 	 * @param mainIndex   the zero-based index of the sub-block that remains in the main path,
 	 *                    or {@code -1} if all sub-blocks should be branches

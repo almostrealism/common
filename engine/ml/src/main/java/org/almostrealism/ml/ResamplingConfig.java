@@ -263,9 +263,6 @@ public class ResamplingConfig {
 	/** Returns the attention windowing strategy. */
 	public AttentionWindow getWindow() { return window; }
 
-	/** Returns the reference's {@code sinusoidal_blocks}, from which {@link #isSinusoidal(int)} selects layers. */
-	public int getSinusoidalBlocks() { return sinusoidalBlocks; }
-
 	/**
 	 * The sliding window on each side in positions of the segmented sequence: the window in
 	 * segments times the segment length {@code stride + 1}, as the reference's
