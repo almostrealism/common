@@ -667,12 +667,15 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * result composes with other computations (reversing the channel axis is the permutation
 	 * step between the coupling layers of a normalising flow).
 	 *
+	 * <p>The axis is part of the computation's name, because the signature that identifies a
+	 * compiled kernel is built from the name and the inputs, not from the projection itself:
+	 * reversals of different axes of the same input must not share a kernel.</p>
+	 *
 	 * @param axis       the axis to reverse
 	 * @param collection the collection to reverse
 	 * @return a computation producing the reversed collection, with the input's shape
 	 * @throws IllegalArgumentException if {@code axis} is not an axis of the collection
 	 */
-	// TODO(review): AudioProcessingUtils.getReverse() in engine/audio implements the same reversal; consider converging on this method
 	default CollectionProducer reverse(int axis, Producer<?> collection) {
 		TraversalPolicy shape = shape(collection);
 		if (axis < 0 || axis >= shape.getDimensions()) {
@@ -686,7 +689,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 
 		int axisStride = stride;
 		int length = shape.length(axis);
-		return new IndexProjectionProducerComputation("reverse", shape.traverseEach(),
+		return new IndexProjectionProducerComputation("reverseAxis" + axis, shape.traverseEach(),
 				idx -> idx.add(idx.divide(axisStride).imod(length).multiply(-2 * axisStride))
 						.add((length - 1) * axisStride),
 				collection);

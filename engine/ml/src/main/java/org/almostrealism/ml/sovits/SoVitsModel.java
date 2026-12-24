@@ -197,7 +197,7 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 		this.initialPhase = new PackedCollection(shape(batch, harmonics));
 		this.source = new PackedCollection(shape(batch, 1, samples));
 
-		// TODO(review): correctness depends on Model running auxiliary inputs in reverse order of addition; make the dependency explicit
+		// Added before the captures it reads: auxiliary inputs run in reverse order of addition (see Model.addInput).
 		SequentialBlock excitationInput = new SequentialBlock(shape(batch, harmonics, samples));
 		excitationInput.add(layer("harmonicSource", shape(batch, harmonics, samples), shape(batch, 1, samples),
 				noise -> harmonicSource(cp(pitch), cp(initialPhase), noise)));

@@ -129,6 +129,47 @@ public class DilatedConvolutionTests extends TestSuiteBase implements LayerFeatu
 		Assert.assertArrayEquals(new double[] {5, 6, 3, 4, 1, 2}, out.doubleStream().toArray(), 0.0);
 	}
 
+	/** Reversing the first and the last axis of a rank-three collection, and a length-one axis. */
+	@Test(timeout = 60000)
+	public void reverseOuterAndInnerAxes() {
+		PackedCollection x = pack(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12).reshape(2, 3, 2);
+		Assert.assertArrayEquals(new double[] {7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6},
+				reverse(0, cp(x)).evaluate().doubleStream().toArray(), 0.0);
+		Assert.assertArrayEquals(new double[] {2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11},
+				reverse(2, cp(x)).evaluate().doubleStream().toArray(), 0.0);
+
+		PackedCollection single = pack(1, 2, 3).reshape(3, 1);
+		Assert.assertArrayEquals(new double[] {1, 2, 3},
+				reverse(1, cp(single)).evaluate().doubleStream().toArray(), 0.0);
+	}
+
+	/** An axis outside the collection's rank is rejected on either side. */
+	@Test(timeout = 60000)
+	public void reverseRejectsInvalidAxis() {
+		PackedCollection x = pack(1, 2, 3, 4).reshape(2, 2);
+		Assert.assertThrows(IllegalArgumentException.class, () -> reverse(2, cp(x)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> reverse(-1, cp(x)));
+	}
+
+	/** Slopes of zero and one give the plain rectifier and the identity; others are rejected. */
+	@Test(timeout = 60000)
+	public void leakyReluSlopeBounds() {
+		PackedCollection x = pack(-2.0, 3.0);
+		Assert.assertArrayEquals(new double[] {0.0, 3.0},
+				leakyRelu(cp(x), 0.0).evaluate().doubleStream().toArray(), 0.0);
+		Assert.assertArrayEquals(new double[] {-2.0, 3.0},
+				leakyRelu(cp(x), 1.0).evaluate().doubleStream().toArray(), 0.0);
+		Assert.assertThrows(IllegalArgumentException.class, () -> leakyRelu(cp(x), -0.1));
+		Assert.assertThrows(IllegalArgumentException.class, () -> leakyRelu(cp(x), 1.5));
+	}
+
+	/** The gated activation needs an even length on the gated axis. */
+	@Test(timeout = 60000)
+	public void gatedTanhRejectsOddLength() {
+		PackedCollection x = pack(1, 2, 3).reshape(1, 3, 1);
+		Assert.assertThrows(IllegalArgumentException.class, () -> gatedTanh(cp(x), 1));
+	}
+
 	/**
 	 * Checks one convolution configuration against {@link ConvolutionReference}.
 	 *

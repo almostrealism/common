@@ -62,6 +62,45 @@ public class RelativePositionAttentionTest extends TestSuiteBase implements Rela
 				7, 8, 0}, back.doubleStream().toArray(), 0.0);
 	}
 
+	/**
+	 * Two absolute-to-relative moves whose padded inputs have the same shape, length 6 with window
+	 * 1 and length 4 with window 2 (both {@code [24, 8]}), each produce their own result: they
+	 * must not share a compiled kernel.
+	 */
+	@Test(timeout = 60000)
+	public void absoluteToRelativeDistinguishesWindows() {
+		assertAbsoluteToRelative(4, 6, 1);
+		assertAbsoluteToRelative(6, 4, 2);
+	}
+
+	/**
+	 * Checks {@link #absoluteToRelative} on {@code [1, heads, length, length]} holding the integers from one
+	 * against {@code out[i, r] = abs[i, i + r - w]}, zero outside the sequence.
+	 *
+	 * @param heads  the head count
+	 * @param length the sequence length
+	 * @param window the window {@code w}
+	 */
+	private void assertAbsoluteToRelative(int heads, int length, int window) {
+		int width = 2 * window + 1;
+		int size = heads * length * length;
+		PackedCollection abs = integers(1, size + 1).evaluate().reshape(1, heads, length, length);
+
+		double[] expected = new double[heads * length * width];
+		for (int h = 0; h < heads; h++) {
+			for (int i = 0; i < length; i++) {
+				for (int r = 0; r < width; r++) {
+					int j = i + r - window;
+					expected[(h * length + i) * width + r] =
+							j < 0 || j >= length ? 0.0 : 1.0 + (h * length + i) * length + j;
+				}
+			}
+		}
+
+		PackedCollection rel = absoluteToRelative(cp(abs), window).evaluate();
+		Assert.assertArrayEquals(expected, rel.doubleStream().toArray(), 0.0);
+	}
+
 	/** Attention over a sequence longer than the window matches the formula. */
 	@Test(timeout = 180000)
 	public void attentionMatchesReferenceLong() {

@@ -218,6 +218,10 @@ public interface RelativePositionAttentionFeatures extends LayerFeatures {
 	 * indexing {@code [..., length, 2w + 1]}: {@code out[i, r] = abs[i, i + r - w]}, and zero
 	 * where {@code i + r - w} is outside the sequence.
 	 *
+	 * <p>The padded input width {@code length + 2w} does not determine the window on its own,
+	 * and a compiled kernel is identified by the computation's name and inputs rather than by
+	 * its projection, so the window is part of the name.</p>
+	 *
 	 * @param absolute the weights by absolute position
 	 * @param window   the window {@code w}
 	 * @return the weights by relative position
@@ -232,7 +236,7 @@ public interface RelativePositionAttentionFeatures extends LayerFeatures {
 
 		CollectionProducer spanned = pad(shape(rows, padded), absolute.reshape(rows, length), 0, window);
 		TraversalPolicy result = shape.replaceDimension(dims - 1, width);
-		return new IndexProjectionProducerComputation("absoluteToRelative", result.traverseEach(),
+		return new IndexProjectionProducerComputation("absoluteToRelativeWindow" + window, result.traverseEach(),
 				idx -> {
 					Expression<?> row = idx.divide(width);
 					Expression<?> i = row.imod(length);
