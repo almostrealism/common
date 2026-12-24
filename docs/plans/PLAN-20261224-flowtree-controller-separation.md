@@ -104,7 +104,8 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
      - the seven controller classes now in `io.flowtree.jobs` into `io.flowtree.controller`;
      - the worker-process protocol into `io.flowtree.node`;
      - the records jobs read from `github`/`workstream` into a job-side package;
-     - the javadoc-only controller import in `CodingAgentJobFactory` removed.
+     - the javadoc-only controller import in `CodingAgentJobFactory` removed, and the job
+       classes' javadoc links to `Workstream` and `FlowTreeController` reworded.
    - The reference check's allowlist has one edge left: `ServerLauncher` →
      `AirflowJobFactory`, which step 3 removes.
    - The dependency ban leaves unbanned only the five artifacts the runtime still
@@ -338,7 +339,10 @@ Jetty dependency leaves the runtime together with `airflow` at B1 step 3.
   - `jobs/BranchPullRequests` and `jobs/PullRequestDetector` use `github.PullRequest`,
     and `BranchPullRequests` also uses `github.ReviewThread`;
   - `jobs/ConversationCatchUp` uses `workstream.WorkstreamMailbox`;
-  - `jobs/CodingAgentJobFactory.java:27` imports `workstream.Workstream`, for javadoc only.
+  - `jobs/CodingAgentJobFactory.java:27` imports `workstream.Workstream`, for javadoc only;
+  - fully qualified javadoc links, with no import, from `McpConfigBuilder`,
+    `CodingAgentJobFactory` and `CodingAgentJob` to `workstream.Workstream`, and from
+    `McpToolDiscovery` to `controller.FlowTreeController` (listed under B1 move (e)).
 - **Controller → platform** is the allowed direction, and these edges remain:
   - `controller/FlowTreeController.java:600-610` embeds a platform `Server` with
     `nodes.initial=0`;
@@ -820,9 +824,28 @@ branch the owner wants for it.
     extracted into a top-level record rather than moved with its enclosing class.
   - The controller classes that name these records import them from the job side, which
     is the allowed direction.
-- **(e)** Remove the javadoc-only import of `workstream.Workstream` in
-  `jobs/CodingAgentJobFactory.java:27`.
-  <!-- TODO(review): fully qualified javadoc links from job classes to controller classes (McpConfigBuilder, McpToolDiscovery, CodingAgentJob, CodingAgentJobFactory) are not covered by (e); say whether the job-to-controller check reads comments. -->
+- **(e) Javadoc links from job classes to controller classes are reworded.**
+  - Remove the javadoc-only import of `workstream.Workstream` in
+    `jobs/CodingAgentJobFactory.java:27`. The import is what resolves the short
+    `{@link Workstream#newJobFactory(String, String)}` at `:908`, so that link is reworded
+    in the same edit.
+  - Four job classes that stay in `io.flowtree.jobs` also carry fully qualified links to
+    controller classes, which no import shows:
+    - `jobs/McpConfigBuilder.java:76,202,271,401,563` (`workstream.Workstream`'s
+      `getTrackerCapabilities()` and `isDispatchCapable()`);
+    - `jobs/CodingAgentJobFactory.java:559,597` (`Workstream#isDispatchCapable()`,
+      `Workstream#permitsAgentPermissionBypass(String)`);
+    - `jobs/CodingAgentJob.java:593` (`Workstream#permitsAgentPermissionBypass(String)`);
+    - `jobs/McpToolDiscovery.java:48` (`controller.FlowTreeController`).
+  - They do not stop the job-to-controller check below from starting with an empty
+    allowlist, because that check strips comments and string literals before it resolves
+    names, as the A1 reference graph did. They are reworded here anyway (in terms of the
+    configuration value the job receives, not the controller class that sets it), because
+    once step 2 moves `Workstream` and `FlowTreeController` out of the module they no longer
+    resolve and the javadoc build reports them, exactly as for move (b).
+  - The other fully qualified links in `io.flowtree.jobs` to controller packages are in
+    `CompletionListenerFanout` (`workstream.ListenerCycleChecker`,
+    `api.FlowTreeApiEndpoint`), which move (b) takes to the controller, so they stay valid.
 - **(f)** Reword the javadoc links from platform classes to classes that moved:
   `node/ColimaNode.java:25` and the `@see`/`{@link}` tags in `WorkerProcessNode`,
   `DockerNode` and `AccountProcessLauncher`. Reword `fs/OutputServer.java:78`
@@ -855,7 +878,9 @@ after the moves:**
       are gone, because moves (a) and (c) removed them.
   - **Job → controller.** Sources: `io.flowtree.jobs`, `git` and `airflow`. Targets:
     `controller`, `api`, `slack`, `workstream`, `channel`, `submission`, `tracker` and
-    `github`. **Allowlist: empty,** after moves (b), (d) and (e). This check is new in
+    `github`. Like the A1 reference graph, it strips comments and string literals before
+    resolving names, so javadoc links are not references to it; move (e) rewords them for
+    the javadoc build. **Allowlist: empty,** after moves (b), (d) and (e). This check is new in
     this revision. It keeps steps 2 and 3 possible: a job class that reached into the
     controller again would recreate the cycle step 2 must avoid.
   - **Strings and HTTP clients in the platform packages,** as B3 item 2 lists them.
@@ -1086,6 +1111,17 @@ Preconditions:
 - The javadoc links of A1 from platform classes to job classes that remain after step
   1(f) are reworded.
 
+What `ar-flowtree-runtime` depends on after step 3:
+- `ar-flowtreeapi`, `ar-flowtree-base`, `ar-graphpersist`, `ar-utils-http`;
+- NanoHTTPD (`www/WebServerNode`), Tomcat (`www/TomcatNode`), HSQLDB (`fs/OutputServer`),
+  the AWS SDK (`Server`, `aws/*`), commons-lang3/io, `jackson-databind` (if
+  `NodeStatusReport` keeps JSON; otherwise not), `aesh` (CLI).
+
+The libraries with no import anywhere in the runtime (`netty-all`, `leveldb`,
+`leveldbjni-all`, `jopt-simple`, `httpclient`, `tyrus-standalone-client`,
+`commons-collections4`, `commons-codec`) should be confirmed unused at run time before
+removal. Classes loaded only by name were not covered by this audit.
+
 **Checks:** as step 2. `test-flowtree` now covers eight modules, and the fault catalogue
 finds `AgentJobEndToEndTest` in `flowtree/jobs`.
 
@@ -1177,17 +1213,6 @@ acting.
 | #1437 | `api/FlowTreeApiEndpoint`, `InFlightSubmissionGuard` | Import conflicts with move (b) in `FlowTreeApiEndpoint` | Both move | None |
 | #1386 | `jobs/McpConfigBuilder` | None | None | It moves |
 | #1334 | `flowtree/base/.../FtignoreMatcher`, `jobs/JobCompletionEvent`, `McpConfigBuilder` | Conflict with move (b)'s rewording of `JobCompletionEvent`'s javadoc | None | Both job files move |
-
-What `ar-flowtree-runtime` depends on afterwards:
-- `ar-flowtreeapi`, `ar-flowtree-base`, `ar-graphpersist`, `ar-utils-http`;
-- NanoHTTPD (`www/WebServerNode`), Tomcat (`www/TomcatNode`), HSQLDB (`fs/OutputServer`),
-  the AWS SDK (`Server`, `aws/*`), commons-lang3/io, `jackson-databind` (if
-  `NodeStatusReport` keeps JSON; otherwise not), `aesh` (CLI).
-
-The libraries with no import anywhere in the runtime (`netty-all`, `leveldb`,
-`leveldbjni-all`, `jopt-simple`, `httpclient`, `tyrus-standalone-client`,
-`commons-collections4`, `commons-codec`) should be confirmed unused at run time before
-removal. Classes loaded only by name were not covered by this audit.
 
 ## B2. Moving every controller communication out of the platform
 
