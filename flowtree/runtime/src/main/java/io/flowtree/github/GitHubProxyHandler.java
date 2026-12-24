@@ -818,6 +818,34 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
+     * Returns the files changed on a repository between two commits, from
+     * GitHub's comparison of {@code from...to}. GitHub lists at most
+     * {@value #MAX_COMPARED_FILES} files; a comparison that reaches that many
+     * may be incomplete, so it is reported as unknown rather than as a list a
+     * caller could mistake for every change.
+     *
+     * @param repoUrl the repository URL
+     * @param from    the earlier commit
+     * @param to      the later commit
+     * @return the repository-relative changed files (renames under both
+     *         names), or {@code null} when the comparison cannot be read in full
+     */
+    public List<String> changedFiles(String repoUrl, String from, String to) {
+        String ownerRepo = extractOwnerRepo(repoUrl);
+        String token = ownerRepo == null ? null : resolveGithubToken(extractOrgFromRepoUrl(repoUrl));
+        if (token == null || from == null || to == null) return null;
+        JsonNode files = apiGet(compareApiUrl(ownerRepo, from, to), token);
+        files = files == null ? null : files.path("files");
+        if (files == null || !files.isArray() || files.size() >= MAX_COMPARED_FILES) return null;
+        List<String> changed = new ArrayList<>();
+        for (JsonNode file : files) {
+            changed.add(file.path("filename").asText(""));
+            if (file.hasNonNull("previous_filename")) changed.add(file.path("previous_filename").asText());
+        }
+        return changed;
+    }
+
+    /**
      * Builds the comparison URL of {@code base...head}.
      *
      * @param ownerRepo the {@code owner/repo} path component
@@ -852,6 +880,23 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the head commit of the open pull request on a branch of a
+     * repository ({@link #findOpenPullRequest}).
+     *
+     * @param repoUrl the repository URL
+     * @param branch  the branch (the pull request head)
+     * @return the commit, or {@code null} when there is no open pull request,
+     *         the repository URL is not a GitHub one, or it cannot be looked up
+     */
+    public String openPullRequestHead(String repoUrl, String branch) {
+        if (repoUrl == null || branch == null || branch.isEmpty()) return null;
+        String ownerRepo = extractOwnerRepo(repoUrl);
+        if (ownerRepo == null) return null;
+        PullRequest pr = findOpenPullRequest(ownerRepo, branch);
+        return pr == null ? null : pr.headSha();
     }
 
     /**
@@ -896,6 +941,33 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         log("GitHub status " + status.context() + " on " + sha + " returned HTTP "
                 + response.status() + ": " + response.excerpt());
         return false;
+    }
+
+    /**
+     * Re-runs the failed jobs of the newest failed workflow run on commit
+     * {@code sha}: the CI re-run that moves a pull request on when its failure
+     * was already fixed by what the head carries.
+     *
+     * @param ownerRepo the {@code owner/repo} path component
+     * @param sha       the head commit
+     * @param token     the GitHub API bearer token
+     * @return the id of the run whose failed jobs were re-run, or {@code null}
+     *         when the head has no failed run or GitHub refused the re-run
+     */
+    public String rerunFailedJobs(String ownerRepo, String sha, String token) {
+        JsonNode root = apiGet(apiRoot + "/repos/" + ownerRepo + "/actions/runs?head_sha="
+                + encodeQuery(sha) + "&status=failure&per_page=1", token);
+        JsonNode runs = root == null ? null : root.path("workflow_runs");
+        if (runs == null || !runs.isArray() || runs.isEmpty()) return null;
+        String runId = runs.get(0).path("id").asText("");
+        if (runId.isEmpty()) return null;
+        ApiResponse response = apiPost(apiRoot + "/repos/" + ownerRepo + "/actions/runs/" + runId
+                + "/rerun-failed-jobs", "{}", token);
+        if (response == null) return null;
+        if (response.status() == 201) return runId;
+        log("GitHub re-run of the failed jobs of run " + runId + " returned HTTP "
+                + response.status() + ": " + response.excerpt());
+        return null;
     }
 
     /**
@@ -1370,6 +1442,9 @@ public class GitHubProxyHandler implements ConsoleFeatures {
 
     /** Hard cap on commit listing pages, a safety net against an endless paginator. */
     private static final int MAX_HISTORY_PAGES = 20;
+
+    /** The most files GitHub lists in one comparison; a comparison listing this many may be truncated. */
+    static final int MAX_COMPARED_FILES = 300;
 
     /**
      * Resolves the GitHub API token for the given organisation.
