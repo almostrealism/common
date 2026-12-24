@@ -11,15 +11,20 @@
 # test_source_paths CLASS [ROOT]
 #
 # Prints, one per line and relative to ROOT (default: the repository root),
-# every file <module>/src/test/java/.../CLASS.java. CLASS is a simple name or
-# a fully qualified one. Build output, .git and node_modules are not searched,
-# so a compiled or copied file never counts as a source.
+# every file <module>/src/test/java/.../CLASS.java. CLASS is a simple name, in
+# any package, or a fully qualified one, whose package path must start right
+# at src/test/java. Build output, .git and node_modules are not searched, so a
+# compiled or copied file never counts as a source.
 test_source_paths() {
     local cls="$1" root="${2:-${REPO_ROOT:-.}}" path found
+    local -a match
     path="${cls//.//}"
+    match=(-path "*/src/test/java/${path}.java")
+    if [ "$path" = "$cls" ]; then
+        match+=(-o -path "*/src/test/java/*/${path}.java")
+    fi
     find "$root" \( -name target -o -name .git -o -name node_modules \) -prune -o \
-            -type f \( -path "*/src/test/java/${path}.java" -o -path "*/src/test/java/*/${path}.java" \) \
-            -print 2>/dev/null \
+            -type f \( "${match[@]}" \) -print 2>/dev/null \
         | while IFS= read -r found; do
               printf '%s\n' "${found#"$root"/}"
           done | sort

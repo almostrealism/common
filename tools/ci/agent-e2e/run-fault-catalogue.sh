@@ -203,6 +203,15 @@ unclaimed nobodyAsked"
     module_of_class MainOnly "$tree" >/dev/null; [ "$?" -eq 1 ] || resolver_ok=0
     module_of_class Twice "$tree" >/dev/null; [ "$?" -eq 2 ] || resolver_ok=0
     module_of_class Moved.java "$tree" >/dev/null; [ "$?" -eq 1 ] || resolver_ok=0
+    # A qualified name is anchored at src/test/java: org.io.q.Qualified in
+    # another module is not io.q.Qualified, though both simple names match.
+    mkdir -p "${tree}/flowtree/runtime/src/test/java/io/q" \
+             "${tree}/flowtree/controller/src/test/java/org/io/q"
+    touch "${tree}/flowtree/runtime/src/test/java/io/q/Qualified.java" \
+          "${tree}/flowtree/controller/src/test/java/org/io/q/Qualified.java"
+    [ "$(module_of_class io.q.Qualified "$tree")" = "flowtree/runtime" ] || resolver_ok=0
+    [ "$(module_of_class org.io.q.Qualified "$tree")" = "flowtree/controller" ] || resolver_ok=0
+    module_of_class Qualified "$tree" >/dev/null; [ "$?" -eq 2 ] || resolver_ok=0
     mv "${tree}/flowtree/runtime/src/test/java/io/x/Moved.java" \
        "${tree}/flowtree/jobs/src/test/java/io/y/Moved.java"
     [ "$(module_of_class Moved "$tree")" = "flowtree/jobs" ] || resolver_ok=0
