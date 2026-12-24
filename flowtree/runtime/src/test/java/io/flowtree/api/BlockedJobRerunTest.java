@@ -326,4 +326,26 @@ public class BlockedJobRerunTest extends TestSuiteBase {
 		Assert.assertEquals(1, notices.size());
 		Assert.assertTrue(notices.get(0), notices.get(0).contains("No agents connected"));
 	}
+
+	/**
+	 * When the branch queue answers the re-run as queued (other work is in
+	 * flight on the branch), the workstream is told it was queued and under
+	 * which entry, not that it was refused, and no trigger reason is recorded
+	 * because no job exists yet.
+	 */
+	@Test(timeout = 30000)
+	public void queuedReRunIsReportedAsQueued() {
+		BlockedJobRerun rerun = rerun();
+		submitResponse = "{\"ok\":true,\"queued\":true,\"queueId\":\"entry-9\",\"skipped\":true,"
+				+ "\"reason\":\"Queued behind the work on branch b\"}";
+		rerun.request(JOB, macos());
+
+		rerun.onJobCompleted(WORKSTREAM, blocked(JOB));
+
+		Assert.assertEquals(1, submitted.size());
+		Assert.assertTrue(triggerReasons.isEmpty());
+		Assert.assertEquals(1, notices.size());
+		Assert.assertTrue(notices.get(0), notices.get(0).contains("queued as entry entry-9"));
+		Assert.assertFalse(notices.get(0), notices.get(0).contains("not submitted"));
+	}
 }

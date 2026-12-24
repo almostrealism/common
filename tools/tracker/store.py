@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from typing import Optional
 
 from migrate import run_migrations
+from task_title import TaskTitle
 from task_rules import (  # noqa: F401 -- re-exported for the API and tests
     _AWAITING_CLOSE_OUT,
     _CLAIMABLE,
@@ -90,6 +91,15 @@ FOLLOW_UP_SOURCE_PREFIX = "follow-up:"
 # of widening its branch; the ceiling only stops a looping agent from flooding
 # the tracker. A person promotes the useful ones out of the backlog.
 MAX_FOLLOW_UP_TASKS_PER_JOB = 20
+
+
+def follow_up_workstream(source: object) -> Optional[str]:
+    """Return the workstream a follow-up *source* names as its filer
+    (``follow-up:<workstream>/<job>``), or None for any other source."""
+    if not isinstance(source, str) or not source.startswith(FOLLOW_UP_SOURCE_PREFIX):
+        return None
+    workstream = source[len(FOLLOW_UP_SOURCE_PREFIX):].split("/", 1)[0].strip()
+    return workstream or None
 
 
 def _normalized_source(source: object) -> object:
@@ -1134,6 +1144,38 @@ class TrackerStore:
     # ------------------------------------------------------------------
     # Full-text search
     # ------------------------------------------------------------------
+
+    def similar_open_tasks(self, project_id: str, title: str, source: str,
+                           limit: int = 5) -> list:
+        """Return the open tasks of *project_id* whose titles closely match *title*.
+
+        The comparison is :meth:`TaskTitle.resembles`, run over every open
+        task of the project: cheap and deterministic, so the same request is
+        answered with the same tasks. Each match carries ``id``, ``title``,
+        ``source``, ``created_at``, its ``similarity`` (0 to 1) and
+        ``same_workstream``: whether it was filed from, or is linked to, the
+        workstream that *source* names as the new task's filer.
+
+        Returns:
+            at most *limit* matches, the closest first
+        """
+        wanted = TaskTitle(title)
+        filer = follow_up_workstream(source)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, title, source, workstream_id, created_at FROM tasks "
+                "WHERE project_id = ? AND status = 'open'", (project_id,)).fetchall()
+        matches = []
+        for row in rows:
+            score = wanted.similarity(TaskTitle(row[1]))
+            if score < TaskTitle.THRESHOLD:
+                continue
+            origin = follow_up_workstream(row[2]) or row[3]
+            matches.append({"id": row[0], "title": row[1], "source": row[2],
+                            "created_at": row[4], "similarity": round(score, 2),
+                            "same_workstream": filer is not None and origin == filer})
+        matches.sort(key=lambda m: (-m["similarity"], m["created_at"], m["id"]))
+        return matches[:limit]
 
     def search_tasks(
         self,
