@@ -628,6 +628,15 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
      etc.) and the controller's Docker/compose/start scripts.
    - Move the Slack SDK, `bolt-socket-mode`, `jackson-dataformat-yaml` and the Gson
      enforcer exception from the runtime `pom.xml` to the new one.
+   - These are `<dependency>` changes, and so are step 3's. The root `CLAUDE.md` tells
+     agents never to change dependencies, and on master the job-side
+     `MavenDependencyProtectionRule` rejects any `<dependency>` addition, removal or
+     change when a job runs with Maven-dependency enforcement on. Pull request #1445
+     (open at the audit; recheck it, as A3 says for pull requests older than #1465)
+     would allow such changes on `structure/` branches; until something like it
+     lands, the owner makes the `pom.xml` dependency edits or runs those jobs with the
+     enforcement off (B5 question 6). Step 0's enforcer rule is plugin configuration,
+     which the rule does not flag.
    - At this step the job code is still in the runtime, so the controller depends on the
      runtime only.
    - The controller image's class path changes (its main class,
@@ -711,7 +720,7 @@ Items from A2 (P*) and A5, in order:
 | M2 | Move `NodeProxy.toJson`/`describeStatus` and `NodeStatusReport.toJson` (`/api/agents` rendering) into the controller as a renderer over the public `NodeStatusReport` accessors. The platform drops its Jackson use for this. | Low. |
 | M3 | Decide which `NodeStatusReport` fields are platform (busy, labels, slots: yes, A6 needs them; held task ids: B5 question 2). Rewrite its javadoc as peer status for relay decisions, not "so the controller can tell". | Low for the code; medium if held ids are removed, because the controller's custody then loses its view of peers' queues and must rely on hand-off acknowledgement. |
 | M4 | `WorkerProcessNode.FORWARDED_ENV` (P2) becomes Node configuration (a forward list per Node in the typed node config), with the fleet's host configuration listing today's variables. `DockerNode`'s "controller's address must be reachable" wording goes. | Medium: a misconfigured host would start workers without credentials. Mitigate by changing the fleet host config in the same pull request, plus a startup log of what each Node forwards. |
-| M5 | Platform worker-process protocol leaves the job package (B1 step 1c). | Medium: the agent worker image's entrypoint (`flowtree/runtime/agent/entrypoint.sh`) runs `io.flowtree.jobs.CodingAgentJobWorker` by name, so it must change in step. |
+| M5 | Platform worker-process protocol leaves the job package (B1 step 1c). | Medium: two launch scripts run `io.flowtree.jobs.CodingAgentJobWorker` by name, so both must change in step: the agent worker image's entrypoint (`flowtree/runtime/agent/entrypoint.sh`) and the account-worker launcher (`flowtree/runtime/agent/host/account-worker.sh`, `run`). Their comments, and those in `agent/Dockerfile`, `agent/docker-compose.yml` and `rebuild.sh`, name the class too. |
 | M6 | `FLOWTREE_ROOT_HOST` (P1) stays the platform's root-peer setting, documented as "a peer this Server keeps connected", never as "the controller". Jobs stop reading it to find the controller's HTTP host and use the URL they carry (`workstreamUrl`) or a job-specific variable (B5 question 4). Tests stay offline by default. | Medium: the `0.0.0.0` placeholder substitution in `WorkspaceResolver` and `ManagedToolsDownloader` exists because jobs carry a controller-relative URL. A job-specific variable must be set on every worker host before the jobs stop reading the old one. |
 | M7 | Reword P6/P7 comments and javadoc in platform terms. | None. |
 | M8 | **Start claim, if the owner wants re-offers:** a first step in `CodingAgentJob.run` (or a `GitManagedJob` hook), with the controller endpoint and `JobStartDecisions` from #1466 on the controller side. The Node, `Job` interface and peer status learn nothing. | Medium: a job refused at start must end cleanly as a no-op and report that it did so. The policy when the controller is unreachable must be decided (B5 question 3). |
@@ -750,8 +759,14 @@ where it runs:
      dependency ban, has to keep the client out.
 
    A second, cheaper layer is a Checkstyle `ImportControl` file for the runtime's
-   packages, run by the existing `checkstyle` CI job. Checkstyle configuration is
-   enforcement configuration, so the owner adds it on a `ci/` branch.
+   packages, run by the existing `checkstyle` CI job. Enabling it means adding an
+   `ImportControl` module to the root `checkstyle.xml` (it has none today). A `ci/`
+   branch does not unlock that file: the `checkstyle-integrity-check` job in
+   `analysis.yaml` fails any pull request that changes `checkstyle.xml`, and its
+   `ci/` exemption covers only files under `.github/workflows/`, `tools/ci/` and
+   `.claude/hooks/`. The only way past it is the workflow's
+   `override_integrity_checks` input, so this layer is the owner's own change, run with
+   that override.
 
    The `CodePolicyViolationDetector` family is locked on every branch; a FlowTree rule
    there is the owner's choice (B5 question 7).
@@ -877,7 +892,10 @@ waiting job, busy-aware routing, and host admission"):
    will you make those changes? Step B1.2 also creates `ar-flowtree-controller`, and
    the root `CLAUDE.md` forbids an agent to create a Maven module, so you create its
    `pom.xml` and root `<module>` entry. Do you want to do that before step 2 begins,
-   or to take step 2 entirely by hand?
+   or to take step 2 entirely by hand? Steps 2 and 3 also move `<dependency>` entries
+   between `pom.xml` files, which agents are told never to do and which
+   `MavenDependencyProtectionRule` refuses under enforcement (B1 step 2): should #1445
+   land first, or will you make those edits yourself?
 7. Should a FlowTree platform-independence rule be added to the locked
    `CodePolicyViolationDetector` family as well, on top of the enforcer rule, the
    reference test and Checkstyle `ImportControl` proposed in B3?
