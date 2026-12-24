@@ -181,7 +181,8 @@ final class LifecycleClassifier {
         if (branchPrs == null) {
             return new Classification("unknown",
                     "the branch's pull requests are not known: the repository is not on GitHub,"
-                            + " GitHub could not be asked, or the branch is not looked up yet");
+                            + " GitHub could not be asked, or the branch was not looked up within"
+                            + " the listing's deadline yet");
         }
         return new Classification("idle",
                 "no job or pull request activity in the last " + idleDays + " days");
