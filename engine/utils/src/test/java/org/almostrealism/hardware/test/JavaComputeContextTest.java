@@ -29,6 +29,7 @@ import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Cases;
+import io.almostrealism.scope.Metric;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
@@ -321,6 +322,155 @@ public class JavaComputeContextTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A {@link Termination} inside the body of a {@link Repeated} loop ends the whole kernel, not
+	 * only the loop: the loop writes 1 at index i for i = 0, 1, 2 and terminates once i is 2, so
+	 * neither index 3 of the loop nor the scope that follows the loop, which writes 5 at index 4,
+	 * runs. A destination of zeros becomes [1, 1, 1, 0, 0].
+	 */
+	@Test(timeout = 60000)
+	public void terminationInsideALoopEndsTheKernel() {
+		double[] result = java(() -> {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(5));
+			Variable<Integer, ?> index = new Variable<>("i", Integer.class);
+			Expression<Integer> i = new StaticReference<>(Integer.class, "i");
+
+			Scope<Void> stop = new Scope<>("stop");
+			stop.getStatements().add(new Termination());
+
+			Cases<Void> atTwo = new Cases<>("atTwo");
+			atTwo.addCase(i.eq(2), stop, null);
+
+			Scope<Void> body = new Scope<>("loopBody");
+			body.getStatements().add(new ExpressionAssignment<>(out.reference(i), e(1.0)));
+			body.add(atTwo);
+
+			Repeated<Void> loop = new Repeated<>(index, i.lessThan(4));
+			loop.add(body);
+
+			Scope<Void> scope = new Scope<>("terminatedLoop");
+			scope.add(loop);
+			scope.add(branch("afterLoop", out, 4, 5.0));
+
+			PackedCollection destination = new PackedCollection(5);
+			run(scope, Map.of("out", destination));
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 1, 1, 1, 0, 0 }, result);
+	}
+
+	/**
+	 * A {@link Termination} in a called scope returns from that scope only, as {@code return}
+	 * does in the generated code: the callee writes 1 at index 0 and terminates before writing 2
+	 * at index 1, and the caller still writes 3 at index 2 after the call. A destination of zeros
+	 * becomes [1, 0, 3].
+	 */
+	@Test(timeout = 60000)
+	public void terminationInACalleeReturnsToTheCaller() {
+		double[] result = java(() -> {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(3));
+
+			Scope<Void> callee = new Scope<>("returnsEarly");
+			callee.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), e(1.0)));
+			callee.getStatements().add(new Termination());
+			callee.getStatements().add(new ExpressionAssignment<>(out.reference(e(1)), e(2.0)));
+
+			Scope<Void> caller = new Scope<>("callsEarlyReturn");
+			caller.getRequiredScopes().add(callee);
+			caller.getMethods().add(callee.call());
+			caller.getStatements().add(new ExpressionAssignment<>(out.reference(e(2)), e(3.0)));
+
+			PackedCollection destination = new PackedCollection(3);
+			run(caller, Map.of("out", destination));
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 1, 0, 3 }, result);
+	}
+
+	/**
+	 * A kernel whose work items have more than one lane is rejected when it is delivered, since
+	 * the interpreter runs each work item on a single thread.
+	 */
+	@Test(timeout = 60000)
+	public void laneKernelIsRejected() {
+		Scope<Void> scope = new Scope<>("lanes");
+		scope.getStatements().add(new Termination());
+		scope.setLaneCount(4);
+
+		UnsupportedConstructException e = rejected(scope);
+		Assert.assertEquals("lane kernel", e.getConstruct());
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains("4 lanes"));
+	}
+
+	/**
+	 * A kernel that declares a parameter other than its arguments is rejected when it is
+	 * delivered: nothing would supply the parameter's value.
+	 */
+	@Test(timeout = 60000)
+	public void kernelParameterIsRejected() {
+		Scope<Void> scope = new Scope<>("parameterized");
+		scope.getParameters().add(new Variable<>("factor", Double.class));
+		scope.getStatements().add(new Termination());
+
+		Assert.assertEquals("kernel parameters", rejected(scope).getConstruct());
+	}
+
+	/**
+	 * A scope that records a {@link Metric} is rejected when it is delivered, naming the scope,
+	 * rather than running with the metric silently dropped.
+	 */
+	@Test(timeout = 60000)
+	public void metricIsRejected() {
+		Scope<Void> scope = new Scope<>("measured");
+		scope.getMetrics().add(new Metric(e(0), 1));
+
+		UnsupportedConstructException e = rejected(scope);
+		Assert.assertEquals("metric", e.getConstruct());
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains("measured"));
+	}
+
+	/**
+	 * A call that passes a different number of values than the called scope receives is rejected
+	 * when it is delivered: the callee {@code scaled} receives one value, and the call passes none.
+	 */
+	@Test(timeout = 60000)
+	public void callWithTheWrongArgumentsIsRejected() {
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(1));
+
+		Scope<Void> callee = new Scope<>("scaled");
+		callee.getParameters().add(new Variable<>("factor", Double.class));
+		callee.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)),
+				new StaticReference<>(Double.class, "factor")));
+
+		Scope<Void> caller = new Scope<>("caller");
+		caller.getRequiredScopes().add(callee);
+		caller.getMethods().add(callee.call());
+
+		UnsupportedConstructException e = rejected(caller);
+		Assert.assertEquals("call to scaled", e.getConstruct());
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains("1 arrays and 0 values"));
+	}
+
+	/**
+	 * Delivers a scope to an isolated Java context and returns the exception that rejects it.
+	 *
+	 * @param scope the scope
+	 * @return the exception thrown by the delivery
+	 */
+	protected UnsupportedConstructException rejected(Scope<?> scope) {
+		JavaDataContext context = new JavaDataContext("JAVA-test", Precision.FP64, 1024);
+		context.init();
+
+		try {
+			return Assert.assertThrows(UnsupportedConstructException.class,
+					() -> context.getComputeContext().deliver(scope));
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
 	 * Delivers a scope that tests the sign of a single value with {@link Cases}, and runs it.
 	 *
 	 * @param value the value
@@ -352,8 +502,21 @@ public class JavaComputeContextTest extends TestSuiteBase {
 	 * @return the scope
 	 */
 	protected Scope<Void> branch(String name, ArrayVariable<Double> out, double value) {
+		return branch(name, out, 0, value);
+	}
+
+	/**
+	 * Returns a scope that writes a constant into one element of an array.
+	 *
+	 * @param name  the name of the scope
+	 * @param out   the array
+	 * @param index the position of the element
+	 * @param value the constant
+	 * @return the scope
+	 */
+	protected Scope<Void> branch(String name, ArrayVariable<Double> out, int index, double value) {
 		Scope<Void> scope = new Scope<>(name);
-		scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), e(value)));
+		scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(index)), e(value)));
 		return scope;
 	}
 
