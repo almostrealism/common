@@ -93,10 +93,13 @@ public class ChunkDenoisingSchedule {
 	 * which runs from 0 (noise) to 1 (clean) and, for a shift above one, spends more steps near
 	 * the noisy end.
 	 *
-	 * <p>The warp is the {@link FluxDistributionShift} with {@code alpha = 1 / shift}:
-	 * {@code alpha * u / (1 + (alpha - 1) * u)} equals {@code u / (shift - (shift - 1) * u)}. Only
-	 * the squaring of the uniform grid and the clean-is-larger time direction are specific to
-	 * this schedule.</p>
+	 * <p>The grid is the rectified-flow schedule every shifted sampler uses,
+	 * {@link DistributionShift#schedule(int, double, int, double)} of the {@link FluxDistributionShift}
+	 * with {@code alpha = shift}, built with a spacing of two: it gives the noise levels
+	 * {@code sigma_k = 1 - t_k} in the noise-is-larger direction, since
+	 * {@code 1 - shift * s / (1 + (shift - 1) * s)} with {@code s = 1 - u} equals
+	 * {@code u / (shift - (shift - 1) * u)}. Only the clean-is-larger time direction is specific
+	 * to this schedule.</p>
 	 *
 	 * @param chunks the number of chunks generated
 	 * @param steps  the number of denoising steps every chunk passes through
@@ -106,16 +109,14 @@ public class ChunkDenoisingSchedule {
 	 * @throws IllegalArgumentException if the shift is below one or the counts are invalid
 	 */
 	public static ChunkDenoisingSchedule shiftedSquare(int chunks, int steps, int window, double shift) {
-		// Tracked follow-up: "Source ChunkDenoisingSchedule's shifted-square time grid from a SamplingStrategy"
 		if (!(shift >= 1.0)) {
 			throw new IllegalArgumentException("The resolution shift must be at least one, not " + shift);
 		}
 
-		DistributionShift warp = new FluxDistributionShift(1.0 / shift);
+		double[] sigmas = new FluxDistributionShift(shift).schedule(steps, 1.0, 0, 2.0);
 		double[] times = new double[steps + 1];
 		for (int k = 0; k <= steps; k++) {
-			double u = Math.pow((double) k / steps, 2);
-			times[k] = warp.shift(u, 0);
+			times[k] = 1.0 - sigmas[k];
 		}
 
 		return new ChunkDenoisingSchedule(chunks, steps, window, times);

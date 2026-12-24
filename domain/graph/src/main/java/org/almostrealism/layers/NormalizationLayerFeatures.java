@@ -666,10 +666,10 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 			CollectionProducer out = rows.divide(rows.pow(2.0).mean(2).add(c(epsilon)).sqrt());
 			out = out.reshape(-1, extent).traverse(1);
 
-			out = out.multiply(perFeature(out, weights.flatten()));
+			out = out.multiply(perFeature(out, cp(weights.flatten())));
 
 			if (biases != null) {
-				out = out.add(perFeature(out, biases.flatten()));
+				out = out.add(perFeature(out, cp(biases.flatten())));
 			}
 
 			return out.reshape(shape);
@@ -766,9 +766,9 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		PackedCollection b = bias == null ? null : bias.flatten();
 
 		CollectionProducer in = input.reshape(-1, size).traverse(1);
-		CollectionProducer out = tanh(in.multiply(a.getShape().getTotalSize() == 1 ? cp(a) : perFeature(in, a)));
-		if (w != null) out = out.multiply(perFeature(out, w));
-		if (b != null) out = out.add(perFeature(out, b));
+		CollectionProducer out = tanh(in.multiply(a.getShape().getTotalSize() == 1 ? cp(a) : perFeature(in, cp(a))));
+		if (w != null) out = out.multiply(perFeature(out, cp(w)));
+		if (b != null) out = out.add(perFeature(out, cp(b)));
 
 		return out.reshape(shape);
 	}
@@ -781,18 +781,8 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * {@code r}), which is why each normalization repeats its parameters across the runs explicitly,
 	 * as the dense layer does with its bias.
 	 *
-	 * @param view      the {@code (runs, size)} view the parameter applies to
-	 * @param parameter the per-feature parameter, {@code size} values
-	 * @return the parameter, repeated for every run, in the shape of {@code view}
-	 */
-	private CollectionProducer perFeature(CollectionProducer view, PackedCollection parameter) {
-		return perFeature(view, cp(parameter));
-	}
-
-	/**
-	 * Repeats a per-feature parameter computed by a producer for every run of a
-	 * {@code (runs, size)} view, as {@link #perFeature(CollectionProducer, PackedCollection)} does
-	 * for a stored parameter.
+	 * <p>The parameter is a producer, so a stored parameter ({@code cp(weight)}) and one computed in
+	 * the graph (a zero-centred scale {@code cp(weight).add(1.0)}) are tiled the same way.</p>
 	 *
 	 * @param view      the {@code (runs, size)} view the parameter applies to
 	 * @param parameter the per-feature parameter, {@code size} values

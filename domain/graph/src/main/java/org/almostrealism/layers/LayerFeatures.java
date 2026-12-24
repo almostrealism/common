@@ -892,6 +892,22 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @return a producer of shape {@code [..., out]}
 	 */
 	default CollectionProducer linear(CollectionProducer x, PackedCollection weight, PackedCollection bias) {
+		return linear(x, cp(weight), bias);
+	}
+
+	/**
+	 * The producer-level affine map {@code x @ weight^T + bias} whose weight matrix is itself a
+	 * computation of the graph (a stored weight read in another layout, for example), with the
+	 * same shapes and the same program as
+	 * {@link #linear(CollectionProducer, PackedCollection, PackedCollection)}, which is built
+	 * from it.
+	 *
+	 * @param x      the input, shape {@code [..., in]}
+	 * @param weight the weight matrix, shape {@code [out, in]}
+	 * @param bias   the bias vector, shape {@code [out]}, or {@code null} for none
+	 * @return a producer of shape {@code [..., out]}
+	 */
+	default CollectionProducer linear(CollectionProducer x, CollectionProducer weight, PackedCollection bias) {
 		TraversalPolicy xs = x.getShape();
 		int rank = xs.getDimensions();
 		int in = xs.length(rank - 1);
@@ -903,7 +919,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					" does not map " + in + " input features");
 		}
 
-		CollectionProducer y = matmul(x.reshape(rows, in), cp(weight).reshape(out, in).transpose(1));
+		CollectionProducer y = matmul(x.reshape(rows, in), weight.reshape(out, in).transpose(1));
 		if (bias != null) {
 			y = y.add(cp(bias).reshape(out).repeat(0, rows));
 		}

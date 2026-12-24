@@ -107,7 +107,7 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 
 	@Override
 	public double[] getTimesteps(int numSteps, int numInferenceSteps, int sequenceLength) {
-		double[] timesteps = shift.schedule(numInferenceSteps, sigmaMax, sequenceLength);
+		double[] timesteps = shift.schedule(numInferenceSteps, sigmaMax, sequenceLength, 1.0);
 		timesteps[numInferenceSteps] = sigmaMin;
 		return timesteps;
 	}

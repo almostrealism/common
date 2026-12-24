@@ -268,8 +268,10 @@ public class Magi1Denoiser implements SequenceAttentionFeatures, DiffusionTransf
 				weight(p + "ada_modulate_layer.proj.0.bias")).multiply(1.0 / Magi1Config.GATE_SOFTCAP))
 				.multiply(Magi1Config.GATE_SOFTCAP);
 		int chunks = condition.getShape().length(0);
-		CollectionProducer attentionGate = perToken(gates.subset(shape(chunks, width), 0, 0), count);
-		CollectionProducer mlpGate = perToken(gates.subset(shape(chunks, width), 0, width), count);
+		CollectionProducer attentionGate = repeatEach(gates.subset(shape(chunks, width), 0, 0), width, count / chunks)
+				.reshape(tokens);
+		CollectionProducer mlpGate = repeatEach(gates.subset(shape(chunks, width), 0, width), width, count / chunks)
+				.reshape(tokens);
 
 		SequentialBlock attention = new SequentialBlock(tokens);
 		attention.add(layer("magiAttention", tokens, concatenated,
@@ -428,18 +430,6 @@ public class Magi1Denoiser implements SequenceAttentionFeatures, DiffusionTransf
 		int groups = config.getProjectionGroups();
 		CollectionProducer reordered = cp(weight(weight)).reshape(width, groups, 2, width / groups)
 				.permute(0, 2, 1, 3).reshape(width, 2 * width);
-		return c(denseOperator(heads.getShape(), shape(width, 2 * width), reordered, null).getResultant(heads));
-	}
-
-	/**
-	 * Repeats one row per chunk for every token of the chunk.
-	 *
-	 * @param perChunk the rows, shape {@code (chunks, width)}
-	 * @param tokens   the total number of tokens, a multiple of the chunks
-	 * @return the rows by token, shape {@code (tokens, width)}
-	 */
-	private CollectionProducer perToken(CollectionProducer perChunk, int tokens) {
-		TraversalPolicy shape = perChunk.getShape();
-		return perChunk.repeat(1, tokens / shape.length(0)).reshape(tokens, shape.length(1));
+		return linear(heads, reordered, null);
 	}
 }

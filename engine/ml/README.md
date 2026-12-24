@@ -941,8 +941,8 @@ Other Stable Audio 3 building blocks:
   (with optional adaptive projected guidance); wired into sampling via
   `DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)`.
 - **`DistributionShift`** (`LogSNRShift`, `FluxDistributionShift`, `LogitDistributionShift`) —
-  warps the rectified-flow sampler's uniform timestep schedule so more steps land at the noise
-  levels where structure emerges. Some implementations and configurations shift with the
+  warps the rectified-flow sampler's uniform (or, with a spacing above one, power-spaced)
+  timestep schedule so more steps land at the noise levels where structure emerges. Some implementations and configurations shift with the
   generated sequence length (`isLengthDependent()` reports which); `DistributionShift.identity()`
   and a `FluxDistributionShift` constructed with a single constant `alpha` ignore sequence length
   entirely.

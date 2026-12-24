@@ -213,14 +213,14 @@ distilled model adds `t_embedder(step size)` to the timestep embedding ([DIT]
 | Part | Framework before this stage | This stage |
 |---|---|---|
 | 3-D convolution, causal in time | 1-D and 2-D layers, each with its own copy of the weighted-sum operator | `ConvolutionLayerFeatures.convolution3d`, `causalConvolution3d`; the 1-D, 2-D and 3-D layers now share one N-axis `convolutionOperator` |
-| 3-D transposed convolution | none (1-D only) | `convTranspose3d`, `causalConvTranspose3d` |
+| 3-D transposed convolution | 1-D only, with its own copy of the looped weighted sum | `convTranspose3d`, `causalConvTranspose3d`; the 1-D and 3-D layers now share one N-axis `convTransposeOperator` |
 | Spatio-temporal patch embedding and its inverse | 1-D patchify in a PDSL asset | `patchEmbedding3d` (exactly a 3-D convolution of kernel = stride), `patchUnembedding3d` |
 | 3-axis rotary embedding | 1-D RoPE with explicit angle tables; a CLAP2-specific 2-D table | `RotationFeatures.axialRotaryAngles` (any number of axes, offset and rescaled coordinates, learnable bands) |
 | Block-causal (chunk) attention mask | token-causal and per-key masks only | `SequenceAttentionFeatures.chunkCausalLogitMask` with per-chunk lookback |
 | Attention with an arbitrary additive mask; GQA at sequence level | PDSL SDPA (key mask + causal flag), no GQA in sequence attention | `scaledDotProductAttention(q, k, v, mask)`, `groupedQueryHeads` |
 | LayerNorm as a computation; zero-centred LayerNorm | layer form only | `NormalizationLayerFeatures.layerNorm(input, weight, bias, eps)` (the 1p form is `cp(w).add(1.0)`) |
 | SiLU / exact GELU as computations | layer form only | `ActivationFeatures.silu(CollectionProducer)`, `geluErf(CollectionProducer)` |
-| Chunk-wise staggered noise schedule | samplers take one scalar `t` per step | `ChunkDenoisingSchedule` |
+| Chunk-wise staggered noise schedule | samplers take one scalar `t` per step | `ChunkDenoisingSchedule`, whose time grid is `DistributionShift.schedule` of the Flux shift with a squared spacing |
 | Denoiser layer, conditioning, embeddings | — | `org.almostrealism.ml.magi.Magi1Denoiser`, `Magi1Config` |
 | Checkpoint key mapping | `StateDictionary` reads safetensors (sharded) by name | `Magi1Config.checkpointShapes()` names all 898 published tensors with their shapes; layout conversions (1p norms, grouped `linear_proj` columns, interleaved `linear_kv_xattn` rows) happen inside the graph |
 | Sampler with per-chunk times, KV cache across windows | `DiffusionSampler` (scalar `t`), KV caches for language models | later stage |

@@ -860,8 +860,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * {@code -MASKED_LOGIT_PENALTY} where it may not, computed on the device from index
 	 * producers and the lookback producer, and the same for every batch and head. With chunks of
 	 * one token, no offset and no lookback it is the token-causal mask {@link #causalLogitMask},
-	 * which this method builds: a chunk of one token is indexed by the token index itself, and
-	 * the offset and lookback terms appear only when they are requested.</p>
+	 * which this method builds: a chunk of one token is indexed by the token index itself, a zero
+	 * offset adds nothing to the graph, and the lookback term appears only when it is requested.</p>
 	 *
 	 * @param scoresShape     the logit shape {@code (batch, heads, queries, keys)}, whose query and
 	 *                        key extents are whole numbers of chunks
@@ -886,11 +886,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		int queries = scoresShape.length(2);
 		int keys = scoresShape.length(3);
 
-		CollectionProducer queryChunk = chunkIndices(queries, tokensPerChunk);
-		if (firstQueryChunk != 0) {
-			queryChunk = queryChunk.add(c((double) firstQueryChunk));
-		}
-
+		CollectionProducer queryChunk = chunkIndices(queries, tokensPerChunk).add(c((double) firstQueryChunk));
 		CollectionProducer keyChunk = chunkIndices(keys, tokensPerChunk);
 		CollectionProducer queryChunks = broadcast(scoresShape, 2, queryChunk.repeat(0, batch));
 		CollectionProducer keyChunks = broadcast(scoresShape, 3, keyChunk.repeat(0, batch));
@@ -900,8 +896,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 			return mask;
 		}
 
-		CollectionProducer window = c(lookback).reshape(shape(queries / tokensPerChunk))
-				.repeat(1, tokensPerChunk).reshape(shape(queries));
+		CollectionProducer window = repeatEach(c(lookback).reshape(shape(queries / tokensPerChunk)), 1, tokensPerChunk);
 		CollectionProducer earliest = broadcast(scoresShape, 2,
 				queryChunk.subtract(window).add(c(1.0)).repeat(0, batch));
 		return mask.add(greaterThan(earliest, keyChunks, c(-MASKED_LOGIT_PENALTY), c(0.0)));
@@ -909,15 +904,15 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 
 	/**
 	 * The chunk index of each of {@code count} consecutive tokens grouped in chunks of
-	 * {@code tokensPerChunk}: {@code floor(i / tokensPerChunk)}, which for chunks of one token is
-	 * the token index itself.
+	 * {@code tokensPerChunk}: {@code floor(i / tokensPerChunk)}. For chunks of one token the
+	 * division by one is dropped when the graph is built and the floor of an integer index when
+	 * its expression is, so the result is the token index itself.
 	 *
 	 * @param count          the number of tokens
 	 * @param tokensPerChunk the tokens in each chunk
 	 * @return the chunk indices, shape {@code (count)}
 	 */
 	private CollectionProducer chunkIndices(int count, int tokensPerChunk) {
-		CollectionProducer index = integers(0, count);
-		return tokensPerChunk == 1 ? index : floor(index.divide(c((double) tokensPerChunk)));
+		return floor(integers(0, count).divide(c((double) tokensPerChunk)));
 	}
 }

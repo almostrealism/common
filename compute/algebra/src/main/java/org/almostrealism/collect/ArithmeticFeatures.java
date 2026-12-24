@@ -416,6 +416,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			// Mathematical optimization: 0 / anything = 0
 			// Returns CollectionZerosComputation for efficiency
 			return zeros(outputShape(a, b));
+		} else if (shape(b).getTotalSizeLong() == 1 && Algebraic.isIdentity(1, b)) {
+			// anything / 1 = anything, as multiply drops a unit factor
+			return CollectionFeatures.getInstance().c(a);
 		}
 
 		return CollectionFeatures.getInstance().compute((shape, args) ->

@@ -209,6 +209,47 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * {@link org.almostrealism.model.WeightGroup#require(String, io.almostrealism.collect.TraversalPolicy)}
+	 * reads a flat weight in another shape of the same size as a view of the stored values, and
+	 * refuses a shape of another size or a missing name.
+	 */
+	@Test(timeout = 60000)
+	public void requireInShapeIsAViewOfTheWeight() {
+		try (StateDictionary dictionary = dictionary(SIZE)) {
+			PackedCollection stored = dictionary.require("layer.experts.3.w");
+			PackedCollection flat = dictionary.require("layer.experts.3.w", shape(SIZE));
+			Assert.assertEquals(1, flat.getShape().getDimensions());
+			Assert.assertEquals(SIZE, flat.getShape().length(0));
+
+			PackedCollection transposedLayout = dictionary.require("layer.experts.3.w", shape(3, 2));
+			Assert.assertEquals(3, transposedLayout.getShape().length(0));
+			Assert.assertEquals(2, transposedLayout.getShape().length(1));
+			for (int j = 0; j < SIZE; j++) {
+				Assert.assertEquals(300.0 + j, flat.toDouble(j), 0.0);
+				Assert.assertEquals(300.0 + j, transposedLayout.toDouble(j), 0.0);
+			}
+
+			stored.setMem(4, -7.0);
+			Assert.assertEquals(-7.0, flat.toDouble(4), 0.0);
+			Assert.assertEquals(-7.0, transposedLayout.toDouble(4), 0.0);
+
+			try {
+				dictionary.require("layer.experts.3.w", shape(SIZE + 1));
+				Assert.fail("a weight of " + SIZE + " values was read in a shape of " + (SIZE + 1));
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("layer.experts.3.w"));
+			}
+
+			try {
+				dictionary.require("layer.experts.3.x", shape(SIZE));
+				Assert.fail("a missing weight was read");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertNotNull(expected.getMessage());
+			}
+		}
+	}
+
 	/** A group taken from a group view stacks the same members as one taken from the root. */
 	@Test(timeout = 60000)
 	public void groupViewStacksTheSameMembers() {

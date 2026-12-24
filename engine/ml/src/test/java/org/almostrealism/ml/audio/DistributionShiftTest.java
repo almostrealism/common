@@ -121,7 +121,7 @@ public class DistributionShiftTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void scheduleMatchesReference() {
 		DistributionShift shift = new LogSNRShift(2000, -6.2, 0.0, 2.0);
-		double[] schedule = shift.schedule(8, 1.0, 1292);
+		double[] schedule = shift.schedule(8, 1.0, 1292, 1.0);
 		double[] expected = {1.0, 0.9943755959354477, 0.9844802434215911, 0.9579122720843811,
 				0.8909031788043871, 0.7455466141264027, 0.5124973964842103, 0.27388501873922083, 0.0};
 
@@ -142,16 +142,37 @@ public class DistributionShiftTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void scheduleRequiresLengthWhenDependent() {
 		try {
-			new LogSNRShift().schedule(8, 1.0, 0);
+			new LogSNRShift().schedule(8, 1.0, 0, 1.0);
 			throw new AssertionError("length-dependent shift must reject a zero sequence length");
 		} catch (IllegalArgumentException e) {
 			assertTrue(e.getMessage().contains("sequence length"));
 		}
 
-		double[] uniform = DistributionShift.identity().schedule(4, 1.0, 0);
+		double[] uniform = DistributionShift.identity().schedule(4, 1.0, 0, 1.0);
 		double[] expected = {1.0, 0.75, 0.5, 0.25, 0.0};
 		for (int i = 0; i < expected.length; i++) {
 			assertEquals(expected[i], uniform[i], TOLERANCE);
+		}
+	}
+
+	/**
+	 * A grid spacing of two squares the fraction of completed steps before the warp: under the
+	 * identity shift the four-step grid is {@code 1 - (i / 4)^2}, and the endpoints stay pinned.
+	 */
+	@Test(timeout = 60000)
+	public void squaredSpacing() {
+		double[] squared = DistributionShift.identity().schedule(4, 1.0, 0, 2.0);
+		double[] expected = {1.0, 0.9375, 0.75, 0.4375, 0.0};
+		assertEquals(expected.length, squared.length);
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], squared[i], TOLERANCE);
+		}
+
+		try {
+			DistributionShift.identity().schedule(4, 1.0, 0, 0.0);
+			throw new AssertionError("a spacing that is not positive must be rejected");
+		} catch (IllegalArgumentException e) {
+			assertTrue(e.getMessage().contains("spacing"));
 		}
 	}
 

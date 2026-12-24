@@ -26,9 +26,9 @@ package org.almostrealism.ml.audio;
  * and be monotone on {@code [0, 1]} with {@code t = 0} meaning clean data and {@code t = 1} pure
  * noise.</p>
  *
- * <p>The schedule itself is built by {@link #schedule(int, double, int)}: the uniform grid is warped
- * point-wise and the first entry is then pinned back to {@code sigmaMax} so that the initial mixing of
- * data and noise stays consistent with the first model evaluation.</p>
+ * <p>The schedule itself is built by {@link #schedule(int, double, int, double)}: the uniform (or
+ * power-spaced) grid is warped point-wise and the first entry is then pinned back to {@code sigmaMax}
+ * so that the initial mixing of data and noise stays consistent with the first model evaluation.</p>
  *
  * @see LogSNRShift
  * @see FluxDistributionShift
@@ -80,17 +80,26 @@ public interface DistributionShift {
 
 	/**
 	 * Builds a warped rectified-flow schedule of {@code numInferenceSteps + 1} points running from
-	 * {@code sigmaMax} down to {@code 0}, the uniform grid warped by this shift and the first point
-	 * pinned to {@code sigmaMax}.
+	 * {@code sigmaMax} down to {@code 0}: the grid {@code sigmaMax * (1 - (i / numInferenceSteps)^spacing)}
+	 * warped by this shift, with the first point pinned to {@code sigmaMax}. A spacing of one is the
+	 * uniform grid; a spacing of two is the squared grid of chunk-wise video samplers, which spends
+	 * more of its steps near the noise end before any warp is applied.
 	 *
 	 * @param numInferenceSteps number of sampling steps
 	 * @param sigmaMax          starting noise level ({@code 1.0} for full generation)
 	 * @param sequenceLength    latent sequence length passed to {@link #shift(double, int)}
+	 * @param spacing           the power the fraction of completed steps is raised to, positive
 	 * @return the schedule, with {@code schedule[0] == sigmaMax} and {@code schedule[numInferenceSteps] == 0}
+	 * @throws IllegalArgumentException if the step count or the spacing is not positive, or the shift
+	 *                                  needs a sequence length that is not given
 	 */
-	default double[] schedule(int numInferenceSteps, double sigmaMax, int sequenceLength) {
+	default double[] schedule(int numInferenceSteps, double sigmaMax, int sequenceLength, double spacing) {
 		if (numInferenceSteps <= 0) {
 			throw new IllegalArgumentException("numInferenceSteps must be positive");
+		}
+
+		if (!(spacing > 0.0)) {
+			throw new IllegalArgumentException("The grid spacing must be positive, not " + spacing);
 		}
 
 		if (isLengthDependent() && sequenceLength <= 0) {
@@ -101,7 +110,7 @@ public interface DistributionShift {
 		double[] schedule = new double[numInferenceSteps + 1];
 
 		for (int i = 0; i <= numInferenceSteps; i++) {
-			double t = sigmaMax * (1.0 - (double) i / numInferenceSteps);
+			double t = sigmaMax * (1.0 - Math.pow((double) i / numInferenceSteps, spacing));
 			schedule[i] = shift(t, sequenceLength);
 		}
 

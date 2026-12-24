@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import org.almostrealism.ml.audio.FluxDistributionShift;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -83,6 +84,19 @@ public class ChunkDenoisingScheduleTest extends TestSuiteBase {
 		assertEquals(0.1, schedule.time(32), 1e-12);
 		assertEquals(16, schedule.getStepsPerStage());
 		assertEquals(16 * (8 + 4 - 1), schedule.getTotalSteps());
+	}
+
+	/**
+	 * The shifted-square grid is the rectified-flow schedule of the Flux shift with a spacing of
+	 * two, read in the clean-is-larger direction: {@code time(k) == 1 - sigma_k}.
+	 */
+	@Test(timeout = 10000)
+	public void shiftedSquareIsTheFluxSchedule() {
+		ChunkDenoisingSchedule schedule = ChunkDenoisingSchedule.shiftedSquare(2, 32, 4, 3.0);
+		double[] sigmas = new FluxDistributionShift(3.0).schedule(32, 1.0, 0, 2.0);
+		for (int k = 0; k <= 32; k++) {
+			assertEquals("time " + k, 1.0 - sigmas[k], schedule.time(k), 0.0);
+		}
 	}
 
 	/**
