@@ -691,17 +691,17 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
-	 * Get all weight keys, whichever form each weight is held in.
+	 * Get all weight keys, whichever form each weight is held in. The result is an unmodifiable
+	 * snapshot in alphabetical order, taken when this method is called: it does not change when
+	 * weights are later added or replaced, and it cannot be used to remove weights, whether or not
+	 * any weight is held in a block-quantised form.
 	 *
-	 * @return Set of all weight keys
+	 * @return an unmodifiable, sorted snapshot of all weight keys
 	 */
 	public Set<String> keySet() {
-		// TODO(review): live mutable view without quantised weights, detached TreeSet copy with them; return one consistent (unmodifiable) form
-		if (quantized.isEmpty()) return weights.keySet();
-
 		Set<String> keys = new TreeSet<>(weights.keySet());
 		keys.addAll(quantized.keySet());
-		return keys;
+		return java.util.Collections.unmodifiableSet(keys);
 	}
 
 	/**

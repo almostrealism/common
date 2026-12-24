@@ -32,6 +32,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntToDoubleFunction;
@@ -343,6 +345,40 @@ public class GgufQuantizationTest extends TestSuiteBase {
 
 		weights.destroy();
 		Assert.assertNull("the replaced quantised tensor was not released", original.getPlanes());
+	}
+
+	/**
+	 * The key set behaves the same whether or not the dictionary holds a quantised tensor: it is
+	 * sorted, it cannot remove weights from the dictionary, and it is a snapshot that does not grow
+	 * when a weight is added afterwards.
+	 */
+	@Test(timeout = 120000)
+	public void keySetIsTheSameFormWithAndWithoutQuantisedWeights() throws IOException {
+		ByteBuffer floats = GgufTestFile.le(16);
+		for (int i = 0; i < 4; i++) floats.putFloat(i);
+
+		StateDictionary plain = load(GgmlType.F32, new long[] { 4 }, floats.array());
+		StateDictionary quantised = load(GgmlType.Q8_0, new long[] { 32 }, new byte[34]);
+		try {
+			for (StateDictionary weights : new StateDictionary[] { plain, quantised }) {
+				weights.put("b", new PackedCollection(2));
+				weights.put("a", new PackedCollection(2));
+
+				Set<String> keys = weights.keySet();
+				Assert.assertEquals(List.of("a", "b", "w"), new ArrayList<>(keys));
+				Assert.assertThrows(UnsupportedOperationException.class, () -> keys.remove("w"));
+				Assert.assertThrows(UnsupportedOperationException.class, keys::clear);
+				Assert.assertTrue(weights.containsKey("w"));
+				Assert.assertEquals(3, weights.size());
+
+				weights.put("c", new PackedCollection(2));
+				Assert.assertEquals(Set.of("a", "b", "w"), keys);
+				Assert.assertEquals(Set.of("a", "b", "c", "w"), weights.keySet());
+			}
+		} finally {
+			plain.destroy();
+			quantised.destroy();
+		}
 	}
 
 	/**
