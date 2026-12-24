@@ -451,6 +451,49 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A kernel compiled for a copy between whole collections is reused by a copy of equal length
+	 * between ranges at nonzero offsets into larger collections, and the reused kernel reads and
+	 * writes at those offsets, because the offset of supplied memory is a run-time argument rather
+	 * than part of the compiled kernel.
+	 */
+	@Test(timeout = 120000)
+	public void sharedKernelHonorsOffsetsOfSuppliedMemory() {
+		int n = 6;
+		KernelBindingRecorder recorder = new KernelBindingRecorder();
+
+		try (PackedCollection a = new PackedCollection(n).fill(3.0);
+			 PackedCollection whole = new PackedCollection(n);
+			 PackedCollection src = new PackedCollection(4 * n);
+			 PackedCollection dst = new PackedCollection(4 * n)) {
+			integers(0, 4 * n).add(1.0).into(src.traverseEach()).evaluate();
+			PackedCollection from = src.range(shape(n), 3 * n);
+			PackedCollection to = dst.range(shape(n), n + 1);
+
+			Hardware.getLocalHardware().getComputer().evictAllInstructions();
+			recorder.install();
+
+			supplierAssignment(n, () -> whole, () -> a).get().run();
+			supplierAssignment(n, () -> to, () -> from).get().run();
+
+			List<KernelBindingRecorder.Kernel> kernels = recorder.drain().getKernels();
+			Assert.assertEquals(2, kernels.size());
+			Assert.assertTrue(kernels.get(0).isCompiled());
+			Assert.assertFalse(kernels.get(1).isCompiled());
+
+			Assert.assertArrayEquals(a.toArray(), whole.toArray(), 0.0);
+
+			double[] result = dst.toArray();
+			for (int i = 0; i < result.length; i++) {
+				boolean inRange = i >= n + 1 && i < 2 * n + 1;
+				double expected = inRange ? 3 * n + (i - n - 1) + 1.0 : 0.0;
+				Assert.assertEquals("element " + i, expected, result[i], 0.0);
+			}
+		} finally {
+			recorder.uninstall();
+		}
+	}
+
+	/**
 	 * An assignment whose source and destination are the same producer does not provide its kernel to
 	 * an assignment of the same length between two different producers, which would then lose one.
 	 */
