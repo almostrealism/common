@@ -139,14 +139,14 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 				base.require("a", shape(3, 2));
 				Assert.fail("a [2, 3] weight was accepted as [3, 2]");
 			} catch (IllegalArgumentException expected) {
-				Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("a is"));
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("a must have shape"));
 			}
 
 			try {
 				base.require("c", shape(4));
 				Assert.fail("a [3] weight was accepted as [4]");
 			} catch (IllegalArgumentException expected) {
-				Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("c is"));
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("c must have shape"));
 			}
 
 			try {

@@ -17,6 +17,7 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.DefaultBlock;
@@ -89,17 +90,17 @@ public abstract class AbstractTopKRoutingBlock extends DefaultBlock implements M
 	}
 
 	/**
-	 * Returns the router's scores with its bias added: {@code scores} holds {@code rows} rows of one
-	 * score per member, and the bias is added to every row. Without a bias the scores are returned
-	 * as they are.
+	 * Returns the router's scores of {@code rows} rows of the input: the router is a linear layer,
+	 * so each row's scores are the {@link #denseOperator dense operator} of the router weights and
+	 * bias applied to it, one score per member.
 	 *
-	 * @param scores the unbiased scores, {@code rows * members} values
-	 * @param rows   the number of routed rows the scores hold
-	 * @return the biased scores, in the shape of {@code scores}
+	 * @param in   the input, {@code rows} rows of the router width
+	 * @param rows the number of routed rows
+	 * @return the scores, {@code [rows, members]}
 	 */
-	protected CollectionProducer biased(CollectionProducer scores, int rows) {
-		if (bias == null) return scores;
-		return scores.add(repeat(rows, reshape(shape(members), cp(bias))).reshape(scores.getShape()));
+	protected CollectionProducer scores(Producer<PackedCollection> in, int rows) {
+		return c(denseOperator(shape(rows, getRouterWidth()), router.getShape(), p(router),
+				bias == null ? null : p(bias)).getResultant(in));
 	}
 
 	/**

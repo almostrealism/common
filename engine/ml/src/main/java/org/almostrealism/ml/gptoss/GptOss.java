@@ -36,8 +36,9 @@ import java.util.Map;
  * A gpt-oss decoder: {@code /pdsl/gpt_oss.pdsl} built over a {@link GptOssCheckpoint}, compiled,
  * and driven one token at a time by an {@link AutoregressiveModel}.
  *
- * <p>Building the decoder runs the checkpoint's {@link GptOssCheckpoint#setup() setup}, which
- * decodes its MXFP4 experts on the device. The compiled model reads one token's embedding,
+ * <p>The checkpoint's {@link GptOssCheckpoint#setup() setup}, which decodes its MXFP4 experts on
+ * the device, is part of the model's setup, so compiling the decoder decodes them. The compiled
+ * model reads one token's embedding,
  * {@code [1, dim]}, at the position held by {@link #getPosition()}, and produces that position's
  * scores over the vocabulary, {@code [1, vocab]}.</p>
  *
@@ -79,8 +80,6 @@ public class GptOss implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		this.position = new PackedCollection(1);
 
 		try {
-			weights.setup().get().run();
-
 			Map<String, Object> args = new HashMap<>();
 			args.put("settings", config.toPdslSettings());
 			args.put("position", p(position));

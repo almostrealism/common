@@ -108,6 +108,12 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	private List<Block> inputs;
 
 	/**
+	 * Setup operations of what the blocks read but do not own, such as the {@link WeightGroup}
+	 * the model was built over; they run before the blocks' own setup. See {@link #addSetup(Setup)}.
+	 */
+	private final List<Setup> dependencies = new ArrayList<>();
+
+	/**
 	 * The parameter-update strategy installed on every block, {@link ParameterUpdate#excluding
 	 * excluding} the {@link #frozen} weights; may be {@code null}.
 	 */
@@ -273,6 +279,20 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
+	 * Adds the setup of something this model's blocks read but do not own, such as the
+	 * {@link WeightGroup} whose tensors they were built over: its setup becomes part of this
+	 * model's {@link #setup()}, ahead of the blocks' own, so it runs (optimized with the rest of
+	 * the setup) when the model is compiled. The dependency is not destroyed with the model.
+	 *
+	 * @param dependency the setup to run before the blocks'
+	 * @return this model for method chaining
+	 */
+	public Model addSetup(Setup dependency) {
+		dependencies.add(dependency);
+		return this;
+	}
+
+	/**
 	 * Adds a block to this model's main sequential chain.
 	 *
 	 * @param b the block to add
@@ -361,13 +381,15 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	public TraversalPolicy getOutputShape() { return lastBlock().getOutputShape(); }
 
 	/**
-	 * Returns setup operations for initializing all blocks in this model.
+	 * Returns setup operations for initializing this model: those {@linkplain #addSetup(Setup) added}
+	 * for what its blocks read, then those of every block.
 	 *
 	 * @return a supplier of runnable setup operations
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
 		OperationList setup = new OperationList("Model Setup");
+		dependencies.forEach(d -> setup.add(d.setup()));
 		inputs.forEach(b -> setup.add(b.setup()));
 		setup.add(blocks.setup());
 		return setup;

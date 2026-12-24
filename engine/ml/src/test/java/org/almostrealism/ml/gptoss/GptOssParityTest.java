@@ -41,8 +41,9 @@ import java.nio.file.Paths;
  * the published configuration truncated to the first layers; {@code weights/}, those layers'
  * tensors under their published names; and {@code reference.json}, the prompt and the reference's
  * highest logits at every position. Its location is the {@value #FIXTURE_PROPERTY} system property
- * or environment variable. The test is skipped, saying why, when the location is not given or the
- * directory does not hold the fixture.</p>
+ * or environment variable. Outside the pipeline profile, where comparison tests run, the test
+ * fails, saying why, when the location is not given or the directory does not hold the
+ * fixture.</p>
  */
 public class GptOssParityTest extends TestSuiteBase {
 	/** The system property, or environment variable, naming the fixture directory. */
@@ -63,11 +64,11 @@ public class GptOssParityTest extends TestSuiteBase {
 	public void logitsMatchReference() throws Exception {
 		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
 		String location = System.getProperty(FIXTURE_PROPERTY, System.getenv(FIXTURE_PROPERTY));
-		Assume.assumeTrue("No gpt-oss parity fixture: set " + FIXTURE_PROPERTY
-				+ " to a directory written by engine/ml/scripts/gpt_oss_reference.py --fixture", location != null);
+		Assert.assertNotNull("No gpt-oss parity fixture: set " + FIXTURE_PROPERTY
+				+ " to a directory written by engine/ml/scripts/gpt_oss_reference.py --fixture", location);
 		Path fixture = Paths.get(location);
 		for (String part : new String[] {"config.json", "weights", "reference.json"}) {
-			Assume.assumeTrue("The gpt-oss parity fixture at " + fixture + " has no " + part,
+			Assert.assertTrue("The gpt-oss parity fixture at " + fixture + " has no " + part,
 					Files.exists(fixture.resolve(part)));
 		}
 
@@ -91,10 +92,8 @@ public class GptOssParityTest extends TestSuiteBase {
 
 				for (int step = 0; step < ids.length; step++) {
 					decoder.getPosition().fill(step);
-					PackedCollection input = new PackedCollection(shape(1, config.dim));
-					a(cp(input), cp(decoder.embedding(ids[step]))).get().run();
-					double[] logits = decoder.getCompiledModel().forward(input).toArray();
-					Assert.assertEquals("vocabulary size", config.vocabSize, logits.length);
+					PackedCollection logits = decoder.getCompiledModel().forward(decoder.embedding(ids[step]));
+					Assert.assertEquals("vocabulary size", config.vocabSize, logits.getShape().getTotalSize());
 					assertTopLogits(step, logits, reference.get("positions").get(step));
 				}
 			} finally {
@@ -106,27 +105,25 @@ public class GptOssParityTest extends TestSuiteBase {
 
 	/**
 	 * Checks that the highest logits of one position name the reference's tokens in its order,
-	 * with its values.
+	 * with its values. The highest logits are chosen on the device ({@link #indicesOfMax}).
 	 *
 	 * @param step     the position
 	 * @param logits   the decoder's logits at that position
 	 * @param expected the reference's report of that position
 	 */
-	private void assertTopLogits(int step, double[] logits, JsonNode expected) {
-		boolean[] taken = new boolean[logits.length];
+	private void assertTopLogits(int step, PackedCollection logits, JsonNode expected) {
+		int vocab = logits.getShape().getTotalSize();
+		PackedCollection ranked = indicesOfMax(cp(logits).reshape(shape(vocab)).traverse(0), TOP).evaluate();
 		for (int rank = 0; rank < TOP; rank++) {
 			int expectedId = expected.get("top_ids").get(rank).asInt();
 			double expectedLogit = expected.get("top_logits").get(rank).asDouble();
-			int best = -1;
-			for (int i = 0; i < logits.length; i++) {
-				if (!taken[i] && (best < 0 || logits[i] > logits[best])) best = i;
-			}
-			taken[best] = true;
-			log("step=" + step + " rank=" + rank + " id=" + best + " logit=" + logits[best]
+			int best = (int) ranked.toDouble(rank);
+			log("step=" + step + " rank=" + rank + " id=" + best + " logit=" + logits.toDouble(best)
 					+ " expectedId=" + expectedId + " expectedLogit=" + expectedLogit);
 			Assert.assertEquals("logit of token " + expectedId + " at step " + step,
-					expectedLogit, logits[expectedId], TOLERANCE);
+					expectedLogit, logits.toDouble(expectedId), TOLERANCE);
 			Assert.assertEquals("token ranked " + rank + " at step " + step, expectedId, best);
 		}
+		ranked.destroy();
 	}
 }

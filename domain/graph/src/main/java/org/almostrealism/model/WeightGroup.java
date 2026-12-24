@@ -17,13 +17,16 @@
 package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * A set of named weight tensors organized by a dotted naming hierarchy, such as the weights of a
@@ -37,8 +40,24 @@ import java.util.List;
  *
  * <p>This is the contract a model description reads its weights through, independent of where they
  * came from or how they are stored.</p>
+ *
+ * <p>A group whose tensors are computed on the device from what was stored (decoded from an
+ * encoded checkpoint format, for example) fills them in its {@link #setup()}. A {@link Model}
+ * built over the group runs that setup as part of its own, so the tensors are filled when the
+ * model is compiled, before any forward pass reads them.</p>
  */
-public interface WeightGroup extends CollectionFeatures {
+public interface WeightGroup extends CollectionFeatures, Setup {
+
+	/**
+	 * Returns the operations that fill this group's computed tensors. A group whose tensors are
+	 * all stored as they are read has none, which is the default.
+	 *
+	 * @return the setup operations
+	 */
+	@Override
+	default Supplier<Runnable> setup() {
+		return new OperationList("weight group setup");
+	}
 
 	/**
 	 * Returns the weight with the given name.

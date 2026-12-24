@@ -31,7 +31,7 @@ import java.util.Map;
 
 /**
  * Tests of general primitives first needed by the gpt-oss decoder: {@code clamp}, subscripting a
- * weight group by member index, and YaRN's rotary frequencies ({@code yarn_rope_freqs} and
+ * weight group by member index, and YaRN's rotary frequencies (the YaRN form of {@code rope_freqs} and
  * {@link RotationFeatures#computeYarnInvFreq}).
  */
 public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements RotationFeatures {
@@ -130,7 +130,7 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 	}
 
 	/**
-	 * The PDSL primitive yarn_rope_freqs is the table computeYarnRopeFreqs computes: a head of
+	 * The YaRN form of the PDSL primitive rope_freqs is the table computeYarnRopeFreqs computes: a head of
 	 * eight rotated at position three by that table, read through rope_rotation, is the split-half
 	 * rotation by the table's cosines and sines, which already carry YaRN's attention scaling.
 	 */

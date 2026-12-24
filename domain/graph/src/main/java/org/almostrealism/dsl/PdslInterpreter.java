@@ -447,7 +447,9 @@ public class PdslInterpreter {
 	/**
 	 * Build a {@link Model} whose weights come from a {@link WeightGroup}: the group is
 	 * bound to every parameter the model declares with the type {@code checkpoint}, and the
-	 * model body reads each weight from it by name.
+	 * model body reads each weight from it by name. The group's {@link WeightGroup#setup() setup}
+	 * becomes part of the model's ({@link Model#addSetup}), so tensors the group computes on the
+	 * device are filled when the model is compiled.
 	 *
 	 * @param name         the model name as defined in the PDSL source
 	 * @param inputShape   the input tensor shape
@@ -478,7 +480,7 @@ public class PdslInterpreter {
 					+ "' declares no checkpoint parameter to bind the weights to");
 		}
 
-		return buildModel(name, inputShape, args, requirements);
+		return buildModel(name, inputShape, args, requirements).addSetup(stateDict);
 	}
 
 	/**

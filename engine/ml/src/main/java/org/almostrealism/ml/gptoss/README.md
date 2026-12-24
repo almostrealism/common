@@ -101,7 +101,7 @@ mixture tests fast. gpt-oss-120b follows by configuration once memory permits.
 | Attention sinks | **Added**: `attend_with_sinks` and `attention_sink` in `attention.pdsl`, built from existing primitives: the sink column is appended to the scores (`concat_input`), the softmax runs over it, and the column is sliced away before the values are weighted. |
 | Sliding-window attention | **Added** without a new primitive: a sliding layer gets key/value caches of `sliding_window` rows, which `cache_write` already addresses as a ring (`position mod rows`), and `causal_mask` already masks unwritten rows; the layer therefore attends to exactly its window. |
 | Alternating layer types | **Added**: a PDSL weight group can be subscripted (`weights.model.layers[i]`), so `gpt_oss` iterates over the layers in pairs; `GptOssConfig` rejects a `layer_types` that does not alternate strictly. |
-| YaRN rotary embedding | **Added**: `RotationFeatures.computeYarnInvFreq`, `yarnConcentration`, `computeYarnRopeFreqs` and the PDSL primitive `yarn_rope_freqs`. |
+| YaRN rotary embedding | **Added**: `RotationFeatures.computeYarnInvFreq`, `yarnConcentration`, `computeYarnRopeFreqs` and the seven-argument YaRN form of the PDSL primitive `rope_freqs`. |
 | Top-k routing with a router bias | **Added**: `top_k_router(weights, bias, k, renormalize)`; the routing blocks (`TopKRoutingBlock`, `SequenceTopKRoutingBlock`) take an optional bias. The gate normalization over the chosen experts already existed. |
 | Clamped SwiGLU expert over interleaved gate/up | **Added**: `clamped_swiglu` in `feed_forward.pdsl` and the PDSL primitive `clamp(min, max)`; the de-interleave is a reshape to `[hidden, 2]` and two column slices. |
 | Mixture of experts | Existing (`mixture ... by top_k_router`, `PdslRoutedMember`, `WeightGroup.stacked`). |
@@ -128,7 +128,9 @@ equivalent multi-head checkpoint with each key/value head repeated.
    type (today it rejects it).
 2. **MXFP4 decoding.** 32 E2M1 values per 16-byte block and one E8M0 scale per block, decoded on
    the device. `Mxfp4Tensor` does this; `GptOssCheckpoint.setup()` decodes each layer once into
-   32-bit tensors it owns.
+   32-bit tensors it owns. That setup is part of the setup of a model built over the checkpoint
+   (`WeightGroup` is a `Setup`, and `Model.addSetup` runs it), so it runs, optimized, when the
+   decoder is compiled.
 3. **bfloat16.** Everything else is bfloat16, which the reader already widens.
 4. **Memory.** Decoding every expert to 32 bits does not fit a 16 GB device. Until expert weights
    can stay in a compact form, the full model needs a host with roughly 90 GB for the decoded

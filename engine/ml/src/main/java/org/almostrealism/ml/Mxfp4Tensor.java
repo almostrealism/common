@@ -129,7 +129,7 @@ public class Mxfp4Tensor implements CollectionFeatures {
 
 		CollectionProducer packed = cp(blocks).reshape(shape(bytes, 1));
 		CollectionProducer high = floor(packed.divide(c(16.0)));
-		CollectionProducer low = packed.subtract(high.multiply(16.0));
+		CollectionProducer low = packed.mod(16.0);
 		CollectionProducer codes = concat(1, low, high).reshape(shape(values, 1));
 		CollectionProducer magnitudes = rows(shape(values, 1),
 				c(shape(FP4_VALUES.length, 1), FP4_VALUES), codes).reshape(shape(count, BLOCK_SIZE));

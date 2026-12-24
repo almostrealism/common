@@ -18,7 +18,6 @@ package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.lifecycle.Setup;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.Mxfp4Tensor;
@@ -56,7 +55,7 @@ import java.util.function.Supplier;
  * <p>The published dictionary keeps owning its tensors and must outlive this checkpoint;
  * {@link #destroy()} releases only the decoded expert weights.</p>
  */
-public class GptOssCheckpoint implements WeightGroup, Setup, Destroyable {
+public class GptOssCheckpoint implements WeightGroup, Destroyable {
 	/** The published name of a layer's experts, under {@code model.layers.<i>}. */
 	public static final String EXPERTS = "mlp.experts";
 
@@ -157,7 +156,9 @@ public class GptOssCheckpoint implements WeightGroup, Setup, Destroyable {
 
 	/**
 	 * Returns the operations that decode every layer's MXFP4 experts on the device into the
-	 * tensors this checkpoint presents. They must run once before a model reads the experts.
+	 * tensors this checkpoint presents. A model built over this checkpoint runs them as part of
+	 * its own setup when it is compiled; a layer built over one of its groups is set up by
+	 * running them first.
 	 *
 	 * @return the decoding operations
 	 */

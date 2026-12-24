@@ -579,8 +579,7 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 | `mra_rope_rotation` | `mra_rope_rotation([heads, head_size / 2, 2], head_groups)`, which returns a `Block`; `head_groups` is a Java `HeadGroupConfig[]` argument | preserved | `RotationFeatures.mraRopeRotation` | input: not verified; group tables: constant |
 | `split_half_rope` | `split_half_rope(heads, head_size)` | total `heads * head_size` → `[heads, head_size / 2, 2]` | `AttentionFeatures.reshapeToSplitHalfRope` | input: not verified |
 | `merge_half_rope` | `merge_half_rope(heads, head_size)`, which returns a `Block` | `[heads, head_size / 2, 2]` → `[heads, head_size]` | `AttentionFeatures.reshapeFromSplitHalfRope` | input: not verified |
-| `rope_freqs` | `rope_freqs(theta, head_size, seq_len)`, a build-time value | `CollectionProducer` `[seq_len, head_size / 2, 2]` | `RotationFeatures.computeRopeFreqs` | constant |
-| `yarn_rope_freqs` | `yarn_rope_freqs(theta, head_size, seq_len, factor, original_context, beta_fast, beta_slow)`, a build-time value | `CollectionProducer` `[seq_len, head_size / 2, 2]`: the table of YaRN-extended frequencies, its entries multiplied by YaRN's attention scaling `0.1 ln(factor) + 1` | `RotationFeatures.computeYarnRopeFreqs` | constant (`ClampSubscriptYarnPrimitivesTest`) |
+| `rope_freqs` | `rope_freqs(theta, head_size, seq_len)`, a build-time value; or the YaRN form `rope_freqs(theta, head_size, seq_len, factor, original_context, beta_fast, beta_slow)` | `CollectionProducer` `[seq_len, head_size / 2, 2]`; YaRN form: the table of YaRN-extended frequencies, its entries multiplied by YaRN's attention scaling `0.1 ln(factor) + 1` | `RotationFeatures.computeRopeFreqs`; YaRN form: `RotationFeatures.computeYarnRopeFreqs` | constant (YaRN form: `ClampSubscriptYarnPrimitivesTest`) |
 
 ## Errors and diagnostics
 

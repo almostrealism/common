@@ -43,8 +43,8 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  * build the stages of attention ({@code attention_scores}, {@code causal_mask},
  * {@code weighted_values}, {@code sequence_causal_mask}, {@code key_mask}) and of rotary position
  * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
- * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs},
- * {@code yarn_rope_freqs}), lowering each to the
+ * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}, whose seven-argument form
+ * is YaRN's), lowering each to the
  * {@link AttentionFeatures} and {@link RotationFeatures} method of the same purpose. This class is
  * a {@link PdslExtension} named in {@code META-INF/services}, so every {@link PdslInterpreter}
  * registers these primitives whenever this module is on the classpath.</p>
@@ -70,7 +70,6 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 		interpreter.registerPrimitive("split_half_rope", this::splitHalfRope);
 		interpreter.registerPrimitive("merge_half_rope", this::mergeHalfRope);
 		interpreter.registerPrimitive("rope_freqs", this::ropeFreqs);
-		interpreter.registerPrimitive("yarn_rope_freqs", this::yarnRopeFreqs);
 	}
 
 	/**
@@ -393,32 +392,27 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * frequency pairs, as {@link RotationFeatures#computeRopeFreqs} defines it. The result is the
 	 * {@code freq_cis} table that {@code rope_rotation} reads.
 	 *
-	 * @param args the base {@code theta}, the head size and the sequence length
+	 * <p>The YaRN form {@code rope_freqs(theta, head_size, seq_len, factor, original_context,
+	 * beta_fast, beta_slow)} builds the table of YaRN context extension in the same layout: the YaRN
+	 * inverse frequencies, with every {@code [cos, sin]} pair multiplied by YaRN's attention scaling,
+	 * as {@link RotationFeatures#computeYarnRopeFreqs} defines them.</p>
+	 *
+	 * @param args the base {@code theta}, the head size and the sequence length; in the YaRN form
+	 *             followed by the extension factor, the original context length and the two YaRN
+	 *             turn thresholds
 	 * @param ctx  the call context
 	 * @return the frequency table producer, shape {@code [seq_len, head_size / 2, 2]}
+	 * @throws PdslParseException if neither form's argument count is given
 	 */
 	private CollectionProducer ropeFreqs(List<Object> args, PdslPrimitiveContext ctx) {
-		requireArguments("rope_freqs", args, 3, "theta, head_size, seq_len");
+		if (args.size() == 7) {
+			return computeYarnRopeFreqs(toInt(args.get(2)), toInt(args.get(1)), toDouble(args.get(0)),
+					toDouble(args.get(3)), toInt(args.get(4)), toDouble(args.get(5)), toDouble(args.get(6)));
+		}
+
+		requireArguments("rope_freqs", args, 3, "theta, head_size, seq_len; or theta, head_size, "
+				+ "seq_len, factor, original_context, beta_fast, beta_slow");
 		return RotationFeatures.computeRopeFreqs(
 				toDouble(args.get(0)), toInt(args.get(1)), toInt(args.get(2)));
-	}
-
-	/**
-	 * {@code yarn_rope_freqs(theta, head_size, seq_len, factor, original_context, beta_fast,
-	 * beta_slow)}: the rotary table of YaRN context extension, in the layout of {@code rope_freqs}:
-	 * the YaRN inverse frequencies, with every {@code [cos, sin]} pair multiplied by YaRN's attention
-	 * scaling, as {@link RotationFeatures#computeYarnRopeFreqs} defines them. The result is the
-	 * {@code freq_cis} table that {@code rope_rotation} reads.
-	 *
-	 * @param args the base {@code theta}, the head size, the sequence length, the extension factor,
-	 *             the original context length and the two YaRN turn thresholds
-	 * @param ctx  the call context
-	 * @return the frequency table producer, shape {@code [seq_len, head_size / 2, 2]}
-	 */
-	private CollectionProducer yarnRopeFreqs(List<Object> args, PdslPrimitiveContext ctx) {
-		requireArguments("yarn_rope_freqs", args, 7,
-				"theta, head_size, seq_len, factor, original_context, beta_fast, beta_slow");
-		return computeYarnRopeFreqs(toInt(args.get(2)), toInt(args.get(1)), toDouble(args.get(0)),
-				toDouble(args.get(3)), toInt(args.get(4)), toDouble(args.get(5)), toDouble(args.get(6)));
 	}
 }

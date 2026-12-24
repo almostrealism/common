@@ -15,8 +15,8 @@
  *     attends to exactly its window; a full layer's caches
  *     hold seq_len rows. The model iterates over the layers in pairs, so the configuration must
  *     alternate strictly, starting with a sliding layer (GptOssConfig checks this).
- *   - Rotary position embedding with YaRN context extension (yarn_rope_freqs), whose table also
- *     carries YaRN's attention scaling.
+ *   - Rotary position embedding with YaRN context extension (the seven-argument rope_freqs),
+ *     whose table also carries YaRN's attention scaling.
  *   - A router with a bias choosing settings.experts_per_token experts by their logits, gated by
  *     the softmax over the chosen logits alone; each expert is a clamped SwiGLU over a fused,
  *     interleaved gate/up projection, with biases (clamped_swiglu in feed_forward.pdsl).
@@ -82,9 +82,9 @@ layer gpt_oss_block(settings: model_settings, block: checkpoint, rows: int,
 }
 
 model gpt_oss(settings: model_settings, weights: checkpoint, position: scalar) {
-    let rope = yarn_rope_freqs(settings.rope_theta, settings.head_size, settings.seq_len,
-                               settings.rope_factor, settings.rope_original_context,
-                               settings.rope_beta_fast, settings.rope_beta_slow)
+    let rope = rope_freqs(settings.rope_theta, settings.head_size, settings.seq_len,
+                          settings.rope_factor, settings.rope_original_context,
+                          settings.rope_beta_fast, settings.rope_beta_slow)
 
     // Layers alternate: a sliding-window layer, then a full-attention layer.
     for pair in 0..settings.layers / 2 {

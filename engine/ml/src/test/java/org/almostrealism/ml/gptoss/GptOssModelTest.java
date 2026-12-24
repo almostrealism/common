@@ -35,6 +35,47 @@ public class GptOssModelTest extends TestSuiteBase {
 	private static final int[] SHORT = {3, 8, 14, 1, 9};
 
 	/**
+	 * Building the decoder decodes the checkpoint's experts as part of the compiled model's setup,
+	 * with nothing run by the caller: afterwards every expert member holds what running the
+	 * checkpoint's own setup gives, and the experts are not all zero.
+	 */
+	@Test(timeout = 600000)
+	public void compilingTheDecoderDecodesTheExperts() {
+		GptOssConfig config = GptOssCheckpointTest.smallConfig();
+		GptOssSyntheticCheckpoint synthetic = new GptOssSyntheticCheckpoint(config, 33);
+
+		try (StateDictionary published = synthetic.toStateDictionary()) {
+			GptOssCheckpoint reference = new GptOssCheckpoint(published, config);
+			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
+			GptOss decoder = null;
+			try {
+				reference.setup().get().run();
+				decoder = new GptOss(checkpoint, null);
+
+				double largest = 0.0;
+				for (int layer = 0; layer < config.layerCount; layer++) {
+					for (int e = 0; e < config.experts; e++) {
+						for (String projection : new String[] {GptOssConfig.GATE_UP_PROJ, GptOssConfig.DOWN_PROJ}) {
+							String key = GptOssSyntheticCheckpoint.layerPrefix(layer) + "mlp.experts." + e
+									+ "." + projection + ".weight";
+							double[] expected = reference.require(key).toArray();
+							double[] actual = checkpoint.require(key).toArray();
+							Assert.assertArrayEquals(key, expected, actual, 0.0);
+							for (double value : actual) largest = Math.max(largest, Math.abs(value));
+						}
+					}
+				}
+
+				Assert.assertTrue("every decoded expert value is zero", largest > 0.0);
+			} finally {
+				if (decoder != null) decoder.destroy();
+				checkpoint.destroy();
+				reference.destroy();
+			}
+		}
+	}
+
+	/**
 	 * Every position's logits are one finite score per vocabulary entry, and a position's logits
 	 * never depend on what was decoded after it: running {@link #SHORT} on a fresh decoder, and
 	 * again after {@link #LONG} has filled every cache row (each of the sliding layer's rows more

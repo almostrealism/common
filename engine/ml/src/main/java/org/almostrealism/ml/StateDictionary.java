@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
@@ -437,12 +438,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @throws IllegalArgumentException if there is no such weight, or it has another shape
 	 */
 	public PackedCollection require(String key, TraversalPolicy expected) {
-		PackedCollection weight = require(key);
-		if (!weight.getShape().equalsIgnoreAxis(expected)) {
-			throw new IllegalArgumentException(key + " is " + weight.getShape() + ", not " + expected);
-		}
-
-		return weight;
+		return Shape.requireShape(key, require(key), expected);
 	}
 
 	/**
@@ -506,12 +502,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			}
 		}
 
-		Map<String, PackedCollection> overlaid = new HashMap<>(weights);
-		overlaid.putAll(replacements.weights);
-		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
-		encodings.keySet().removeAll(replacements.keySet());
-		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, false);
+		return view(Set.of(), replacements.weights, replacements.sourceEncodings);
 	}
 
 	/**
@@ -542,13 +533,30 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			}
 		}
 
-		Map<String, PackedCollection> restructured = new HashMap<>(weights);
-		restructured.keySet().removeAll(removed);
-		restructured.putAll(added);
+		return view(removed, added, Map.of());
+	}
+
+	/**
+	 * Builds the non-owning view of {@link #overlay} and {@link #restructured}: this dictionary's
+	 * weights without {@code removed}, with {@code added} put in (replacing any of the same name),
+	 * and the source encodings of the removed and added names replaced by {@code addedEncodings}.
+	 * The arguments are not checked; the public methods check them first.
+	 *
+	 * @param removed        the names the view leaves out
+	 * @param added          the weights the view adds or replaces, by name
+	 * @param addedEncodings the source encodings of the added weights that have one
+	 * @return the view
+	 */
+	private StateDictionary view(Set<String> removed, Map<String, PackedCollection> added,
+								 Map<String, NumberSystem> addedEncodings) {
+		Map<String, PackedCollection> viewed = new HashMap<>(weights);
+		viewed.keySet().removeAll(removed);
+		viewed.putAll(added);
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(removed);
 		encodings.keySet().removeAll(added.keySet());
-		return new StateDictionary(restructured, encodings, false);
+		encodings.putAll(addedEncodings);
+		return new StateDictionary(viewed, encodings, false);
 	}
 
 	/**

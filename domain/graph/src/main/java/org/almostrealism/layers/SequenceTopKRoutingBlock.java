@@ -168,8 +168,7 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 		CollectionProducer total = perRow(pool.traverse(1).sum());
 
 		OperationList ops = new OperationList("sequence top-" + k + " routing");
-		ops.add(into("routing scores", biased(matmul(p(router), reshape(shape(rows, getRouterWidth()).traverse(1), in))
-				.reshape(shape(rows, members)), rows), p(scores), false));
+		ops.add(into("routing scores", scores(in, rows), p(scores), false));
 		ops.add(into("routing gates", weights.multiply(chosen).divide(total).transpose(),
 				p(gates), false));
 		ops.add(getDownstream().push(in));

@@ -1,6 +1,6 @@
 /**
- * Fixtures for clamp, weight-group subscripts and yarn_rope_freqs, the general primitives first
- * needed by the gpt-oss decoder. Each layer runs over one input row.
+ * Fixtures for clamp, weight-group subscripts and the YaRN form of rope_freqs, the general
+ * primitives first needed by the gpt-oss decoder. Each layer runs over one input row.
  */
 
 /** clamp with both bounds. */
@@ -20,7 +20,7 @@ layer last(weights: checkpoint) { dense(weights.layers[2 * 1].w) }
 
 /** A head of eight rotated through a YaRN frequency table. */
 layer yarn(seq_len: int, position: scalar) {
-    let table = yarn_rope_freqs(150000.0, 8, seq_len, 32.0, 4096, 32.0, 1.0)
+    let table = rope_freqs(150000.0, 8, seq_len, 32.0, 4096, 32.0, 1.0)
     rope_rotation(1, 8, table, position)
 }
 

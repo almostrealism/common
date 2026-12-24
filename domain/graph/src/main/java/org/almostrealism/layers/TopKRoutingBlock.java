@@ -147,8 +147,7 @@ public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 	/** {@inheritDoc} */
 	@Override
 	protected Supplier<Runnable> forwardPush(Producer<PackedCollection> in) {
-		CollectionProducer scores = biased(matmul(p(router), reshape(shape(getRouterWidth()), in))
-				.reshape(shape(members)), 1).traverse(0);
+		CollectionProducer scores = scores(in, 1).reshape(shape(members)).traverse(0);
 		CollectionProducer positions = indicesOfMax(scores, k);
 		CollectionProducer top = rows(shape(k, 1), reshape(shape(members, 1), scores), positions)
 				.reshape(shape(k)).traverse(0);
