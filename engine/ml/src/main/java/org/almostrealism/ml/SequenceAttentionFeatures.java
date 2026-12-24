@@ -764,4 +764,147 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
 		return greaterThan(keyIndex, queryIndex, c(-MASKED_LOGIT_PENALTY), c(0.0));
 	}
+
+	/**
+	 * Scaled dot-product attention with an arbitrary additive logit mask, as one computation
+	 * rather than a block: {@code softmax(Q Kᵀ / sqrt(d) + mask) V}, the softmax taken over the
+	 * keys. Unlike the PDSL-backed {@link #scaledDotProductAttention(int, int, int, int, int,
+	 * PackedCollection, PackedCollection, Receptor, double, Producer, boolean) block}, whose
+	 * masks are a per-key validity mask and the token-causal flag, the mask here may depend on
+	 * both the query and the key, as the {@link #chunkCausalLogitMask block-causal mask} of
+	 * chunk-wise models does, and every operand is a computation of the same graph.
+	 *
+	 * @param query the queries, shape {@code (batch, heads, queries, d)}
+	 * @param key   the keys, shape {@code (batch, heads, keys, d)}
+	 * @param value the values, shape {@code (batch, heads, keys, d)}
+	 * @param mask  the additive mask, shape {@code (batch, heads, queries, keys)}, or {@code null}
+	 * @return the attention output, shape {@code (batch, heads, queries, d)}
+	 */
+	default CollectionProducer scaledDotProductAttention(CollectionProducer query, CollectionProducer key,
+														 CollectionProducer value, CollectionProducer mask) {
+		int dimHead = query.getShape().length(3);
+		CollectionProducer scores = scaledDotProduct(query, key, true).multiply(1.0 / Math.sqrt(dimHead));
+		if (mask != null) {
+			scores = scores.add(mask);
+		}
+
+		return scaledDotProduct(logSoftmax(scores).exp(), value, false);
+	}
+
+	/**
+	 * Moves the head axis of projected rows first, into the layout
+	 * {@link #scaledDotProductAttention(CollectionProducer, CollectionProducer, CollectionProducer,
+	 * CollectionProducer)} reads: {@code (rows, heads, d)} becomes {@code (1, heads, rows, d)}.
+	 *
+	 * @param rows the rows by head, shape {@code (rows, heads, d)}
+	 * @return the heads, shape {@code (1, heads, rows, d)}
+	 * @see #attentionRows(CollectionProducer)
+	 */
+	default CollectionProducer attentionHeads(CollectionProducer rows) {
+		TraversalPolicy shape = rows.getShape();
+		return rows.permute(1, 0, 2).reshape(1, shape.length(1), shape.length(0), shape.length(2));
+	}
+
+	/**
+	 * Merges attention heads back into rows, the inverse of {@link #attentionHeads}:
+	 * {@code (1, heads, rows, d)} becomes {@code (rows, heads * d)}.
+	 *
+	 * @param heads the attention output by head, shape {@code (1, heads, rows, d)}
+	 * @return the rows, shape {@code (rows, heads * d)}
+	 */
+	default CollectionProducer attentionRows(CollectionProducer heads) {
+		TraversalPolicy shape = heads.getShape();
+		return heads.reshape(shape.length(1), shape.length(2), shape.length(3)).permute(1, 0, 2)
+				.reshape(shape.length(2), shape.length(1) * shape.length(3));
+	}
+
+	/**
+	 * Expands the grouped key or value heads of grouped-query attention to one per query head:
+	 * query head {@code h} reads group {@code h / (heads / groups)}, the convention of
+	 * grouped-query attention kernels.
+	 *
+	 * @param grouped the grouped heads, shape {@code (1, groups, positions, d)}
+	 * @param heads   the number of query heads, a multiple of the groups
+	 * @return the expanded heads, shape {@code (1, heads, positions, d)}
+	 * @throws IllegalArgumentException if the heads are not a multiple of the groups
+	 */
+	default CollectionProducer groupedQueryHeads(CollectionProducer grouped, int heads) {
+		TraversalPolicy shape = grouped.getShape();
+		int groups = shape.length(1);
+		if (heads % groups != 0) {
+			throw new IllegalArgumentException(heads + " query heads cannot share " + groups + " groups");
+		}
+
+		if (heads == groups) {
+			return grouped;
+		}
+
+		return grouped.reshape(groups, shape.length(2), shape.length(3)).repeat(1, heads / groups)
+				.reshape(1, heads, shape.length(2), shape.length(3));
+	}
+
+	/**
+	 * Builds the additive block-causal mask for attention logits over a sequence made of chunks
+	 * of {@code tokensPerChunk} consecutive tokens (the frames of a video chunk, for example):
+	 * every query may attend to every key of its own chunk and of earlier chunks, and to no key
+	 * of a later chunk — full attention within a chunk, causal attention across chunks.
+	 *
+	 * <p>The keys are the tokens of chunks {@code 0, 1, ...}; the queries are the tokens of the
+	 * chunks from {@code firstQueryChunk} on, so a query sequence that continues after cached or
+	 * clean context chunks keeps its true chunk indices. When {@code lookback} is given, query
+	 * chunk {@code q} (counted from {@code firstQueryChunk}) sees only the {@code lookback[q]}
+	 * most recent chunks ending with its own — keys of chunks
+	 * {@code firstQueryChunk + q - lookback[q] + 1} to {@code firstQueryChunk + q} — which bounds
+	 * how far back each chunk attends and may differ from chunk to chunk.</p>
+	 *
+	 * <p>The mask is zero where a key may be attended and at most
+	 * {@code -MASKED_LOGIT_PENALTY} where it may not, computed on the device from index
+	 * producers and the lookback producer, and the same for every batch and head. With chunks of
+	 * one token, no offset and no lookback it is the token-causal mask, and this method returns
+	 * {@link #causalLogitMask} itself.</p>
+	 *
+	 * @param scoresShape     the logit shape {@code (batch, heads, queries, keys)}, whose query and
+	 *                        key extents are whole numbers of chunks
+	 * @param tokensPerChunk  the number of tokens in each chunk
+	 * @param firstQueryChunk the chunk index of the first query
+	 * @param lookback        the number of chunks each query chunk may see, shape
+	 *                        {@code (queries / tokensPerChunk)}, or {@code null} for every earlier
+	 *                        chunk
+	 * @return a producer of the mask with shape {@code scoresShape}
+	 * @throws IllegalArgumentException if the shape is not 4-dimensional or its query or key extent
+	 *                                  is not a whole number of chunks
+	 */
+	default CollectionProducer chunkCausalLogitMask(TraversalPolicy scoresShape, int tokensPerChunk,
+													int firstQueryChunk, Producer<PackedCollection> lookback) {
+		if (tokensPerChunk == 1 && firstQueryChunk == 0 && lookback == null) {
+			return causalLogitMask(scoresShape);
+		}
+
+		if (scoresShape.getDimensions() != 4 || tokensPerChunk < 1
+				|| scoresShape.length(2) % tokensPerChunk != 0 || scoresShape.length(3) % tokensPerChunk != 0) {
+			throw new IllegalArgumentException("Logits " + scoresShape + " are not (batch, heads, queries, keys)"
+					+ " of whole chunks of " + tokensPerChunk + " tokens");
+		}
+
+		int batch = scoresShape.length(0);
+		int queries = scoresShape.length(2);
+		int keys = scoresShape.length(3);
+
+		CollectionProducer queryChunk = floor(integers(0, queries).divide(c((double) tokensPerChunk)))
+				.add(c((double) firstQueryChunk));
+		CollectionProducer keyChunk = floor(integers(0, keys).divide(c((double) tokensPerChunk)));
+		CollectionProducer queryChunks = broadcast(scoresShape, 2, queryChunk.repeat(0, batch));
+		CollectionProducer keyChunks = broadcast(scoresShape, 3, keyChunk.repeat(0, batch));
+
+		CollectionProducer mask = greaterThan(keyChunks, queryChunks, c(-MASKED_LOGIT_PENALTY), c(0.0));
+		if (lookback == null) {
+			return mask;
+		}
+
+		CollectionProducer window = c(lookback).reshape(shape(queries / tokensPerChunk))
+				.repeat(1, tokensPerChunk).reshape(shape(queries));
+		CollectionProducer earliest = broadcast(scoresShape, 2,
+				queryChunk.subtract(window).add(c(1.0)).repeat(0, batch));
+		return mask.add(greaterThan(earliest, keyChunks, c(-MASKED_LOGIT_PENALTY), c(0.0)));
+	}
 }

@@ -481,6 +481,66 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 	}
 
 	/**
+	 * The rotation angle of every rotated feature pair at every position of a grid of several
+	 * axes (time, height and width for video), for an axial rotary position embedding in which
+	 * each axis rotates its own block of feature pairs by its own coordinate.
+	 *
+	 * <p>The grid has {@code lengths[a]} positions along axis {@code a} and is flattened with
+	 * the first axis outermost, so its {@code N = lengths[0] * lengths[1] * ...} positions are
+	 * the rows of the table. The coordinate of grid index {@code i} along axis {@code a} is
+	 * {@code (i - origins[a]) * scales[a]}, which lets a model centre an axis, rescale it to a
+	 * reference resolution or offset it (a later window of frames continues the coordinates of
+	 * the frames before it). Every axis uses the same {@code B} frequency bands, and the table
+	 * holds the axes' blocks one after another: {@code angles[n, a * B + b] = coordinate_a(n) *
+	 * bands[b]}, a table of {@code (N, axes * B)} that
+	 * {@link #applyRotaryPositionEmbedding(CollectionProducer, CollectionProducer)} rotates by,
+	 * pairing feature {@code j} with feature {@code j + axes * B}.</p>
+	 *
+	 * <p>The table is a computation over its arguments, so learned bands remain parameters of
+	 * the graph.</p>
+	 *
+	 * @param lengths the number of positions along each axis
+	 * @param origins the grid index of coordinate zero along each axis
+	 * @param scales  the coordinate step between neighbouring grid indices along each axis
+	 * @param bands   the frequency bands shared by every axis, shape {@code (B)}
+	 * @return the angles, shape {@code (N, axes * B)}
+	 * @throws IllegalArgumentException if the per-axis arrays differ in length or an axis is empty
+	 */
+	default CollectionProducer axialRotaryAngles(int[] lengths, double[] origins, double[] scales,
+												 CollectionProducer bands) {
+		int axes = lengths.length;
+		if (axes == 0 || origins.length != axes || scales.length != axes) {
+			throw new IllegalArgumentException("Axial rotary angles need one length, origin and scale per axis");
+		}
+
+		int bandCount = bands.getShape().getTotalSize();
+		long[] gridDims = new long[axes + 2];
+		gridDims[0] = 1;
+		int positions = 1;
+		for (int a = 0; a < axes; a++) {
+			if (lengths[a] < 1) {
+				throw new IllegalArgumentException("Axis " + a + " has no positions");
+			}
+
+			gridDims[a + 1] = lengths[a];
+			positions *= lengths[a];
+		}
+		gridDims[axes + 1] = bandCount;
+
+		TraversalPolicy grid = new TraversalPolicy(gridDims);
+		CollectionProducer perBand = broadcast(grid, axes + 1, bands.reshape(shape(1, bandCount)));
+
+		CollectionProducer[] blocks = new CollectionProducer[axes];
+		for (int a = 0; a < axes; a++) {
+			CollectionProducer coordinate = integers(0, lengths[a]).add(-origins[a]).multiply(scales[a]);
+			blocks[a] = broadcast(grid, a + 1, coordinate.reshape(shape(1, lengths[a])))
+					.multiply(perBand).reshape(shape(positions, bandCount));
+		}
+
+		return axes == 1 ? blocks[0] : concat(1, blocks);
+	}
+
+	/**
 	 * Creates a function that applies rotary position embedding to any compatible input shape.
 	 *
 	 * @param invFreq Inverse frequency tensor for computing rotations

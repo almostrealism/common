@@ -19,6 +19,7 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -762,8 +763,51 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * @return the parameter, repeated for every run, in the shape of {@code view}
 	 */
 	private CollectionProducer perFeature(CollectionProducer view, PackedCollection parameter) {
+		return perFeature(view, cp(parameter));
+	}
+
+	/**
+	 * Repeats a per-feature parameter computed by a producer for every run of a
+	 * {@code (runs, size)} view, as {@link #perFeature(CollectionProducer, PackedCollection)} does
+	 * for a stored parameter.
+	 *
+	 * @param view      the {@code (runs, size)} view the parameter applies to
+	 * @param parameter the per-feature parameter, {@code size} values
+	 * @return the parameter, repeated for every run, in the shape of {@code view}
+	 */
+	private CollectionProducer perFeature(CollectionProducer view, Producer<PackedCollection> parameter) {
 		TraversalPolicy viewShape = shape(view);
-		return repeat(viewShape.length(0), cp(parameter)).reshape(viewShape);
+		return repeat(viewShape.length(0), parameter).reshape(viewShape);
+	}
+
+	/**
+	 * Layer-normalizes every run of the last axis of {@code input} as a computation rather than a
+	 * layer: each run of {@code size} features is centred on its mean, divided by the square root
+	 * of its variance plus {@code eps}, scaled by {@code weight} and shifted by {@code bias}, with
+	 * the same statistics as the single-group {@link #norm(TraversalPolicy, int, int,
+	 * PackedCollection, PackedCollection, double, boolean, ComputeRequirement...) norm} layer. The
+	 * weight and bias are producers, so a model whose checkpoint stores the scale as an offset
+	 * from one (a zero-centred LayerNorm) passes {@code cp(weight).add(1.0)} and the conversion
+	 * stays in the graph.
+	 *
+	 * @param input  the input, whose last axis holds the features of each run
+	 * @param weight the per-feature scale, {@code size} values, or {@code null} for none
+	 * @param bias   the per-feature shift, {@code size} values, or {@code null} for none
+	 * @param eps    the constant added to the variance
+	 * @return the normalized input, in the shape of {@code input}
+	 */
+	default CollectionProducer layerNorm(CollectionProducer input, Producer<PackedCollection> weight,
+										 Producer<PackedCollection> bias, double eps) {
+		TraversalPolicy shape = input.getShape();
+		int size = shape.length(shape.getDimensions() - 1);
+
+		CollectionProducer in = input.reshape(-1, 1, size);
+		CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
+		out = out.reshape(-1, size).traverse(1);
+
+		if (weight != null) out = out.multiply(perFeature(out, weight));
+		if (bias != null) out = out.add(perFeature(out, bias));
+		return out.reshape(shape);
 	}
 
 	/**

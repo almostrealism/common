@@ -242,6 +242,35 @@ python3 engine/ml/scripts/export_clap2_tokenizer.py export /path/to/hf/snapshot 
 `Clap2NativeTaggingTest` scores the probe set entirely natively, with the weights and dump above
 and the exported rank file through `AR_CLAP2_TOKENIZER`.
 
+## MAGI-1 block reference
+
+`dump_magi1_block_reference.py` produces the fixture of `Magi1BlockParityTest`
+(`org.almostrealism.ml.magi`): the reference activations of the first transformer layer of the
+published MAGI-1 4.5B base denoiser for one chunk, together with the weights the Java test needs
+(everything outside the transformer layers, and layer 0) under their published names, all in
+single precision, in one file, `magi1_block_reference.safetensors`. It does not re-implement the
+model: it imports the published reference implementation from a local clone, loads the
+published weights, hooks layer 0 and runs one forward pass on a seeded random latent and caption.
+
+The reference implementation needs a CUDA GPU (at least 24 GB for the 4.5B model, by its model
+card) and its own dependencies, flash-attn among them, so the dump runs on such a host, not on a
+development laptop:
+
+```bash
+git clone https://github.com/SandAI-org/MAGI-1 /data/MAGI-1
+pip install -r /data/MAGI-1/requirements.txt safetensors
+python -c "import huggingface_hub; huggingface_hub.snapshot_download('sand-ai/MAGI-1', \
+    allow_patterns=['ckpt/magi/4.5B_base/*'], local_dir='/data/magi-weights')"
+python engine/ml/scripts/dump_magi1_block_reference.py \
+    --magi-repo /data/MAGI-1 --weights /data/magi-weights/ckpt/magi/4.5B_base --out /data/magi1-references
+```
+
+Copy the resulting directory to the host that runs the Java test and point
+`AR_MAGI1_REFERENCES` (system property or environment variable) at it, or write it to
+`engine/ml/target/test-classes/magi1-references`, the default `--out`. The file is several
+hundred megabytes and must never be committed. Without it the test is skipped with a message
+naming this script; on a host that declares `AR_MAGI1_REFERENCES` it fails instead.
+
 ## Workflow for Comparison Tests
 
 1. **Extract weights and generate high-level references:**

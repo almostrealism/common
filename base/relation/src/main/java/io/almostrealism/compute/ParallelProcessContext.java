@@ -235,6 +235,11 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 * Folds the expansion width of a process over the width accumulated by the positions that
 	 * enclose it, by product or by maximum according to {@link #enableProductExpansionWidth}.
 	 *
+	 * <p>The product saturates at {@link Long#MAX_VALUE}: a deep graph of stacked reductions
+	 * (several transformer layers composed into one graph, for example) compounds widths past
+	 * the range of a {@code long}, and such a position is simply wider than any threshold the
+	 * width is compared with, not an arithmetic error.</p>
+	 *
 	 * @param inherited the width accumulated by the enclosing positions
 	 * @param width     the expansion width of the process
 	 * @return the accumulated width, always &ge; 1
@@ -242,7 +247,11 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	private static long accumulateExpansionWidth(long inherited, long width) {
 		long outer = Math.max(1L, inherited);
 		long own = Math.max(1L, width);
-		return enableProductExpansionWidth ? Math.multiplyExact(outer, own) : Math.max(outer, own);
+		if (!enableProductExpansionWidth) {
+			return Math.max(outer, own);
+		}
+
+		return outer > Long.MAX_VALUE / own ? Long.MAX_VALUE : outer * own;
 	}
 
 	/**
