@@ -21,6 +21,7 @@ import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.JobCompletionListener;
 
 import java.util.function.Function;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -227,6 +228,20 @@ public final class NotifierRegistry {
     public boolean postWorkstreamNotice(String workstreamId, String message) {
         SlackNotifier owner = notifierFor(workstreamId);
         return owner != null && owner.postWorkstreamNotice(workstreamId, message);
+    }
+
+    /**
+     * Returns when a workstream last ran a job, from its notifier's job record,
+     * or {@code null} when no notifier holds the workstream or it has run none.
+     *
+     * @param workstreamId the workstream
+     * @return the time of its most recent job, or {@code null}
+     */
+    public Instant lastJobAt(String workstreamId) {
+        SlackNotifier owner = notifierFor(workstreamId);
+        if (owner == null) return null;
+        List<JobCompletionEvent> recent = owner.getRecentJobs(workstreamId, 1);
+        return recent.isEmpty() ? null : recent.get(0).getEventTime();
     }
 
     /**
@@ -580,6 +595,38 @@ public final class NotifierRegistry {
             }
         } else if (primary != null) {
             matches.addAll(primary.findWorkstreamsByBranchAndDependentRepo(branch, repoUrl));
+        }
+        return matches;
+    }
+
+    /**
+     * Returns every workstream, archived ones included, across every workspace
+     * whose jobs commit to {@code branch} of {@code repoUrl}: those whose default
+     * branch is {@code branch} and that track {@code repoUrl} as their primary
+     * repository or list it among their dependent repositories.
+     *
+     * <p>A job checks out every repository of its workstream on the same branch,
+     * so a workstream whose primary repository is elsewhere but which lists
+     * {@code repoUrl} as a dependent commits to that repository's branch just as
+     * a workstream tracking it does. A workstream whose default branch is its own
+     * base branch (a trunk workstream) is left out: it never carries a feature
+     * branch of a dependent repository, and every repository has such a trunk.
+     * Callers decide what an archived match means.</p>
+     *
+     * @param branch  the branch name to match
+     * @param repoUrl the repository to match as primary or dependent
+     * @return the matching workstreams (never {@code null})
+     */
+    public List<Workstream> findAllCommittingToBranch(String branch, String repoUrl) {
+        List<Workstream> matches = new ArrayList<>();
+        if (branch == null || branch.isEmpty() || repoUrl == null || repoUrl.isEmpty()) {
+            return matches;
+        }
+        for (Workstream ws : allWorkstreams().values()) {
+            if (!branch.equals(ws.getDefaultBranch())) continue;
+            String base = ws.getBaseBranch() == null ? "master" : ws.getBaseBranch();
+            if (branch.equals(base)) continue;
+            if (ws.matchesRepo(repoUrl) || ws.dependsOnRepo(repoUrl)) matches.add(ws);
         }
         return matches;
     }
