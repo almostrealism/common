@@ -595,7 +595,7 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
    - At this step the job code is still in the runtime, so the controller depends on the
      runtime only.
    - The controller image's main class and class path change, and the deploy workflow
-     and `rebuild.sh` follow.
+     and `flowtree/runtime/rebuild.sh` follow.
    - The CI module list changes too. CI files change only on a `ci/` branch, so this
      needs a companion `ci/` pull request merged in step with this one (B5 question 6).
 3. **Move the jobs into `ar-flowtree-agents` and reverse the edge**:
@@ -754,6 +754,27 @@ where it runs:
 | #1488 | **Keep as is**, but note that it edits `github/ReviewThread`, which B1 step 1d moves to the job side. | Job/controller code only. |
 | #1445, #1386, #1334 | **Keep as is.** | Job-side and `base` helpers; no platform change. |
 
+### Other open plans that touch the platform
+
+[PLAN-20261220-orchestrator-guardrails.md](PLAN-20261220-orchestrator-guardrails.md)
+(`proposed`) overlaps this plan in its item F7 ("A fleet-status tool, a reason for every
+waiting job, busy-aware routing, and host admission"):
+- **Busy-aware relay.** F7 asks for a relay that forwards only to a peer with an idle node
+  matching the job's labels. That is A6 fixes 1, 2 and 4 here, and it needs no controller.
+  The two plans should not each implement it; this plan's M9 is the platform version.
+- **Per-node reports for the controller.** F7 extends `NodeStatusReport` and
+  `Message.ServerStatus` with each child node's `currentJobId` and `queuedJobIds`, so that
+  the controller can serve a `fleet_status` tool and a `waitReason` per job. Under the
+  owner's rule that is the shape M3 and B5 question 2 question: platform peer status that
+  grows fields only the controller reads. If F7 goes ahead, its controller side reads the
+  embedded Server's peer statuses in process (the allowed direction, as
+  `api/AgentsQueryHandler` does today), and whatever extra fields it needs must be
+  justified as general peer status, not as controller reporting (B5 question 12).
+- **Host admission** (a clone self-test before a Server accepts jobs) is a coding-agent
+  fleet concern. In platform terms it is a Node that does not advertise free slots until a
+  configured readiness check passes; the clone itself belongs to fleet configuration or a
+  job, not to the runtime.
+
 ## B5. Questions for the owner
 
 1. Should the coding-agent jobs go into the existing `ar-flowtree-agents` (one new module
@@ -801,6 +822,11 @@ where it runs:
     remain a CLI feature of the platform (keeping a `runtime → python` edge, which the
     step-0 allowlist would then keep permanently), become an optional feature loaded by
     name when the python module is present, or leave the CLI?
+12. The orchestrator-guardrails plan's item F7 (see "Other open plans that touch the
+    platform", after B4) proposes per-node `currentJobId`/`queuedJobIds` in peer status for
+    a controller `fleet_status` tool, and its own busy-aware relay. Should F7's relay work be
+    folded into this plan's M9, and should its status fields be decided together with
+    question 2, before either plan is approved?
 
 ---
 
