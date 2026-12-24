@@ -237,9 +237,9 @@ def workstream_list(
             returns only workstreams whose branch has a merged PR and
             no job in the last ``idle_days``; ``"active"`` returns
             workstreams with an open PR; ``"idle"`` returns workstreams
-            with no PR and no recent job; ``"standing"`` and
-            ``"orchestrator"`` return workstreams with that explicit
-            ``kind``. Applied server-side after enrichment. Setting this
+            with no PR and no recent job; ``"standing"`` / ``"orchestrator"``
+            return workstreams with that ``kind``, ``"planner"`` feature
+            workstreams with the planner role. Applied server-side after enrichment. Setting this
             implies ``include_lifecycle=True`` — the classification the
             filter matches against does not exist otherwise.
         include_pull_request_labels: When ``True``, each entry whose branch

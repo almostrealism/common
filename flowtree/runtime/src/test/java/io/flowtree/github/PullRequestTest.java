@@ -114,4 +114,29 @@ public class PullRequestTest extends TestSuiteBase {
         assertNull(new PullRequest(mapper.readTree("{\"updated_at\":\"\"}")).updatedAt());
         assertNull(new PullRequest(mapper.readTree("{\"updated_at\":\"yesterday\"}")).updatedAt());
     }
+
+    /**
+     * {@link PullRequest#hasReadableState()} accepts only {@code open} and
+     * {@code closed}, exactly as GitHub spells them; an absent, {@code null},
+     * empty, differently cased or unknown state is unreadable, and such a pull
+     * request is neither open nor finished.
+     */
+    @Test(timeout = 30000)
+    public void hasReadableStateAcceptsOnlyOpenAndClosed() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        PullRequest open = new PullRequest(mapper.readTree("{\"state\":\"open\"}"));
+        assertTrue(open.hasReadableState());
+        assertTrue(open.isOpen());
+        assertTrue(new PullRequest(mapper.readTree(
+                "{\"state\":\"closed\",\"merged_at\":\"2026-01-01T00:00:00Z\"}")).hasReadableState());
+        assertTrue(new PullRequest(mapper.readTree(
+                "{\"state\":\"closed\",\"merged_at\":null}")).hasReadableState());
+
+        for (String json : new String[] {"{}", "{\"state\":null}", "{\"state\":\"\"}",
+                "{\"state\":\"OPEN\"}", "{\"state\":\"draft\"}", "{\"state\":1}"}) {
+            PullRequest unreadable = new PullRequest(mapper.readTree(json));
+            assertFalse(json, unreadable.hasReadableState());
+            assertFalse(json, unreadable.isOpen());
+        }
+    }
 }
