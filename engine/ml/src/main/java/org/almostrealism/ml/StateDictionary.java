@@ -126,6 +126,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	private Map<String, BlockQuantizedTensor> quantized;
 
+	/**
+	 * The block-quantised tensors an owning dictionary has had replaced by {@link #put}. They are
+	 * no longer weights of the dictionary, but computations built before the replacement may still
+	 * read them, so they are released with the dictionary in {@link #destroy()}.
+	 */
+	private final List<BlockQuantizedTensor> replacedQuantized = new ArrayList<>();
+
 	/** The metadata of the GGUF file the weights were read from, or {@code null} if none. */
 	private GgufMetadata metadata;
 
@@ -689,6 +696,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @return Set of all weight keys
 	 */
 	public Set<String> keySet() {
+		// TODO(review): live mutable view without quantised weights, detached TreeSet copy with them; return one consistent (unmodifiable) form
 		if (quantized.isEmpty()) return weights.keySet();
 
 		Set<String> keys = new TreeSet<>(weights.keySet());
@@ -737,16 +745,27 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
-	 * Add or replace a weight in this dictionary.
+	 * Add or replace a weight in this dictionary. Replacing a weight held in a block-quantised
+	 * form removes that form, so the key then names only the given collection.
+	 *
+	 * <p>The replaced quantised tensor is not destroyed here: a computation built earlier from
+	 * {@link #producer(String)} reads its planes. An owning dictionary keeps it in
+	 * {@link #replacedQuantized} and releases it in {@link #destroy()}, as it would have released
+	 * the tensor had it not been replaced.</p>
 	 *
 	 * @param key Weight key
 	 * @param weight PackedCollection containing the weight data
 	 */
 	public void put(String key, PackedCollection weight) {
-		// TODO(review): a key held quantised stays in quantized, so get(key) still throws after put; remove it (decide on destroy)
 		if (weights == null) {
 			weights = new HashMap<>();
 		}
+
+		BlockQuantizedTensor replaced = quantized == null ? null : quantized.remove(key);
+		if (replaced != null && owning) {
+			replacedQuantized.add(replaced);
+		}
+
 		weights.put(key, weight);
 	}
 
@@ -853,5 +872,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			if (owning) quantized.values().forEach(BlockQuantizedTensor::destroy);
 			quantized.clear();
 		}
+
+		replacedQuantized.forEach(BlockQuantizedTensor::destroy);
+		replacedQuantized.clear();
 	}
 }

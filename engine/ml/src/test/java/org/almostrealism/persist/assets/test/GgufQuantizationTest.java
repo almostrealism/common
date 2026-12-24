@@ -17,9 +17,11 @@
 package org.almostrealism.persist.assets.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.BlockQuantizedTensor;
 import org.almostrealism.persist.assets.GgmlType;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -299,6 +301,48 @@ public class GgufQuantizationTest extends TestSuiteBase {
 		} finally {
 			weights.destroy();
 		}
+	}
+
+	/**
+	 * Putting a collection under the name of a quantised tensor replaces it: the name then reads
+	 * the collection everywhere and is counted once. A computation built from the quantised tensor
+	 * before the replacement still reads it, and the replaced tensor is released with the
+	 * dictionary. Putting a new name leaves the quantised tensor in place.
+	 */
+	@Test(timeout = 120000)
+	public void putReplacesQuantisedWeight() throws IOException {
+		ByteBuffer data = GgufTestFile.le(34).put(GgufTestFile.f16(0.5f));
+		for (int i = 0; i < 32; i++) data.put((byte) i);
+
+		StateDictionary weights = load(GgmlType.Q8_0, new long[] { 32 }, data.array());
+		BlockQuantizedTensor original = weights.getQuantized("w");
+		CollectionProducer earlier = weights.producer("w");
+
+		PackedCollection other = new PackedCollection(4);
+		weights.put("v", other);
+		Assert.assertEquals(2, weights.size());
+		Assert.assertSame(original, weights.getQuantized("w"));
+		Assert.assertEquals(Set.of("v", "w"), weights.keySet());
+
+		PackedCollection replacement = new PackedCollection(32);
+		replacement.fill(3.0);
+		weights.put("w", replacement);
+
+		Assert.assertSame(replacement, weights.get("w"));
+		Assert.assertSame(replacement, weights.require("w"));
+		Assert.assertNull(weights.getQuantized("w"));
+		Assert.assertEquals(2, weights.size());
+		Assert.assertEquals(Set.of("v", "w"), weights.keySet());
+		Assert.assertEquals(Set.of("v", "w"), weights.getAllWeights().keySet());
+		double[] after = weights.producer("w").evaluate().toArray();
+		double[] before = earlier.evaluate().toArray();
+		for (int i = 0; i < 32; i++) {
+			Assert.assertEquals("element " + i, 3.0, after[i], 0.0);
+			Assert.assertEquals("element " + i, 0.5 * i, before[i], 0.0);
+		}
+
+		weights.destroy();
+		Assert.assertNull("the replaced quantised tensor was not released", original.getPlanes());
 	}
 
 	/**
