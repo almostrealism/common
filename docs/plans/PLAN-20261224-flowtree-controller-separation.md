@@ -587,6 +587,11 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
    - After this step the job code references no controller package and the platform
      references no job package. B3 item 2 verifies it.
 2. **Create `flowtree/controller` (`ar-flowtree-controller`)** on this `structure/` branch:
+   - The root `CLAUDE.md` forbids agents to create a Maven module: no new module
+     `pom.xml` and no new `<module>` entry in the root `pom.xml` (whose `flowtree/*`
+     entries list the six modules today). The owner therefore creates the empty module
+     and its `<module>` entry by hand. An agent may move code into it after that
+     (B5 question 6).
    - Move the controller packages, their tests (`flowtree/runtime/src/test/java/io/flowtree/{api,controller,slack,workstream,channel,submission,tracker,github}`
      and `node/JobCustodyTest`), the controller resources (`workstreams-example.yaml`,
      etc.) and the controller's Docker/compose/start scripts.
@@ -596,8 +601,14 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
      runtime only.
    - The controller image's main class and class path change, and the deploy workflow
      and `flowtree/runtime/rebuild.sh` follow.
-   - The CI module list changes too. CI files change only on a `ci/` branch, so this
-     needs a companion `ci/` pull request merged in step with this one (B5 question 6).
+   - The CI module list changes too. `test-flowtree` in `.github/workflows/analysis.yaml`
+     runs one `mvn test` over an explicit `-pl` list of the six flowtree modules, so
+     without `flowtree/controller` in that list the controller's tests would stop
+     running. CI files change only on a `ci/` branch, so this needs a companion `ci/`
+     pull request merged in step with this one (B5 question 6). The `CI_RUN` audit list
+     in `docs/ci/analysis-jobs.md` ("Keep `CI_RUN` above in sync with the `-pl`
+     arguments") and the "What the `test-flowtree` job covers" section there are not
+     locked, so they change in this pull request.
 3. **Move the jobs into `ar-flowtree-agents` and reverse the edge**:
    - `io.flowtree.jobs`, `io.flowtree.git`, `airflow`, `CodingAgentClient` and `Manager`
      move to `flowtree/agents`.
@@ -617,6 +628,14 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
      resolving).
    - Job tests move with the jobs.
    - The fleet's host-Server launch scripts put the agents artifact on the class path.
+   - `.github/CLAUDE.md` states the reverse of this step's result: its module graph
+     lists `flowtree/runtime → … flowtree/agents …`, and its critical facts say that the
+     runtime depends on `flowtree/agents` "(not the reverse)" and that runners needing
+     runtime types register through `AgentRunnerRegistry.register(...)` from a higher
+     module. Both, and the matching line in the root `CLAUDE.md` module map, are
+     rewritten in this pull request. `.github/CLAUDE.md` is outside the CI-file lock
+     (`.github/workflows/`, `.github/actions/`, `tools/ci/`, `.claude/hooks/`), so the
+     `structure/` branch may edit it.
 4. **Platform clean-up from B2** (items M1-M7), then the platform fixes of A6.
 5. **Documentation and instructions** (B3 item 4) are rewritten in the same pull request
    as each move they describe, and in full at step 2.
@@ -662,8 +681,11 @@ where it runs:
    the artifacts the runtime still declares are on the initial allowlist given in B1
    step 0.
 2. **Reference ban at build time.** A test in `ar-flowtree-runtime`
-   (`PlatformIndependenceTest`, extending `TestSuiteBase`, in a package of its own so it
-   runs in the module's CI shard). It walks every compiled runtime class with the JDK's
+   (`PlatformIndependenceTest`, extending `TestSuiteBase`). Flowtree tests are not
+   sharded: `test-flowtree` runs every test of every flowtree module in one `mvn test`
+   under the `pipeline` profile, so any package of the runtime's test tree is run, and
+   the test must not carry a `@TestProperties` flag that the pipeline profile skips. It
+   walks every compiled runtime class with the JDK's
    `javap` and every runtime main source file, and fails on any of:
    - a reference to a class in `io.flowtree.{controller,api,slack,workstream,channel,submission,tracker,github,jobs,git,airflow,python}`
      (at step 0 checked only for the platform packages and with the edge allowlist of
@@ -690,8 +712,11 @@ where it runs:
      (A4 scenario 3);
    - (d) a Server whose environment sets `FLOWTREE_ROOT_HOST` to an unreachable host
      still runs local jobs, showing that the root peer is optional.
-   The suite runs in the existing runtime CI shard; no CI file change is needed if it sits
-   in the module's test tree.
+   The suite runs in the existing `test-flowtree` job; no CI file change is needed if it
+   sits in the runtime's test tree. Every `@Test` needs a `timeout` (the build
+   validator's `test_timeouts` check), and (a) and (b) fork JVMs on a hosted runner,
+   so each scenario must be bounded in tens of seconds, as the harness is, and must
+   use ports chosen at run time rather than the fixed ones the appendix used.
 4. **The rule written down, and the passages that contradict it corrected.** The rule
    goes at the top of `flowtree/CLAUDE.md`, `flowtree/runtime/README.md`,
    `flowtree/runtime/docs/CLAUDE.md`, `flowtree/runtime/docs/node-relay.md` and the new
@@ -765,7 +790,7 @@ waiting job, busy-aware routing, and host admission"):
 - **Per-node reports for the controller.** F7 extends `NodeStatusReport` and
   `Message.ServerStatus` with each child node's `currentJobId` and `queuedJobIds`, so that
   the controller can serve a `fleet_status` tool and a `waitReason` per job. Under the
-  owner's rule that is the shape M3 and B5 question 2 question: platform peer status that
+  owner's rule that is the shape that M3 and B5 question 2 call into question: platform peer status that
   grows fields only the controller reads. If F7 goes ahead, its controller side reads the
   embedded Server's peer statuses in process (the allowed direction, as
   `api/AgentsQueryHandler` does today), and whatever extra fields it needs must be
@@ -795,7 +820,10 @@ waiting job, busy-aware routing, and host admission"):
    smaller)?
 6. Steps B1.2 and B1.3 need CI module-list changes, which only a `ci/` branch may make.
    Should the companion `ci/` pull request be prepared by an agent for your review, or
-   will you make those changes?
+   will you make those changes? Step B1.2 also creates `ar-flowtree-controller`, and
+   the root `CLAUDE.md` forbids an agent to create a Maven module, so you create its
+   `pom.xml` and root `<module>` entry. Do you want to do that before step 2 begins,
+   or to take step 2 entirely by hand?
 7. Should a FlowTree platform-independence rule be added to the locked
    `CodePolicyViolationDetector` family as well, on top of the enforcer rule, the
    reference test and Checkstyle `ImportControl` proposed in B3?
