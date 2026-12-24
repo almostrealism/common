@@ -30,7 +30,6 @@ import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.physics.RigidBody;
 
 import java.awt.*;
-import java.util.Arrays;
 
 
 /**
@@ -171,18 +170,10 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 * @see org.almostrealism.algebra.ParticleGroup#getParticleVertices()
 	 */
 	@Override
-	public double[][] getParticleVertices() {
+	public CollectionProducer getParticleVertices() {
 		int count = radialSample * radialSample;
-		double[] positions = unitVertices().multiply(getRadius())
-				.add(repeat(count, cp(state.getLocation())).reshape(count, 3))
-				.evaluate().toArray();
-
-		double[][] vertices = new double[count][];
-		for (int k = 0; k < count; k++) {
-			vertices[k] = Arrays.copyOfRange(positions, 3 * k, 3 * k + 3);
-		}
-
-		return vertices;
+		return unitVertices().multiply(getRadius())
+				.add(repeat(count, cp(state.getLocation())).reshape(count, 3));
 	}
 	
 	/**

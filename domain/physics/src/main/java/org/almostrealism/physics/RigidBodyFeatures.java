@@ -116,7 +116,7 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 	 */
 	default CollectionProducer meanSpeed(Producer<PackedCollection> velocities) {
 		int n = shape(velocities).length(0);
-		return length(1, velocities).reshape(shape(n).traverse(0)).sum().divide(n);
+		return length(1, velocities).reshape(shape(n).traverse(0)).mean();
 	}
 
 	/**

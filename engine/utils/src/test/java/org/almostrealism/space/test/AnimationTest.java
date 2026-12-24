@@ -257,7 +257,7 @@ public class AnimationTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void averageVelocityOfEmptySceneIsZero() {
 		Animation<ShadableSurface> anim = new Animation<>();
-		Assert.assertEquals(0.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(0.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -268,7 +268,7 @@ public class AnimationTest extends TestSuiteBase {
 	public void averageVelocityIgnoresNonRigidSurfaces() {
 		Animation<ShadableSurface> anim = new Animation<>();
 		anim.add(new Sphere());
-		Assert.assertEquals(0.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(0.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -285,7 +285,7 @@ public class AnimationTest extends TestSuiteBase {
 		anim.add(body);
 		anim.add(new Sphere());
 
-		Assert.assertEquals(3.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(3.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -301,7 +301,7 @@ public class AnimationTest extends TestSuiteBase {
 		anim.add(fast);
 		anim.add(slow);
 
-		Assert.assertEquals(3.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(3.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**

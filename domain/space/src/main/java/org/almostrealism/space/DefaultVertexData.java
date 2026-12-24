@@ -22,6 +22,7 @@ import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
+import org.almostrealism.graph.mesh.TriangleFeatures;
 
 /**
  * Default implementation of {@link Mesh.VertexData} that provides storage for
@@ -60,7 +61,7 @@ import org.almostrealism.color.RGB;
  * @see Mesh
  * @see Mesh.VertexData
  */
-public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
+public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, CodeFeatures {
 	/** Packed collection of 3D vertex positions (shape: {@code vertexCount × 3}). */
 	private final PackedCollection vertices;
 
@@ -218,6 +219,6 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 			throw new IllegalStateException("Vertex data has no triangles to gather corners for");
 		}
 
-		return rows(shape(getTriangleCount(), 3, 3), cp(vertices), cp(triangles)).traverse(1);
+		return corners(cp(vertices), cp(triangles));
 	}
 }

@@ -79,7 +79,7 @@ public class RigidSphereTest extends TestSuiteBase {
 		RigidSphere s = new RigidSphere();
 		assertEquals(1.0, s.getRadius(), TOLERANCE);
 		// The default radial sample count is four, giving a four-by-four vertex grid.
-		assertEquals(16, s.getParticleVertices().length);
+		assertEquals(16, s.getParticleVertices().evaluate().getShape().length(0));
 
 		// The state is centred at the origin with unit mass.
 		assertEquals(0.0, s.getState().getLocation().length(), TOLERANCE);
@@ -94,7 +94,9 @@ public class RigidSphereTest extends TestSuiteBase {
 		assertEquals(3.0, s.getRadius(), TOLERANCE);
 
 		// Each vertex sits on the sphere of the new radius about the (origin) centre.
-		for (double[] v : s.getParticleVertices()) {
+		PackedCollection vertices = s.getParticleVertices().evaluate();
+		for (int k = 0; k < vertices.getShape().length(0); k++) {
+			double[] v = vertices.toArray(3 * k, 3);
 			double r = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 			assertEquals(3.0, r, 1e-6);
 		}

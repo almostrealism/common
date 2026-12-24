@@ -629,8 +629,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 			throw new IllegalStateException("Mesh has no triangles to gather corners for");
 		}
 
-		return rows(shape(triangleCount, 3, 3),
-				cp(vertexBank), cp(triangleBank.range(shape(triangleCount, 3)))).traverse(1);
+		return corners(cp(vertexBank), cp(triangleBank.range(shape(triangleCount, 3))));
 	}
 
 	/**

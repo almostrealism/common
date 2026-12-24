@@ -67,7 +67,7 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) {
 		CollectionProducer point = cp(x);
-		return within(abs(elevation(point)), this.thick)
+		return lessThanOrEqual(abs(elevation(point)), c(this.thick))
 				.multiply(outsideHole(point)).evaluate().toDouble(0) != 0.0;
 	}
 

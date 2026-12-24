@@ -148,20 +148,9 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 */
 	@Override
 	public CollectionProducer containment(Producer<PackedCollection> x) {
-		return within(abs(elevation(x)), this.thick)
-				.multiply(within(abs(dotProduct(x, up)), this.h / 2.0))
-				.multiply(within(abs(dotProduct(x, getAcross())), this.w / 2.0));
-	}
-
-	/**
-	 * Returns {@code 1} where the given value is at most the given limit and {@code 0} elsewhere.
-	 *
-	 * @param value the value, shaped {@code (1)}
-	 * @param limit the limit
-	 * @return the flag, shaped {@code (1)}
-	 */
-	protected CollectionProducer within(CollectionProducer value, double limit) {
-		return greaterThan(c(limit), value, c(1.0), c(0.0), true);
+		return lessThanOrEqual(abs(elevation(x)), c(this.thick))
+				.multiply(lessThanOrEqual(abs(dotProduct(x, up)), c(this.h / 2.0)))
+				.multiply(lessThanOrEqual(abs(dotProduct(x, getAcross())), c(this.w / 2.0)));
 	}
 
 	/**

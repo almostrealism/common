@@ -16,8 +16,6 @@
 
 package org.almostrealism.physics;
 
-import io.almostrealism.collect.CollectionExpression;
-import io.almostrealism.expression.MaximumValue;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -46,10 +44,11 @@ public interface VolumeFeatures extends CollectionFeatures {
 	 * distance, or a miss when none of them is a hit. A volume made of several parts (faces,
 	 * walls) intersects a line where the nearest of its parts does.
 	 *
-	 * <p>The candidates are ranked by distance, with every miss ranked at the largest finite value
-	 * of the target precision, and the {@link #indexOfMin(Producer) first} of the lowest is
-	 * selected. The selected candidate is returned as it is, with its own hit flag, so whether
-	 * the result is a hit never depends on the value a miss is ranked at.</p>
+	 * <p>The candidates are ranked by distance, with every miss ranked one beyond the largest
+	 * distance among the candidates, so behind every hit, and the
+	 * {@link #indexOfMin(Producer) first} of the lowest is selected. The selected candidate is
+	 * returned as it is, with its own hit flag, so whether the result is a hit never depends on
+	 * the value a miss is ranked at.</p>
 	 *
 	 * @param candidates the intersections to choose from, each shaped {@code (2)}; at least one
 	 * @return the nearest intersection, shaped {@code (2)}
@@ -60,8 +59,7 @@ public interface VolumeFeatures extends CollectionFeatures {
 		CollectionProducer all = concat(candidates).reshape(candidates.length, 2);
 		CollectionProducer distances = subset(shape(candidates.length, 1), all, 0, 0);
 		CollectionProducer hits = subset(shape(candidates.length, 1), all, 0, 1);
-		CollectionProducer missed = compute("missedDistance",
-				CollectionExpression.create(shape(1), idx -> new MaximumValue()));
+		CollectionProducer missed = max(distances.reshape(candidates.length)).add(1.0);
 
 		CollectionProducer ranks = greaterThan(hits, c(0.0), distances, missed);
 		return rows(shape(2), all, indexOfMin(ranks.reshape(candidates.length)));

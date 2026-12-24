@@ -100,6 +100,13 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	private Temporal listener;
 
 	/**
+	 * The system that holds the states of the rigid bodies of the most recent {@link #run()}, or
+	 * {@code null} before the first run with rigid bodies. It is reused while the rigid bodies of
+	 * the scene stay the same and replaced, releasing its banks, when they change.
+	 */
+	private RigidBodySystem system;
+
+	/**
 	 * Constructs a new {@link Animation} with an empty scene, an initialized physics clock,
 	 * and no forces, lights, or camera.
 	 */
@@ -260,16 +267,21 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * Non-{@link RigidBody} surfaces are excluded from both the sum and the divisor, so the result is
 	 * the mean speed of the rigid bodies alone and is unaffected by any static geometry sharing the scene.
 	 *
-	 * @return the mean linear velocity magnitude of the rigid bodies, or 0.0 if the scene contains none
+	 * <p>The computation reads the velocity vectors the bodies hold when it is built; a body's
+	 * vectors are replaced when its state moves into a {@link RigidBodySystem}, so build it again
+	 * after that.</p>
+	 *
+	 * @return the mean linear velocity magnitude of the rigid bodies, or 0.0 if the scene contains
+	 *         none, shaped {@code (1)}
 	 */
-	public double getAverageLinearVelocity() {
+	public CollectionProducer getAverageLinearVelocity() {
 		List<RigidBody> bodies = getRigidBodies();
-		if (bodies.isEmpty()) return 0.0;
+		if (bodies.isEmpty()) return c(0.0);
 
 		CollectionProducer velocities = concat(0, bodies.stream()
 				.map(body -> cp(body.getState().getLinearVelocity()).reshape(1, 3))
 				.toArray(Producer[]::new));
-		return meanSpeed(velocities).evaluate().toDouble(0);
+		return meanSpeed(velocities);
 	}
 
 	/**
@@ -366,10 +378,9 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		int perFrame = iterationsPerFrame();
 		String name = instance;
 
-		List<RigidBody> bodies = getRigidBodies();
-		RigidBodySystem system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
+		RigidBodySystem system = rigidBodySystem(getRigidBodies());
 		Evaluable<? extends PackedCollection> speed = system == null || this.vdt <= 0.0
-				? null : Process.optimized(system.meanSpeed()).get();
+				? null : Process.optimized(getAverageLinearVelocity()).get();
 		SimulationRunner runner = new SimulationRunner(
 				system == null ? () -> new OperationList("No Rigid Bodies") : system, this.dt);
 
@@ -387,6 +398,24 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		}
 
 		this.writeEncodeScript(instance);
+	}
+
+	/**
+	 * Returns the system that holds the states of the given bodies: the system of the previous
+	 * run when it holds exactly these bodies, otherwise a new one. A replaced system is destroyed
+	 * once the bodies have moved into the new one, so each set of bodies holds one set of banks;
+	 * a body that has left the scene must not be used after the system it moved into is replaced.
+	 *
+	 * @param bodies the rigid bodies of the scene, in scene order
+	 * @return the system, or {@code null} when there are no bodies
+	 */
+	private RigidBodySystem rigidBodySystem(List<RigidBody> bodies) {
+		if (system != null && system.getBodies().equals(bodies)) return system;
+
+		RigidBodySystem previous = system;
+		system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
+		if (previous != null && system != null) previous.destroy();
+		return system;
 	}
 
 	/**

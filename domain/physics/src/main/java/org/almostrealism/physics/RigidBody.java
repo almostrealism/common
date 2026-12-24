@@ -414,7 +414,8 @@ public interface RigidBody extends RigidBodyFeatures {
 		 */
 		public void setLinearVelocity(Vector v) {
 			this.v.setFrom(0, v);
-			cp(this.v).multiply(getMass()).into(this.p).evaluate();
+			cp(this.v).multiply(bodyProperty(cp(this.properties), MASS).reshape(1))
+					.into(this.p).evaluate();
 		}
 
 		/**
