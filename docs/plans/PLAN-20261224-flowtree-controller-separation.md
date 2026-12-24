@@ -599,6 +599,19 @@ count directly" (16 commits, 68 files, +4296/−506). That commit tidies `JobCus
 `withdraw(taskId)` a `Node` method that `NodeGroup` overrides, and records a claimed job's
 staged trigger reason. Nothing in the lists above or below changes.
 
+At the eighteenth review pass the head is `63a60dc177` (17 commits, 73 files,
++4378/−546). Its newest commit, "Test that withdrawing a task reports whether any queue
+held it", touches two platform files and some controller ones:
+- `NodeStatusReport` loses its five-argument constructor, so callers use the
+  one taking `claimsStarts`.
+- `NodeGroup.publishStatus` is no longer `synchronized`.
+- `controller/PendingJob` gains `toJsonNode`, and `controller/JobStartDecisions` now
+  takes a `Set` of `jobs.JobCompletionEvent.Status`.
+
+The last is a controller-to-job import, a direction the rule allows and B1's target keeps.
+Neither platform change adds a controller reference, so the lists above and below
+still hold.
+
 What this changes in the classification table:
 - **Gone from the platform:** `node/StartClaim.java`, its `HttpURLConnection` and
   `/api/jobs/…/claim` path, and `Job.getWorkstreamUrl()`. The claim's HTTP call is now job
