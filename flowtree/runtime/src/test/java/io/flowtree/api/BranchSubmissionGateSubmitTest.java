@@ -160,7 +160,7 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     @Test(timeout = 30000)
     public void concurrentOnBranchAdmitsAJobBesideALostOne() throws IOException {
         store.recordJobSubmitted("job-dropped", WORKSTREAM_ID, "dropped work", null, null,
-                Instant.now().minusSeconds(48 * 3600));
+                Instant.now().minusSeconds(48 * 3600), null, null);
         assertEquals("collision", submit(body(WORKSTREAM_ID)).path("refusal").asText());
 
         JsonNode beside = submit("{\"prompt\":\"beside it\",\"workstreamId\":\"" + WORKSTREAM_ID
@@ -299,6 +299,46 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A job submitted on another workstream to an explicit target branch is
+     * judged by that branch, not by its workstream's own: while it is in
+     * flight it blocks a submission to the workstream whose branch it is, and
+     * the job record holds the repository and branch it was submitted for.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void explicitBranchOnAnotherWorkstreamBlocks() throws IOException {
+        register("ws-elsewhere", REPO, "feature/elsewhere", null);
+        String elsewhere = submit("{\"prompt\":\"work\",\"workstreamId\":\"ws-elsewhere\",\"targetBranch\":\""
+                + BRANCH + "\"}").path("jobId").asText();
+        assertFalse(elsewhere.isEmpty());
+        Assert.assertEquals(BRANCH, store.getJobRecord(elsewhere).event().getTargetBranch());
+        Assert.assertEquals(REPO, store.getJobRecord(elsewhere).repoUrl());
+
+        JsonNode refused = submit(body(WORKSTREAM_ID));
+        Assert.assertEquals(refused.toString(), "collision", refused.path("refusal").asText());
+        assertTrue(refused.path("reason").asText().contains(elsewhere));
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * A job recorded for another branch does not block, even on a workstream
+     * whose own branch is the one asked for: each in-flight job is judged by
+     * the branch recorded for it.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void recordedOtherBranchDoesNotBlock() throws IOException {
+        register("ws-twin", REPO, BRANCH, null);
+        store.recordJobSubmitted("job-twin-other", "ws-twin", "other branch work", null, null,
+                Instant.now(), "feature/elsewhere", REPO);
+        JsonNode accepted = submit(body(WORKSTREAM_ID));
+        assertTrue(accepted.toString(), accepted.hasNonNull("jobId"));
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
      * A job accepted long ago and never started (reported as {@code LOST})
      * and a running job that has stopped heartbeating (reported as
      * {@code UNRESPONSIVE}) still block: either can still take the branch.
@@ -308,7 +348,7 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     @Test(timeout = 30000)
     public void lostAndUnresponsiveJobsStillBlock() throws IOException {
         Instant longAgo = Instant.now().minusSeconds(48 * 3600);
-        store.recordJobSubmitted("job-lost", WORKSTREAM_ID, "lost work", null, null, longAgo);
+        store.recordJobSubmitted("job-lost", WORKSTREAM_ID, "lost work", null, null, longAgo, null, null);
         JsonNode refused = submit(body(WORKSTREAM_ID));
         assertEquals("collision", refused.path("refusal").asText());
         assertTrue(refused.path("reason").asText().contains("job-lost"));

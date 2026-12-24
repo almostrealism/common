@@ -111,13 +111,15 @@ public final class JobLifecycleRecorder {
      * @param submittedBy    the submitter identity, or {@code null} when unknown
      * @param requiredLabels the node-routing labels the job was submitted with
      * @param submittedAt    the moment the controller accepted the job
+     * @param targetBranch   the branch the job commits to, or {@code null} when not known
+     * @param repoUrl        the repository the job checks out, or {@code null} when not known
      */
     public void recordSubmitted(String jobId, String workstreamId, String description,
                                 String submittedBy, Map<String, String> requiredLabels,
-                                Instant submittedAt) {
+                                Instant submittedAt, String targetBranch, String repoUrl) {
         if (statsStore == null) return;
         statsStore.recordJobSubmitted(jobId, workstreamId, description, submittedBy,
-                requiredLabels, submittedAt);
+                requiredLabels, submittedAt, targetBranch, repoUrl);
     }
 
     /**

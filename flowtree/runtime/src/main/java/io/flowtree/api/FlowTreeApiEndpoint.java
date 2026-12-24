@@ -1050,10 +1050,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             String reason = "Branch " + targetBranch + " of " + bodyRepoUrl
                 + " is covered as a dependent repo of workstream " + workstreamId;
             log("Skipping job submission — " + reason);
-            String json = "{\"ok\":true,\"skipped\":true,\"matchedAsDependentRepo\":true,"
-                + "\"workstreamId\":\"" + JsonFieldExtractor.escapeJson(workstreamId) + "\","
-                + "\"reason\":\"" + JsonFieldExtractor.escapeJson(reason) + "\"}";
-            return newFixedLengthResponse(Response.Status.OK, "application/json", json);
+            return skippedResponse(reason, ",\"matchedAsDependentRepo\":true,\"workstreamId\":\""
+                + JsonFieldExtractor.escapeJson(workstreamId) + "\"");
         }
 
         // Validate git identity before submitting - commits will fail without it.
@@ -1082,10 +1080,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfter)) {
                     log("Skipping job submission — newer job exists on workstream "
                         + workstreamId + " (startedAfter=" + startedAfter + ")");
-                    String json = "{\"ok\":true,\"skipped\":true,"
-                        + "\"reason\":\"Newer job exists on this workstream\"}";
-                    return newFixedLengthResponse(Response.Status.OK,
-                            "application/json", json);
+                    return skippedResponse("Newer job exists on this workstream", "");
                 }
             } catch (NumberFormatException e) {
                 log("Invalid startedAfter value: " + startedAfterStr);
@@ -1107,7 +1102,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                     JsonFieldExtractor.extractBoolean(body, "concurrentOnBranch"));
             if (refusal != null) {
                 log("Refused job submission on workstream " + workstreamId + ": " + refusal.reason());
-                return newFixedLengthResponse(Response.Status.OK, "application/json", refusal.toJson());
+                return skippedResponse(refusal.reason(), refusal.responseFields());
             }
         }
 
@@ -1120,9 +1115,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 triggerCommit, JsonFieldExtractor.extractString(body, "description"), byPerson);
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
-            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
-                + "\"settled\":" + remediationSkip.settled() + ",\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
-                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip) + "}");
+            return skippedResponse(remediationSkip.reason(), ",\"settled\":" + remediationSkip.settled()
+                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip));
         }
 
         String repoUrl = bodyRepoUrl;
@@ -1257,7 +1251,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         jobLifecycleRecorder.recordSubmitted(factory.getTaskId(), workstreamId,
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
-                requiredLabels, Instant.now());
+                requiredLabels, Instant.now(), factory.getTargetBranch(), factory.getRepoUrl());
         remediationGuard.dispatched(factory.getTaskId(), workstreamId,
                 admission.reportedOn(JsonFieldExtractor.extractString(body, "reportedCommit")));
         // Persist for restart recovery; cleared at the terminal choke point.
@@ -1444,6 +1438,20 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     private Response errorResponse(String message) {
         return badRequest.respond(message);
+    }
+
+    /**
+     * Creates the response every submit-time guard gives a submission it
+     * declines without error: {@code ok} and {@code skipped}, the reason, and
+     * whatever fields the guard adds.
+     *
+     * @param reason the reason the submission was not queued
+     * @param fields the guard's own JSON fields, each with its leading comma; empty for none
+     * @return the response
+     */
+    private Response skippedResponse(String reason, String fields) {
+        return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
+                + "\"reason\":\"" + JsonFieldExtractor.escapeJson(reason) + "\"" + fields + "}");
     }
 
     /**

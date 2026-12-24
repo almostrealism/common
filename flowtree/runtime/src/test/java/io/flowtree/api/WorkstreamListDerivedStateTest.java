@@ -72,16 +72,16 @@ public class WorkstreamListDerivedStateTest extends TestSuiteBase {
 
 		Instant now = Instant.now();
 		store.recordJobSubmitted("job-lost", "ws-lost", "job", "submitter", null,
-				now.minus(PendingJob.DEFAULT_LOST_THRESHOLD).minus(Duration.ofMinutes(5)));
+				now.minus(PendingJob.DEFAULT_LOST_THRESHOLD).minus(Duration.ofMinutes(5)), null, null);
 		store.recordJobSubmitted("job-queued", "ws-queued", "job", "submitter", null,
-				now.minus(Duration.ofMinutes(5)));
+				now.minus(Duration.ofMinutes(5)), null, null);
 		store.recordJobStarted("job-silent", "ws-silent", "job",
 				now.minus(StatsQueryHandler.DEFAULT_SILENT_THRESHOLD).minus(Duration.ofMinutes(5)));
 		store.recordJobStarted("job-running", "ws-running", "job",
 				now.minus(Duration.ofMinutes(1)));
 		Instant longAgo = now.minus(PendingJob.DEFAULT_LOST_THRESHOLD)
 				.minus(StatsQueryHandler.DEFAULT_SILENT_THRESHOLD).minus(Duration.ofHours(1));
-		store.recordJobSubmitted("job-done", "ws-done", "job", "submitter", null, longAgo);
+		store.recordJobSubmitted("job-done", "ws-done", "job", "submitter", null, longAgo, null, null);
 		store.recordJobStarted("job-done", "ws-done", "job", longAgo.plusSeconds(10));
 		store.recordJobCompleted("ws-done", JobCompletionEvent.success("job-done", "job"));
 

@@ -826,7 +826,7 @@ public class SlackListener implements ConsoleFeatures {
                     if (job != null) {
                         Workstream ws = workstreamFor(subcommand, channelId, workspaceId, responder);
                         if (ws != null) {
-                            standardJobs.submit(job, ws, args, submissionPath, notifier.getStatsStore(),
+                            standardJobs.submit(job, ws, args, submissionPath,
                                     resolveNotifier(ws.getWorkspaceId()), responder);
                         }
                         break;

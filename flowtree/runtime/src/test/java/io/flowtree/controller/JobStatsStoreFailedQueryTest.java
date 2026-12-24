@@ -65,7 +65,7 @@ public class JobStatsStoreFailedQueryTest extends TestSuiteBase {
     public void closedStoreReportsTheQueryAsFailed() {
         store = new JobStatsStore(path);
         store.initialize();
-        store.recordJobSubmitted("job-1", "ws-1", "work", null, null, Instant.now());
+        store.recordJobSubmitted("job-1", "ws-1", "work", null, null, Instant.now(), null, null);
         store.close();
 
         assertUnavailable(() -> store.getPendingJobs("ws-1"));

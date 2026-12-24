@@ -59,7 +59,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
             Map<String, String> labels = new LinkedHashMap<>();
             labels.put("platform", "macos");
             store.recordJobSubmitted("job-1", "ws-1", "do the thing",
-                    "operator@example", labels, submittedAt);
+                    "operator@example", labels, submittedAt, null, null);
 
             Assert.assertTrue("a submitted-only job is not active",
                     store.getActiveJobs("ws-1").isEmpty());
@@ -77,6 +77,36 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         }
     }
 
+    /**
+     * The branch and repository a job was submitted for are recorded with its
+     * {@code SUBMITTED} row, survive its start, and are kept when its
+     * completion event names no branch.
+     */
+    @Test(timeout = 30000)
+    public void submittedTargetIsRecordedAndKept() throws Exception {
+        File dir = Files.createTempDirectory("lifecycle-target").toFile();
+        dir.deleteOnExit();
+        JobStatsStore store = newStore(dir);
+        try {
+            String repo = "https://github.com/example-org/example-repo.git";
+            Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
+            store.recordJobSubmitted("job-1", "ws-1", "do the thing", null, null, submittedAt,
+                    "feature/target", repo);
+            Assert.assertEquals("feature/target", store.getJobRecord("job-1").event().getTargetBranch());
+            Assert.assertEquals(repo, store.getJobRecord("job-1").repoUrl());
+
+            store.recordJobStarted("job-1", "ws-1", "do the thing", "node-1", submittedAt.plusSeconds(5));
+            Assert.assertEquals("feature/target", store.getJobRecord("job-1").event().getTargetBranch());
+
+            store.recordJobCompleted("ws-1", JobCompletionEvent.success("job-1", "do the thing"));
+            Assert.assertEquals("a completion naming no branch keeps the submitted one",
+                    "feature/target", store.getJobRecord("job-1").event().getTargetBranch());
+            Assert.assertEquals(repo, store.getJobRecord("job-1").repoUrl());
+        } finally {
+            store.close();
+        }
+    }
+
     /** SUBMITTED → STARTED moves the job from the pending list to the active list, recording node. */
     @Test(timeout = 30000)
     public void startedJobTransitionsOutOfPending() throws Exception {
@@ -87,7 +117,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
             Instant startedAt = submittedAt.plusSeconds(90);
             store.recordJobSubmitted("job-1", "ws-1", "do the thing",
-                    null, null, submittedAt);
+                    null, null, submittedAt, null, null);
             store.recordJobStarted("job-1", "ws-1", "do the thing", "halo (10.0.0.2)", startedAt);
 
             Assert.assertTrue("a started job is no longer pending",
@@ -115,7 +145,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
             Instant firstStart = submittedAt.plusSeconds(90);
             Instant secondStart = submittedAt.plusSeconds(600);
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-1", "ws-1", "job", "node-a", firstStart);
             store.recordJobStarted("job-1", "ws-1", "job", "node-b", secondStart);
 
@@ -134,7 +164,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt, null, null);
             store.recordJobStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
             store.recordJobCompleted("ws-1",
                     JobCompletionEvent.success("job-1", "job"));
@@ -161,7 +191,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordHeartbeat("job-1", submittedAt.plusSeconds(30), "worker (10.0.0.9)");
             store.recordJobStarted("job-1", "ws-1", "job", null, submittedAt.plusSeconds(60));
 
@@ -204,7 +234,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordPhase("job-1", "primary");
 
             Assert.assertTrue("a phase update promotes the row out of pending",
@@ -232,7 +262,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
             Instant beatAt = submittedAt.plusSeconds(45);
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordHeartbeat("job-1", beatAt, "worker (10.0.0.4)");
 
             Assert.assertTrue("a heartbeat promotes the row out of pending",
@@ -262,7 +292,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
             Instant startedAt = submittedAt.plusSeconds(60);
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-1", "ws-1", "job", "node-a", startedAt);
             store.recordHeartbeat("job-1", submittedAt.plusSeconds(600), null);
 
@@ -285,7 +315,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
             store.recordJobCompleted("ws-1", JobCompletionEvent.success("job-1", "job"));
 
@@ -316,7 +346,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
 
         JobStatsStore first = newStore(dir);
         Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-        first.recordJobSubmitted("job-blk", "ws-1", "do the thing", null, null, submittedAt);
+        first.recordJobSubmitted("job-blk", "ws-1", "do the thing", null, null, submittedAt, null, null);
         first.recordJobStarted("job-blk", "ws-1", "do the thing", "node-a", submittedAt.plusSeconds(60));
         first.recordJobCompleted("ws-1", CodingAgentJobEvent.blocked("job-blk", "do the thing",
                 new BlockReport(BlockReport.MISSING_RESOURCE, "model file absent", true)));
@@ -416,7 +446,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
 
         JobStatsStore first = newStore(dir);
         Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-        first.recordJobSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt);
+        first.recordJobSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt, null, null);
         first.close();
 
         JobStatsStore second = newStore(dir);
@@ -442,7 +472,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(600));
             store.recordJobStarted("job-2", "ws-1", "job", submittedAt.plusSeconds(60));
 
@@ -473,7 +503,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt, null, null);
 
             JobRecord submitted = store.getJobRecord("job-1");
             Assert.assertNotNull("a submitted job has a record", submitted);
@@ -522,13 +552,13 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant base = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-done", "ws-1", "job", "submitter", null, base);
+            store.recordJobSubmitted("job-done", "ws-1", "job", "submitter", null, base, null, null);
             store.recordJobStarted("job-done", "ws-1", "job", "node-a", base.plusSeconds(10));
             store.recordJobCompleted("ws-1", JobCompletionEvent.success("job-done", "job"));
             store.recordJobStarted("job-running", "ws-1", "job", "node-a", base.plusSeconds(7200));
             store.recordJobSubmitted("job-queued", "ws-1", "job", "submitter", null,
-                    base.plusSeconds(10800));
-            store.recordJobSubmitted("job-other", "ws-2", "job", "submitter", null, base);
+                    base.plusSeconds(10800), null, null);
+            store.recordJobSubmitted("job-other", "ws-2", "job", "submitter", null, base, null, null);
 
             List<JobRecord> records = store.getRecentJobRecords("ws-1", 10);
             Assert.assertEquals("only ws-1's three jobs are returned", 3, records.size());
@@ -573,8 +603,8 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-pending", "ws-1", "job", null, null, submittedAt);
-            store.recordJobSubmitted("job-running", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-pending", "ws-1", "job", null, null, submittedAt, null, null);
+            store.recordJobSubmitted("job-running", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-running", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
 
             Instant cancelledAt = submittedAt.plusSeconds(3600);
@@ -612,7 +642,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             assertTrue("a pending job cancels",
                     store.cancelIfInFlight("job-1", submittedAt.plusSeconds(120), "superseded"));
 
@@ -624,7 +654,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
                     store.getJob("job-1").getStartedAt());
 
             Instant realStart = submittedAt.plusSeconds(60);
-            store.recordJobSubmitted("job-2", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-2", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-2", "ws-1", "job", "node-a", realStart);
             assertTrue("a running job cancels",
                     store.cancelIfInFlight("job-2", submittedAt.plusSeconds(300), "superseded"));
@@ -650,7 +680,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
             store.recordJobCompleted("ws-1", JobCompletionEvent.success("job-1", "job"));
 
@@ -682,7 +712,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
         JobStatsStore store = newStore(dir);
         try {
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            store.recordJobSubmitted("job-cancelled", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-cancelled", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-cancelled", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
             assertTrue(store.cancelIfInFlight("job-cancelled", submittedAt.plusSeconds(3600),
                     "pull request #7 merged"));
@@ -698,7 +728,7 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
             Assert.assertEquals("the cancellation reason is kept", "pull request #7 merged",
                     store.getJob("job-cancelled").getErrorMessage());
 
-            store.recordJobSubmitted("job-running", "ws-1", "job", null, null, submittedAt);
+            store.recordJobSubmitted("job-running", "ws-1", "job", null, null, submittedAt, null, null);
             store.recordJobStarted("job-running", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
             Assert.assertTrue("a completion for an uncancelled job is recorded",
                     store.recordJobCompletedUnlessCancelled("ws-1",

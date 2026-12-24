@@ -71,7 +71,7 @@ public class StatsQueryHandlerTriggerReasonTest extends TestSuiteBase {
      */
     private static void seedReviewJob(JobStatsStore store, StatsQueryHandler handler,
                                       String jobId, String reason) {
-        store.recordJobSubmitted(jobId, "ws-1", jobId, "controller", null, T0.plus(Duration.ofHours(1)));
+        store.recordJobSubmitted(jobId, "ws-1", jobId, "controller", null, T0.plus(Duration.ofHours(1)), null, null);
         if (reason != null) handler.recordTriggerReason(jobId, reason);
         store.recordJobStarted(jobId, "ws-1", jobId, "node-a", T0.plus(Duration.ofHours(2)));
         store.recordPhase(jobId, "review");

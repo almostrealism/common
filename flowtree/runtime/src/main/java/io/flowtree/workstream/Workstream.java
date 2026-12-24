@@ -499,21 +499,6 @@ public class Workstream {
     }
 
     /**
-     * Determines whether this workstream's jobs commit to {@code branch} of
-     * {@code repoUrl}: the branch is this workstream's default branch, and the
-     * repository is its own or one of its {@link #getDependentRepos()
-     * dependent repositories}, which are checked out on the same branch.
-     *
-     * @param repoUrl the repository URL to test; may be {@code null}
-     * @param branch  the branch name to test; may be {@code null}
-     * @return {@code true} when a job on this workstream commits to that branch
-     */
-    public boolean commitsTo(String repoUrl, String branch) {
-        if (branch == null || !branch.equals(defaultBranch)) return false;
-        return matchesRepo(repoUrl) || dependsOnRepo(repoUrl);
-    }
-
-    /**
      * Sets the git repository URL for automatic checkout.
      *
      * @param repoUrl the git clone URL (e.g., "https://github.com/owner/repo.git")

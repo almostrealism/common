@@ -551,7 +551,7 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
     public void oldPendingJobBeyondHistoryWindowDefersOffer() throws IOException {
         JobStatsStore jobs = attachStore(new JobStatsStore(storePath()));
         Instant base = Instant.now().minusSeconds(3600);
-        jobs.recordJobSubmitted("job-old", WORKSTREAM, "old work", null, null, base);
+        jobs.recordJobSubmitted("job-old", WORKSTREAM, "old work", null, null, base, null, null);
         for (int i = 0; i < 110; i++) {
             String id = "job-" + i;
             jobs.recordJobStarted(id, WORKSTREAM, "work", base.plusSeconds(60 + i));
@@ -614,7 +614,7 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void jobKnownToStoreAndNotifierIsNamedOnce() throws IOException {
         JobStatsStore jobs = attachStore(new JobStatsStore(storePath()));
-        jobs.recordJobSubmitted("job-both", WORKSTREAM, "work", null, null, Instant.now().minusSeconds(60));
+        jobs.recordJobSubmitted("job-both", WORKSTREAM, "work", null, null, Instant.now().minusSeconds(60), null, null);
         registry.primary().onJobSubmitted(WORKSTREAM,
                 new JobCompletionEvent("job-both", JobCompletionEvent.Status.SUBMITTED, "work"));
 
@@ -630,7 +630,7 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void jobStartingBetweenStoreQueriesIsNamedOnce() throws IOException {
         JobStatsStore jobs = attachStore(new StartsAfterPendingQuery(storePath()));
-        jobs.recordJobSubmitted("job-moving", WORKSTREAM, "work", null, null, Instant.now().minusSeconds(60));
+        jobs.recordJobSubmitted("job-moving", WORKSTREAM, "work", null, null, Instant.now().minusSeconds(60), null, null);
 
         MergeArchiveOffer offer = deliverClosed("d-moving", true).archiveOffer();
 

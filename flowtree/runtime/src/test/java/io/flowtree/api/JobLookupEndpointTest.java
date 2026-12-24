@@ -86,7 +86,7 @@ public class JobLookupEndpointTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void pendingJobIsFoundAsSubmitted() throws Exception {
         Instant submitted = Instant.now().minus(Duration.ofMinutes(5));
-        store.recordJobSubmitted("pending", "ws-1", "queued work", "someone", null, submitted);
+        store.recordJobSubmitted("pending", "ws-1", "queued work", "someone", null, submitted, null, null);
 
         JsonNode job = get("/api/jobs/pending");
         assertEquals("pending", job.get("jobId").asText());
@@ -102,7 +102,7 @@ public class JobLookupEndpointTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void longPendingJobIsLost() throws Exception {
         Instant submitted = Instant.now().minus(PendingJob.DEFAULT_LOST_THRESHOLD).minus(Duration.ofMinutes(1));
-        store.recordJobSubmitted("lost", "ws-1", "dropped work", "someone", null, submitted);
+        store.recordJobSubmitted("lost", "ws-1", "dropped work", "someone", null, submitted, null, null);
 
         JsonNode job = get("/api/jobs/lost");
         assertEquals("SUBMITTED", job.get("status").asText());
@@ -118,7 +118,7 @@ public class JobLookupEndpointTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void runningJobStateFollowsItsHeartbeat() throws Exception {
         Instant now = Instant.now();
-        store.recordJobSubmitted("live", "ws-1", "work", "someone", null, now.minus(Duration.ofMinutes(2)));
+        store.recordJobSubmitted("live", "ws-1", "work", "someone", null, now.minus(Duration.ofMinutes(2)), null, null);
         store.recordJobStarted("live", "ws-1", "work", now.minus(Duration.ofMinutes(1)));
         store.recordJobStarted("silent", "ws-2", "work", now.minus(Duration.ofHours(1)));
 
@@ -154,7 +154,7 @@ public class JobLookupEndpointTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void cancelledBeforeStartExposesNoStartedAt() throws Exception {
         Instant submitted = Instant.now().minus(Duration.ofMinutes(5));
-        store.recordJobSubmitted("scrapped", "ws-1", "queued work", "someone", null, submitted);
+        store.recordJobSubmitted("scrapped", "ws-1", "queued work", "someone", null, submitted, null, null);
         assertTrue(store.cancelIfInFlight("scrapped", Instant.now(), "superseded"));
 
         JsonNode job = get("/api/jobs/scrapped");
@@ -180,7 +180,7 @@ public class JobLookupEndpointTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void workstreamListingsHoldOnlyItsOwnJobs() throws Exception {
         Instant now = Instant.now();
-        store.recordJobSubmitted("queued", "ws-1", "queued work", "someone", null, now.minus(Duration.ofMinutes(1)));
+        store.recordJobSubmitted("queued", "ws-1", "queued work", "someone", null, now.minus(Duration.ofMinutes(1)), null, null);
         store.recordJobStarted("running", "ws-1", "work", now.minus(Duration.ofMinutes(1)));
         store.recordJobStarted("elsewhere", "ws-2", "work", now.minus(Duration.ofMinutes(1)));
 

@@ -17,9 +17,13 @@
 package io.flowtree.api;
 
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStateUnavailableException;
+import io.flowtree.controller.JobStatsStore;
 import io.flowtree.git.RepositoryUrl;
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
+import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -27,7 +31,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Admits at most one job in flight per repository branch, atomically, on the
@@ -35,39 +38,39 @@ import java.util.Objects;
  *
  * <p>Two jobs on one branch race to push it, so a coding-agent submission is
  * refused while any job that commits to the same branch is active or pending.
- * "The same branch" is the same branch of the same repository, whichever
- * workstream holds it: the target workstream itself, another workstream whose
- * own branch it is, or a workstream that checks the repository out as a
- * dependent repository on that branch. A job that has gone quiet
- * ({@code UNRESPONSIVE}) or was never picked up ({@code LOST}) still counts:
- * either can still take the branch.</p>
+ * Every job, in flight or being submitted, is described by one
+ * {@link Target}: its workstream, the repositories it checks out and the
+ * branch it commits to. An in-flight job's target is the repository and branch
+ * the controller recorded when it accepted the job, so a job submitted to an
+ * explicit branch is matched by that branch whichever workstream it runs on;
+ * a job with no recorded target (one queued before targets were recorded, or
+ * not through this path) is taken to work its workstream's own repository and
+ * branch. Two targets share a branch when {@link Target#overlaps} says so, and
+ * that one predicate decides both a held reservation and a job in flight. A job
+ * that has gone quiet ({@code UNRESPONSIVE}) or was never picked up
+ * ({@code LOST}) still counts: either can still take the branch.</p>
  *
  * <p>Atomicity comes from a reservation. A submission {@link #claim() claims}
  * the gate for the whole of its handling and {@link Claim#reserve reserves}
  * its branch under the gate's lock: the in-flight check and the reservation
  * are one step, and a reservation blocks every later claim on the branch
  * until the submission's handling ends — by which time an accepted job's
- * {@code SUBMITTED} row exists and blocks in its place. Every source that
- * submits through {@code POST /api/submit} or its in-process form reaches this
- * gate: a tool or CI, a schedule, a person's {@code /flowtree} command, and
- * the controller's own re-runs. Two paths queue a job without it: a person's
- * message in a workstream channel ({@code SlackListener}) and a
- * completion-listener wake-up ({@code CompletionListenerFanout}). Their jobs
- * are still recorded in flight, so the gate refuses submissions behind them,
- * but neither path is refused itself: either can start a second job beside one
- * already in flight. Routing both through this gate, with a refusal reported
- * to the person or deferred for a wake-up, is tracked as separate work.</p>
+ * {@code SUBMITTED} row, with its target, exists and blocks in its place. Every
+ * source that submits through {@code POST /api/submit} or its in-process form
+ * reaches this gate: a tool or CI, a schedule, a person's {@code /flowtree}
+ * command, and the controller's own re-runs. A person's message in a
+ * workstream channel ({@code SlackListener}) and a completion-listener wake-up
+ * ({@code CompletionListenerFanout}) queue their jobs without this path: their
+ * jobs are recorded in flight and block submissions behind them, but those two
+ * paths are not refused themselves.</p>
  *
- * <p>The one way past it is the submission's own {@code concurrentOnBranch}
- * choice, the explicit decision to run beside the job in flight. When the job
- * record cannot be read the submission is refused: whether a job is in flight
- * is then unknown, and unknown is not "none".</p>
- *
- * <p>A follow-up a running job submits for its own branch is refused like any
- * other while that job is still in flight. In particular, a
- * {@code deduplicationMode=spawn} job posts its deduplication follow-up before
- * it finishes, so that follow-up is refused; deferring the submission to the
- * parent's terminal event is tracked as separate work.</p>
+ * <p>The one way past the gate is the submission's own
+ * {@code concurrentOnBranch} choice, the explicit decision to run beside the job
+ * in flight. When the job record cannot be read the submission is refused:
+ * whether a job is in flight is then unknown, and unknown is not "none". A
+ * follow-up a running job submits for its own branch is refused like any other
+ * while that job is still in flight; this includes the deduplication follow-up
+ * a {@code deduplicationMode=spawn} job posts before it finishes.</p>
  *
  * @see FlowTreeApiEndpoint
  */
@@ -110,9 +113,9 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     private synchronized Refusal decide(Claim claim) {
         if (!claim.concurrentOnBranch) {
             for (Claim other : reserved) {
-                if (other.overlaps(claim)) {
+                if (other.target.overlaps(claim.target)) {
                     return new Refusal(claim.describe() + " another submission for the same branch (workstream "
-                            + other.workstream.getWorkstreamId() + ") is being accepted at this moment.", List.of());
+                            + other.target.workstreamId() + ") is being accepted at this moment.", List.of());
                 }
             }
             Refusal refusal = blockingJobs(claim);
@@ -123,21 +126,24 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     }
 
     /**
-     * Finds the jobs in flight on every workstream that commits to the claim's branch.
+     * Finds the jobs in flight, on any registered workstream, whose target
+     * shares the claim's branch.
      *
      * @param claim the claim
      * @return the refusal naming them, or {@code null} when none is in flight
      */
     private Refusal blockingJobs(Claim claim) {
-        Map<String, Workstream> sharing = new LinkedHashMap<>();
-        sharing.put(claim.workstream.getWorkstreamId(), claim.workstream);
-        for (Workstream other : notifiers.allWorkstreams().values()) {
-            if (claim.isCommittedToBy(other)) sharing.putIfAbsent(other.getWorkstreamId(), other);
-        }
+        Map<String, Workstream> workstreams = new LinkedHashMap<>(notifiers.allWorkstreams());
+        workstreams.putIfAbsent(claim.target.workstreamId(), claim.workstream);
         List<BlockingJob> blocking = new ArrayList<>();
-        for (String workstreamId : sharing.keySet()) {
+        for (Workstream workstream : workstreams.values()) {
+            String workstreamId = workstream.getWorkstreamId();
             try {
-                notifiers.getInFlightJobIds(workstreamId).forEach(job -> blocking.add(new BlockingJob(job, workstreamId)));
+                for (String jobId : notifiers.getInFlightJobIds(workstreamId)) {
+                    if (targetOf(jobId, workstream).overlaps(claim.target)) {
+                        blocking.add(new BlockingJob(jobId, workstreamId));
+                    }
+                }
             } catch (JobStateUnavailableException e) {
                 warn("Refusing a submission: job state of workstreamId=" + workstreamId
                         + " is unknown: " + e.getMessage());
@@ -159,18 +165,84 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     }
 
     /**
+     * Returns the target of a job in flight on {@code workstream}: the
+     * repository and branch recorded for it when the controller accepted it,
+     * or, for a job held only in memory, the branch its event names.
+     *
+     * @param jobId      the job
+     * @param workstream the workstream it runs on
+     * @return the job's target
+     */
+    private Target targetOf(String jobId, Workstream workstream) {
+        SlackNotifier owner = notifiers.notifierFor(workstream.getWorkstreamId());
+        JobStatsStore store = owner == null ? null : owner.getStatsStore();
+        JobRecord recorded = store == null ? null : store.getJobRecord(jobId);
+        if (recorded != null) {
+            return Target.of(workstream, recorded.repoUrl(), recorded.event().getTargetBranch());
+        }
+        JobCompletionEvent event = notifiers.findRecentJob(jobId);
+        return Target.of(workstream, null, event == null ? null : event.getTargetBranch());
+    }
+
+    /**
+     * What one job commits to: the workstream it runs on, the repositories it
+     * checks out (its own and the workstream's dependent repositories, which
+     * are checked out on the same branch) and the branch.
+     *
+     * @param workstreamId the workstream the job runs on
+     * @param repositories the repositories the job checks out
+     * @param branch       the branch it commits to; {@code null} when unknown
+     */
+    record Target(String workstreamId, List<RepositoryUrl> repositories, String branch) {
+
+        /**
+         * Describes a job on {@code workstream}, defaulting what the job does
+         * not name to the workstream's own repository and branch.
+         *
+         * @param workstream the workstream the job runs on
+         * @param repoUrl    the repository the job names, or {@code null}
+         * @param branch     the branch the job names, or {@code null} or empty
+         * @return the target
+         */
+        static Target of(Workstream workstream, String repoUrl, String branch) {
+            List<RepositoryUrl> repositories = new ArrayList<>();
+            repositories.add(new RepositoryUrl(repoUrl != null ? repoUrl : workstream.getRepoUrl()));
+            if (workstream.getDependentRepos() != null) {
+                workstream.getDependentRepos().forEach(url -> repositories.add(new RepositoryUrl(url)));
+            }
+            return new Target(workstream.getWorkstreamId(), repositories,
+                    branch != null && !branch.isEmpty() ? branch : workstream.getDefaultBranch());
+        }
+
+        /**
+         * Returns whether two jobs share a branch: they run on the same
+         * workstream, or they commit to the same branch of a repository both
+         * check out.
+         *
+         * @param other the other job's target
+         * @return {@code true} when the two jobs would share a branch
+         */
+        boolean overlaps(Target other) {
+            if (workstreamId.equals(other.workstreamId)) return true;
+            if (branch == null || !branch.equals(other.branch)) return false;
+            for (RepositoryUrl mine : repositories) {
+                for (RepositoryUrl theirs : other.repositories) {
+                    if (mine.isSameRepository(theirs)) return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
      * One submission's hold on the gate, from the start of its handling to the
      * end. A claim reserves at most one branch.
      */
     public final class Claim implements AutoCloseable {
         /** The workstream the submission resolved to; {@code null} until reserved. */
         private Workstream workstream;
-        /** The repository the job checks out. */
-        private RepositoryUrl repository;
-        /** The repositories checked out beside it on the same branch. */
-        private List<RepositoryUrl> dependents = List.of();
-        /** The branch the job commits to. */
-        private String branch;
+        /** What the submitted job commits to; {@code null} until reserved. */
+        private Target target;
         /** Whether the submission chose to run beside a job in flight. */
         private boolean concurrentOnBranch;
 
@@ -195,66 +267,19 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
                                boolean concurrentOnBranch) {
             if (this.workstream != null) throw new IllegalStateException("a claim reserves one branch");
             this.workstream = workstream;
-            this.repository = new RepositoryUrl(repoUrl != null ? repoUrl : workstream.getRepoUrl());
-            List<RepositoryUrl> dependentUrls = new ArrayList<>();
-            if (workstream.getDependentRepos() != null) {
-                workstream.getDependentRepos().forEach(url -> dependentUrls.add(new RepositoryUrl(url)));
-            }
-            this.dependents = dependentUrls;
-            this.branch = targetBranch != null ? targetBranch : workstream.getDefaultBranch();
+            this.target = Target.of(workstream, repoUrl, targetBranch);
             this.concurrentOnBranch = concurrentOnBranch;
             Refusal refusal = decide(this);
             if (refusal != null) this.workstream = null;
             return refusal;
         }
 
-        /**
-         * Returns whether {@code other} commits to a repository this claim's
-         * job checks out, on this claim's branch.
-         *
-         * @param other a registered workstream
-         * @return {@code true} when the two jobs would share a branch
-         */
-        private boolean isCommittedToBy(Workstream other) {
-            // TODO(review): commitsTo checks only other's default branch; its in-flight job on an explicit targetBranch equal to this branch is not seen.
-            if (branch == null) return false;
-            if (other.commitsTo(repository.toString(), branch)) return true;
-            for (RepositoryUrl dependent : dependents) {
-                if (other.commitsTo(dependent.toString(), branch)) return true;
-            }
-            return false;
-        }
-
-        /**
-         * Returns whether this held reservation covers any branch {@code claim}
-         * asks for.
-         *
-         * @param claim the claim asking
-         * @return {@code true} when the two would share a branch
-         */
-        private boolean overlaps(Claim claim) {
-            if (workstream.getWorkstreamId().equals(claim.workstream.getWorkstreamId())) return true;
-            if (!Objects.equals(branch, claim.branch) || branch == null) return false;
-            for (RepositoryUrl mine : repositories()) {
-                for (RepositoryUrl theirs : claim.repositories()) {
-                    if (mine.isSameRepository(theirs)) return true;
-                }
-            }
-            return false;
-        }
-
-        /** Returns every repository this claim's job checks out on its branch. */
-        private List<RepositoryUrl> repositories() {
-            List<RepositoryUrl> all = new ArrayList<>(dependents);
-            all.add(0, repository);
-            return all;
-        }
-
         /** Opens a refusal message with the branch and workstream asked for. */
         private String describe() {
-            return "Submission refused: branch " + branch
-                    + (repository.getSlug() == null ? "" : " of " + repository.getSlug())
-                    + " (workstream " + workstream.getWorkstreamId() + ") is taken:";
+            String slug = target.repositories().get(0).getSlug();
+            return "Submission refused: branch " + target.branch()
+                    + (slug == null ? "" : " of " + slug)
+                    + " (workstream " + target.workstreamId() + ") is taken:";
         }
 
         /** Releases the reservation, if this claim made one. */
@@ -286,21 +311,21 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     public record Refusal(String reason, List<BlockingJob> blockingJobs) {
 
         /**
-         * Returns the submission response for the refusal: a skip, as every
-         * other submit-time guard answers, marked {@code refusal: "collision"}.
+         * Returns the fields the refusal adds to the submission's skip
+         * response: {@code refusal: "collision"} and the blocking jobs, each
+         * with its leading comma.
          *
-         * @return the JSON body
+         * @return the JSON fields
          */
-        public String toJson() {
-            StringBuilder json = new StringBuilder("{\"ok\":true,\"skipped\":true,\"refusal\":\"collision\","
-                    + "\"reason\":\"").append(JsonFieldExtractor.escapeJson(reason)).append("\",\"blockingJobs\":[");
+        public String responseFields() {
+            StringBuilder json = new StringBuilder(",\"refusal\":\"collision\",\"blockingJobs\":[");
             for (int i = 0; i < blockingJobs.size(); i++) {
                 if (i > 0) json.append(',');
                 json.append("{\"jobId\":\"").append(JsonFieldExtractor.escapeJson(blockingJobs.get(i).jobId()))
                         .append("\",\"workstreamId\":\"")
                         .append(JsonFieldExtractor.escapeJson(blockingJobs.get(i).workstreamId())).append("\"}");
             }
-            return json.append("]}").toString();
+            return json.append(']').toString();
         }
     }
 }

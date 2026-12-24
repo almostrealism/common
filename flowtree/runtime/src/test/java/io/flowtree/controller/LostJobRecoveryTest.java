@@ -86,7 +86,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-lost", "ws-1", "implement the thing",
-				"alice", null, now.minus(Duration.ofMinutes(240)));
+				"alice", null, now.minus(Duration.ofMinutes(240)), null, null);
 
 		LostJobRecovery scanner = newScanner(store, false);
 
@@ -108,7 +108,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-fresh", "ws-1", "just submitted",
-				"alice", null, now.minus(Duration.ofMinutes(5)));
+				"alice", null, now.minus(Duration.ofMinutes(5)), null, null);
 
 		LostJobRecovery scanner = newScanner(store, true);
 
@@ -123,7 +123,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore queuedStore = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		queuedStore.recordJobSubmitted("job-queued", "ws-1", "waiting for a worker",
-				"alice", null, now.minus(Duration.ofMinutes(240)));
+				"alice", null, now.minus(Duration.ofMinutes(240)), null, null);
 		newScanner(queuedStore, true).scanOnce(now);
 		Assert.assertTrue("queued-locally message explains the missing worker",
 				alerts.get(0).contains("still queued on the controller"));
@@ -131,7 +131,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		alerts.clear();
 		JobStatsStore relayedStore = newStore();
 		relayedStore.recordJobSubmitted("job-relayed", "ws-1", "handed to a peer",
-				"alice", null, now.minus(Duration.ofMinutes(240)));
+				"alice", null, now.minus(Duration.ofMinutes(240)), null, null);
 		newScanner(relayedStore, false).scanOnce(now);
 		Assert.assertTrue("relayed message warns against a duplicate run",
 				alerts.get(0).contains("handed to a peer"));
@@ -146,7 +146,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-retry", "ws-1", "alert sink down",
-				"alice", null, now.minus(Duration.ofMinutes(240)));
+				"alice", null, now.minus(Duration.ofMinutes(240)), null, null);
 
 		boolean[] sinkUp = {false};
 		LostJobRecovery scanner = new LostJobRecovery(store, null,
@@ -177,9 +177,9 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-bad", "ws-1", "probe throws",
-				"alice", null, now.minus(Duration.ofMinutes(300)));
+				"alice", null, now.minus(Duration.ofMinutes(300)), null, null);
 		store.recordJobSubmitted("job-good", "ws-2", "probe fine",
-				"alice", null, now.minus(Duration.ofMinutes(240)));
+				"alice", null, now.minus(Duration.ofMinutes(240)), null, null);
 
 		LostJobRecovery scanner = new LostJobRecovery(store,
 				(ws, msg) -> { noticeWorkstreams.add(ws); notices.add(msg); },
@@ -205,7 +205,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-delayed", "ws-1", "delaySeconds=7200",
-				"alice", null, now.minus(Duration.ofMinutes(240)));
+				"alice", null, now.minus(Duration.ofMinutes(240)), null, null);
 
 		boolean[] deferred = {true};
 		LostJobRecovery scanner = new LostJobRecovery(store,
@@ -237,7 +237,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-waiting", "ws-1", "pool still busy",
-				"alice", null, now.minus(Duration.ofHours(3).minusMinutes(1)));
+				"alice", null, now.minus(Duration.ofHours(3).minusMinutes(1)), null, null);
 
 		LostJobRecovery scanner = newScanner(store, true);
 		Assert.assertEquals("the default threshold is three hours",
@@ -246,7 +246,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 				scanner.scanOnce(now).isEmpty());
 
 		store.recordJobSubmitted("job-dropped", "ws-2", "no worker ever came",
-				"alice", null, now.minus(Duration.ofHours(3).plusMinutes(1)));
+				"alice", null, now.minus(Duration.ofHours(3).plusMinutes(1)), null, null);
 		Assert.assertEquals("a job past three hours is escalated",
 				List.of("job-dropped"), scanner.scanOnce(now));
 	}
@@ -278,7 +278,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 	private static void submitBurst(JobStatsStore store, String prefix, int count, Instant submittedAt) {
 		for (int i = 0; i < count; i++) {
 			store.recordJobSubmitted(prefix + "-" + i, "ws-burst", "burst job " + i,
-					"cadence", JobCustodyTest.LINUX, submittedAt);
+					"cadence", JobCustodyTest.LINUX, submittedAt, null, null);
 		}
 	}
 
@@ -355,9 +355,9 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-relayed", "ws-1", "relayed", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)));
+				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)), null, null);
 		store.recordJobSubmitted("job-between", "ws-2", "between queues", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)));
+				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)), null, null);
 
 		NodeGroup group = JobCustodyTest.newGroup();
 		try {
@@ -390,9 +390,9 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-kept", "ws-1", "still with a worker", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofHours(6)));
+				JobCustodyTest.LINUX, now.minus(Duration.ofHours(6)), null, null);
 		store.recordJobSubmitted("job-gone", "ws-2", "not re-dispatched", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(30)));
+				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(30)), null, null);
 
 		NodeGroup restarted = JobCustodyTest.newGroup();
 		try {

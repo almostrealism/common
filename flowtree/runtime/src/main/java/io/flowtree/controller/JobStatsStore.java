@@ -170,11 +170,17 @@ public class JobStatsStore extends ControllerDatabase {
      * @param requiredLabels the node-routing labels the job was submitted with;
      *                       serialized compactly, or {@code null}/empty
      * @param submittedAt    the moment the controller accepted the job
+     * @param targetBranch   the branch the job commits to, or {@code null} when
+     *                       not known; recorded from submission on so a job
+     *                       still in flight can be matched by its own branch
+     * @param repoUrl        the repository the job checks out, or {@code null}
+     *                       when not known; recorded for the same reason
      */
     public synchronized void recordJobSubmitted(String jobId, String workstreamId,
                                                 String description, String submittedBy,
                                                 Map<String, String> requiredLabels,
-                                                Instant submittedAt) {
+                                                Instant submittedAt, String targetBranch,
+                                                String repoUrl) {
         if (!isOpen() || jobId == null || jobId.isEmpty()) return;
         if (submittedAt == null) return;
 
@@ -182,11 +188,12 @@ public class JobStatsStore extends ControllerDatabase {
         String triggerReason = (pendingReason != null && !pendingReason.isEmpty())
                 ? pendingReason : "manual";
 
-        String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?)) "
-            + "AS vals(jid, wid, sts, sta, dsc, tr, sby, rl) ON job_timing.job_id = vals.jid "
-            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, "
-            + "submitted_at, description, trigger_reason, submitted_by, required_labels) "
-            + "VALUES (vals.jid, vals.wid, vals.sts, vals.sta, vals.sta, vals.dsc, vals.tr, vals.sby, vals.rl)";
+        String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) "
+            + "AS vals(jid, wid, sts, sta, dsc, tr, sby, rl, tb, ru) ON job_timing.job_id = vals.jid "
+            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, submitted_at, "
+            + "description, trigger_reason, submitted_by, required_labels, target_branch, repo_url) "
+            + "VALUES (vals.jid, vals.wid, vals.sts, vals.sta, vals.sta, vals.dsc, vals.tr, vals.sby, vals.rl, "
+            + "vals.tb, vals.ru)";
 
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
@@ -197,6 +204,8 @@ public class JobStatsStore extends ControllerDatabase {
             ps.setString(6, triggerReason);
             ps.setString(7, truncate(submittedBy, 255));
             ps.setString(8, truncate(serializeLabels(requiredLabels), 2000));
+            ps.setString(9, truncate(targetBranch, 255));
+            ps.setString(10, truncate(repoUrl, 1000));
             ps.executeUpdate();
         } catch (SQLException e) {
             warn("Failed to record job submitted: " + e.getMessage());
@@ -404,7 +413,7 @@ public class JobStatsStore extends ControllerDatabase {
             + "duration_ms = ?, duration_api_ms = ?, cost_usd = ?, "
             + "num_turns = ?, session_id = ?, exit_code = ?, "
             + "subtype = ?, session_error = ?, permission_denials = ?, "
-            + "target_branch = ?, commit_hash = ?, pull_request_url = ?, error_message = ?");
+            + "target_branch = COALESCE(?, target_branch), commit_hash = ?, pull_request_url = ?, error_message = ?");
         if (description != null) {
             updateSql.append(", description = ?");
         }
@@ -1054,7 +1063,7 @@ public class JobStatsStore extends ControllerDatabase {
         Timestamp submitted = rs.getTimestamp("submitted_at");
         Instant submittedAt = submitted == null ? null : submitted.toInstant();
         String phase = rs.getString("phase");
-        return new JobRecord(rowToEvent(rs), pending, active, submittedAt, phase);
+        return new JobRecord(rowToEvent(rs), pending, active, submittedAt, phase, rs.getString("repo_url"));
     }
 
     /**

@@ -16,7 +16,6 @@
 
 package io.flowtree.slack;
 
-import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.CiPromptScript;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
@@ -55,17 +54,13 @@ import java.util.concurrent.Executors;
  *
  * <p>A workstream is reserved before its request is handed to the executor
  * and released when the submission finishes; a second request for a reserved
- * workstream is refused at once instead of queued. The reservation is what
- * makes a workstream's one-job-in-flight check and the submission that records
- * the new job one critical section across standard-job requests: no two of them
- * for the same workstream ever run together, whatever executor runs them. It
- * also bounds the executor's work to one request per workstream however many
- * arrive. Requests for different workstreams need no ordering between them, so
- * the production executor ({@link #daemonSubmitter()}) runs them in parallel and
- * a slow prompt build for one workstream never delays another's reply.
- * Submissions from every source, standard-job requests included, also pass the
- * submission path's own branch gate, which refuses a second job on a branch
- * atomically whatever its source.</p>
+ * workstream is refused at once instead of queued. The reservation bounds the
+ * executor's work to one request per workstream however many arrive; it does
+ * not decide whether a job may run on the branch, which is the submission
+ * path's own branch gate's decision for every source, standard-job requests
+ * included. Requests for different workstreams need no ordering between them,
+ * so the production executor ({@link #daemonSubmitter()}) runs them in parallel
+ * and a slow prompt build for one workstream never delays another's reply.</p>
  *
  * @author Michael Murray
  * @see StandardJob
@@ -191,12 +186,11 @@ public final class StandardJobs implements ConsoleFeatures {
      * @param workstream   the invoking channel's workstream
      * @param instructions extra instructions to append to the prompt, or {@code null}
      * @param path         the controller's submission path, or {@code null} when not wired
-     * @param stats        the job statistics used to find in-flight jobs, or {@code null}
      * @param notifier     the workstream's notifier, used to link the job thread
      * @param responder    receives the reply (see {@link StandardJob#submit})
      */
     public void submit(StandardJob job, Workstream workstream, String instructions,
-                       StandardJob.SubmissionPath path, JobStatsStore stats, SlackNotifier notifier,
+                       StandardJob.SubmissionPath path, SlackNotifier notifier,
                        SlackListener.SlashCommandResponder responder) {
         String workstreamId = workstream.getWorkstreamId();
         if (!pending.add(workstreamId)) {
@@ -210,7 +204,7 @@ public final class StandardJobs implements ConsoleFeatures {
             submitter.execute(() -> {
                 String reply;
                 try {
-                    reply = job.submit(workstream, instructions, path, stats, notifier);
+                    reply = job.submit(workstream, instructions, path, notifier);
                 } catch (RuntimeException e) {
                     warn("Standard job " + job.getName() + " for " + workstreamId
                             + " failed: " + e.getMessage());
