@@ -432,16 +432,17 @@ public class WavFile implements AutoCloseable {
 		wavFile.oStream.write(wavFile.buffer, 0, 12);
 
 		// Put format data in buffer
-		long averageBytesPerSecond = sampleRate * wavFile.format.getBlockAlign();
+		WavFormat format = wavFile.format;
+		long averageBytesPerSecond = format.getSampleRate() * format.getBlockAlign();
 
 		putLE(FMT_CHUNK_ID, wavFile.buffer, 0, 4);        // Chunk ID
 		putLE(16, wavFile.buffer, 4, 4);        // Chunk Data Size
 		putLE(1, wavFile.buffer, 8, 2);        // Compression Code (Uncompressed)
-		putLE(numChannels, wavFile.buffer, 10, 2);        // Number of channels
-		putLE(sampleRate, wavFile.buffer, 12, 4);        // Sample Rate
+		putLE(format.getChannels(), wavFile.buffer, 10, 2);        // Number of channels
+		putLE(format.getSampleRate(), wavFile.buffer, 12, 4);        // Sample Rate
 		putLE(averageBytesPerSecond, wavFile.buffer, 16, 4);        // Average Bytes Per Second
-		putLE(wavFile.format.getBlockAlign(), wavFile.buffer, 20, 2);        // Block Align
-		putLE(validBits, wavFile.buffer, 22, 2);        // Valid Bits
+		putLE(format.getBlockAlign(), wavFile.buffer, 20, 2);        // Block Align
+		putLE(format.getValidBits(), wavFile.buffer, 22, 2);        // Valid Bits
 
 		// Write Format Chunk
 		wavFile.oStream.write(wavFile.buffer, 0, 24);
@@ -457,16 +458,16 @@ public class WavFile implements AutoCloseable {
 		wavFile.oStream.write(wavFile.buffer, 0, 8);
 
 		// Calculate the scaling factor for converting to a normalised double
-		if (wavFile.format.isSigned()) {
+		if (format.isSigned()) {
 			// If more than 8 validBits, data is signed
 			// Conversion required multiplying by magnitude of max positive value
 			wavFile.floatOffset = 0;
-			wavFile.floatScale = Long.MAX_VALUE >> (64 - validBits);
+			wavFile.floatScale = Long.MAX_VALUE >> (64 - format.getValidBits());
 		} else {
 			// Else if 8 or less validBits, data is unsigned
 			// Conversion required dividing by max positive value
 			wavFile.floatOffset = 1;
-			wavFile.floatScale = 0.5 * ((1 << validBits) - 1);
+			wavFile.floatScale = 0.5 * ((1 << format.getValidBits()) - 1);
 		}
 
 		// Finally, set the IO State

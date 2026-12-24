@@ -30,6 +30,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -438,6 +439,63 @@ public class WavFormatVariantsTest extends TestSuiteBase {
 		byte[] bytes = riff(basicFormat(PCM, 1, 16), integers(SAMPLES_16, 2, 0));
 		putLe(bytes, 12 + 4, 0x10000, 4);
 		assertRejected(write(dir, "fmt-long.wav", bytes), "exceeds", null);
+	}
+
+	/**
+	 * Chunks the reader does not recognise (an odd-sized {@code LIST} chunk with its
+	 * pad byte ahead of the format chunk, and an even-sized {@code JUNK} chunk between
+	 * the format and data chunks) are skipped to their end, so the samples after them
+	 * decode exactly; an unknown chunk declaring more bytes than the file holds fails
+	 * at that chunk.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void unknownChunksAreSkipped() throws IOException {
+		Path dir = Files.createTempDirectory("wav-unknown-chunks");
+		byte[] plain = riff(basicFormat(PCM, 1, 16), integers(SAMPLES_16, 2, 0));
+		int dataOffset = 12 + 8 + 16;
+
+		byte[] list = chunk("LIST", new byte[]{'I', 'N', 'F'});
+		byte[] junk = chunk("JUNK", new byte[]{1, 2, 3, 4, 5, 6});
+		byte[] withChunks = splice(splice(plain, dataOffset, junk), 12, list);
+		assertDecodes(write(dir, "unknown.wav", withChunks), 1, normalised(SAMPLES_16, 15));
+
+		byte[] oversized = splice(plain, dataOffset, chunk("JUNK", new byte[4]));
+		putLe(oversized, dataOffset + 4, 0x10000, 4);
+		assertRejected(write(dir, "unknown-long.wav", oversized), "exceeds", null);
+	}
+
+	/**
+	 * Builds a chunk with the given identifier and body, followed by a pad byte when
+	 * the body has an odd length.
+	 *
+	 * @param id   the four-character chunk identifier
+	 * @param body the chunk body
+	 * @return the chunk bytes
+	 */
+	private static byte[] chunk(String id, byte[] body) {
+		ByteBuffer out = ByteBuffer.allocate(8 + body.length + body.length % 2).order(ByteOrder.LITTLE_ENDIAN);
+		out.put(id.getBytes(StandardCharsets.US_ASCII)).putInt(body.length).put(body);
+		return out.array();
+	}
+
+	/**
+	 * Inserts a chunk into RIFF file bytes at the given offset and updates the RIFF
+	 * size field to match.
+	 *
+	 * @param file   the RIFF file bytes
+	 * @param offset the offset to insert at
+	 * @param chunk  the chunk bytes
+	 * @return the new file bytes
+	 */
+	private static byte[] splice(byte[] file, int offset, byte[] chunk) {
+		byte[] out = new byte[file.length + chunk.length];
+		System.arraycopy(file, 0, out, 0, offset);
+		System.arraycopy(chunk, 0, out, offset, chunk.length);
+		System.arraycopy(file, offset, out, offset + chunk.length, file.length - offset);
+		putLe(out, 4, out.length - 8, 4);
+		return out;
 	}
 
 	/**
