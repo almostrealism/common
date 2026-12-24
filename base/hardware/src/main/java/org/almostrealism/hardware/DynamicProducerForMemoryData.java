@@ -23,6 +23,7 @@ import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Multiple;
+import io.almostrealism.uml.Signature;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -167,7 +168,7 @@ import java.util.function.Supplier;
  * @see Evaluable
  */
 public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicProducer<T>
-		implements ComputableParallelProcess<Process<?, ?>, Evaluable<? extends T>> {
+		implements ComputableParallelProcess<Process<?, ?>, Evaluable<? extends T>>, Signature {
 
 	/** Operation metadata for profiling and debugging. */
 	private final OperationMetadata metadata;
@@ -195,7 +196,8 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 * org.almostrealism.hardware.computations.Assignment} that copies them with one kernel thread
 	 * per element. The supplier is called each time {@code evaluate()} is invoked, so the memory
 	 * it supplies may change from one evaluation to the next; every memory it supplies must hold
-	 * at least {@code count} elements.
+	 * at least {@code count} elements, and an evaluation that is supplied less fails with an
+	 * {@link IllegalArgumentException}.
 	 *
 	 * @param supplier Function that produces the {@link MemoryData} result
 	 * @param count    the number of elements, at least 1
@@ -307,6 +309,20 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	public long getParallelism() { return 1; }
 
 	/**
+	 * Returns a signature that depends only on the {@link #getCountLong() count} given at
+	 * construction. The wrapped function never becomes part of a kernel: a kernel receives the
+	 * memory it returns as an argument, evaluated on every run, so computations that read counted
+	 * producers of equal count and are otherwise identical share one compiled kernel.
+	 *
+	 * <p>A producer without a count above 1 has no signature, because nothing is declared about
+	 * the memory it returns.</p>
+	 *
+	 * @return the signature, or null if no count above 1 was given
+	 */
+	@Override
+	public String signature() { return count > 1 ? "dynamic" + count : null; }
+
+	/**
 	 * Returns the destination factory for creating output {@link MemoryBank}s.
 	 *
 	 * @return The factory, or null if not specified
@@ -365,7 +381,16 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 			}
 
 			@Override
-			public T evaluate(Object... args) { return e.evaluate(args); }
+			public T evaluate(Object... args) {
+				T result = e.evaluate(args);
+
+				if (count > 1 && result != null && result.getMemLength() < count) {
+					throw new IllegalArgumentException("Supplied memory has " +
+							result.getMemLength() + " elements, but " + count + " are required");
+				}
+
+				return result;
+			}
 		};
 	}
 

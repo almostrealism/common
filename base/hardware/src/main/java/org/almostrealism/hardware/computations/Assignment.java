@@ -505,7 +505,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 *
 	 * @return a runnable that writes the destination directly, or null to compile the assignment
 	 */
-	protected Runnable getDirect() {
+	private Runnable getDirect() {
 		Supplier<Evaluable<? extends T>> out = getInputs().get(0);
 		Supplier<Evaluable<? extends T>> in = getInputs().get(1);
 

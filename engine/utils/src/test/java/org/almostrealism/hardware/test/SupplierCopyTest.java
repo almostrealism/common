@@ -16,32 +16,52 @@
 
 package org.almostrealism.hardware.test;
 
-import io.almostrealism.relation.Evaluable;
+import io.almostrealism.profile.OperationInfo;
+import io.almostrealism.relation.Countable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.DynamicProducerForMemoryData;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.MemoryDataFeatures;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.benchmark.KernelBindingRecorder;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
- * Verifies {@link MemoryDataFeatures#a(String, int, Supplier, Supplier)}, the
- * {@link Assignment} that {@link MemoryDataFeatures#copy(String, Supplier, Supplier, int)} creates
- * when {@link MemoryDataFeatures#enableAssignmentCopy} is on. It has one kernel thread per element,
- * so a copy longer than {@link ScopeSettings#maxStatements} is a kernel of the same size as a
- * short one; the memory each supplier returns is resolved every time the copy runs; offsets of the
+ * Verifies {@link MemoryDataFeatures#copy(String, Supplier, Supplier, int)}, and the
+ * {@link Assignment} between counted {@link DynamicProducerForMemoryData}s that it creates when
+ * {@link MemoryDataFeatures#enableAssignmentCopy} is on. That setting is fixed when the interface is
+ * initialized, so the tests of the assignment build it with {@link #supplierAssignment}, and those
+ * of {@code copy} hold for either value. The assignment has one kernel thread per element, so a copy
+ * longer than {@link ScopeSettings#maxStatements} is a kernel of the same size as a short one; the memory each supplier returns is resolved every time the copy runs; offsets of the
  * supplied memory are honored; it writes what a {@link MemoryDataCopy} writes; and it orders
  * correctly against a computation that reads its destination in the same {@link OperationList}.
  */
 public class SupplierCopyTest extends TestSuiteBase {
+
+	/**
+	 * Creates the {@link Assignment} between the memory of two suppliers, one thread per element.
+	 *
+	 * @param length the number of elements to copy
+	 * @param target supplier of the destination memory
+	 * @param source supplier of the source memory
+	 * @return the assignment
+	 */
+	private Assignment<MemoryData> supplierAssignment(int length, Supplier<MemoryData> target,
+													  Supplier<MemoryData> source) {
+		return a(1, new DynamicProducerForMemoryData<>(target, length),
+				new DynamicProducerForMemoryData<>(source, length));
+	}
 
 	/**
 	 * A copy of more elements than an assignment may write with one thread is created and runs
@@ -55,7 +75,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			 PackedCollection dst = new PackedCollection(n)) {
 			integers(0, n).into(src.traverseEach()).evaluate();
 
-			a("long copy", n, () -> dst, () -> src).get().run();
+			supplierAssignment(n,() -> dst, () -> src).get().run();
 			Assert.assertArrayEquals(src.toArray(), dst.toArray(), 0.0);
 		}
 	}
@@ -75,7 +95,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			integers(0, n).multiply(-2.0).into(second.traverseEach()).evaluate();
 
 			AtomicReference<MemoryData> source = new AtomicReference<>(first);
-			Runnable copy = a("dynamic copy", n, () -> dst, source::get).get();
+			Runnable copy = supplierAssignment(n,() -> dst, source::get).get();
 
 			copy.run();
 			Assert.assertArrayEquals(first.toArray(), dst.toArray(), 0.0);
@@ -101,7 +121,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			PackedCollection from = src.range(shape(n), 2 * n);
 			PackedCollection to = dst.range(shape(n), n / 2);
 
-			a("range copy", n, () -> to, () -> from).get().run();
+			supplierAssignment(n,() -> to, () -> from).get().run();
 
 			double[] result = dst.toArray();
 			for (int i = 0; i < result.length; i++) {
@@ -113,22 +133,21 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A copy of a computed source, evaluated by its supplier each time the copy runs, into a range
-	 * of a larger collection writes exactly what a {@link MemoryDataCopy} of the same suppliers
-	 * writes, for a length longer than {@link ScopeSettings#maxStatements}.
+	 * A copy into a range of a larger collection writes exactly what a {@link MemoryDataCopy} of the
+	 * same suppliers writes, for a length longer than {@link ScopeSettings#maxStatements}.
 	 */
 	@Test(timeout = 120000)
 	public void matchesMemoryDataCopy() {
 		int n = ScopeSettings.maxStatements + 17;
 
-		try (PackedCollection viaCopy = new PackedCollection(n + 5);
+		try (PackedCollection source = integers(0, n).multiply(0.5).add(3.0).evaluate();
+			 PackedCollection viaCopy = new PackedCollection(n + 5);
 			 PackedCollection viaMemoryCopy = new PackedCollection(n + 5)) {
-			Evaluable<PackedCollection> source = integers(0, n).multiply(0.5).add(3.0).get();
 			PackedCollection copyTarget = viaCopy.range(shape(n), 5);
 			PackedCollection memoryCopyTarget = viaMemoryCopy.range(shape(n), 5);
 
-			a("parity copy", n, () -> copyTarget, source::evaluate).get().run();
-			new MemoryDataCopy("parity memory copy", source::evaluate, () -> memoryCopyTarget, n)
+			supplierAssignment(n, () -> copyTarget, () -> source).get().run();
+			new MemoryDataCopy("parity memory copy", () -> source, () -> memoryCopyTarget, n)
 					.get().run();
 
 			Assert.assertArrayEquals(viaMemoryCopy.toArray(), viaCopy.toArray(), 0.0);
@@ -148,7 +167,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			 PackedCollection mid = new PackedCollection(n);
 			 PackedCollection out = new PackedCollection(n)) {
 			OperationList list = new OperationList("copy then double");
-			list.add(a("copy to mid", n, () -> mid, () -> src));
+			list.add(supplierAssignment(n,() -> mid, () -> src));
 			list.add(a(cp(out).each(), cp(mid).each().multiply(2.0)));
 
 			Runnable run = list.get();
@@ -191,7 +210,7 @@ public class SupplierCopyTest extends TestSuiteBase {
 			 PackedCollection dst = new PackedCollection(7)) {
 			Assert.assertEquals(1, new DynamicProducerForMemoryData<MemoryData>(() -> src, 7).getParallelism());
 
-			Assignment<MemoryData> copy = a("parallelism copy", 7, () -> dst, () -> src);
+			Assignment<MemoryData> copy = supplierAssignment(7,() -> dst, () -> src);
 			Assert.assertEquals(7, copy.getParallelism());
 		}
 	}
@@ -219,19 +238,164 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The name given to a copy becomes the short description of the {@link Assignment}, and a
-	 * copy without a name keeps the assignment's own description.
+	 * The name given to a copy is its short description, whether it is given suppliers or producers,
+	 * and a copy without a name does not have that description.
 	 */
 	@Test(timeout = 120000)
 	public void copyNameIsShortDescription() {
 		try (PackedCollection src = new PackedCollection(4);
 			 PackedCollection dst = new PackedCollection(4)) {
-			Assignment<MemoryData> named = a("named copy", 4, () -> dst, () -> src);
-			Assert.assertEquals("named copy", named.getMetadata().getShortDescription());
-			Assert.assertEquals(4, named.getCountLong());
+			Supplier<Runnable> named = copy("named copy", () -> src, () -> dst, 4);
+			Assert.assertEquals("named copy", ((OperationInfo) named).getMetadata().getShortDescription());
+			Assert.assertEquals(4, ((Countable) named).getCountLong());
 
-			Assignment<MemoryData> unnamed = a(null, 4, () -> dst, () -> src);
-			Assert.assertNotEquals("named copy", unnamed.getMetadata().getShortDescription());
+			Supplier<Runnable> producers = copy("named copy", p(src), p(dst), 4);
+			Assert.assertEquals("named copy", ((OperationInfo) producers).getMetadata().getShortDescription());
+
+			Supplier<Runnable> unnamed = copy(() -> src, () -> dst, 4);
+			Assert.assertNotEquals("named copy", ((OperationInfo) unnamed).getMetadata().getShortDescription());
+		}
+	}
+
+	/**
+	 * A copy of more elements than one kernel thread may write is the same operation, with one unit
+	 * of work per element, and has the same result whether it is given suppliers or producers.
+	 */
+	@Test(timeout = 120000)
+	public void suppliersAndProducersCopyAlike() {
+		int n = ScopeSettings.maxStatements + 9;
+
+		try (PackedCollection src = new PackedCollection(n);
+			 PackedCollection viaSuppliers = new PackedCollection(n);
+			 PackedCollection viaProducers = new PackedCollection(n)) {
+			integers(0, n).into(src.traverseEach()).evaluate();
+
+			Supplier<Runnable> suppliers = copy("suppliers", () -> src, () -> viaSuppliers, n);
+			Supplier<Runnable> producers = copy("producers", p(src), p(viaProducers), n);
+			Assert.assertSame(suppliers.getClass(), producers.getClass());
+			Assert.assertEquals(n, ((Countable) suppliers).getCountLong());
+			Assert.assertEquals(n, ((Countable) producers).getCountLong());
+
+			suppliers.get().run();
+			producers.get().run();
+			Assert.assertArrayEquals(src.toArray(), viaSuppliers.toArray(), 0.0);
+			Assert.assertArrayEquals(src.toArray(), viaProducers.toArray(), 0.0);
+		}
+	}
+
+	/** A copy of a computed producer writes the computed values. */
+	@Test(timeout = 120000)
+	public void computedProducerIsCopied() {
+		int n = 300;
+
+		try (PackedCollection dst = new PackedCollection(n)) {
+			copy("computed", integers(0, n).multiply(0.5), p(dst), n).get().run();
+
+			double[] result = dst.toArray();
+			for (int i = 0; i < n; i++) {
+				Assert.assertEquals("element " + i, 0.5 * i, result[i], 0.0);
+			}
+		}
+	}
+
+	/** A copy of more elements than its source or target has is rejected when it is created. */
+	@Test(timeout = 120000)
+	public void producersWithTooFewElementsAreRejected() {
+		try (PackedCollection small = new PackedCollection(4);
+			 PackedCollection large = new PackedCollection(8)) {
+			Assert.assertThrows(IllegalArgumentException.class, () -> copy(p(small), p(large), 8));
+			Assert.assertThrows(IllegalArgumentException.class, () -> copy(p(large), p(small), 8));
+		}
+	}
+
+	/**
+	 * An assignment whose supplier returns fewer elements than it traverses fails with the reason,
+	 * rather than accessing memory out of bounds or waiting forever for the argument.
+	 */
+	@Test(timeout = 60000)
+	public void suppliedMemoryTooSmallFails() {
+		try (PackedCollection small = new PackedCollection(4);
+			 PackedCollection large = new PackedCollection(8)) {
+			assertRunFails(supplierAssignment(8, () -> large, () -> small), IllegalArgumentException.class);
+			assertRunFails(supplierAssignment(8, () -> small, () -> large), IllegalArgumentException.class);
+		}
+	}
+
+	/** A failure raised by a supplier reaches the thread that runs the assignment. */
+	@Test(timeout = 60000)
+	public void supplierFailureReachesCaller() {
+		try (PackedCollection dst = new PackedCollection(8)) {
+			assertRunFails(supplierAssignment(8, () -> dst, () -> {
+				throw new IllegalStateException("no source");
+			}), IllegalStateException.class);
+		}
+	}
+
+	/**
+	 * Asserts that running the given assignment fails with a failure of the given type, directly or
+	 * as the cause of a {@link HardwareException}, depending on whether its arguments are evaluated
+	 * on the calling thread.
+	 *
+	 * @param assignment the assignment to run
+	 * @param failure    the expected type of failure
+	 */
+	private static void assertRunFails(Assignment<MemoryData> assignment, Class<? extends Exception> failure) {
+		Runnable run = assignment.get();
+		RuntimeException thrown = Assert.assertThrows(RuntimeException.class, run::run);
+		Throwable reason = thrown instanceof HardwareException ? thrown.getCause() : thrown;
+		Assert.assertTrue(String.valueOf(reason), failure.isInstance(reason));
+	}
+
+	/**
+	 * Two assignments between suppliers of equal length share one compiled kernel, each with its own
+	 * memory, and one of another length does not use that kernel.
+	 */
+	@Test(timeout = 120000)
+	public void equalSupplierCopiesShareKernel() {
+		KernelBindingRecorder recorder = new KernelBindingRecorder();
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+		recorder.install();
+
+		try (PackedCollection a = new PackedCollection(6).fill(3.0);
+			 PackedCollection b = new PackedCollection(6).fill(7.0);
+			 PackedCollection first = new PackedCollection(6);
+			 PackedCollection second = new PackedCollection(6);
+			 PackedCollection shorter = new PackedCollection(6)) {
+			supplierAssignment(6, () -> first, () -> a).get().run();
+			supplierAssignment(6, () -> second, () -> b).get().run();
+			supplierAssignment(5, () -> shorter, () -> b).get().run();
+
+			List<KernelBindingRecorder.Kernel> kernels = recorder.drain().getKernels();
+			Assert.assertEquals(3, kernels.size());
+			Assert.assertTrue(kernels.get(0).isCompiled());
+			Assert.assertFalse(kernels.get(1).isCompiled());
+			Assert.assertTrue(kernels.get(2).isCompiled());
+
+			Assert.assertArrayEquals(a.toArray(), first.toArray(), 0.0);
+			Assert.assertArrayEquals(b.toArray(), second.toArray(), 0.0);
+			Assert.assertArrayEquals(new double[] { 7, 7, 7, 7, 7, 0 }, shorter.toArray(), 0.0);
+		} finally {
+			recorder.uninstall();
+		}
+	}
+
+	/**
+	 * An assignment whose source and destination are the same producer does not provide its kernel to
+	 * an assignment of the same length between two different producers, which would then lose one.
+	 */
+	@Test(timeout = 120000)
+	public void selfAssignmentDoesNotShareItsKernel() {
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+
+		try (PackedCollection self = new PackedCollection(6).fill(1.0);
+			 PackedCollection src = new PackedCollection(6).fill(4.0);
+			 PackedCollection dst = new PackedCollection(6)) {
+			DynamicProducerForMemoryData<MemoryData> both = new DynamicProducerForMemoryData<>(() -> self, 6);
+			a(1, both, both).get().run();
+			supplierAssignment(6, () -> dst, () -> src).get().run();
+
+			Assert.assertArrayEquals(src.toArray(), dst.toArray(), 0.0);
+			Assert.assertEquals(1.0, self.toDouble(0), 0.0);
 		}
 	}
 }
