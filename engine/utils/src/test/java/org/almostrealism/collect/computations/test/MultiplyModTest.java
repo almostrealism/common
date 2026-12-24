@@ -80,6 +80,22 @@ public class MultiplyModTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link ArithmeticFeatures#floorMod} reduces negative and positive integers to the range
+	 * {@code [0, modulus)} exactly, including exact multiples of the modulus.
+	 */
+	@Test(timeout = 60000)
+	public void floorModIsNeverNegative() {
+		int modulus = 384;
+		PackedCollection values = pack(-1000, -768, -385, -384, -1, 0, 1, 383, 384, 1000);
+		PackedCollection result = floorMod(cp(values), modulus).evaluate();
+
+		for (int i = 0; i < values.getShape().getTotalSize(); i++) {
+			assertEquals("floorMod of " + values.toDouble(i),
+					(double) Math.floorMod((int) values.toDouble(i), modulus), result.toDouble(i), 0.0);
+		}
+	}
+
+	/**
 	 * Evaluates {@code multiplyMod} over paired factors and checks every element against the
 	 * exact {@code (a * b) mod n}.
 	 *

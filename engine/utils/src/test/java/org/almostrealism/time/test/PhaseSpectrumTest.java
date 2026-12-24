@@ -169,6 +169,23 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 	}
 
 	/**
+	 * Tests that {@code polar} pairs each complex value's magnitude with its phase and keeps the
+	 * shape, including a zero value, whose magnitude and phase are both zero.
+	 */
+	@Test(timeout = 30000)
+	public void testPolar() {
+		PackedCollection complex = pack(3.0, 4.0, 0.0, -2.0, -1.0, 0.0, 0.0, 0.0).reshape(shape(2, 2, 2));
+		double[] expected = {5.0, Math.atan2(4.0, 3.0), 2.0, -Math.PI / 2.0, 1.0, Math.PI, 0.0, 0.0};
+
+		PackedCollection result = polar(cp(complex)).evaluate();
+
+		assertTrue("Shape " + result.getShape(), result.getShape().equalsIgnoreAxis(shape(2, 2, 2)));
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("Polar entry " + i, expected[i], result.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
 	 * Test mel to Hz conversion consistency.
 	 */
 	@Test(timeout = 30000)

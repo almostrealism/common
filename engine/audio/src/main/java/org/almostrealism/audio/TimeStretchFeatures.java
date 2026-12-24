@@ -18,7 +18,6 @@ package org.almostrealism.audio;
 
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.time.BandLimitedResampler;
 import org.almostrealism.time.ResynthesisFeatures;
 import org.almostrealism.time.StreamingPhaseVocoder;
 import org.almostrealism.time.TemporalFeatures;
@@ -43,10 +42,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>A pitch-shift of {@code s} semitones is a time-stretch by {@code alpha = 2^(s/12)} followed by
  * a resample back to the original length: the stretch changes duration without touching pitch, and
  * resampling the stretched clip by {@code alpha} both restores the duration and multiplies every
- * frequency by {@code alpha}. The resample is a {@link BandLimitedResampler}, a windowed-sinc
- * interpolator whose pass band ends below the lower of the two Nyquist frequencies, so an upward
- * shift (which reads the stretched clip at fewer samples than it has) removes the content the shift
- * carries above the Nyquist frequency instead of folding it back into the band, as linear
+ * frequency by {@code alpha}. The resample is {@link TemporalFeatures#bandLimitedResample}, a
+ * windowed-sinc interpolator whose pass band ends below the lower of the two Nyquist frequencies, so
+ * an upward shift (which reads the stretched clip at fewer samples than it has) removes the content
+ * the shift carries above the Nyquist frequency instead of folding it back into the band, as linear
  * interpolation would.</p>
  *
  * <h2>Multi-channel and stereo</h2>
@@ -173,9 +172,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * exactly and a transient returns to within a sample of {@code t}; resampling by
 	 * {@code alpha} itself would leave a drift of {@code (alpha'/alpha - 1) * t}, about 15 samples
 	 * after 18000 frames at -7 semitones. The pitch is therefore multiplied by {@code alpha'}, which
-	 * differs from {@code alpha} only by the rounding of the synthesis hop. The integer resampling
-	 * rate can still leave the resampled length a frame or so from the source length, so it is
-	 * cropped, or zero-extended at the end, to the source length.</p>
+	 * differs from {@code alpha} only by the rounding of the synthesis hop. The resample produces
+	 * exactly the source's frame count; where the integer resampling rate places the last frame or
+	 * so past the end of the stretched clip, it reads the silence there.</p>
 	 *
 	 * <p>A source shorter than two frames of {@link #DEFAULT_FFT_SIZE} is analysed with a halved
 	 * frame (see {@link #timeStretch(WaveData, double, int, int)}). The stretched length, and so the
@@ -209,18 +208,11 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 						rate + ", outside the integer range for sample rate " + sampleRate);
 			}
 			int resampleRate = (int) rate;
-			int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, resampleRate);
-			int copy = Math.min(outFrames, frames);
-
-			BandLimitedResampler resampler = new BandLimitedResampler(sampleRate, resampleRate);
 			PackedCollection output =
 					new PackedCollection(channels == 1 ? shape(frames) : shape(channels, frames));
-			output.clear();
-
 			for (int ch = 0; ch < channels; ch++) {
-				try (PackedCollection resampled = resampler.resample(stretched.getChannelData(ch), outFrames)) {
-					output.setFrom(ch * frames, resampled, 0, copy);
-				}
+				bandLimitedResample(cp(stretched.getChannelData(ch)), sampleRate, resampleRate, frames)
+						.into(output.range(shape(frames).traverseEach(), ch * frames)).evaluate();
 			}
 			return new WaveData(output, sampleRate);
 		} finally {
@@ -280,7 +272,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		int analysisHop = frameSize / overlap;
 		int synthesisHop = (int) Math.round(analysisHop * ratio);
 
-		long outLength = stretchedLength(sourceFrames, fftSize / overlap, ratio);
+		int requestedHop = fftSize / overlap;
+		long outLength = StreamingPhaseVocoder.stretchedLength(sourceFrames, requestedHop,
+				(int) Math.round(requestedHop * ratio));
 		if (outLength * channels > Integer.MAX_VALUE) {
 			throw new IllegalArgumentException("Stretched length " + outLength + " x " + channels +
 					" channels exceeds the supported buffer size");
@@ -326,8 +320,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 */
 	private int analysisFrameSize(int sourceFrames, double ratio, int fftSize, int overlap) {
 		int requestedHop = fftSize / overlap;
-		double requestedRatio = Math.round(requestedHop * ratio) / (double) requestedHop;
-		long requestedLength = stretchedLength(sourceFrames, requestedHop, ratio);
+		int requestedSynthesisHop = (int) Math.round(requestedHop * ratio);
+		double requestedRatio = requestedSynthesisHop / (double) requestedHop;
+		long requestedLength = StreamingPhaseVocoder.stretchedLength(sourceFrames, requestedHop, requestedSynthesisHop);
 		double tolerance = 0.02;
 
 		int frameSize = fftSize;
@@ -344,20 +339,5 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 			frameSize = halvedFrame;
 		}
 		return frameSize;
-	}
-
-	/**
-	 * Returns the output length of a stretch of {@code sourceFrames} samples analysed with
-	 * {@code analysisHop}: {@code round(sourceFrames * synthesisHop / analysisHop)}, at least one,
-	 * where {@code synthesisHop} is {@code analysisHop * ratio} rounded to an integer.
-	 *
-	 * @param sourceFrames the number of source samples
-	 * @param analysisHop  the analysis hop, in samples
-	 * @param ratio        the duration ratio
-	 * @return the stretched length, in samples
-	 */
-	private static long stretchedLength(int sourceFrames, int analysisHop, double ratio) {
-		long synthesisHop = Math.round(analysisHop * ratio);
-		return Math.max(1, Math.round(sourceFrames * (double) synthesisHop / analysisHop));
 	}
 }

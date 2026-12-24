@@ -25,6 +25,7 @@ import org.almostrealism.algebra.computations.WeightedSumComputation;
 import org.almostrealism.collect.computations.CollectionMaxComputation;
 import org.almostrealism.collect.computations.CollectionMinComputation;
 import org.almostrealism.collect.computations.CollectionSumComputation;
+import org.almostrealism.collect.computations.CumulativeMaxComputation;
 import org.almostrealism.collect.computations.CumulativeProductComputation;
 import org.almostrealism.collect.computations.IndexOfMaxComputation;
 import org.almostrealism.collect.computations.IndexOfMinComputation;
@@ -146,6 +147,19 @@ public interface AggregationFeatures extends ArithmeticFeatures, ExpressionFeatu
 	 */
 	default CollectionProducer cumulativeProduct(Producer<PackedCollection> input, boolean pad) {
 		return new CumulativeProductComputation(shape(input).traverseEach(), pad, input);
+	}
+
+	/**
+	 * Computes the running maximum of the elements of the input collection: element i of the result
+	 * is the largest of input elements 0 through i.
+	 *
+	 * <p>The scan compiles to a single kernel; see {@link CumulativeMaxComputation}.</p>
+	 *
+	 * @param input the input collection
+	 * @return a producer for the running maximum
+	 */
+	default CollectionProducer cumulativeMax(Producer<PackedCollection> input) {
+		return new CumulativeMaxComputation(shape(input).traverseEach(), input);
 	}
 
 	/**

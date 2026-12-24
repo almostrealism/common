@@ -20,8 +20,10 @@ import org.almostrealism.audio.TimeStretchFeatures;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.time.BandLimitedResampler;
+import org.almostrealism.time.TemporalFeatures;
+import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Random;
@@ -29,7 +31,7 @@ import java.util.function.DoubleSupplier;
 
 /**
  * Measures the aliasing of the resampling step of pitch-shift, comparing the band-limited
- * {@link BandLimitedResampler} with the linear interpolation of {@link WaveData#resample}, on
+ * {@link TemporalFeatures#bandLimitedResample} with the linear interpolation of {@link WaveData#resample}, on
  * signals whose correct result is known.
  *
  * <ul>
@@ -37,8 +39,7 @@ import java.util.function.DoubleSupplier;
  *       top of the band) must vanish when read at a lower rate: whatever is left has folded back
  *       into the band. The metric is the output level relative to the input level.</li>
  *   <li>A tone inside the new band must come out as the same tone at the new rate: the metric is
- *       the signal-to-error ratio against the exact sinusoid, measured in the interior and, apart,
- *       at the samples next to each of the resampler's block boundaries.</li>
+ *       the signal-to-error ratio against the exact sinusoid, measured in the interior.</li>
  *   <li>A pitch-shift up of a tone that the shift carries above the Nyquist frequency must be
  *       silent rather than fold back.</li>
  * </ul>
@@ -95,9 +96,7 @@ public class PitchShiftAliasingTest extends TestSuiteBase implements TimeStretch
 
 	/**
 	 * A 1 kHz and a 5 kHz tone, read at a step of 1.5 (down) and 0.75 (up), come out as the exact
-	 * sinusoid at the new rate. The error next to the resampler's block boundaries is reported
-	 * separately and must be no larger than elsewhere: each output sample is formed from the same
-	 * taps whichever block it falls in.
+	 * sinusoid at the new rate.
 	 */
 	@Test(timeout = 300000)
 	public void inBandToneIsPreserved() {
@@ -111,16 +110,108 @@ public class PitchShiftAliasingTest extends TestSuiteBase implements TimeStretch
 						expected[i] = Math.sin(2.0 * Math.PI * frequency * i * step / SAMPLE_RATE);
 					}
 
-					double linear = snr(linear(source, toRate), expected, false);
-					double[] resampled = bandLimited(source, toRate, outLength);
-					double sinc = snr(resampled, expected, false);
-					double boundary = snr(resampled, expected, true);
+					double linear = snr(linear(source, toRate), expected);
+					double sinc = snr(bandLimited(source, toRate, outLength), expected);
 					log("frequency=" + frequency + " step=" + step + " snrLinear=" + linear +
-							"dB snrBandLimited=" + sinc + "dB snrAtBlockBoundaries=" + boundary + "dB");
+							"dB snrBandLimited=" + sinc + "dB");
 					assertTrue("band-limited SNR " + sinc + " dB", sinc > MIN_TONE_SNR);
-					assertTrue("block-boundary SNR " + boundary + " dB", boundary > MIN_TONE_SNR);
 				}
 			}
+		}
+	}
+
+	/**
+	 * Resampling at an unchanged rate returns the input, edges included, even for a 21 kHz tone that
+	 * lies above the pass band a rate change would leave.
+	 */
+	@Test(timeout = 300000)
+	public void equalRatesReturnTheInput() {
+		try (PackedCollection source = tone(21000.0)) {
+			double[] expected = source.toArray(0, LENGTH);
+			double[] actual = bandLimited(source, SAMPLE_RATE, LENGTH);
+			double largest = 0.0;
+			for (int i = 0; i < LENGTH; i++) {
+				largest = Math.max(largest, Math.abs(actual[i] - expected[i]));
+			}
+			log("equalRateMaxError=" + largest);
+			assertTrue("max error " + largest, largest < 1e-4);
+		}
+	}
+
+	/**
+	 * The filter widens with the step only when the rate is reduced, and rates and lengths that are
+	 * not positive are rejected.
+	 */
+	@Test(timeout = 300000)
+	public void resamplerConfiguration() {
+		Assert.assertEquals(4 * RESAMPLING_ZERO_CROSSINGS,
+				TemporalFeatures.resamplingTaps(SAMPLE_RATE, SAMPLE_RATE * 2 / 3));
+		Assert.assertEquals(2 * RESAMPLING_ZERO_CROSSINGS,
+				TemporalFeatures.resamplingTaps(SAMPLE_RATE, 2 * SAMPLE_RATE));
+
+		try (PackedCollection source = tone(1000.0)) {
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> bandLimitedResample(cp(source), 0, SAMPLE_RATE, LENGTH));
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> bandLimitedResample(cp(source), SAMPLE_RATE, -1, LENGTH));
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> bandLimitedResample(cp(source), SAMPLE_RATE, SAMPLE_RATE, 0));
+		}
+	}
+
+	/**
+	 * Positions whose product with the input rate exceeds the 32-bit range are still exact: between
+	 * coprime rates (44101 to 16000 Hz) the numerator {@code i * 44101} passes {@code 2^31} after
+	 * 48696 output samples, and a low tone read on both sides of that point is still the exact
+	 * sinusoid at the new rate.
+	 */
+	@Test(timeout = 300000)
+	public void positionsBeyondTheIntRangeAreExact() {
+		int fromRate = 44101;
+		int toRate = 16000;
+		int outLength = 60000;
+		int length = (int) ((long) outLength * fromRate / toRate) + 1;
+		double frequency = 500.0;
+		try (PackedCollection source = sin(integers(0, length)
+				.multiply(2.0 * Math.PI * frequency / fromRate)).evaluate();
+			 PackedCollection resampled = bandLimitedResample(cp(source), fromRate, toRate, outLength).evaluate()) {
+			double[] expected = new double[outLength];
+			for (int i = 0; i < outLength; i++) {
+				expected[i] = Math.sin(2.0 * Math.PI * frequency * i / toRate);
+			}
+			double ratio = snr(resampled.toArray(0, outLength), expected);
+			log("coprimeRateSnr=" + ratio + "dB");
+			assertTrue("SNR " + ratio + " dB", ratio > MIN_TONE_SNR);
+		}
+	}
+
+	/**
+	 * A signal of several minutes, whose output samples times taps exceed the {@code int} range, must
+	 * be resampled in one evaluation, and as accurately at its end as a short one.
+	 */
+	@Test(timeout = 900000)
+	@TestDepth(2)
+	public void longSignalIsResampledWhole() {
+		int toRate = 40000;
+		int outLength = 17_000_000;
+		int length = (int) ((long) outLength * SAMPLE_RATE / toRate) + 1;
+		int tail = 100_000;
+		assertTrue("Contributions fit the int range",
+				(long) outLength * TemporalFeatures.resamplingTaps(SAMPLE_RATE, toRate) > Integer.MAX_VALUE);
+
+		// a period of 147 samples, a whole number of them, so the source is exact at any position
+		double frequency = SAMPLE_RATE / 147.0;
+		try (PackedCollection source = sin(integers(0, length).mod(147.0)
+				.multiply(2.0 * Math.PI / 147.0)).evaluate();
+			 PackedCollection resampled = bandLimitedResample(cp(source), SAMPLE_RATE, toRate, outLength).evaluate()) {
+			double[] expected = new double[tail];
+			int start = outLength - tail - EDGE;
+			for (int i = 0; i < tail; i++) {
+				expected[i] = Math.sin(2.0 * Math.PI * frequency * (start + i) / toRate);
+			}
+			double ratio = snr(resampled.toArray(start, tail), expected);
+			log("longSignalSnr=" + ratio + "dB");
+			assertTrue("SNR " + ratio + " dB", ratio > MIN_TONE_SNR);
 		}
 	}
 
@@ -213,7 +304,7 @@ public class PitchShiftAliasingTest extends TestSuiteBase implements TimeStretch
 	}
 
 	/**
-	 * Resamples with the {@link BandLimitedResampler}.
+	 * Resamples with {@link TemporalFeatures#bandLimitedResample}.
 	 *
 	 * @param source    the samples at {@link #SAMPLE_RATE}
 	 * @param toRate    the new sample rate
@@ -221,7 +312,7 @@ public class PitchShiftAliasingTest extends TestSuiteBase implements TimeStretch
 	 * @return the resampled samples
 	 */
 	private double[] bandLimited(PackedCollection source, int toRate, int outLength) {
-		try (PackedCollection resampled = new BandLimitedResampler(SAMPLE_RATE, toRate).resample(source, outLength)) {
+		try (PackedCollection resampled = bandLimitedResample(cp(source), SAMPLE_RATE, toRate, outLength).evaluate()) {
 			return resampled.toArray(0, outLength);
 		}
 	}
@@ -280,21 +371,17 @@ public class PitchShiftAliasingTest extends TestSuiteBase implements TimeStretch
 	}
 
 	/**
-	 * Returns the signal-to-error ratio of an output against the exact signal, over the interior,
-	 * or over only the interior samples next to a block boundary of the resampler.
+	 * Returns the signal-to-error ratio of an output against the exact signal, over the interior.
 	 *
-	 * @param actual     the output
-	 * @param expected   the exact signal
-	 * @param boundaries whether to measure only the samples within two of a block boundary
+	 * @param actual   the output
+	 * @param expected the exact signal
 	 * @return the ratio in decibels
 	 */
-	private static double snr(double[] actual, double[] expected, boolean boundaries) {
+	private static double snr(double[] actual, double[] expected) {
 		double signal = 0.0;
 		double error = 0.0;
 		int length = Math.min(actual.length, expected.length);
 		for (int i = EDGE; i < length - EDGE; i++) {
-			int fromBoundary = Math.floorMod(i + 2, BandLimitedResampler.BLOCK_LENGTH);
-			if (boundaries && fromBoundary >= 4) continue;
 			signal += expected[i] * expected[i];
 			error += (actual[i] - expected[i]) * (actual[i] - expected[i]);
 		}

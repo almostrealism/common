@@ -601,7 +601,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer floor(Producer<PackedCollection> value) {
 		TraversalPolicy shape = shape(value);
 		return new DefaultTraversableExpressionComputation(
-				"floor", shape,
+				"floor", shape, true,
 				args -> new UniformCollectionExpression("floor", shape, in -> Floor.of(in[0]), args[1]),
 				value);
 	}
@@ -653,8 +653,23 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
+	 * Reduces each value to {@code [0, modulus)}, the floored counterpart of {@link #mod mod}, whose
+	 * remainder truncates toward zero and so takes the sign of the value. The first remainder lies in
+	 * {@code (-modulus, modulus)}, and a second one, after adding the modulus, in
+	 * {@code [0, modulus)}. The value is read once, and an integer stays an exact integer.
+	 *
+	 * @param value   the values
+	 * @param modulus the modulus, positive
+	 * @return a producer for {@code ((value mod modulus) + modulus) mod modulus}
+	 */
+	default CollectionProducer floorMod(Producer<PackedCollection> value, double modulus) {
+		return mod(value, c(modulus)).add(c(modulus)).mod(modulus);
+	}
+
+	/**
 	 * Computes the element-wise modulo of two collection producers, returning the remainder
-	 * of dividing each element of {@code a} by the corresponding element of {@code b}.
+	 * of dividing each element of {@code a} by the corresponding element of {@code b}, with the sign
+	 * of {@code a} (see {@link #floorMod(Producer, double)} for a remainder that is never negative).
 	 *
 	 * @param a the dividend collection producer
 	 * @param b the divisor collection producer

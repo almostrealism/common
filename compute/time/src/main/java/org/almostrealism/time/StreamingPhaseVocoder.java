@@ -17,16 +17,16 @@
 package org.almostrealism.time;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.relation.Evaluable;
+import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.Input;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.time.computations.WindowComputation;
 
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * A phase-vocoder time-stretch that consumes a signal in pieces of any size and produces the
@@ -36,30 +36,24 @@ import java.util.function.Consumer;
  * followed by {@link ResynthesisFeatures#istft istft} on that signal, up to floating-point rounding,
  * because both run the same per-block stages.
  *
- * <h2>Blocks and carried state</h2>
- * <p>The signal is analysed with a Hann window of {@code fftSize} samples, with the analysis frames
- * centred on the samples {@code k * analysisHop}, and resynthesised at {@code synthesisHop}, so
- * source time {@code t} is output time {@code t * synthesisHop / analysisHop}. Frames are processed
- * {@code blockFrames} at a time. Each block is three computations, one per buffer that must outlive
- * it: the synthesis phases ({@link ResynthesisFeatures#phaseVocoderPhase}) of the block, from the
- * STFT of the block and its {@link ResynthesisFeatures#PHASE_VOCODER_CONTEXT} context frames in
- * {@linkplain SpectralFeatures#polar polar form} and its segment starts
- * ({@link ResynthesisFeatures#phaseVocoderSegments}); the overlap-add of the block's synthesis
- * frames, built from the {@linkplain ResynthesisFeatures#phaseVocoderLock phase-locked} synthesis
- * phases, into the running accumulator ({@link ResynthesisFeatures#overlapAccumulate}); and the
- * normalisation of the samples the block completed ({@link ResynthesisFeatures#normalizedOverlap}).
- * Two pieces of state cross from one block to the next, both on the device: the synthesis phase of
- * the block's last frame, wrapped to the principal interval so it never grows, and the overlap-add
- * accumulator of the samples later frames still reach. The computations depend only on the frame
- * size, the hops and the block size, so every block, and every stream with the same configuration,
- * runs the same compiled kernels.</p>
+ * <h2>One step is one block</h2>
+ * <p>The stream is a recurrent system: a {@link Temporal} whose {@link #tick()} describes one block
+ * of {@code blockFrames} frames, stepped by a {@link SimulationRunner}, which owns the loop, the
+ * device-resident block counter and the dispatch. The signal is analysed with a Hann window of
+ * {@code fftSize} samples, with the analysis frames centred on the samples {@code k * analysisHop},
+ * and resynthesised at {@code synthesisHop}, so source time {@code t} is output time
+ * {@code t * synthesisHop / analysisHop}. Four pieces of state cross from one block to the next, all
+ * on the device: the analysis of the block's last {@link ResynthesisFeatures#PHASE_VOCODER_CONTEXT}
+ * frames, in {@linkplain SpectralFeatures#polar polar form}, so each frame is transformed once; the
+ * synthesis phase of its last frame, wrapped to the principal interval so it never grows; the
+ * overlap-add accumulator of the samples later frames still reach; and the input samples later
+ * frames still read. The tick depends only on the frame size, the hops and the block size.</p>
  *
- * <h2>Where the host loop stops</h2>
- * <p>Each block is a step boundary: the host decides only when a block is ready and where its input
- * and output lie. It copies the incoming samples into a fixed-size input window, runs the block's
- * computations when the window is full, slides the window by one block of input and hands the
- * completed output samples to the consumer. Every operation on a sample, a bin or a frame happens
- * in the kernels.</p>
+ * <h2>Where the host stops</h2>
+ * <p>The host decides only how many blocks the samples it holds complete. At the boundary before
+ * each step it hands the samples the previous block completed to the consumer and copies the next
+ * samples into the input window. Every operation on a sample, a bin or a frame happens in the
+ * tick.</p>
  *
  * <h2>Latency</h2>
  * <p>A block can run only when every frame in it has been received, so the output lags the input.
@@ -71,7 +65,7 @@ import java.util.function.Consumer;
  *
  * @author Michael Murray
  */
-public class StreamingPhaseVocoder implements ResynthesisFeatures, Destroyable {
+public class StreamingPhaseVocoder implements Temporal, Setup, ResynthesisFeatures, Destroyable {
 	/** The default number of frames each block processes. */
 	public static final int DEFAULT_BLOCK_FRAMES = 32;
 
@@ -84,53 +78,62 @@ public class StreamingPhaseVocoder implements ResynthesisFeatures, Destroyable {
 	/** The synthesis hop, in samples. */
 	private final int synthesisHop;
 
-	/** The number of target frames in each block. */
+	/** The number of frames in each block. */
 	private final int blockFrames;
 
-	/** The number of analysis samples one block reads: its context and target frames' span. */
-	private final int inputLength;
-
-	/** The number of samples in the overlap-add accumulator. */
-	private final int accumulatorLength;
+	/** The phase-locking radius, in bins, or zero for none. */
+	private final int lockRadius;
 
 	/** Where completed output samples are delivered. */
 	private final Consumer<PackedCollection> output;
 
-	/** The compiled kernels of this configuration. */
-	private final Kernels kernels;
+	/** The samples the frames of the current block span. */
+	private final PackedCollection input;
 
-	/** The two input windows, alternately filled and slid into each other. */
-	private final PackedCollection[] input;
+	/** The end of the input window, which the next block's window starts with. */
+	private final PackedCollection inputTail;
 
-	/** The synthesis phases, in turns, of the current and previous blocks, alternately written. */
-	private final PackedCollection[] synthesisPhase;
+	/** The polar analysis spectra of the context frames and the frames of the current block. */
+	private final PackedCollection analysis;
 
-	/** The overlap-add accumulators of the current and previous blocks, alternately written. */
-	private final PackedCollection[] accumulator;
+	/** The polar analysis spectra of the frames just before the next block. */
+	private final PackedCollection context;
+
+	/** The synthesis phases, in turns, of the current block. */
+	private final PackedCollection synthesisPhase;
+
+	/** The synthesis phase, in turns, of the frame just before the next block. */
+	private final PackedCollection carriedPhase;
+
+	/** The overlap-add accumulator after the current block. */
+	private final PackedCollection accumulator;
+
+	/** The overlap-add accumulator the next block adds to. */
+	private final PackedCollection carriedAccumulator;
 
 	/** The samples the current block completed. */
 	private final PackedCollection completed;
 
-	/** The index, within the whole signal, of the current block's first frame. */
-	private final PackedCollection firstFrame;
-
 	/** The number of frames of the whole signal, unbounded until the signal is finished. */
 	private final PackedCollection frameCount;
 
-	/** A silent input window, copied in to run past the end of the signal. */
-	private final PackedCollection silence;
+	/** The index of the current block, advanced by the {@link #runner}. */
+	private final PackedCollection block;
 
-	/** The input window currently being filled. */
-	private int current;
+	/** Steps this stream, one block per step. */
+	private final SimulationRunner runner;
 
-	/** The number of samples in the current input window. */
+	/** The samples being pushed, or {@code null} when the signal has ended. */
+	private PackedCollection source;
+
+	/** The position in {@link #source} of the next sample to copy into the input window. */
+	private int sourcePosition;
+
+	/** The number of samples in the input window. */
 	private int buffered;
 
-	/** Which of the alternating phase and accumulator buffers the next block writes. */
-	private int parity;
-
-	/** The number of blocks processed. */
-	private long blocks;
+	/** The number of blocks whose completed samples have been handed on. */
+	private long deliveredBlocks;
 
 	/** The number of signal samples received. */
 	private long received;
@@ -203,24 +206,91 @@ public class StreamingPhaseVocoder implements ResynthesisFeatures, Destroyable {
 		this.analysisHop = analysisHop;
 		this.synthesisHop = synthesisHop;
 		this.blockFrames = blockFrames;
-		this.inputLength = (PHASE_VOCODER_CONTEXT + blockFrames - 1) * analysisHop + fftSize;
-		this.accumulatorLength = (blockFrames - 1) * synthesisHop + fftSize;
+		this.lockRadius = lockRadius;
 		this.output = output;
-		this.kernels = new Kernels(fftSize, analysisHop, synthesisHop, blockFrames, lockRadius);
 
-		this.input = new PackedCollection[] {
-				new PackedCollection(shape(inputLength)), new PackedCollection(shape(inputLength)) };
-		this.synthesisPhase = new PackedCollection[] {
-				new PackedCollection(shape(blockFrames, fftSize)), new PackedCollection(shape(blockFrames, fftSize)) };
-		this.accumulator = new PackedCollection[] {
-				new PackedCollection(shape(accumulatorLength, 2)), new PackedCollection(shape(accumulatorLength, 2)) };
+		int inputLength = (blockFrames - 1) * analysisHop + fftSize;
+		int accumulatorLength = (blockFrames - 1) * synthesisHop + fftSize;
+		this.input = new PackedCollection(shape(inputLength));
+		this.inputTail = analysisHop == fftSize ? null : new PackedCollection(shape(fftSize - analysisHop));
+		this.analysis = new PackedCollection(shape(PHASE_VOCODER_CONTEXT + blockFrames, fftSize, 2));
+		this.context = new PackedCollection(shape(PHASE_VOCODER_CONTEXT, fftSize, 2));
+		this.synthesisPhase = new PackedCollection(shape(blockFrames, fftSize));
+		this.carriedPhase = new PackedCollection(shape(fftSize));
+		this.accumulator = new PackedCollection(shape(accumulatorLength, 2));
+		this.carriedAccumulator = new PackedCollection(shape(accumulatorLength, 2));
 		this.completed = new PackedCollection(shape(blockFrames * synthesisHop));
-		this.firstFrame = new PackedCollection(shape(1));
 		this.frameCount = new PackedCollection(shape(1)).fill(Integer.MAX_VALUE);
-		this.silence = new PackedCollection(shape(inputLength));
+		this.block = new PackedCollection(1);
 
-		this.buffered = fftSize / 2 + PHASE_VOCODER_CONTEXT * analysisHop;
+		// the first frame is centred on the first sample, so half a frame of silence precedes it
+		input.clear();
+		this.buffered = fftSize / 2;
 		this.skip = fftSize / 2;
+
+		this.runner = new SimulationRunner(this, blockFrames * (double) analysisHop, block);
+		runner.addBoundaryListener(1, this::exchange);
+	}
+
+	/**
+	 * Establishes the state before the signal: the frames, the synthesis phase and the overlap-add
+	 * that precede the first block are silent.
+	 *
+	 * @return the operation that initialises the carried state
+	 */
+	@Override
+	public Supplier<Runnable> setup() {
+		OperationList setup = new OperationList("Phase Vocoder Setup");
+		for (PackedCollection carried : new PackedCollection[] { context, carriedPhase, carriedAccumulator }) {
+			setup.add(a(cp(carried).each(), zeros(carried.getShape()).each()));
+		}
+		return setup;
+	}
+
+	/**
+	 * Describes one block. The block's frames are analysed and joined to the carried context; their
+	 * {@linkplain #phaseVocoderPhase synthesis phases} follow from that analysis, its
+	 * {@linkplain #phaseVocoderSegments segment starts} and the carried phase; the
+	 * {@linkplain #phaseVocoderLock phase-locked} synthesis frames are
+	 * {@linkplain #overlapAccumulate overlap-added} to the carried accumulator, and the samples no
+	 * later frame reaches are {@linkplain #normalizedOverlap normalised}. The state the next block
+	 * reads is then copied from the state this block wrote, so no operation writes what it reads.
+	 *
+	 * @return the operations of one block
+	 */
+	@Override
+	public Supplier<Runnable> tick() {
+		int inputLength = input.getMemLength();
+		CollectionProducer position = cp(block).multiply(c((double) blockFrames));
+		Producer<PackedCollection> frames = cp(analysis);
+		Producer<PackedCollection> phase = cp(synthesisPhase);
+
+		OperationList tick = new OperationList("Phase Vocoder Block");
+		tick.add(a("Analysis", cp(analysis).each(), concat(0, cp(context),
+				polar(stft(fftSize, analysisHop, WindowComputation.Type.HANN, cp(input), blockFrames))).each()));
+		tick.add(a("Synthesis Phase", cp(synthesisPhase).each(), phaseVocoderPhase(frames,
+				phaseVocoderSegments(frames, position), cp(carriedPhase), analysisHop, synthesisHop).each()));
+
+		Producer<PackedCollection> synthesis = phaseVocoderSpectra(frames, lockRadius == 0 ? phase :
+				phaseVocoderLock(frames, phase, lockRadius, PHASE_LOCK_TOLERANCE), position, cp(frameCount));
+		tick.add(a("Overlap Add", cp(accumulator).each(), overlapAccumulate(cp(carriedAccumulator), synthesis,
+				position, cp(frameCount), WindowComputation.Type.HANN, WindowComputation.Type.HANN,
+				synthesisHop).each()));
+		tick.add(a("Completed Samples", cp(completed).each(),
+				normalizedOverlap(cp(accumulator), blockFrames * synthesisHop).each()));
+
+		tick.add(a("Carry Context", cp(context).each(),
+				cp(analysis.range(context.getShape(), blockFrames * fftSize * 2)).each()));
+		tick.add(a("Carry Phase", cp(carriedPhase).each(),
+				cp(synthesisPhase.range(carriedPhase.getShape(), (blockFrames - 1) * fftSize)).each()));
+		tick.add(a("Carry Overlap", cp(carriedAccumulator).each(), cp(accumulator).each()));
+		if (inputTail != null) {
+			TraversalPolicy tail = inputTail.getShape();
+			tick.add(a("Keep Input", cp(inputTail).each(),
+					cp(input.range(tail, inputLength - tail.getTotalSize())).each()));
+			tick.add(a("Slide Input", cp(input.range(tail)).each(), cp(inputTail).each()));
+		}
+		return tick;
 	}
 
 	/**
@@ -267,16 +337,18 @@ public class StreamingPhaseVocoder implements ResynthesisFeatures, Destroyable {
 			throw new IllegalStateException("The stream has been finished");
 		}
 
-		int position = 0;
-		while (position < count) {
-			int n = Math.min(count - position, inputLength - buffered);
-			input[current].setFrom(buffered, samples, offset + position, n);
-			buffered += n;
-			position += n;
-			if (buffered == inputLength) {
-				processBlock();
-			}
+		source = samples;
+		sourcePosition = offset;
+		int advance = blockFrames * analysisHop;
+		long beyond = (long) buffered + count - input.getMemLength();
+		advance(beyond < 0 ? 0 : 1 + beyond / advance);
+
+		int remaining = offset + count - sourcePosition;
+		if (remaining > 0) {
+			input.setFrom(buffered, samples, sourcePosition, remaining);
+			buffered += remaining;
 		}
+		source = null;
 		received += count;
 	}
 
@@ -285,7 +357,7 @@ public class StreamingPhaseVocoder implements ResynthesisFeatures, Destroyable {
 	 * {@code round(received * synthesisHop / analysisHop)} samples (at least one).
 	 */
 	public void finish() {
-		finish(Math.max(1, Math.round(received * (double) synthesisHop / analysisHop)));
+		finish(stretchedLength(received, analysisHop, synthesisHop));
 	}
 
 	/**
@@ -303,47 +375,68 @@ public class StreamingPhaseVocoder implements ResynthesisFeatures, Destroyable {
 
 		limit = outputLength;
 		frameCount.fill((received + analysisHop - 1) / analysisHop + 1);
-		while (emitted < limit) {
-			input[current].setFrom(buffered, silence, 0, inputLength - buffered);
-			buffered = inputLength;
-			processBlock();
+		int size = completed.getMemLength();
+		advance(emitted == limit ? 0 : (skip + limit - emitted + size - 1) / size);
+	}
+
+	/**
+	 * Returns the length of a signal stretched by a pair of hops: {@code round(length * synthesisHop /
+	 * analysisHop)}, at least one.
+	 *
+	 * @param length       the number of samples of the signal
+	 * @param analysisHop  the analysis hop, in samples
+	 * @param synthesisHop the synthesis hop, in samples
+	 * @return the number of samples of the stretched signal
+	 */
+	public static long stretchedLength(long length, int analysisHop, int synthesisHop) {
+		return Math.max(1, Math.round(length * (double) synthesisHop / analysisHop));
+	}
+
+	/**
+	 * Steps the stream and delivers the samples of its last block; those of the blocks before it are
+	 * delivered at the step boundaries.
+	 *
+	 * @param blocks the number of blocks to process
+	 */
+	private void advance(long blocks) {
+		runner.run(blocks);
+		deliver(runner.getStepCount());
+	}
+
+	/**
+	 * Exchanges samples with the host at the boundary before a block: delivers what the previous
+	 * block completed, then fills the input window from the samples being pushed, or with silence once
+	 * the signal has ended.
+	 *
+	 * @param index the index of the block about to run
+	 */
+	private void exchange(long index) {
+		deliver(index);
+
+		int inputLength = input.getMemLength();
+		int needed = inputLength - buffered;
+		if (source == null) {
+			input.range(shape(needed), buffered).clear();
+		} else {
+			input.setFrom(buffered, source, sourcePosition, needed);
+			sourcePosition += needed;
 		}
+
+		// the block slides the window by its own frames once it has read it
+		buffered = inputLength - blockFrames * analysisHop;
 	}
 
 	/**
-	 * Runs one block over the full input window: updates the two pieces of carried state, then
-	 * normalises the samples the block completed, delivers them, and slides the input window forward
-	 * by one block.
+	 * Delivers the samples the last block completed, if they have not been delivered yet, after
+	 * dropping any that precede the first output sample and any past the output length.
+	 *
+	 * @param blocks the number of blocks processed so far
 	 */
-	private void processBlock() {
-		int previous = 1 - parity;
-		firstFrame.fill(blocks * blockFrames);
-		kernels.rephase.into(synthesisPhase[parity]).evaluate(input[current], firstFrame,
-				synthesisPhase[previous].range(shape(fftSize), (blockFrames - 1) * fftSize));
-		kernels.accumulate.into(accumulator[parity]).evaluate(accumulator[previous], input[current],
-				synthesisPhase[parity], firstFrame, frameCount);
-		kernels.normalize.into(completed).evaluate(accumulator[parity]);
-		deliver();
+	private void deliver(long blocks) {
+		if (blocks == deliveredBlocks) return;
 
-		int advance = blockFrames * analysisHop;
-		input[previousWindow()].setFrom(0, input[current], advance, inputLength - advance);
-		current = previousWindow();
-		buffered = inputLength - advance;
-		parity = previous;
-		blocks++;
-	}
-
-	/** Returns the index of the input window that is not currently being filled. */
-	private int previousWindow() {
-		return 1 - current;
-	}
-
-	/**
-	 * Delivers the samples the current block completed, after dropping any that precede the first
-	 * output sample and any past the output length.
-	 */
-	private void deliver() {
-		int size = blockFrames * synthesisHop;
+		deliveredBlocks = blocks;
+		int size = completed.getMemLength();
 		int start = (int) Math.min(skip, size);
 		skip -= start;
 		long count = Math.min(size - start, limit - emitted);
@@ -355,85 +448,10 @@ public class StreamingPhaseVocoder implements ResynthesisFeatures, Destroyable {
 
 	@Override
 	public void destroy() {
-		for (PackedCollection buffer : new PackedCollection[] { input[0], input[1], synthesisPhase[0],
-				synthesisPhase[1], accumulator[0], accumulator[1], completed, firstFrame, frameCount, silence }) {
-			buffer.destroy();
-		}
-	}
-
-	/**
-	 * The three computations of one stream configuration, built from its frame size, hops and
-	 * block size with each operand a kernel argument, so that the same computations serve every
-	 * block. Each one produces a buffer the host must hold between them: the synthesis phases and the
-	 * accumulator, which the next block reads, and the completed samples, which are delivered. The
-	 * analysis of the input window and the segment starts are part of the computations that read
-	 * them, and {@link Process#optimize} decides how each is split into kernels. Structurally
-	 * identical computations of another stream reuse the compiled kernels through the framework's
-	 * instruction cache.
-	 */
-	private static final class Kernels implements ResynthesisFeatures {
-		/** The synthesis phases of one block, from its input window and the carried phase. */
-		private final Evaluable<? extends PackedCollection> rephase;
-
-		/** The overlap-add of one block into the shifted previous accumulator. */
-		private final Evaluable<? extends PackedCollection> accumulate;
-
-		/** The normalisation of the samples one block completed. */
-		private final Evaluable<? extends PackedCollection> normalize;
-
-		/**
-		 * Compiles the kernels of one configuration.
-		 *
-		 * @param fftSize      the frame size
-		 * @param analysisHop  the analysis hop, in samples
-		 * @param synthesisHop the synthesis hop, in samples
-		 * @param blockFrames  the number of target frames in each block
-		 * @param lockRadius   the phase-locking radius, or zero for none
-		 */
-		Kernels(int fftSize, int analysisHop, int synthesisHop, int blockFrames, int lockRadius) {
-			TraversalPolicy accumulatorShape = shape((blockFrames - 1) * synthesisHop + fftSize, 2);
-
-			Producer<PackedCollection> analysed = analysis(fftSize, analysisHop, blockFrames, 0);
-			rephase = compile(phaseVocoderPhase(analysed,
-					phaseVocoderSegments(analysed, Input.value(shape(1), 1)),
-					Input.value(shape(fftSize), 2), analysisHop, synthesisHop));
-
-			Producer<PackedCollection> position = Input.value(shape(1), 3);
-			Producer<PackedCollection> count = Input.value(shape(1), 4);
-			Producer<PackedCollection> polarFrames = analysis(fftSize, analysisHop, blockFrames, 1);
-			Producer<PackedCollection> phase = Input.value(shape(blockFrames, fftSize), 2);
-			Producer<PackedCollection> synthesis = phaseVocoderSpectra(polarFrames, lockRadius == 0 ? phase
-					: phaseVocoderLock(polarFrames, phase, lockRadius, PHASE_LOCK_TOLERANCE), position, count);
-			accumulate = compile(overlapAccumulate(Input.value(accumulatorShape, 0), synthesis,
-					position, count, WindowComputation.Type.HANN, WindowComputation.Type.HANN, synthesisHop));
-			normalize = compile(normalizedOverlap(Input.value(accumulatorShape, 0), blockFrames * synthesisHop));
-		}
-
-		/**
-		 * Describes the STFT, in polar form, of the context and target frames of the input window
-		 * passed as a kernel argument.
-		 *
-		 * @param fftSize     the frame size
-		 * @param analysisHop the analysis hop, in samples
-		 * @param blockFrames the number of target frames in each block
-		 * @param argument    the index of the kernel argument holding the input window
-		 * @return the analysis spectra, shaped {@code [PHASE_VOCODER_CONTEXT + blockFrames, fftSize, 2]}
-		 */
-		private CollectionProducer analysis(int fftSize, int analysisHop, int blockFrames, int argument) {
-			int frames = PHASE_VOCODER_CONTEXT + blockFrames;
-			int inputLength = (frames - 1) * analysisHop + fftSize;
-			return polar(stft(fftSize, analysisHop, WindowComputation.Type.HANN,
-					Input.value(shape(inputLength), argument), frames));
-		}
-
-		/**
-		 * Optimises and compiles a block computation.
-		 *
-		 * @param computation the computation
-		 * @return its compiled form
-		 */
-		private Evaluable<? extends PackedCollection> compile(Producer<PackedCollection> computation) {
-			return Process.optimized(computation).get();
+		runner.destroy();
+		for (PackedCollection buffer : new PackedCollection[] { input, inputTail, analysis, context, synthesisPhase,
+				carriedPhase, accumulator, carriedAccumulator, completed, frameCount, block }) {
+			if (buffer != null) buffer.destroy();
 		}
 	}
 }

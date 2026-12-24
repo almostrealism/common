@@ -429,32 +429,32 @@ given plus the analysis phase offset between them, so the bins of one partial st
 of beating against each other. A peak is a bin louder than two bins either side, searched up to
 `PHASE_LOCK_RADIUS` bins away, and a bin locks to it only when their analysis phase advances agree
 within `PHASE_LOCK_TOLERANCE` turns, so a neighbouring partial's bins are not captured. The search
-is one maximum per bin over integer keys in a window of `2 * radius + 1` neighbours, a view of the
-per-bin values rather than a gather, so it is linear in the radius. The phases carried to the next block stay unlocked, so locking never feeds back into
-the scan. On a one-second sum of separated sinusoids (440, 1230 and 5000 Hz) the fitted
+is one `indexOfMax` per bin over a window of `2 * radius + 1` neighbours, so it is linear in the
+radius. The phases carried to the next block stay unlocked, so locking never feeds back into the
+scan. On a one-second sum of separated sinusoids (440, 1230 and 5000 Hz) the fitted
 signal-to-residual ratio rises from 33-41 dB to 68-76 dB at ratios 1.25 to 1.75; on partials
 3.7 bins apart it rises by 3.2-3.8 dB (`PhaseVocoderQualityTest`).
 
-`StreamingPhaseVocoder` runs those stages as three computations per block, one per buffer that
-outlives the block (the carried synthesis phase, the carried overlap-add accumulator and the
-completed samples), with the analysis and onset segmentation inside the computations that read them,
-consuming a signal in pieces of any size. The only host work is copying samples into
-a fixed input window and handing completed output to a consumer. Fed a whole signal, it produces the
-whole-signal `stft -> phaseVocoder -> istft` output up to rounding (`StreamingPhaseVocoderTest`
-measures about `1e-15` in double precision, including at block boundaries).
+`StreamingPhaseVocoder` consumes a signal in pieces of any size. It is a recurrent system: a
+`Temporal` whose `tick()` describes one block, stepped by a `SimulationRunner`, with the context
+frames, the synthesis phase, the overlap-add accumulator and the tail of the input carried on the
+device from one step to the next. The only host work is copying samples into a fixed input window and
+handing completed output to a consumer, both at the boundary before a step. Fed a whole signal, it
+produces the whole-signal `stft -> phaseVocoder -> istft` output up to rounding
+(`StreamingPhaseVocoderTest` measures about `1e-15` in double precision, including at block
+boundaries).
 
 ### Band-limited resampling
 
-`TemporalFeatures.bandLimitedResample(window, start, step, cutoff, outLength, taps)` reads a signal
-at positions `start + i * step` through a Blackman-windowed sinc of `taps` taps with a given cutoff
-(as a fraction of the input Nyquist frequency), entirely on the device. `BandLimitedResampler(fromRate,
-toRate)` applies it to a whole signal in fixed blocks of 512 output samples with one computation per
-tap count (32 zero crossings either side, widened by the step when it decimates, so the cutoff of
-`0.9 / step` is met with the same transition width). With the rate ratio `P / Q` in lowest terms,
-the host loop only positions each block: its input window at `floor(b * 512 * P / Q)` and its
-fractional start `((b * 512 * P) mod Q) / Q`, both from exact integer arithmetic on the block index,
-so positions stay exact however long the signal is. Since every output sample is formed from its own taps, block
-boundaries are invisible in the output.
+`TemporalFeatures.bandLimitedResample(signal, fromRate, toRate, outLength)` describes a signal
+converted between two sample rates by a Blackman-windowed sinc interpolator of 32 zero crossings
+either side, widened by the step when it decimates, so the cutoff of `0.9 / step` (as a fraction of
+the input Nyquist frequency) is met with the same transition width. It is one computation,
+`SincResampleComputation`, with one kernel thread per output sample. With the rate ratio `P / Q` in
+lowest terms, output sample `i` reads the signal at `floor(i * P / Q)` plus the fraction
+`((i * P) mod Q) / Q`, both from 64-bit integer arithmetic on the output index, so positions stay
+exact however long the signal is. At equal rates the cutoff is the whole band and the output is the
+input.
 
 The audio-facing `WaveData` time-stretch and pitch-shift primitives in the audio module are built
 on these; see [Audio Module](../../engine/audio/README.md).
@@ -582,7 +582,7 @@ TemporalRunner.enableIsolation = false;
 - `SpectrogramFeatures` - 1-D FFT/IFFT, DFT, STFT, mel filterbanks, log-mel spectrograms (HTK and Whisper), onset strength
 - `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation
 - `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`), whole-signal and per block
-- `StreamingPhaseVocoder` - Block-wise, streaming phase-vocoder time-stretch with fixed kernels and memory
+- `StreamingPhaseVocoder` - Block-wise, streaming phase-vocoder time-stretch with fixed kernels and memory, stepped by a `SimulationRunner`
 - `Updatable` - Simple periodic update interface (legacy)
 
 ### Data Structures

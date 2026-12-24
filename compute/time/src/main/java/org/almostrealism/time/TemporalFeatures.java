@@ -35,7 +35,9 @@ import org.almostrealism.hardware.computations.Loop;
 import org.almostrealism.time.computations.FourierTransform;
 import org.almostrealism.time.computations.Interpolate;
 import org.almostrealism.time.computations.MultiOrderFilter;
+import org.almostrealism.time.computations.SincResampleComputation;
 
+import java.math.BigInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -191,6 +193,21 @@ import java.util.stream.IntStream;
  * @author Michael Murray
  */
 public interface TemporalFeatures extends SpectrogramFeatures {
+	/**
+	 * Cutoff of a low-pass applied before or while lowering a sample rate, as a fraction of the new
+	 * Nyquist frequency: below one, so the filter's transition band ends near the frequencies the new
+	 * rate can represent.
+	 */
+	double ANTI_ALIASING_CUTOFF = 0.9;
+
+	/**
+	 * The number of zero crossings of the interpolating sinc of {@link #bandLimitedResample} each side
+	 * of an output sample. A Blackman-windowed sinc of this many crossings has a transition band about
+	 * {@code 5.5 / (4 * RESAMPLING_ZERO_CROSSINGS)} of the sample rate wide, so a pass band ending at
+	 * {@link #ANTI_ALIASING_CUTOFF} reaches full attenuation just below the Nyquist frequency.
+	 */
+	int RESAMPLING_ZERO_CROSSINGS = 32;
+
 	/**
 	 * When true, flattens setup operations in iteration (adds them directly to operation list).
 	 * When false, wraps setup in a single operation.
@@ -472,57 +489,59 @@ public interface TemporalFeatures extends SpectrogramFeatures {
 	}
 
 	/**
-	 * Resamples a window of a signal with a Blackman-windowed sinc interpolator, so that a signal
-	 * read at a lower rate than it was sampled at is low-pass filtered first instead of folding the
-	 * content above the new Nyquist frequency back into the band. Output sample {@code i} is the
-	 * signal at the fractional position {@code t = start + i * step} of the window, formed from the
-	 * {@code taps} window samples {@code m} nearest to it as
-	 * {@code sum x[m] * cutoff * sinc(cutoff * (t - m)) * blackman((t - m) / (taps / 2))}, where
-	 * {@code sinc(u) = sin(pi u) / (pi u)}. A {@code cutoff} of one passes everything below the
-	 * window's own Nyquist frequency; reading at {@code step} samples per output sample, a cutoff of
-	 * at most {@code 1 / step} removes what the output cannot represent.
+	 * Describes a signal converted from one sample rate to another by band-limited (windowed-sinc)
+	 * interpolation, so that reading a signal at a lower rate than it was sampled at low-pass filters
+	 * it rather than folding the content above the new Nyquist frequency back into the band.
 	 *
-	 * <p>The window must hold every sample the taps reach: {@code start} at least {@code taps / 2}
-	 * and {@code start + (outLength - 1) * step + taps / 2 + 1} at most its length. The position,
-	 * step and cutoff are inputs rather than constants, so one compiled kernel serves every block
-	 * of a signal and every rate whose filter fits in {@code taps}.</p>
+	 * <p>Output sample {@code i} is the signal at input position {@code t = i * P / Q}, where
+	 * {@code P / Q} is the ratio of the input rate to the output rate in lowest terms:
+	 * {@code sum x[m] * cutoff * sinc(cutoff * (t - m)) * blackman(t - m)} over the
+	 * {@link #resamplingTaps} samples {@code m} nearest to {@code t}, where
+	 * {@code sinc(u) = sin(pi u) / (pi u)}. The filter spans {@link #RESAMPLING_ZERO_CROSSINGS} zero
+	 * crossings either side, widened by the step when it exceeds one, and its pass band ends at
+	 * {@link #ANTI_ALIASING_CUTOFF} of the lower of the two Nyquist frequencies. When the two rates
+	 * are equal there is nothing to remove: the whole band passes, every tap but the centre one falls
+	 * on a zero crossing, and the output is the input. Samples before the start and after the end of
+	 * the signal are zero.</p>
 	 *
-	 * @param window    the signal samples, shaped {@code [length]}
-	 * @param start     the position of the first output sample within the window, shaped {@code [1]}
-	 * @param step      the number of window samples per output sample, shaped {@code [1]}
-	 * @param cutoff    the pass band, as a fraction of the window's Nyquist frequency, shaped {@code [1]}
-	 * @param outLength the number of output samples
-	 * @param taps      the number of window samples each output sample is formed from; even
+	 * <p>The position is exact for a signal of any length; see {@link SincResampleComputation}.</p>
+	 *
+	 * @param signal    the signal, a flat collection
+	 * @param fromRate  the sample rate of the signal; positive
+	 * @param toRate    the sample rate of the result; positive
+	 * @param outLength the number of output samples; positive
 	 * @return the resampled signal, shaped {@code [outLength]}
+	 * @throws IllegalArgumentException if a rate or {@code outLength} is not positive
 	 */
-	default CollectionProducer bandLimitedResample(Producer<PackedCollection> window,
-												   Producer<PackedCollection> start,
-												   Producer<PackedCollection> step,
-												   Producer<PackedCollection> cutoff,
-												   int outLength, int taps) {
-		if (taps < 2 || taps % 2 != 0) {
-			throw new IllegalArgumentException("Resampling taps must be even and positive, not " + taps);
+	default CollectionProducer bandLimitedResample(Producer<PackedCollection> signal,
+												   int fromRate, int toRate, int outLength) {
+		if (outLength <= 0) {
+			throw new IllegalArgumentException("Resampled length must be positive, not " + outLength);
 		}
 
-		int half = taps / 2;
-		int entries = outLength * taps;
-		CollectionProducer output = integers(0, outLength).reshape(shape(outLength)).traverse(1).repeat(taps)
-				.reshape(shape(entries));
-		CollectionProducer tap = integers(0, taps).reshape(shape(taps)).repeat(outLength).reshape(shape(entries));
-		CollectionProducer time = output.multiply(repeat(entries, step).reshape(shape(entries)))
-				.add(repeat(entries, start).reshape(shape(entries)));
-		CollectionProducer sample = floor(time).add(tap).subtract(c(half - 1.0));
-		CollectionProducer distance = time.subtract(sample);
-		CollectionProducer band = repeat(entries, cutoff).reshape(shape(entries));
+		int taps = resamplingTaps(fromRate, toRate);
+		int divisor = BigInteger.valueOf(fromRate).gcd(BigInteger.valueOf(toRate)).intValue();
+		double cutoff = fromRate == toRate ? 1.0 : ANTI_ALIASING_CUTOFF * Math.min(1.0, (double) toRate / fromRate);
+		return new SincResampleComputation(shape(outLength).traverseEach(),
+				fromRate / divisor, toRate / divisor, cutoff, taps, signal).reshape(shape(outLength));
+	}
 
-		CollectionProducer angle = distance.multiply(c(PI));
-		CollectionProducer sinc = greaterThan(abs(distance), c(1e-9),
-				sin(angle.multiply(band)).divide(angle), band);
-		CollectionProducer phase = distance.multiply(c(PI / half));
-		CollectionProducer blackman = c(0.42).add(cos(phase).multiply(c(0.5)))
-				.add(cos(phase.multiply(c(2.0))).multiply(c(0.08)));
-		CollectionProducer weighted = c(shape(entries), window, sample).multiply(sinc).multiply(blackman);
-		return sum(weighted.reshape(shape(outLength, taps)).traverse(1)).reshape(shape(outLength));
+	/**
+	 * Returns the number of input samples each output sample of {@link #bandLimitedResample} is formed
+	 * from: {@link #RESAMPLING_ZERO_CROSSINGS} either side, widened by the step, rounded up, when the
+	 * rate is reduced.
+	 *
+	 * @param fromRate the sample rate of the signal; positive
+	 * @param toRate   the sample rate of the result; positive
+	 * @return the number of taps, even
+	 * @throws IllegalArgumentException if a rate is not positive
+	 */
+	static int resamplingTaps(int fromRate, int toRate) {
+		if (fromRate <= 0 || toRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive, not " + fromRate + " and " + toRate);
+		}
+
+		return Math.multiplyExact(2 * RESAMPLING_ZERO_CROSSINGS, (int) Math.max(1, Math.ceil((double) fromRate / toRate)));
 	}
 
 	/**

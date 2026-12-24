@@ -90,8 +90,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 
 	/**
 	 * The value that stands in for an entry left out of the minimum the onset thresholds take over
-	 * the history: far above any frame power, yet finite in single precision, so a window can hold it
-	 * and be summed or scaled without overflowing.
+	 * the history: far above any frame power, yet finite in single precision, so it can be scaled
+	 * without overflowing.
 	 */
 	double ONSET_EXCLUDED_ENERGY = 1e30;
 
@@ -113,14 +113,6 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * another partial and keeps its own propagated phase.
 	 */
 	double PHASE_LOCK_TOLERANCE = 0.02;
-
-	/**
-	 * The resolution to which {@link #phaseVocoderLock} quantises each candidate peak's score before
-	 * appending the candidate's position as the low-order digit, so a single maximum yields both the
-	 * best score and where it lies. The key stays a whole number below {@code 2^24}, exact in single
-	 * precision, for every radius up to a few tens of bins.
-	 */
-	double PHASE_LOCK_SCORE_SCALE = 16384.0;
 
 	/**
 	 * The number of context frames that precede each block of target frames in
@@ -207,16 +199,44 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int overlaps = (fftSize + hopSize - 1) / hopSize;
 		int outputLength = (numFrames - 1) * hopSize + fftSize;
 
-		CollectionProducer timeFrames =
-				realPart(ifft(fftSize, frames).reshape(shape(numFrames, fftSize, 2)));
-		CollectionProducer win = window(synthesisWindow, fftSize);
-		CollectionProducer windowed =
-				multiply(timeFrames, repeat(0, numFrames, win)).reshape(shape(numFrames * fftSize));
-		CollectionProducer windowProduct =
-				win.multiply(window(analysisWindow, fftSize)).reshape(shape(fftSize));
+		return divideByWindowSum(
+				overlapSum(windowedFrames(frames, synthesisWindow), true,
+						numFrames, fftSize, hopSize, overlaps, outputLength),
+				overlapSum(windowProduct(analysisWindow, synthesisWindow, fftSize), false,
+						numFrames, fftSize, hopSize, overlaps, outputLength));
+	}
 
-		return normalizedOverlap(overlapSums(windowed, windowProduct, false, numFrames, fftSize, hopSize,
-				overlaps, outputLength), outputLength);
+	/**
+	 * Describes the windowed time-domain frames an inverse STFT overlap-adds: the real part of each
+	 * frame's inverse transform, multiplied by the synthesis window. The whole-signal {@link #istft}
+	 * and the block-wise {@link #overlapAccumulate} both build their numerator from it.
+	 *
+	 * @param spectra         the synthesis spectra, shaped {@code [numFrames, fftSize, 2]}
+	 * @param synthesisWindow the window applied to each inverse-transformed frame
+	 * @return the frames, one after another, flattened to {@code [numFrames * fftSize]}
+	 */
+	private CollectionProducer windowedFrames(Producer<PackedCollection> spectra,
+											  WindowComputation.Type synthesisWindow) {
+		TraversalPolicy shape = shape(spectra);
+		int numFrames = shape.length(0);
+		int fftSize = shape.length(1);
+		CollectionProducer timeFrames = realPart(ifft(fftSize, spectra).reshape(shape(numFrames, fftSize, 2)));
+		return multiply(timeFrames, repeat(0, numFrames, window(synthesisWindow, fftSize)))
+				.reshape(shape(numFrames * fftSize));
+	}
+
+	/**
+	 * Describes the product of the analysis and synthesis windows, the weight every frame of an
+	 * inverse STFT contributes to the window sum its overlap-add is divided by.
+	 *
+	 * @param analysisWindow  the window the frames already carry
+	 * @param synthesisWindow the window applied to each inverse-transformed frame
+	 * @param fftSize         the frame size
+	 * @return the window product, shaped {@code [fftSize]}
+	 */
+	private CollectionProducer windowProduct(WindowComputation.Type analysisWindow,
+											 WindowComputation.Type synthesisWindow, int fftSize) {
+		return window(synthesisWindow, fftSize).multiply(window(analysisWindow, fftSize)).reshape(shape(fftSize));
 	}
 
 	/**
@@ -344,9 +364,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 				.reshape(shape(chainSize));
 
 		// whole analysis turns since the chain start: m * floor(k * Ha / N) plus the removed turns
-		CollectionProducer wholeTurns = floor(binIndex.multiply(c((double) analysisHop / fftSize)))
-				.multiply(chainFrame).add(removed).mod((double) analysisHop)
-				.add(c((double) analysisHop)).mod((double) analysisHop);
+		CollectionProducer wholeTurns = floorMod(floor(binIndex.multiply(c((double) analysisHop / fftSize)))
+				.multiply(chainFrame).add(removed), analysisHop);
 		CollectionProducer advance = multiplyMod(wholeTurns, c((double) (synthesisHop % analysisHop)), analysisHop)
 				.multiply(c(1.0 / analysisHop)).add(current.multiply(c(ratio)));
 
@@ -419,16 +438,11 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * {@code tolerance} turns, or keeps its own phase when there is none; the defaults are
 	 * {@link #defaultPhaseLockRadius} and {@link #PHASE_LOCK_TOLERANCE}. A steady sinusoid advances
 	 * every bin of its spectrum alike, so the agreement test keeps a
-	 * bin between two partials from being locked to the one that does not dominate it. Each bin's
-	 * peak weight and phase advance are computed once; the search then scores a fixed window of
-	 * candidates per bin, a view of those per-bin values rather than a gather through computed
-	 * indices (which the optimiser would materialise per window entry). The agreement test compares
-	 * the cosine of the advance difference, which is periodic in whole turns and so needs no wrap,
-	 * and each per-candidate table (nearness, the bin's own bonus, the position) is a function of
-	 * the window position alone, which the window arithmetic broadcasts over the bins. The search
-	 * takes one {@link #max} per bin over keys that carry each candidate's position below its
-	 * quantised score (an embedded {@link #indexOfMax} would double its expression with every
-	 * candidate), so the cost is linear in the frame size and the window. At a frame where the synthesis phase restarts from the
+	 * bin between two partials from being locked to the one that does not dominate it. It compares
+	 * the cosine of the advance difference, which is periodic in whole turns and so needs no wrap.
+	 * Every bin scores the window of candidates around it by nearness, then by strength, and its peak
+	 * is the {@linkplain #indexOfMax position of the highest score}, so the cost is linear in the
+	 * frame size and the window. At a frame where the synthesis phase restarts from the
 	 * analysis phase, locking leaves it unchanged. The phases given are the ones carried between
 	 * blocks; only the spectra are built from the locked ones.</p>
 	 *
@@ -470,36 +484,27 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 
 		// a window of candidates d in [-R, R] per bin k, the candidate peak being bin k + d of the same frame
 		TraversalPolicy windows = shape(blockFrames, fftSize, width);
-		double scale = PHASE_LOCK_SCORE_SCALE;
-		CollectionProducer offsets = integers(0, width);
-		CollectionProducer distance = abs(offsets.subtract(c((double) radius)));
-		CollectionProducer position = offsets;
-		CollectionProducer nearness = c(radius + 1.0).subtract(distance).multiply(c(scale));
-		CollectionProducer own = greaterThan(c(0.5), distance, c(0.5 * scale), c(0.0));
+		CollectionProducer distance = abs(integers(0, width).subtract(c((double) radius)));
+		CollectionProducer nearness = c(radius + 1.0).subtract(distance);
+		CollectionProducer own = greaterThan(c(0.5), distance, c(0.5), c(0.0));
 		CollectionProducer disagreement = c(advance).reshape(shape(blockFrames, fftSize)).traverse(2).repeat(width)
 				.reshape(windows).subtract(binWindows(advance, blockFrames, fftSize, radius));
 		CollectionProducer agreement = cos(disagreement.multiply(c(2.0 * Math.PI)));
 		CollectionProducer score = greaterThan(agreement, c(Math.cos(2.0 * Math.PI * tolerance)),
 				binWindows(peak, blockFrames, fftSize, radius).multiply(nearness), c(0.0)).add(own);
 
-		// the best candidate's position rides in the low digits of its quantised score, so a plain maximum finds it
-		CollectionProducer key = floor(score).multiply(c((double) width)).add(position);
-		CollectionProducer nearest = max(key.reshape(shape(size, width)).traverse(1)).reshape(shape(size))
-				.mod((double) width);
-
-		CollectionProducer chosen = greaterThan(c(0.5), abs(nearest.reshape(shape(blockFrames, fftSize)).traverse(2)
-				.repeat(width).reshape(windows).subtract(position)), c(1.0), c(0.0));
+		// the bin itself always scores above a candidate outside the frame, so the chosen bin lies inside it
+		CollectionProducer nearest = indexOfMax(score.reshape(shape(size, width)).traverse(1)).reshape(shape(size));
+		CollectionProducer chosen = integers(0, size).add(nearest).subtract(c((double) radius));
 		CollectionProducer relative = c(phase).reshape(shape(size)).subtract(target);
-		CollectionProducer picked = binWindows(relative, blockFrames, fftSize, radius).multiply(chosen);
-		CollectionProducer locked = sum(picked.reshape(shape(size, width)).traverse(1)).reshape(shape(size)).add(target);
+		CollectionProducer locked = c(shape(size), relative, chosen).add(target);
 		return wrapPhase(locked, 1.0).reshape(shape(blockFrames, fftSize));
 	}
 
 	/**
 	 * Returns, for every bin of every frame, the window of values at the bins {@code radius} either
-	 * side of it, zero beyond the ends of a frame. The frames are zero-padded at each end and
-	 * enumerated with a stride of one, so every window is a view of the values, which are read
-	 * once, rather than a gather through computed indices.
+	 * side of it, zero beyond the ends of a frame: the frames, zero-padded at each end, enumerated
+	 * with a stride of one.
 	 *
 	 * @param values      one value per bin, {@code blockFrames * fftSize} in all
 	 * @param blockFrames the number of frames
@@ -557,11 +562,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 
 		CollectionProducer frameIndex = floor(integers(0, size).divide(c((double) fftSize)));
 		CollectionProducer valid = frameValidity(frameIndex, firstFrame, frameCount, size);
-		CollectionProducer win = window(synthesisWindow, fftSize);
-		CollectionProducer timeFrames = realPart(ifft(fftSize, spectra).reshape(shape(blockFrames, fftSize, 2)));
-		CollectionProducer windowed = multiply(timeFrames, repeat(0, blockFrames, win))
-				.reshape(shape(size)).multiply(valid);
-		CollectionProducer windowProduct = repeat(0, blockFrames, win.multiply(window(analysisWindow, fftSize)))
+		CollectionProducer windowed = windowedFrames(spectra, synthesisWindow).multiply(valid);
+		CollectionProducer weights = repeat(0, blockFrames, windowProduct(analysisWindow, synthesisWindow, fftSize))
 				.reshape(shape(size)).multiply(valid);
 
 		// the previous accumulator moved back by one block: entry i reads entry i + 2*advance, or is zero past its end
@@ -569,7 +571,10 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer kept = greaterThan(c(2.0 * (length - advance)), entry.add(c(0.5)), c(1.0), c(0.0));
 		CollectionProducer carried = c(shape(2 * length), previous, entry.add(c(2.0 * advance)).multiply(kept))
 				.multiply(kept).reshape(shape(length, 2));
-		return carried.add(overlapSums(windowed, windowProduct, true, blockFrames, fftSize, hopSize, overlaps, length));
+		CollectionProducer added = concat(1,
+				overlapSum(windowed, true, blockFrames, fftSize, hopSize, overlaps, length).reshape(shape(length, 1)),
+				overlapSum(weights, true, blockFrames, fftSize, hopSize, overlaps, length).reshape(shape(length, 1)));
+		return carried.add(added);
 	}
 
 	/**
@@ -584,7 +589,20 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	default CollectionProducer normalizedOverlap(Producer<PackedCollection> accumulator, int count) {
 		CollectionProducer num = subset(shape(count, 1), accumulator, 0, 0).reshape(shape(count));
 		CollectionProducer den = subset(shape(count, 1), accumulator, 0, 1).reshape(shape(count));
-		return num.divide(greaterThan(den, c(COLA_EPSILON), den, c(COLA_EPSILON)));
+		return divideByWindowSum(num, den);
+	}
+
+	/**
+	 * Divides overlap-added frames by their window sum, floored by {@link #COLA_EPSILON}: the final
+	 * step of the COLA-normalised inverse STFT, shared by the whole-signal {@link #istft} and the
+	 * block-wise {@link #normalizedOverlap}.
+	 *
+	 * @param numerator the overlap-added windowed frames
+	 * @param windowSum the overlap-added window product, shaped like {@code numerator}
+	 * @return the normalised samples
+	 */
+	private CollectionProducer divideByWindowSum(CollectionProducer numerator, CollectionProducer windowSum) {
+		return numerator.divide(greaterThan(windowSum, c(COLA_EPSILON), windowSum, c(COLA_EPSILON)));
 	}
 
 	/**
@@ -604,7 +622,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	}
 
 	/**
-	 * Gathers one component of spectra in {@linkplain SpectralFeatures#polar polar form}: the
+	 * Selects one component of spectra in {@linkplain SpectralFeatures#polar polar form}: the
 	 * magnitudes ({@code component} 0) or the phases ({@code component} 1).
 	 *
 	 * @param polarFrames the spectra in polar form, shaped {@code [numFrames, fftSize, 2]}
@@ -612,8 +630,9 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * @return the component of every bin, flattened to {@code [numFrames * fftSize]}
 	 */
 	private CollectionProducer polarComponent(Producer<PackedCollection> polarFrames, int component) {
-		int size = shape(polarFrames).getTotalSize() / 2;
-		return c(shape(size), polarFrames, integers(0, size).multiply(c(2.0)).add(c((double) component)));
+		TraversalPolicy shape = shape(polarFrames);
+		return subset(shape(shape.length(0), shape.length(1), 1), polarFrames, 0, 0, component)
+				.reshape(shape(shape.getTotalSize() / 2));
 	}
 
 	/**
@@ -661,8 +680,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * frame followed by the block's target frames), the chain index of the most recent segment
 	 * start at or before it. The last context frame always starts a segment, and so does every
 	 * target frame that is a transient onset or is the first frame of the signal. The segment start
-	 * is the running maximum of the start indices, computed with a triangular selection over the
-	 * chain, quadratic in the block size and independent of the signal length.
+	 * is the {@linkplain #cumulativeMax running maximum} of the start indices, quadratic in the block
+	 * size and independent of the signal length.
 	 *
 	 * <h3>Transients</h3>
 	 * <p>A frame is a transient onset, at which the synthesis phase restarts from the measured
@@ -671,9 +690,9 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * {@link #ONSET_HISTORY} frames before it, and its power exceeds the lowest of theirs by more
 	 * than {@link #ONSET_RELATIVE_FLUX} of its own. Flux into the first frame of the signal, or into
 	 * any frame before it, reads as silence, and frames before the signal are left out of the power
-	 * history, so a signal that starts at full level resets only at its first frame. The first criterion adapts to the
-	 * material; the second ignores rises too small relative to what was already sounding, so neither
-	 * steady tonal material, whose flux is rounding noise, nor steady noise resets. Measured
+	 * history, so a signal that starts at full level resets only at its first frame. The first criterion
+	 * adapts to the material; the second ignores rises too small relative to what was already
+	 * sounding, so neither steady tonal material, whose flux is rounding noise, nor steady noise resets. Measured
 	 * against the lowest of the history, the level before the onset, both criteria hold in every
 	 * frame of the rise while the analysis window fills with the new sound, so the last reset of
 	 * an onset (or of the start of the signal, whose first frames are half silence) holds the phases
@@ -702,110 +721,66 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer current = magnitudes.subset(shape(transitions, fftSize), 1, 0);
 		CollectionProducer rise = current.subtract(magnitudes.subset(shape(transitions, fftSize), 0, 0));
 
-		// entries [0, T) are the flux of each transition, entries [T, 2T) the power of the frame it enters
-		CollectionProducer features = sum(rectify(concat(0, rise, sq(current))).traverse(1))
-				.reshape(shape(2 * transitions));
+		CollectionProducer flux = sum(rectify(rise).traverse(1)).reshape(shape(transitions));
+		CollectionProducer power = sum(sq(current).traverse(1)).reshape(shape(transitions));
 
-		// transition f enters frame firstFrame - context + f + 1 of the signal; flux into frames <= 0 reads as
-		// silence, and frames before the signal are left out of the power history, the same on every path
-		CollectionProducer entry = integers(0, 2 * transitions);
-		CollectionProducer isEnergy = greaterThan(entry, c(transitions - 0.5), c(1.0), c(0.0));
-		CollectionProducer enteredFrame = repeat(0, 2 * transitions, c(firstFrame)).reshape(shape(2 * transitions))
-				.add(entry).subtract(isEnergy.multiply(c((double) transitions)))
-				.add(c((double) (1 - PHASE_VOCODER_CONTEXT)));
-		CollectionProducer outside = greaterThan(c(0.5), enteredFrame.add(isEnergy), c(1.0), c(0.0));
-		CollectionProducer counted = features.multiply(c(1.0).subtract(outside))
-				.add(outside.multiply(isEnergy).multiply(c(ONSET_EXCLUDED_ENERGY)));
+		// flux into the first frame of the signal, or into one before it, is silence;
+		// frames before the signal have no power to compare with
+		CollectionProducer entered = repeat(0, transitions, c(firstFrame)).reshape(shape(transitions))
+				.add(integers(0, transitions)).add(c((double) (1 - PHASE_VOCODER_CONTEXT)));
+		CollectionProducer countedFlux = greaterThan(entered, c(0.5), flux, c(0.0));
+		CollectionProducer countedPower = greaterThan(entered, c(-0.5), power, c(ONSET_EXCLUDED_ENERGY));
 
-		CollectionProducer onset = greaterThan(min(onsetMargins(counted, chain, transitions).traverse(1))
-				.reshape(shape(chain)), c(0.0), c(1.0), c(0.0));
-		CollectionProducer chainIndex = integers(0, chain);
-		CollectionProducer chainSignalFrame = repeat(0, chain, c(firstFrame)).reshape(shape(chain))
-				.add(chainIndex).subtract(c(1.0));
-		CollectionProducer signalStart = greaterThan(c(0.5), chainSignalFrame.abs(), c(1.0), c(0.0));
-		CollectionProducer chainStart = greaterThan(c(0.5), chainIndex, c(1.0), c(0.0));
-		CollectionProducer start = greaterThan(onset.add(signalStart).add(chainStart), c(0.5), c(1.0), c(0.0));
+		CollectionProducer margin = min(onsetMargin(countedFlux, 1.0 / ONSET_FLUX_FACTOR, blockFrames),
+				onsetMargin(countedPower, 1.0 - ONSET_RELATIVE_FLUX, blockFrames));
+		CollectionProducer onset = greaterThan(margin, c(0.0), c(1.0), c(0.0));
+		CollectionProducer signalFrame = entered.subset(shape(blockFrames), ONSET_HISTORY);
+		CollectionProducer start = greaterThan(c(0.5), signalFrame.abs(), c(1.0), onset);
 
-		CollectionProducer include = lowerTriangular(chain);
-		CollectionProducer startIndex = repeat(0, chain, chainIndex.multiply(start)).reshape(shape(chain, chain));
-		// include ? column*start : -1, so a row's maximum is the largest start index at or before it
-		CollectionProducer candidate = include.multiply(startIndex).add(include.subtract(c(1.0)));
-		return max(candidate.traverse(1)).reshape(shape(chain));
+		// chain frame 0 starts the first segment, whose index is zero
+		return cumulativeMax(pad(shape(chain), start, 1).multiply(integers(0, chain))).reshape(shape(chain));
 	}
 
 	/**
-	 * Computes the two onset margins of each chain frame from the transition features of
-	 * {@link #phaseVocoderSegments} (the counted flux of each transition followed by the power of
-	 * the frame it enters). Margin 0 of chain frame {@code m} is the adaptive margin, its flux over
-	 * {@link #ONSET_FLUX_FACTOR} less the lowest flux of the {@link #ONSET_HISTORY} transitions
-	 * before it; margin 1 is the relative margin, its power times {@code 1 - }
-	 * {@link #ONSET_RELATIVE_FLUX} less the lowest power of the frames before it. A frame is an
-	 * onset when both margins are positive.
+	 * Computes how far each target frame's value, scaled, exceeds the lowest value of the
+	 * {@link #ONSET_HISTORY} frames before it: one of the two criteria of a transient onset (see
+	 * {@link #phaseVocoderSegments}), met when it is positive.
 	 *
-	 * <p>The flux and the power of a frame and of the {@link #ONSET_HISTORY} frames before it are
-	 * read from the features with a single gather, as one window per margin, and each margin
-	 * combines the window's first entry with the minimum of the rest, so the work is linear in the
-	 * block size. Chain frame {@code m >= 1} is block frame
-	 * {@code context - 1 + m}, entered by transition {@code context - 2 + m}; chain frame 0 always
-	 * starts a segment, so it reads chain frame 1's transition rather than one before the first.</p>
-	 *
-	 * @param features    the counted flux and the power of every transition, shaped {@code [2 * transitions]}
-	 * @param chain       the number of chain frames
-	 * @param transitions the number of transitions between the block's frames
-	 * @return the margins, shaped {@code [chain, 2]}
+	 * @param values      the flux or the power of the {@link #ONSET_HISTORY} frames before the first
+	 *                    target frame and of every target frame
+	 * @param scale       the factor applied to a target frame's own value
+	 * @param blockFrames the number of target frames
+	 * @return the margin of each target frame, shaped {@code [blockFrames]}
 	 */
-	private CollectionProducer onsetMargins(CollectionProducer features, int chain, int transitions) {
-		int window = ONSET_HISTORY + 1;
-		int rows = 2 * chain;
-		int size = rows * window;
-		CollectionProducer row = integers(0, rows).reshape(shape(rows)).traverse(1).repeat(window).reshape(shape(size));
-		CollectionProducer k = integers(0, window).reshape(shape(window)).repeat(rows).reshape(shape(size));
-		CollectionProducer frame = floor(row.divide(c(2.0)));
-		CollectionProducer kind = row.subtract(frame.multiply(c(2.0)));
-		CollectionProducer transition = greaterThan(frame, c(0.5), frame, c(1.0))
-				.add(c((double) (PHASE_VOCODER_CONTEXT - 2)));
-
-		// row 2m holds the flux of chain frame m and the ONSET_HISTORY before it, row 2m + 1 the energies
-		CollectionProducer windows = c(shape(size), features,
-				transition.subtract(k).add(kind.multiply(c((double) transitions))));
-		CollectionProducer current = c(shape(rows), windows, integers(0, rows).multiply(c((double) window)));
-		// entry 0 is the frame itself, raised far above any feature so the minimum covers only its history
-		CollectionProducer lowest = min(windows.add(equals(k, c(0.0), c(ONSET_EXCLUDED_ENERGY), c(0.0)))
-				.reshape(shape(rows, window)).traverse(1)).reshape(shape(rows));
-		CollectionProducer rowKind = integers(0, rows).subtract(floor(integers(0, rows).divide(c(2.0))).multiply(c(2.0)));
-		CollectionProducer scale = rowKind.multiply(c(1.0 - ONSET_RELATIVE_FLUX - 1.0 / ONSET_FLUX_FACTOR))
-				.add(c(1.0 / ONSET_FLUX_FACTOR));
-		return current.multiply(scale).subtract(lowest).reshape(shape(chain, 2));
+	private CollectionProducer onsetMargin(CollectionProducer values, double scale, int blockFrames) {
+		CollectionProducer history = enumerate(0, ONSET_HISTORY, 1,
+				values.subset(shape(ONSET_HISTORY + blockFrames - 1), 0));
+		CollectionProducer lowest = min(history.reshape(shape(blockFrames, ONSET_HISTORY)).traverse(1))
+				.reshape(shape(blockFrames));
+		return values.subset(shape(blockFrames), ONSET_HISTORY).multiply(c(scale)).subtract(lowest);
 	}
 
 	/**
-	 * Overlap-adds windowed frames and the window product they carry: the numerator and denominator
-	 * of the COLA-normalised inverse STFT, which every form of it (the whole-signal {@link #istft}
-	 * and the block-wise {@link #overlapAccumulate}) builds here and divides with
-	 * {@link #normalizedOverlap}. Each of the {@code outputLength} samples sums the contributions of
-	 * the frames that cover it.
+	 * Overlap-adds frames: each of the {@code outputLength} samples sums the contributions of the
+	 * frames that cover it. Every form of the COLA-normalised inverse STFT (the whole-signal
+	 * {@link #istft} and the block-wise {@link #overlapAccumulate}) builds both its numerator, from
+	 * the windowed frames, and its denominator, from the window product they carry, here.
 	 *
-	 * @param windowed      the windowed time-domain frames, flattened to {@code [numFrames*fftSize]}
-	 * @param windowProduct the product of the analysis and synthesis windows: one {@code [fftSize]}
-	 *                      window every frame shares, or one per frame flattened like {@code windowed}
-	 *                      when {@code framedWindow}
-	 * @param framedWindow  whether {@code windowProduct} holds one window per frame
-	 * @param numFrames     the number of frames
-	 * @param fftSize       the frame length
-	 * @param hopSize       the synthesis hop
-	 * @param overlaps      the maximum number of frames covering any sample, {@code ceil(fftSize/hopSize)}
-	 * @param outputLength  the number of samples
-	 * @return the overlap-added frames and window product of each sample, shaped {@code [outputLength, 2]}
+	 * @param source       the values to overlap-add: one frame after another, flattened to
+	 *                     {@code [numFrames*fftSize]}, when {@code framed}; otherwise one
+	 *                     {@code [fftSize]} window that every frame shares
+	 * @param framed       whether {@code source} holds every frame or a single shared window
+	 * @param numFrames    the number of frames
+	 * @param fftSize      the frame length
+	 * @param hopSize      the synthesis hop
+	 * @param overlaps     the maximum number of frames covering any sample, {@code ceil(fftSize/hopSize)}
+	 * @param outputLength the number of samples
+	 * @return the overlap-added samples, shaped {@code [outputLength]}
 	 */
-	private CollectionProducer overlapSums(CollectionProducer windowed, CollectionProducer windowProduct,
-										   boolean framedWindow, int numFrames, int fftSize, int hopSize,
-										   int overlaps, int outputLength) {
-		TraversalPolicy groups = shape(outputLength, overlaps).traverse(1);
-		CollectionProducer numerator = sum(overlapGather(windowed, true, numFrames, fftSize, hopSize,
-				overlaps, outputLength).reshape(groups)).reshape(shape(outputLength, 1));
-		CollectionProducer denominator = sum(overlapGather(windowProduct, framedWindow, numFrames, fftSize, hopSize,
-				overlaps, outputLength).reshape(groups)).reshape(shape(outputLength, 1));
-		return concat(1, numerator, denominator);
+	private CollectionProducer overlapSum(CollectionProducer source, boolean framed, int numFrames, int fftSize,
+										  int hopSize, int overlaps, int outputLength) {
+		return sum(overlapGather(source, framed, numFrames, fftSize, hopSize, overlaps, outputLength)
+				.reshape(shape(outputLength, overlaps).traverse(1))).reshape(shape(outputLength));
 	}
 
 	/**
@@ -814,11 +789,10 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * is read from frame {@code t = floor(n/hop) - j} at offset {@code n - t*hop}, or is zero when
 	 * that frame does not exist or does not reach sample {@code n}.
 	 *
-	 * <p>The frame, the offset and the validity test are integer arithmetic on the kernel index,
-	 * inside this one computation. Built instead from index sequences, floors and comparisons,
-	 * each of those steps is a separate computation of {@code outputLength * overlaps} elements
-	 * that the optimizer may realise in its own buffer, which multiplies the memory an inverse
-	 * STFT needs by the number of steps.</p>
+	 * <p>The frame, the offset and the validity test are integer arithmetic on the output index, so
+	 * they are exact for a signal of any length. Held as values, positions beyond {@code 2^24} are
+	 * rounded in single precision, and the quotient of an exact multiple of the hop can round below
+	 * the frame it starts.</p>
 	 *
 	 * @param source       the values to gather: the windowed frames, flattened to
 	 *                     {@code [numFrames*fftSize]}, when {@code framed}; otherwise one

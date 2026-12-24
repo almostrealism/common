@@ -625,7 +625,7 @@ render paths, operating on `WaveData` and returning new `WaveData` at the same s
 - **`pitchShift(source, semitones)`** changes pitch by a number of semitones (fractional allowed)
   without changing duration. Pitch-shift is implemented as a time-stretch by `2^(semitones/12)`
   followed by a resample back to the original length, so it reuses the stretch core and a
-  band-limited resampler (`BandLimitedResampler` in the time module).
+  band-limited resampler (`TemporalFeatures.bandLimitedResample` in the time module).
 
 Both are built on the domain-agnostic phase-vocoder core in the time module
 ([`ResynthesisFeatures`](../../compute/time/README.md)): each channel is analysed with an STFT,
@@ -638,8 +638,8 @@ STFT frame size and overlap default to 2048 and 4x and are overridable. The synt
 (`ratio × fftSize / overlap`) must be at most half the frame size, so every output sample is covered
 by at least two synthesis windows; explicit settings that break this are rejected, and the default
 overload doubles the overlap as needed for large ratios (8x at a ratio of 4). Pitch-shift returns
-exactly the source's frame count: the frame-quantised intermediate stretch is resampled and then
-cropped or zero-extended to the source length.
+exactly the source's frame count: the frame-quantised intermediate stretch is resampled at the rate
+that maps its length back onto the source length.
 
 ### Quality on tonal vs percussive material
 
@@ -662,12 +662,13 @@ tonal "phasiness": the fitted signal-to-residual ratio of a sum of separated sin
 
 ### Performance
 
-Stretching is block-wise. Each block of 32 frames runs three computations, one per buffer that
-outlives the block: the phase scan (with the STFT in polar form and the onset segments inside it),
-the phase-locked overlap-add into the carried accumulator, and the normalisation of the completed
-samples, with the scans quadratic only in the block size. The computations depend only on the frame
-size and hop pair, so every block of every clip runs the same compiled kernels, and the cost per second of audio and the device memory the
-vocoder holds do not depend on the clip's length. `TimeStretchPerformanceTest` measures a warm run
+Stretching is block-wise. Each block of 32 frames is one step of a recurrent system: the STFT in
+polar form, the phase scan with its onset segments, the phase-locked overlap-add into the carried
+accumulator and the normalisation of the completed samples, followed by the copies that carry state
+to the next block, with the scans quadratic only in the block size. The step depends only on the
+frame size and hop pair, so every block of every clip runs the same compiled kernels, and the cost
+per second of audio and the device memory the vocoder holds do not depend on the clip's length.
+`TimeStretchPerformanceTest` measures a warm run
 of a one-second mono 1.5x stretch and saves an operation profile for `ar-profile-analyzer`. It
 asserts only a generous floor that catches a gross regression such as per-frame recompilation.
 With long tests enabled it also stretches tones of 1 s to 3 minutes and asserts that the warm cost
@@ -676,31 +677,31 @@ measured:
 
 | Clip | Warm time | Per second of audio | Peak device memory |
 |------|-----------|---------------------|--------------------|
-| 1 s  | 91 ms     | 91 ms               | 18 MiB             |
-| 5 s  | 380 ms    | 76 ms               | 5 MiB              |
-| 20 s | 1.3 s     | 63 ms               | 43 MiB             |
-| 60 s | 3.8 s     | 64 ms               | 69 MiB             |
-| 180 s | 11.2 s   | 62 ms               | 118 MiB            |
+| 1 s  | 200 ms    | 200 ms              | 48 MiB             |
+| 5 s  | 672 ms    | 134 ms              | 76 MiB             |
+| 20 s | 2.1 s     | 107 ms              | 98 MiB             |
+| 60 s | 6.1 s     | 102 ms              | 129 MiB            |
+| 180 s | 19.1 s   | 106 ms              | 179 MiB            |
 
-The memory that grows with length is the result itself (about 95 MiB for three minutes stretched
-by 1.5); the vocoder's own buffers are fixed. The best warm one-second stretch ran at 15 times
-real time. The whole-signal scan this replaced cost 962 ms per
-second at 1 s and 699 ms at 5 s, holding 811 MiB, and ran out of memory at 20 s. The table predates
-identity phase locking, which adds a fourth stage to each block: with it the warm one-second stretch
-measured 137 ms (7.3 times real time) on the same machine.
+The memory that grows with length is mostly the result itself (about 95 MiB for three minutes
+stretched by 1.5); the vocoder's own buffers are fixed. The best warm one-second stretch in the same
+run took 147 ms (6.8 times real time). The whole-signal scan this replaced cost 962 ms per second at
+1 s and 699 ms at 5 s, holding 811 MiB, and ran out of memory at 20 s.
 
 ### Aliasing of pitch-shift
 
-The resample step of pitch-shift is band-limited (`BandLimitedResampler` in the time module): each
-output sample is a Blackman-windowed sinc of 32 zero crossings either side, its cutoff at 0.9 of the
-lower of the two Nyquist frequencies, evaluated on the device in fixed blocks of 512 output samples
-so one compiled kernel serves every clip length. `PitchShiftAliasingTest` measures it against the
-linear interpolation of `WaveData.resample` that pitch-shift used before. Reading at two thirds of
+The resample step of pitch-shift is band-limited (`TemporalFeatures.bandLimitedResample` in the time
+module): each output sample is a Blackman-windowed sinc of 32 zero crossings either side, its cutoff
+at 0.9 of the lower of the two Nyquist frequencies, and each channel is one evaluation of one
+computation. `PitchShiftAliasingTest` measures it
+against the linear interpolation of `WaveData.resample` that pitch-shift used before. Reading at two thirds of
 the rate, an 18 kHz tone and 16-20 kHz noise (all above the new 14.7 kHz Nyquist frequency) are left
 at -105 and -101 dB instead of -2.7 dB. A 15 kHz tone shifted up seven semitones leaves its folded
 image at 21.6 kHz at -106 dB instead of -30 dB, and the whole clip at -55 dB instead of -3 dB. An
-in-band tone at 1 or 5 kHz is reproduced with 119-135 dB SNR instead of 27-55 dB, and no worse next
-to the block boundaries.
+in-band tone at 1 or 5 kHz is reproduced with 119-135 dB SNR instead of 27-55 dB, and just as well at
+the end of a signal of several minutes. At equal rates (a shift of zero semitones) the resampler passes the whole
+band and returns its input.
+
 ## See Also
 
 - [Audio Library Documentation](docs/AUDIO_LIBRARY.md) - Detailed AudioLibrary system docs

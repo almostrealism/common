@@ -58,6 +58,30 @@ public class CumulativeProductTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Tests the running maximum against a host-computed reference, over values that are all
+	 * negative so that a scan starting from zero would be wrong, both as its own kernel and
+	 * embedded in a consumer.
+	 */
+	@Test(timeout = 60000)
+	public void cumulativeMaxInclusive() {
+		int n = 25;
+
+		PackedCollection input = new PackedCollection(shape(n));
+		rand(input.getShape()).subtract(2.0).into(input.traverseEach()).evaluate();
+
+		PackedCollection result = cumulativeMax(cp(input)).evaluate();
+		PackedCollection embedded = cumulativeMax(cp(input)).add(1.0).get().evaluate();
+		Assert.assertEquals(n, result.getShape().getTotalSize());
+
+		double r = Double.NEGATIVE_INFINITY;
+		for (int i = 0; i < n; i++) {
+			r = Math.max(r, input.valueAt(i));
+			assertEquals(r, result.valueAt(i));
+			assertEquals(r + 1.0, embedded.toDouble(i));
+		}
+	}
+
+	/**
 	 * Tests the padded (exclusive) cumulative product against a host-computed reference,
 	 * where element 0 is 1.0 and element i is the product of input elements 0 through i - 1.
 	 */

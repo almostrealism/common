@@ -382,19 +382,13 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	 * radians shifts the phase by that much per turn removed, and a phase wrapped once per frame
 	 * drifts linearly; a period of one is exact, and the remainder it takes is exact.
 	 *
-	 * <p>The value is read once: the floating-point remainder truncates toward zero, so the first
-	 * remainder of {@code value + period/2} lies in {@code (-period, period)} and a second remainder,
-	 * after adding a period, brings it into {@code [0, period)}. Reading the value once keeps the
-	 * expression, and every structure built from it, the size of its input however deeply wraps are
-	 * nested.</p>
-	 *
 	 * @param value  the values
 	 * @param period the period, positive
-	 * @return a producer for {@code ((value + period/2) mod period + period) mod period - period/2}
+	 * @return a producer for {@code floorMod(value + period/2, period) - period/2}
 	 */
 	default CollectionProducer wrapPhase(Producer<PackedCollection> value, double period) {
 		double half = period / 2.0;
-		return c(value).add(c(half)).mod(period).add(c(period)).mod(period).subtract(c(half));
+		return floorMod(c(value).add(c(half)), period).subtract(c(half));
 	}
 
 	// ==================== Short-Time Fourier Transform (STFT) ====================

@@ -279,8 +279,8 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 	 * the negative frequencies. The DC bin is given zero phase, so that it stays real as
 	 * conjugate symmetry requires.</p>
 	 *
-	 * <p>Each bin draws one random base phase, once, and that draw is realized before use
-	 * so that every frame, and both the cosine and the sine, see the same angle. The base
+	 * <p>Each bin draws one random base phase, and a random producer keeps its values until it
+	 * is refreshed, so every frame, and both the cosine and the sine, see the same angle. The base
 	 * phase does not vary with the frame; it is advanced by
 	 * {@code 2*pi*k*hop/fftSize} per frame. With the transform's {@code e^{+2*pi*i*k*n/N}}
 	 * inverse convention, frame {@code t} placed at sample {@code t*hop} is then the same
@@ -293,8 +293,8 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 	 * intermediate reaches {@code N * ceil(sqrt(N))}. That stays within the exact-integer
 	 * range of single-precision kernels for every supported size ({@link #MAX_FFT_SIZE}),
 	 * where the plain product {@code t*k*hop}, or for large {@code N} even
-	 * {@code (t mod N) * (k*hop mod N)}, would be rounded before the modulo. The bin number and the frame number mod
-	 * {@code N} come from two separate index sequences broadcast across the table, never
+	 * {@code (t mod N) * (k*hop mod N)}, would be rounded before the modulo. The bin number and
+	 * the frame number mod {@code N} come from two separate index sequences broadcast across the table, never
 	 * decoded from one flattened index, and the frame sequence is built by
 	 * {@link #frameResidues(int, int)} so that the absolute frame number is never held as a
 	 * value. Every value therefore stays below {@code N}, and exact, however long the input

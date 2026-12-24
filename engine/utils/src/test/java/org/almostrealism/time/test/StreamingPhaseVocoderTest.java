@@ -24,6 +24,7 @@ import org.almostrealism.time.ResynthesisFeatures;
 import org.almostrealism.time.StreamingPhaseVocoder;
 import org.almostrealism.time.computations.WindowComputation;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -148,7 +149,64 @@ public class StreamingPhaseVocoderTest extends TestSuiteBase implements Resynthe
 	}
 
 	/**
-	 * Compiles and runs the stream's five block kernels once under an {@link OperationProfileNode}
+	 * The received and emitted counts follow the stream, an unspecified length finishes at the
+	 * received count scaled by the hop ratio, and the stream rejects a length shorter than what it
+	 * has already delivered and any samples pushed after it has finished.
+	 */
+	@Test(timeout = 300000)
+	public void finishedStreamReportsCountsAndRejectsMore() {
+		int length = 5001;
+		int synthesisHop = 384;
+		PackedCollection signal = testSignal(length);
+		AtomicInteger produced = new AtomicInteger();
+		try (StreamingPhaseVocoder stream = new StreamingPhaseVocoder(FFT_SIZE, ANALYSIS_HOP, synthesisHop,
+				BLOCK_FRAMES, block -> produced.addAndGet(block.getMemLength()))) {
+			Assert.assertEquals(0L, stream.getReceivedCount());
+			Assert.assertEquals(0L, stream.getEmittedCount());
+			stream.push(signal);
+			Assert.assertEquals(length, stream.getReceivedCount());
+			Assert.assertEquals(produced.get(), stream.getEmittedCount());
+			assertTrue("nothing delivered before the end", stream.getEmittedCount() > 0);
+			Assert.assertThrows(IllegalArgumentException.class, () -> stream.finish(1));
+
+			stream.finish();
+			long expected = Math.round(length * (double) synthesisHop / ANALYSIS_HOP);
+			Assert.assertEquals(expected, stream.getEmittedCount());
+			Assert.assertEquals(expected, produced.get());
+			Assert.assertThrows(IllegalStateException.class, () -> stream.push(signal));
+			Assert.assertEquals(length, stream.getReceivedCount());
+		}
+	}
+
+	/** A stream that receives nothing finishes with a single silent sample. */
+	@Test(timeout = 300000)
+	public void emptyStreamFinishesSilent() {
+		PackedCollection output = new PackedCollection(shape(1)).fill(1.0);
+		AtomicInteger produced = new AtomicInteger();
+		try (StreamingPhaseVocoder stream = new StreamingPhaseVocoder(FFT_SIZE, ANALYSIS_HOP, 384, BLOCK_FRAMES,
+				block -> output.setFrom(produced.getAndAdd(block.getMemLength()), block))) {
+			stream.finish();
+		}
+		Assert.assertEquals(1, produced.get());
+		Assert.assertEquals(0.0, output.toDouble(0), 0.0);
+	}
+
+	/** Each configuration bound rejects the first value outside it. */
+	@Test(timeout = 60000)
+	public void invalidConfigurationsAreRejected() {
+		int[][] invalid = {
+				{ 0, 384, BLOCK_FRAMES, 8 }, { ANALYSIS_HOP, 0, BLOCK_FRAMES, 8 },
+				{ FFT_SIZE + 1, 384, BLOCK_FRAMES, 8 }, { ANALYSIS_HOP, FFT_SIZE / 2 + 1, BLOCK_FRAMES, 8 },
+				{ ANALYSIS_HOP, 384, 0, 8 }, { ANALYSIS_HOP, 384, BLOCK_FRAMES, -1 },
+				{ ANALYSIS_HOP, 384, BLOCK_FRAMES, FFT_SIZE + 1 } };
+		for (int[] config : invalid) {
+			Assert.assertThrows(IllegalArgumentException.class, () -> new StreamingPhaseVocoder(FFT_SIZE,
+					config[0], config[1], config[2], config[3], block -> { }));
+		}
+	}
+
+	/**
+	 * Compiles and runs the operations of the stream's blocks under an {@link OperationProfileNode}
 	 * saved to {@code results/}, so their generated source and timing can be inspected with
 	 * ar-profile-analyzer, and checks that a short stretch through them is finite.
 	 *

@@ -159,13 +159,6 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		// mfcc = new FeatureComputer(getDefaultFeatureSettings());
 	}
 
-	/**
-	 * Cutoff of the low-pass {@link #mono(int)} applies before lowering the sample rate, as a
-	 * fraction of the new Nyquist frequency: below one, so the filter's transition band ends near
-	 * the frequencies the new rate can represent.
-	 */
-	public static final double ANTI_ALIASING_CUTOFF = 0.9;
-
 	/** Order of the windowed-sinc low-pass {@link #mono(int)} applies before lowering the sample rate. */
 	public static final int ANTI_ALIASING_ORDER = 128;
 
