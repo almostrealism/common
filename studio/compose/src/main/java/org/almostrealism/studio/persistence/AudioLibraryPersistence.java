@@ -900,12 +900,12 @@ public class AudioLibraryPersistence {
 	/**
 	 * Decodes a protobuf {@link Audio.WaveDetailData} into a {@link WaveDetails}.
 	 *
-	 * @param data                the protobuf data to decode
 	 * <p>A similarity map is populated only when it was stored under the current
 	 * {@link #isSimilarityCurrent(int) similarity version}; scores from an earlier rule are
 	 * dropped here, so that every reader of a store, a legacy library file or a migration
 	 * starts from scores the current rule would give.</p>
 	 *
+	 * @param data                the protobuf data to decode
 	 * @param includeSimilarities whether to populate the similarity map; when false,
 	 *                            the map is left empty to avoid N² memory growth
 	 * @return the decoded WaveDetails

@@ -692,8 +692,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * the factory's similarity uses, cached per {@code (frames, bins)}, so a caller that
 	 * stacks many pairs into one tensor pays for one evaluation.
 	 *
-	 * @param a      the first tensor, holding at least {@code frames * bins} values laid out
-	 *               as {@code [frames, bins]}
+	 * @param a      the first tensor, holding exactly {@code frames * bins} values laid out
+	 *               as {@code [frames, bins]}; to compare the leading frames of a longer
+	 *               tensor, pass a {@link PackedCollection#range range} view of them
 	 * @param b      the second tensor, laid out like {@code a}
 	 * @param frames the number of frames (rows) to compare
 	 * @param bins   the number of values in each frame

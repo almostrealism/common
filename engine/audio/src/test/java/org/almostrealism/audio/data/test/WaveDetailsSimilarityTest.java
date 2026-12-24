@@ -60,6 +60,30 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase {
 		return details;
 	}
 
+	/**
+	 * {@link WaveDetailsFactory#frameCosines} compares row {@code i} of one tensor with row
+	 * {@code i} of the other, and only the first {@code frames} rows: identical, opposite,
+	 * orthogonal and partly aligned rows give 1, -1, 0 and their cosine, a row that is zero
+	 * in one tensor has no direction, and the rows of a longer tensor past the compared
+	 * {@code range} view are not reported.
+	 */
+	@Test(timeout = 60000)
+	public void frameCosinesCompareCorrespondingRows() {
+		PackedCollection a = new PackedCollection(6, 2);
+		a.set(0, 1, 0, 1, 1, 0, 1, 3, 4, 0, 0, 1, 0);
+		PackedCollection b = new PackedCollection(6, 2);
+		b.set(0, 2, 0, -1, -1, 5, 0, 4, 3, 1, 0, 1, 0);
+
+		double[] cosines = WaveDetailsFactory.frameCosines(
+				a.range(shape(5, 2)), b.range(shape(5, 2)), 5, 2);
+		Assert.assertEquals("one value per compared frame", 5, cosines.length);
+		Assert.assertEquals("parallel rows", 1.0, cosines[0], 1e-5);
+		Assert.assertEquals("opposite rows", -1.0, cosines[1], 1e-5);
+		Assert.assertEquals("orthogonal rows", 0.0, cosines[2], 1e-5);
+		Assert.assertEquals("partly aligned rows", 24.0 / 25.0, cosines[3], 1e-5);
+		Assert.assertTrue("a zero row has no direction", Double.isNaN(cosines[4]));
+	}
+
 	/** Similarity of noise features, their rescaled copies and unrelated noise, at several shapes. */
 	@Test(timeout = 120000)
 	public void similarityIsACosine() {
