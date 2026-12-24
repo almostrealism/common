@@ -84,6 +84,30 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase {
 		Assert.assertTrue("a zero row has no direction", Double.isNaN(cosines[4]));
 	}
 
+	/**
+	 * {@link WaveDetailsFactory#trimmedMean} reports {@code -1} for no values, the plain
+	 * mean for up to ten values, and above ten drops the lowest tenth (rounded down) and
+	 * the two highest values, regardless of the order the values arrive in.
+	 */
+	@Test(timeout = 10000)
+	public void trimmedMeanDropsLowestTenthAndTopTwo() {
+		Assert.assertEquals("no values", -1.0, WaveDetailsFactory.trimmedMean(new double[0]), 0.0);
+		Assert.assertEquals("one value", 0.25, WaveDetailsFactory.trimmedMean(new double[] { 0.25 }), 1e-12);
+		Assert.assertEquals("ten values are not trimmed", 5.5,
+				WaveDetailsFactory.trimmedMean(new double[] { 10, 1, 9, 2, 8, 3, 7, 4, 6, 5 }), 1e-12);
+		Assert.assertEquals("eleven values drop 1 and 10, 11", 5.5,
+				WaveDetailsFactory.trimmedMean(new double[] { 11, 1, 10, 2, 9, 3, 8, 4, 7, 5, 6 }), 1e-12);
+
+		double[] twenty = new double[20];
+		for (int i = 0; i < twenty.length; i++) twenty[i] = twenty.length - i;
+		Assert.assertEquals("twenty values drop 1, 2 and 19, 20", 10.5,
+				WaveDetailsFactory.trimmedMean(twenty), 1e-12);
+
+		double[] outliers = { 1, -1, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, -1 };
+		Assert.assertEquals("thirteen values drop only one of the two lowest", 0.35,
+				WaveDetailsFactory.trimmedMean(outliers), 1e-12);
+	}
+
 	/** Similarity of noise features, their rescaled copies and unrelated noise, at several shapes. */
 	@Test(timeout = 120000)
 	public void similarityIsACosine() {
