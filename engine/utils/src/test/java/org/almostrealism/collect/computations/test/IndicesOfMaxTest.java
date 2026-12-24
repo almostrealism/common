@@ -34,6 +34,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -235,6 +236,48 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 				Assert.assertEquals(expectedSmallest[s] + 100.0, isolatedSmallest.toDouble(i), 0.0);
 			}
 		}
+	}
+
+	/**
+	 * Regenerating a search for several positions over a new input, as the optimizer does when it
+	 * replaces a child, keeps the number of positions: the regenerated maximum and minimum report
+	 * the same count and output size, keep the signature of the original, and choose the positions
+	 * of the new input rather than the single index of its extremum.
+	 */
+	@Test(timeout = 60000)
+	public void regeneratedSearchKeepsTheCount() {
+		int groups = 2;
+		int size = 5;
+		int k = 3;
+		PackedCollection original = new PackedCollection(shape(groups, size)).randnFill();
+		PackedCollection values = pack(0.2, 0.9, -1.0, 0.9, 0.4, 3.0, -2.0, 1.0, 0.5, 2.0)
+				.reshape(shape(groups, size));
+		PackedCollection negated = cp(values).minus().evaluate();
+
+		IndexOfMaxComputation largest = new IndexOfMaxComputation(cp(original).traverse(1), k);
+		List<Process<?, ?>> children = new ArrayList<>(largest.getChildren());
+		children.set(1, (Process<?, ?>) cp(values).traverse(1));
+		IndexOfMaxComputation regeneratedLargest = largest.generate(children);
+
+		IndexOfMinComputation smallest = new IndexOfMinComputation(cp(original).traverse(1), k);
+		children = new ArrayList<>(smallest.getChildren());
+		children.set(1, (Process<?, ?>) cp(values).traverse(1));
+		IndexOfMinComputation regeneratedSmallest = smallest.generate(children);
+
+		Assert.assertEquals(k, regeneratedLargest.getPositionCount());
+		Assert.assertEquals(k, regeneratedSmallest.getPositionCount());
+		Assert.assertEquals(largest.signature(), regeneratedLargest.signature());
+		Assert.assertEquals(smallest.signature(), regeneratedSmallest.signature());
+
+		PackedCollection chosenLargest = regeneratedLargest.evaluate();
+		PackedCollection chosenSmallest = regeneratedSmallest.evaluate();
+		Assert.assertEquals(groups * k, chosenLargest.getShape().getTotalSize());
+		Assert.assertEquals(groups * k, chosenSmallest.getShape().getTotalSize());
+		assertPositions(chosenLargest.range(shape(k), 0), 1, 3, 4);
+		assertPositions(chosenLargest.range(shape(k), k), 0, 4, 2);
+		assertPositions(chosenSmallest.range(shape(k), 0),
+				hostSelection(negated.range(shape(size), 0), k));
+		assertPositions(chosenSmallest.range(shape(k), k), 1, 3, 2);
 	}
 
 	/**
