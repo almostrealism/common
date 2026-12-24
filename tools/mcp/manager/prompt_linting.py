@@ -38,8 +38,11 @@ _COMMIT_READ_CONTEXT = re.compile(
 # reference to an existing commit is distinguished from an instruction to
 # create commits. Most patterns need no exemption because their wording is
 # already imperative.
+# A commit ordinal is short; git abbreviates a hash to at least seven
+# characters, so seven or more digits after "commit" are a hash that happens
+# to contain no letters ("see commit 4611902340"), not a numbered commit.
 _COMMIT_SEQUENCING_PATTERNS = [
-    (re.compile(r"\bcommit\s+\d+\b", re.IGNORECASE),
+    (re.compile(r"\bcommit\s+\d{1,6}\b", re.IGNORECASE),
      "commit-number phrase (e.g. \"Commit 1\", \"commit 2\")",
      _COMMIT_READ_CONTEXT),
     (re.compile(r"\bfirst\s+commit\b", re.IGNORECASE),

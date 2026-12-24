@@ -1318,6 +1318,13 @@ class TestCommitLanguageReadContext(unittest.TestCase):
         ):
             self.assertFalse(self._flagged(text), text)
 
+    def test_all_digit_short_hash_is_not_a_commit_number(self):
+        # git abbreviates a hash to at least seven characters, which can all be digits.
+        for text in ("Fix it; see commit 4611902340 for the cause",
+                     "The regression arrived with commit 5056016"):
+            self.assertFalse(self._flagged(text), text)
+        self.assertTrue(self._flagged("Commit 100: add the parser"))
+
     def test_numbered_plans_are_still_rejected(self):
         # The reason the rule exists. An exemption broad enough to cover this
         # would have removed the safety net rather than narrowed it.

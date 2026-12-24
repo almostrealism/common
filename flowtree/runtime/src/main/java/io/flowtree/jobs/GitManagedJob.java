@@ -29,9 +29,6 @@ import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1346,18 +1343,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     protected void postJson(String url, String json) {
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(10000);
-            conn.setDoOutput(true);
-
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(json.getBytes(StandardCharsets.UTF_8));
-            }
-
-            int responseCode = conn.getResponseCode();
+            int responseCode = WorkspaceResolver.postToController(url, json);
             if (responseCode < 200 || responseCode >= 300) {
                 warn("Post to " + url + " returned " + responseCode);
             }

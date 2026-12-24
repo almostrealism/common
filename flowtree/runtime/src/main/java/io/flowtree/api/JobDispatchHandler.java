@@ -34,11 +34,9 @@ import io.flowtree.node.StartClaim;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
@@ -106,9 +104,6 @@ final class JobDispatchHandler implements ConsoleFeatures {
 	/** Reads request bodies. */
 	private final GitHubProxyHandler.BodyReader bodies;
 
-	/** The worker granted each job's start while no store is attached; see {@link #claim}. */
-	private final Map<String, String> claimedWithoutStore = new HashMap<>();
-
 	/**
 	 * Creates a handler over the controller's collaborators, each supplied
 	 * lazily because the endpoint attaches them after construction.
@@ -162,10 +157,13 @@ final class JobDispatchHandler implements ConsoleFeatures {
 
 	/**
 	 * Decides a worker's claim to start a job; see the class documentation.
-	 * Without a store the controller cannot see the job's state, so it grants
-	 * each job to the first worker that claims it and refuses every other
-	 * worker. As with the store, a repeated claim by the worker already granted
-	 * (whose first answer was lost) is granted again.
+	 *
+	 * <p>A controller configured without a job store grants every claim. Such a
+	 * controller never offers a job twice: both ways of offering a job again,
+	 * {@link #recover} and the re-offer {@link io.flowtree.controller.LostJobRecovery}
+	 * makes, start from the store's record of pending jobs. It therefore answers
+	 * the way a controller from before start claims does, which a worker also
+	 * reads as permission to start.</p>
 	 *
 	 * @param jobId  the job
 	 * @param worker the claiming worker, for the record
@@ -174,17 +172,8 @@ final class JobDispatchHandler implements ConsoleFeatures {
 	 */
 	Response claim(String jobId, String worker, Instant now) {
 		JobStatsStore jobs = store.get();
-		StartClaim.Verdict verdict;
-		if (jobs != null) {
-			verdict = jobs.claimStart(jobId, worker, now);
-		} else {
-			synchronized (claimedWithoutStore) {
-				boolean first = !claimedWithoutStore.containsKey(jobId);
-				if (first) claimedWithoutStore.put(jobId, worker);
-				verdict = first || (worker != null && worker.equals(claimedWithoutStore.get(jobId)))
-						? StartClaim.Verdict.GRANTED : StartClaim.Verdict.REFUSED;
-			}
-		}
+		StartClaim.Verdict verdict = jobs == null ? StartClaim.Verdict.GRANTED
+				: jobs.claimStart(jobId, worker, now);
 
 		ObjectNode body = JsonFieldExtractor.MAPPER.createObjectNode();
 		body.put("ok", verdict == StartClaim.Verdict.GRANTED);
@@ -251,7 +240,9 @@ final class JobDispatchHandler implements ConsoleFeatures {
 	 * to the controller's group once more. Nothing is offered while the
 	 * controller's own group still holds the job, so the job is never queued on
 	 * the controller twice; a worker that still holds the earlier offer cannot
-	 * also run it, because the start claim admits only one worker.
+	 * also run it, because the start claim admits only one worker. Nothing is
+	 * offered again without a job store, whose decision is what admits only one
+	 * (see {@link #claim}).
 	 *
 	 * @param jobId the job
 	 * @return whether the job was offered again
@@ -261,7 +252,8 @@ final class JobDispatchHandler implements ConsoleFeatures {
 		NodeGroup group = controller == null ? null : controller.getNodeGroup();
 		PendingJobRecovery factories = recovery.get();
 		DelayedJobQueue queue = dispatch.get();
-		if (group == null || factories == null || queue == null || group.holdsJob(jobId)) return false;
+		if (store.get() == null || group == null || factories == null || queue == null
+				|| group.holdsJob(jobId)) return false;
 		JobFactory factory = factories.factory(jobId);
 		if (factory == null) return false;
 		log("Offering job " + jobId + " to the workers again");

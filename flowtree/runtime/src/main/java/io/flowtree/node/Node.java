@@ -24,6 +24,7 @@ import io.flowtree.msg.Connection;
 import io.flowtree.msg.Message;
 import io.flowtree.msg.NodeProxy;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.HostFingerprint;
 import org.almostrealism.io.RSSFeed;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -465,10 +466,11 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * lost.
 	 *
 	 * <p>The controller grants a repeated claim by the worker it already granted, so a claim whose
-	 * answer was lost is not refused on the retry. The worker named in the claim therefore
-	 * includes the process id, so that two worker processes on one host, whose nodes share a
-	 * name, are never mistaken for one another. For the same reason the job stays with this
-	 * worker between retries rather than going back to the queue: a queued job can be relayed,
+	 * answer was lost is not refused on the retry. The worker named in the claim is therefore
+	 * this process's {@linkplain HostFingerprint#node() host identity} — its host name and network
+	 * address, which tell apart containers that share a host name — with its process id and this
+	 * node's name, so that two workers are never mistaken for one another. For the same reason
+	 * the job stays with this worker between retries rather than going back to the queue: a queued job can be relayed,
 	 * and a peer's claim for a job this worker was granted is refused, which would leave the job
 	 * started with nothing running it. Only an interrupted wait returns it to the head of the
 	 * queue.</p>
@@ -477,8 +479,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  {@code true} when the job may start now
 	 */
 	boolean claimStart(Job j) {
-		String worker = labels.getOrDefault(AutomaticLabel.HOSTNAME.key(), "") + "/"
-				+ ProcessHandle.current().pid() + "/" + getName();
+		String worker = HostFingerprint.node() + "/" + ProcessHandle.current().pid() + "/" + getName();
 		StartClaim claim = new StartClaim(j, worker);
 		StartClaim.Verdict verdict;
 		while ((verdict = claim.request()) == StartClaim.Verdict.RETRY) {

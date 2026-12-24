@@ -124,22 +124,21 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 	}
 
 	/**
-	 * Without a job store the controller grants each job to the first worker that claims it,
-	 * grants that worker's repeated claim, and refuses any other worker and an unnamed claimant.
+	 * Without a job store nothing offers a job twice, so the controller grants every claim and
+	 * keeps no record of them; offering a job again, which a claim must arbitrate, needs the store.
 	 */
 	@Test(timeout = 30000)
-	public void claimWithoutStoreIsIdempotentForGrantedWorker() {
+	public void claimWithoutStoreIsGrantedAndNothingIsReoffered() {
 		JobDispatchHandler handler = new JobDispatchHandler(() -> null, () -> null, () -> null,
 				() -> null, (ws, event) -> { }, id -> false, session -> "");
 		Instant now = Instant.now();
 
 		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", "worker-a", now).getStatus());
 		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", "worker-a", now).getStatus());
-		Assert.assertEquals(NanoHTTPD.Response.Status.CONFLICT, handler.claim("job-1", "worker-b", now).getStatus());
-		Assert.assertEquals(NanoHTTPD.Response.Status.CONFLICT, handler.claim("job-1", null, now).getStatus());
-
 		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-2", null, now).getStatus());
-		Assert.assertEquals(NanoHTTPD.Response.Status.CONFLICT, handler.claim("job-2", null, now).getStatus());
+
+		Assert.assertEquals("a controller without a store re-dispatches nothing", 0, handler.recover());
+		Assert.assertFalse("a controller without a store offers nothing again", handler.reoffer("job-1"));
 	}
 
 	/**

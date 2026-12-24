@@ -285,9 +285,13 @@ claim and answers `409` to a claim by any other worker, and to a job that was
 withdrawn or has ended; the worker then drops its copy. A repeated claim by the
 worker already granted — its first answer was lost, so it asked again — is
 granted again without moving the recorded start, so the job is not left
-`STARTED` with nothing running it. The worker names itself by host, process id
-and Node name, so two worker processes on one host are never taken for the same
-worker. A `404` comes from a controller that
+`STARTED` with nothing running it. The worker names itself by its host identity
+(`HostFingerprint.node()`: host name and network address), process id and Node
+name, so neither two worker processes on one host nor two containers sharing a
+host name are taken for the same worker. A controller configured without a job
+store grants every claim: nothing offers a job twice without the store, since
+both restart recovery and the re-offer start from its record of pending jobs.
+A `404` comes from a controller that
 predates claims and is read as leave to start; any other failure keeps the job
 on the worker that dequeued it, which claims it again every 15 seconds. The job
 does not go back to the queue meanwhile: a queued job can be relayed, and a

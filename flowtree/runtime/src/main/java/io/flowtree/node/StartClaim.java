@@ -22,9 +22,7 @@ import io.flowtree.jobs.WorkspaceResolver;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
@@ -109,18 +107,8 @@ public final class StartClaim implements ConsoleFeatures {
 		if (url == null) return Verdict.GRANTED;
 
 		try {
-			HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-			conn.setRequestMethod("POST");
-			conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-			conn.setConnectTimeout(5000);
-			conn.setReadTimeout(10000);
-			conn.setDoOutput(true);
 			String body = JsonFieldExtractor.MAPPER.createObjectNode().put("worker", worker).toString();
-			try (OutputStream os = conn.getOutputStream()) {
-				os.write(body.getBytes(StandardCharsets.UTF_8));
-			}
-
-			int code = conn.getResponseCode();
+			int code = WorkspaceResolver.postToController(url, body);
 			if (code == HttpURLConnection.HTTP_OK) return Verdict.GRANTED;
 			if (code == HttpURLConnection.HTTP_CONFLICT) return Verdict.REFUSED;
 			if (code == HttpURLConnection.HTTP_NOT_FOUND) {

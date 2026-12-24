@@ -19,7 +19,9 @@ package io.flowtree.jobs;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
@@ -35,7 +37,7 @@ import java.nio.charset.StandardCharsets;
  *   <li>Extraction of a filesystem-safe repository name from a git URL</li>
  *   <li>Replacement of the {@code 0.0.0.0} placeholder in workstream URLs
  *       with the value of the {@code FLOWTREE_ROOT_HOST} environment variable</li>
- *   <li>Best-effort reads of the controller behind a workstream URL</li>
+ *   <li>Best-effort reads of, and writes to, the controller behind a workstream URL</li>
  * </ul>
  *
  * @author Michael Murray
@@ -239,6 +241,39 @@ public class WorkspaceResolver {
             if (conn != null) {
                 conn.disconnect();
             }
+        }
+    }
+
+    /**
+     * POSTs a JSON document to a controller URL and returns the HTTP status
+     * the controller answered with. The write a job or worker makes to its
+     * controller; the caller decides what each status means.
+     *
+     * @param url  the absolute URL to post to
+     * @param json the request body
+     * @return the response status code
+     * @throws IOException when the URL is malformed or the controller cannot
+     *                     be reached or does not answer in time
+     */
+    public static int postToController(String url, String json) throws IOException {
+        HttpURLConnection conn;
+        try {
+            conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
+        } catch (IllegalArgumentException e) {
+            throw new MalformedURLException(e.getMessage());
+        }
+        try {
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(json.getBytes(StandardCharsets.UTF_8));
+            }
+            return conn.getResponseCode();
+        } finally {
+            conn.disconnect();
         }
     }
 }
