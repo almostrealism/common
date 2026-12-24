@@ -29,7 +29,6 @@ import io.almostrealism.scope.Argument;
 import io.almostrealism.scope.Argument.Expectation;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.Variable;
 import io.almostrealism.uml.Signature;
 
 import java.lang.ref.WeakReference;
@@ -375,7 +374,7 @@ public abstract class ComputationBase<I, O, T>
 	 * @return {@code null} by default
 	 */
 	@Override
-	public Variable getOutputVariable() { return null; }
+	public ArrayVariable<?> getOutputVariable() { return null; }
 
 	/**
 	 * Returns a {@link Scope} containing the variables and methods necessary

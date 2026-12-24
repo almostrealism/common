@@ -889,6 +889,17 @@ public abstract class CollectionProducerComputationBase
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The elements of the output are {@link Double} values, so the output variable is
+	 * declared with that element type and generated code addresses it without a cast.</p>
+	 *
+	 * @return the output variable
+	 */
+	@Override
+	public ArrayVariable<Double> getOutputVariable() { return getArgument(0); }
+
+	/**
 	 * Returns the output element that the work item at the given index writes when its terms are
 	 * summed across its lanes (see {@link #getLaneAccumulation}). A lane kernel has one statement
 	 * per work item, so the default is the element of the output variable the index addresses.
@@ -897,7 +908,7 @@ public abstract class CollectionProducerComputationBase
 	 * @return the output element the work item writes
 	 */
 	protected Expression<Double> getLaneOutput(Expression<?> index) {
-		return ((ArrayVariable<Double>) getOutputVariable()).reference(index);
+		return getOutputVariable().reference(index);
 	}
 
 	/**

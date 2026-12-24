@@ -23,7 +23,6 @@ import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -32,8 +31,12 @@ try:
     from .inference_diagnosis import (
         CREDENTIAL_MISSING, CREDENTIAL_REJECTED, MALFORMED_RESPONSE,
         NOT_CONFIGURED, QUOTA_EXHAUSTED, UNREACHABLE,
-        classify_transport_error, endpoint_of, http_error_message,
-        probe_http_get,
+        endpoint_of, http_error_message, probe_http_get,
+    )
+    # Re-exported so ``from inference import Synthesis`` keeps working after the
+    # result types moved to their own module (see inference_result.py).
+    from .inference_result import (  # noqa: F401
+        InferenceUnavailable, Synthesis, usage_cost,
     )
     # Re-exported so ``from inference import SYSTEM_PROMPT`` keeps working after
     # prompt construction moved to its own module (see inference_prompts.py).
@@ -47,8 +50,10 @@ except ImportError:
     from inference_diagnosis import (
         CREDENTIAL_MISSING, CREDENTIAL_REJECTED, MALFORMED_RESPONSE,
         NOT_CONFIGURED, QUOTA_EXHAUSTED, UNREACHABLE,
-        classify_transport_error, endpoint_of, http_error_message,
-        probe_http_get,
+        endpoint_of, http_error_message, probe_http_get,
+    )
+    from inference_result import (  # noqa: F401
+        InferenceUnavailable, Synthesis, usage_cost,
     )
     from inference_prompts import (  # noqa: F401
         REFORMULATE_SYSTEM_PROMPT, SPECULATION_PHRASES, SYSTEM_PROMPT,
@@ -56,107 +61,6 @@ except ImportError:
     )
 
 log = logging.getLogger(__name__)
-
-
-class InferenceUnavailable(RuntimeError):
-    """Raised when a backend cannot reach the model it fronts.
-
-    Backends raise this instead of letting transport errors (``URLError``,
-    ``OSError``, ``TimeoutError``) escape, so callers can distinguish "the
-    model is down" from a genuine bug in the calling code.
-
-    It carries a :mod:`inference_diagnosis` ``classification`` (and the
-    provider's HTTP status, when the failure was an HTTP error) so the
-    degraded result a caller shows can name *why* the model is down, not only
-    that it is. The classification defaults to :data:`UNREACHABLE` for a
-    hand-raised instance; the transport paths use :meth:`from_exception` to
-    classify the actual error.
-    """
-
-    def __init__(self, backend: str, detail: str,
-                 classification: str = UNREACHABLE,
-                 http_status: Optional[int] = None):
-        super().__init__(f"{backend} unavailable: {detail}")
-        self.backend = backend
-        self.detail = detail
-        self.classification = classification
-        self.http_status = http_status
-
-    @classmethod
-    def from_exception(cls, backend: str,
-                       exc: BaseException) -> "InferenceUnavailable":
-        """Build a classified instance from a caught transport exception.
-
-        Reads an :class:`~urllib.error.HTTPError` body once (for its provider
-        message), so the caller must not have read it already.
-
-        Args:
-            backend: The backend's human-readable name.
-            exc: The exception caught around the request.
-
-        Returns:
-            An :class:`InferenceUnavailable` whose classification, HTTP status
-            and detail describe ``exc``.
-        """
-        classification, status, detail = classify_transport_error(exc)
-        message = f"HTTP {status}: {detail}" if status is not None else detail
-        return cls(backend, message, classification=classification,
-                   http_status=status)
-
-
-@dataclass(frozen=True)
-class Synthesis:
-    """The outcome of a synthesis request.
-
-    ``text`` carries the model's output when synthesis succeeded and is
-    ``None`` when it did not, which is the single check a caller needs
-    (:attr:`degraded`). ``reason`` explains a failure in terms a caller can
-    show to its own caller without inspecting the backend.
-
-    This exists so degradation is a value a caller must handle rather than
-    a banner string it has to sniff for: retrieval results stay usable when
-    only the summarization step is lost.
-
-    ``cause`` carries the structured diagnosis of a failure (``None`` on
-    success): the selected backend and why it was selected, the
-    ``scheme://host`` it contacted, a :mod:`inference_diagnosis`
-    ``classification``, the provider's HTTP status and message when there was
-    one, and a one-sentence ``operator_hint``. A caller surfaces it so a
-    degraded answer is diagnosable rather than mute.
-    """
-
-    text: Optional[str]
-    backend: str
-    reason: Optional[str] = None
-    cause: Optional[dict] = None
-
-    @property
-    def degraded(self) -> bool:
-        """True when no model output is available."""
-        return self.text is None
-
-    @property
-    def agent_instruction(self) -> Optional[str]:
-        """What an agent must tell the person it works for when degraded.
-
-        Returns ``None`` when synthesis succeeded. Otherwise it is an explicit
-        instruction naming the classified reason, so the agent does not quietly
-        proceed as though the answer were synthesized — the failure the whole
-        diagnosis exists to make visible.
-        """
-        if not self.degraded:
-            return None
-        cause = self.cause or {}
-        classification = cause.get("classification") or "unknown"
-        where = cause.get("endpoint") or "no endpoint"
-        hint = cause.get("operator_hint") or ""
-        instruction = (
-            "Tell the person you are working for that documentation and memory "
-            "synthesis is unavailable right now, quoting the reason: "
-            f"\"{classification}\" from {cause.get('backend', 'the backend')} "
-            f"({where}). Retrieval still works; only the synthesized summary is "
-            "missing.")
-        return f"{instruction} Operator: {hint}" if hint else instruction
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +229,27 @@ class InferenceBackend(ABC):
             InferenceUnavailable: The model could not be reached.
         """
 
+    def generate_metered(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        max_tokens: int = 1024,
+        temperature: float = 0.3,
+    ) -> tuple:
+        """Generate a completion and report what the provider charged for it.
+
+        The default reports the cost as ``None`` (unknown); a backend whose
+        provider states the cost of each request overrides this.
+
+        Returns:
+            ``(text, cost_usd)``, ``cost_usd`` being ``None`` when unknown.
+
+        Raises:
+            InferenceUnavailable: The model could not be reached.
+        """
+        return self.generate(prompt, system=system, max_tokens=max_tokens,
+                             temperature=temperature), None
+
     @property
     @abstractmethod
     def name(self) -> str:
@@ -393,7 +318,7 @@ class InferenceBackend(ABC):
             A :class:`Synthesis`; check :attr:`Synthesis.degraded`.
         """
         try:
-            text = self.generate(
+            text, cost_usd = self.generate_metered(
                 prompt, system=system, max_tokens=max_tokens,
                 temperature=temperature,
             )
@@ -408,9 +333,10 @@ class InferenceBackend(ABC):
             detail = "model returned an empty response"
             return Synthesis(
                 None, self.name, detail,
-                cause=self.failure_cause(MALFORMED_RESPONSE, None, detail))
+                cause=self.failure_cause(MALFORMED_RESPONSE, None, detail),
+                cost_usd=cost_usd)
         self._note_success()
-        return Synthesis(text, self.name)
+        return Synthesis(text, self.name, cost_usd=cost_usd)
 
     def consult(
         self,
@@ -679,6 +605,19 @@ class OpenAIChatBackend(InferenceBackend):
         max_tokens: int = 1024,
         temperature: float = 0.3,
     ) -> str:
+        return self.generate_metered(
+            prompt, system=system, max_tokens=max_tokens, temperature=temperature,
+        )[0]
+
+    def generate_metered(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        max_tokens: int = 1024,
+        temperature: float = 0.3,
+    ) -> tuple:
+        """Exchange one completion, returning its text and the cost the
+        response's ``usage`` block states (see :func:`usage_cost`)."""
         body = {
             "messages": self.chat_messages(prompt, system),
             "max_tokens": max_tokens,
@@ -713,7 +652,7 @@ class OpenAIChatBackend(InferenceBackend):
             raise InferenceUnavailable(
                 self.name, f"malformed response: {e}",
                 classification=MALFORMED_RESPONSE) from e
-        return content
+        return content, usage_cost(data)
 
     def extract_content(self, data: dict, max_tokens: int) -> str:
         """Pull the completion text out of an OpenAI-shaped response body.
@@ -1118,7 +1057,8 @@ class OpenRouterBackend(OpenAIChatBackend):
         return headers
 
     def request_fields(self) -> dict:
-        fields = {"model": self.model}
+        # usage.include asks OpenRouter to state each request's cost in usage.cost.
+        fields = {"model": self.model, "usage": {"include": True}}
         reasoning = self.reasoning_request()
         if reasoning is not None:
             fields["reasoning"] = reasoning
@@ -1167,18 +1107,18 @@ class OpenRouterBackend(OpenAIChatBackend):
                      diagnosis["detail"])
         return diagnosis["available"]
 
-    def generate(
+    def generate_metered(
         self,
         prompt: str,
         system: Optional[str] = None,
         max_tokens: int = 1024,
         temperature: float = 0.3,
-    ) -> str:
+    ) -> tuple:
         if not self.configured:
             raise InferenceUnavailable(
                 self.name, "no OpenRouter API key is configured",
                 classification=CREDENTIAL_MISSING)
-        return super().generate(
+        return super().generate_metered(
             prompt, system=system, max_tokens=max_tokens, temperature=temperature,
         )
 
@@ -1511,6 +1451,18 @@ class AutoBackend(InferenceBackend):
             temperature=temperature,
         )
 
+    def generate_metered(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        max_tokens: int = 1024,
+        temperature: float = 0.3,
+    ) -> tuple:
+        return self.delegate.generate_metered(
+            prompt, system=system, max_tokens=max_tokens,
+            temperature=temperature,
+        )
+
     def synthesize(
         self,
         prompt: str,
@@ -1531,7 +1483,8 @@ class AutoBackend(InferenceBackend):
             # the delegate's — they describe the actual failure.
             cause = dict(result.cause or {})
             cause["backend_selection"] = self.selection
-            result = Synthesis(None, result.backend, result.reason, cause=cause)
+            result = Synthesis(None, result.backend, result.reason, cause=cause,
+                               cost_usd=result.cost_usd)
             if delegate is not self._fallback:
                 # A real backend just failed a real request, which is stronger
                 # evidence than its cached probe. Re-resolve so the next call

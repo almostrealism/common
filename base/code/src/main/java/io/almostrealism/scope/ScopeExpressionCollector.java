@@ -27,9 +27,9 @@ import java.util.List;
 
 /**
  * Read-only walker that collects every {@link Expression} root reachable from a
- * {@link Scope} tree. Designed as the bridge between the compile-pipeline output
- * (a {@link Scope}) and {@link ExpressionDuplicationScanner}, which operates on
- * a flat collection of expression roots.
+ * {@link Scope} tree, so that analyses which operate on a flat collection of
+ * expression roots (such as counting the expression nodes a compiled kernel holds)
+ * can be applied to compile-pipeline output.
  *
  * <h2>What gets collected</h2>
  * <p>For each scope reached by walking {@link Scope#getChildren()} the collector
@@ -47,8 +47,8 @@ import java.util.List;
  * </ul>
  *
  * <p>Identity-shared sub-trees are not removed up front: the collector simply
- * appends every Expression it finds. The downstream scanner is responsible for
- * deduplicating identity-shared nodes during its walk, which is its whole point.</p>
+ * appends every Expression it finds, and an analysis that must count a shared
+ * node once deduplicates during its own walk.</p>
  *
  * <p>The collector never mutates the scope tree, never calls {@link Expression#simplify}
  * or any other rewriter, and is safe to invoke on an in-use compiled scope.</p>

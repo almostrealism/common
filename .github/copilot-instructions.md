@@ -88,6 +88,9 @@ For long-running tests (30+ minutes), use `if (skipLongTests) return;` at the st
 The AR project has a complex transitive dependency structure. **Never** add dependencies unless
 100% certain they are not already available transitively. Write code assuming the dependency
 exists, run `mvn compile`, and if it fails inform the developer rather than editing the pom.
+Dependency and module structure (`<dependency>`, `<dependencies>`, `<dependencyManagement>`,
+`<module>`, `<modules>`, `<parent>` entries) changes only on a branch named `structure/...`;
+CI fails such a change on any other branch.
 
 ### Never Reference Version Numbers
 

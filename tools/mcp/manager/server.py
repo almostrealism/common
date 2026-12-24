@@ -248,6 +248,7 @@ from workspace_map import (
     _workspaces_for_org,
     _require_org_in_scope,
     _require_repo_in_scope,
+    _require_branch_in_scope,
     _require_workstream_in_scope,
     _dispatch_capable_cache,
     _dispatch_capable_lock,
@@ -1169,6 +1170,7 @@ from workstream_tools import (  # noqa: E402
     workstream_context,
 )
 from throughput_tools import throughput_window  # noqa: F401,E402
+from queue_tools import workstream_withdraw_queued_job, workstream_release_held_job  # noqa: F401,E402
 from action_log_tools import action_log_query  # noqa: F401,E402
 from github_tools import (  # noqa: E402
     github_pr_find,

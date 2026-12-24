@@ -20,7 +20,9 @@ from store import (
     FOLLOW_UP_SOURCE_PREFIX,
     GOAL_SOURCE_PREFIX,
     UNSET,
+    PreconditionFailed,
     ReadySlotTaken,
+    is_timestamp,
 )
 
 log = logging.getLogger(__name__)
@@ -196,11 +198,83 @@ def _task_field_error(store, body: dict, task_id: Optional[str] = None,
     return None
 
 
-def _ready_slot_conflict(refusal: ReadySlotTaken) -> JSONResponse:
-    """Return the 409 response refusing a write that would give a workstream
-    a second open, ready linked task. The body names the workstream and the
-    task holding its ready slot, and says what to do instead."""
+def _possible_duplicates(store, body: dict, project_id: str, title: str,
+                         source: str) -> tuple:
+    """Find the open tasks an agent's new task may duplicate, and decide
+    whether they hold up its creation.
+
+    Every open task of the project whose title closely matches *title* (see
+    :meth:`TrackerStore.similar_open_tasks`) holds up the creation until the
+    caller confirms the new task is distinct from it, by naming it in the
+    body's ``not_duplicate_of`` list. Two kinds of match never hold it up: a
+    task the caller named there, and, for a task derived from a goal document,
+    an earlier task of the same document whose title is not the same, since
+    that is another item of the same plan.
+
+    Returns:
+        ``(error, similar)``: a response to return instead of creating the
+        task (a 400 for a malformed ``not_duplicate_of``, a 409 naming the
+        matches to confirm), or None; and every match, which a created task's
+        response reports as ``similar_tasks``.
+    """
+    confirmed = body.get("not_duplicate_of") or []
+    if not isinstance(confirmed, list) or not all(isinstance(i, str) for i in confirmed):
+        return _bad_request("not_duplicate_of must be a list of task ids"), []
+    similar = store.similar_open_tasks(project_id, title, source)
+    blocking = [
+        match for match in similar
+        if match["id"] not in confirmed
+        and not (source.startswith(GOAL_SOURCE_PREFIX) and match["source"] == source
+                 and match["similarity"] < 1.0)
+    ]
+    if not blocking:
+        return None, similar
+    own = sum(1 for match in blocking if match["same_workstream"])
+    return JSONResponse({
+        "ok": False,
+        "error": (
+            f"Not created: {len(blocking)} open task(s) of this project have closely matching "
+            f"titles ({own} filed from your own workstream). If one of them already covers "
+            "this work, add what you found to it as an artifact instead. If the new task is "
+            "distinct from every one of them, repeat the call with not_duplicate_of naming "
+            "their ids."),
+        "possible_duplicates": blocking,
+        "not_duplicate_of": [match["id"] for match in blocking],
+    }, status_code=409), similar
+
+
+def _created(task: dict, similar: list) -> JSONResponse:
+    """Return the 201 response for a created *task*, naming the *similar*
+    open tasks the caller confirmed it is distinct from, if any."""
+    body = {"ok": True, "task": task}
+    if similar:
+        body["similar_tasks"] = similar
+    return JSONResponse(body, status_code=201)
+
+
+def _conflict(refusal) -> JSONResponse:
+    """Return the 409 response for a write the store refused because of the
+    task's current state: a :class:`ReadySlotTaken` (the body names the
+    workstream and the task holding its ready slot) or a
+    :class:`PreconditionFailed` (the body carries the task as it is now).
+    Either body says what to do instead."""
     return JSONResponse(refusal.to_response(), status_code=409)
+
+
+def _preconditions(body: dict):
+    """Return ``(preconditions, error)`` for the optional ``expected_status``
+    and ``expected_revision`` of an update body, as keyword arguments of
+    ``TrackerStore.update_task``. An absent one is UNSET; a malformed one is
+    a 400 response."""
+    status = body.get("expected_status", UNSET)
+    if status is not UNSET and not _one_of(status, _VALID_STATUSES):
+        return None, _bad_request(
+            f"expected_status must be one of: {sorted(_VALID_STATUSES)}")
+    revision = body.get("expected_revision", UNSET)
+    if revision is not UNSET and (isinstance(revision, bool)
+                                  or not isinstance(revision, int) or revision < 0):
+        return None, _bad_request("expected_revision must be a non-negative integer")
+    return {"expected_status": status, "expected_revision": revision}, None
 
 
 def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
@@ -518,6 +592,13 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         field_error = _task_field_error(store, body)
         if field_error:
             return _bad_request(field_error)
+        source = (body.get("source") or _PERSON_SOURCE).strip()
+        similar = []
+        if source != _PERSON_SOURCE and body.get("project_id"):
+            refusal, similar = _possible_duplicates(
+                store, body, body["project_id"], title, source)
+            if refusal:
+                return refusal
         try:
             task = store.create_task(
                 title=title,
@@ -528,12 +609,12 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                 release_id=body.get("release_id") or None,
                 workstream_id=body.get("workstream_id") or None,
                 stage=body.get("stage") or "backlog",
-                source=(body.get("source") or "person").strip(),
+                source=source,
                 blocked_by=body.get("blocked_by") or None,
             )
         except ReadySlotTaken as refusal:
-            return _ready_slot_conflict(refusal)
-        return JSONResponse({"ok": True, "task": task}, status_code=201)
+            return _conflict(refusal)
+        return _created(task, similar)
 
     async def get_task(request: Request) -> JSONResponse:
         """GET /v1/tasks/{id}"""
@@ -558,7 +639,13 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         return JSONResponse({"ok": False, "error": "Task not found"}, status_code=404)
 
     async def update_task(request: Request) -> JSONResponse:
-        """PUT /v1/tasks/{id}"""
+        """PUT /v1/tasks/{id}
+
+        The optional ``expected_status`` and ``expected_revision`` make the
+        update conditional on the task still having them (see
+        ``TrackerStore.update_task``); when it no longer does, nothing is
+        written and the answer is a 409 carrying the task as it is now.
+        """
         auth_err = await _check_auth(request)
         if auth_err:
             return auth_err
@@ -596,6 +683,10 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                 return err_resp
             priority_field = priority_value
 
+        preconditions, err_resp = _preconditions(body)
+        if err_resp:
+            return err_resp
+
         def _field(key: str, coerce=None):
             """Return UNSET if key absent from body, else body value (possibly None)."""
             if key not in body:
@@ -618,9 +709,10 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                 stage=_field("stage"),
                 source=_field("source", coerce=lambda v: v.strip()),
                 blocked_by=_field("blocked_by"),
+                **preconditions,
             )
-        except ReadySlotTaken as refusal:
-            return _ready_slot_conflict(refusal)
+        except (ReadySlotTaken, PreconditionFailed) as refusal:
+            return _conflict(refusal)
         if task is None:
             return JSONResponse(
                 {"ok": False, "error": "Task not found"}, status_code=404
@@ -1010,7 +1102,7 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         try:
             task = store.claim_next(release["id"], workstream_id) if release else None
         except ReadySlotTaken as refusal:
-            return _ready_slot_conflict(refusal)
+            return _conflict(refusal)
         return JSONResponse({"ok": True, "task": task})
 
     async def close_out_pending(request: Request) -> JSONResponse:
@@ -1026,12 +1118,15 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                              "workstream_ids": store.workstreams_awaiting_close_out()})
 
     async def close_out(request: Request) -> JSONResponse:
-        """POST /v1/close-out  {"workstream_id", "outcome"}
+        """POST /v1/close-out  {"workstream_id", "outcome", "merged_at"}
 
         Applies a branch's pull-request outcome to the claimed tasks linked to
         the workstream: ``merged`` closes them, ``closed`` declines and unlinks
         them. Tasks no longer open and ready are left alone, so a repeated
-        call changes nothing. Returns the ids of the tasks changed.
+        call changes nothing. The optional ``merged_at`` (ISO 8601) is when
+        the pull request merged: a task closed before and changed since then
+        was reopened after that merge, and is left open (see
+        ``TrackerStore.close_out``). Returns the ids of the tasks changed.
         """
         auth_err = await _check_auth(request)
         if auth_err:
@@ -1045,7 +1140,10 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         outcome = body.get("outcome")
         if not _one_of(outcome, set(CLOSE_OUT_OUTCOMES)):
             return _bad_request(f"outcome must be one of: {sorted(CLOSE_OUT_OUTCOMES)}")
-        changed = store.close_out(workstream_id, outcome)
+        merged_at = body.get("merged_at")
+        if merged_at is not None and not is_timestamp(merged_at):
+            return _bad_request("merged_at must be an ISO 8601 timestamp when given")
+        changed = store.close_out(workstream_id, outcome, merged_at)
         return JSONResponse({"ok": True, "outcome": outcome, "task_ids": changed})
 
     async def file_follow_up_task(request: Request) -> JSONResponse:
@@ -1061,6 +1159,11 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         follow-up tasks is capped. Without a release the task goes into the
         next release the store chooses. The project must exist; the release, when
         given, is used as-is.
+
+        An open task of the project whose title closely matches holds the
+        filing up with a 409 until the body's ``not_duplicate_of`` names it;
+        see :func:`_possible_duplicates`. ``POST /v1/tasks`` applies the same
+        check to every task an agent files into a project.
         """
         auth_err = await _check_auth(request)
         if auth_err:
@@ -1084,6 +1187,9 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         for key in ("description", "release_id"):
             if key in body and body[key] is not None and not isinstance(body[key], str):
                 return _bad_request(f"{key} must be a string or null")
+        refusal, similar = _possible_duplicates(store, body, project_id, title, source)
+        if refusal:
+            return refusal
         result = store.file_follow_up_task(
             title=title,
             source=source,
@@ -1104,7 +1210,7 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
             )
         if status == "db_error":
             return _bad_request(f"write rejected by the database: {result['error']}")
-        return JSONResponse({"ok": True, "task": result["task"]}, status_code=201)
+        return _created(result["task"], similar)
 
     routes = [
         Route("/api/health", health),

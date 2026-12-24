@@ -59,6 +59,9 @@ public class LayerTrackingTest extends TestSuiteBase {
 	 */
 	private static final double INFERENCE_SLOWDOWN_MARGIN = 0.05;
 
+	/** Text in the name of the operation each layer uses to record its forward-pass input. */
+	private static final String INPUT_RECORD = "(Input Record)";
+
 	/**
 	 * Creates a dense model with two layers.
 	 *
@@ -157,6 +160,12 @@ public class LayerTrackingTest extends TestSuiteBase {
 	/**
 	 * Tests inference vs training tracking performance.
 	 *
+	 * <p>Recording each layer's input for the backward pass is the work a training forward pass
+	 * does that an inference forward pass must not. That property is asserted directly, from the
+	 * operations each compiled forward pass ran as its {@link OperationProfileNode} recorded them:
+	 * the training pass runs one "Input Record" operation per layer and the inference pass none.
+	 * Unlike the timing comparison below, this check is deterministic on every backend.</p>
+	 *
 	 * <p>A single forward pass of this model takes well under a millisecond, far too little to
 	 * compare reliably, so each timed sample is a batch of {@code passesPerSample} consecutive
 	 * forward passes of one mode, and each mode is timed for {@code samples} such batches: a few
@@ -206,6 +215,17 @@ public class LayerTrackingTest extends TestSuiteBase {
 			trainingCompiled.forward(input);
 			inferenceCompiled.forward(input);
 		}
+
+		long trainingRecords = trainingProfile.getMetadata().values().stream()
+				.filter(detail -> detail.contains(INPUT_RECORD)).count();
+		long inferenceRecords = inferenceProfile.getMetadata().values().stream()
+				.filter(detail -> detail.contains(INPUT_RECORD)).count();
+		log("inputRecordOperations training=" + trainingRecords + " inference=" + inferenceRecords);
+
+		Assert.assertEquals("The training forward pass should record the input of every layer",
+				layers, trainingRecords);
+		Assert.assertEquals("The inference forward pass should not record the input of any layer",
+				0, inferenceRecords);
 
 		double trainingMs = 0;
 		double inferenceMs = 0;

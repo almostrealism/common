@@ -164,6 +164,39 @@ class GitCommitHandler implements ConsoleFeatures {
      * @throws RuntimeException if the branch switch, commit, or push fails
      */
     void handle(boolean mergeConflictsDetected) throws IOException, InterruptedException {
+        commitAndPush(null);
+    }
+
+    /**
+     * Executes all git operations as {@link #handle(boolean)} does and, when
+     * nothing was committed, publishes the harness's own clean merge of the
+     * base branch if the job asks for it ({@link GitManagedJob#publishesBaseSync()})
+     * and {@code HEAD} is still exactly that merge
+     * ({@link GitRepositorySetup#wasBaseSynced()}). That is the cure of a job
+     * whose agent found the work already done on the base branch: the merge
+     * brings the fix onto the branch, and pushing it starts CI on a head that
+     * carries it. The merge is then reported as the job's commit. No commit
+     * the agent made is ever published this way.
+     *
+     * @param repoSetup the repository setup, for the base-synchronization state,
+     *                  or {@code null} to publish no merge alone
+     * @throws IOException if a git command fails to execute
+     * @throws InterruptedException if a git command is interrupted
+     * @throws RuntimeException if the branch switch, commit, or push fails
+     */
+    void handle(GitRepositorySetup repoSetup) throws IOException, InterruptedException {
+        commitAndPush(repoSetup);
+    }
+
+    /**
+     * Executes the git operations; see {@link #handle(GitRepositorySetup)}.
+     *
+     * @param repoSetup the repository setup, or {@code null}
+     * @throws IOException if a git command fails to execute
+     * @throws InterruptedException if a git command is interrupted
+     */
+    private void commitAndPush(GitRepositorySetup repoSetup)
+            throws IOException, InterruptedException {
         log("Starting git operations...");
         log("Target branch: " + job.getTargetBranch());
 
@@ -186,6 +219,11 @@ class GitCommitHandler implements ConsoleFeatures {
         }
         commitHash = committer.getCommitHash();
 
+        if (commitHash == null && publishesBaseSync(repoSetup)) {
+            commitHash = job.executeGitWithOutput("rev-parse", "HEAD").trim();
+            log("Nothing else to commit; publishing the base-branch merge " + commitHash
+                    + " because the work was already done on the base branch");
+        }
         if (commitHash == null) {
             log("Nothing committed in the primary repository");
             successful = true;
@@ -205,6 +243,21 @@ class GitCommitHandler implements ConsoleFeatures {
 
         successful = true;
         log("Git operations completed successfully");
+    }
+
+    /**
+     * Returns whether the harness's clean base-branch merge is to be published
+     * alone: the job asks for it, it pushes, and {@code HEAD} is still exactly
+     * that merge.
+     *
+     * @param repoSetup the repository setup, or {@code null}
+     * @return {@code true} when the merge is to be pushed as the job's commit
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private boolean publishesBaseSync(GitRepositorySetup repoSetup) throws IOException, InterruptedException {
+        return repoSetup != null && job.publishesBaseSync() && job.isPushToOrigin() && !job.isDryRun()
+                && repoSetup.wasBaseSynced();
     }
 
     /**
@@ -306,8 +359,13 @@ class GitCommitHandler implements ConsoleFeatures {
      */
     private void push() throws IOException, InterruptedException {
         String repoPath = job.getWorkingDirectory() != null ? job.getWorkingDirectory() : ".";
-        new GitPushReconciler(job, repoPath, job::executeGit, job::executeGitWithOutput)
-                .push(job.getTargetBranch());
+        GitPushReconciler reconciler = new GitPushReconciler(job, repoPath,
+                job::executeGit, job::executeGitWithOutput, flowtreeCommitWhitelist);
+        try {
+            reconciler.push(job.getTargetBranch());
+        } finally {
+            skippedFiles.addAll(reconciler.getSkippedFiles());
+        }
     }
 
     /**
@@ -795,8 +853,16 @@ class GitCommitHandler implements ConsoleFeatures {
         if (!job.isPushToOrigin() || job.isDryRun()) {
             return;
         }
-        new GitPushReconciler(job, depPath, gitOps::execute, gitOps::executeWithOutput)
-                .push(job.getTargetBranch());
+        GitPushReconciler reconciler = new GitPushReconciler(job, depPath,
+                gitOps::execute, gitOps::executeWithOutput, flowtreeCommitWhitelist);
+        try {
+            reconciler.push(job.getTargetBranch());
+        } finally {
+            if (!reconciler.getSkippedWork().isEmpty()) {
+                dependentRepoFailures.add(depPath + " (reconciliation merge committed, but these files"
+                        + " were skipped: " + String.join(", ", reconciler.getSkippedWork()) + ")");
+            }
+        }
         log("Pushed dependent repo: " + depPath);
         String pushedHash = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
         dependentRepoPushes.add(new DependentRepoPush(

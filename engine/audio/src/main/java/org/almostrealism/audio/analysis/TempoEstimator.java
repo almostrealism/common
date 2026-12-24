@@ -16,6 +16,9 @@
 
 package org.almostrealism.audio.analysis;
 
+import io.almostrealism.compute.Process;
+import org.almostrealism.CodeFeatures;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
@@ -57,11 +60,13 @@ import org.almostrealism.time.TemporalFeatures;
  * <p>The onset envelope and the autocorrelation are computation graphs; the host reads back the
  * envelope (to normalise it and count onsets) and the lag scores, and performs the candidate
  * scoring, octave folding and loop snap on those&mdash;the estimator's boundary, the same position
- * {@code WaveDetailsFactory} reads its similarity scores at.</p>
+ * {@code WaveDetailsFactory} reads its similarity scores at. The audio is analysed in fixed-size
+ * blocks of {@value #BLOCK_FRAMES} frames (see {@link #estimate(WaveData)}), so the estimator
+ * compiles its kernels once and analyses samples of every length with them.</p>
  *
  * @author Michael Murray
  */
-public class TempoEstimator implements TemporalFeatures {
+public class TempoEstimator implements CodeFeatures {
 
 	/** The onset-STFT and window size. */
 	public static final int FFT_SIZE = 2048;
@@ -114,6 +119,15 @@ public class TempoEstimator implements TemporalFeatures {
 	/** The longest span of a sample analysed, in seconds; longer samples are truncated. */
 	public static final double MAX_ANALYSIS_SECONDS = 60.0;
 
+	/** The number of log-mel frames one analysis block computes. */
+	public static final int BLOCK_FRAMES = 256;
+
+	/** The number of padded samples one analysis block reads: its frames' span. */
+	public static final int BLOCK_LENGTH = (BLOCK_FRAMES - 1) * HOP_SIZE + FFT_SIZE;
+
+	/** The number of samples between the starts of consecutive blocks, so their frames continue one hop grid. */
+	public static final int BLOCK_ADVANCE = BLOCK_FRAMES * HOP_SIZE;
+
 	/** The identifier of this estimator's method and calibration, advanced when either changes. */
 	public static final String VERSION = "tempo1";
 
@@ -123,6 +137,21 @@ public class TempoEstimator implements TemporalFeatures {
 	/** The onset-envelope frame rate, in frames per second. */
 	private final double frameRate;
 
+	/** The length of the zero-padded mono buffer every sample is analysed from, before reflect padding. */
+	private final int bufferLength;
+
+	/** The number of log-mel frames the frame table holds: the most the analysis cap admits, in whole blocks. */
+	private final int frameCapacity;
+
+	/** The compiled reflect padding of the mono buffer about the analysed samples. */
+	private final Evaluable<? extends PackedCollection> padKernel;
+
+	/** The compiled per-block computation, {@link #blockFrames(Producer)}. */
+	private final Evaluable<? extends PackedCollection> blockKernel;
+
+	/** The compiled reduction to the envelope, {@link #envelopeAndAutocorrelation(Producer, Producer)}. */
+	private final Evaluable<? extends PackedCollection> envelopeKernel;
+
 	/**
 	 * Creates an estimator at the given sample rate.
 	 *
@@ -131,6 +160,15 @@ public class TempoEstimator implements TemporalFeatures {
 	public TempoEstimator(int sampleRate) {
 		this.sampleRate = sampleRate;
 		this.frameRate = sampleRate / (double) HOP_SIZE;
+
+		int cap = (int) (MAX_ANALYSIS_SECONDS * sampleRate);
+		int maxBlocks = Math.max(1, (1 + cap / HOP_SIZE + BLOCK_FRAMES - 1) / BLOCK_FRAMES);
+		this.frameCapacity = maxBlocks * BLOCK_FRAMES;
+		this.bufferLength = Math.max(cap, (maxBlocks - 1) * BLOCK_ADVANCE + BLOCK_LENGTH - FFT_SIZE);
+		this.padKernel = reflectPad(v(shape(bufferLength), 0), FFT_SIZE / 2, v(shape(1), 1)).get();
+		this.blockKernel = Process.optimized(blockFrames(v(shape(BLOCK_LENGTH), 0))).get();
+		this.envelopeKernel = Process.optimized(envelopeAndAutocorrelation(
+				v(shape(frameCapacity, MEL_BANDS), 0), v(shape(1), 1))).get();
 	}
 
 	/**
@@ -166,43 +204,114 @@ public class TempoEstimator implements TemporalFeatures {
 	 * @return the estimated tempo, or {@code null} for no tempo
 	 */
 	public Tempo estimate(Producer<PackedCollection> signal, int length) {
-		int cap = (int) (MAX_ANALYSIS_SECONDS * sampleRate);
-		int analysed = Math.min(length, cap);
-		double duration = analysed / (double) sampleRate;
-		if (analysed < MIN_BEATS * HOP_SIZE) {
-			return null;
+		try (WaveData data = new WaveData(c(signal).reshape(shape(length)).evaluate(), sampleRate)) {
+			return estimate(data);
 		}
-
-		CollectionProducer mono = c(signal).reshape(shape(length));
-		if (analysed < length) {
-			mono = mono.subset(shape(analysed), 0);
-		}
-
-		CollectionProducer flux = onsetStrength(FFT_SIZE, HOP_SIZE, sampleRate, MEL_BANDS, 0.0,
-				sampleRate / 2.0, mono);
-		CollectionProducer envelope = rectify(subtractMean(flux));
-
-		double[] values = envelope.evaluate().doubleStream().toArray();
-		if (values.length < MIN_BEATS || values.length >= AUTOCORRELATION_SIZE
-				|| onsetCount(values) < MIN_ONSETS) {
-			return null;
-		}
-
-		CollectionProducer padded = concat(envelope.reshape(shape(values.length)),
-				zeros(shape(AUTOCORRELATION_SIZE - values.length)));
-		double[] correlation = normalizeAutocorrelation(
-				autocorrelation(padded).evaluate().doubleStream().toArray(), values.length);
-		return score(correlation, duration);
 	}
 
 	/**
 	 * Estimates the tempo of an audio sample, mixing it down to mono first.
 	 *
+	 * <p>The audio is analysed in fixed-size blocks, so no compiled shape depends on the sample's
+	 * length. The first analysed samples are mixed down into a zero-padded buffer of
+	 * {@link #bufferLength} samples, which one compiled kernel reflect-pads by half the FFT size
+	 * about the analysed samples, as the {@link TemporalFeatures#onsetStrength onset envelope} pads
+	 * its signal; each block of {@value #BLOCK_FRAMES} log-mel frames, a view of the padded buffer,
+	 * is computed by one compiled kernel into a zero-filled table of {@link #frameCapacity} frames;
+	 * and one compiled kernel reduces the table to the onset envelope and its autocorrelation. The
+	 * number of analysed samples is read by those kernels at run time, and only the
+	 * {@code analysed / hop} flux values of the frames of the analysed samples enter the envelope.</p>
+	 *
 	 * @param data the audio sample
 	 * @return the estimated tempo, or {@code null} for no tempo
 	 */
 	public Tempo estimate(WaveData data) {
-		return estimate(data.mono(), data.getFrameCount());
+		int analysed = Math.min(data.getFrameCount(), (int) (MAX_ANALYSIS_SECONDS * sampleRate));
+		int fluxValues = analysed / HOP_SIZE;
+		if (analysed < MIN_BEATS * HOP_SIZE || fluxValues >= AUTOCORRELATION_SIZE) {
+			return null;
+		}
+
+		int blocks = (fluxValues + 1 + BLOCK_FRAMES - 1) / BLOCK_FRAMES;
+		double[] values;
+		double[] raw;
+		try (PackedCollection mono = data.monoPadded(analysed, bufferLength);
+			 PackedCollection count = new PackedCollection(shape(1)).fill(analysed);
+			 PackedCollection padded = padKernel.evaluate(mono, count);
+			 PackedCollection frameTable = new PackedCollection(shape(frameCapacity, MEL_BANDS))) {
+			for (int block = 0; block < blocks; block++) {
+				blockKernel.into(frameTable.range(shape(BLOCK_FRAMES, MEL_BANDS), block * BLOCK_FRAMES * MEL_BANDS))
+						.evaluate(padded.range(shape(BLOCK_LENGTH), block * BLOCK_ADVANCE));
+			}
+
+			try (PackedCollection envelopes = envelopeKernel.evaluate(frameTable, count)) {
+				values = envelopes.range(shape(fluxValues)).doubleStream().toArray();
+				raw = envelopes.range(shape(AUTOCORRELATION_SIZE), AUTOCORRELATION_SIZE).doubleStream().toArray();
+			}
+		}
+
+		return decide(values, raw, analysed / (double) sampleRate);
+	}
+
+	/**
+	 * Decides the tempo from the onset envelope and its raw autocorrelation read back from the
+	 * graph: no tempo with too few onsets, otherwise the scored, folded and loop-snapped candidate.
+	 * This is the estimator's host boundary, exposed package-private so a test can decide from an
+	 * envelope computed another way.
+	 *
+	 * @param envelope the onset envelope of the analysed samples
+	 * @param raw      the raw autocorrelation of the zero-padded envelope
+	 * @param duration the analysed duration, in seconds
+	 * @return the tempo, or {@code null} for no tempo
+	 */
+	Tempo decide(double[] envelope, double[] raw, double duration) {
+		if (envelope.length < MIN_BEATS || onsetCount(envelope) < MIN_ONSETS) {
+			return null;
+		}
+
+		return score(normalizeAutocorrelation(raw, envelope.length), duration);
+	}
+
+	/**
+	 * Builds the log-mel frames of one block: the {@value #BLOCK_FRAMES} frames whose windows start
+	 * every {@value #HOP_SIZE} samples of a {@value #BLOCK_LENGTH}-sample view of the reflect-padded
+	 * buffer.
+	 *
+	 * @param block the block of padded samples, shape {@code [}{@value #BLOCK_LENGTH}{@code ]}
+	 * @return the log-mel frames, shape {@code [}{@value #BLOCK_FRAMES}{@code , }{@value #MEL_BANDS}{@code ]}
+	 */
+	private CollectionProducer blockFrames(Producer<PackedCollection> block) {
+		return logMelFrames(FFT_SIZE, HOP_SIZE, sampleRate, MEL_BANDS, 0.0, sampleRate / 2.0, block, BLOCK_FRAMES);
+	}
+
+	/**
+	 * Builds the reduction from the log-mel frame table to the onset envelope and its
+	 * autocorrelation. The spectral flux into each frame is the rectified rise of its log-mel bands
+	 * summed over the bands, as {@link TemporalFeatures#onsetStrength} computes it; only the flux
+	 * values {@code t} with {@code (t + 1) * hop} not exceeding the number of analysed samples are
+	 * counted, their mean is subtracted and the result rectified, and the envelope is zero beyond
+	 * them, padded or cut to {@value #AUTOCORRELATION_SIZE} values before the autocorrelation.
+	 *
+	 * @param frameTable the log-mel frames, shape {@code [frameCapacity, }{@value #MEL_BANDS}{@code ]}
+	 * @param count      the number of analysed samples, shape {@code [1]}
+	 * @return the envelope followed by its raw autocorrelation, shape
+	 *         {@code [2 * }{@value #AUTOCORRELATION_SIZE}{@code ]}
+	 */
+	private CollectionProducer envelopeAndAutocorrelation(Producer<PackedCollection> frameTable,
+														  Producer<PackedCollection> count) {
+		int fluxCapacity = frameCapacity - 1;
+		CollectionProducer flux = spectralFlux(frameTable);
+		CollectionProducer fluxEnd = integers(1, fluxCapacity + 1).multiply(c((double) HOP_SIZE));
+		CollectionProducer counted = lessThanOrEqual(fluxEnd,
+				c(count).repeat(fluxCapacity).reshape(shape(fluxCapacity)));
+		CollectionProducer mean = flux.multiply(counted).traverse(0).sum().divide(counted.traverse(0).sum());
+		CollectionProducer envelope = rectify(flux.subtract(mean.repeat(fluxCapacity).reshape(shape(fluxCapacity))))
+				.multiply(counted);
+
+		CollectionProducer full = fluxCapacity >= AUTOCORRELATION_SIZE
+				? envelope.subset(shape(AUTOCORRELATION_SIZE), 0)
+				: concat(envelope, zeros(shape(AUTOCORRELATION_SIZE - fluxCapacity)));
+		return concat(full, autocorrelation(full));
 	}
 
 	/**
