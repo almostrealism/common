@@ -348,6 +348,56 @@ public class ContentIndexTest extends TestSuiteBase {
 		Assert.assertEquals(before, index.getGeneration());
 	}
 
+	/**
+	 * {@link ContentIndex.Builder#recordPending} records every provider, returns content
+	 * that is not yet analysed once however many paths hold it, skips analysed content,
+	 * and always returns an unreadable file without consulting the predicate, even one
+	 * that would reject {@code null}.
+	 */
+	@Test(timeout = 60000)
+	public void recordPendingQueuesEachPendingItemOnceAndEveryUnreadableFile() throws IOException {
+		File first = newFile("pending");
+		File copy = newFile("pending");
+		File done = newFile("done");
+		File missingA = newFile();
+		File missingB = newFile();
+		Assert.assertTrue(missingA.delete());
+		Assert.assertTrue(missingB.delete());
+
+		FileWaveDataProvider pendingFirst = new FileWaveDataProvider(first);
+		FileWaveDataProvider pendingCopy = new FileWaveDataProvider(copy);
+		FileWaveDataProvider analysed = new FileWaveDataProvider(done);
+		FileWaveDataProvider unreadableA = new FileWaveDataProvider(missingA);
+		FileWaveDataProvider unreadableB = new FileWaveDataProvider(missingB);
+		String doneId = analysed.getIdentifier();
+		Assert.assertNotNull(doneId);
+		Assert.assertNull(unreadableA.getIdentifier());
+
+		ContentIndex index = new ContentIndex();
+		ContentIndex.Builder builder = index.builder();
+		List<FileWaveDataProvider> pending = builder.recordPending(
+				Stream.of(pendingFirst, unreadableA, pendingCopy, analysed, unreadableB),
+				id -> {
+					Assert.assertNotNull("the predicate must never be given null", id);
+					return id.equals(doneId);
+				});
+
+		Assert.assertEquals(List.of(pendingFirst, unreadableA, unreadableB), pending);
+		Assert.assertTrue(builder.contains(pendingFirst.getIdentifier()));
+		Assert.assertTrue(builder.contains(doneId));
+		Assert.assertEquals(2, builder.install());
+		Assert.assertEquals(List.of(first, copy), index.filesFor(pendingFirst.getIdentifier()));
+	}
+
+	/** {@link ContentIndex.Builder#recordPending} of no providers returns nothing and records nothing. */
+	@Test(timeout = 60000)
+	public void recordPendingOfNoProvidersIsEmpty() {
+		ContentIndex index = new ContentIndex();
+		ContentIndex.Builder builder = index.builder();
+		Assert.assertTrue(builder.recordPending(Stream.<FileWaveDataProvider>empty(), id -> false).isEmpty());
+		Assert.assertEquals(0, builder.install());
+	}
+
 	/** Returns the given files ordered by path, the order groups list their members in. */
 	private static List<File> sortedByPath(File... files) {
 		return Stream.of(files).sorted(Comparator.comparing(File::getPath)).toList();
