@@ -187,6 +187,8 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	 *
 	 * @param beats the repeat rates in beats
 	 * @return a producer of the encoded factor values, one per element of {@code beats}
+	 * @see #durationAdjustment(Producer, Producer, Producer, Producer) which decodes this factor
+	 *      as {@code 2^(16 * (rp - 0.5))}
 	 */
 	default CollectionProducer factorForRepeat(Producer<PackedCollection> beats) {
 		return log(beats).divide(Math.log(2)).divide(16.0).add(0.5);
@@ -452,6 +454,7 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	 * @param speedUpOffset   the offset in samples before speed-up begins
 	 * @param time            the current playback time in samples
 	 * @return a producer yielding the duration adjustment multiplier at each sample
+	 * @see #factorForRepeat(Producer) which encodes the {@code rp} this method decodes
 	 */
 	default CollectionProducer durationAdjustment(Producer<PackedCollection> rp,
 												  Producer<PackedCollection> speedUpDuration,

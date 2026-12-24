@@ -19,6 +19,7 @@ package org.almostrealism.studio.optimize.test;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.heredity.ChoiceGene;
 import org.almostrealism.studio.optimize.OptimizeFactorFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -105,6 +106,23 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 		Assert.assertEquals(3.0 / 16 + 0.5, factors.toDouble(0), EPS);
 		Assert.assertEquals(4.0 / 16 + 0.5, factors.toDouble(1), EPS);
 		Assert.assertEquals(5.0 / 16 + 0.5, factors.toDouble(2), EPS);
+	}
+
+	/**
+	 * A repeat-duration {@link ChoiceGene} offered the computed repeat factors must select the
+	 * encoded factor of the chosen element: the lowest, middle and highest gene values pick
+	 * the encodings of the first, second and third repeat choice.
+	 */
+	@Test(timeout = 60000)
+	public void repeatChoiceGeneSelectsEncodedFactor() {
+		double[] genes = {0.0, 0.5, 1.0};
+		double[] expected = {3.0 / 16 + 0.5, 4.0 / 16 + 0.5, 5.0 / 16 + 0.5};
+
+		for (int i = 0; i < genes.length; i++) {
+			ChoiceGene gene = new ChoiceGene(g(genes[i]), factorForRepeat(c(8.0, 16.0, 32.0)));
+			PackedCollection selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate();
+			Assert.assertEquals(expected[i], selected.toDouble(0), EPS);
+		}
 	}
 
 	/** Delay seconds must encode with multiplier 60 and exponent 3. */
