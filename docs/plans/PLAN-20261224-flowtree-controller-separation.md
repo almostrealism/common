@@ -837,9 +837,11 @@ branch the owner wants for it.
 **Why it can be one pull request.**
 - Neither part changes `pom.xml` structure:
   - the Enforcer rule is `maven-enforcer-plugin` configuration (B3 item 1);
-  - `.claude/hooks/lib/pom_structure_check.py:61-65` counts only lines that open or close
-    `<dependency…>`, `<module(s)>` or `<parent>`, and a `<bannedDependencies>` block
-    matches none of them.
+  - `.claude/hooks/lib/pom_structure_check.py:61-65` counts only changed lines that
+    contain `<dependenc` (an opening `<dependency>`, `<dependencies>` or
+    `<dependencyManagement>` tag; the pattern needs `d` right after `<`, so it does not
+    match a closing tag) or an opening or closing `<module(s)>` or `<parent>` tag. A
+    `<bannedDependencies>` block and its `<exclude>` entries match none of them.
 - Neither part needs a CI file:
   - the reference test sits in the runtime's test tree, which `test-flowtree` already
     runs (`.github/workflows/analysis.yaml:2954-2958`);
