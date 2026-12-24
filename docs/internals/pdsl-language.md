@@ -414,7 +414,7 @@ layer block_with_imports(size: int) {
 
 ## Builtin catalog
 
-The 43 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
+The 44 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
 core, available to every program. The attention and rotary position primitives of the
 machine-learning engine are an extension, cataloged under
 [The machine-learning extension](#the-machine-learning-extension). The interpreter itself evaluates
@@ -440,6 +440,7 @@ means neither the code nor a test settles it.
 | `conv_transpose1d` | `conv_transpose1d(w, b, stride, padding, output_padding)`, `conv_transpose1d(w, stride, padding, output_padding)` | `[batch, in_ch, len]` → `[batch, out_ch, (len - 1) * stride - 2 * padding + kernel + output_padding]`, with `w` `[in_ch, out_ch, kernel]` | `ConvolutionLayerFeatures.convTranspose1d` | input: passes; `w`, `b`: trains (registered weights); no PDSL gradient test |
 | `rmsnorm` | `rmsnorm(w, eps)`, `rmsnorm(w, b, eps)` (`b` may be `null`) | shape preserved; normalizes runs of `w`'s last-axis length | `NormalizationLayerFeatures.rmsnorm` | input: passes; `w`, `b`: trains (registered weights); `eps`: build-time constant |
 | `layernorm` | `layernorm(w, b, eps)` (`b` may be `null`; `w` required) | shape preserved; runs of `size(w)` must tile the input | `NormalizationLayerFeatures.norm` | input: passes (`SequenceAttentionAssetTest.qkLayerNormGradientsMatchJavaAssembly`); `w`, `b`: trains (registered weights) |
+| `group_norm` | `group_norm(groups, w, b, eps)` (`w` and `b` may be `null`) | `[batch, ch, ...]` (≥ 3 axes) preserved; the channels are split into `groups` groups (which must divide `ch`), each group of each sample is normalized over its channels and every trailing position, then scaled and shifted per channel by `w`, `b` (`[ch]`); PyTorch's `GroupNorm(groups, ch, eps)` | `NormalizationLayerFeatures.groupNorm` | input: passes; `w`, `b`: trains (registered weights, `GroupNormPrimitiveTest.groupNormTrainsItsParameters`); `eps`: build-time constant |
 | `dynamic_tanh` | `dynamic_tanh(alpha, w, b)` (`w` and `b` may be `null`; `alpha` required, one value or one per feature) | shape preserved; every element becomes `w ⊙ tanh(alpha · x) + b`, with runs of `size(w)` (or `size(b)`) tiling the input; DynamicTanh (DyT) normalization, which computes no statistic | `NormalizationLayerFeatures.dynamicTanh` | input: passes; `alpha`, `w`, `b`: trains (registered weights) (`DynamicTanhPrimitiveTest.dynamicTanhTrainsAlphaAndItsAffine`) |
 | `softmax` | `softmax()` | `[rows, size]` (≥ 2 axes) preserved; max-subtracted, over the last axis | `ActivationFeatures.softmax(shape, true)` | input: passes |
 | `log_softmax` | `log_softmax()` | `[rows, size]` (exactly 2 axes) preserved; each row's log-probabilities, `(x − m) − log Σ exp(x − m)` over the last axis where `m` is the row maximum, so the result stays finite for large logits | `ActivationFeatures.logSoftmax` | input: passes (`EmbeddingLogSoftmaxPrimitivesTest.logSoftmaxPassesTheGradientOfEachRow`) |

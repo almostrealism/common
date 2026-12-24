@@ -1,0 +1,94 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.ml.test;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Checks {@link org.almostrealism.model.WeightGroup#require(String, io.almostrealism.collect.TraversalPolicy)}
+ * over a {@link StateDictionary}: a weight stored in another layout of the same size is returned
+ * as a view in the shape the reader expects, holding the stored values, and a weight of a
+ * different size or a missing weight is refused.
+ */
+public class WeightGroupShapedRequireTest extends TestSuiteBase {
+
+	/**
+	 * Builds a dictionary holding a 1x1 convolution kernel stored as a {@code [4, 3]} matrix with
+	 * values {@code 0..11}, under {@code conv.weight}.
+	 *
+	 * @return the dictionary, which owns its weights
+	 */
+	private StateDictionary dictionary() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv.weight", integers(0, 12).reshape(shape(4, 3)).evaluate());
+		return new StateDictionary(weights);
+	}
+
+	/** A weight stored as a matrix is read as a 1x1 kernel of the same size, with the same values. */
+	@Test(timeout = 60000)
+	public void sameSizeIsViewedInTheExpectedShape() {
+		try (StateDictionary dictionary = dictionary()) {
+			PackedCollection kernel = dictionary.require("conv.weight", shape(4, 3, 1, 1));
+			Assert.assertEquals(4, kernel.getShape().getDimensions());
+			Assert.assertEquals(4, kernel.getShape().length(0));
+			Assert.assertEquals(3, kernel.getShape().length(1));
+			Assert.assertEquals(1, kernel.getShape().length(2));
+			Assert.assertEquals(1, kernel.getShape().length(3));
+
+			double[] values = kernel.toArray();
+			Assert.assertEquals(12, values.length);
+			for (int i = 0; i < values.length; i++) {
+				Assert.assertEquals(i, values[i], 0.0);
+			}
+		}
+	}
+
+	/** A weight with one value fewer or one value more than the expected shape is refused, naming the key. */
+	@Test(timeout = 60000)
+	public void differentSizeIsRefused() {
+		try (StateDictionary dictionary = dictionary()) {
+			for (int size : new int[] { 11, 13 }) {
+				try {
+					dictionary.require("conv.weight", shape(size));
+					Assert.fail("a weight of 12 values was read as " + size);
+				} catch (IllegalArgumentException expected) {
+					Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("conv.weight"));
+				}
+			}
+		}
+	}
+
+	/** A weight the dictionary does not hold is refused even when a shape is expected. */
+	@Test(timeout = 60000)
+	public void missingWeightIsRefused() {
+		try (StateDictionary dictionary = dictionary()) {
+			try {
+				dictionary.require("conv.bias", shape(4));
+				Assert.fail("a missing weight was read");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("conv.bias"));
+			}
+		}
+	}
+}

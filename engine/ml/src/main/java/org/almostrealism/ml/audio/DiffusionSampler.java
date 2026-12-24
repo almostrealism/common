@@ -86,6 +86,10 @@ public class DiffusionSampler implements ConsoleFeatures {
 	/** Classifier-free guidance applied to every model prediction; null when disabled. */
 	private ClassifierFreeGuidance guidance;
 
+	// TODO(review): two mutually exclusive guidance fields; consider one guidance abstraction both kinds implement.
+	/** Dual classifier-free guidance applied to every model prediction; null when disabled. */
+	private DualClassifierFreeGuidance dualGuidance;
+
 	/** Cross-attention conditioning for the unconditional prediction used by guidance. */
 	private PackedCollection negativeCrossAttnCond;
 
@@ -161,9 +165,45 @@ public class DiffusionSampler implements ConsoleFeatures {
 										PackedCollection negativeCrossAttnCond,
 										PackedCollection negativeGlobalCond) {
 		this.guidance = guidance;
+		this.dualGuidance = null;
 		this.negativeCrossAttnCond = negativeCrossAttnCond;
 		this.negativeGlobalCond = negativeGlobalCond;
 		return this;
+	}
+
+	/**
+	 * Enables dual classifier-free guidance, replacing any single-condition guidance. Every sampling
+	 * step then runs the model four times: with both conditions passed to {@link #sample} or
+	 * {@link #sampleFrom}, with the null cross-attention conditioning given here in place of the
+	 * cross-attention conditioning, with the null global conditioning in place of the global
+	 * conditioning, and with both null conditions; the guidance combines the four predictions.
+	 *
+	 * <p>Each null condition is whatever the model was trained to see when that condition was
+	 * dropped (typically the encoding of an empty or placeholder prompt), not a zero tensor.</p>
+	 *
+	 * @param guidance       the guidance to apply, or null to disable guidance
+	 * @param nullCrossAttnCond the null cross-attention conditioning
+	 * @param nullGlobalCond the null global conditioning
+	 * @return This sampler for chaining
+	 */
+	public DiffusionSampler setGuidance(DualClassifierFreeGuidance guidance,
+										PackedCollection nullCrossAttnCond,
+										PackedCollection nullGlobalCond) {
+		this.guidance = null;
+		this.dualGuidance = guidance;
+		this.negativeCrossAttnCond = nullCrossAttnCond;
+		this.negativeGlobalCond = nullGlobalCond;
+		return this;
+	}
+
+	/**
+	 * Whether every prediction is a guided combination of several model predictions, which the
+	 * sampler allocates and releases, rather than the model's own output buffer.
+	 *
+	 * @return whether guidance is enabled and changes the prediction
+	 */
+	private boolean isGuided() {
+		return (guidance != null && guidance.isActive()) || (dualGuidance != null && dualGuidance.isActive());
 	}
 
 	/**
@@ -295,7 +335,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 
 		PackedCollection tTensor = new PackedCollection(new TraversalPolicy(latentShape.length(0), 1));
 		int totalSteps = numInferenceSteps - startStep;
-		boolean guided = guidance != null && guidance.isActive();
+		boolean guided = isGuided();
 
 		PackedCollection currentNoise = null;
 		PackedCollection currentModelOutput = null;
@@ -357,7 +397,8 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Runs the model for one step, applying classifier-free guidance when it is enabled.
+	 * Runs the model for one step, applying single or dual classifier-free guidance when it is
+	 * enabled.
 	 *
 	 * <p>The model may hand back the same output buffer on every call, so the conditional
 	 * prediction is copied before the unconditional pass overwrites it. The guided prediction is
@@ -373,6 +414,10 @@ public class DiffusionSampler implements ConsoleFeatures {
 	private PackedCollection predict(PackedCollection x, PackedCollection tTensor, double t,
 									 PackedCollection crossAttnCond, PackedCollection globalCond) {
 		PackedCollection output = model.forward(x, tTensor, crossAttnCond, globalCond);
+		if (dualGuidance != null && dualGuidance.isActive()) {
+			return predictDualGuided(output.clone(), x, tTensor, crossAttnCond, globalCond);
+		}
+
 		if (guidance == null || !guidance.isActive()) {
 			return output;
 		}
@@ -383,6 +428,34 @@ public class DiffusionSampler implements ConsoleFeatures {
 			return guidance.guide(x, t, conditional, unconditional).evaluate();
 		} finally {
 			conditional.destroy();
+		}
+	}
+
+	/**
+	 * Completes a dual-guided prediction: runs the model with each condition replaced by its null
+	 * value in turn and with both replaced, copying each prediction before the next call may
+	 * overwrite it, and combines the four with the dual guidance.
+	 *
+	 * @param both          the prediction under both conditions, a copy this method releases
+	 * @param x             the current noisy latent
+	 * @param tTensor       the timestep tensor supplied to the model
+	 * @param crossAttnCond cross-attention conditioning
+	 * @param globalCond    global conditioning
+	 * @return the guided prediction, allocated for the caller
+	 */
+	private PackedCollection predictDualGuided(PackedCollection both, PackedCollection x, PackedCollection tTensor,
+											   PackedCollection crossAttnCond, PackedCollection globalCond) {
+		PackedCollection globalOnly = null;
+		PackedCollection crossOnly = null;
+		try {
+			globalOnly = model.forward(x, tTensor, negativeCrossAttnCond, globalCond).clone();
+			crossOnly = model.forward(x, tTensor, crossAttnCond, negativeGlobalCond).clone();
+			PackedCollection neither = model.forward(x, tTensor, negativeCrossAttnCond, negativeGlobalCond);
+			return dualGuidance.guide(both, crossOnly, globalOnly, neither).evaluate();
+		} finally {
+			both.destroy();
+			if (globalOnly != null) globalOnly.destroy();
+			if (crossOnly != null) crossOnly.destroy();
 		}
 	}
 
