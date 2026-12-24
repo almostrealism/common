@@ -971,3 +971,64 @@ class TestJobReportBlockedRerun(unittest.TestCase):
             job_id="job-7", rerun_required_labels="platform:macos")
         self.assertTrue(result["ok"], msg=result.get("error"))
         self.assertIn("/jobs/job-7/blocked", mock_post.call_args[0][0])
+
+
+@patch.object(server, "_controller_post")
+class TestJobReportBlockedOwnerAction(unittest.TestCase):
+    """Tests for ``job_report_blocked``'s structured owner-action verdict.
+
+    The verdict travels as fields beside the free-text detail, so the
+    controller never has to parse prose to recover the gate or the paths.
+    """
+
+    def setUp(self):
+        _grant_all_scopes()
+        server._set_token_context(workstream_id="ws-A", job_id="job-7")
+        self._no_request = patch.object(
+            server.mcp, "get_context", side_effect=LookupError("no active request"))
+        self._no_request.start()
+
+    def tearDown(self):
+        self._no_request.stop()
+        server._set_token_context(workstream_id=None, job_id=None)
+
+    def test_posts_the_verdict_beside_the_detail(self, mock_post):
+        """The gate and paths are sent as structured fields; the text is kept."""
+        mock_post.return_value = {"ok": True}
+        result = server.job_report_blocked(
+            category="guardrail", detail="the test-integrity gate needs an override",
+            owner_action=True, gate="test-integrity",
+            paths=["engine/ml/src/test/java/FooTest.java", " "])
+        self.assertTrue(result["ok"], msg=result.get("error"))
+        body = mock_post.call_args[0][1]
+        self.assertEqual(body["detail"], "the test-integrity gate needs an override")
+        self.assertTrue(body["ownerAction"])
+        self.assertEqual(body["gate"], "test-integrity")
+        self.assertEqual(body["paths"], ["engine/ml/src/test/java/FooTest.java"])
+
+    def test_owner_action_needs_a_gate_and_a_path(self, mock_post):
+        """A verdict that names no gate or no path cannot be held, so it is refused."""
+        for gate, paths in (("", ["a.java"]), ("test-integrity", None),
+                            ("test-integrity", [])):
+            result = server.job_report_blocked(
+                category="guardrail", detail="needs the owner",
+                owner_action=True, gate=gate, paths=paths)
+            self.assertFalse(result["ok"])
+            self.assertIn("gate", result["error"])
+        mock_post.assert_not_called()
+
+    def test_gate_without_owner_action_is_refused(self, mock_post):
+        """Half a verdict is refused rather than silently dropped."""
+        result = server.job_report_blocked(
+            category="guardrail", detail="hook denied", gate="ci-file-lock")
+        self.assertFalse(result["ok"])
+        self.assertIn("owner_action", result["error"])
+        mock_post.assert_not_called()
+
+    def test_already_done_is_never_an_owner_action(self, mock_post):
+        """An already-done verdict has a mechanical cure, not an owner one."""
+        result = server.job_report_blocked(
+            category="already_done", detail="master carries the fix",
+            owner_action=True, gate="test-integrity", paths=["a.java"])
+        self.assertFalse(result["ok"])
+        mock_post.assert_not_called()
