@@ -27,6 +27,7 @@ import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.ValueOption;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.data.WaveTags;
@@ -811,7 +812,8 @@ public class AudioLibraryPersistence {
 				.setFeatureChannelCount(details.getLegacyFeatureChannelCount())
 				.setFeatureFrameCount(details.getLegacyFeatureFrameCount())
 				.setFeatureData(CollectionEncoder.encode(details.getLegacyFeatureData(), Precision.FP32))
-				.putAllSimilarities(details.getLegacySimilarities());
+				.putAllSimilarities(details.getLegacySimilarities())
+				.setSimilarityVersion(WaveDetailsFactory.SIMILARITY_VERSION);
 		for (String modelId : details.getFeatureModelIdentifiers()) {
 			data.addFeatureSets(encodeFeatureSet(details.getFeatures(modelId)));
 		}
@@ -855,6 +857,7 @@ public class AudioLibraryPersistence {
 				.setFeatureFrameCount(features.getFeatureFrameCount())
 				.setFeatureData(CollectionEncoder.encode(features.getFeatureData(), Precision.FP32))
 				.putAllSimilarities(features.getSimilarities())
+				.setSimilarityVersion(WaveDetailsFactory.SIMILARITY_VERSION)
 				.build();
 	}
 
@@ -898,6 +901,11 @@ public class AudioLibraryPersistence {
 	 * Decodes a protobuf {@link Audio.WaveDetailData} into a {@link WaveDetails}.
 	 *
 	 * @param data                the protobuf data to decode
+	 * <p>A similarity map is populated only when it was stored under the current
+	 * {@link #isSimilarityCurrent(int) similarity version}; scores from an earlier rule are
+	 * dropped here, so that every reader of a store, a legacy library file or a migration
+	 * starts from scores the current rule would give.</p>
+	 *
 	 * @param includeSimilarities whether to populate the similarity map; when false,
 	 *                            the map is left empty to avoid N² memory growth
 	 * @return the decoded WaveDetails
@@ -920,7 +928,9 @@ public class AudioLibraryPersistence {
 		details.setFeatureChannelCount(data.getFeatureChannelCount());
 		details.setFeatureFrameCount(data.getFeatureFrameCount());
 		if (data.hasFeatureData()) details.setFeatureData(CollectionEncoder.decode(data.getFeatureData()));
-		if (includeSimilarities) details.getLegacySimilarities().putAll(data.getSimilaritiesMap());
+		if (includeSimilarities && isSimilarityCurrent(data.getSimilarityVersion())) {
+			details.getLegacySimilarities().putAll(data.getSimilaritiesMap());
+		}
 		for (Audio.FeatureSet featureSet : data.getFeatureSetsList()) {
 			details.putFeatures(decodeFeatureSet(featureSet, includeSimilarities));
 		}
@@ -1187,8 +1197,26 @@ public class AudioLibraryPersistence {
 				featureSet.getFeatureBinCount(),
 				featureSet.getFeatureFrameCount(),
 				featureData);
-		if (includeSimilarities) features.getSimilarities().putAll(featureSet.getSimilaritiesMap());
+		if (includeSimilarities && isSimilarityCurrent(featureSet.getSimilarityVersion())) {
+			features.getSimilarities().putAll(featureSet.getSimilaritiesMap());
+		}
 		return features;
+	}
+
+	/**
+	 * Returns whether a stored similarity map was computed under the current
+	 * {@link WaveDetailsFactory#SIMILARITY_VERSION similarity rule}. A map stored under
+	 * any other version, including one stored before the version was recorded (which
+	 * reads as {@code 0}), holds scores that would rank differently from the scores the
+	 * current rule computes, so it is discarded on load rather than reused; the scores
+	 * are recomputed when they are next needed. Nothing is asked of the person: an
+	 * older release reading the record back is better served by the current scores too.
+	 *
+	 * @param storedVersion the similarity version recorded with the map
+	 * @return true if the map's scores may be used
+	 */
+	public static boolean isSimilarityCurrent(int storedVersion) {
+		return storedVersion == WaveDetailsFactory.SIMILARITY_VERSION;
 	}
 
 	/**

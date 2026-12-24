@@ -129,6 +129,17 @@ unkeyed slot** — the data an older application wrote with no provenance —
 reachable through the `getLegacyFeature*`/`getLegacySimilarities` accessors used
 by the persistence layer and the cleanup accounting.
 
+#### Similarity versions
+
+A stored similarity map (the legacy map and each feature set's map) is written with
+`WaveDetailsFactory.SIMILARITY_VERSION`, the version of the rule that turns two feature
+analyses into a score. `AudioLibraryPersistence.decode` loads a map only when its version
+is the current one; a map from an earlier rule (or written before the version was
+recorded, which reads as `0`) is dropped without asking, whether the record comes from
+the store, a legacy library file or a migration. Its scores are recomputed when they are
+next needed, so scores from two rules are never ranked side by side. The version is
+increased whenever the rule changes the score a pair of analyses gets.
+
 `AudioLibrary.otherModelFeatures()` reports how much feature data belongs to
 models other than the current one (an item count and byte total, including the
 legacy slot) and offers a `WaveFeatureCleanup.remove()` that deletes exactly
@@ -398,6 +409,7 @@ message WaveDetailData {
   string key_estimator_version = 28;     // KeyEstimator version the computed key came from
   string tempo_estimator_version = 29;   // TempoEstimator version the computed tempo came from
   int64 history = 30;                    // changes when the record is replaced wholesale; 0 = never
+  int32 similarity_version = 31;         // similarity rule of `similarities`; 0 = unrecorded
 }
 
 message KeyEstimate {                    // InstrumentEstimate has the same oneof, without a revision
@@ -437,6 +449,7 @@ message FeatureSet {
   string model_identifier = 1;           // Provenance: the producing model
   CollectionData feature_data = 6;
   map<string, double> similarities = 7;
+  int32 similarity_version = 8;          // similarity rule of `similarities`; 0 = unrecorded
   // (plus feature_sample_rate/channel_count/bin_count/frame_count)
 }
 ```
