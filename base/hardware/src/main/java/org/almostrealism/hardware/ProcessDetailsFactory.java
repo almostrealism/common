@@ -623,6 +623,39 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
+	 * Returns whether any argument of this process is computed for each invocation, by
+	 * evaluating a producer before the kernel is dispatched, rather than bound to memory that
+	 * already exists. An argument is bound rather than computed when it refers to an argument
+	 * of the invocation, when its evaluable is a {@link FixedEvaluable} (the provider of a
+	 * collection, or of an argument map's root delegate), when its evaluable is
+	 * {@link Evaluable#isConstant() constant}, or when its evaluable is a
+	 * {@link MemoryDataDestination}: a destination only allocates memory for the kernel to
+	 * write, so it computes no value that work performed by the kernel could make stale.
+	 *
+	 * <p>A computed argument is evaluated once per invocation, so its value is the same for
+	 * all of the work the kernel performs within that invocation, including every iteration
+	 * of a loop compiled into the kernel. Obtaining an argument's evaluable may compile the
+	 * producer of a computed argument.</p>
+	 *
+	 * @return true if at least one argument is computed for each invocation
+	 */
+	public boolean hasComputedArguments() {
+		for (ArrayVariable<? extends T> argument : arguments) {
+			if (argument == null || argument.getProducerArgumentReference() != null) continue;
+
+			Evaluable evaluable = getEvaluator().getEvaluable(argument);
+			if (evaluable == null || evaluable instanceof FixedEvaluable
+					|| evaluable instanceof MemoryDataDestination || evaluable.isConstant()) {
+				continue;
+			}
+
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
 	 * Returns the kernel size an invocation with the given arguments and no supplied output runs.
 	 *
 	 * @param args the positional arguments of the invocation
