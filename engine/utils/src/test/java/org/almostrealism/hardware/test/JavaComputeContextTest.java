@@ -18,7 +18,9 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.InstructionSet;
+import io.almostrealism.code.Memory;
 import io.almostrealism.code.Precision;
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.OffsetValue;
@@ -28,6 +30,7 @@ import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.jvm.JVMMemoryProvider;
 import org.almostrealism.hardware.jvm.JavaDataContext;
 import org.almostrealism.hardware.jvm.UnsupportedConstructException;
 import org.almostrealism.util.TestSuiteBase;
@@ -303,6 +306,61 @@ public class JavaComputeContextTest extends TestSuiteBase {
 			Assert.assertTrue(e.getConstruct(), e.getConstruct().contains("UnknownScope"));
 		} finally {
 			context.destroy();
+		}
+	}
+
+	/**
+	 * The Java data context claims the {@link ComputeRequirement#JAVA} backend and, since it runs
+	 * on the host, {@link ComputeRequirement#CPU}; it claims no other backend, not the GPU, and
+	 * not profiling, so work that names another backend is never routed to it.
+	 */
+	@Test(timeout = 60000)
+	public void supportsOnlyTheJavaBackendOnTheCpu() {
+		JavaDataContext context = new JavaDataContext("JAVA-test", Precision.FP64, 1024);
+		context.init();
+
+		try {
+			Assert.assertTrue(context.supports(ComputeRequirement.JAVA));
+			Assert.assertTrue(context.supports(ComputeRequirement.CPU));
+
+			for (ComputeRequirement r : ComputeRequirement.values()) {
+				if (r == ComputeRequirement.JAVA || r == ComputeRequirement.CPU) continue;
+				Assert.assertFalse("JAVA context claimed " + r, context.supports(r));
+			}
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * The storage a {@link JVMMemoryProvider} exposes is the memory it allocated, read and
+	 * written in place: values set through the provider are seen in the array and values written
+	 * to the array are read back through the provider. Memory allocated by a different provider is
+	 * refused, even though both providers have the same name.
+	 */
+	@Test(timeout = 60000)
+	public void storageIsHeldOnlyByItsOwnProvider() {
+		JVMMemoryProvider provider = new JVMMemoryProvider();
+		JVMMemoryProvider other = new JVMMemoryProvider();
+
+		try {
+			Memory mem = provider.allocate(3);
+			provider.setMem(mem, 0, new double[] { 1, 2, 3 }, 0, 3);
+
+			double[] storage = provider.getStorage(mem);
+			Assert.assertEquals(3, storage.length);
+			Assert.assertEquals(2.0, storage[1], 0.0);
+
+			storage[2] = 7.0;
+			double[] out = new double[3];
+			provider.getMem(mem, 0, out, 0, 3);
+			Assert.assertArrayEquals(new double[] { 1, 2, 7 }, out, 0.0);
+
+			Memory foreign = other.allocate(3);
+			Assert.assertThrows(IllegalArgumentException.class, () -> provider.getStorage(foreign));
+		} finally {
+			provider.destroy();
+			other.destroy();
 		}
 	}
 
