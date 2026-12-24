@@ -1352,6 +1352,8 @@ class TestToolRegistration(unittest.TestCase):
             "channel_list",
             "channel_update",
             "job_syndicate",
+            "workstream_withdraw_queued_job",
+            "workstream_release_held_job",
             "workstream_context",
             "throughput_window",
             "dispatch_view",

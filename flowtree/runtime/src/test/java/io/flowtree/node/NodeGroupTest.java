@@ -85,9 +85,33 @@ public class NodeGroupTest extends OfflineNodeTestBase {
 			group.addJob(new LabeledTestJob("held-job"));
 			NodeStatusReport report = NodeStatusReport.parse(group.getStatusMessage().getData());
 			Assert.assertNotNull(report);
-			Assert.assertEquals(Boolean.TRUE, report.claimsStarts());
+			Assert.assertTrue(report.isClaimingStarts());
 			Assert.assertEquals(Integer.valueOf(2), report.totalSlots());
 			Assert.assertTrue(report.heldJobs().contains("held-job"));
+		} finally {
+			group.stop();
+		}
+	}
+
+	/**
+	 * Killing a task removes it from every queue of the group, as withdrawing it does — the
+	 * group's own queue and the relay node's included — and leaves other jobs queued. Without the
+	 * relay queue, a killed job already handed to the relay node would still be relayed.
+	 */
+	@Test(timeout = 20000)
+	public void killRemovesTaskFromEveryQueue() {
+		NodeGroup group = new NodeGroup(groupProperties(1), null);
+		try {
+			group.addJob(new LabeledTestJob("killed-queued"));
+			group.getRelayNode().addJob(new LabeledTestJob("killed-relayed"));
+			group.getRelayNode().addJob(new LabeledTestJob("kept-relayed"));
+
+			group.sendKill("killed-queued", 0);
+			group.sendKill("killed-relayed", 0);
+
+			Assert.assertFalse("a killed job in the group's queue is gone", group.holdsJob("killed-queued"));
+			Assert.assertFalse("a killed job on the relay node is gone", group.holdsJob("killed-relayed"));
+			Assert.assertTrue("an unrelated job stays queued", group.holdsJob("kept-relayed"));
 		} finally {
 			group.stop();
 		}

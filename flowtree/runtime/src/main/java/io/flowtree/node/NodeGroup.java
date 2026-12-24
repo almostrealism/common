@@ -911,8 +911,10 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 *
 	 * @param taskId  the job's task id
 	 * @return  whether any queue held it
+	 * @see #sendKill(String, int)
 	 */
 	public boolean withdraw(String taskId) {
+		if (taskId == null) return false;
 		boolean removed;
 		synchronized (this.tasks) {
 			removed = this.tasks.removeIf(f -> taskId.equals(f.getTaskId()));
@@ -926,23 +928,16 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	}
 
 	/**
-	 * Sends a kill signal for the specified task to 
-	 * 
+	 * Kills the specified task: {@linkplain #withdraw removes it from every queue of this group},
+	 * then has each worker node stop it and send the kill signal on to its peers.
+	 *
 	 * @param task  Task id to kill.
 	 * @param relay  Number of times to relay the signal.
 	 */
 	@Override
 	public void sendKill(String task, int relay) {
-		synchronized (this.tasks) {
-			Iterator itr = this.tasks.iterator();
-			while (itr.hasNext()) {
-				if (((JobFactory)itr.next()).getTaskId().equals(task)) {
-					itr.remove();
-					log("NodeGroup: Killed task " + task);
-				}
-			}
-		}
-		
+		if (withdraw(task)) log("Killed task " + task);
+
 		synchronized (this.nodes) {
 			Iterator itr = this.nodes.iterator();
 			while (itr.hasNext()) ((Node)itr.next()).sendKill(task, relay);

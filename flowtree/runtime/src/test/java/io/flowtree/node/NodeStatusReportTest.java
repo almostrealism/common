@@ -69,14 +69,16 @@ public class NodeStatusReportTest extends TestSuiteBase {
 		String fields = claiming.encode();
 		Assert.assertTrue(fields, fields.contains("claims:true"));
 		NodeStatusReport parsed = NodeStatusReport.parse("jobtime:0.0;activity:1.0;" + fields);
-		Assert.assertEquals(Boolean.TRUE, parsed.claimsStarts());
+		Assert.assertTrue(parsed.isClaimingStarts());
 		Assert.assertEquals(Integer.valueOf(1), parsed.freeSlots());
 		Assert.assertEquals(Set.of("job-1"), parsed.heldJobs());
 		Assert.assertTrue(claiming.toJson().get("claimsStarts").asBoolean());
 		Assert.assertTrue(NodeStatusReport.isReportField("claims:true"));
 
 		NodeStatusReport older = NodeStatusReport.parse("busy:false;labels:platform=linux");
-		Assert.assertNull("a build that does not claim says nothing", older.claimsStarts());
+		Assert.assertTrue("a build that does not claim says nothing",
+				older.toJson().get("claimsStarts").isNull());
+		Assert.assertFalse("an unknown claim reads as not claiming", older.isClaimingStarts());
 	}
 
 	/**

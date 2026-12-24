@@ -335,7 +335,7 @@ public final class JobCustody {
 	 * Returns whether the job can be offered to another worker without risking two starts: it is
 	 * not on the controller (where it is already being offered), and every worker that may hold a
 	 * copy — the worker it was handed to, or, with no record of a hand-off, every connected
-	 * worker — {@linkplain NodeStatusReport#claimsStarts() claims each start}, so whichever copy
+	 * worker — {@linkplain NodeStatusReport#isClaimingStarts() claims each start}, so whichever copy
 	 * claims second is dropped. A job is worth re-offering when nothing holds it, or when a
 	 * worker that could run it has a free slot and has not started it.
 	 *

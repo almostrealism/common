@@ -1171,6 +1171,7 @@ from workstream_tools import (  # noqa: E402
 )
 from throughput_tools import throughput_window  # noqa: F401,E402
 from dispatch_tools import dispatch_view, workstream_withdraw_job  # noqa: F401,E402
+from queue_tools import workstream_withdraw_queued_job, workstream_release_held_job  # noqa: F401,E402
 from action_log_tools import action_log_query  # noqa: F401,E402
 from github_tools import (  # noqa: E402
     github_pr_find,

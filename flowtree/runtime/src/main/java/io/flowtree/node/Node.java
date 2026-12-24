@@ -200,9 +200,6 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 */
 	private int maxJobs;
 
-	/** Maximum number of peer {@link Connection}s this node will maintain simultaneously. */
-	private final int maxPeers;
-
 	/**
 	 * Base relay probability ({@code relay}) and base connect probability ({@code connect})
 	 * used in the activity loop.  Both are values in [0.0, 1.0].
@@ -358,8 +355,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 		this.parent = parent;
 		this.id = id;
 		this.maxJobs = maxJobs;
-		this.maxPeers = maxPeers;
-		
+
 		this.peers = new NodePeers(maxPeers);
 		this.jobs = new NodeJobQueue();
 		this.listeners = new ArrayList();
@@ -685,7 +681,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 *
 	 * @return  The maximum number of peers that this Node object will maintain connections for.
 	 */
-	public int getMaxPeers() { return this.maxPeers; }
+	public int getMaxPeers() { return this.peers.max(); }
 	
 	/**
 	 * Sets the minimum number of jobs that should remain in the queue before
@@ -812,7 +808,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  [peers] / [max peers].
 	 */
 	public double getConnectivityRating() {
-		return ((double)this.peers.size()) / ((double)this.maxPeers);
+		return ((double)this.peers.size()) / ((double)this.peers.max());
 	}
 
 	/**
@@ -1443,11 +1439,11 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			
 			long start = System.currentTimeMillis();
 			
-			double r = this.connect * (1.0 - ((double)this.peers.size()) / this.maxPeers);
+			double r = this.connect * (1.0 - ((double)this.peers.size()) / this.peers.max());
 
 			this.statusRenderer.recordConnectSample(r);
 
-			if (this.parent != null && this.peers.size() < this.maxPeers && Math.random() < r) {
+			if (this.parent != null && this.peers.size() < this.peers.max() && Math.random() < r) {
 				Connection c = this.parent.getConnection(this.id);
 				
 				if (c != null) this.connect(c);
@@ -1467,7 +1463,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 					r = this.relay * 2.0;
 
 				r *= ((double) js) / (this.maxJobs - 1.0);
-				r += this.peerRelayC * (((double) this.peers.size()) / this.maxPeers);
+				r += this.peerRelayC * (((double) this.peers.size()) / this.peers.max());
 			}
 
 			this.statusRenderer.recordRelaySample(r);
@@ -1513,7 +1509,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	@Override
 	public String toString() {
 		return "Network Node " + this.id + " -- " +
-				this.peers.size() + "(" + this.maxPeers + ")" + " peers  " +
+				this.peers.size() + "(" + this.peers.max() + ")" + " peers  " +
 				this.jobs.size() + "(" + this.maxJobs + ")" + " jobs in queue";
 	}
 }

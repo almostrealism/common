@@ -41,7 +41,7 @@ import java.util.List;
  * only when no reporting peer has the job's labels, so a fleet of such builds is still served the
  * way it always was. A job offered before ({@link RelayHandOffs#get} has a hand-off for it) is a
  * re-offer: the worker that first took it may still hold it, so it goes only to a peer that
- * {@linkplain NodeStatusReport#claimsStarts() claims each start} from the controller, which lets
+ * {@linkplain NodeStatusReport#isClaimingStarts() claims each start} from the controller, which lets
  * exactly one of the two copies start.</p>
  *
  * @author Michael Murray

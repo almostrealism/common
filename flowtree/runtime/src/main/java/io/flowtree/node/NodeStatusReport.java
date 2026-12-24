@@ -214,15 +214,8 @@ public final class NodeStatusReport {
 	public Set<String> heldJobs() { return heldJobs; }
 
 	/**
-	 * Returns whether the peer claims each start from the controller before running a job, so a
-	 * job it holds can safely be offered to another worker as well.
-	 *
-	 * @return  {@code true} when it said so, {@code null} when it did not.
-	 */
-	public Boolean claimsStarts() { return claimsStarts; }
-
-	/**
-	 * Returns whether the peer said it claims each start from the controller; a peer that did not
+	 * Returns whether the peer said it claims each start from the controller before running a
+	 * job, so a job it holds can safely be offered to another worker as well. A peer that did not
 	 * say is treated as one that does not, so a job it may hold is never offered twice.
 	 *
 	 * @return  {@code true} only when the peer reported that it claims its starts
