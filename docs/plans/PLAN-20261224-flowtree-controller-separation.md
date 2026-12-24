@@ -524,6 +524,11 @@ head against master:
   controller package, so the "None" entries stand. The B1 table "Open pull requests at each step" and B4 describe the
   current heads.
 
+A recheck for the seventeenth review pass found two pull requests opened since then: #1519
+("Declare owned state with @Owned in domain and engine modules") and #1520 ("Handle files
+without details and a node's own file in WaveDetailsNode"). Their heads, as of the
+remote-tracking refs available to this pass, change nothing under `flowtree/`.
+
 ### #1466 in detail
 
 Head `ci/fleet-deploy-agent-runner`, base master: 11 commits, 54 files, +3932/−398.
@@ -1353,6 +1358,11 @@ and three of those are files this plan moves:
   `override_integrity_checks` input, that adds the three new paths beside the old ones. It is
   correct before and after each move, so it can merge at any time before step 2. The old
   entries can be dropped in any later change to the detector.
+- The same list has a fourth FlowTree entry,
+  `flowtree/runtime/src/main/java/io/flowtree/slack/FlowTreeApiEndpoint.java`, that is
+  already dead: the class now lives in `io.flowtree.api`, and `api/FlowTreeApiEndpoint.java`
+  no longer contains the plans-directory path. The same owner pull request can drop it. No
+  new entry is needed for the class at step 2.
 
 #### The companion `ci/flowtree-controller-module` change
 
