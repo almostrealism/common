@@ -192,7 +192,7 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 				Scope<?> kernel = new Scope<>("opaque");
 				kernel.assign(writtenArg.reference(new IntegerConstant(0)),
 						readArg.reference(new IntegerConstant(0)));
-				kernel.addCall(new Method<>("external", new IntegerConstant(0)));
+				kernel.getStatements().add(new Method<>("external", new IntegerConstant(0)));
 
 				BitSet slices = map.getWrittenSlices(kernel);
 				Assert.assertTrue(slices.get(0));
@@ -392,7 +392,7 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 				ArrayVariable<?> readArg = map.get(p(read));
 				ArrayVariable<?> writtenArg = map.get(p(written));
 				Scope<Void> calling = new Scope<>("calling");
-				calling.addCall(new Method<>(Double.class, "external"));
+				calling.getStatements().add(new Method<>(Double.class, "external"));
 
 				Scope<Void> kernel = new Scope<>("parent");
 				kernel.assign(writtenArg.reference(new IntegerConstant(0)),
@@ -449,7 +449,7 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 				Assert.assertTrue("The slice the content reads is read", readSlices.get(0));
 				Assert.assertFalse("The slice the content only writes is not read", readSlices.get(1));
 
-				structured.addCall(new Method<>(Double.class, "external"));
+				structured.getStatements().add(new Method<>(Double.class, "external"));
 				writtenSlices = map.getWrittenSlices(kernel);
 				Assert.assertTrue("An external call may write the first slice", writtenSlices.get(0));
 				Assert.assertTrue("An external call may write the second slice", writtenSlices.get(1));
@@ -481,7 +481,7 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 
 				Scope<Void> kernel = new Scope<>("caller");
 				kernel.getRequiredScopes().add(called);
-				kernel.addCall(called.call());
+				kernel.getStatements().add(called.call());
 				Assert.assertTrue("The kernel calls only its required scope", kernel.isCallingOnlyRequiredScopes());
 
 				BitSet writtenSlices = map.getWrittenSlices(kernel);
@@ -492,7 +492,7 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 				Assert.assertTrue("The slice the called scope reads is read", readSlices.get(0));
 				Assert.assertFalse("The slice the called scope only writes is not read", readSlices.get(1));
 
-				kernel.addCall(new Method<>("external", new ArrayList<>()));
+				kernel.getStatements().add(new Method<>("external", new ArrayList<>()));
 				Assert.assertFalse("An unknown function is not a required scope", kernel.isCallingOnlyRequiredScopes());
 				writtenSlices = map.getWrittenSlices(kernel);
 				Assert.assertTrue("An unknown function may write the first slice", writtenSlices.get(0));
@@ -552,7 +552,7 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 
 				Scope<Void> kernel = new Scope<>("caller");
 				kernel.getRequiredScopes().add(called);
-				kernel.addCall(new Method<>(Double.class, "called", slice));
+				kernel.getStatements().add(new Method<>(Double.class, "called", slice));
 				Assert.assertFalse("A kernel that calls its required scope with other arguments may run anything",
 						kernel.isCallingOnlyRequiredScopes());
 				BitSet writtenSlices = map.getWrittenSlices(kernel);
@@ -819,5 +819,8 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 
 		@Override
 		public UnaccountedStatement replace(Expression target, Expression replacement) { return this; }
+
+		@Override
+		public void appendExpressionRoots(List<Expression<?>> roots) { }
 	}
 }

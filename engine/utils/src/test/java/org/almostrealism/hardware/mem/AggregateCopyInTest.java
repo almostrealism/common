@@ -267,7 +267,7 @@ public class AggregateCopyInTest extends TestSuiteBase {
 				map.get(p(unused));
 
 				Scope<?> kernel = copyKernel(writtenArg, readArg);
-				kernel.addCall(new Method<>("external", new IntegerConstant(0)));
+				kernel.getStatements().add(new Method<>("external", new IntegerConstant(0)));
 
 				BitSet slices = map.limitCopyInTo(kernel);
 				Assert.assertEquals(3, slices.cardinality());

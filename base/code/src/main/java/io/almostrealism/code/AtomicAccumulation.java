@@ -147,6 +147,17 @@ public class AtomicAccumulation<T> implements Statement<AtomicAccumulation<T>> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The {@link #getDestination() destination} and the {@link #getValue() value} added to it.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		roots.add(destination);
+		roots.add(value);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Whatever this statement writes, it writes through its destination, so the destination
 	 * {@link Expression#containsAssignment(ArrayVariable, long, long) answers}.</p>
 	 */

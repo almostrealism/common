@@ -361,7 +361,7 @@ public class Repeated<T> extends Scope<T> {
 		List<Statement<?>> allHoisted = new ArrayList<>();
 		allHoisted.addAll(hoisted);
 		allHoisted.addAll(extractedDeclarations);
-		getStatements().addAll(getLeadingCallCount(), allHoisted);
+		getStatements().addAll(0, allHoisted);
 	}
 
 	/**
@@ -1063,6 +1063,17 @@ public class Repeated<T> extends Scope<T> {
 	@Override
 	public List<ExpressionAssignment<?>> collectAssignments() {
 		return null;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Always {@code false}: the children of a loop are its body, which runs once per
+	 * iteration after the statements that precede the loop.</p>
+	 */
+	@Override
+	public boolean isSequence() {
+		return false;
 	}
 
 	/**

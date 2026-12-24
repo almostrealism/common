@@ -222,6 +222,17 @@ public class Cases<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Always {@code false}: the children of this scope are its branches, of which at most one
+	 * runs.</p>
+	 */
+	@Override
+	public boolean isSequence() {
+		return false;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The scope also reads whatever its {@link #getConditions() branch conditions} read.</p>
 	 */
 	@Override

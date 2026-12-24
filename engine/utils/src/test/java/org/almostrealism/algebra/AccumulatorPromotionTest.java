@@ -454,7 +454,7 @@ public class AccumulatorPromotionTest extends TestSuiteBase {
 
 		Scope<Void> calling = new Scope<>("calling");
 		calling.getStatements().add(new ExpressionAssignment(outElement(out), inElement(in)));
-		calling.addCall(new Method<>(Double.class, "external"));
+		calling.getStatements().add(new Method<>(Double.class, "external"));
 		Assert.assertNull("A method call should not flatten", calling.collectAssignments());
 
 		Scope<Void> measured = new Scope<>("measured");

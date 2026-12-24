@@ -35,11 +35,12 @@ import java.util.List;
  * <p>For each scope reached by walking {@link Scope#getChildren()} the collector
  * pulls expressions from:</p>
  * <ul>
- *   <li>{@link Scope#getStatements()} — both the destination and expression of
- *       every {@link ExpressionAssignment}, and every {@link Scope#getCalls() call}, since
- *       {@link Method} {@code extends Expression} and its arguments are children
- *       of that expression. Other statement types are deliberately skipped; if a
- *       workload exposes them and they matter, this is the place to extend.</li>
+ *   <li>{@link Scope#getStatements()} — whatever each statement adds through
+ *       {@link Statement#appendExpressionRoots(List)}: both the destination and
+ *       expression of every {@link ExpressionAssignment}, and every {@link Method}
+ *       call, since {@link Method} {@code extends Expression} and its arguments are
+ *       children of that expression. Every statement type states its expressions
+ *       there, so none is skipped.</li>
  *   <li>{@link Cases#getConditions()} — every boolean condition expression
  *       attached to a {@link Cases} scope.</li>
  *   <li>{@link Repeated#getCondition()} and {@link Repeated#getInterval()} — the
@@ -63,7 +64,7 @@ public class ScopeExpressionCollector {
 
 	/**
 	 * Walks the given scope tree and returns every {@link Expression} root reachable
-	 * from statements (when {@link ExpressionAssignment}), {@link Scope#getCalls() calls},
+	 * from statements (as {@link Statement#appendExpressionRoots(List)} reports them),
 	 * {@link Cases} conditions and {@link Repeated} bounds.
 	 *
 	 * <p>Scope-tree traversal is iterative and identity-deduplicated so that DAG-shared
@@ -84,7 +85,7 @@ public class ScopeExpressionCollector {
 			Scope<?> s = stack.pop();
 			if (visited.put(s, Boolean.TRUE) != null) continue;
 
-			collectFromStatements(s, roots);
+			s.getStatements().forEach(stmt -> stmt.appendExpressionRoots(roots));
 			collectFromCases(s, roots);
 			collectFromRepeated(s, roots);
 
@@ -94,27 +95,6 @@ public class ScopeExpressionCollector {
 		}
 
 		return roots;
-	}
-
-	/**
-	 * Appends the destination and expression of every {@link ExpressionAssignment}
-	 * statement, and every one of the {@link Scope#getCalls() calls}, in the scope to the given root list.
-	 * Method arguments are reached as Expression children of the Method during the
-	 * downstream scan. Other statement types are deliberately skipped.
-	 *
-	 * @param s     the scope to read
-	 * @param roots the list to append into
-	 */
-	private static void collectFromStatements(Scope<?> s, List<Expression<?>> roots) {
-		roots.addAll(s.getCalls());
-
-		for (Statement<?> stmt : s.getStatementsAfterCalls()) {
-			if (stmt instanceof ExpressionAssignment) {
-				ExpressionAssignment<?> a = (ExpressionAssignment<?>) stmt;
-				if (a.getDestination() != null) roots.add(a.getDestination());
-				if (a.getExpression() != null) roots.add(a.getExpression());
-			}
-		}
 	}
 
 	/**

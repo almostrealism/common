@@ -230,5 +230,8 @@ public class AssignedNamesTests extends TestSuiteBase {
 
 		@Override
 		public UnaccountedStatement replace(Expression target, Expression replacement) { return this; }
+
+		@Override
+		public void appendExpressionRoots(List<Expression<?>> roots) { }
 	}
 }

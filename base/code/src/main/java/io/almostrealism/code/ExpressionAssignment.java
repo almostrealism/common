@@ -108,6 +108,18 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The {@link #getDestination() destination} and the {@link #getExpression() expression}
+	 * assigned to it, each when present.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		if (destination != null) roots.add(destination);
+		if (expression != null) roots.add(expression);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>An assignment declares such a variable when it is a {@link #isDeclaration() declaration}
 	 * and its {@link #getExpression() expression} equals {@code e}.</p>
 	 */
