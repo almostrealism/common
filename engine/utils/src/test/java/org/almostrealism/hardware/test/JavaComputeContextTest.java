@@ -504,6 +504,29 @@ public class JavaComputeContextTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * The language of the Java compute context reports the precision of its data context, for
+	 * both precisions the context reproduces, and the {@link ComputeRequirement#JAVA} backend
+	 * offers at most {@link Precision#FP64}.
+	 */
+	@Test(timeout = 60000)
+	public void languageReportsTheContextPrecision() {
+		for (Precision precision : new Precision[] { Precision.FP64, Precision.FP32 }) {
+			JavaDataContext context = new JavaDataContext("JAVA-test", precision, 1024);
+			context.init();
+
+			try {
+				Assert.assertEquals(precision, context.getPrecision());
+				Assert.assertEquals(precision, context.getComputeContext().getLanguage().getPrecision());
+			} finally {
+				context.destroy();
+			}
+		}
+
+		Assert.assertEquals(Precision.FP64, ComputeRequirement.JAVA.getMaximumPrecision());
+		Assert.assertEquals(ComputeRequirement.JAVA, ComputeRequirement.JAVA.resolve());
+	}
+
 	/** Half precision is not reproduced, and the context refuses it when initialized. */
 	@Test(timeout = 60000)
 	public void halfPrecisionIsRejected() {
