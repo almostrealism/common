@@ -23,7 +23,6 @@ import org.almostrealism.audio.data.WaveDataProvider;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -166,16 +165,7 @@ class LibraryFiles {
 	 */
 	Scan rescan(Predicate<String> analysed) {
 		ContentIndex.Builder builder = index.builder();
-		List<WaveDataProvider> unanalysed = new ArrayList<>();
-		Set<String> queued = new HashSet<>();
-
-		providers().forEach(provider -> {
-			String identifier = builder.record(provider);
-			if (!analysed.test(identifier) && (identifier == null || queued.add(identifier))) {
-				unanalysed.add(provider);
-			}
-		});
-
+		List<WaveDataProvider> unanalysed = new ArrayList<>(builder.recordPending(providers(), analysed));
 		builder.install();
 		return new Scan(builder, unanalysed);
 	}
