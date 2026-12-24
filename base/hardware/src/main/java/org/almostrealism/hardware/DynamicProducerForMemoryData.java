@@ -27,6 +27,7 @@ import io.almostrealism.uml.Signature;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.OptionalLong;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -176,8 +177,11 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	/** Factory for creating output memory banks for batch operations. */
 	private final IntFunction<MemoryBank<T>> destination;
 
-	/** The number of elements of the produced memory that a computation reading it traverses. */
-	private final long count;
+	/**
+	 * The number of elements of the produced memory that a computation reading it traverses, if
+	 * one was declared at construction; empty for a producer that declares nothing about its memory.
+	 */
+	private final OptionalLong count;
 
 	/**
 	 * Creates a producer from a simple supplier (no argument dependency).
@@ -204,7 +208,7 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 * @throws IllegalArgumentException if {@code count} is less than 1
 	 */
 	public DynamicProducerForMemoryData(Supplier<T> supplier, long count) {
-		this(args -> supplier.get(), null, count);
+		this(args -> supplier.get(), null, OptionalLong.of(count));
 	}
 
 	/**
@@ -247,25 +251,26 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 * @param destination Factory for creating output {@link MemoryBank}s (may be null)
 	 */
 	public DynamicProducerForMemoryData(Function<Object[], T> function, IntFunction<MemoryBank<T>> destination) {
-		this(function, destination, 1);
+		this(function, destination, OptionalLong.empty());
 	}
 
 	/**
 	 * Creates a producer from an argument-dependent function with destination factory support,
-	 * whose memory holds {@code count} elements that a computation reading it traverses.
+	 * whose memory holds {@code count} elements that a computation reading it traverses, when a
+	 * count is declared.
 	 *
 	 * @param function    Function mapping evaluation arguments to {@link MemoryData}
 	 * @param destination Factory for creating output {@link MemoryBank}s (may be null)
-	 * @param count       the number of elements, at least 1
-	 * @throws IllegalArgumentException if {@code count} is less than 1
+	 * @param count       the declared number of elements, at least 1, or empty if none is declared
+	 * @throws IllegalArgumentException if a declared {@code count} is less than 1
 	 */
 	private DynamicProducerForMemoryData(Function<Object[], T> function,
-										 IntFunction<MemoryBank<T>> destination, long count) {
+										 IntFunction<MemoryBank<T>> destination, OptionalLong count) {
 		super(function);
 		this.destination = destination;
 
-		if (count < 1) {
-			throw new IllegalArgumentException("count must be at least 1, got " + count);
+		if (count.isPresent() && count.getAsLong() < 1) {
+			throw new IllegalArgumentException("count must be at least 1, got " + count.getAsLong());
 		}
 
 		this.count = count;
@@ -289,13 +294,13 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	}
 
 	/**
-	 * Returns the operation count: 1 for a single-result producer, or the number of elements
-	 * given at construction.
+	 * Returns the operation count: the number of elements declared at construction, or 1 for a
+	 * single-result producer that declares none.
 	 *
 	 * @return the number of elements a computation reading this producer traverses
 	 */
 	@Override
-	public long getCountLong() { return count; }
+	public long getCountLong() { return count.orElse(1); }
 
 	/**
 	 * Returns 1 whatever the {@link #getCountLong() count}: the wrapped function is called once per
@@ -309,18 +314,19 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	public long getParallelism() { return 1; }
 
 	/**
-	 * Returns a signature that depends only on the {@link #getCountLong() count} given at
-	 * construction. The wrapped function never becomes part of a kernel: a kernel receives the
-	 * memory it returns as an argument, evaluated on every run, so computations that read counted
-	 * producers of equal count and are otherwise identical share one compiled kernel.
+	 * Returns a signature that depends only on the {@link #getCountLong() count} declared at
+	 * construction, whatever that count is. The wrapped function never becomes part of a kernel: a
+	 * kernel receives the memory it returns as an argument, evaluated on every run, so computations
+	 * that read counted producers of equal count and are otherwise identical share one compiled
+	 * kernel.
 	 *
-	 * <p>A producer without a count above 1 has no signature, because nothing is declared about
+	 * <p>A producer created without a count has no signature, because nothing is declared about
 	 * the memory it returns.</p>
 	 *
-	 * @return the signature, or null if no count above 1 was given
+	 * @return the signature, or null if no count was declared
 	 */
 	@Override
-	public String signature() { return count > 1 ? "dynamic" + count : null; }
+	public String signature() { return count.isPresent() ? "dynamic" + count.getAsLong() : null; }
 
 	/**
 	 * Returns the destination factory for creating output {@link MemoryBank}s.
@@ -384,9 +390,9 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 			public T evaluate(Object... args) {
 				T result = e.evaluate(args);
 
-				if (count > 1 && result != null && result.getMemLength() < count) {
+				if (count.isPresent() && result != null && result.getMemLength() < count.getAsLong()) {
 					throw new IllegalArgumentException("Supplied memory has " +
-							result.getMemLength() + " elements, but " + count + " are required");
+							result.getMemLength() + " elements, but " + count.getAsLong() + " are required");
 				}
 
 				return result;

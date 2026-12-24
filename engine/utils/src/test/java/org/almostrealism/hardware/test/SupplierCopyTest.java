@@ -217,8 +217,9 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A {@link DynamicProducerForMemoryData} with a count above one has a signature that depends only
-	 * on that count, whatever memory its supplier returns, and one without such a count has none.
+	 * A {@link DynamicProducerForMemoryData} with a declared count has a signature that depends only
+	 * on that count, whatever memory its supplier returns, including a declared count of one, and one
+	 * created without a count has none.
 	 */
 	@Test(timeout = 120000)
 	public void countedDynamicProducerSignature() {
@@ -229,7 +230,10 @@ public class SupplierCopyTest extends TestSuiteBase {
 			Assert.assertEquals(seven, new DynamicProducerForMemoryData<MemoryData>(() -> second, 7).signature());
 			Assert.assertNotEquals(seven, new DynamicProducerForMemoryData<MemoryData>(() -> second, 9).signature());
 
-			Assert.assertNull(new DynamicProducerForMemoryData<MemoryData>(() -> first, 1).signature());
+			String one = new DynamicProducerForMemoryData<MemoryData>(() -> first, 1).signature();
+			Assert.assertNotNull(one);
+			Assert.assertNotEquals(seven, one);
+			Assert.assertEquals(one, new DynamicProducerForMemoryData<MemoryData>(() -> second, 1).signature());
 			Assert.assertNull(new DynamicProducerForMemoryData<MemoryData>(() -> first).signature());
 		}
 	}
@@ -412,6 +416,35 @@ public class SupplierCopyTest extends TestSuiteBase {
 			Assert.assertArrayEquals(a.toArray(), first.toArray(), 0.0);
 			Assert.assertArrayEquals(b.toArray(), second.toArray(), 0.0);
 			Assert.assertArrayEquals(new double[] { 7, 7, 7, 7, 7, 0 }, shorter.toArray(), 0.0);
+		} finally {
+			recorder.uninstall();
+		}
+	}
+
+	/**
+	 * Two single-element assignments between suppliers share one compiled kernel, each with its own
+	 * memory, because a declared count of one is a count like any other.
+	 */
+	@Test(timeout = 120000)
+	public void singleElementSupplierCopiesShareKernel() {
+		KernelBindingRecorder recorder = new KernelBindingRecorder();
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+		recorder.install();
+
+		try (PackedCollection a = new PackedCollection(1).fill(3.0);
+			 PackedCollection b = new PackedCollection(1).fill(7.0);
+			 PackedCollection first = new PackedCollection(1);
+			 PackedCollection second = new PackedCollection(1)) {
+			supplierAssignment(1, () -> first, () -> a).get().run();
+			supplierAssignment(1, () -> second, () -> b).get().run();
+
+			List<KernelBindingRecorder.Kernel> kernels = recorder.drain().getKernels();
+			Assert.assertEquals(2, kernels.size());
+			Assert.assertTrue(kernels.get(0).isCompiled());
+			Assert.assertFalse(kernels.get(1).isCompiled());
+
+			Assert.assertEquals(3.0, first.toDouble(0), 0.0);
+			Assert.assertEquals(7.0, second.toDouble(0), 0.0);
 		} finally {
 			recorder.uninstall();
 		}
