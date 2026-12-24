@@ -78,9 +78,10 @@ public class MyTest extends TestSuiteBase {
 }
 ```
 
-`assertDifferentProgram` is its converse. It records that two paths still build
-different programs, as the audit evidence in `CollectionRequestAuditTests` does. It is
-never a reason to keep two programs: a pair it accepts is a defect to fix by making one
+`assertDifferentProgram` records that two paths still build different programs, as the
+audit evidence in `CollectionRequestAuditTests` does. It compares generated source only:
+a different class, signature or argument name is not enough, and a producer with no
+signature or no compiled program fails the assertion. It is never a reason to keep two programs: a pair it accepts is a defect to fix by making one
 path dispatch to the other, after which the test changes to `assertSameProgram`.
 
 ## Test Output Logging

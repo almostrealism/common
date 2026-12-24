@@ -21,6 +21,7 @@ import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.profile.OperationSource;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Signature;
+import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.IndexOfMaxComputation;
@@ -308,6 +309,83 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 			expected[s] = best;
 		}
 		return expected;
+	}
+
+	/**
+	 * Values gathered at the chosen positions differentiate for every {@code k}, although the
+	 * positions depend on the same values: the Jacobian of the gather holds a one in each slot's
+	 * row, at the position that slot chose, and zeros elsewhere.
+	 */
+	@Test(timeout = 120000)
+	public void gatheredValuesDifferentiateForEveryCount() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		int size = values.getShape().getTotalSize();
+		for (int k : new int[] { 1, 3, size }) {
+			CollectionProducer target = cp(values);
+			PackedCollection jacobian = rows(shape(k, 1), target.reshape(shape(size, 1)),
+					indicesOfMax(target, k)).delta(target).evaluate();
+
+			double[] expected = new double[k * size];
+			int[] chosen = hostSelection(values, k);
+			for (int s = 0; s < k; s++) {
+				expected[s * size + chosen[s]] = 1.0;
+			}
+
+			Assert.assertArrayEquals("k=" + k, expected, jacobian.toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * The chosen positions themselves differentiate to zero for every {@code k}, since a position
+	 * does not vary with the values it was chosen by: the full Jacobian and both reduced deltas are
+	 * zeros of the shapes those deltas have.
+	 */
+	@Test(timeout = 120000)
+	public void positionsHaveZeroDerivative() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		int size = values.getShape().getTotalSize();
+		for (int k : new int[] { 1, 3 }) {
+			CollectionProducer target = cp(values);
+			CollectionProducer chosen = indicesOfMax(target, k);
+			Assert.assertArrayEquals(new double[k * size], chosen.delta(target).evaluate().toArray(), 0.0);
+			Assert.assertArrayEquals(new double[size],
+					chosen.delta(target, ReduceAxis.OUT).evaluate().toArray(), 0.0);
+			Assert.assertArrayEquals(new double[k],
+					chosen.delta(target, ReduceAxis.IN).evaluate().toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * The number of positions, which changes the generated loop, is part of the signature, so a
+	 * kernel compiled for one count is never reused for another. Searches whose outputs have the
+	 * same shape but whose groups differ in size are distinguished as well.
+	 */
+	@Test(timeout = 60000)
+	public void signatureIdentifiesTheCount() {
+		PackedCollection values = new PackedCollection(shape(4, 6)).randnFill();
+		PackedCollection narrow = new PackedCollection(shape(4, 3)).randnFill();
+		String two = new IndexOfMaxComputation(cp(values).traverse(1), 2).signature();
+
+		Assert.assertNotNull(two);
+		Assert.assertEquals(two, new IndexOfMaxComputation(cp(values).traverse(1), 2).signature());
+		Assert.assertNotEquals(two, new IndexOfMaxComputation(cp(values).traverse(1), 3).signature());
+		Assert.assertNotEquals(two, new IndexOfMaxComputation(cp(narrow).traverse(1), 2).signature());
+	}
+
+	/**
+	 * An input is read as one vector whatever its shape and traversal: a collection traversed as
+	 * one group is searched as it is, one traversed at its rows is reshaped, and both give the
+	 * positions, and the {@code [k]} output shape, of the flat vector.
+	 */
+	@Test(timeout = 60000)
+	public void readsAnyShapeAsOneVector() {
+		PackedCollection values = new PackedCollection(shape(3, 4)).randnFill();
+		int[] expected = hostSelection(values, 5);
+		for (int axis = 0; axis <= 2; axis++) {
+			CollectionProducer chosen = indicesOfMax(cp(values).traverse(axis), 5);
+			Assert.assertEquals(shape(5), shape(chosen));
+			assertPositions(chosen.evaluate(), expected);
+		}
 	}
 
 	/** A request for no positions, or for more positions than there are values, is rejected. */

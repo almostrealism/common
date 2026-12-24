@@ -5,12 +5,13 @@ gets one kernel program, one gradient rule and one cost (see "One Request, One P
 `compute/CLAUDE.md`). This document records an audit of the collection API against that rule:
 which pairs already build one program, which do not, and which pairs only look alike.
 
-Every pair was checked with `assertSameProgram` from `ProgramTestFeatures` (see
-[test-examples.md](test-examples.md)), not by comparing values. The evidence is
-`CollectionRequestAuditTests` in `engine/utils`: a pair that builds one program is asserted with
-`assertSameProgram`; a pair that does not is asserted with `assertDifferentProgram`, which logs
-the first difference found. When a finding is fixed, its test changes to `assertSameProgram`
-and this document is updated.
+Every pair was checked with `ProgramTestFeatures` (see [test-examples.md](test-examples.md)), not
+by comparing values. The evidence is `CollectionRequestAuditTests` in `engine/utils`: a pair that
+builds one program is asserted with `assertSameProgram`; a pair whose generated kernel sources
+differ is asserted with `assertDifferentProgram`, which logs the first difference found; and a
+pair that builds two computations with the same kernel source is asserted to differ in class and
+signature. When a finding is fixed, its test changes to `assertSameProgram` and this document is
+updated.
 
 The audit covered `CollectionFeatures`, `AggregationFeatures`, `ArithmeticFeatures`, the
 instance methods of `CollectionProducer`, `GradientFeatures`, `ActivationFeatures`,
@@ -28,9 +29,9 @@ instance methods of `CollectionProducer`, `GradientFeatures`, `ActivationFeature
 | square root | `sqrt(x)`, `pow(x, c(0.5))` | `sqrt` dispatches to `pow` |
 | negation | `x.minus()`, `x.multiply(-1)` | `multiply(double)` dispatches `-1` to `minus()` |
 | square | `sq(x)`, `x.sq()` | the instance method calls `sq(this)` |
-| position of the maximum | `indexOfMax(x)`, `indicesOfMax(x, 1)` for a flat vector | `indicesOfMax` is the `IndexOfMaxComputation` for every `k` |
+| position of the maximum | `indexOfMax(x)`, `indicesOfMax(x, 1)` for `x` of any shape traversed as one group | `indicesOfMax` is the `IndexOfMaxComputation` for every `k` |
 
-## Findings: pairs that build different programs
+## Findings: pairs that build different computations
 
 ### Softmax is two programs
 
@@ -44,18 +45,21 @@ set, so the method does not do what its signature says.
 
 Evidence: `CollectionRequestAuditTests.softmaxIsTwoPrograms`.
 
-### The square is two programs
+### The square is two computations
 
 `sq(x)` (and `x.sq()`) is a product, `x * x`; `pow(x, c(2.0))` (and `x.pow(2)`) is a power. Both
-are exact requests for the same function.
+are exact requests for the same function. Evaluated on their own, the two are simplified to the
+same kernel source, but their classes and signatures differ, so that source is compiled and cached
+once for each, and each differentiates by the rule of its own class.
 
-Evidence: `CollectionRequestAuditTests.squareIsTwoPrograms`.
+Evidence: `CollectionRequestAuditTests.squareIsTwoComputations`.
 
-### The reciprocal is two programs
+### The reciprocal is two computations
 
-`x.reciprocal()` is the power `pow(x, -1)`; `divide(c(1.0), x)` is a quotient.
+`x.reciprocal()` is the power `pow(x, -1)`; `divide(c(1.0), x)` is a quotient. As for the square,
+the kernel source is the same and the classes, signatures and derivative rules are not.
 
-Evidence: `CollectionRequestAuditTests.reciprocalIsTwoPrograms`.
+Evidence: `CollectionRequestAuditTests.reciprocalIsTwoComputations`.
 
 ### The top-k routing stage computes the maximum score twice
 
@@ -68,15 +72,6 @@ fixed separately and is not part of this finding.
 
 Evidence: `CollectionRequestAuditTests.maximumIsTwoPrograms` (the general pair `max(x)` against a
 gather at `indexOfMax(x)`).
-
-### The single largest position of a shaped collection is two programs
-
-`indicesOfMax(x, 1)` reads its input as one vector, so for a collection that is not already a
-flat vector it searches a reshaped view. `indexOfMax(x)` for the same collection traversed as one
-group searches it directly. The request is the same, the computation class is the same, but the
-inputs and therefore the signatures and programs differ.
-
-Evidence: `CollectionRequestAuditTests.singlePositionOfAShapedCollectionIsTwoPrograms`.
 
 ### Host-side copies of the position searches
 

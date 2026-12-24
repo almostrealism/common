@@ -28,6 +28,8 @@ import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.sequence.DefaultIndex;
+import org.almostrealism.calculus.ReduceAxis;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 /**
@@ -57,10 +59,12 @@ import org.almostrealism.collect.PackedCollection;
  * when the computation is embedded in a kernel of a different size the kernel index identifies an
  * element of that kernel rather than of this computation. The search is correct whether or not it
  * is isolated: embedded, {@link #getValueAt(Expression)} computes each output element on its own,
- * which for more than one position repeats the whole search of the group for every slot, at a
- * cost that grows quickly with the size of a group. That cost is why
+ * which for more than one position repeats the whole search of the group for every slot. The
+ * embedded expression also grows exponentially with the size of a group, for one position as for
+ * several, because each step repeats the positions held before it, so only small groups are
+ * practical to compile that way. That cost is why
  * {@link #isIsolationTarget(ProcessContext)} recommends isolating such a search; the recommendation
- * is the optimizer's to take or decline, and nothing here depends on it being taken.</p>
+ * is the optimizer's to take or decline, and the positions chosen do not depend on it.</p>
  *
  * <p>The only difference between the {@link IndexOfMaxComputation maximum} and the
  * {@link IndexOfMinComputation minimum} is the direction of the comparison that decides a
@@ -231,6 +235,23 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 		Expression<?> position = new KernelIndex().multiply(variable.length());
 		Expression<?>[] current = { variable.reference(position) };
 		return insert(args[1], position.multiply(size), current, localIndex)[0];
+	}
+
+	/**
+	 * Returns zero for every element: each position is one of the constant positions of a group,
+	 * selected by comparisons, so it does not vary with the values searched except where it jumps
+	 * from one position to another, and its derivative is that of the selected constant. This holds
+	 * for the full Jacobian and for either reduced delta, so neither forms the Jacobian.
+	 *
+	 * @param target the producer with respect to which to differentiate
+	 * @param axis   the axis of the Jacobian to sum away
+	 * @param weight the weight of each entry along that axis, which does not affect the zeros
+	 * @return zeros in the shape of the axes that remain
+	 */
+	@Override
+	protected CollectionProducer deltaDependent(Producer<?> target, ReduceAxis axis,
+												Producer<PackedCollection> weight) {
+		return zeros(axis.resultShape(getShape(), shape(target)));
 	}
 
 	/**

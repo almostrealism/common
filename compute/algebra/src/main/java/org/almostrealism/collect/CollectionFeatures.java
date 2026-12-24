@@ -306,7 +306,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * searching for {@code k} positions, one pass over the vector that keeps the {@code k} best
 	 * positions seen so far ({@code size * k} comparisons, no intermediate storage). For
 	 * {@code k = 1} this method therefore <em>is</em> {@link AggregationFeatures#indexOfMax(Producer)}
-	 * of the vector: the same computation class, signature, kernel program and gradient rule.</p>
+	 * of the vector: the same computation class, signature, kernel program and gradient rule. An
+	 * input of any shape traversed as one group is searched as it is, just as {@code indexOfMax}
+	 * searches it; an input traversed at a later axis is read as one vector by reshaping it.</p>
 	 *
 	 * @param input the values to choose from, read as one vector of their total size
 	 * @param k     how many positions to choose, at least one and at most the vector's size
@@ -319,8 +321,8 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		TraversalPolicy vector = shape(size);
-		return new IndexOfMaxComputation(vector.equals(shape(input)) ? input : reshape(vector, input), k);
+		boolean singleGroup = shape(input).getTraversalAxis() == 0;
+		return new IndexOfMaxComputation(singleGroup ? input : reshape(shape(size), input), k);
 	}
 
 	/**
@@ -329,11 +331,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
 	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
 	 *
-	 * <p>The choice is made by rank, as {@link #indicesOfMax(Producer, int)} makes it for one vector:
-	 * the rank of position {@code i} of a row is the number of positions of the same row holding a
-	 * larger value, or an equal value at an earlier position, so ties go to the earlier position and
-	 * exactly {@code k} positions of every row are marked. The comparisons form a
-	 * {@code [rows, size, size]} grid.</p>
+	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
+	 * it, but they are found by rank rather than by its search: the rank of position {@code i} of a
+	 * row is the number of positions of the same row holding a larger value, or an equal value at an
+	 * earlier position, so ties go to the earlier position and exactly {@code k} positions of every
+	 * row are marked. The comparisons form a {@code [rows, size, size]} grid.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size

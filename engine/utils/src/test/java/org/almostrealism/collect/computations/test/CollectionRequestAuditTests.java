@@ -16,21 +16,27 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.profile.OperationSource;
+import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.stats.DistributionFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.List;
 
 /**
  * Evidence for the audit of collection API requests that can be expressed by more than one
  * method, recorded in {@code docs/internals/collection-request-audit.md}.
  *
- * <p>Each pair of methods that asks for the same thing is compiled with
- * {@link #assertSameProgram}. The pairs that already build one computation are asserted to.
- * The pairs that build different programs are the audit's findings: each is shown to be
- * rejected by {@link #assertSameProgram}, which records that the inconsistency exists. When a
- * finding is fixed by making one method dispatch to the other, its test here is changed to
+ * <p>Each pair of methods that asks for the same thing is compiled.
+ * The pairs that build one computation are asserted to with {@link #assertSameProgram}.
+ * The pairs that build different programs are the audit's findings: the programs of each are
+ * compared by {@link #assertDifferentProgram}, which records that the inconsistency exists. The
+ * pairs that are different computations but compile to the same source are findings too, and are
+ * asserted as such. When a finding is fixed by making one method dispatch to the other, its test here is changed to
  * assert the same program, and the audit document is updated.</p>
  */
 public class CollectionRequestAuditTests extends TestSuiteBase implements DistributionFeatures {
@@ -92,23 +98,35 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 	}
 
 	/**
-	 * Finding: the square of {@code x} is a product through {@code sq(x)} and a power through
-	 * {@code pow(x, 2)} (and {@code x.pow(2)}).
+	 * {@code indicesOfMax(x, 1)} is {@code indexOfMax(x)} for a collection of any shape that is
+	 * traversed as one group, not only for a flat vector.
 	 */
 	@Test(timeout = 60000)
-	public void squareIsTwoPrograms() {
+	public void singlePositionOfAShapedCollectionIsIndexOfMax() {
+		PackedCollection x = new PackedCollection(shape(2, 3)).randnFill();
+		assertSameProgram(indexOfMax(cp(x).traverse(0)), indicesOfMax(cp(x).traverse(0), 1));
+	}
+
+	/**
+	 * Finding: the square of {@code x} is a product through {@code sq(x)} and a power through
+	 * {@code pow(x, 2)} (and {@code x.pow(2)}). The two are simplified to the same kernel source,
+	 * but they are different computations.
+	 */
+	@Test(timeout = 60000)
+	public void squareIsTwoComputations() {
 		PackedCollection x = values();
-		assertRejectedAsSameProgram("sq vs pow(2)", sq(cp(x)), pow(cp(x), c(2.0)));
+		assertSeparateComputations(sq(cp(x)), pow(cp(x), c(2.0)));
 	}
 
 	/**
 	 * Finding: the reciprocal of {@code x} is a power through {@code x.reciprocal()} and a
-	 * quotient through {@code divide(c(1), x)}.
+	 * quotient through {@code divide(c(1), x)}. The two are simplified to the same kernel source,
+	 * but they are different computations.
 	 */
 	@Test(timeout = 60000)
-	public void reciprocalIsTwoPrograms() {
+	public void reciprocalIsTwoComputations() {
 		PackedCollection x = positiveValues();
-		assertRejectedAsSameProgram("reciprocal vs 1 / x", cp(x).reciprocal(), divide(c(1.0), cp(x)));
+		assertSeparateComputations(cp(x).reciprocal(), divide(c(1.0), cp(x)));
 	}
 
 	/**
@@ -120,7 +138,7 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 	@Test(timeout = 60000)
 	public void softmaxIsTwoPrograms() {
 		PackedCollection x = new PackedCollection(shape(4, 8)).randnFill();
-		assertRejectedAsSameProgram("softmax vs exp(logSoftmax)",
+		assertFinding("softmax vs exp(logSoftmax)",
 				softmax(cp(x).traverse(1)), logSoftmax(cp(x)).exp());
 	}
 
@@ -136,31 +154,40 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 		int size = x.getShape().getSize();
 		CollectionProducer gathered = rows(shape(1, 1), reshape(shape(size, 1), cp(x)), indexOfMax(cp(x)))
 				.reshape(shape(1));
-		assertRejectedAsSameProgram("max vs gather at indexOfMax", max(cp(x)), gathered);
+		assertFinding("max vs gather at indexOfMax", max(cp(x)), gathered);
 	}
 
 	/**
-	 * Finding: for a collection that is not a flat vector, {@code indicesOfMax(x, 1)} searches a
-	 * reshaped view of it while {@code indexOfMax(x)}, whose traversal covers the whole
-	 * collection, searches it directly; the request is the same but the programs are not.
-	 */
-	@Test(timeout = 60000)
-	public void singlePositionOfAShapedCollectionIsTwoPrograms() {
-		PackedCollection x = new PackedCollection(shape(2, 3)).randnFill();
-		assertRejectedAsSameProgram("indicesOfMax(x, 1) vs indexOfMax(x) for shape (2, 3)",
-				indexOfMax(cp(x).traverse(0)), indicesOfMax(cp(x).traverse(0), 1));
-	}
-
-	/**
-	 * Asserts that {@link #assertSameProgram} rejects a pair of producers, which is the evidence
-	 * that the two paths build different programs for the same request.
+	 * Asserts that a pair of producers compile to different programs, which is the evidence that
+	 * the two paths build different programs for the same request, and logs the first difference.
 	 *
 	 * @param finding  the pair, for the log and the failure message
 	 * @param expected the producer of one path
 	 * @param actual   the producer of the other path
 	 */
-	private void assertRejectedAsSameProgram(String finding, CollectionProducer expected, CollectionProducer actual) {
+	private void assertFinding(String finding, CollectionProducer expected, CollectionProducer actual) {
 		log("finding=" + finding + " evidence=" + assertDifferentProgram(expected, actual));
+	}
+
+	/**
+	 * Asserts that a pair of producers are different computations although they compile to the same
+	 * kernel source: their classes and signatures differ, so each has a derivative of its own, and
+	 * the kernel is compiled and cached once for each.
+	 *
+	 * @param expected the producer of one path
+	 * @param actual   the producer of the other path
+	 */
+	private void assertSeparateComputations(CollectionProducer expected, CollectionProducer actual) {
+		Assert.assertNotEquals(expected.getClass(), actual.getClass());
+		Assert.assertNotNull(Signature.of(expected));
+		Assert.assertNotNull(Signature.of(actual));
+		Assert.assertNotEquals(Signature.of(expected), Signature.of(actual));
+
+		List<OperationSource> programs = compiledPrograms(expected);
+		List<OperationSource> others = compiledPrograms(actual);
+		Assert.assertEquals(1, programs.size());
+		Assert.assertEquals(1, others.size());
+		Assert.assertEquals(programs.get(0).canonicalForm(), others.get(0).canonicalForm());
 	}
 
 	/** Returns a random vector of eight values. */
