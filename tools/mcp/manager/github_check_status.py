@@ -6,16 +6,21 @@ head commit's signals through ``server`` (so the test suite's patches on
 ``server._github_request`` apply); the rest are pure functions over
 already-fetched GitHub payloads.
 
-The degradation path exists because a fine-grained personal access token can
-be granted ``Actions: read`` but not ``Checks: read`` on a given repository,
-so the commit check-runs endpoint answers ``403`` while workflow runs succeed.
-When that happens the tool records the error as partial and derives the
-overall status from the workflow runs, their jobs and the combined commit
-status instead of failing the whole call — see :func:`read_head`, whose
-``ci_source`` says which signal was used.
+Check runs cannot be read on a private repository with the fine-grained
+personal access token the tools authenticate with: GitHub serves that
+endpoint only to GitHub App tokens, or to anyone for public resources, and
+that token type has no "Checks" permission (``github_permissions``). This is
+settled and expected, not a token setting. There, :func:`read_head` judges the
+head commit's CI from its workflow runs and their jobs (and the combined
+commit status, when the token can read it), reports nothing about the check
+runs as an error, and says under ``ci_source`` and ``ci_source_note`` which
+signal was used and why.
 """
 
+from typing import Optional
 from urllib.parse import quote
+
+import github_permissions
 
 # Conclusions that count as a clean pass.
 _PASSING = ("success", "skipped", "neutral")
@@ -34,6 +39,13 @@ SOURCE_WORKFLOW_JOBS = "workflow_jobs"
 SOURCE_WORKFLOW_RUNS = "workflow_runs"
 SOURCE_COMMIT_STATUS = "commit_status"
 SOURCE_NONE = "none"
+
+# The ``ci_source_note`` of a head whose check runs the credential type cannot read.
+CHECK_RUNS_UNAVAILABLE_NOTE = (
+    "check runs are not readable with a fine-grained personal access token on a "
+    "private repository (GitHub serves them only to GitHub App tokens); this is "
+    "expected and not a token setting, so CI is judged from the head commit's "
+    "workflow runs and their jobs")
 
 # The overall status of a head whose jobs all completed without failing, but
 # whose pass is still not confirmed: a required check was skipped or missing,
@@ -369,11 +381,14 @@ def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
     them, and the merge-readiness derivation (``merge_readiness``), which reads
     a PR's own head and each companion PR's head through it.
 
-    When the check runs are refused (on a private repository, a token
-    without ``Checks: Read-only`` is refused them) but the workflow runs can
-    be read,
-    the jobs of each workflow run on the head are read instead and the
-    status is derived from them (see :func:`_workflow_job_fallback`).
+    On a private repository the check runs are unavailable to the credential
+    type (``github_permissions.UNAVAILABLE_ENDPOINTS``; no permission of the
+    token serves them). That refusal is expected and is not recorded as an
+    error; when the workflow runs can be read, the jobs of each workflow run
+    on the head are read instead and the status is derived from them (see
+    :func:`_workflow_job_fallback`). A refused combined commit status is not
+    an error either: it is named only when a required check could otherwise
+    not be seen.
 
     Args:
         owner: Repository owner.
@@ -386,7 +401,8 @@ def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
         dict with ``workflow_runs`` and ``check_runs`` (shaped lists),
         ``pipeline_current`` (whether a signal targets ``head_sha``),
         ``overall_status``, ``ci_source`` (one of the ``SOURCE_*`` values:
-        what the status was derived from), ``unconfirmed`` (why a pass could
+        what the status was derived from), ``ci_source_note`` (why, when the
+        check runs were unavailable; empty otherwise), ``unconfirmed`` (why a pass could
         not be confirmed; empty unless ``overall_status`` is
         :data:`UNCONFIRMED`), ``workflow_jobs`` when the job fallback read
         them, and ``errors`` (the failed sub-requests, empty when every
@@ -424,12 +440,13 @@ def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
     check_result = _require_readable_runs(read_check_runs(owner, repo, head_sha),
                                           "check_runs", "check run")
 
+    checks_unavailable = False
     if isinstance(check_result, dict) and check_result.get("ok") is False:
-        # A fine-grained PAT may have Actions:read but not Checks:read on a
-        # given repository, so check-runs 403s while workflow runs succeed.
-        # Record the error and fall back to workflow runs / commit status
-        # below rather than discarding the data already fetched.
-        partial_errors["check_runs_error"] = check_result
+        # Expected on a private repository: no token setting changes it, so
+        # it is not an error (see github_permissions.UNAVAILABLE_ENDPOINTS).
+        checks_unavailable = check_result.get("unavailable_to_credential") is True
+        if not checks_unavailable:
+            partial_errors["check_runs_error"] = check_result
         check_result = {}
 
     check_runs = []
@@ -457,16 +474,20 @@ def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
                 check_info["details_url"] = check.get("details_url", "")
             check_runs.append(check_info)
 
-    # When the primary signals could not be read, the combined commit status
-    # is a second, independently-permissioned signal (Commit statuses: read).
+    # Without check runs, the combined commit status is a second signal. A
+    # refusal is not an error: it matters only for a required check nothing
+    # else shows, and _unconfirmed_reasons says so then.
     commit_status_state = ""
     passed_statuses: list = []
-    if partial_errors and not check_runs:
+    statuses_refused = False
+    if (partial_errors or checks_unavailable) and not check_runs:
         status_path = f"/repos/{owner}/{repo}/commits/{head_sha}/status"
         status_result = server._github_request(
             "GET", f"{status_path}?per_page={_PAGE_SIZE}&page=1")
         if isinstance(status_result, dict) and status_result.get("ok") is False:
-            partial_errors["commit_status_error"] = status_result
+            statuses_refused = status_result.get("permission_error") is True
+            if not statuses_refused:
+                partial_errors["commit_status_error"] = status_result
         else:
             commit_status_state, status_error = combined_commit_state(status_result)
             if status_error:
@@ -488,14 +509,15 @@ def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
         "pipeline_current": pipeline_current,
         "overall_status": overall,
         "ci_source": source,
+        "ci_source_note": CHECK_RUNS_UNAVAILABLE_NOTE if checks_unavailable else "",
         "unconfirmed": [],
         "errors": partial_errors,
     }
-    refused = partial_errors.get("check_runs_error", {}).get("permission_error") is True
-    if source == SOURCE_WORKFLOW_RUNS and refused:
+    if source == SOURCE_WORKFLOW_RUNS and checks_unavailable:
+        statuses = None if statuses_refused else passed_statuses
         result.update(_workflow_job_fallback(
             owner, repo, head_sha, base, workflow_runs, commit_status_state,
-            passed_statuses, overall, partial_errors))
+            statuses, overall, partial_errors))
     return result
 
 
@@ -588,7 +610,8 @@ def required_checks(owner: str, repo: str, base: str) -> tuple:
     Both places GitHub keeps them are read: classic branch protection, which
     ``GET /branches/{branch}`` reports under ``protection``, and repository
     rulesets, which ``GET /rules/branches/{branch}`` reports as
-    ``required_status_checks`` rules. Both need only ``Metadata: Read-only``.
+    ``required_status_checks`` rules. The first needs ``Contents: Read-only``
+    and the second ``Metadata: Read-only`` (``github_permissions``).
 
     Args:
         owner: Repository owner.
@@ -638,15 +661,17 @@ def _workflow_job_fallback(owner: str, repo: str, head_sha: str, base: str,
                            errors: dict) -> dict:
     """Derive the head's CI from its workflow runs and their jobs.
 
-    Used when GitHub refused the check runs for lack of a token permission
-    (``permission_error`` on the error, see ``github_api.permission_error``)
-    but the workflow runs could be read. A check-run listing that was read
-    but is incomplete or malformed is not refused: it may be hiding a
-    failure, so it never falls back.
-    Only runs whose ``head_sha`` is the head commit count. When those runs
-    already show a result that is not a pass (one still running, failed or
-    cancelled, or no run on the head at all), that result stands, and no job
-    is read. Otherwise every job of every such run is read, and the status is
+    Used when the check runs are unavailable to the credential type
+    (``unavailable_to_credential`` on the refusal, see
+    ``github_permissions.permission_error``) but the workflow runs could be
+    read. A check-run listing that was read but is incomplete or malformed,
+    or refused for any other reason, may be hiding a failure, so it never
+    falls back.
+    Only runs whose ``head_sha`` is the head commit count. When what was read
+    already shows a result that is not a pass (one still running, failed or
+    cancelled), that result stands, and no job is read; a pass with no run on
+    the head commit at all is :data:`UNCONFIRMED`, since nothing observed it
+    there. Otherwise every job of every such run is read, and the status is
     ``success`` only when every job completed without failing and no required
     check (see :func:`required_checks`) was skipped or missing. When the
     required checks cannot be read there is no pass either, even with every
@@ -661,7 +686,8 @@ def _workflow_job_fallback(owner: str, repo: str, head_sha: str, base: str,
         base: The pull request's base branch; empty when unknown.
         workflow_runs: the shaped workflow runs of the head.
         commit_status_state: the combined commit-status state, if read.
-        passed_statuses: the contexts of commit statuses that passed.
+        passed_statuses: the contexts of commit statuses that passed, or
+            ``None`` when GitHub refused the commit statuses to the token.
         overall: the status already derived from the workflow runs.
         errors: the failed sub-requests; a failed job or required-check read
             is added to it.
@@ -672,8 +698,11 @@ def _workflow_job_fallback(owner: str, repo: str, head_sha: str, base: str,
         ``unconfirmed`` (the reasons a pass could not be confirmed).
     """
     head_runs = [run for run in workflow_runs if run.get("head_sha") == head_sha]
-    if overall != "success" or not head_runs:
+    if overall != "success":
         return {}
+    if not head_runs:
+        return {"overall_status": UNCONFIRMED,
+                "unconfirmed": ["no workflow run was found for the head commit"]}
     jobs: list = []
     for run in head_runs:
         listed = read_workflow_jobs(owner, repo, run["run_id"])
@@ -704,14 +733,20 @@ def _shape_job_signal(job: dict) -> dict:
             "html_url": job.get("html_url", "")}
 
 
-def _unconfirmed_reasons(jobs: list, required, passed_statuses: list,
+def _unconfirmed_reasons(jobs: list, required, passed_statuses: Optional[list],
                          base: str) -> list:
     """Why the jobs of the head, all completed, still do not confirm a pass.
+
+    A required check that is not a job of the head's workflow runs may be one
+    posted as a commit status. When the commit statuses were refused, such a
+    check cannot be seen at all, and only then does the reason name the
+    permission that would show it, exactly as GitHub names it.
 
     Args:
         jobs: the shaped jobs of every workflow run on the head.
         required: the required check names, or ``None`` when unknown.
-        passed_statuses: the contexts of commit statuses that passed.
+        passed_statuses: the contexts of commit statuses that passed, or
+            ``None`` when GitHub refused the commit statuses to the token.
         base: the base branch, for the messages.
 
     Returns:
@@ -724,10 +759,17 @@ def _unconfirmed_reasons(jobs: list, required, passed_statuses: list,
     reasons = [f"required job '{job['name']}' was skipped" for job in jobs
                if job["conclusion"] == "skipped" and job["name"] in required]
     for name in sorted(required):
-        ran = any(job["name"] == name for job in jobs) or name in passed_statuses
-        if not ran:
-            reasons.append(f"required check '{name}' was not observed on the "
-                           "head commit")
+        ran = any(job["name"] == name for job in jobs) \
+            or name in (passed_statuses or [])
+        if ran:
+            continue
+        reason = f"required check '{name}' was not observed on the head commit"
+        if passed_statuses is None:
+            reason += (": it is not a job of the head's workflow runs, and a "
+                       "commit status of that name cannot be read without the "
+                       f"'{github_permissions.permission('Commit statuses', 'Read-only')}' "
+                       "repository permission")
+        reasons.append(reason)
     return reasons
 
 

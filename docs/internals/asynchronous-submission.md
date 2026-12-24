@@ -94,6 +94,17 @@ Two receiver defects of this kind, both found by chaining plainly and both fixed
   `CALLBACK_EXECUTOR` became an `ElasticExecutor`, so a burst of settled callbacks shares a few
   threads instead of starting one each (`MetalSemaphoreSettlementTest`).
 
+- **Memory per pending native dispatch.** A native dispatch with a dependency returns as soon as
+  it is registered on that dependency, but the memory prepared for it (the temporary destinations
+  of arguments evaluated ahead of dispatch, sized like the operation's output) is allocated when it
+  is submitted. A simulation of 100 replicas of a 451-neuron network chained 10,000 steps ahead of
+  the few it could run, each holding a 360 KB temporary, and exhausted direct memory within
+  seconds; each `run()` of a few hundred steps had hidden it by ending in a wait. The fix is in
+  `NativeExecution`: at most `maxPending` dependent dispatches (`AR_HARDWARE_NATIVE_PENDING`,
+  64 by default) may be pending at once, and a further one waits on its submitting thread until one
+  finishes. A thread that coordinates or runs a native dispatch never waits, since it may be the
+  one that settles a pending dispatch's dependency (`ChainedSubmissionTest`).
+
 The second fix shows what a legitimate bound looks like: it lives in the receiver, it is sized by
 the resource that runs out (a command queue allows a bounded number of uncompleted command
 buffers), and it costs nothing when nothing is waiting for the host. The bound is now part of the

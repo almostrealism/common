@@ -348,11 +348,7 @@ final class JobDispatchHandler implements ConsoleFeatures {
 			}
 			JobCustody custody = group == null ? JobCustody.unknown()
 					: JobCustody.of(group, job.jobId(), job.requiredLabelMap(), now);
-			entry.put("place", custody.place().name());
-			entry.put("capacity", custody.capacity().name());
-			entry.put("reason", custody.describe());
-			if (custody.offeredAt() != null) entry.put("offeredAt", custody.offeredAt().toString());
-			entry.put("reofferable", custody.isReofferable());
+			custody.appendTo(entry);
 		}
 		return json;
 	}

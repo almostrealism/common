@@ -68,7 +68,10 @@ import java.util.stream.IntStream;
  * over every position of every window, exactly as it averages a single window over its positions.
  * A pass yields as many whole batches as fit in the window count; the remaining windows are left
  * for the next pass of a rotating dataset, and are not part of a pass of one that does not
- * rotate, so {@link #getWindowCount()} is always a multiple of the batch size.</p>
+ * rotate, so {@link #getWindowCount()} is a multiple of the batch size. A model is compiled for one
+ * batch size, so this is what {@link #batch(int)} does; {@link #batch(int, boolean)} with
+ * {@code dropLast} unset instead keeps the remaining windows as a smaller final sample, in the
+ * same layout for its number of windows.</p>
  *
  * <p>The one-hot targets are built by a single assignment, compiled once for the dataset and re-run
  * over each sample's ids, whose result is copied into that sample's target. Sample collections
@@ -111,8 +114,14 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	 */
 	private final int maxWindows;
 
-	/** Number of consecutive windows in every sample. */
+	/** Number of consecutive windows in every sample, except a kept final partial sample. */
 	private final int batchSize;
+
+	/**
+	 * Whether a pass yields only whole batches, leaving out the windows that do not fill one, rather
+	 * than yielding them as a smaller final sample.
+	 */
+	private final boolean dropLast;
 
 	/** Whether successive passes continue through the windows rather than restarting. */
 	private boolean rotating;
@@ -196,11 +205,12 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 		this.stride = stride;
 		this.maxWindows = maxWindows > 0 ? maxWindows : Integer.MAX_VALUE;
 		this.batchSize = 1;
+		this.dropLast = true;
 	}
 
 	/**
 	 * Creates a dataset over the region {@code [start, end)} of another dataset's tokens, with the
-	 * same vocabulary size, window length and stride and the given window cap and batch size. The
+	 * same vocabulary size, window length and stride and the given window cap and batching. The
 	 * token array is shared rather than copied: it is owned by the datasets, never modified, and was
 	 * validated over the parent's region, which contains this one.
 	 *
@@ -209,8 +219,10 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	 * @param end        the end (exclusive) of the region, within the parent's region
 	 * @param maxWindows the maximum number of windows per pass, {@link Integer#MAX_VALUE} for no cap
 	 * @param batchSize  the number of consecutive windows in every sample
+	 * @param dropLast   whether a pass leaves out the windows that do not fill a whole batch
 	 */
-	private NextTokenDataset(NextTokenDataset parent, int start, int end, int maxWindows, int batchSize) {
+	private NextTokenDataset(NextTokenDataset parent, int start, int end, int maxWindows,
+							 int batchSize, boolean dropLast) {
 		this.tokens = parent.tokens;
 		this.start = start;
 		this.end = end;
@@ -219,6 +231,7 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 		this.stride = parent.stride;
 		this.maxWindows = maxWindows;
 		this.batchSize = batchSize;
+		this.dropLast = dropLast;
 	}
 
 	/**
@@ -261,20 +274,20 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 
 	/**
 	 * Returns the number of windows yielded by each pass over this dataset: the available
-	 * windows, capped at the maximum window count, and rounded down to a whole number of
-	 * {@link #getBatchSize() batches}.
+	 * windows, capped at the maximum window count, and, unless a final partial batch is kept,
+	 * rounded down to a whole number of {@link #getBatchSize() batches}.
 	 *
 	 * @return the window count per pass
 	 */
 	public int getWindowCount() {
 		int capped = Math.min(getAvailableWindowCount(), maxWindows);
-		return capped - capped % batchSize;
+		return dropLast ? capped - capped % batchSize : capped;
 	}
 
 	/**
 	 * Returns the number of consecutive windows in every sample this dataset yields.
 	 *
-	 * @return the batch size, one unless the dataset was created by {@link #batch(int)}
+	 * @return the batch size, one unless the dataset was created by {@link #batch(int, boolean)}
 	 */
 	public int getBatchSize() {
 		return batchSize;
@@ -282,12 +295,12 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 
 	/**
 	 * Returns the number of samples yielded by each pass over this dataset, each holding
-	 * {@link #getBatchSize()} windows.
+	 * {@link #getBatchSize()} windows except a kept final partial sample, which holds the rest.
 	 *
 	 * @return the sample count per pass
 	 */
 	public int getBatchCount() {
-		return getWindowCount() / batchSize;
+		return (getWindowCount() + batchSize - 1) / batchSize;
 	}
 
 	/**
@@ -363,8 +376,8 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 
 		int seam = start + (int) Math.round((end - start) * ratio);
 		List<Dataset<PackedCollection>> parts = new ArrayList<>();
-		parts.add(new NextTokenDataset(this, start, seam, maxWindows, batchSize));
-		parts.add(new NextTokenDataset(this, seam, end, maxWindows, batchSize));
+		parts.add(new NextTokenDataset(this, start, seam, maxWindows, batchSize, dropLast));
+		parts.add(new NextTokenDataset(this, seam, end, maxWindows, batchSize, dropLast));
 		return parts;
 	}
 
@@ -380,17 +393,42 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	 * dataset yields its windows unchanged. The returned dataset owns its own collections and starts
 	 * its own rotation; this dataset is not affected.
 	 *
+	 * <p>A pass yields whole batches only, as {@link #batch(int, boolean) batch(batchSize, true)}
+	 * does, because a {@link CausalLanguageModel} is compiled for one batch size and cannot read a
+	 * smaller final sample.</p>
+	 *
 	 * @param batchSize the number of windows per sample
 	 * @return the batched dataset
 	 * @throws IllegalArgumentException if {@code batchSize} is not positive
 	 */
 	@Override
 	public NextTokenDataset batch(int batchSize) {
+		return batch(batchSize, true);
+	}
+
+	/**
+	 * Returns a dataset over the same region whose every sample holds {@code batchSize}
+	 * consecutive windows, in the layout {@link #batch(int)} describes, choosing what happens to the
+	 * windows of a pass that do not fill a whole batch. Left out, they are skipped by a pass over a
+	 * dataset that does not rotate and start the next pass of one that does. Kept, they form a final
+	 * sample of {@code (remaining, seqLen)} token ids and {@code (remaining * seqLen, vocabSize)}
+	 * one-hot rows, the layout a model of that many windows reads.
+	 *
+	 * @param batchSize the number of windows per sample
+	 * @param dropLast  {@code true} to leave out the windows that do not fill a whole batch, for a
+	 *                  model compiled for {@code batchSize} windows; {@code false} to keep them as a
+	 *                  smaller final sample
+	 * @return the batched dataset
+	 * @throws IllegalArgumentException if {@code batchSize} is not positive
+	 */
+	@Override
+	public NextTokenDataset batch(int batchSize, boolean dropLast) {
 		if (batchSize < 1) {
 			throw new IllegalArgumentException("Batch size must be positive, not " + batchSize);
 		}
 
-		return new NextTokenDataset(this, start, end, getWindowCount(), batchSize).setRotating(rotating);
+		return new NextTokenDataset(this, start, end, getWindowCount(), batchSize, dropLast)
+				.setRotating(rotating);
 	}
 
 	/**
@@ -458,7 +496,8 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	/**
 	 * Returns the samples of the next pass: the first {@link #getWindowCount()} windows, or for
 	 * a rotating dataset the next {@link #getWindowCount()} windows after those of the previous
-	 * pass, {@link #getBatchSize()} consecutive windows per sample. Each sample is built only when
+	 * pass, {@link #getBatchSize()} consecutive windows per sample, except a kept final partial
+	 * sample, which holds the rest. Each sample is built only when
 	 * the iterator reaches it, so starting a pass over a large region allocates nothing beyond the
 	 * samples actually consumed. The rotation advances when the iterator is created.
 	 *
@@ -474,26 +513,31 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 			nextWindow = (first + count) % available;
 		}
 
-		return IntStream.range(0, count / batchSize)
-				.mapToObj(i -> window(i, first + i * batchSize, available)).iterator();
+		return IntStream.range(0, getBatchCount())
+				.mapToObj(i -> window(i, first + i * batchSize, Math.min(batchSize, count - i * batchSize), available))
+				.iterator();
 	}
 
 	/**
-	 * Returns the collections of the given position within a pass, holding the
-	 * {@link #getBatchSize()} consecutive windows that start with the given window, each wrapping
+	 * Returns the collections of the given position within a pass, holding the given number of
+	 * consecutive windows that start with the given window, each wrapping
 	 * around to the first window after the last one available. The position's collections are
 	 * allocated the first time it is reached and rewritten only when the position last held a
 	 * different first window. Every target is written by the same one-hot assignment, compiled when
 	 * the first sample is written: the sample's shifted ids are copied into {@link #shifted}, the
-	 * assignment is run, and its {@link #oneHot} result is copied into the position's target, so
-	 * neither later positions nor rotating passes compile anything.
+	 * assignment is run, and the leading rows of its {@link #oneHot} result, as many as the sample
+	 * has positions, are copied into the position's target, so neither later positions nor rotating
+	 * passes compile anything. A position always holds the same number of windows, because every
+	 * pass yields the same number of windows.
 	 *
 	 * @param position  the position within the pass, in {@code 0..getBatchCount()-1}
 	 * @param first     the index of the sample's first window, before wrapping
+	 * @param size      the number of windows of the sample, {@link #getBatchSize()} unless it is a
+	 *                  kept final partial sample
 	 * @param available the number of windows available, at which window indices wrap
 	 * @return the sample
 	 */
-	private ValueTarget<PackedCollection> window(int position, int first, int available) {
+	private ValueTarget<PackedCollection> window(int position, int first, int size, int available) {
 		int index = first % available;
 		int positions = batchSize * seqLen;
 		if (slots == null) {
@@ -506,34 +550,36 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 
 		ValueTarget<PackedCollection> slot = slots.get(position);
 		if (slot == null) {
-			slot = ValueTarget.of(new PackedCollection(sampleInputShape()),
-					new PackedCollection(shape(positions, vocabSize)));
+			slot = ValueTarget.of(new PackedCollection(sampleInputShape(size)),
+					new PackedCollection(shape(size * seqLen, vocabSize)));
 			slots.set(position, slot);
 		} else if (slotWindows[position] == index) {
 			return slot;
 		}
 
-		for (int w = 0; w < batchSize; w++) {
+		for (int w = 0; w < size; w++) {
 			int offset = getWindowStart((first + w) % available) - start;
 			slot.getInput().setFrom(w * seqLen, regionTokens(), offset, seqLen);
 			shifted.setFrom(w * seqLen, regionTokens(), offset + 1, seqLen);
 		}
 
 		oneHotTarget.run();
-		slot.getExpectedOutput().setFrom(0, oneHot);
+		slot.getExpectedOutput().setFrom(0, oneHot, 0, size * seqLen * vocabSize);
 
 		slotWindows[position] = index;
 		return slot;
 	}
 
 	/**
-	 * Returns the shape of the input of every sample: {@code (seqLen)} token ids for one window
-	 * per sample, and {@code (batchSize, seqLen)} for more, one window per row.
+	 * Returns the shape of the input of a sample of the given number of windows: {@code (seqLen)}
+	 * token ids when every sample holds one window, and {@code (size, seqLen)} otherwise, one
+	 * window per row.
 	 *
+	 * @param size the number of windows of the sample
 	 * @return the input shape
 	 */
-	private TraversalPolicy sampleInputShape() {
-		return batchSize == 1 ? shape(seqLen) : shape(batchSize, seqLen);
+	private TraversalPolicy sampleInputShape(int size) {
+		return batchSize == 1 ? shape(seqLen) : shape(size, seqLen);
 	}
 
 	/**

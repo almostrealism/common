@@ -16,6 +16,7 @@
 
 package io.flowtree.node;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.msg.NodeProxy;
 
 import java.time.Duration;
@@ -398,5 +399,19 @@ public final class JobCustody {
 		}
 		text.append(" Connected workers: ").append(workers.isEmpty() ? "none" : String.join("; ", workers));
 		return text.toString();
+	}
+
+	/**
+	 * Adds this finding to a job's entry in the controller's dispatch view: its place, capacity,
+	 * {@linkplain #describe() description}, last hand-off and whether it can be offered again.
+	 *
+	 * @param entry  the job's entry, which receives the fields
+	 */
+	public void appendTo(ObjectNode entry) {
+		entry.put("place", place.name());
+		entry.put("capacity", capacity.name());
+		entry.put("reason", describe());
+		if (offeredAt != null) entry.put("offeredAt", offeredAt.toString());
+		entry.put("reofferable", isReofferable());
 	}
 }

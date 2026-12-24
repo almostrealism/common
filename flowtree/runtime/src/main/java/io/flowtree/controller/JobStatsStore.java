@@ -306,7 +306,6 @@ public class JobStatsStore extends ControllerDatabase {
         }
     }
 
-
     /**
      * Records (or updates) the {@code trigger_reason} for a job. Called by
      * the completion-listener fan-out immediately after submitting a

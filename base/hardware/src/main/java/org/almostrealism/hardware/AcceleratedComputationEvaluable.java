@@ -358,7 +358,7 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	public synchronized void postCompile() {
 		super.postCompile();
 
-		ArrayVariable outputVariable = (ArrayVariable) getOutputVariable();
+		ArrayVariable outputVariable = getOutputVariable();
 
 		// Capture the offset, but ultimately use the root delegate
 		int offset = outputVariable.getOffset();
