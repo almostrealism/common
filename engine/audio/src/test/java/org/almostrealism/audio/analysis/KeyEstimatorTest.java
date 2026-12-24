@@ -170,6 +170,24 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 	}
 
 	/**
+	 * {@link KeyProfile#qualify} leaves the version of the default profile unchanged, so records
+	 * estimated before profiles were distinguished stay current, and gives every other profile a
+	 * distinct version; {@link KeyEstimator#getVersion()} reports the version qualified by the
+	 * estimator's own profile.
+	 */
+	@Test(timeout = 300000)
+	public void versionIsQualifiedByProfile() {
+		assertTrue(KeyProfile.DEFAULT == KeyProfile.KRUMHANSL_KESSLER);
+		assertTrue(KeyEstimator.VERSION.equals(KeyProfile.KRUMHANSL_KESSLER.qualify(KeyEstimator.VERSION)));
+		assertTrue((KeyEstimator.VERSION + "-temperley").equals(KeyProfile.TEMPERLEY.qualify(KeyEstimator.VERSION)));
+		assertTrue("other".equals(KeyProfile.DEFAULT.qualify("other")));
+
+		assertTrue(KeyEstimator.VERSION.equals(new KeyEstimator(SAMPLE_RATE).getVersion()));
+		assertTrue((KeyEstimator.VERSION + "-temperley").equals(
+				new KeyEstimator(SAMPLE_RATE, KeyProfile.TEMPERLEY).getVersion()));
+	}
+
+	/**
 	 * Returns whether a key's scale shape is the Western major shape.
 	 *
 	 * @param key the key
