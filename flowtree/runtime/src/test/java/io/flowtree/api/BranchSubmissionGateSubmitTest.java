@@ -292,6 +292,34 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * Two workstreams with different primary repositories that check out the
+     * same dependent repository on the same branch share that branch: a job in
+     * flight on one blocks a submission to the other. Workstreams whose
+     * dependent repositories differ do not block each other.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void sharedDependentRepositoryOnlyBlocksWhenTheSameRepository() throws IOException {
+        String shared = "https://github.com/example-org/shared-lib.git";
+        register("ws-app-one", "https://github.com/example-org/app-one.git", BRANCH, shared);
+        register("ws-app-two", "https://github.com/example-org/app-two.git", BRANCH,
+                "git@github.com:example-org/shared-lib.git");
+        register("ws-app-three", "https://github.com/example-org/app-three.git", BRANCH,
+                "https://github.com/example-org/other-lib.git");
+        store.recordJobStarted("job-app-one", "ws-app-one", "app one work", Instant.now());
+
+        JsonNode refused = submit(body("ws-app-two"));
+        Assert.assertEquals(refused.toString(), "collision", refused.path("refusal").asText());
+        assertTrue(refused.path("reason").asText().contains("job-app-one"));
+        assertEquals(1, refused.path("blockingJobs").size());
+        assertEquals("ws-app-one", refused.path("blockingJobs").get(0).path("workstreamId").asText());
+
+        JsonNode admitted = submit(body("ws-app-three"));
+        assertTrue(admitted.toString(), admitted.hasNonNull("jobId"));
+    }
+
+    /**
      * A second workstream registered on the same repository branch counts as
      * the same branch.
      *

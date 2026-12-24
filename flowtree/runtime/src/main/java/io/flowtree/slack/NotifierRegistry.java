@@ -324,10 +324,12 @@ public final class NotifierRegistry {
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of active job IDs
+     * @throws JobStateUnavailableException when no notifier holds the
+     *         workstream's jobs, or its store cannot list them: which jobs are
+     *         running is then unknown, and unknown is not "none"
      */
     public List<String> getActiveJobIds(String workstreamId) {
-        SlackNotifier owner = notifierFor(workstreamId);
-        return owner != null ? owner.getActiveJobIds(workstreamId) : new ArrayList<>();
+        return owningNotifier(workstreamId).getActiveJobIds(workstreamId);
     }
 
     /**
@@ -342,12 +344,24 @@ public final class NotifierRegistry {
      *         in flight is then unknown, and unknown is not "none"
      */
     public List<String> getInFlightJobIds(String workstreamId) {
+        return owningNotifier(workstreamId).getInFlightJobIds(workstreamId);
+    }
+
+    /**
+     * Returns the notifier that holds a workstream's jobs, for a question about
+     * them that must not mistake "no notifier" for "no jobs".
+     *
+     * @param workstreamId the workstream identifier
+     * @return the owning notifier
+     * @throws JobStateUnavailableException when no notifier holds the workstream
+     */
+    private SlackNotifier owningNotifier(String workstreamId) {
         SlackNotifier owner = notifierFor(workstreamId);
         if (owner == null) {
             throw new JobStateUnavailableException("no notifier holds the jobs of workstream "
                     + workstreamId, null);
         }
-        return owner.getInFlightJobIds(workstreamId);
+        return owner;
     }
 
     /**

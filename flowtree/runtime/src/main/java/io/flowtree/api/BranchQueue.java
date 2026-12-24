@@ -290,6 +290,9 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * @param branch       the branch the job checks out and pushes
      * @return the response ending the submission (queued, or refused), or
      *         {@code null} when the job starts now
+     * @throws JobStateUnavailableException when which jobs are in flight on the
+     *         branch cannot be read: the submission neither starts nor queues,
+     *         and the caller refuses it with this failure rather than asking again
      */
     Response admit(String body, boolean commits, String workstreamId, String repoUrl, String branch) {
         if (!submitting.get()) throw new IllegalStateException("BranchQueue.admit outside BranchQueue.submit");
@@ -325,13 +328,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         List<QueuedJob> onBranch = refreshed(queue, jobStore, repoUrl, branch);
         List<QueuedJob> waiting = onBranch.stream().filter(e -> e.state().isWaiting()).toList();
         boolean managed = !onBranch.isEmpty();
-        List<InFlight> inFlight;
-        try {
-            inFlight = inFlight(jobStore, workstreamId, repoUrl, branch);
-        } catch (JobStateUnavailableException e) {
-            // Unknown is not "none": the gate, asked next on the same path, refuses the submission and says why.
-            return null;
-        }
+        List<InFlight> inFlight = inFlight(jobStore, workstreamId, repoUrl, branch);
         if (continuing.get()) return admitContinuation(queue, body, workstreamId, repoUrl, branch, asked, waiting, inFlight);
         if (waiting.isEmpty() && inFlight.isEmpty()) {
             if (asked) starting = newEntry(body, workstreamId, repoUrl, branch, true, null, queue.nextSeq(), false);

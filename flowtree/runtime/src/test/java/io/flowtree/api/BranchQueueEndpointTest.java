@@ -19,6 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.BranchQueueStore;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.QueuedJob;
@@ -711,6 +712,28 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         Assert.assertTrue("nothing was queued", waitingQueueIds().isEmpty());
     }
 
+    /**
+     * A queue decision that could not read which jobs are in flight refuses the
+     * submission on that failure, even when the store answers the very next
+     * read: the submission is decided once, not by whichever of two reads
+     * happens to succeed.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queueSubmissionIsRefusedWhenOnlyTheQueueReadFails() throws IOException {
+        stats.failNextPendingRead = true;
+
+        String reply = post("/api/submit", body("flaky", queue()), 200);
+        Assert.assertFalse("the failed read was consumed", stats.failNextPendingRead);
+        Assert.assertNull(reply, JsonFieldExtractor.extractString(reply, "jobId"));
+        Assert.assertTrue(reply, JsonFieldExtractor.extractBoolean(reply, "skipped"));
+        Assert.assertEquals(reply, BranchSubmissionGate.JOB_STATE_UNKNOWN, field(reply, "refusal"));
+        Assert.assertTrue(reply, field(reply, "reason").contains("failed once"));
+        Assert.assertTrue("nothing was dispatched", server.queued.isEmpty());
+        Assert.assertTrue("nothing was queued", waitingQueueIds().isEmpty());
+    }
+
     /** The request fields that ask to queue. */
     private static String queue() {
         return ",\"queueOnBranch\":true";
@@ -857,6 +880,9 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         /** How many trigger reasons have been recorded. */
         private volatile int recorded;
 
+        /** Whether the next pending-job listing fails, as a store that cannot be read does. */
+        private volatile boolean failNextPendingRead;
+
         /**
          * Creates the store over an HSQLDB file database.
          *
@@ -871,6 +897,15 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
             reasons.put(jobId, triggerReason);
             recorded++;
             super.setTriggerReason(jobId, triggerReason);
+        }
+
+        @Override
+        public synchronized List<PendingJob> getPendingJobs(String workstreamId) {
+            if (failNextPendingRead) {
+                failNextPendingRead = false;
+                throw new JobStateUnavailableException("the pending-job query failed once", null);
+            }
+            return super.getPendingJobs(workstreamId);
         }
     }
 

@@ -119,10 +119,7 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
         try {
             blocking = overlapping(target, workstream);
         } catch (JobStateUnavailableException e) {
-            warn("Refusing a submission: " + e.getMessage());
-            return new Refusal(JOB_STATE_UNKNOWN, target.describe() + " whether a job is in flight on it cannot be"
-                    + " determined (" + e.getMessage() + "). Unknown is not \"none\";"
-                    + " submit again once the controller's job record can be read.", List.of());
+            return unknown(workstream, repoUrl, targetBranch, e);
         }
         if (blocking.isEmpty()) return null;
         StringBuilder reason = new StringBuilder(target.describe()).append(" work is already in flight on it:");
@@ -134,6 +131,27 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
                 + " terminal status, or set concurrentOnBranch=true only if both jobs may run on the"
                 + " branch together.");
         return new Refusal(COLLISION, reason.toString(), blocking);
+    }
+
+    /**
+     * Refuses a submission because which jobs are in flight on its branch could
+     * not be read, by this gate or by the {@link BranchQueue} deciding whether
+     * it waits. The failure that was seen is the answer: unknown is not "none",
+     * and the store is not asked again in the hope of a different reply.
+     *
+     * @param workstream   the workstream the submission resolved to
+     * @param repoUrl      the repository the submission names, or {@code null} for the workstream's own
+     * @param targetBranch the branch the submission names, or {@code null} for the workstream's own
+     * @param failure      why the jobs in flight could not be read
+     * @return the {@link #JOB_STATE_UNKNOWN} refusal
+     */
+    public Refusal unknown(Workstream workstream, String repoUrl, String targetBranch,
+                           JobStateUnavailableException failure) {
+        warn("Refusing a submission: " + failure.getMessage());
+        return new Refusal(JOB_STATE_UNKNOWN, Target.of(workstream, repoUrl, targetBranch).describe()
+                + " whether a job is in flight on it cannot be determined (" + failure.getMessage()
+                + "). Unknown is not \"none\"; submit again once the controller's job record can be read.",
+                List.of());
     }
 
     /**

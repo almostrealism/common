@@ -20,6 +20,7 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -50,7 +51,8 @@ import io.flowtree.github.GitHubProxyHandler;
  * delete reject the call when one or more jobs on the workstream are
  * still active ({@link JobCompletionEvent.Status#STARTED}); the
  * response carries the active job IDs so the caller can decide what
- * to cancel.</p>
+ * to cancel. When the job store cannot say whether any job is active,
+ * both are refused with {@code 503}: unknown is not "none".</p>
  *
  * @author Michael Murray
  * @see FlowTreeApiEndpoint
@@ -236,7 +238,8 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
 
     /**
      * Returns an error response when one or more jobs on the workstream are
-     * still active ({@link JobCompletionEvent.Status#STARTED}); {@code null}
+     * still active ({@link JobCompletionEvent.Status#STARTED}), or a
+     * {@code 503} when whether any is active cannot be read; {@code null}
      * when the workstream is safe to mutate destructively.
      *
      * @param workstreamId the workstream to check
@@ -246,7 +249,13 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
      *                     message after "before "
      */
     private Response rejectIfActiveJobs(String workstreamId, String gerund) {
-        List<String> activeJobs = notifiers.getActiveJobIds(workstreamId);
+        List<String> activeJobs;
+        try {
+            activeJobs = notifiers.getActiveJobIds(workstreamId);
+        } catch (JobStateUnavailableException e) {
+            warn("Refused " + gerund + " workstream " + workstreamId + ": " + e.getMessage());
+            return StatsQueryHandler.unavailable(e);
+        }
         if (activeJobs.isEmpty()) return null;
         StringBuilder ids = new StringBuilder();
         for (int i = 0; i < activeJobs.size(); i++) {

@@ -1097,9 +1097,15 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 workstreamId, command, JsonFieldExtractor.extractString(body, "postCompletionCommand"), prompt);
         if (testLimitsRejection != null) return testLimitsRejection;
         // Start now, or wait behind the branch's in-flight work; see BranchQueue.
-        Response queued = branchQueue.admit(body, !shellJob, workstreamId,
-                bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
-                targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
+        Response queued;
+        try {
+            queued = branchQueue.admit(body, !shellJob, workstreamId,
+                    bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
+                    targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
+        } catch (JobStateUnavailableException e) {
+            BranchSubmissionGate.Refusal refusal = branchGate.unknown(workstream, bodyRepoUrl, targetBranch, e);
+            return skippedResponse(refusal.reason(), refusal.responseFields());
+        }
         if (queued != null) return queued;
         if (server == null) {
             return errorResponse("No FlowTree server configured");
