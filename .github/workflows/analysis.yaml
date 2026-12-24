@@ -26,7 +26,7 @@ on:
     branches:
       - master
   # Starts a TEST run for a branch head. See "Validate runs and test runs"
-  # below and "Validate and Test Runs" in .github/CLAUDE.md. Every deployment
+  # below and "Validate and Test Runs" in docs/ci/test-runs.md. Every deployment
   # in the repository fires this event; only one to the "test" environment
   # starts a test run (see the `changes` and `all-checks` conditions).
   deployment:
@@ -51,7 +51,7 @@ on:
 #   create a GitHub deployment for the branch (environment "test"). The
 #   FlowTree controller does so when a workstream's review loop ends; a
 #   person does so with the "Start Tests" workflow or one REST call (see
-#   .github/CLAUDE.md). CI never waits on the controller.
+#   docs/ci/test-runs.md). CI never waits on the controller.
 #
 # Backend subset. A pull request's test run (a deployment) runs the lanes of
 # one backend: Metal (test-mac, test-media-mac), which covers every module the
@@ -527,8 +527,9 @@ jobs:
           fi
 
           # Host install script detection. The native host install scripts
-          # under flowtree/runtime/agent/linux and the shared
-          # flowtree/runtime/agent/host/install-lib.sh are run and linted
+          # under flowtree/runtime/agent/linux, the shared
+          # flowtree/runtime/agent/host/install-lib.sh, the macOS installer,
+          # the worker image's entrypoint.sh and rebuild.sh are run and linted
           # (shellcheck -x) by tools/tests/test_linux_host_install.py's
           # ScriptHygieneTests, which python-tests discovers. None of those
           # scripts (nor the flowtree-agent.service template that suite also
@@ -537,7 +538,10 @@ jobs:
           # their own flag, the same reason the guard and classifier flags exist.
           HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/linux/' \
-            'flowtree/runtime/agent/host/' | filter_ignored)
+            'flowtree/runtime/agent/host/' \
+            'flowtree/runtime/agent/macos/install.sh' \
+            'flowtree/runtime/agent/entrypoint.sh' \
+            'flowtree/runtime/rebuild.sh' | filter_ignored)
           if [ -n "$HOST_INSTALL_FILES" ]; then
             echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Host install scripts changed — running their regression suite"
@@ -548,12 +552,16 @@ jobs:
           # Agent volume isolation detection. The agent-volume-isolation job
           # validates the FlowTree agent docker-compose configuration and its
           # validator. Gate it on the specific inputs it checks so it is
-          # skipped (treated as passing) when none of them change. This is a
-          # path-based flag, not a layer flag — it does not participate in the
-          # Maven layer graph.
+          # skipped (treated as passing) when none of them change. DockerNode
+          # and DockerCliContainerLauncher own the per-job launch isolation the
+          # compose file used to express, so a change to them runs it too. This
+          # is a path-based flag, not a layer flag — it does not participate in
+          # the Maven layer graph.
           ISO_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/docker-compose.yml' \
             'flowtree/runtime/agent/entrypoint.sh' \
+            'flowtree/runtime/src/main/java/io/flowtree/node/DockerNode.java' \
+            'flowtree/runtime/src/main/java/io/flowtree/node/DockerCliContainerLauncher.java' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
             '.github/workflows/analysis.yaml' | filter_ignored)
@@ -663,7 +671,7 @@ jobs:
   # the fleets busy) and falls back to GitHub-hosted otherwise. It runs only
   # inline shell over one API call, checks out no pull-request code, and never
   # fails build: any problem emits ["ubuntu-latest"]. See "Controller-driven
-  # build-runner selection" in .github/CLAUDE.md.
+  # build-runner selection" in docs/ci/analysis-jobs.md.
   select-build-runner:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
@@ -730,7 +738,7 @@ jobs:
     # and falls back to ["ubuntu-latest"] on any problem. build therefore reads
     # an opaque JSON label list here; its JDK and Maven steps are keyed on
     # runner.environment so both runners work. See "Controller-driven
-    # build-runner selection" in .github/CLAUDE.md.
+    # build-runner selection" in docs/ci/analysis-jobs.md.
     runs-on: ${{ fromJSON(needs.select-build-runner.outputs.runs_on) }}
     steps:
       - name: Checkout Code
@@ -776,7 +784,7 @@ jobs:
 
       # Every job that needs the project's artifacts restores them from this
       # job rather than running its own `mvn install` (see "Sharing the build"
-      # in .github/CLAUDE.md). The repository Maven uses may carry artifacts
+      # in docs/ci/analysis-jobs.md). The repository Maven uses may carry artifacts
       # installed by an earlier commit — the restored hosted cache, or a
       # self-hosted runner's persistent per-runner repository — so clear them
       # first; the upload then holds this commit's artifacts and nothing else.
@@ -977,7 +985,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -1028,7 +1036,7 @@ jobs:
   # Every step reads git history and sources with bash and python3; none
   # uses Java or the project's artifacts. So it needs `changes`, not `build`,
   # and runs in parallel with `build` (see "Branch checks that need no
-  # build" in .github/CLAUDE.md). The code_changed gate is the one it used
+  # build" in docs/ci/analysis-jobs.md). The code_changed gate is the one it used
   # to inherit by way of `build`.
   test-integrity-check:
     needs: changes
@@ -1118,6 +1126,7 @@ jobs:
             ".claude/hooks/lib/test_exfiltration_guard_interpreter.py"
             ".claude/hooks/lib/test_exfiltration_guard_worktree.py"
             ".claude/hooks/lib/test_exfiltration_guard_pinning.py"
+            ".claude/hooks/lib/test_exfiltration_guard_owner_acts.py"
             ".claude/hooks/exfil-allowlist.txt"
           )
 
@@ -1791,7 +1800,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -1867,7 +1876,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -2285,6 +2294,55 @@ jobs:
           fi
           python3 scripts/vendor-promotion-log.py check
 
+  # ─── Private Reference Check ───────────────────────────────────────
+  # A public repository's pull request is public text: its title, description
+  # and commit messages must not name or link a private repository or product
+  # (a dependent repository's pull request never points back at a private main
+  # repository's). tools/ci/check_private_references.py reads the pull request
+  # live, so an edited description is judged as it stands at run time. The
+  # private repositories come from configuration (the AR_PRIVATE_REPOSITORIES
+  # and AR_PRIVATE_PRODUCT_NAMES variables, never written into this repository)
+  # and from GitHub, which is asked about every repository the text links. The
+  # job prints only the place and kind of a finding, never the text. Runs on
+  # every pull request with no path gate: description text has no path. The
+  # script comes from the default branch when it is there, so a branch cannot
+  # change the check that judges it.
+  private-reference-check:
+    name: Private reference check
+    needs: changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+
+      - name: Checkout the pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+
+      - name: Check the pull request text
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AR_PRIVATE_REPOSITORIES: ${{ vars.AR_PRIVATE_REPOSITORIES }}
+          AR_PRIVATE_PRODUCT_NAMES: ${{ vars.AR_PRIVATE_PRODUCT_NAMES }}
+        run: |
+          SCRIPT=trusted/tools/ci/check_private_references.py
+          if [ ! -f "${SCRIPT}" ]; then
+            echo "::notice::The default branch has no check_private_references.py yet; running this head's copy"
+            SCRIPT=head/tools/ci/check_private_references.py
+          fi
+          python3 "${SCRIPT}" "${PR_NUMBER}"
+
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
   # Currently covers:
@@ -2342,16 +2400,27 @@ jobs:
           # test_migrate_workstreams.py needs pyyaml.
           python3 -m pip install -r tools/mcp/requirements.txt pyyaml
 
-      # The Linux host install scripts (flowtree/runtime/agent/linux plus the
-      # shared host/install-lib.sh) are linted by
+      # The host install scripts (flowtree/runtime/agent/linux, the shared
+      # host/install-lib.sh, macos/install.sh), the worker image's
+      # entrypoint.sh and rebuild.sh are linted by
       # tools/tests/test_linux_host_install.py's ScriptHygieneTests, which skip
       # themselves when shellcheck is not on PATH. Install it so that lint runs
       # here rather than silently skipping. tools/tests/test_shellcheck_in_ci.py
       # pins this step to the job that discovers tools/tests.
+      #
+      # The runner image often ships shellcheck already. When it does not, an
+      # unrelated third-party apt source that fails `apt-get update` (an
+      # unsigned repository) must not stop the install: the Ubuntu archive
+      # lists still refresh, and `apt-get install` fails on its own if
+      # shellcheck cannot be installed. The final `shellcheck --version` fails
+      # the step whenever shellcheck is still missing, so the lint never skips.
       - name: Install shellcheck
         run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update || echo "::warning::apt-get update reported errors; installing shellcheck from the package lists it did refresh"
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
 
       - name: Run ar-manager MCP tests
         run: python3 -m unittest discover -v -s tools/mcp/manager -p "test_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
@@ -2419,9 +2488,9 @@ jobs:
       - name: Run interface bypass hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_block_interface_bypass.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
-      # Worktrees are allowed in interactive sessions and refused in FlowTree
-      # jobs, whose harness captures only the job's own working tree. These
-      # cover both git policy adapters and the job-only worktree hook, which
+      # Worktrees are refused in every session: hooks guard only the session's
+      # own working tree, and a FlowTree job's harness captures nothing else.
+      # These cover both git policy adapters and the worktree hook, which
       # builds scratch repositories with a real linked worktree.
       - name: Run worktree policy hook tests
         run: |
@@ -2539,8 +2608,12 @@ jobs:
   # share data through a mounted volume (a shared writable directory is both
   # a cross-workstream git-collision hazard and a data-exfiltration channel
   # between unrelated workstreams). Parses the agent docker-compose.yml and
-  # fails if any two agents could share a writable source, or if any writable
-  # mount targets something other than the sanctioned /agent-transcripts sink.
+  # fails if an agent service is anything but a build of the worker image
+  # (volumes, restart, command or entrypoint mark a Server-in-a-container
+  # service), if any two agents could share a writable source, or if any
+  # writable mount targets something other than the sanctioned
+  # /agent-transcripts sink. Per-job launch isolation is asserted in Java by
+  # DockerNodeTest.
   #
   # Validates compose/CI configuration, not the Maven module graph, so it does
   # not participate in layer-gating. Gated on the specific files it checks
@@ -2696,6 +2769,11 @@ jobs:
     if: needs.changes.result == 'success' && github.event_name != 'deployment'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    # packages: write lets master's push run publish the images it rehearsed
+    # (the "Publish the rehearsed images" step); a pull request run never does.
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -2727,6 +2805,37 @@ jobs:
           FLEET_BIND_ADDR: 127.0.0.1
           DEPLOY_WAIT_TIMEOUT: '900'
         run: ./flowtree/runtime/rebuild.sh --rehearse --agents
+
+      # Only in master's push run, the run the deploy gate reads: push the
+      # controller-stack images this job just built and preflighted, and record
+      # their content digests in the manifest the deploy ships
+      # (docs/ci/deployment.md). The registry login lives in a throwaway
+      # DOCKER_CONFIG that is deleted when the step ends; the token is read
+      # from stdin and never printed.
+      - name: Publish the rehearsed images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          IMAGE_MANIFEST: ${{ runner.temp }}/rehearsed-images/rehearsed-images.manifest
+        run: |
+          DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP}/registry-login.XXXXXX")"
+          export DOCKER_CONFIG
+          trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
+          printf '%s' "${REGISTRY_TOKEN}" \
+            | docker login ghcr.io --username "${REGISTRY_USER}" --password-stdin >/dev/null
+          OWNER="$(printf '%s' "${REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          ./flowtree/runtime/rebuild.sh --publish="ghcr.io/${OWNER}/flowtree"
+
+      - name: Upload the rehearsed image manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsed-images
+          path: ${{ runner.temp }}/rehearsed-images/rehearsed-images.manifest
+          if-no-files-found: error
+          overwrite: true
 
   # ─── Flowtree Tests ────────────────────────────────────────────────
   # Runs in parallel with the test matrix after the validation gates.
@@ -2782,7 +2891,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -2900,7 +3009,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3017,7 +3126,7 @@ jobs:
           fallback: home-default
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3140,14 +3249,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-cpu
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3242,7 +3353,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3351,14 +3462,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3443,7 +3556,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3466,50 +3579,64 @@ jobs:
           mkdir -p "$REPO"
           cp -R "${RUNNER_TEMP}/maven-installed-artifacts/." "$REPO/"
 
+      # Crash reports macOS kept from earlier jobs on this host are older than this marker.
+      - name: Mark job start
+        run: touch "${{ runner.temp }}/crash-job-start"
+
       - name: Run Hardware Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl base/hardware \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-hardware-test.log"
 
       - name: Run Utils Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/utils \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-utils-test.log"
 
       - name: Run ML Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/ml \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-ml-test.log"
 
       - name: Run Render Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/render \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-render-test.log"
 
       # See the identical step in test for why these two modules share one invocation.
       - name: Run IO and HTTP Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl base/io,engine/utils-http \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
-           -DAR_TEST_PROFILE=pipeline
+           -DAR_TEST_PROFILE=pipeline \
+           2>&1 | tee "${{ runner.temp }}/mvn-io-http-test.log"
 
       # Metal (mac) surefire reports so auto-resolve can parse Metal-specific test failures
       # a Linux run would not surface.
@@ -3522,6 +3649,28 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-mac-group-${{ matrix.group }}
+          CRASH_JOB_START_FILE: ${{ runner.temp }}/crash-job-start
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-mac-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-cl:
@@ -3608,7 +3757,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3634,24 +3783,29 @@ jobs:
       - name: Run Hardware Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/hardware \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-hardware-test.log"
 
       - name: Run Utils Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/utils \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-utils-test.log"
 
       - name: Run ML Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/ml \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -3659,27 +3813,32 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-ml-test.log"
 
       - name: Run Render Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/render \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-render-test.log"
 
       # See the identical step in test for why these two modules share one invocation.
       - name: Run IO and HTTP Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/io,engine/utils-http \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
-           -DAR_TEST_PROFILE=pipeline
+           -DAR_TEST_PROFILE=pipeline \
+           2>&1 | tee "${{ runner.temp }}/mvn-io-http-test.log"
 
       # OpenCL surefire reports so auto-resolve can parse CL-specific test failures that
       # neither the Linux CPU lane nor the Metal lane would surface.
@@ -3692,6 +3851,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-cl-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-cl-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-cuda:
@@ -3759,7 +3939,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3780,24 +3960,29 @@ jobs:
       - name: Run Hardware Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/hardware \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-hardware-test.log"
 
       - name: Run Utils Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/utils \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=4
+           -DAR_TEST_GROUPS=4 \
+           2>&1 | tee "${{ runner.temp }}/mvn-utils-test.log"
 
       - name: Run ML Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/ml \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -3805,27 +3990,32 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=4
+           -DAR_TEST_GROUPS=4 \
+           2>&1 | tee "${{ runner.temp }}/mvn-ml-test.log"
 
       - name: Run Render Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/render \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-render-test.log"
 
       # See the identical step in test for why these two modules share one invocation.
       - name: Run IO and HTTP Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/io,engine/utils-http \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
-           -DAR_TEST_PROFILE=pipeline
+           -DAR_TEST_PROFILE=pipeline \
+           2>&1 | tee "${{ runner.temp }}/mvn-io-http-test.log"
 
       # CUDA surefire reports so auto-resolve can parse CUDA-specific test failures.
       - name: Upload Surefire Reports
@@ -3837,6 +4027,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-cuda-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-cuda-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-media-mac:
@@ -3928,7 +4139,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3951,66 +4162,82 @@ jobs:
           mkdir -p "$REPO"
           cp -R "${RUNNER_TEMP}/maven-installed-artifacts/." "$REPO/"
 
+      # Crash reports macOS kept from earlier jobs on this host are older than this marker.
+      - name: Mark job start
+        run: touch "${{ runner.temp }}/crash-job-start"
+
       - name: Run Audio Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/audio \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-audio-test.log"
 
       - name: Run Music Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/music \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-music-test.log"
 
       - name: Run Compose Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/compose \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-compose-test.log"
 
       - name: Run Spatial Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/spatial \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-spatial-test.log"
 
       # See the identical step in test-media for why these two modules share one invocation.
       - name: Run Extern and Experiments Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl extern/ml-onnx,studio/experiments \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-extern-experiments-test.log"
 
       # See the identical step in test-media.
       - name: Run Bioscience Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/bioscience \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-bioscience-test.log"
 
       # Metal (mac) media surefire reports so auto-resolve can parse Metal-specific test
       # failures a Linux run would not surface.
@@ -4023,6 +4250,28 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media-mac-group-${{ matrix.group }}
+          CRASH_JOB_START_FILE: ${{ runner.temp }}/crash-job-start
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-media-mac-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-media-cl:
@@ -4124,7 +4373,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4149,6 +4398,7 @@ jobs:
 
       - name: Run Audio Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/audio \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4157,10 +4407,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-audio-test.log"
 
       - name: Run Music Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/music \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4168,10 +4420,12 @@ jobs:
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-music-test.log"
 
       - name: Run Compose Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/compose \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4180,10 +4434,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-compose-test.log"
 
       - name: Run Spatial Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/spatial \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4192,11 +4448,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-spatial-test.log"
 
       # See the identical step in test-media for why these two modules share one invocation.
       - name: Run Extern and Experiments Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl extern/ml-onnx,studio/experiments \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4205,11 +4463,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-extern-experiments-test.log"
 
       # See the identical step in test-media.
       - name: Run Bioscience Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/bioscience \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4218,7 +4478,8 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-bioscience-test.log"
 
       # OpenCL media surefire reports so auto-resolve can parse CL-specific test failures
       # that neither the Linux CPU lane nor the Metal lane would surface.
@@ -4231,6 +4492,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media-cl-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-media-cl-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-media-cuda:
@@ -4316,7 +4598,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4336,6 +4618,7 @@ jobs:
 
       - name: Run Audio Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/audio \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4344,10 +4627,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-audio-test.log"
 
       - name: Run Music Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/music \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4355,10 +4640,12 @@ jobs:
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-music-test.log"
 
       - name: Run Compose Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/compose \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4367,10 +4654,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-compose-test.log"
 
       - name: Run Spatial Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/spatial \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4379,11 +4668,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-spatial-test.log"
 
       # See the identical step in test-media for why these two modules share one invocation.
       - name: Run Extern and Experiments Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl extern/ml-onnx,studio/experiments \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4392,11 +4683,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-extern-experiments-test.log"
 
       # See the identical step in test-media.
       - name: Run Bioscience Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/bioscience \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4405,7 +4698,8 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-bioscience-test.log"
 
       # CUDA media surefire reports so auto-resolve can parse CUDA-specific failures.
       - name: Upload Surefire Reports
@@ -4417,6 +4711,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media-cuda-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-media-cuda-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   analysis:
@@ -4886,6 +5201,10 @@ jobs:
       actions: read
     outputs:
       staged: ${{ steps.upload.outcome == 'success' }}
+      # 'true' when every gate passed (see "Decide whether the gates passed").
+      # auto-review-submit forwards it so that, when the controller dispatches
+      # no review, it starts the test run instead of stranding the PR.
+      gates_passed: ${{ steps.gates.outputs.gates_passed }}
       # 'false' when the latest Copilot review on this PR is an out-of-quota
       # notice; auto-review-submit drops its Copilot-wait delay in that case.
       copilot_available: ${{ steps.copilot.outputs.copilot_available }}
@@ -5068,6 +5387,23 @@ jobs:
           fi
           echo "route=${ROUTE}" >> "$GITHUB_OUTPUT"
           echo "::notice::auto-review prompt: ${ROUTE}"
+
+      # The review routes are the ones no gate reported a finding for, but the
+      # general review also covers a gate that failed without a recorded cause,
+      # which is not a passing run. Only a review route with no such gate lets
+      # the controller start the test run when no review will be dispatched
+      # (automated jobs off, or the pass already ran on this commit).
+      - name: Decide whether the gates passed
+        id: gates
+        if: steps.route.outputs.route == 'general-review' || steps.route.outputs.route == 'docs-review'
+        env:
+          QUALITY_UNATTRIBUTED: ${{ steps.quality.outputs.unattributed }}
+        run: |
+          if [ "$QUALITY_UNATTRIBUTED" = "true" ]; then
+            echo "gates_passed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "gates_passed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # A gate can fail on infrastructure — a plugin that would not download, a
       # lost runner, a 5xx from a package host — rather than on the commit. One
@@ -5444,7 +5780,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   auto-review-submit:
-    needs: [changes, auto-review]
+    # The gates auto-review does not wait for are needed here only so that a
+    # failure of theirs stops SETTLE_WITHOUT_REVIEW; the submission runs anyway.
+    needs: [changes, auto-review, checkstyle-integrity-check, vendor-promotion-log, agent-volume-isolation, docker-build]
     # `!cancelled()` is required, not cosmetic: without a status function the
     # implicit success() covers every job upstream, not just `needs`, and
     # auto-review runs precisely when an upstream job was skipped or failed
@@ -5454,10 +5792,15 @@ jobs:
       needs.auto-review.result == 'success' &&
       needs.auto-review.outputs.staged == 'true'
     runs-on: ubuntu-latest
+    # Room to wait out deploy-rehearsal (its own limit is 90 minutes) when no
+    # review is coming and the settlement waits for it (SETTLE_AFTER_JOB).
+    timeout-minutes: 120
     permissions:
       contents: read
       # The remediation-cap status when the controller refuses the pass.
       statuses: write
+      # Reading this run's jobs, to wait for deploy-rehearsal (SETTLE_AFTER_JOB).
+      actions: read
     steps:
       - name: Checkout trusted scripts
         uses: actions/checkout@v4
@@ -5522,6 +5865,18 @@ jobs:
           # Marked explicitly, not inferred from `automated` (every CI job sets
           # that) — a QA, planning or implementation job is the work reviewed.
           REMEDIATION_PASS: "true"
+          # When the gates passed and the controller dispatches no review —
+          # automated jobs are off, or this pass already ran on the commit (only
+          # a companion branch moved) — no review is coming, so the controller
+          # starts the test run of every repository in the pair and the commit
+          # is marked settled-ci (ci: full tests). From the trusted needs
+          # outputs, never the staged request; a failed gate in needs blocks it.
+          SETTLE_WITHOUT_REVIEW: ${{ needs.auto-review.outputs.gates_passed == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && 'true' || 'false' }}
+          # deploy-rehearsal is not in needs (waiting for it would hold every
+          # review up to 90 minutes), so the settlement waits for it instead:
+          # only when no review is coming, and the test run starts only once it
+          # succeeded. Must equal the deploy-rehearsal job's name.
+          SETTLE_AFTER_JOB: "Deploy rehearsal"
           # Marked with the remediation-cap status when the controller refuses
           # this pass for the per-PR cap, so the pull request's label shows it,
           # and with the dependent-repo status when the controller skips it
@@ -5651,13 +6006,15 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ github.run_id }}
 
+      # One directory per artifact: every lane writes the same crash-summary.txt
+      # name, so merging them would keep only one crashed lane's summary.
       - name: Download Crash Reports
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           pattern: crash-reports-*
           path: all-crash-reports
-          merge-multiple: true
+          merge-multiple: false
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
           run-id: ${{ github.run_id }}
@@ -6362,6 +6719,7 @@ jobs:
       - duplicate-code-check
       - checkstyle
       - vendor-promotion-log
+      - private-reference-check
       - python-tests
       - python-evals
       - agent-volume-isolation
@@ -6400,6 +6758,7 @@ jobs:
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
           VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
+          PRIVATE_REFERENCE_RESULT: ${{ needs.private-reference-check.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
@@ -6445,6 +6804,7 @@ jobs:
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
           check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
+          check_job "private-reference-check" "$PRIVATE_REFERENCE_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
@@ -6490,6 +6850,7 @@ jobs:
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
           echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| private-reference-check | ${{ needs.private-reference-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"

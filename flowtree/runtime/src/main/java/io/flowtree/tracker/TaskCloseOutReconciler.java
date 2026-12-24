@@ -57,7 +57,9 @@ import java.util.function.Function;
  *
  * <p>The tracker decides which tasks an outcome applies to and changes only
  * those still open and ready, so a task a person has moved in the meantime is
- * left alone and a repeated pass changes nothing. Standing and orchestrator
+ * left alone and a repeated pass changes nothing. A merge is reported with its
+ * merge time, so a task this reconciler closed and a person then reopened is
+ * not closed again by the same merge on the next pass. Standing and orchestrator
  * workstreams are skipped: their branch is long-lived, and one of its pull
  * requests merging says nothing about any one task linked to it. A workstream
  * not hosted on GitHub is skipped too: its branch is looked up by the
@@ -131,18 +133,17 @@ public class TaskCloseOutReconciler implements ConsoleFeatures {
             if (ownerRepo == null) continue;
 
             List<PullRequest> prs = pullRequests.apply(ownerRepo, branch);
-            TrackerService.CloseOutOutcome outcome = TrackerService.CloseOutOutcome.of(prs);
+            TrackerService.BranchOutcome outcome = TrackerService.BranchOutcome.of(prs);
             if (outcome == null) continue;
 
             try {
                 List<String> ids = tracker.closeOut(workstreamId, outcome);
                 if (ids.isEmpty()) continue;
                 changed.put(workstreamId, ids);
-                log((outcome == TrackerService.CloseOutOutcome.MERGED ? "Closed" : "Declined")
+                log((outcome.isMerged() ? "Closed" : "Declined")
                         + " tracker tasks " + ids + " linked to workstream " + workstreamId
                         + ": the pull request for " + branch + " was "
-                        + (outcome == TrackerService.CloseOutOutcome.MERGED
-                                ? "merged" : "closed without merging"));
+                        + (outcome.isMerged() ? "merged" : "closed without merging"));
             } catch (IOException e) {
                 warn("Could not close out tracker tasks for workstream " + workstreamId
                         + ": " + e.getMessage());

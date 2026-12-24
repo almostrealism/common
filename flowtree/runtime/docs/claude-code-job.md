@@ -432,7 +432,7 @@ All setters support chaining. The `build()` method assembles sections in this fi
 
 5. **Justifying No Code Changes** -- Present only when `workstreamUrl` is set. If the agent finishes without modifying any git-tracked files, it must send a Slack message explaining why. This does not apply if the agent already fully addressed the request through earlier messages.
 
-6. **GitHub PR Instructions** -- Present when `gitHubMcpEnabled` is true (in the builder) or always present (in `ClaudeCodeJob`'s inline version, since the ar-manager allowlist always grants the GitHub tools). Lists the available GitHub MCP tools: `github_pr_find`, `github_pr_review_comments`, `github_pr_conversation`, `github_pr_reply`, plus the ar-manager additions (`github_list_open_prs`, `github_create_pr`, `github_update_pr`, `github_request_copilot_review`, `github_read_file`, `github_pr_check_status`, `github_pr_labels`).
+6. **GitHub PR Instructions** -- Present when `gitHubMcpEnabled` is true (in the builder) or always present (in `ClaudeCodeJob`'s inline version, since the ar-manager allowlist always grants the GitHub tools). Lists the available GitHub MCP tools: `github_pr_find`, `github_pr_review_comments`, `github_pr_conversation`, `github_pr_reply`, `github_pr_comment`, plus the ar-manager additions (`github_list_open_prs`, `github_create_pr`, `github_update_pr`, `github_request_copilot_review`, `github_read_file`, `github_pr_check_status`, `github_pr_labels`).
 
 7. **Test Integrity Policy** -- Present only when `protectTestFiles` is true. Tells the agent not to modify a test method that exists on the base branch and to fix production code instead, and that the commit harness will reject such a change even when the diff only adds lines (an inserted early return, a new `@Ignore`/`@TestDepth`-style annotation). Notes that new test methods, tests introduced on the current branch, and fixtures/helpers/fields may be modified freely.
 
@@ -530,7 +530,10 @@ When the base branch has diverged, the merge conflict section provides explicit 
 Two agent sessions collaborate through their **workstream**: the workstream is the
 conversation. Every message posted to a workstream is appended to its mailbox
 (`io.flowtree.workstream.WorkstreamMailbox`), an append-only log totally ordered by a
-`seq` number the controller assigns under the mailbox's lock.
+`seq` number the controller assigns under the mailbox's lock. A workstream that
+subscribes to a memory channel also receives copies of that channel's messages, each
+marked with the channel and the sending workstream; see
+[Memory Channels](memory-channels.md).
 
 **Sending.** There is one way to send: `send_message`, i.e.
 `POST /api/workstreams/{ws}[/jobs/{job}]/messages` (`MessageEndpointHandler`). It archives
@@ -663,7 +666,9 @@ Project-level MCP servers are defined in the repository's `.mcp.json` file and o
 
 **Discovery:** `discoverProjectMcpServers()` reads `.mcp.json` from the working directory, parses each server's command and args, extracts the Python source file path (first arg), and cross-references with `.claude/settings.json`'s `enabledMcpjsonServers` array. The `ar-manager` server is always skipped (handled separately by the HTTP entry). Servers that are already centralized or pushed are also skipped.
 
-**Output in --mcp-config:** Emitted as stdio entries with `command: "python3"` and `args: ["<path>"]`.
+**Servers from a dependent repository:** a source path may refer to environment variables as `${NAME}` or `${NAME:-default}`, and discovery expands them against the worker's environment overlaid with the job's dependent checkout variables (`AR_DEPENDENT_REPO_<NAME>`, see [Environment Variables](#environment-variables)). A repository built on this framework can therefore declare a server shipped in the framework's checkout beside it, for example `${AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON:-../common}/tools/mcp/test-runner/server.py`, which is the job's checkout in a session and `../common` outside one. A source that refers to a variable that is neither set nor given a default leaves its server out with a warning; a source with no reference is used as written. See [configuration.md](configuration.md#servers-that-ship-in-a-dependent-repository).
+
+**Output in --mcp-config:** Emitted as stdio entries with `command: "python3"` and `args: ["<path>"]`, where `<path>` is the expanded source.
 
 **Tool name discovery for --allowedTools:** For each project server, `McpToolDiscovery.discoverToolNames()` scans the Python source file to extract tool names. See [MCP Tool Discovery](#mcp-tool-discovery).
 
@@ -696,7 +701,9 @@ This package-private method performs project-level MCP server discovery by readi
 
 3. **Filter exclusions**: The `ar-manager` server is always excluded (it has its own HTTP entry). Servers that appear in the centralized config or pushed tools config are also excluded (they are handled by their respective higher-priority paths).
 
-4. **Return**: The remaining servers are returned as a `Map<String, String>` from server name to Python file path.
+4. **Expand variables**: Each remaining source is passed through `expandVariables(String)`, which replaces `${NAME}` and `${NAME:-default}` with values from the worker's environment overlaid with the job's dependent checkout variables. A source whose reference names a variable that is neither set nor given a default is dropped with a warning.
+
+5. **Return**: The remaining servers are returned as a `Map<String, String>` from server name to Python file path: relative to the working directory as written, or absolute when an expanded variable made it so.
 
 ### Priority and Deduplication
 
@@ -955,6 +962,7 @@ The first token is the fully qualified class name (used by the deserialization f
 | `protectTests` | `protectTestFiles` | Plain boolean | Always |
 | `enforceChanges` | `enforceChanges.enabled` (`EnforceChangesConfig`) | Plain boolean | Always |
 | `maxEnforceRetries` | `enforceChanges.maxRetries` (`EnforceChangesConfig`) | Plain int (0 is meaningful) | Non-default |
+| `deliverable` | `enforceChanges.deliverable` (`EnforceChangesConfig`, a `JobDeliverable`) | Plain string (`JobDeliverable.toWire()`) | Non-null |
 | `dedupMode` | `deduplicationMode` | Plain string | Non-null |
 | `bypassAgentPermissionPrompts` | `bypassAgentPermissionPrompts` | Plain boolean (`true`) | Only when true |
 
@@ -1124,6 +1132,7 @@ The `ProcessBuilder` sets these environment variables on the Claude Code process
 | `AR_CONTROLLER_URL` | `extractControllerBaseUrl(wsUrl)` | The scheme+authority portion of `AR_WORKSTREAM_URL`. Read by ar-secrets to reach `/api/secrets/*`. |
 | `AR_WORKSTREAM_ID` | `extractWorkstreamId(wsUrl)` | The workstream identifier embedded in `AR_WORKSTREAM_URL`. Sent as the `workstream_id` query parameter on secret API calls. |
 | `AR_MANAGER_TOKEN` | `arManagerToken` | The `armt_tmp_*` bearer token issued at job dispatch. Reused by ar-secrets as the bearer on its controller calls. |
+| `AR_DEPENDENT_REPO_<NAME>` | `McpConfigBuilder.dependentCheckoutVariables()` | One per dependent repository the job prepared: the path of its checkout beside the working directory. `<NAME>` is the checkout's directory name (`WorkspaceResolver.extractRepoName`) in upper case with every other character replaced by `_`, e.g. `AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON`. A `.mcp.json` server source refers to it to name a server that ships in the dependent repository. Set only when the job has dependent repositories, and not set for a name two different checkouts would share (a warning names them). |
 
 ### Process Configuration
 

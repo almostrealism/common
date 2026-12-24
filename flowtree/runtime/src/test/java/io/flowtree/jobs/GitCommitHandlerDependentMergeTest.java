@@ -778,33 +778,8 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     @Test(timeout = 120000)
     public void primaryResolutionGrantDoesNotAcceptDependentPath()
             throws IOException, InterruptedException {
-        // notes.log matches an excluded pattern, so the guardrails reject the
-        // agent's resolution and only an owner grant could commit it.
-        git(depPublisher, "pull", "-q", "origin", "master");
-        Files.writeString(depPublisher.resolve("notes.log"), "seed\n", StandardCharsets.UTF_8);
-        git(depPublisher, "add", "notes.log");
-        git(depPublisher, "commit", "-q", "-m", "track notes");
-        git(depPublisher, "push", "-q", "origin", "master");
-
-        git(depClone, "fetch", "-q", "origin");
-        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
-        Files.writeString(depClone.resolve("notes.log"), "branch side\n", StandardCharsets.UTF_8);
-        git(depClone, "commit", "-q", "-am", "branch edits notes");
-        git(depClone, "push", "-q", "origin", TARGET);
-
-        Files.writeString(depPublisher.resolve("notes.log"), "base side\n", StandardCharsets.UTF_8);
-        git(depPublisher, "commit", "-q", "-am", "base edits notes");
-        git(depPublisher, "push", "-q", "origin", "master");
-
-        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
-        setup.prepareDependentReposBranches();
-        Assert.assertTrue("the setup must leave the merge in progress",
-                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        GitRepositorySetup setup = conflictOnExcludedDependentFile();
         String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
-
-        Files.writeString(depClone.resolve("notes.log"), "resolved by the agent\n",
-                StandardCharsets.UTF_8);
-        git(depClone, "add", "notes.log");
 
         CodingAgentJob job = job();
         job.operatorGrants().setAcceptedMergeResolutions(List.of("notes.log"), "signature");
@@ -833,6 +808,79 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     /**
+     * An owner's grant that names the dependent path qualified by the dependent
+     * checkout's directory, {@code <repository>:<path>}, accepts the agent's
+     * resolution there exactly as a plain path does in the primary repository:
+     * the guardrail-rejected resolution is committed, the merge is published so
+     * the dependent branch is not left behind its base, and the commit's
+     * {@code Merge-Resolution-Accepted} trailer names the qualified path.
+     */
+    @Test(timeout = 120000)
+    public void qualifiedResolutionGrantAcceptsDependentPath()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = conflictOnExcludedDependentFile();
+        String granted = depClone.getFileName() + ":notes.log";
+
+        CodingAgentJob job = job();
+        job.operatorGrants().setAcceptedMergeResolutions(List.of(granted), "signature");
+
+        GitCommitHandler handler = new GitCommitHandler(job);
+        handler.handleDependentRepos(setup);
+
+        Assert.assertEquals("the accepted resolution must be published",
+                1, handler.getDependentRepoPushes().size());
+        Assert.assertFalse("the merge must be committed",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        Assert.assertEquals("origin must carry the agent's resolution",
+                git(depClone, "rev-parse", "HEAD").trim(), git(depBare, "rev-parse", TARGET).trim());
+        Assert.assertEquals("the agent's resolution must be what was committed",
+                "resolved by the agent\n", git(depClone, "show", "HEAD:notes.log"));
+        git(depClone, "merge-base", "--is-ancestor", "origin/master", "HEAD");
+        String message = git(depClone, "log", "-1", "--format=%B");
+        Assert.assertTrue("the trailer must name the repository-qualified path: " + message,
+                message.contains("Merge-Resolution-Accepted:")
+                        && message.contains("paths=" + granted));
+    }
+
+    /**
+     * Leaves {@link #depClone} mid-merge of the base into {@link #TARGET} with a
+     * conflict on {@code notes.log}, a path the staging guardrails exclude, and
+     * the agent's resolution of it staged, so only an owner grant can commit it.
+     *
+     * @return the setup that started the merge
+     * @throws IOException if a file cannot be written
+     * @throws InterruptedException if a git command is interrupted
+     */
+    private GitRepositorySetup conflictOnExcludedDependentFile()
+            throws IOException, InterruptedException {
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.writeString(depPublisher.resolve("notes.log"), "seed\n", StandardCharsets.UTF_8);
+        git(depPublisher, "add", "notes.log");
+        git(depPublisher, "commit", "-q", "-m", "track notes");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        git(depClone, "fetch", "-q", "origin");
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve("notes.log"), "branch side\n", StandardCharsets.UTF_8);
+        git(depClone, "commit", "-q", "-am", "branch edits notes");
+        git(depClone, "push", "-q", "origin", TARGET);
+
+        Files.writeString(depPublisher.resolve("notes.log"), "base side\n", StandardCharsets.UTF_8);
+        git(depPublisher, "commit", "-q", "-am", "base edits notes");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertTrue("the setup must leave the merge in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+
+        Files.writeString(depClone.resolve("notes.log"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "notes.log");
+        return setup;
+    }
+
+    /**
      * A dependent branch the setup reset fresh from the base (its pull request had
      * merged) and the agent then left unchanged publishes nothing: there is no
      * base-synchronization merge to carry, and pushing the bare reset would
@@ -841,12 +889,16 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     @Test(timeout = 120000)
     public void staleBranchResetFreshWithNoChangePushesNothing()
             throws IOException, InterruptedException {
-        // A divergent branch exists on origin, and the base has advanced past it.
+        // A branch exists on origin, merged into the base, which has advanced past it.
         pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        git(depPublisher, "fetch", "-q", "origin");
+        git(depPublisher, "pull", "-q", "origin", "master");
+        git(depPublisher, "merge", "-q", "--no-ff", "origin/" + TARGET);
+        git(depPublisher, "push", "-q", "origin", "master");
         advanceDependentMaster("from-base.txt", "base advanced\n");
         String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
 
-        // Its pull request merged, so the setup resets the branch to origin/master.
+        // Its pull request merged, so the setup fast-forwards the branch to origin/master.
         GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.MERGED);
         setup.prepareDependentReposBranches();
         Assert.assertEquals("the stale branch must be reset fresh to origin/master",
@@ -985,6 +1037,53 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
         Assert.assertEquals("origin must advance to the local HEAD",
                 git(depClone, "rev-parse", "HEAD").trim(), git(depBare, "rev-parse", TARGET).trim());
         git(depBare, "merge-base", "--is-ancestor", "master", TARGET);
+        Assert.assertTrue("the agent's change on top of the sync is its own work in that repository",
+                handler.hasCommittedIn(depClone.toString()));
+    }
+
+    /**
+     * A clean base sync the setup made, published while the agent changed
+     * nothing, is a commit ({@link GitCommitHandler#hasAnyCommit()}) but not
+     * the agent's work in that repository: {@link GitCommitHandler#hasCommittedIn}
+     * stays false, so review threads on the repository's pull request are not
+     * exempted from the completion gate by harness bookkeeping alone.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncWithNoAgentChangeIsNotTheAgentsWork()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("the published base sync is still a commit", handler.hasAnyCommit());
+        Assert.assertEquals("the base sync is still published",
+                1, handler.getDependentRepoPushes().size());
+        Assert.assertFalse("a harness-made base sync is not the agent's work in the repository",
+                handler.hasCommittedIn(depClone.toString()));
+    }
+
+    /**
+     * A conflicting base merge the agent resolves is the agent's work in that
+     * repository, so {@link GitCommitHandler#hasCommittedIn} reports it.
+     */
+    @Test(timeout = 120000)
+    public void resolvedConflictIsTheAgentsWork()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("the agent's conflict resolution is its own work in the repository",
+                handler.hasCommittedIn(depClone.toString()));
     }
 
     // ==================== Fixture helpers ====================

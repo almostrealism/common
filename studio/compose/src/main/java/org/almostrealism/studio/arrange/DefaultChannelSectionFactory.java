@@ -36,7 +36,6 @@ import org.almostrealism.io.Console;
 import org.almostrealism.time.Frequency;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.function.DoubleSupplier;
 import java.util.function.IntPredicate;
@@ -60,9 +59,6 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 	/** Maximum frequency rise value for the low-pass filter envelope, in Hz. */
 	public static double MAX_FILTER_RISE = 18000;
 
-	/** Candidate sample-repeat durations in beats. */
-	public static final double[] repeatChoices = new double[] { 8, 16, 32 };
-
 	/** Time cell driving the clock used by wave cells and envelope computations. */
 	private TimeCell clock;
 
@@ -81,7 +77,7 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 	/** Per-channel low-pass filter exponent gene values. */
 	private final Chromosome<PackedCollection> lowPassFilterExp;
 
-	/** Per-channel sample repeat duration genes (chosen from {@link #repeatChoices}). */
+	/** Per-channel sample repeat duration genes (chosen from repeats of 8, 16 or 32 beats). */
 	private final Chromosome<PackedCollection> simpleDuration;
 
 	/** Per-channel repeat speed-up duration genes. */
@@ -168,8 +164,7 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			return g;
 		}).collect(Collectors.toList()));
 
-		PackedCollection repeat = PackedCollection.of(
-				Arrays.stream(repeatChoices).map(this::factorForRepeat).toArray());
+		PackedCollection repeat = factorForRepeat(cp(pack(8.0, 16.0, 32.0))).evaluate();
 
 		this.simpleDuration = chromosome(IntStream.range(0, channels)
 				.mapToObj(i -> chromosome.addChoiceGene(repeat,1))

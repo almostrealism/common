@@ -89,7 +89,7 @@ import java.util.stream.Collectors;
  * <pre>{@code
  * // Matrix element-wise power
  * PackedCollection matrix = new PackedCollection(shape(2, 3));
- * matrix.fill(pos -> pos[0] + pos[1] + 1.0);  // [[1,2,3], [2,3,4]]
+ * matrix.fill(1.0, 2.0, 3.0, 2.0, 3.0, 4.0);  // [[1,2,3], [2,3,4]]
  * 
  * CollectionExponentComputation<PackedCollection> matrixPower =
  *     new CollectionExponentComputation<>(shape(2, 3), p(matrix), c(2.0));

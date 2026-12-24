@@ -16,6 +16,7 @@
 
 package org.almostrealism.bioscience.connectome;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
@@ -26,12 +27,18 @@ import org.almostrealism.ml.StateDictionary;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -60,6 +67,15 @@ import java.util.stream.IntStream;
  * only the {@code E} stored entries, so {@code matmul(cp(getWeights()), spikes)} is the summed
  * signed synapse count arriving at every neuron, computed as a sparse product. A model scales it
  * by its weight per synapse.</p>
+ *
+ * <p>A shuffled control written by {@code connectome_csr.py --shuffle} has the same form, with
+ * its mode and seed recorded under {@code shuffle} in {@code connectome.json}. A {@code degree}
+ * shuffle keeps every entry equal to its presynaptic neuron's sign times a synapse count. A
+ * {@code weights} shuffle permutes the signed entries across the edges (the control of Shiu et
+ * al.), so an entry carries the sign of the weight it received and may disagree with
+ * {@link #getSigns()}, which still holds each neuron's transmitter sign. The dynamics read only
+ * the stored entries; code that relies on the entries agreeing with the signs must not be given
+ * a {@code weights} shuffle.</p>
  *
  * <p>This type knows the file layout and nothing about dynamics. It owns the loaded tensors and
  * the index collections of the ordering, and releases them in {@link #destroy()}.</p>
@@ -105,17 +121,22 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	/** The sign of each neuron, {@code [N]}. */
 	private final PackedCollection signs;
 
+	/** The SHA-256 digest of the loaded {@value #TENSORS_FILE}, in hexadecimal. */
+	private final String checksum;
+
 	/**
 	 * Creates a connectome over loaded tensors and the neuron table, checking that they agree.
 	 *
 	 * @param tensors     the loaded tensors, owned from now on
 	 * @param bodyIds     the body id of each neuron in index order
 	 * @param annotations the type, superclass, class, transmitter and side of each neuron in index order
+	 * @param checksum    the SHA-256 digest of the tensors file the tensors were loaded from
 	 * @throws IllegalArgumentException if a tensor is missing, the compressed rows are invalid, the
 	 *                                  shapes disagree with the number of neurons, or a body id is
 	 *                                  listed twice
 	 */
-	protected NeuronConnectome(StateDictionary tensors, long[] bodyIds, List<String[]> annotations) {
+	protected NeuronConnectome(StateDictionary tensors, long[] bodyIds, List<String[]> annotations,
+							   String checksum) {
 		int n = bodyIds.length;
 		if (annotations.size() != n) {
 			throw new IllegalArgumentException("There are " + n + " body ids but "
@@ -135,6 +156,7 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		}
 
 		this.tensors = tensors;
+		this.checksum = checksum;
 		this.bodyIds = bodyIds;
 		this.annotations = Collections.unmodifiableList(annotations);
 
@@ -185,14 +207,46 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 			annotations.add(annotation);
 		}
 
+		String checksum = sha256(new File(directory, TENSORS_FILE));
 		StateDictionary tensors = new StateDictionary(directory.getPath());
 		try {
-			return new NeuronConnectome(tensors, bodyIds, annotations);
+			return new NeuronConnectome(tensors, bodyIds, annotations, checksum);
 		} catch (RuntimeException e) {
 			tensors.destroy();
 			throw e;
 		}
 	}
+
+	/**
+	 * Returns the SHA-256 digest of a file in hexadecimal, the form {@code sha256sum} prints and the
+	 * conversion script writes into {@code SHA256SUMS}.
+	 *
+	 * @param file the file
+	 * @return the digest
+	 * @throws IOException if the file cannot be read
+	 */
+	private static String sha256(File file) throws IOException {
+		MessageDigest digest;
+		try {
+			digest = MessageDigest.getInstance("SHA-256");
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 is not available", e);
+		}
+
+		try (InputStream in = new DigestInputStream(Files.newInputStream(file.toPath()), digest)) {
+			in.transferTo(OutputStream.nullOutputStream());
+		}
+
+		return HexFormat.of().formatHex(digest.digest());
+	}
+
+	/**
+	 * Returns the SHA-256 digest of the {@value #TENSORS_FILE} this connectome was loaded from, in
+	 * hexadecimal, which identifies the connectome in anything derived from it.
+	 *
+	 * @return the digest
+	 */
+	public String getChecksum() { return checksum; }
 
 	/** Returns the number of neurons. */
 	public int getNeuronCount() { return bodyIds.length; }
@@ -202,7 +256,8 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 
 	/**
 	 * Returns the signed weight matrix, {@code [N, N]}, row = postsynaptic neuron, column =
-	 * presynaptic neuron, each entry the presynaptic sign times the synapse count. Its shape
+	 * presynaptic neuron, each entry the presynaptic sign times the synapse count (except in a
+	 * {@code weights} shuffle, whose entries are permuted across the edges). Its shape
 	 * carries the compressed-sparse-row ordering, so a product with it is a sparse product.
 	 *
 	 * @return the weight matrix, owned by this connectome
@@ -339,6 +394,33 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		return add(selections);
 	}
 
+	/**
+	 * Returns the averaging matrix of groups of neurons, {@code [G, N]}: row {@code g} holds
+	 * {@code 1 / |group g|} at each neuron of group {@code g} and 0 elsewhere. Its product with a
+	 * per-neuron vector, {@code matmul(groupAverages(groups), rates)}, is the mean of that vector
+	 * over each group, computed on the device, as a readout of populations (motor-neuron pools, cell
+	 * types) from a simulation's per-neuron rates. Each row is the group's {@link #mask(int...)}
+	 * scaled by the reciprocal of its size. Groups may overlap.
+	 *
+	 * @param groups the groups, each of distinct neuron indices
+	 * @return a producer of the matrix
+	 * @throws IllegalArgumentException if no group is given, a group is empty, an index is outside
+	 *                                  the connectome, or a group lists an index twice
+	 */
+	public CollectionProducer groupAverages(int[]... groups) {
+		if (groups.length == 0) {
+			throw new IllegalArgumentException("Averages are taken over at least one group");
+		}
+
+		int n = bodyIds.length;
+		List<Producer<PackedCollection>> rows = new ArrayList<>();
+		for (int[] group : groups) {
+			rows.add(mask(group).multiply(c(1.0 / group.length)).reshape(shape(1, n)));
+		}
+
+		return concat(shape(groups.length, n), rows.toArray(new Producer[0]));
+	}
+
 	/** Releases the loaded tensors and the index collections of the ordering. */
 	@Override
 	public void destroy() {
@@ -346,6 +428,6 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		releases.add(tensors::destroy);
 		releases.add(ordering.getRowOffsets()::destroy);
 		releases.add(ordering.getColumns()::destroy);
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 }

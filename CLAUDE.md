@@ -299,7 +299,8 @@ incomplete evidence. Every rule below maps to a real, documented mistake.
 ## Rule 4: READ .github/CLAUDE.md BEFORE TOUCHING CI
 
 `.github/CLAUDE.md` is the authoritative reference for the CI pipeline and module
-dependency graph. **Read it before opening `analysis.yaml`.**
+dependency graph. **Read it before opening `analysis.yaml`**, then the document under
+`docs/ci/` that it names for the jobs or workflows you are changing.
 
 ## Rule 5: VERIFY DEPENDENCY DIRECTION EXPLICITLY
 
@@ -407,7 +408,8 @@ If the agent believes a new module is needed, it must document the requirement i
 
 Never run `git commit` yourself; the `block-git-commit` hook refuses it. Stage changes with
 `git add`, write the message to `commit.txt` at the top of the working tree, and call
-`mcp__ar-commit__commit` (pass `repo_path` when working in another worktree) when the developer
+`mcp__ar-commit__commit` (never with a `repo_path` in another worktree: all work stays in the
+session's own working tree, see `block-job-worktree.sh`) when the developer
 has asked for a commit. It refuses the commit when the message attributes authorship or carries
 a private link, temporary identifier or private product name, when the staged lines carry a
 temporary identifier or private product name, or when the branch is a default or detached one;
@@ -812,5 +814,6 @@ Some jobs are submitted with test-file protection on (`protectTestFiles`): the o
 - **[Quick Reference](docs/QUICK_REFERENCE.md)** — Condensed API cheatsheet
 - **[llms.txt](llms.txt)** — Documentation index
 - **[CI Pipeline Guide](.github/CLAUDE.md)** — Dependency graph, layer-gating logic, rules for modifying CI ← READ THIS BEFORE TOUCHING analysis.yaml
+- **[CI Reference](docs/ci/)** — Per-job and per-workflow detail, indexed by the CI Pipeline Guide
 - **[CI Pipeline](.github/workflows/analysis.yaml)** — Build and test workflow
 - **Module guidelines**: [ML](./engine/ml/claude.md), [Graph](./domain/graph/README.md), [Collect](./base/collect/README.md)

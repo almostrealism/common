@@ -40,8 +40,8 @@ untouched. Single-argument `setMem(v)` writes element 0 only; on a size-1 buffer
 `fill(v)` coincide.
 
 The per-element host-compute overloads `fill(DoubleSupplier)` and
-`fill(Function<int[], Double>)` still exist on `PackedCollection` but are scheduled for
-removal; do not add new callers.
+`fill(Function<int[], Double>)` have been removed from `PackedCollection`. A value derived
+from a position is computed on the device from an index ramp (see below).
 
 ## What a correct site looks like
 
@@ -70,9 +70,10 @@ Before migrating a site, classify it:
 
 ### Index-derived fills: read the shape
 
-`pos[0]` in a `fill(pos -> ...)` lambda is the *outermost axis*, not the flat index. A fill
-of `pos -> 1.0 + pos[0]` on `shape(1, size)` is uniformly `1.0`, and
-`pos -> (pos[0] + 1) * 0.1` on `shape(4, 3)` is a per-row constant. Only genuinely 1-D
+When migrating an old position-function fill, remember that `pos[0]` in a `pos -> ...`
+lambda was the *outermost axis*, not the flat index. A fill of `pos -> 1.0 + pos[0]` on
+`shape(1, size)` was uniformly `1.0`, and `pos -> (pos[0] + 1) * 0.1` on `shape(4, 3)` a
+per-row constant. Only genuinely 1-D
 receivers convert directly to a flat `integers(0, N)` ramp. A value that varies along one
 axis and repeats along another is `repeat(...)` over the ramp for that axis; a value derived
 from a position within a shape is `index(...)` (`IndexOfPositionComputation`).

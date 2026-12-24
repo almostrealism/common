@@ -28,9 +28,14 @@ import org.apache.commons.codec.digest.DigestUtils;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.Collection;
+import java.util.Map;
 
 /**
  * Behavioral tests for {@link FileWaveDataProvider}'s lazily loaded header
@@ -57,10 +62,24 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	 * @throws IOException if the file cannot be written
 	 */
 	private File writeWav(int channels, int frames) throws IOException {
+		return writeWav(channels, frames, SAMPLE_RATE);
+	}
+
+	/**
+	 * Writes a silent signed-16-bit WAV fixture at the given sample rate to a
+	 * temporary file.
+	 *
+	 * @param channels   number of channels to write
+	 * @param frames     number of frames to write
+	 * @param sampleRate sample rate to declare in the header
+	 * @return the temporary file, scheduled for deletion on JVM exit
+	 * @throws IOException if the file cannot be written
+	 */
+	private File writeWav(int channels, int frames, long sampleRate) throws IOException {
 		File file = File.createTempFile("ar-filewaveprovider-test", ".wav");
 		file.deleteOnExit();
 
-		try (WavFile wav = WavFile.newWavFile(file, channels, frames, 16, SAMPLE_RATE)) {
+		try (WavFile wav = WavFile.newWavFile(file, channels, frames, 16, sampleRate)) {
 			wav.writeFrames(new double[channels][frames]);
 		}
 
@@ -252,6 +271,42 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link FileWaveDataProvider#computeIdentifier(File)} hashes the file's current
+	 * bytes with the same algorithm as {@link FileWaveDataProvider#getIdentifier()},
+	 * but never reads or fills the per-path cache: after the path is rewritten, the
+	 * cached identifier is unchanged while the computed one follows the new bytes.
+	 * A null or unreadable file has no identifier.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void computeIdentifierBypassesTheCache() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-compute", ".wav");
+		file.deleteOnExit();
+		Files.write(file.toPath(), "first content".getBytes(StandardCharsets.UTF_8));
+
+		String cached = new FileWaveDataProvider(file).getIdentifier();
+		Assert.assertEquals("the computed identifier matches the cached one for unchanged bytes",
+				cached, FileWaveDataProvider.computeIdentifier(file));
+
+		Files.write(file.toPath(), "second content".getBytes(StandardCharsets.UTF_8));
+		String expected;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			expected = DigestUtils.md5Hex(in);
+		}
+
+		Assert.assertEquals("the computed identifier reflects the current bytes",
+				expected, FileWaveDataProvider.computeIdentifier(file));
+		Assert.assertEquals("computing does not refresh the cached identifier",
+				cached, new FileWaveDataProvider(file).getIdentifier());
+
+		Assert.assertNull("a null file has no identifier", FileWaveDataProvider.computeIdentifier(null));
+		Assert.assertNull("a missing file has no identifier",
+				FileWaveDataProvider.computeIdentifier(new File(file.getPath() + ".missing")));
+		FileWaveDataProvider.forget(file.getPath());
+	}
+
+	/**
 	 * {@link FileWaveDataProvider#forget(String)} clears both path-keyed caches. A
 	 * path that failed to read stays unreadable after a valid WAV is written there,
 	 * and its old identifier persists, until the path is forgotten; after that a new
@@ -295,6 +350,237 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 		Assert.assertEquals(44100, fresh.getSampleRate());
 		Assert.assertNotEquals(malformedId, expected);
 		Assert.assertEquals("a forgotten path is hashed again", expected, fresh.getIdentifier());
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#forget(String)} evicts the decoded samples cached
+	 * for a path, so a provider that already decoded the file before it was
+	 * rewritten in place decodes the new bytes rather than reusing the old samples.
+	 * The provider is created before the rewrite on purpose: a provider created
+	 * afterwards evicts the cache in its constructor and would not show the defect.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetEvictsDecodedSamples() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetdecoded", ".wav");
+		file.deleteOnExit();
+		Files.copy(writeWav(1, 50).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+
+		FileWaveDataProvider provider = new FileWaveDataProvider(file);
+		WaveData before = provider.get();
+		Assert.assertEquals(1, before.getChannelCount());
+		Assert.assertEquals(50, before.getFrameCount());
+
+		Files.copy(writeWav(2, 80).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		Assert.assertSame("the decoded samples outlive the rewrite until forgotten",
+				before, provider.get());
+
+		FileWaveDataProvider.forget(file.getPath());
+
+		WaveData after = provider.get();
+		Assert.assertNotSame("a forgotten path is decoded again", before, after);
+		Assert.assertEquals(2, after.getChannelCount());
+		Assert.assertEquals(80, after.getFrameCount());
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#forget(String)} invalidates a provider's header
+	 * together with its decoded samples. A provider that read both before its file
+	 * was rewritten with a different channel count, sample rate and length reports
+	 * the new metadata after the path is forgotten, consistent with what
+	 * {@link FileWaveDataProvider#get()} then decodes, rather than pairing the old
+	 * header with the new samples.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetInvalidatesHeaderWithDecodedSamples() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetheader", ".wav");
+		file.deleteOnExit();
+		Files.copy(writeWav(1, 50, 44100).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+
+		FileWaveDataProvider provider = new FileWaveDataProvider(file);
+		Assert.assertEquals(1, provider.getChannelCount());
+		Assert.assertEquals(44100, provider.getSampleRate());
+		Assert.assertEquals(50L, provider.getCountLong());
+		Assert.assertEquals(1, provider.get().getChannelCount());
+
+		Files.copy(writeWav(2, 96, 48000).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		FileWaveDataProvider.forgetFile(file);
+
+		WaveData after = provider.get();
+		Assert.assertEquals(2, after.getChannelCount());
+		Assert.assertEquals(96, after.getFrameCount());
+		Assert.assertEquals(48000, after.getSampleRate());
+
+		Assert.assertEquals("channel count agrees with the decoded samples",
+				after.getChannelCount(), provider.getChannelCount());
+		Assert.assertEquals("sample rate agrees with the decoded samples",
+				after.getSampleRate(), provider.getSampleRate());
+		Assert.assertEquals("frame count agrees with the decoded samples",
+				(long) after.getFrameCount(), provider.getCountLong());
+		Assert.assertEquals("duration reflects the rewritten file",
+				96.0 / 48000.0, provider.getDuration(), 1e-9);
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#forgetFile(File)} forgets a file under both the
+	 * path it was given as and its absolute path, so a file rewritten in place is
+	 * hashed again whichever form a later provider is created with. The file is
+	 * reached through a relative path so the two forms differ. A null file is
+	 * ignored.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetFileClearsBothPathForms() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetfile", ".wav",
+				new File(System.getProperty("user.dir")));
+		file.deleteOnExit();
+		File relative = new File(file.getName());
+		Assert.assertNotEquals("the fixture must have two path forms",
+				relative.getPath(), relative.getAbsolutePath());
+
+		Files.copy(writeWav(1, 50).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		String oldId = new FileWaveDataProvider(relative).getIdentifier();
+		Assert.assertEquals(oldId, new FileWaveDataProvider(relative.getAbsolutePath()).getIdentifier());
+
+		Files.copy(writeWav(2, 80).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		String newId;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			newId = DigestUtils.md5Hex(in);
+		}
+		Assert.assertNotEquals(oldId, newId);
+
+		FileWaveDataProvider.forgetFile(null);
+		FileWaveDataProvider.forgetFile(relative);
+
+		Assert.assertEquals("the given path form is hashed again",
+				newId, new FileWaveDataProvider(relative).getIdentifier());
+		Assert.assertEquals("the absolute path form is hashed again",
+				newId, new FileWaveDataProvider(relative.getAbsolutePath()).getIdentifier());
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#forget(String)} retains nothing per forgotten
+	 * path: forgetting 10,000 distinct paths leaves every static map and
+	 * collection {@link FileWaveDataProvider} declares no larger than before, and
+	 * none of them holds any of the forgotten paths. A per-path record of forgets
+	 * would grow by one entry per path for the life of the JVM.
+	 *
+	 * @throws IllegalAccessException if a static field cannot be read
+	 */
+	@Test(timeout = 60000)
+	public void forgetRetainsNothingPerPath() throws IllegalAccessException {
+		String prefix = "ar-filewaveprovider-forget-bounded-" + System.nanoTime() + "-";
+		int before = retainedStaticEntries();
+
+		for (int i = 0; i < 10_000; i++) {
+			FileWaveDataProvider.forget(prefix + i);
+		}
+
+		Assert.assertTrue("forgetting distinct paths must not grow retained state",
+				retainedStaticEntries() <= before);
+
+		for (Field field : FileWaveDataProvider.class.getDeclaredFields()) {
+			if (!Modifier.isStatic(field.getModifiers())) continue;
+			field.setAccessible(true);
+			Object value = field.get(null);
+			Collection<?> entries = value instanceof Map ? ((Map<?, ?>) value).keySet()
+					: value instanceof Collection ? (Collection<?>) value : null;
+			if (entries == null) continue;
+			synchronized (entries) {
+				for (Object entry : entries) {
+					Assert.assertFalse(field.getName() + " retains a forgotten path",
+							String.valueOf(entry).startsWith(prefix));
+				}
+			}
+		}
+	}
+
+	/**
+	 * Counts the entries held by every static map and collection
+	 * {@link FileWaveDataProvider} declares.
+	 *
+	 * @return the total number of entries
+	 * @throws IllegalAccessException if a static field cannot be read
+	 */
+	private static int retainedStaticEntries() throws IllegalAccessException {
+		int total = 0;
+		for (Field field : FileWaveDataProvider.class.getDeclaredFields()) {
+			if (!Modifier.isStatic(field.getModifiers())) continue;
+			field.setAccessible(true);
+			Object value = field.get(null);
+			if (value instanceof Map) total += ((Map<?, ?>) value).size();
+			else if (value instanceof Collection) total += ((Collection<?>) value).size();
+		}
+		return total;
+	}
+
+	/**
+	 * A {@link FileWaveDataProvider#forget(String)} that lands after a provider
+	 * has probed its header but before it publishes it leaves the published header
+	 * stale: the next metadata call probes the file again and reports the rewritten
+	 * file's metadata. The race is reproduced deterministically by rewriting and
+	 * forgetting the file from {@link FileWaveDataProvider#headerProbed()} on the
+	 * first probe only.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetBetweenProbeAndPublishForcesReread() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetrace", ".wav");
+		file.deleteOnExit();
+		Files.copy(writeWav(1, 50, 44100).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		File rewrite = writeWav(2, 96, 48000);
+
+		ProbeHookProvider provider = new ProbeHookProvider(file, () -> {
+			try {
+				Files.copy(rewrite.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+			FileWaveDataProvider.forgetFile(file);
+		});
+
+		Assert.assertEquals("the racing call returns what it probed", 1, provider.getChannelCount());
+		Assert.assertEquals(1, provider.probes);
+
+		Assert.assertEquals("the next call reads the header again", 2, provider.getChannelCount());
+		Assert.assertEquals(2, provider.probes);
+		Assert.assertEquals(48000, provider.getSampleRate());
+		Assert.assertEquals(96L, provider.getCountLong());
+		Assert.assertEquals("no further forget, so the header stays cached", 2, provider.probes);
+	}
+
+	/**
+	 * Counts header probes and runs an action from the first one, between the
+	 * probe and the publish of its result.
+	 */
+	private static class ProbeHookProvider extends FileWaveDataProvider {
+		/** The action to run from the first probe only. */
+		private final Runnable onFirstProbe;
+
+		/** How many times the header has been probed. */
+		int probes;
+
+		/**
+		 * Creates a provider for the given file.
+		 *
+		 * @param file         the file to wrap
+		 * @param onFirstProbe the action to run between the first probe and its publish
+		 */
+		ProbeHookProvider(File file, Runnable onFirstProbe) {
+			super(file);
+			this.onFirstProbe = onFirstProbe;
+		}
+
+		/** Counts the probe and, on the first one, runs the action. */
+		@Override
+		protected void headerProbed() {
+			if (++probes == 1) onFirstProbe.run();
+		}
 	}
 
 	/**

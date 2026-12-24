@@ -9,11 +9,11 @@ cd "$(dirname "$0")/../.."
 # directory and touches nothing else.
 FLOWTREE_HOST_DIR="${FLOWTREE_HOST_DIR:-/Users/Shared/flowtree}"
 SECRETS_DIR="${SECRETS_DIR:-${FLOWTREE_HOST_DIR}/secrets}"
-# The agent pool's configuration file. It is gitignored, so a fresh checkout
-# (a CI runner workspace, for instance) never contains it — an unattended
-# caller must point FLOWTREE_AGENT_ENV at a copy that lives outside the
-# working tree, conventionally under ${SECRETS_DIR}.
-AGENT_ENV="${FLOWTREE_AGENT_ENV:-flowtree/runtime/agent/.env}"
+# The agent env file --with-llm records its OPENCODE_* settings in. Container
+# Nodes forward settings only from the host Server's own environment, so the
+# default is the file the macOS and Linux installers configure that Server to
+# load (FLOWTREE_AGENT_HOME/agent.env, as in agent/*/install.sh).
+AGENT_ENV="${FLOWTREE_AGENT_ENV:-${FLOWTREE_AGENT_HOME:-${HOME}/flowtree-agent}/agent.env}"
 
 # The controller stack's operator settings file. The compose project's own
 # env file (COMPOSE_ENV_FILE below) is gitignored, and a deploy runs from a
@@ -36,8 +36,9 @@ usage() {
 Usage: flowtree/runtime/rebuild.sh [services...] [--agents] [--with-llm]
 
   No args        Rebuild all controller-stack containers
-  --agents       Also rebuild and restart the agent pool
-  --agents-only  Rebuild only the agent pool (skip controller stack)
+  --agents       Also build the per-job agent worker image and retire any
+                 Server-in-a-container agent pool still running here
+  --agents-only  Only the --agents work (skip controller stack)
   --cache        Allow Docker to reuse cached build layers (omit --no-cache).
                  Use this to sidestep transient apt/GPG signature errors from
                  ports.ubuntu.com when a previously cached layer is usable.
@@ -54,6 +55,23 @@ Usage: flowtree/runtime/rebuild.sh [services...] [--agents] [--with-llm]
                  rehearsal never retags the images a live stack runs. CI runs
                  this on every pull request and every push to master, and the
                  deploy workflow refuses a commit whose rehearsal did not pass.
+  --publish=PREFIX
+                 After a rehearsal passed, push the rehearsal's controller-stack
+                 images to PREFIX-<service>:<commit> and write the image
+                 manifest (IMAGE_MANIFEST, default
+                 flowtree/runtime/target/rehearsed-images.manifest): the line
+                 "commit <sha>", then "<service> <repository>@sha256:<digest>"
+                 for each of PREFLIGHT_SERVICES. Builds, starts and stops
+                 nothing. CI runs it in master's push run, after the rehearsal.
+  --images=FILE  Deploy the images an image manifest names instead of building
+                 any: no Maven build and no docker build. Every image is pulled
+                 by its digest and must carry exactly that digest before
+                 anything running is touched; then the same preflight, swap and
+                 rollback as a build deploy run. The containers that come up
+                 must run those images. On success FILE is recorded as
+                 ${FLOWTREE_HOST_DIR}/deploy/current.manifest, and the manifest
+                 it replaced as previous.manifest. Deploys the whole controller
+                 stack, so it takes no service names.
   service names  Rebuild specific controller-stack services
 
 Examples:
@@ -62,15 +80,18 @@ Examples:
   flowtree/runtime/rebuild.sh --agents-only          # agents only
   flowtree/runtime/rebuild.sh --agents --with-llm    # full stack + agents + local LLM
   flowtree/runtime/rebuild.sh flowtree-controller    # just the controller service
+  flowtree/runtime/rebuild.sh --images=/Users/Shared/flowtree/deploy/previous.manifest
+                                                     # roll back to the digests deployed before
 
-Environment variables consulted by --agents / --agents-only:
-  FLOWTREE_AGENT_ENV     path to the agent .env file
-                         (default: flowtree/runtime/agent/.env). Set this when
-                         running from a checkout that does not carry the file,
-                         e.g. /Users/Shared/flowtree/secrets/agent.env.
-  FLOWTREE_ROOT_HOST     controller hostname, when not supplied by that file
-  CLAUDE_CODE_OAUTH_TOKEN
-                         agent OAuth token, when not supplied by that file
+Agents are not containers running a Server any more. Each machine runs one
+host Server (installed by flowtree/runtime/agent/macos/install.sh or
+flowtree/runtime/agent/linux/install.sh) whose docker/colima Nodes start one
+container per job from the agent image. --agents therefore needs no agent
+credentials: it builds that image on this daemon, proving it builds, and
+removes the agent-N containers an older deploy left behind. Restarting the
+host Server, and building the image into the daemons its Nodes use, is the
+host install's job.
+
 
 Every image is built before any running container is replaced. The new
 controller-stack images must then pass a preflight in an isolated compose
@@ -103,9 +124,16 @@ Environment variables consulted on every run:
                          always removed.
 
 Environment variables consulted by --with-llm:
+  FLOWTREE_AGENT_ENV     path to the agent env file the OPENCODE_* settings
+                         are written to (default: the installed host Server's
+                         ${FLOWTREE_AGENT_HOME:-~/flowtree-agent}/agent.env,
+                         which must already exist). Set it when the host
+                         Server runs as a different account than this script.
+                         Restart the host Server afterwards so its container
+                         Nodes forward the new values.
   LLM_MODEL          ollama model identifier (default: qwen3-coder:30b)
   LLM_PORT           host port the ollama server listens on (default: 11434)
-  OLLAMA_HOST_OVERRIDE   override the URL written into the agent .env
+  OLLAMA_HOST_OVERRIDE   override the URL written into the agent env file
                          (default: http://host.docker.internal:${LLM_PORT}/v1)
 EOF
   exit 0
@@ -118,12 +146,20 @@ AGENTS_ONLY=false
 WITH_LLM=false
 USE_CACHE=false
 REHEARSE=false
+IMAGES_MANIFEST=""
+PUBLISH_PREFIX=""
 SERVICES=()
 
 for arg in "$@"; do
   case "${arg}" in
     --help|-h)      usage ;;
     --rehearse)     REHEARSE=true ;;
+    --images=?*)    IMAGES_MANIFEST="${arg#--images=}" ;;
+    --publish=?*)   PUBLISH_PREFIX="${arg#--publish=}" ;;
+    --images*|--publish*)
+      echo "ERROR: ${arg} needs a value: --images=FILE or --publish=PREFIX." >&2
+      exit 1
+      ;;
     --agents)       AGENTS=true ;;
     --agents-only)  AGENTS_ONLY=true ;;
     --with-llm|--llm) WITH_LLM=true ;;
@@ -132,61 +168,182 @@ for arg in "$@"; do
   esac
 done
 
+# The controller-stack services built from this repository. fleet-db and
+# fleet-grafana run pinned public images and are never preflighted: a second
+# Postgres on the live data directory would corrupt it. These are also the
+# services an image manifest names, one line each.
+PREFLIGHT_SERVICES=(ar-memory ar-tracker flowtree-controller ar-manager)
+
+# ── Image manifests ────────────────────────────────────────────────
+#
+# A deploy ships the images the rehearsal of its commit built and
+# preflighted, identified by content digest, rather than rebuilding them: a
+# rebuild re-pulls base images and re-resolves unpinned dependencies, so what
+# it ships is not what was tested. The rehearsal in master's push run pushes
+# its images (--publish) and records them in a manifest; the deploy gate
+# (tools/ci/require_rehearsed_commit.py) fetches that manifest from the same
+# run and checks that it names the commit being deployed; --images deploys
+# it. The format, one record per line:
+#
+#   commit <40-hex commit the rehearsal built>
+#   <service> <repository>@sha256:<64-hex digest>   (one per PREFLIGHT_SERVICES)
+
+MANIFEST_COMMIT_PATTERN='^[0-9a-f]{40}$'
+MANIFEST_REPOSITORY_PATTERN='^[a-z0-9][a-z0-9._/:-]*$'
+MANIFEST_REF_PATTERN='^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$'
+
+# read_image_manifest FILE: validate FILE and load it into IMAGE_COMMIT and the
+# parallel arrays IMAGE_SERVICES/IMAGE_REFS. Refuses (exit 1) a file that is
+# not a regular readable file, lacks the commit line, names a service twice or
+# one that is not in PREFLIGHT_SERVICES, misses one, or carries a reference
+# that is not pinned by a sha256 digest.
+read_image_manifest() {
+  local file="$1" first=true service ref extra known listed
+  IMAGE_COMMIT=""
+  IMAGE_SERVICES=()
+  IMAGE_REFS=()
+  if [ ! -f "${file}" ] || [ ! -r "${file}" ]; then
+    echo "ERROR: the image manifest ${file} is not a readable file." >&2
+    exit 1
+  fi
+  while read -r service ref extra || [ -n "${service}" ]; do
+    if [ -z "${service}" ]; then
+      continue
+    fi
+    if [ "${first}" = true ]; then
+      first=false
+      if [ "${service}" != commit ] || [ -n "${extra}" ] || ! [[ "${ref}" =~ ${MANIFEST_COMMIT_PATTERN} ]]; then
+        echo "ERROR: the image manifest ${file} does not start with the commit it was built from." >&2
+        exit 1
+      fi
+      IMAGE_COMMIT="${ref}"
+      continue
+    fi
+    if [ -n "${extra}" ] || ! [[ "${ref}" =~ ${MANIFEST_REF_PATTERN} ]]; then
+      echo "ERROR: the image manifest names ${service} with a reference that is not pinned to one sha256 digest." >&2
+      exit 1
+    fi
+    known=false
+    for listed in "${PREFLIGHT_SERVICES[@]}"; do
+      [ "${listed}" != "${service}" ] || known=true
+    done
+    for listed in ${IMAGE_SERVICES[@]+"${IMAGE_SERVICES[@]}"}; do
+      if [ "${listed}" = "${service}" ]; then
+        echo "ERROR: the image manifest names ${service} twice." >&2
+        exit 1
+      fi
+    done
+    if [ "${known}" = false ]; then
+      echo "ERROR: the image manifest names ${service}, which is not a controller-stack service." >&2
+      exit 1
+    fi
+    IMAGE_SERVICES+=("${service}")
+    IMAGE_REFS+=("${ref}")
+  done < "${file}"
+  if [ -z "${IMAGE_COMMIT}" ]; then
+    echo "ERROR: the image manifest ${file} does not start with the commit it was built from." >&2
+    exit 1
+  fi
+  for service in "${PREFLIGHT_SERVICES[@]}"; do
+    if ! printf '%s\n' ${IMAGE_SERVICES[@]+"${IMAGE_SERVICES[@]}"} | grep -qx "${service}"; then
+      echo "ERROR: the image manifest names no image for ${service}." >&2
+      exit 1
+    fi
+  done
+}
+
+# repo_digest_of IMAGE REPOSITORY: the REPOSITORY@sha256:... content digest
+# IMAGE carries, or nothing.
+repo_digest_of() {
+  docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null \
+    | awk -v p="$2@sha256:" 'index($0, p) == 1 && length($0) == length(p) + 64 { print; exit }' \
+    || true
+}
+
+# publish_rehearsed_images PREFIX OUT: push the rehearsal project's images to
+# PREFIX-<service>:<commit> and write the manifest of their digests to OUT.
+publish_rehearsed_images() {
+  local prefix="$1" out="$2" project commit service repo digest tmp
+  project="${REHEARSAL_PROJECT:-flowtree-rehearsal}"
+  commit="$(git rev-parse HEAD)"
+  if ! [[ "${prefix}" =~ ${MANIFEST_REPOSITORY_PATTERN} ]]; then
+    echo "ERROR: --publish=${prefix} is not a lower-case image repository prefix." >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "${out}")"
+  tmp="${out}.tmp"
+  echo "commit ${commit}" > "${tmp}"
+  for service in "${PREFLIGHT_SERVICES[@]}"; do
+    repo="${prefix}-${service}"
+    docker tag "${project}-${service}" "${repo}:${commit}"
+    docker push "${repo}:${commit}"
+    digest="$(repo_digest_of "${repo}:${commit}" "${repo}")"
+    if [ -z "${digest}" ]; then
+      rm -f "${tmp}"
+      echo "ERROR: ${repo}:${commit} was pushed but carries no ${repo} digest." >&2
+      exit 1
+    fi
+    echo "${service} ${digest}" >> "${tmp}"
+  done
+  mv "${tmp}" "${out}"
+  echo "Published the rehearsed images of ${commit}:"
+  cat "${out}"
+}
+
+if [ -n "${PUBLISH_PREFIX}" ]; then
+  if [ -n "${IMAGES_MANIFEST}" ] || [ "${REHEARSE}" = true ] || [ ${#SERVICES[@]} -gt 0 ]; then
+    echo "ERROR: --publish runs alone, after a rehearsal has passed." >&2
+    exit 1
+  fi
+  publish_rehearsed_images "${PUBLISH_PREFIX}" \
+    "${IMAGE_MANIFEST:-flowtree/runtime/target/rehearsed-images.manifest}"
+  exit 0
+fi
+
+if [ -n "${IMAGES_MANIFEST}" ]; then
+  if [ "${REHEARSE}" = true ] || [ "${AGENTS_ONLY}" = true ] || [ ${#SERVICES[@]} -gt 0 ]; then
+    echo "ERROR: --images deploys the whole controller stack; it takes no service names" >&2
+    echo "  and cannot be combined with --rehearse or --agents-only." >&2
+    exit 1
+  fi
+  # Validated before anything is generated, pulled or started, and copied as
+  # validated: a rollback reads previous.manifest, which the record rewrites.
+  read_image_manifest "${IMAGES_MANIFEST}"
+  IMAGES_SNAPSHOT="$(mktemp)"
+  cp "${IMAGES_MANIFEST}" "${IMAGES_SNAPSHOT}"
+fi
+
+# ── Agent env file for --with-llm ──────────────────────────────────
+#
+# The defaulted AGENT_ENV is only right when this account is the one the host
+# Server runs as. Where the two are different accounts (the Colima deploy host:
+# <service-user> runs this script, <agent-user> runs the Server), the default
+# names a file no Server loads, and creating it would record the OPENCODE_*
+# settings where nothing reads them. So a defaulted path must already exist,
+# which an installed host Server's env file does; an explicit
+# FLOWTREE_AGENT_ENV is honoured as given and created if absent. Checked
+# before anything is built or started, so a wrong target changes nothing.
+if [ "${WITH_LLM}" = true ] && [ -z "${FLOWTREE_AGENT_ENV:-}" ] \
+   && [ ! -f "${AGENT_ENV}" ]; then
+  echo "ERROR: --with-llm records OPENCODE_* settings in the host Server's agent" >&2
+  echo "  env file, but ${AGENT_ENV} does not exist, so no host Server" >&2
+  echo "  installed under this account loads it. Set FLOWTREE_AGENT_ENV to the" >&2
+  echo "  env file of the account the host Server runs as (for example" >&2
+  echo "  ~<agent-user>/flowtree-agent/agent.env) and make sure this account" >&2
+  echo "  can write it, or run install.sh for this account first." >&2
+  exit 1
+fi
+
 # ── Rehearsal ──────────────────────────────────────────────────────
 #
 # A rehearsal builds and preflights exactly what a deploy would, under its own
 # compose project name: compose names the images it builds after the project,
-# so the live stack's image tags are never touched. Agent images are built but
-# never started, so the values the agent compose file needs to interpolate
-# (the two it requires, and the SSH key directory its volume list names) get
-# placeholders; none is a secret, and none reaches a running container.
+# so the live stack's image tags are never touched. The agent worker image is
+# built but never started, and its compose file interpolates nothing.
 if [ "${REHEARSE}" = true ]; then
   export COMPOSE_PROJECT_NAME="${REHEARSAL_PROJECT:-flowtree-rehearsal}"
-  export FLOWTREE_ROOT_HOST="${FLOWTREE_ROOT_HOST:-rehearsal.invalid}"
-  export CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-rehearsal-placeholder}"
-  export SSH_KEY_DIR="${SSH_KEY_DIR:-${FLOWTREE_HOST_DIR}/rehearsal-ssh}"
-  mkdir -p "${SSH_KEY_DIR}"
   echo "Rehearsal: building and preflighting under compose project ${COMPOSE_PROJECT_NAME};" \
     "nothing running will be stopped or replaced."
-fi
-
-# ── Agent configuration ────────────────────────────────────────────
-#
-# Loaded and validated BEFORE the Maven build so a pool that cannot be
-# configured fails in seconds rather than after a full build.
-
-load_agent_env() {
-  if [ -f "${AGENT_ENV}" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "${AGENT_ENV}"
-    set +a
-  fi
-}
-
-# Prompting is only possible with a terminal attached. An unattended caller
-# (the deploy workflow) has none, and a `read` against a closed stdin would
-# otherwise fail with no indication of what is actually missing. Name the key
-# and the file that should have supplied it instead.
-require_agent_config() {
-  echo "ERROR: $1 is required to rebuild the agent pool, and no terminal is"
-  echo "  attached to prompt for it. Supply it in ${AGENT_ENV}, or export it"
-  echo "  before invoking this script. $2"
-  exit 1
-}
-
-if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
-  load_agent_env
-  if [ ! -t 0 ]; then
-    if [ -z "${FLOWTREE_ROOT_HOST:-}" ]; then
-      require_agent_config FLOWTREE_ROOT_HOST \
-        "Set FLOWTREE_AGENT_ENV to an agent .env kept outside the working tree."
-    fi
-    if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-      require_agent_config CLAUDE_CODE_OAUTH_TOKEN \
-        "Generate one with: claude setup-token"
-    fi
-  fi
 fi
 
 # When --cache is set, drop --no-cache so Docker reuses existing build
@@ -454,7 +611,10 @@ fi
 
 NEEDS_BUILD=false
 
-if [ "${AGENTS_ONLY}" = true ] || [ "${AGENTS}" = true ]; then
+# An --images deploy builds nothing: its images were built by the rehearsal.
+if [ -n "${IMAGES_MANIFEST}" ]; then
+  NEEDS_BUILD=false
+elif [ "${AGENTS_ONLY}" = true ] || [ "${AGENTS}" = true ]; then
   NEEDS_BUILD=true
 elif [ ${#SERVICES[@]} -eq 0 ] || printf '%s\n' "${SERVICES[@]}" | grep -qwE "flowtree-controller|ar-manager"; then
   NEEDS_BUILD=true
@@ -502,10 +662,6 @@ AGENT_COMPOSE="flowtree/runtime/agent/docker-compose.yml"
 # Seconds `up --wait` allows every service to become healthy, for the
 # preflight, the swap and a rollback alike.
 DEPLOY_WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-6000}"
-# The controller-stack services built from this repository. fleet-db and
-# fleet-grafana run pinned public images and are never preflighted: a second
-# Postgres on the live data directory would corrupt it.
-PREFLIGHT_SERVICES=(ar-memory ar-tracker flowtree-controller ar-manager)
 # Host paths the preflight shares read-only (or, for the model cache, as a
 # download cache only). They match the mounts in ${CONTROLLER_COMPOSE}.
 HOST_FLOWTREE_DIR="${FLOWTREE_HOST_DIR}"
@@ -683,6 +839,9 @@ EOF
   # The deploy workflow checks the live stack the same way after the swap.
   if [ "${status}" -eq 0 ] && printf '%s\n' "${selected[@]}" | grep -qx ar-manager; then
     local docs
+    # The find command runs inside the container, so AR_DOCS_DIR must stay
+    # unexpanded here and be resolved by the container's shell.
+    # shellcheck disable=SC2016
     docs="$("${preflight[@]}" exec -T ar-manager sh -c \
       'find "$AR_DOCS_DIR" -name "*.md" -o -name "*.html" | wc -l' 2>/dev/null | tr -d '[:space:]' || true)"
     echo "Preflight: ${docs:-0} documentation files in the new ar-manager image"
@@ -718,7 +877,76 @@ EOF
 # the previous one. Always-fresh defaults are worth the few extra
 # seconds of cold build per deploy.
 
-if [ "${AGENTS_ONLY}" = false ]; then
+# transfer_manifest_images: pull every image of the manifest by its digest,
+# require each to carry exactly that digest, and only then give each the name
+# the compose project runs it under. A failed or partial transfer exits here,
+# before the preflight, with nothing running stopped or replaced: a running
+# container references its image by id, never by the name retagged here.
+transfer_manifest_images() {
+  local project index ref repo digest
+  project="$(compose_project "${CONTROLLER_COMPOSE}")"
+  echo "Transferring the rehearsed images of ${IMAGE_COMMIT}..."
+  for index in "${!IMAGE_REFS[@]}"; do
+    if ! docker pull "${IMAGE_REFS[${index}]}"; then
+      echo "ERROR: could not transfer ${IMAGE_REFS[${index}]}." >&2
+      echo "  Nothing running was stopped or replaced; the current stack is untouched." >&2
+      exit 1
+    fi
+  done
+  for index in "${!IMAGE_REFS[@]}"; do
+    ref="${IMAGE_REFS[${index}]}"
+    repo="${ref%@*}"
+    digest="$(repo_digest_of "${ref}" "${repo}")"
+    if [ "${digest}" != "${ref}" ]; then
+      echo "ERROR: the image transferred for ${IMAGE_SERVICES[${index}]} is not the digest the" >&2
+      echo "  rehearsal of ${IMAGE_COMMIT} recorded (${ref}); refusing to deploy it." >&2
+      echo "  Nothing running was stopped or replaced; the current stack is untouched." >&2
+      exit 1
+    fi
+  done
+  for index in "${!IMAGE_REFS[@]}"; do
+    docker tag "${IMAGE_REFS[${index}]}" "${project}-${IMAGE_SERVICES[${index}]}"
+  done
+}
+
+# verify_running_manifest_images: after the swap, require every service of the
+# manifest to run, from exactly the image its digest names.
+verify_running_manifest_images() {
+  local index id running expected
+  for index in "${!IMAGE_REFS[@]}"; do
+    id="$(docker compose -f "${CONTROLLER_COMPOSE}" ps -q "${IMAGE_SERVICES[${index}]}" 2>/dev/null | head -1 || true)"
+    running=""
+    if [ -n "${id}" ]; then
+      running="$(docker inspect -f '{{.Image}}' "${id}" 2>/dev/null || true)"
+    fi
+    expected="$(docker image inspect -f '{{.Id}}' "${IMAGE_REFS[${index}]}" 2>/dev/null || true)"
+    if [ -z "${running}" ] || [ "${running}" != "${expected}" ]; then
+      echo "ERROR: ${IMAGE_SERVICES[${index}]} is not running the rehearsed image ${IMAGE_REFS[${index}]}." >&2
+      return 1
+    fi
+  done
+  echo "Every controller-stack service runs the rehearsed image of ${IMAGE_COMMIT}."
+}
+
+# record_deployed_manifest: keep the manifest just deployed as current.manifest
+# and the one it replaced as previous.manifest, so a rollback to the digests
+# deployed before is one command: rebuild.sh --images=<dir>/previous.manifest.
+record_deployed_manifest() {
+  local dir="${FLOWTREE_HOST_DIR}/deploy"
+  mkdir -p "${dir}"
+  cp "${IMAGES_SNAPSHOT}" "${dir}/incoming.manifest.tmp"
+  if [ -f "${dir}/current.manifest" ] && ! cmp -s "${dir}/current.manifest" "${dir}/incoming.manifest.tmp"; then
+    mv "${dir}/current.manifest" "${dir}/previous.manifest"
+  fi
+  mv "${dir}/incoming.manifest.tmp" "${dir}/current.manifest"
+  rm -f "${IMAGES_SNAPSHOT}"
+  echo "Deployed images recorded in ${dir}/current.manifest; roll back with" \
+    "flowtree/runtime/rebuild.sh --images=${dir}/previous.manifest"
+}
+
+if [ -n "${IMAGES_MANIFEST}" ]; then
+  transfer_manifest_images
+elif [ "${AGENTS_ONLY}" = false ]; then
   # The ar-manager image records which commit its documentation corpus and
   # snapshot index were built from (the CORPUS_COMMIT build argument in
   # docker-compose.yml). The build context excludes .git/, so the commit is
@@ -769,7 +997,7 @@ if [ "${WITH_LLM}" = true ]; then
     echo "  Install from https://ollama.ai or pass --with-llm only on a"
     echo "  machine that already has it. For llama.cpp or other"
     echo "  OpenAI-compatible servers, omit --with-llm and set"
-    echo "  OPENCODE_PROVIDER_URL directly in flowtree/runtime/agent/.env."
+    echo "  OPENCODE_PROVIDER_URL directly in ${AGENT_ENV}."
     exit 1
   fi
 
@@ -819,13 +1047,13 @@ if [ "${WITH_LLM}" = true ]; then
   OLLAMA_AGENT_URL="${OLLAMA_HOST_OVERRIDE:-http://host.docker.internal:${LLM_PORT}/v1}"
   echo "Agent containers will use OPENCODE_PROVIDER_URL=${OLLAMA_AGENT_URL}"
 
-  # Persist OPENCODE_* values into the agent .env so subsequent runs
-  # without --with-llm still point at the same endpoint, and so the
-  # `. .env` load in the agent block below sees the freshly chosen
-  # URL even though the env block runs after this one. Existing keys
+  # Persist OPENCODE_* values into the agent env file so subsequent runs
+  # without --with-llm still point at the same endpoint. Existing keys
   # are replaced in place; other operator-set values are preserved.
   mkdir -p "$(dirname "${AGENT_ENV}")"
-  touch "${AGENT_ENV}"
+  # Owner-only when created here: the host installers refuse an env file
+  # other accounts can read, and the operator adds credentials to it.
+  (umask 077 && touch "${AGENT_ENV}")
   set_env_var() {
     local key="$1" value="$2"
     if grep -q "^${key}=" "${AGENT_ENV}"; then
@@ -857,58 +1085,22 @@ if [ "${WITH_LLM}" = true ]; then
   echo "      NOT written automatically. Add the following line to ${AGENT_ENV}"
   echo "      so jobs without an explicit model field reach this ollama pull:"
   echo "          OPENCODE_DEFAULT_MODEL=${LLM_MODEL}"
+  echo "      Then restart the host Server so its container Nodes forward the"
+  echo "      new settings (rerun flowtree/runtime/agent/macos/install.sh or"
+  echo "      flowtree/runtime/agent/linux/install.sh)."
 fi
 
-# ── Agent pool ─────────────────────────────────────────────────────
+# ── Agent worker image ─────────────────────────────────────────────
+#
+# The image is what a host Server's docker/colima Node starts once per job;
+# its entrypoint runs one CodingAgentJobWorker and exits. Building it here
+# proves it builds (the rehearsal relies on this) before anything running is
+# replaced. No agent credentials are needed: no agent runs on this daemon.
 
-if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
-  # Reload the env file: --with-llm may have written OPENCODE_* keys into it
-  # since the pre-build load.
-  load_agent_env
-
-  if [ -z "${FLOWTREE_ROOT_HOST:-}" ]; then
-    if [ ! -t 0 ]; then
-      require_agent_config FLOWTREE_ROOT_HOST \
-        "Set FLOWTREE_AGENT_ENV to an agent .env kept outside the working tree."
-    fi
-    read -rp "Controller host: " FLOWTREE_ROOT_HOST
-    if [ -z "${FLOWTREE_ROOT_HOST}" ]; then
-      echo "ERROR: Controller host is required."
-      exit 1
-    fi
-  else
-    echo "Using controller host: ${FLOWTREE_ROOT_HOST}"
-  fi
-
-  if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-    if [ ! -t 0 ]; then
-      require_agent_config CLAUDE_CODE_OAUTH_TOKEN \
-        "Generate one with: claude setup-token"
-    fi
-    echo ""
-    echo "A Claude Code OAuth token is required."
-    echo "Generate one by running:  claude setup-token"
-    echo ""
-    read -rp "Claude Code OAuth token: " CLAUDE_CODE_OAUTH_TOKEN
-    if [ -z "${CLAUDE_CODE_OAUTH_TOKEN}" ]; then
-      echo "ERROR: Claude Code OAuth token is required."
-      exit 1
-    fi
-  else
-    echo "Using existing OAuth token"
-  fi
-
-  export FLOWTREE_ROOT_HOST CLAUDE_CODE_OAUTH_TOKEN
-
-  # Pre-create the per-agent transcript subdirectories on the host so the
-  # bind mounts resolve. Each agent gets a DISTINCT subdir (never shared)
-  # — see the volume policy in flowtree/runtime/agent/docker-compose.yml.
-  TRANSCRIPT_DIR_HOST="${TRANSCRIPT_DIR_HOST:-${FLOWTREE_HOST_DIR}/agent-transcripts}"
-  for sub in $(grep -oE '/agent-[A-Za-z0-9_-]+:/agent-transcripts:rw' "${AGENT_COMPOSE}" | cut -d: -f1); do
-    mkdir -p "${TRANSCRIPT_DIR_HOST}${sub}"
-  done
-
-  echo "Building agent pool images (cache=${USE_CACHE}); transcripts at ${TRANSCRIPT_DIR_HOST}/<agent>/..."
+# An --images deploy builds no image at all: the rehearsal of its commit built
+# this one, and each host install builds it into the daemons its Nodes use.
+if [ -z "${IMAGES_MANIFEST}" ] && { [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; }; then
+  echo "Building the agent worker image (cache=${USE_CACHE})..."
   docker compose -f "${AGENT_COMPOSE}" build ${NO_CACHE_FLAG} --pull
 fi
 
@@ -938,19 +1130,26 @@ if [ "${AGENTS_ONLY}" = false ]; then
   CONTROLLER_SNAPSHOT="$(mktemp)"
   snapshot_running "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" ${SERVICES[@]+"${SERVICES[@]}"}
   echo "Replacing the controller stack..."
-  swap_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack" ${SERVICES[@]+"${SERVICES[@]}"}
+  if [ -n "${IMAGES_MANIFEST}" ]; then
+    swap_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack" --no-build
+    if ! verify_running_manifest_images; then
+      rollback_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack"
+      exit 1
+    fi
+    record_deployed_manifest
+  else
+    swap_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack" ${SERVICES[@]+"${SERVICES[@]}"}
+  fi
   rm -f "${CONTROLLER_SNAPSHOT}"
 fi
 
 if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
-  AGENT_SNAPSHOT="$(mktemp)"
-  snapshot_running "${AGENT_COMPOSE}" "${AGENT_SNAPSHOT}"
-  echo "Replacing the agent pool..."
-  # --remove-orphans clears containers from services no longer in the compose
-  # file — notably the flowtree-agent-1/-2 containers left by the old `agent`
-  # replica service, whose names the explicit agent-N services now reuse.
-  swap_stack "${AGENT_COMPOSE}" "${AGENT_SNAPSHOT}" "agent pool" --remove-orphans
-  rm -f "${AGENT_SNAPSHOT}"
+  # The agent compose project no longer defines a long-running service, so
+  # --remove-orphans removes the flowtree-agent-N Server containers an older
+  # deploy started. Nothing is started in their place: a host Server's
+  # container Nodes start one container per job.
+  echo "Retiring the Server-in-a-container agent pool..."
+  docker compose -f "${AGENT_COMPOSE}" down --remove-orphans
 fi
 
 # ── Reclaim superseded images and build cache ──────────────────────

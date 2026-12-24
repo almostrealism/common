@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import unittest
+import uuid
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -104,12 +105,37 @@ class TestMergedBranchGuard(_ReadySlotToolTestBase):
     def test_workstreams_close_out_skips_are_not_checked(self):
         self.mocks["prs"].return_value = _merged()
         for workstream in ({**_WORKSTREAM, "kind": "orchestrator"},
-                           {**_WORKSTREAM, "defaultBranch": "master"}, None):
+                           {**_WORKSTREAM, "defaultBranch": "master"}):
             with self.subTest(workstream=workstream):
                 self.mocks["find"].return_value = workstream
                 result = server.tracker_create_task("t", workstream_id="ws-1", stage="ready")
                 self.assertTrue(result["ok"])
         self.mocks["prs"].assert_not_called()
+
+    def test_a_workstream_the_controller_does_not_know_is_refused(self):
+        """An id the controller does not know is refused, in any stage, with the
+        real workstream that shares its prefix; nothing is written."""
+        real = str(uuid.uuid4())
+        invented = real[:9] + ("ad87" if real[9:13] != "ad87" else "be98") + real[13:]
+        self.mocks["find"].return_value = None
+        with patch.object(server, "_controller_get",
+                          return_value=[{"workstreamId": real}]):
+            for stage in ("ready", "backlog"):
+                with self.subTest(stage=stage):
+                    result = server.tracker_create_task("t", workstream_id=invented,
+                                                        stage=stage)
+                    self.assertFalse(result["ok"])
+                    self.assertEqual("unknown-id", result["refusal"])
+                    self.assertIn(f"unknown workstream id {invented}", result["error"])
+                    self.assertEqual([real], result["matches"])
+            self._stored()
+            result = server.tracker_update_task("t1", workstream_id=invented)
+            self.assertFalse(result["ok"])
+            self.assertIn(real, result["error"])
+            result = server.tracker_update_task("t1", workstream_id=real[:8])
+            self.assertIn("is a prefix", result["error"])
+        self.mocks["post"].assert_not_called()
+        self.mocks["put"].assert_not_called()
 
     def test_each_update_that_fills_the_slot_is_checked(self):
         self.mocks["prs"].return_value = _merged()

@@ -200,23 +200,64 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	}
 
 	/**
-	 * {@code rope_rotation(shape, freq_cis, position)}: the rotary position embedding of the single
-	 * token at {@code position}. {@code freq_cis} is either a {@code [seq_len, head_size / 2, 2]}
+	 * {@code rope_rotation(shape, freq_cis, position)} or
+	 * {@code rope_rotation(heads, head_size, freq_cis, position)}: the rotary position embedding of the
+	 * single token at {@code position}. {@code freq_cis} is either a {@code [seq_len, head_size / 2, 2]}
 	 * table of {@code [cos, sin]} pairs, which rotates only positions below {@code seq_len}, or the
 	 * {@code [head_size / 2]} inverse frequencies, from which the angle at any position is computed.
 	 *
-	 * @param args the {@code [heads, head_size / 2, 2]} shape, the frequency table or inverse
-	 *             frequencies, and the position
+	 * <p>With a shape, the input is already in the {@code [heads, head_size / 2, 2]} pair layout and the
+	 * result is a {@link Block} of that shape. With {@code heads} and {@code head_size}, the input is
+	 * the flat {@code heads * head_size} per-head layout, which becomes {@code [heads, head_size]} with
+	 * element {@code i} of each head rotated together with element {@code i + head_size / 2}: the
+	 * rotation {@code split_half_rope}, the shape form and {@code merge_half_rope} apply in turn, as one
+	 * layer.</p>
+	 *
+	 * @param args the {@code [heads, head_size / 2, 2]} shape, or heads and head_size, followed by the
+	 *             frequency table or inverse frequencies and the position
 	 * @param ctx  the call context
-	 * @return the rotation {@link Block}
+	 * @return the rotation {@link Block} for the shape form, or a factory that creates the rotation for
+	 *         a flat input of {@code heads * head_size} for the per-head form
 	 * @see RotationFeatures#ropeRotation
+	 * @see RotationFeatures#splitHalfRopeRotation
 	 */
-	private Block ropeRotation(List<Object> args, PdslPrimitiveContext ctx) {
-		requireArguments("rope_rotation", args, 3, "shape, freq_cis, position");
+	private Object ropeRotation(List<Object> args, PdslPrimitiveContext ctx) {
+		if (args.size() == 4) {
+			return splitHalfRopeRotationFactory(toInt(args.get(0)), toInt(args.get(1)),
+					ctx.toProducer(args.get(2), null, "rope_rotation() freq_cis"),
+					ctx.toProducer(args.get(3), null, "rope_rotation() position"));
+		}
+
+		if (args.size() != 3) {
+			throw new PdslParseException("rope_rotation() expects 3 arguments (shape, freq_cis, position)"
+					+ " or 4 arguments (heads, head_size, freq_cis, position), got " + args.size());
+		}
+
 		TraversalPolicy shape = (TraversalPolicy) args.get(0);
 		CollectionProducer freqCis = ctx.toProducer(args.get(1), null, "rope_rotation() freq_cis");
 		CollectionProducer position = ctx.toProducer(args.get(2), null, "rope_rotation() position");
 		return ropeRotation(shape, freqCis, position);
+	}
+
+	/**
+	 * The per-head form of {@code rope_rotation}: a factory that checks the flat input holds
+	 * {@code heads} heads of {@code headSize} and creates the fused split-half rotation for it.
+	 *
+	 * @param heads    the number of heads
+	 * @param headSize the size of each head
+	 * @param freqCis  the frequency table or inverse frequencies
+	 * @param position the position of the token
+	 * @return a factory that creates the rotation for a flat input of {@code heads * headSize}
+	 */
+	private Function<TraversalPolicy, Block> splitHalfRopeRotationFactory(
+			int heads, int headSize, CollectionProducer freqCis, CollectionProducer position) {
+		return inputShape -> {
+			if (inputShape.getTotalSize() != heads * headSize) {
+				throw new PdslParseException("rope_rotation() input " + inputShape
+						+ " does not hold " + heads + " heads of " + headSize);
+			}
+			return splitHalfRopeRotation(heads, headSize, freqCis, position);
+		};
 	}
 
 	/**

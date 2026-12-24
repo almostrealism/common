@@ -17,12 +17,14 @@ import logging
 from typing import Optional
 from urllib.parse import quote, urlencode
 
+import channel_tools
 import github_api
 import loop_summary
 import repo_config
 import server
 from memory_text import prefers_reformulated, present
 from server import mcp
+from workstream_submit_tools import _agent_dispatched_labels
 
 
 # Fallback silence threshold, used only when talking to an older controller
@@ -31,6 +33,12 @@ from server import mcp
 # is a compatibility shim, not a second threshold, and is consulted only when
 # the ``state`` field is absent from the controller's response.
 _STALLED_WARNING_SECONDS = 6 * 3600
+
+# Why archiving, restoring and deleting a workstream are left to people. The
+# harnesses grant none of them to an agent, not even a dispatch-capable one.
+_WORKSTREAM_LIFECYCLE_REASON = (
+    "archiving, restoring and deleting workstreams are the operator's; an agent"
+    " job may submit work to a workstream but not end or revive one.")
 
 
 def _is_unresponsive(job: dict) -> bool:
@@ -49,6 +57,66 @@ def _is_unresponsive(job: dict) -> bool:
     return job.get("sinceHeartbeatSeconds", 0) >= _STALLED_WARNING_SECONDS
 
 
+def _open_pull_request(ws) -> Optional[dict]:
+    """Return the open pull request for a workstream's own branch, or ``None``.
+
+    The repository and branch come only from the workstream record's
+    ``repoUrl`` and ``defaultBranch``; a workstream without them has no open
+    PR here. There is deliberately no fallback to local-git detection, which
+    would attach the PR of whatever checkout the server happens to run in to
+    an unrelated workstream. The GitHub org context is set from the workstream
+    before the lookup, so each lookup routes through that workstream's
+    per-org token, and a failed lookup returns ``None`` rather than raising.
+
+    Args:
+        ws: A workstream dict (a listing entry or a full record), or ``None``.
+
+    Returns:
+        The raw GitHub PR object, or ``None`` when the workstream names no
+        repository or branch, or no open PR is found or the lookup fails.
+    """
+    if not isinstance(ws, dict):
+        return None
+    repo_url = ws.get("repoUrl", "")
+    branch = ws.get("defaultBranch", "")
+    if not repo_url or not branch:
+        return None
+    owner_repo = server._extract_owner_repo(repo_url)
+    if not owner_repo:
+        return None
+    owner, repo = owner_repo
+    server._set_github_org(ws)
+    try:
+        lookup = server._find_open_pr_by_branch(owner, repo, branch)
+    except Exception:
+        return None
+    if (not isinstance(lookup, dict) or not lookup.get("ok")
+            or not lookup.get("found")):
+        return None
+    return lookup.get("pr") or {}
+
+
+def _attach_pull_request_labels(entry: dict) -> None:
+    """Attach open-PR label fields to a ``workstream_list`` entry, in place.
+
+    One GitHub call per entry that has an open PR (see
+    :func:`_open_pull_request`), attaching ``pullRequestLabels``,
+    ``pullRequestDraft`` and ``agentDispatchedLabels``. A failed lookup is
+    isolated to its entry and leaves the others unlabelled rather than
+    aborting the whole list.
+
+    Args:
+        entry: A workstream summary dict from the controller listing.
+    """
+    raw_pr = _open_pull_request(entry)
+    if raw_pr is None:
+        return
+    labels, agent = _agent_dispatched_labels(raw_pr)
+    entry["pullRequestLabels"] = labels
+    entry["pullRequestDraft"] = bool(raw_pr.get("draft"))
+    entry["agentDispatchedLabels"] = agent
+
+
 @mcp.tool()
 def workstream_list(
     include_archived: bool = False,
@@ -62,6 +130,7 @@ def workstream_list(
     include_lifecycle: bool = False,
     idle_days: int = 14,
     lifecycle: str = "",
+    include_pull_request_labels: bool = False,
 ) -> dict:
     """List all registered workstreams with their configuration and capabilities.
 
@@ -131,22 +200,31 @@ def workstream_list(
             the most recent job that recorded one. Absent when no recent
             job did. Same per-workstream cost as ``include_status``, and
             served from the same read when both are requested.
-        include_pull_request_state: When ``True``, each entry also carries
-            ``pullRequestState`` (the GitHub-derived state for the branch's
-            most recently updated PR — ``open`` / ``closed`` / ``merged``
-            plus ``mergedAt`` / ``closedAt`` / ``number`` / ``url``) and
-            ``prCount`` (the total number of PRs the branch has had across
-            all states). The lookup is coalesced by repository so a
-            multi-row list that lives on two repositories issues two
-            GitHub calls, not one per workstream. Cached for 60 s by the
-            controller. Off by default because the GitHub call is the
-            first thing a slow listing can pay for.
+        include_pull_request_state: When ``True``, each entry whose
+            branch's pull requests are known carries ``prCount`` (the
+            number of PRs the branch has had, in every state; ``0`` means
+            it has none) and, when that is not zero,
+            ``pullRequestState`` (the GitHub-derived state of its most
+            recent PR — ``open`` / ``closed`` / ``merged`` plus
+            ``mergedAt`` / ``closedAt`` / ``number`` / ``url``). The
+            controller reads one page of the repository's 100 most
+            recently updated PRs per repository (cached 60 s); when the
+            repository has more PRs than that page holds, it also asks
+            GitHub by head branch for each listed branch, since the page
+            may omit a branch's older PRs, up to 100 such lookups per
+            listing (each cached for up to an hour). An entry whose pull requests are not known —
+            GitHub unreachable, or the branch past that per-listing
+            budget — has no ``prCount``; repeat the listing to fill it
+            in. Off by default because the GitHub calls are the first
+            thing a slow listing can pay for.
         include_lifecycle: When ``True``, each entry carries ``lifecycle``
             and ``lifecycleReason``. ``lifecycle`` is one of
             ``"standing"`` / ``"orchestrator"`` / ``"active"`` /
             ``"merged"`` / ``"abandoned"`` / ``"idle"`` / ``"unknown"``.
             Standing and orchestrator workstreams are classified from
-            their ``kind`` and never report ``merged``. Requires the same
+            their ``kind`` and never report ``merged``. ``"unknown"``
+            is reported when the branch's pull requests are not known
+            (see ``include_pull_request_state``), never ``"idle"``. Requires the same
             GitHub lookup as ``include_pull_request_state``; the cost
             is opt-in.
         idle_days: Window (in days) used by the ``lifecycle`` classifier
@@ -161,6 +239,18 @@ def workstream_list(
             ``kind``. Applied server-side after enrichment. Setting this
             implies ``include_lifecycle=True`` — the classification the
             filter matches against does not exist otherwise.
+        include_pull_request_labels: When ``True``, each entry whose branch
+            has an open pull request also carries ``pullRequestLabels`` (the
+            PR's label names), ``pullRequestDraft`` (its draft flag) and
+            ``agentDispatchedLabels`` — the subset of those labels that mean a
+            coding agent is already working the branch (``ci: auto-review`` /
+            ``ci: auto-fix`` / ``ci: implementing``). This is the signal to
+            read before submitting new work to a branch: an agent-dispatched
+            label means a collision. Off by default because, unlike
+            ``include_pull_request_state`` (coalesced and cached by the
+            controller), this is a client-side lookup costing one GitHub call
+            per entry with an open PR — narrow the listing with the filters
+            above before turning it on.
 
     Returns:
         Dictionary with list of workstream summaries.
@@ -206,6 +296,13 @@ def workstream_list(
 
     if isinstance(result, list):
         entries = server._filter_workstreams_by_scope(result)
+        # Client-side PR-label enrichment. The controller-coalesced PR-state
+        # enrichment (include_pull_request_state) is frozen, so labels are
+        # looked up here per entry, each routed through its own org context.
+        if include_pull_request_labels:
+            for entry in entries:
+                if isinstance(entry, dict):
+                    _attach_pull_request_labels(entry)
         response = {
             "ok": True,
             "workstreams": entries,
@@ -249,6 +346,39 @@ def _stalled_job_counts(entries: list) -> dict:
     return counts
 
 
+def _pending_rescues_warning(rescues: list) -> str:
+    """Describe a workstream's rescued jobs, separating those still undecided.
+
+    A rescue whose ``laterSuccess`` is false is work no job on the branch has
+    committed since, so it waits on a person to accept or discard it. One
+    whose ``laterSuccess`` is true was followed by a successful job, which may
+    already have redone or dropped that work, so the warning says only that it
+    should be checked before it is discarded, not that it is uncommitted.
+
+    Args:
+        rescues: The rescue entries returned by the controller.
+
+    Returns:
+        The warning text naming every rescue and its ``rescueRef``.
+    """
+    def describe(entries):
+        return ", ".join(f"{r.get('jobId')} at {r.get('rescueRef')}" for r in entries)
+
+    undecided = [r for r in rescues if not r.get("laterSuccess")]
+    superseded = [r for r in rescues if r.get("laterSuccess")]
+    parts = []
+    if undecided:
+        parts.append(f"{len(undecided)} failed job(s) left rescued work that no "
+                     f"later job has committed: {describe(undecided)}.")
+    if superseded:
+        parts.append(f"{len(superseded)} failed job(s) left rescued work that a "
+                     "later successful job may already have redone or dropped: "
+                     f"{describe(superseded)}.")
+    parts.append("Accept or discard each; a refused one names the rule in "
+                 "validationRefusal.")
+    return " ".join(parts)
+
+
 @mcp.tool()
 def workstream_get_status(workstream_id: str, period: str = "weekly",
                           include_active_jobs: bool = True) -> dict:
@@ -272,8 +402,18 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
             labelled ``SUBMITTED`` or ``LOST`` — and a ``pending_jobs_warning``
             when any is ``LOST``. This is how a stalled or dropped job becomes
             visible before the stuck-job scanner reaches it; the controller is
-            the source of truth for every derived state. Set ``False`` to skip
-            the extra controller reads.
+            the source of truth for every derived state. When the branch has
+            an open pull request the response also carries ``pull_request``
+            with its ``number`` / ``url`` / ``draft`` / ``labels`` and
+            ``agent_dispatched_labels`` — the subset of those labels
+            (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``)
+            meaning a coding agent is already working the branch, so a new job
+            would collide. The key is omitted when there is no open PR. When
+            failed jobs left rescued work, ``pending_rescues`` lists each one
+            (``jobId``, ``rescueRef``, ``failedAt``, ``laterSuccess``, and the
+            ``validationRefusal`` that refused it, if any) with a
+            ``pending_rescues_warning``. Set
+            ``False`` to skip the extra controller and GitHub reads.
 
     Returns:
         Dictionary with thisWeek and lastWeek aggregate stats (jobCount,
@@ -331,6 +471,26 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
                     f"but never started on any worker: {names}."
                 )
 
+        # Failed jobs whose work waits on a rescue branch or patch for a decision.
+        rescues = server._controller_get(f"/api/workstreams/{workstream_id}/rescues")
+        if isinstance(rescues, list) and rescues:
+            result["pending_rescues"] = rescues
+            result["pending_rescues_warning"] = _pending_rescues_warning(rescues)
+
+        # Open-PR labels, from the workstream's own repoUrl/defaultBranch only
+        # (no local-git fallback). Best-effort: a missing repository or a
+        # failed lookup simply omits the pull_request key.
+        raw_pr = _open_pull_request(server._find_workstream(workstream_id))
+        if raw_pr is not None:
+            labels, agent = _agent_dispatched_labels(raw_pr)
+            result["pull_request"] = {
+                "number": raw_pr.get("number"),
+                "url": raw_pr.get("html_url"),
+                "draft": bool(raw_pr.get("draft")),
+                "labels": labels,
+                "agent_dispatched_labels": agent,
+            }
+
     result.setdefault("next_steps", [
         "Use workstream_submit_task to submit a new coding task",
         "Use workstream_context to see branch memories and job history",
@@ -363,7 +523,14 @@ def workstream_get_job(job_id: str) -> dict:
     Returns:
         Dictionary with jobId, status, state, description, timestamp, and
         optional fields such as submittedAt, workstreamId, targetBranch,
-        commitHash, pullRequestUrl, errorMessage, phase and costUsd.
+        commitHash, pullRequestUrl, errorMessage, phase and costUsd. A
+        failed job whose work was preserved carries ``rescueRef`` (a
+        ``rescue/<jobId>`` branch, or the controller path serving its patch),
+        and one refused by change validation carries ``validationRefusal``
+        (``rule``, ``paths``, ``message``). While
+        the controller still holds the job's completion event in memory
+        (it does not survive a restart), the answer also carries the
+        job's ``prompt``, its ``stagedFiles`` and its ``numTurns``.
     """
     server._require_scope("read")
     err = server._check_short_strings(job_id=job_id)
@@ -417,6 +584,7 @@ def workstream_archive(
         ``slackChannelArchived``, and optionally ``slackChannelArchiveError``.
     """
     server._require_scope("write")
+    server._require_person("workstream_archive", _WORKSTREAM_LIFECYCLE_REASON)
     err = server._check_short_strings(workstream_id=workstream_id)
     if err:
         return err
@@ -445,6 +613,7 @@ def workstream_unarchive(workstream_id: str) -> dict:
         Dictionary with ``ok`` and ``workstreamId``.
     """
     server._require_scope("write")
+    server._require_person("workstream_unarchive", _WORKSTREAM_LIFECYCLE_REASON)
     err = server._check_short_strings(workstream_id=workstream_id)
     if err:
         return err
@@ -544,6 +713,7 @@ def workstream_delete(workstream_id: str, force: bool = False) -> dict:
         because the workstream itself was deleted successfully.
     """
     server._require_scope("write")
+    server._require_person("workstream_delete", _WORKSTREAM_LIFECYCLE_REASON)
     err = server._check_short_strings(workstream_id=workstream_id)
     if err:
         return err
@@ -633,6 +803,7 @@ def workstream_context(
     collapse_loops: bool = True,
     max_memories: Optional[int] = None,
     max_activities: Optional[str] = None,
+    include_subscriptions: bool = True,
 ) -> dict:
     """Reconstruct the narrative of a workstream — what agents have been
     thinking about and doing on a branch. This is the primary tool for
@@ -670,7 +841,12 @@ def workstream_context(
         is found or the repo cannot be resolved. Includes ``number``,
         ``title``, ``url``, ``state``, ``created_at``, ``updated_at``,
         ``merged_at``, ``closed_at``, ``author``, ``base_branch``,
-        and ``head_branch``.
+        ``head_branch``, ``draft``, ``labels`` (the PR's label names) and
+        ``agent_dispatched_labels`` — the subset of those labels
+        (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``)
+        meaning a coding agent is already working the branch. That subset is
+        empty unless the PR is open: a closed or merged PR keeps its labels
+        in ``labels``, but they no longer mean an agent is working the branch.
 
     Prefer this tool over ``workstream_get_status`` for
     doing-real-work tasks. ``workstream_get_status`` is an operational-
@@ -727,6 +903,14 @@ def workstream_context(
             the loop does not crowd out the substantive notes. Pass false to
             keep every individual entry; the ``loops`` summary is computed
             either way.
+        include_subscriptions: When true (default), memories of the
+            FlowTree memory channels the workstream subscribes to are
+            interleaved by recency, taking at most half of ``limit``. Each
+            carries ``channel`` and its ``origin_repo_url``/``origin_branch``;
+            branch memories carry ``channel: null``. Loop detection covers
+            only the branch's own memories. The subscribing workstream is
+            ``workstream_id``, or the token's when no repository or branch
+            is named.
 
     Returns:
         Dictionary with branch memories, optionally commits, and optionally
@@ -856,15 +1040,25 @@ def workstream_context(
 
         memories = [m for m in memories if _activity_allowed(m)]
 
+    channel_rows = []
+    if include_memories and include_subscriptions:
+        channel_rows = channel_tools.subscribed_channel_memories(
+            client, channel_tools.subscription_target(workstream_id, repo_url, branch),
+            lookup_namespace, limit // 2)
+        if effective_include != "all":
+            channel_rows = [m for m in channel_rows if _activity_allowed(m)]
+
     # Resolve which version of each memory's text the narrative shows. This
     # also unwraps the dual-text JSON out of ``source``, so the entries that
     # went through Consultant reformulation look like every other entry.
-    memories, notice = present(
-        memories,
-        reformulated=reformulated or repo_config.repo_setting(
-            effective_repo, "preferReformulatedOnRead", prefers_reformulated(),
-        ),
+    show_reformulated = reformulated or repo_config.repo_setting(
+        effective_repo, "preferReformulatedOnRead", prefers_reformulated(),
     )
+    memories, notice = present(memories, reformulated=show_reformulated)
+    for memory in memories:
+        memory.setdefault("channel", None)
+    if channel_rows:
+        channel_rows, _ = present(channel_rows, reformulated=show_reformulated)
 
     # Fetch commit history from GitHub Compare API if requested
     commits = None
@@ -944,6 +1138,10 @@ def workstream_context(
                 if pr_lookup.get("ok") and pr_lookup.get("found"):
                     raw_pr = pr_lookup.get("pr", {})
                     author = raw_pr.get("user") or raw_pr.get("author") or {}
+                    labels, agent = _agent_dispatched_labels(raw_pr)
+                    # A closed or merged PR's agent labels are historical.
+                    if raw_pr.get("state") != "open":
+                        agent = []
                     pull_request = {
                         "number": raw_pr.get("number"),
                         "title": raw_pr.get("title"),
@@ -956,6 +1154,9 @@ def workstream_context(
                         "author": author.get("login") if author else None,
                         "base_branch": raw_pr.get("base", {}).get("ref") if isinstance(raw_pr.get("base"), dict) else None,
                         "head_branch": raw_pr.get("head", {}).get("ref") if isinstance(raw_pr.get("head"), dict) else None,
+                        "draft": bool(raw_pr.get("draft")),
+                        "labels": labels,
+                        "agent_dispatched_labels": agent,
                     }
                 elif pr_lookup.get("ok") is False:
                     pr_error = pr_lookup.get("error", "GitHub API error")
@@ -1034,6 +1235,10 @@ def workstream_context(
     memories = loop_result["memories"]
     jobs_timeline = loop_result["jobs"]
     detected_loops = loop_result["loops"]
+    if channel_rows:
+        memories = channel_tools.interleave_by_recency(memories, channel_rows, limit)
+    if memories:
+        channel_tools.log_returned("workstream_context", memories)
 
     result = {
         "ok": True,

@@ -344,7 +344,22 @@ public class ReshapeProducer
 	 */
 	protected TraversalOrdering getOwnOrder() {
 		if (shape == null || shape.getOrder() == null) return null;
-		return shape.getOrder() == getProducerOrder() ? null : shape.getOrder();
+		return isProducerOrder(shape.getOrder()) ? null : shape.getOrder();
+	}
+
+	/**
+	 * Returns whether the given ordering is the ordering of the reshaped producer's shape. The
+	 * comparison is by {@link Object#equals(Object) equality}, as in
+	 * {@link io.almostrealism.collect.ShapeRelations#readsSameMembers(TraversalPolicy)}: the
+	 * ordering of a view is composed again each time a view of the same region is created, so an
+	 * equal ordering built separately describes the same layout and must not be applied a second
+	 * time as an ordering of this reshape's own.
+	 *
+	 * @param order the ordering to compare, which may be {@code null}
+	 * @return {@code true} if the ordering is non-null and equal to the producer's ordering
+	 */
+	protected boolean isProducerOrder(TraversalOrdering order) {
+		return order != null && order.equals(getProducerOrder());
 	}
 
 	/**
@@ -375,7 +390,7 @@ public class ReshapeProducer
 		}
 
 		TraversalOrdering order = getShape().getOrder();
-		if (order != null && order == getProducerOrder()) {
+		if (isProducerOrder(order)) {
 			return ((Shape<?>) producer).getOrdering();
 		}
 

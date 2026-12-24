@@ -138,6 +138,63 @@ are open, `ready` and linked change (`_AWAITING_CLOSE_OUT` in `store.py`), so a
 task a person kept in `backlog`, or moved while the branch was in review, is
 left as they left it.
 
+### First closure record
+
+Every task record carries `first_closed_at`: the time it was first closed, or
+`null` if it never has been. The store sets it in the same transaction as any
+write that closes a task (create, update, bulk import, close-out), and it is
+never changed after that. Reopening a task leaves it set, the task endpoints
+have no field that writes it, and a trigger (`tasks_first_closed_immutable`, schema v8
+in `migrate.py`) refuses a direct database update that changes or clears it,
+or that sets it on a task other than by stamping a closed task with its own
+`updated_at`, so a direct write cannot seed a closure on a task that was never
+closed. So an open task with
+`first_closed_at` set has been reopened, and no caller can erase that evidence
+the way it can edit a description or delete an artifact. Agents that close
+tasks, such as the backlog-triage round, rely on it to leave reopened tasks
+alone. The v8 migration backfills closed tasks with their `updated_at`. A task
+that was closed and reopened before v8 left no record and stays `null`.
+Bulk import (`POST /v1/import`) keeps an exported task's `first_closed_at`
+when the import creates that task, so a closed-then-reopened task keeps its
+record through an export and an import into another tracker (a migration or a
+restore). A task that already exists keeps its own record: an import never
+adds one to it, so it cannot make a task this tracker never saw closed look
+reopened, and it never replaces or clears a stored value. The value must be an
+ISO 8601 timestamp.
+
+### Conditional updates
+
+Every task record also carries `revision`: how many times it has been updated,
+starting at 0. Every write that updates a task (an update, a claim, close-out,
+bulk import) increments it in the same statement. It is read-only: no field of
+any endpoint sets it. The v9 migration adds it with a default of 0 and rewrites
+no existing row.
+
+`PUT /v1/tasks/{id}` accepts two optional preconditions, `expected_status`
+(`open` or `closed`) and `expected_revision` (a non-negative integer). The
+store applies the update only while the task still has them, and the check is
+part of the `UPDATE` statement itself, so no write can land between the check
+and the update. When the task has changed, nothing is written and the answer is
+a 409 with `precondition_failed: true` and the task as it is now. An automated
+writer passes the `status` and `revision` it read, so a person's reopen or edit
+after that read wins. `revision` rather than `updated_at` identifies what was
+read, because `updated_at` has one-second resolution and a close followed by a
+reopen within that second would leave it unchanged. Without preconditions an
+update applies unconditionally, as before.
+
+ar-manager's `tracker_update_task` exposes both. When an agent closes a task
+and names no precondition, the tool holds the close to the status and revision
+of the record it reads at the start of the call; a person's update, and an
+agent's update that does not close, are sent as given.
+
+Close-out (`POST /v1/close-out`) accepts an optional `merged_at`, the time the
+branch's pull request merged, which the controller's reconciler passes. With a
+`merged` outcome, a task that has been closed before (`first_closed_at` set)
+and was changed at or after `merged_at` is left open: someone reopened it after
+that merge, so the merge no longer decides it. `updated_at` has one-second
+resolution, so a change in the merge's own second counts as after it. A task
+last changed before the merge is closed as usual.
+
 ### One ready task per workstream
 
 Close-out closes **every** open, `ready` task linked to a workstream when its
@@ -344,7 +401,9 @@ GET    /v1/tasks                        List tasks (filter + paginate; ?fields=h
 POST   /v1/tasks                        Create a task (409 when it would take a
                                         workstream's occupied ready slot)
 GET    /v1/tasks/{id}                   Get a task
-PUT    /v1/tasks/{id}                   Update a task (409 as for create)
+PUT    /v1/tasks/{id}                   Update a task (409 as for create, and when the
+                                        optional expected_status/expected_revision
+                                        no longer hold)
 DELETE /v1/tasks/{id}                   Delete a task
 
 GET    /v1/tasks/{id}/artifacts         List a task's artifacts (oldest first)
@@ -367,7 +426,8 @@ POST   /v1/claim                        Claim the next one for a workstream
                                         ready task)
 GET    /v1/close-out                    Workstreams with a claimed task awaiting close-out
 POST   /v1/close-out                    Apply a branch outcome to its claimed tasks
-                                        ({"workstream_id", "outcome": "merged"|"closed"})
+                                        ({"workstream_id", "outcome": "merged"|"closed",
+                                        "merged_at" (optional)})
 POST   /v1/follow-up-tasks              File an agent's task into a project's
                                         backlog (always unlinked, priority 0, capped per
                                         job by its "follow-up:<ws>/<job>" source)

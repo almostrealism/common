@@ -385,11 +385,17 @@ In Qwen3, this is wired as:
 
 ```java
 // Qwen3
-return AutoregressiveModel.of(
-        compiledModel,
-        position,                                                       // shared device-resident step
-        t -> tokenEmbeddings.range(shape(1, config.dim), t * config.dim));
+return AutoregressiveModel.of(compiledModel, position, this::embedding);
+
+// Qwen3.embedding(int): the token's row of model.embed_tokens.weight
+protected PackedCollection embedding(int token) {
+    return stateDict.get("model.embed_tokens.weight").range(shape(1, config.dim), token * config.dim);
+}
 ```
+
+`embedding` is protected so that a model whose prompt carries other inputs in place of some
+tokens can override it: `Qwen3OmniCaptioner` feeds encoded audio rows in place of the
+`<|audio_pad|>` placeholders' embeddings.
 
 `position` is created earlier in the same method of `Qwen3` as a single-element
 `PackedCollection` and passed to attention as `p(position)` so the model reads the
@@ -714,22 +720,21 @@ matching PyTorch's Qwen/Llama RoPE:
 ```
 layer rotate_heads(heads: int, head_size: int, freq_cis: weight, position: scalar)
         -> [1, heads * head_size] {
-    split_half_rope(heads, head_size)
-    rope_rotation([heads, head_size / 2, 2], freq_cis, position)
-    merge_half_rope(heads, head_size)
+    rope_rotation(heads, head_size, freq_cis, position)
 }
 ```
 
-The three-step process:
-1. **Split-half layout** (`split_half_rope`, backed by `reshapeToSplitHalfRope`):
-   Transforms from flat `(kvDim)` to `(kvHeads, headSize/2, 2)` where the last
-   dimension pairs `[firstHalf, secondHalf]` of each head
-2. **Apply rotation** (`rope_rotation`, backed by `ropeRotation`): For each pair
-   `(x1, x2)` and frequency `(cos, sin)` at the current position:
-   - `out1 = x1 * cos - x2 * sin`
-   - `out2 = x2 * cos + x1 * sin`
-3. **Merge** (`merge_half_rope`, backed by `reshapeFromSplitHalfRope`): Returns to
-   `(kvHeads, headSize)`
+The per-head form of `rope_rotation` (backed by `splitHalfRopeRotation`) reads the flat
+`(kvDim)` input and writes `(kvHeads, headSize)`, pairing element `i` of each head
+with element `i + headSize/2`. For each pair `(x1, x2)` and frequency `(cos, sin)` at
+the current position:
+- `out1 = x1 * cos - x2 * sin`
+- `out2 = x2 * cos + x1 * sin`
+
+This is the rotation the three calls `split_half_rope` (`reshapeToSplitHalfRope`),
+the shape form of `rope_rotation` (`ropeRotation`) and `merge_half_rope` (`reshapeFromSplitHalfRope`)
+apply in turn, expressed as one layer so that each rotation of a query or key
+compiles to a single kernel rather than three.
 
 The frequency tensor `freq_cis` has shape `(seqLen, headSize/2, 2)` where position
 `p` and frequency index `i` store `[cos(p * theta_i), sin(p * theta_i)]`.

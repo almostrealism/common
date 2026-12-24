@@ -20,6 +20,7 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Pair;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.computations.TimeCellReset;
 import org.almostrealism.hardware.OperationList;
@@ -241,23 +242,34 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 
 	/**
 	 * Re-derives the looping frame counter from the total frame counter
-	 * using the supplied loop duration in frames. This is intended to be
-	 * called after the loop duration changes mid-playback, so that the
-	 * channel rephases to the global frame grid rather than carrying a
-	 * wrap state computed against the previous loop duration.
+	 * using this cell's own loop duration. This is intended to be run
+	 * after the value behind the loop duration producer changes
+	 * mid-playback, so that the channel rephases to the global frame grid
+	 * rather than carrying a wrap state computed against the previous
+	 * loop duration.
 	 *
 	 * <p>The total counter (the non-wrapping right value) is left
 	 * untouched; only the looping left counter is rewritten to
-	 * {@code right mod loopDurationFrames}. Has no effect when
-	 * {@code loopDurationFrames} is non-positive.</p>
+	 * {@code right - floor(right / loopDuration) * loopDuration}.
+	 * The left counter is left unchanged when the loop duration is
+	 * non-positive, and the returned operation does nothing when the
+	 * cell has no loop duration.</p>
 	 *
-	 * @param loopDurationFrames the new loop duration in frames
+	 * <p>The rephase is computed on the device from the counters and the
+	 * loop duration the cell already holds; nothing is read back to or
+	 * computed on the host.</p>
+	 *
+	 * @return the operation that rewrites the looping counter
 	 */
-	public void rephaseLeft(double loopDurationFrames) {
-		if (loopDurationFrames <= 0) return;
-		double right = time.toDouble(1);
-		double newLeft = right - Math.floor(right / loopDurationFrames) * loopDurationFrames;
-		time.setMem(0, newLeft);
+	public Supplier<Runnable> rephaseLeft() {
+		if (loopDuration == null) return new OperationList("TimeCell Rephase");
+
+		CollectionProducer left = cp(time.range(shape(1)));
+		CollectionProducer right = cp(time.range(shape(1), 1));
+		CollectionProducer duration = c(loopDuration, 0);
+		CollectionProducer rephased = right.subtract(floor(right.divide(duration)).multiply(duration));
+		return a(cp(time.range(shape(1))),
+				greaterThanConditional(duration, c(0.0), rephased, left, false));
 	}
 
 	/**

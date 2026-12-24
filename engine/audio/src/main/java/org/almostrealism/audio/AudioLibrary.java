@@ -21,7 +21,6 @@ import org.almostrealism.audio.data.DynamicWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.ContentGroups;
-import org.almostrealism.audio.data.ContentIndex;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
 import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
@@ -30,9 +29,9 @@ import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.audio.data.WaveDetailsJob;
 import org.almostrealism.audio.data.WaveDetailsJobQueue;
 import org.almostrealism.audio.similarity.AudioSimilarityGraph;
-import org.almostrealism.audio.similarity.IncrementalSimilarityComputation;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
+import org.almostrealism.audio.similarity.SimilarityLayout;
 import org.almostrealism.audio.similarity.SimilaritySearch;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -40,8 +39,8 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -56,7 +55,6 @@ import java.util.function.DoubleConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -86,29 +84,13 @@ import java.util.stream.Stream;
  * <h2>Internal Data Structures</h2>
  * <ul>
  *   <li><b>identifiers</b> map: key (file path) to identifier (MD5 hash)</li>
- *   <li><b>detailsCache</b>: frequency-biased cache of identifier to {@link WaveDetails}</li>
+ *   <li><b>records</b>: the stored {@link WaveDetails}, in a store or a frequency-biased cache ({@link LibraryRecords})</li>
  *   <li><b>completeIdentifiers</b>: set of identifiers known to have complete data</li>
  * </ul>
  *
- * <h2>Resolving Identifier to File Path</h2>
- * <p>To get the file path for a given identifier:</p>
- * <pre>{@code
- * WaveDataProvider provider = library.find(identifier);
- * if (provider != null) {
- *     String filePath = provider.getKey();
- * }
- * }</pre>
- * <p>The {@link #find(String)} method searches the file tree for a provider whose
- * identifier matches, then returns it so {@link WaveDataProvider#getKey()} can
- * retrieve the file path.</p>
- *
- * <h2>Key Features</h2>
- * <ul>
- *   <li>Asynchronous file scanning and analysis with configurable priority</li>
- *   <li>Automatic similarity computation between audio samples</li>
- *   <li>Progress tracking and error reporting via listeners</li>
- *   <li>Persistent metadata storage for faster subsequent access</li>
- * </ul>
+ * <p>{@link #find(String)} resolves an identifier to the provider (and so the file path) holding it.
+ * Who releases a record's tensors when a path reads or computes it and does not hand it on is
+ * decided in one place, {@link RecordOwnership}.</p>
  *
  * <h2>Usage</h2>
  * <pre>{@code
@@ -152,11 +134,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	/** Default maximum number of {@link WaveDetails} held in the in-memory cache. */
 	public static int DEFAULT_DETAIL_CACHE_CAPACITY = 1000;
 
-	/** The file tree providing access to audio files in the library directory. */
-	private final FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root;
-
-	/** Where each identifier's content is, once the tree has been indexed. */
-	private final ContentIndex fileIndex = new ContentIndex();
+	/** The audio files in the library directory, and where each identifier's content is. */
+	private final LibraryFiles files;
 
 	/** Target sample rate for audio analysis. */
 	private final int sampleRate;
@@ -168,22 +147,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	private final Map<String, String> identifiers;
 
-	/**
-	 * Frequency-biased cache of {@link WaveDetails} keyed by content identifier.
-	 * Only a bounded number of entries are held in memory; evicted entries can
-	 * be reloaded from protobuf via the {@link #detailsLoader}.
-	 */
-	private final FrequencyCache<String, WaveDetails> detailsCache;
-
 	/** The authoritative record of which items are complete for the current model. */
 	private final CompleteIdentifierSet completeIdentifiers;
 
-	/**
-	 * Set of content identifiers known to be persistent. Tracked separately
-	 * so that {@link #cleanup(Predicate)} can check persistence without loading
-	 * evicted entries from disk.
-	 */
-	private final Set<String> persistentIdentifiers;
+	/** The library's stored records, their cache and indexes, and every write to them ({@link LibraryRecords}). */
+	private final LibraryRecords records;
 
 	/** Factory for computing WaveDetails for each audio file. */
 	private final WaveDetailsFactory factory;
@@ -192,24 +160,20 @@ public class AudioLibrary implements ConsoleFeatures {
 
 	/**
 	 * Optional external store for persisting and retrieving {@link WaveDetails}.
-	 * When set, this store replaces the in-memory {@link #detailsCache} and
-	 * {@link #detailsLoader} as the primary storage mechanism.
+	 * When set, this store replaces the in-memory {@link DetailsCache} and
+	 * {@link #setDetailsLoader details loader} as the primary storage mechanism.
 	 */
 	private final WaveDetailsStore store;
-
-	/**
-	 * Optional loader for restoring evicted {@link WaveDetails} from disk.
-	 * When a requested identifier is not in the cache, this function is
-	 * called to reload it from protobuf storage.
-	 *
-	 * @deprecated Use {@link WaveDetailsStore} via the store-backed constructor instead.
-	 */
-	private Function<String, WaveDetails> detailsLoader;
 
 	/** Listener notified with progress [0.0, 1.0] as analysis jobs complete. */
 	private DoubleConsumer progressListener;
 	/** Listener notified when an analysis job throws an exception. */
 	private Consumer<Exception> errorListener;
+
+	/** Test hook {@link LibraryRecords#publish} runs under a record's lock after flagging it persistent, before indexing it. */
+	volatile Consumer<String> persistenceMarkHook;
+	/** Returns the per-record write coordinator, for tests. */
+	RecordWrites recordWrites() { return records.writes(); }
 
 	/**
 	 * The most recent {@link CompletableFuture} returned by {@link #refresh()}.
@@ -257,46 +221,28 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public AudioLibrary(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root,
 						int sampleRate, WaveDetailsStore store) {
-		this.root = root;
+		this.files = new LibraryFiles(root);
 		this.sampleRate = sampleRate;
 		this.store = store;
 		this.identifiers = new HashMap<>();
-		this.detailsCache = new FrequencyCache<>(DEFAULT_DETAIL_CACHE_CAPACITY, 0.4);
 		this.completeIdentifiers = new CompleteIdentifierSet();
-		this.persistentIdentifiers = new HashSet<>();
 		this.factory = new WaveDetailsFactory(sampleRate);
 		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
-
-		if (store != null) {
-			String[] validated = store.getValidatedAnalysisVersions();
-			completeIdentifiers.restore(store.allIdentifiers(),
-					TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
-		}
-
+		this.records = new LibraryRecords(store, DEFAULT_DETAIL_CACHE_CAPACITY, completeIdentifiers, factory,
+				id -> Optional.ofNullable(persistenceMarkHook).ifPresent(hook -> hook.accept(id)));
 		start();
 	}
 
-	/**
-	 * Starts the background analysis executor if it is not already running.
-	 */
+	/** Starts the background analysis executor if it is not already running. */
 	public void start() { jobs.start(); }
 
-	/**
-	 * Returns true if background analysis is paused (priority threshold at HIGH_PRIORITY or higher).
-	 *
-	 * @return true if paused
-	 */
+	/** Returns true if background analysis is paused (priority threshold at HIGH_PRIORITY or higher). */
 	public boolean isPaused() { return jobs.isPaused(); }
 
-	/**
-	 * Pauses background analysis by setting the priority threshold to HIGH_PRIORITY,
-	 * which blocks all standard and background jobs.
-	 */
+	/** Pauses background analysis by setting the priority threshold to HIGH_PRIORITY, blocking standard and background jobs. */
 	public void pause() { jobs.pause(); }
 
-	/**
-	 * Resumes all suspended background analysis tasks.
-	 */
+	/** Resumes all suspended background analysis tasks. */
 	public void resume() { jobs.resume(); }
 
 	/**
@@ -335,27 +281,13 @@ public class AudioLibrary implements ConsoleFeatures {
 		else this.prototypeIndex = prototypeIndex;
 	}
 
-	/**
-	 * Returns the file provider tree that this library is rooted in.
-	 *
-	 * @return the file provider tree
-	 */
-	public FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() {
-		return root;
-	}
+	/** Returns the file provider tree that this library is rooted in. */
+	public FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() { return files.getRoot(); }
 
-	/**
-	 * Returns the target sample rate for audio analysis.
-	 *
-	 * @return the sample rate in Hz
-	 */
+	/** Returns the target sample rate for audio analysis, in Hz. */
 	public int getSampleRate() { return sampleRate; }
 
-	/**
-	 * Returns the progress listener, or null if none is set.
-	 *
-	 * @return the progress listener
-	 */
+	/** Returns the progress listener, or null if none is set. */
 	public DoubleConsumer getProgressListener() { return progressListener; }
 
 	/**
@@ -367,11 +299,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.progressListener = progressListener;
 	}
 
-	/**
-	 * Returns the error listener, or null if none is set.
-	 *
-	 * @return the error listener
-	 */
+	/** Returns the error listener, or null if none is set. */
 	public Consumer<Exception> getErrorListener() { return errorListener; }
 
 	/**
@@ -381,6 +309,52 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public void setErrorListener(Consumer<Exception> errorListener) {
 		this.errorListener = errorListener;
+	}
+
+	/**
+	 * Adds a listener told about every record written (by an analysis job, {@link #update},
+	 * {@link #include} or {@link #persist}), on the writing thread while the record's lock is held,
+	 * so one record's writes are reported in order; it must return quickly and must not modify the record.
+	 * In a store-backed library a kept record's audio and feature tensors may already be released.
+	 *
+	 * @param listener the listener to add
+	 */
+	public void addRecordListener(Consumer<WaveDetails> listener) { records.addListener(listener); }
+
+	/**
+	 * Removes a listener added with {@link #addRecordListener(Consumer)}.
+	 *
+	 * @param listener the listener to remove
+	 */
+	public void removeRecordListener(Consumer<WaveDetails> listener) { records.removeListener(listener); }
+
+	/**
+	 * Atomically changes one stored record: reads it, applies {@code change} and writes it back
+	 * under the record's lock. Analysis jobs write under the same lock and first carry over the
+	 * stored record's person-owned fields ({@link WaveDetails#copyUserFieldsFrom(WaveDetails, boolean)}), so
+	 * a correction made here is never replaced by a job that read the record earlier. Use this
+	 * rather than {@link #get(String)} then {@link #include(WaveDetails)} for any change a person
+	 * makes to an existing record (a key, tempo or type correction, a rank).
+	 *
+	 * @param identifier the content identifier of the record to change
+	 * @param change     the change to apply to the current record
+	 * @return the written record, or {@code null} when no record exists for the identifier
+	 */
+	public WaveDetails update(String identifier, Consumer<WaveDetails> change) {
+		Objects.requireNonNull(change);
+		return updateIf(identifier, details -> { change.accept(details); return true; });
+	}
+
+	/**
+	 * {@link #update} that writes (and notifies) only when {@code change} returns {@code true}. A record read and
+	 * not written is released here when it was a store snapshot; a written one is the caller's ({@link RecordOwnership}).
+	 *
+	 * @param identifier the content identifier of the record to change
+	 * @param change     the change to apply; returns whether it changed the record
+	 * @return the written record, or {@code null} when there is no record or no change
+	 */
+	public WaveDetails updateIf(String identifier, Predicate<WaveDetails> change) {
+		return records.updateIf(identifier, change);
 	}
 
 	/**
@@ -397,7 +371,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @param detailsLoader function that loads a WaveDetails by identifier, or null to disable
 	 */
 	public void setDetailsLoader(Function<String, WaveDetails> detailsLoader) {
-		this.detailsLoader = detailsLoader;
+		records.setDetailsLoader(detailsLoader);
 	}
 
 	/**
@@ -415,7 +389,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return an unmodifiable view of the persistent identifiers
 	 */
 	public Set<String> getPersistentIdentifiers() {
-		return Collections.unmodifiableSet(persistentIdentifiers);
+		return records.persistentIdentifiers();
 	}
 
 	/**
@@ -435,40 +409,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Returns a stream of all {@link WaveDetails} whose identifiers are known
 	 * to be complete. Entries evicted from the cache are reloaded via the
-	 * {@link #detailsLoader} if one is configured; unresolvable entries are
+	 * {@link #setDetailsLoader details loader} if one is configured; unresolvable entries are
 	 * silently skipped.
 	 *
 	 * @return a stream of all complete WaveDetails in this library
 	 */
 	public Stream<WaveDetails> allDetails() {
 		return new ArrayList<>(completeIdentifiers).stream()
-				.map(this::resolveDetails)
+				.map(records::resolve)
 				.filter(Objects::nonNull);
-	}
-
-	/**
-	 * Retrieves a {@link WaveDetails} by identifier. When a
-	 * {@link WaveDetailsStore} is configured, it is the primary source.
-	 * Otherwise, checks the in-memory cache and falls back to the
-	 * {@link #detailsLoader} if set.
-	 */
-	private WaveDetails resolveDetails(String identifier) {
-		if (store != null) {
-			return activate(store.get(identifier));
-		}
-
-		WaveDetails cached = detailsCache.get(identifier);
-		if (cached != null) return activate(cached);
-
-		if (detailsLoader != null) {
-			WaveDetails loaded = detailsLoader.apply(identifier);
-			if (loaded != null) {
-				detailsCache.put(identifier, loaded);
-				return activate(loaded);
-			}
-		}
-
-		return null;
 	}
 
 	/**
@@ -479,17 +428,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public String currentModelId() {
 		return factory.currentModelIdentifier();
-	}
-
-	/**
-	 * Marks the given details' active model as the current provider's model, so
-	 * the no-argument feature accessors read that model's features. A no-op when
-	 * no provider is configured or the details are {@code null}.
-	 */
-	private WaveDetails activate(WaveDetails details) {
-		String modelId = currentModelId();
-		if (details != null && modelId != null) details.setActiveModelIdentifier(modelId);
-		return details;
 	}
 
 	/**
@@ -516,6 +454,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Lays out this library's complete samples so that similar samples sit near
+	 * each other, from the mean-pooled embedding of the current model's features.
+	 * Samples with no features for that model are left unplaced. The layout is
+	 * computed when this is called. The records are read as every other read of
+	 * this library reads them (resolved and marked with the current model, see
+	 * {@link #allDetails()}); a store snapshot is released as soon as its
+	 * embedding has been pooled (see {@link SimilarityLayout#pooled}).
+	 *
+	 * @param dimensions the number of dimensions of the layout
+	 * @return the layout
+	 * @see SimilarityLayout
+	 */
+	public SimilarityLayout toSimilarityLayout(int dimensions) {
+		return SimilarityLayout.pooled(allDetails(), currentModelId(), records::releaseRead, dimensions);
+	}
+
+	/**
 	 * Retrieves the {@link WaveDetails} for the given content identifier.
 	 *
 	 * <p>The identifier is an MD5 hash of the file contents, not the file path.
@@ -527,7 +482,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @see #find(String)
 	 */
 	public WaveDetails get(String identifier) {
-		return resolveDetails(identifier);
+		return records.resolve(identifier);
 	}
 
 	/**
@@ -558,12 +513,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @see WaveDataProvider#getIdentifier()
 	 */
 	public WaveDataProvider find(String identifier) {
-		return root.children()
-				.map(Supplier::get)
-				.filter(Objects::nonNull)
-				.filter(f -> Objects.equals(identifier, f.getIdentifier()))
-				.findFirst()
-				.orElse(null);
+		return files.find(identifier);
 	}
 
 	/**
@@ -576,16 +526,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *         identifier is blank, unknown, or names a file that is gone
 	 */
 	public File fileFor(String identifier) {
-		if (identifier == null || identifier.isBlank()) return null;
-
-		File indexed = fileIndex.fileFor(identifier);
-		if (indexed != null) return indexed;
-
-		WaveDataProvider provider = find(identifier);
-		if (provider == null) return null;
-
-		File file = new File(provider.getKey());
-		return file.isFile() ? file : null;
+		return files.fileFor(identifier);
 	}
 
 	/**
@@ -598,7 +539,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the file backing it, or {@code null} if the index cannot say
 	 */
 	public File indexedFileFor(String identifier) {
-		return fileIndex.fileFor(identifier);
+		return files.getIndex().fileFor(identifier);
 	}
 
 	/**
@@ -616,9 +557,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the number of identifiers indexed
 	 */
 	public int indexFiles() {
-		ContentIndex.Builder index = fileIndex.builder();
-		root.children().map(Supplier::get).filter(Objects::nonNull).forEach(index::record);
-		return index.install();
+		return files.indexFiles();
 	}
 
 	/**
@@ -630,17 +569,29 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the content identifier it was indexed under, or {@code null} if none
 	 */
 	public String indexFile(File file) {
-		if (file == null) return null;
-		String identifier = new FileWaveDataProvider(file).getIdentifier();
-		fileIndex.put(identifier, file);
-		return identifier;
+		return files.indexFile(file);
+	}
+
+	/**
+	 * Forgets a file that has been deleted or moved since it was indexed, so the index
+	 * stops recording it now rather than at the next full {@link #refresh()}. This is
+	 * the undo of {@link #indexFile(File)} for a caller that removes a file it added.
+	 *
+	 * <p>The content identity {@link FileWaveDataProvider} cached for the path is
+	 * forgotten too, so a file later written at the same path is identified by its
+	 * own bytes rather than by those of the file that was removed.</p>
+	 *
+	 * @param file the file to forget; {@code null} forgets nothing
+	 */
+	public void forgetFile(File file) {
+		files.forget(file);
 	}
 
 	/**
 	 * Discards the identifier index, returning {@link #fileFor} to searching
 	 * the tree for every lookup.
 	 */
-	public void clearFileIndex() { fileIndex.clear(); }
+	public void clearFileIndex() { files.getIndex().clear(); }
 
 	/**
 	 * Returns a read-only view of which indexed files share content, answered from the
@@ -649,7 +600,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @return the groups of files recorded under the same content identifier
 	 */
-	public ContentGroups getContentGroups() { return fileIndex; }
+	public ContentGroups getContentGroups() { return files.getIndex(); }
 
 	/**
 	 * Returns how many times the index has been replaced, so anything derived from it
@@ -658,7 +609,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @return the current generation of the index
 	 */
-	public long getIndexGeneration() { return fileIndex.getGeneration(); }
+	public long getIndexGeneration() { return files.getIndex().getGeneration(); }
 
 	/**
 	 * Returns how many identifiers are currently indexed, or {@code -1} when
@@ -666,44 +617,25 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @return the size of the index, or {@code -1}
 	 */
-	public int getIndexedFileCount() { return fileIndex.size(); }
+	public int getIndexedFileCount() { return files.getIndex().size(); }
 
 	/**
 	 * Adds pre-computed {@link WaveDetails} to this library.
 	 *
-	 * <p>The details are indexed by their content identifier. This method is
-	 * typically called when loading pre-computed data from external sources.</p>
+	 * <p>The details are indexed by their content identifier, typically when loading
+	 * pre-computed data from external sources; {@link #find(String)} then resolves
+	 * identifiers back to file paths (when the file tree holds the audio files).</p>
 	 *
-	 * <p>After including details, use {@link #find(String)} to resolve identifiers
-	 * back to file paths (requires the file tree to be populated with the
-	 * corresponding audio files).</p>
-	 *
-	 * <p>A record that is not complete for the current model is dropped from the
-	 * complete set before it is written, so replacing a complete record with an
-	 * incomplete one is recomputed rather than trusted.</p>
+	 * <p>The completeness index is updated with the write ({@link LibraryRecords}). The write
+	 * takes the record's lock, starts a new record history continuing the replaced record's correction
+	 * revisions ({@link RecordWrites#replace}) and is reported to record listeners.</p>
 	 *
 	 * @param details the WaveDetails to add (must have non-null identifier)
 	 * @throws IllegalArgumentException if details.getIdentifier() is null
 	 */
 	public void include(WaveDetails details) {
-		if (details.getIdentifier() == null) {
-			throw new IllegalArgumentException();
-		}
-
-		boolean complete = isComplete(details);
-		if (!complete) completeIdentifiers.remove(details.getIdentifier());
-
-		if (store != null) {
-			store.put(details.getIdentifier(), details);
-		} else {
-			detailsCache.put(details.getIdentifier(), details);
-		}
-
-		if (complete) completeIdentifiers.add(details.getIdentifier());
-
-		if (details.isPersistent()) {
-			persistentIdentifiers.add(details.getIdentifier());
-		}
+		if (details.getIdentifier() == null) throw new IllegalArgumentException();
+		records.include(details);
 	}
 
 	/**
@@ -714,21 +646,13 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * <p>This is the inverse of {@link #include(WaveDetails)} and the
 	 * store-backed analysis path, used to undo a partially-applied batch of
 	 * additions (for example, rolling back a multi-layer group save when a
-	 * later member fails). Removing an unknown identifier is a no-op.</p>
+	 * later member fails). Removing an unknown identifier is a no-op. The removal takes the
+	 * record's lock, and an analysis that began before it does not recreate the record
+	 * ({@link RecordWrites#remove}).</p>
 	 *
 	 * @param identifier the content identifier to remove
 	 */
-	public void remove(String identifier) {
-		if (identifier == null) return;
-
-		if (store != null) {
-			store.delete(identifier);
-		}
-
-		detailsCache.evict(identifier);
-		completeIdentifiers.remove(identifier);
-		persistentIdentifiers.remove(identifier);
-	}
+	public void remove(String identifier) { records.remove(identifier); }
 
 	// ── Identifier-based retrieval (primary API) ─────────────────────
 
@@ -741,7 +665,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public Optional<WaveDetails> getDetailsNow(String identifier) {
 		if (completeIdentifiers.contains(identifier)) {
-			return Optional.ofNullable(resolveDetails(identifier));
+			return Optional.ofNullable(records.resolve(identifier));
 		}
 
 		WaveDataProvider provider = resolveProvider(identifier);
@@ -759,7 +683,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public WaveDetails getDetailsAwait(String identifier, long timeout) {
 		if (completeIdentifiers.contains(identifier)) {
-			WaveDetails existing = resolveDetails(identifier);
+			WaveDetails existing = records.resolve(identifier);
 			if (existing != null) return existing;
 		}
 
@@ -778,7 +702,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public void getDetails(String identifier, Consumer<WaveDetails> consumer, boolean priority) {
 		if (completeIdentifiers.contains(identifier)) {
-			WaveDetails existing = resolveDetails(identifier);
+			WaveDetails existing = records.resolve(identifier);
 			if (existing != null) {
 				consumer.accept(existing);
 				return;
@@ -875,34 +799,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * Resolves a {@link WaveDataProvider} for the given identifier.
 	 *
 	 * <p>Checks the file tree first (for file-backed samples), then falls
-	 * back to cached {@link WaveDetails}. For cached entries, a provider is
-	 * created if the entry has either raw audio data or frequency data —
-	 * the latter is sufficient because {@link WaveDetailsFactory#forExisting}
-	 * can synthesize audio from frequency magnitudes transparently.</p>
+	 * back to the stored {@link WaveDetails}, carried by
+	 * {@link DynamicWaveDataProvider#forStoredDetails(String, WaveDetails)} when it
+	 * holds audio or frequency data.</p>
 	 *
 	 * @param identifier the content identifier
 	 * @return a provider, or null if no data is available for this identifier
 	 */
 	protected WaveDataProvider resolveProvider(String identifier) {
 		WaveDataProvider provider = find(identifier);
-		if (provider != null) return provider;
-
-		WaveDetails existing = resolveDetails(identifier);
-		if (existing == null) return null;
-
-		if (existing.getData() != null) {
-			return new DynamicWaveDataProvider(identifier, existing.getWaveData());
-		}
-
-		// Entry has frequency data but no audio waveform (e.g., a drawing).
-		// WaveDetailsFactory.forExisting() will synthesize audio from the
-		// frequency data, so we just need a provider that carries the
-		// identifier through the job system.
-		if (existing.getFreqData() != null) {
-			return new DynamicWaveDataProvider(identifier, existing.getSampleRate());
-		}
-
-		return null;
+		return provider != null ? provider : DynamicWaveDataProvider.forStoredDetails(identifier, records.resolve(identifier));
 	}
 
 	/**
@@ -922,13 +828,9 @@ public class AudioLibrary implements ConsoleFeatures {
 			return submitJob(provider, persistent, priority).getFuture();
 		}
 
-		WaveDetails existing = resolveDetails(id);
-		if (existing != null) {
-			existing.setPersistent(persistent || existing.isPersistent());
-			if (existing.isPersistent()) persistentIdentifiers.add(id);
-			return CompletableFuture.completedFuture(existing);
-		}
-
+		// Persistence is marked or re-indexed under the record's lock; a record removed first is analysed again
+		WaveDetails existing = records.readPublished(id, persistent);
+		if (existing != null) return CompletableFuture.completedFuture(existing);
 		return submitJob(provider, persistent, priority).getFuture();
 	}
 
@@ -948,6 +850,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return  {@link WaveDetails} for the given provider, or null if an error occurs.
 	 */
 	protected WaveDetails computeDetails(WaveDataProvider provider, boolean persistent) {
+		// Taken before the read, so a removal made while the job runs drops its write
+		long ticket = records.beginWrite();
 		try {
 			if (!provider.isReadable()) {
 				warn("Failed to create WaveDetails for " + provider.getKey() + " (unreadable)");
@@ -955,40 +859,37 @@ public class AudioLibrary implements ConsoleFeatures {
 			}
 
 			String id = provider.getIdentifier();
-			WaveDetails details = store != null ? store.get(id) : detailsCache.get(id);
+			WaveDetails details = records.readStored(id);
+			boolean written = details == null;
 
 			if (details == null) {
 				details = computeDetails(provider, null, persistent);
-				persist(details);
+				if (!records.writeAnalysed(details, ticket, persistent, true)) return null;
 			}
 
 			// Recompute whenever the factory's completeness decision is not satisfied, so a
 			// version-bumped estimator reaches records already on disk (see computeDetails javadoc).
 			if (!factory.isComplete(details)) {
-				details = computeDetails(provider, details, persistent);
-				persist(details);
+				details = records.reanalyse(details, d -> computeDetails(provider, d, persistent));
+				if (!records.writeAnalysed(details, ticket, persistent, false)) return null;
+				written = true;
 			}
 
-			if (isComplete(details)) {
-				completeIdentifiers.add(id);
-			}
-
-			details.setPersistent(persistent || details.isPersistent());
-			if (details.isPersistent()) persistentIdentifiers.add(id);
+			// A write indexed the record under its lock (store); otherwise index the current record
+			if (!written) records.publish(id, persistent);
+			// Flag only the caller's store snapshot: a shared in-memory record was flagged under its lock
+			if (persistent && store != null) details.setPersistent(true);
 			return details;
 		} catch (Exception e) {
-			warn("Failed to create WaveDetails for " +
-					provider.getKey() + " (" +
-					Optional.ofNullable(e.getMessage()).orElse(e.getClass().getSimpleName()) + ")");
+			warn("Failed to create WaveDetails for " + provider.getKey() + " ("
+					+ Optional.ofNullable(e.getMessage()).orElse(e.getClass().getSimpleName()) + ")");
 			if (!(e.getCause() instanceof IOException) || !(provider instanceof FileWaveDataProvider)) {
-				if (getErrorListener() == null) {
-					warn(e.getMessage(), e);
-				} else {
-					getErrorListener().accept(e);
-				}
+				Optional.ofNullable(getErrorListener()).orElse(error -> warn(error.getMessage(), error)).accept(e);
 			}
 
 			return null;
+		} finally {
+			records.endWrite(ticket);
 		}
 	}
 
@@ -1017,59 +918,52 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns whether this library's stored items must be re-analysed: whether any analysis kind this
-	 * library's factory has configured (the feature model, the tag version, the key estimator version or
-	 * the tempo estimator version) differs from the value the store was last validated against. A
-	 * library with no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary
-	 * change, descriptive tagging first enabled over a library that predates it, and a key or tempo
-	 * estimator first configured or upgraded all re-analyse just as a feature-model change does; an
-	 * analysis kind that is not configured never requires re-analysis. The four values are read from
-	 * one marker snapshot ({@link WaveDetailsStore#getValidatedAnalysisVersions()}) so a concurrent
-	 * atomic marker replacement is never straddled into a combination that was never validated together.
+	 * Returns whether this library's stored items must be re-analysed: whether any
+	 * {@link #staleAnalysisKinds() analysis kind is stale}.
 	 *
 	 * @return {@code true} if the stored items are re-analysed for a configured analysis version
 	 */
 	public boolean isReanalysisNeeded() {
-		if (store == null || store.size() == 0) return false;
-
-		String[] validated = store.getValidatedAnalysisVersions();
-		String[] current = { currentModelId(), factory.currentTagVersionString(),
-				factory.currentKeyEstimatorVersion(), factory.currentTempoEstimatorVersion() };
-		for (int i = 0; i < current.length; i++) {
-			if (current[i] != null && !current[i].equals(validated[i])) return true;
-		}
-
-		return false;
+		return !staleAnalysisKinds().isEmpty();
 	}
 
 	/**
-	 * Re-persists a details item, keyed by its identifier: store-backed, written
-	 * to the store with a mean-pooled embedding vector (enabling HNSW
-	 * nearest-neighbour search); otherwise returned to the in-memory cache. Used
-	 * by the analysis path and by {@link WaveFeatureCleanup}, which mutates an
-	 * item in place and needs the change to survive a reload. A record that is not
-	 * complete for the current model is dropped from the complete set first, so it is
-	 * recomputed rather than trusted.
+	 * Returns each {@link AnalysisKind} whose version this library's factory has configured
+	 * ({@link WaveDetailsFactory#currentVersion(AnalysisKind)}) and that differs from the one the store
+	 * was last validated against. A kind that is not configured is never stale; a library with no store,
+	 * or an empty one, has none. The validated versions are read from one marker snapshot
+	 * ({@link WaveDetailsStore#getValidatedAnalysisVersions()}) so a concurrent atomic marker replacement
+	 * is never straddled. This tells a pass that only adds key and tempo from one that analyses every
+	 * sample again.
+	 *
+	 * @return the stale analysis kinds; empty when nothing must be re-analysed
+	 */
+	public Set<AnalysisKind> staleAnalysisKinds() {
+		if (store == null || store.size() == 0) return EnumSet.noneOf(AnalysisKind.class);
+		return AnalysisKind.stale(store.getValidatedAnalysisVersions(), factory::currentVersion);
+	}
+
+	/**
+	 * Re-persists a details item, keyed by its identifier: store-backed, written with a
+	 * mean-pooled embedding vector (enabling HNSW nearest-neighbour search); otherwise returned
+	 * to the in-memory cache. The completeness index is updated with the write
+	 * ({@link LibraryRecords}); the write takes the record's lock and is reported to record listeners.
+	 * Change an existing record with {@link #update} instead, so a concurrent correction is kept.
 	 *
 	 * @param details the details to persist
 	 */
-	public void persist(WaveDetails details) {
-		String id = details.getIdentifier();
-		if (!isComplete(details)) completeIdentifiers.remove(id);
-		if (store == null) {
-			detailsCache.put(id, details);
-			return;
-		}
+	public void persist(WaveDetails details) { records.write(details); }
 
-		String modelId = currentModelId();
-		PackedCollection embedding = details.meanPooledEmbedding(modelId);
-		if (embedding != null) {
-			// The store indexes the vector under the active model; make it the model the vector was pooled from
-			if (modelId != null) details.setActiveModelIdentifier(modelId);
-			store.put(id, details, embedding);
-		} else {
-			store.put(id, details);
-		}
+	/**
+	 * Returns where this library records the places its content came from. Origins are
+	 * recorded under each record's lock, so an analysis job writing the same record never
+	 * loses one, and an origin recorded before its content has a record is held pending
+	 * until analysis creates the record.
+	 *
+	 * @return this library's origins
+	 */
+	public LibraryOrigins getOrigins() {
+		return records.origins();
 	}
 
 	/**
@@ -1156,7 +1050,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * are reloaded and explicitly cleared.</p>
 	 */
 	public void resetSimilarities() {
-		detailsCache.forEach((key, d) -> d.getSimilarities().clear());
+		records.forEachCached(d -> d.getSimilarities().clear());
 	}
 
 	/**
@@ -1208,7 +1102,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		int total = ids.size();
 
 		for (int i = 0; i < ids.size(); i++) {
-			WaveDetails details = resolveDetails(ids.get(i));
+			WaveDetails details = records.resolve(ids.get(i));
 			if (details == null) continue;
 
 			int index = i;
@@ -1238,8 +1132,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * and tracks completion through the standard progress system.
 	 *
 	 * <p>This is used by the legacy-to-new-format migration path. The runner
-	 * calls {@link #include(WaveDetails)} (which writes through to the store)
-	 * and then releases the in-memory reference so the migrated record does
+	 * stores the record ({@link LibraryRecords#migrate}) and then releases the in-memory reference so the migrated record does
 	 * not accumulate on the heap.</p>
 	 *
 	 * @param details  the pre-computed WaveDetails to migrate
@@ -1253,14 +1146,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			WaveDetails d = holder[0];
 			if (d == null) return null;
 
-			if (store != null) {
-				persist(d);
-				// Skip include(d) when store != null: include() would re-write
-				// the id to the store without an embedding, removing it from the
-				// HNSW index (ProtobufDiskStore behaviour).
-			} else {
-				include(d);
-			}
+			records.migrate(d);
 			holder[0] = null;
 			return d;
 		}, null, true, priority);
@@ -1325,7 +1211,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		try {
 			return jobs.stop(timeout);
 		} finally {
-			if (store != null) store.flush();
+			records.releaseAppliedPendingOrigins();
 		}
 	}
 
@@ -1373,31 +1259,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Computes all pairwise similarities incrementally using approximate filtering.
-	 *
-	 * <p>This method uses a two-phase approach: first computing fast approximate
-	 * similarity using mean-pooled feature embeddings, then only computing exact
-	 * per-frame cosine similarity for pairs above the given threshold. This
-	 * typically eliminates 80-90% of expensive exact comparisons while producing
-	 * a similarity graph suitable for community detection.</p>
-	 *
-	 * <p>Existing similarity values are preserved; only missing pairs above the
-	 * approximate threshold are computed.</p>
-	 *
-	 * @param approximateThreshold minimum approximate cosine similarity for
-	 *        a pair to receive exact computation (recommended: 0.3)
-	 * @return the computation result with timing and filtering statistics
-	 * @see IncrementalSimilarityComputation
-	 */
-	public IncrementalSimilarityComputation.Result computeAllSimilaritiesIncremental(
-			double approximateThreshold) {
-		List<WaveDetails> all = allDetails().toList();
-		IncrementalSimilarityComputation computation =
-				new IncrementalSimilarityComputation(factory, all, approximateThreshold);
-		return computation.compute();
-	}
-
-	/**
 	 * Scans the file tree for audio files that have not yet been analyzed (including
 	 * any whose features belong only to another model) and submits background jobs
 	 * to compute their WaveDetails.
@@ -1423,35 +1284,22 @@ public class AudioLibrary implements ConsoleFeatures {
 			String tempoVersion = factory.currentTempoEstimatorVersion();
 			String validationKey = factory.validationKey();
 			if (store != null) store.setEmbeddingModel(modelId);
-			List<String> stale = completeIdentifiers.revalidate(validationKey, id -> isComplete(resolveDetails(id)));
+			List<String> stale = completeIdentifiers.revalidate(validationKey, id -> isComplete(records.resolve(id)));
 			if (!stale.isEmpty()) log(stale.size() + " stored item(s) are not complete for " + modelId
 					+ (tagVersion == null ? "" : " + tags") + "; recomputing those still available");
 
 			CompletableFuture<Void> future = new CompletableFuture<>();
 
-			// Indexed here rather than by a walk of its own: this walk already
-			// visits every provider and asks each for its identifier.
-			ContentIndex.Builder index = fileIndex.builder();
-			List<WaveDataProvider> recompute = new ArrayList<>();
-			// Content under several paths is queued once, so "n of N" counts items; unreadable files (null id) each count.
-			Set<String> queued = new HashSet<>();
-
-			root.children().forEach(f -> {
-				FileWaveDataProvider provider = f.get();
-				if (provider == null) return;
-
-				String identifier = index.record(provider);
-				if (!completeIdentifiers.contains(identifier) && (identifier == null || queued.add(identifier))) recompute.add(provider);
-			});
-
-			index.install();
+			// The walk for unanalysed files also rebuilds the index, so the tree is visited once.
+			LibraryFiles.Scan scan = files.rescan(completeIdentifiers::contains);
+			List<WaveDataProvider> recompute = new ArrayList<>(scan.unanalysed());
 
 			// A stale record with no file is recomputed from stored data only when it
 			// is a persistent item that never needed a file (a drawing or generated
 			// source); an orphaned non-persistent file record is skipped, not resynthesised.
 			stale.stream()
-					.filter(id -> !index.contains(id))
-					.map(this::resolveDetails)
+					.filter(id -> !scan.found().contains(id))
+					.map(records::resolve)
 					.filter(d -> d != null && d.isPersistent())
 					.map(d -> resolveProvider(d.getIdentifier()))
 					.filter(Objects::nonNull)
@@ -1465,8 +1313,11 @@ public class AudioLibrary implements ConsoleFeatures {
 			// The validated model is recorded only once these recompute jobs drain,
 			// so an interrupted run rescans on the next launch instead of trusting it.
 			WaveDetailsJob last = new WaveDetailsJob(this::processJob, null, false, -1.0);
-			last.getFuture().thenRun(() ->
-					recordValidatedModel(modelId, tagVersion, keyVersion, tempoVersion, validationKey)).whenComplete((v, e) -> {
+			last.getFuture().thenRun(() -> {
+				if (store != null) {
+					completeIdentifiers.recordValidated(store, modelId, tagVersion, keyVersion, tempoVersion, validationKey);
+				}
+			}).whenComplete((v, e) -> {
 				if (e == null) future.complete(null);
 				else future.completeExceptionally(e);
 			});
@@ -1475,32 +1326,6 @@ public class AudioLibrary implements ConsoleFeatures {
 			return future;
 		} finally {
 			reportProgress();
-		}
-	}
-
-	/**
-	 * Records the feature model and tag version this library's store was validated
-	 * against, so a same-model, same-vocabulary relaunch can skip re-reading every
-	 * stored record. Invoked once a {@link #refresh()} has fully drained.
-	 *
-	 * <p>The marker is recorded only when {@link #completeIdentifiers} vouches for every
-	 * stored identifier under the combined {@code validationKey}. A stale record that
-	 * could not be recomputed, or a refresh that drains after a newer one revalidated the
-	 * set for another key, vouches for nothing; the marker is then cleared so the next
-	 * launch rescans. The store flushes and tests this atomically with its writes (see
-	 * {@link WaveDetailsStore#setValidatedModel(String, String, java.util.function.Predicate)}).</p>
-	 *
-	 * @param modelId       the feature model validated against, or {@code null}
-	 * @param tagVersion    the tag version validated against, or {@code null}
-	 * @param keyVersion    the key-estimator version validated against, or {@code null}
-	 * @param tempoVersion  the tempo-estimator version validated against, or {@code null}
-	 * @param validationKey the combined key the completeness set was revalidated under
-	 */
-	private void recordValidatedModel(String modelId, String tagVersion, String keyVersion,
-									  String tempoVersion, String validationKey) {
-		if (store != null) {
-			store.setValidatedModel(modelId, tagVersion, keyVersion, tempoVersion,
-					ids -> completeIdentifiers.covers(validationKey, ids));
 		}
 	}
 
@@ -1514,31 +1339,19 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *   <li>Its identifier does not match any current file in the library tree</li>
 	 *   <li>The optional {@code preserve} predicate does not protect it</li>
 	 * </ul>
+	 * <p>Each removal is a {@link RecordWrites#removeIf}, so an analysis already running for it does not put it
+	 * back. Persistence is checked again under the record's lock, so a record made persistent after the scan
+	 * is neither evicted nor tombstoned.</p>
 	 *
 	 * @param preserve optional predicate that returns {@code true} for identifiers
 	 *                 that should be kept regardless of file association; may be null
 	 */
 	public void cleanup(Predicate<String> preserve) {
 		// Identify current library files
-		Set<String> activeIds = root.children()
-				.map(Supplier::get).filter(Objects::nonNull)
-				.map(WaveDataProvider::getIdentifier).filter(Objects::nonNull)
-				.collect(Collectors.toSet());
+		Set<String> activeIds = files.identifiers();
 
-		// Exclude persistent entries and those associated with active files
-		// or otherwise explicitly preserved. Uses the persistentIdentifiers set
-		// to avoid loading evicted entries from disk just to check persistence.
-		List<String> toRemove = new ArrayList<>(completeIdentifiers).stream()
-				.filter(id -> !persistentIdentifiers.contains(id))
-				.filter(id -> !activeIds.contains(id))
-				.filter(id -> preserve == null || !preserve.test(id))
-				.toList();
-
-		// Remove everything else
-		toRemove.forEach(id -> {
-			completeIdentifiers.remove(id);
-			detailsCache.evict(id);
-		});
+		// Exclude persistent entries and those associated with active files or otherwise explicitly preserved
+		records.removeUnreferenced(activeIds, preserve);
 	}
 
 	/**

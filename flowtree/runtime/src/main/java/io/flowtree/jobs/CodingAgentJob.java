@@ -170,13 +170,9 @@ public class CodingAgentJob extends GitManagedJob {
      * {@link #setEnforceOrganizationalPlacement(boolean)}.
      */
     private boolean enforceOrganizationalPlacement = false;
-    /** When {@code true} (the default, and review is enabled), {@link ObjectOrientedDesignRule} runs. */
-    private boolean objectOrientedReviewEnabled = true;
 
-    /** When {@code true} (the default), a second-pass review session runs after primary work. */
-    private boolean reviewEnabled = true;
-    /** Per-job cap on review passes; passed to {@link ReviewRule}. */
-    private int maxReviewPasses = DEFAULT_MAX_REVIEW_PASSES;
+    /** The review phase: the second-pass {@link ReviewRule}, its pass cap, and the design reviews on it. */
+    private final ReviewConfig review = new ReviewConfig();
     /** Active {@link ReviewRule} instance set by {@link EnforcementRunner} while assembling rules; owns review telemetry. */
     private ReviewRule activeReviewRule;
     /** The audit of new types resembling existing ones; consulted by enforcement, review and staging. */
@@ -635,23 +631,25 @@ public class CodingAgentJob extends GitManagedJob {
         this.enforceOrganizationalPlacement = enforceOrganizationalPlacement;
     }
 
-    /** Returns whether {@link ObjectOrientedDesignRule} runs (only while review is enabled); default {@code false}. */
-    public boolean isObjectOrientedReviewEnabled() { return objectOrientedReviewEnabled; }
+    /** Returns whether {@link ObjectOrientedDesignRule} runs (only while review is enabled); default {@code true}. */
+    public boolean isObjectOrientedReviewEnabled() { return review.isObjectOrientedReviewEnabled(); }
     /** Sets whether {@link ObjectOrientedDesignRule} runs; it still requires review to be enabled. */
-    public void setObjectOrientedReviewEnabled(boolean enabled) { this.objectOrientedReviewEnabled = enabled; }
+    public void setObjectOrientedReviewEnabled(boolean enabled) { review.setObjectOrientedReviewEnabled(enabled); }
+    /** Returns whether {@link HpcDesignReviewRule} runs (only while review is enabled); default {@code true}. */
+    public boolean isHpcDesignReviewEnabled() { return review.isHpcDesignReviewEnabled(); }
+    /** Sets whether {@link HpcDesignReviewRule} runs; it still requires review to be enabled. */
+    public void setHpcDesignReviewEnabled(boolean enabled) { review.setHpcDesignReviewEnabled(enabled); }
+    /** Returns the review configuration, for {@link CodingAgentJobFactory} to populate. */
+    ReviewConfig review() { return review; }
 
     /** Returns whether the {@link ReviewRule} (second-pass sanity check) is active; default {@code true}. */
-    public boolean isReviewEnabled() { return reviewEnabled; }
+    public boolean isReviewEnabled() { return review.isReviewEnabled(); }
     /** Sets whether the {@link ReviewRule} is active for this job; {@code false} to skip the review phase. */
-    public void setReviewEnabled(boolean reviewEnabled) { this.reviewEnabled = reviewEnabled; }
+    public void setReviewEnabled(boolean reviewEnabled) { review.setReviewEnabled(reviewEnabled); }
     /** Returns the per-job review pass cap; defaults to {@link #DEFAULT_MAX_REVIEW_PASSES}. */
-    public int getMaxReviewPasses() { return maxReviewPasses; }
+    public int getMaxReviewPasses() { return review.getMaxReviewPasses(); }
     /** Sets the per-job review pass cap; must be positive. */
-    public void setMaxReviewPasses(int maxReviewPasses) {
-        if (maxReviewPasses <= 0)
-            throw new IllegalArgumentException("maxReviewPasses must be positive, got: " + maxReviewPasses);
-        this.maxReviewPasses = maxReviewPasses;
-    }
+    public void setMaxReviewPasses(int maxReviewPasses) { review.setMaxReviewPasses(maxReviewPasses); }
 
     /** Returns whether this job collaborates with a peer over the workstream; default {@code false}. */
     public boolean isCollaborative() { return collaborative; }
@@ -943,6 +941,7 @@ public class CodingAgentJob extends GitManagedJob {
                 .setTaskId(getTaskId())
                 .setPlanningDocument(planningDocument)
                 .setDependentRepoPaths(getDependentRepoPaths())
+                .setBranchPullRequests(BranchPullRequests.forJob(this))
                 .setGitHubMcpEnabled(true)
                 .setGitTamperingViolation(gitTamperingViolation)
                 .setInvalidFilesViolation(invalidFilesViolation)
@@ -950,6 +949,7 @@ public class CodingAgentJob extends GitManagedJob {
                 .setFalsificationFindings(falsificationFindings)
                 .setCollaborative(collaborative)
                 .setConversationCatchUp(conversationCatchUp())
+                .setBranchRefusal(BranchRefusal.renderStanding(resolveWorkstreamUrl()))
                 .build();
     }
 
@@ -1439,7 +1439,8 @@ public class CodingAgentJob extends GitManagedJob {
         // Test-hiding audit gated on BOTH protectTestFiles AND the new
         // sensitiveFileProtectionEnabled flag.
         if (isProtectTestFiles() && isSensitiveFileProtectionEnabled()
-                && !new TestHidingAudit(getWorkingDirectory(), getDependentRepoPaths(), getBaseBranch()).passes(this)) {
+                && workOutcome().refuse(new TestHidingAudit(getWorkingDirectory(),
+                        getDependentRepoPaths(), getBaseBranch()).audit(this))) {
             return false;
         }
 
@@ -1556,6 +1557,7 @@ public class CodingAgentJob extends GitManagedJob {
         restartGovernor.appendEncoded(sb);
         postCompletion.appendEncoded(sb);
         enforceChanges.appendEncoded(sb);
+        review.appendEncoded(sb);
         operatorGrants.appendEncoded(sb);
         phaseRunnerConfig.appendEncoded(sb);
         return sb.toString();
@@ -1566,6 +1568,7 @@ public class CodingAgentJob extends GitManagedJob {
         if (!restartGovernor.applySetting(key, value)
                 && !postCompletion.applySetting(key, value)
                 && !enforceChanges.applySetting(key, value)
+                && !review.applySetting(key, value)
                 && !operatorGrants.applySetting(key, value)
                 && !CodingAgentJobCodec.applySetting(this, key, value)) {
             super.set(key, value);

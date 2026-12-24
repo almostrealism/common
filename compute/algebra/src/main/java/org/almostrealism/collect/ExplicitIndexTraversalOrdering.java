@@ -108,6 +108,19 @@ public class ExplicitIndexTraversalOrdering extends IndexExpressionTraversalOrde
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The index collection has one entry per logical index, so this ordering is defined over
+	 * only as many indices as it stores entries: its {@link PackedCollection#getMemLength()
+	 * memory length}, the range within which a lookup reads it and over which the
+	 * {@link #getLength() length} is found.</p>
+	 */
+	@Override
+	public OptionalInt getIndexCount() {
+		return OptionalInt.of(indices.getMemLength());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Returns an ordering that looks each logical index up in the kernel argument the
 	 * provider supplies for the index collection, whether or not this ordering was already
 	 * bound to another kernel's arguments. The bound ordering reports the same

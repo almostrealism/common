@@ -41,7 +41,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Group-aware companion to {@link AudioLibrary}: stores {@link Audio.AudioLayerGroup}s
@@ -76,17 +78,15 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	/** Directory into which member WAVs are copied, content-addressed as {@code <md5>.wav}. */
 	private final File libraryRoot;
 
-	/** Canonical paths the saved groups claim, as of {@link #claimedGeneration}. */
-	private Set<String> claimedPaths;
+	/** How many groups have been saved through this coordinator. */
+	private final AtomicLong saves = new AtomicLong();
 
-	/** Index generation {@link #claimedPaths} was worked out from. */
-	private long claimedGeneration = -1;
+	/** Canonical paths the saved groups claim. */
+	private final Derivation<Set<String>> claimedPaths = new Derivation<>(this::workOutClaimedPaths);
 
-	/** Captured pitch by canonical path, as of {@link #pitchGeneration}. */
-	private Map<String, KeyPosition<?>> capturedPitches;
-
-	/** Index generation {@link #capturedPitches} was worked out from. */
-	private long pitchGeneration = -1;
+	/** Captured pitch by canonical path. */
+	private final Derivation<Map<String, KeyPosition<?>>> capturedPitches =
+			new Derivation<>(this::workOutCapturedPitches);
 
 	/**
 	 * Creates a coordinator over the given library and group store.
@@ -165,7 +165,9 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * reason: this is asked while the tree is being built. A library that has
 	 * not been indexed claims nothing, so nothing is hidden — the tree shows
 	 * what it showed before rather than losing rows it cannot yet justify
-	 * losing.</p>
+	 * losing. The members of a group saved through {@link #includeGroup} are
+	 * the exception: the save indexes them, so they are claimed from the
+	 * moment it returns rather than from the next refresh.</p>
 	 *
 	 * <p>Reported as canonical paths, which is the form the index holds and so
 	 * the form a caller can compare against without asking the filesystem
@@ -178,11 +180,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * @return the claimed files, by canonical path
 	 */
 	public Set<String> claimedPaths() {
-		if (library == null) return Set.of();
+		return library == null ? Set.of() : claimedPaths.get();
+	}
 
-		Set<String> cached = derived(claimedPaths, claimedGeneration);
-		if (cached != null) return cached;
-
+	/** Works out {@link #claimedPaths()} from the index and the stored groups. */
+	private Set<String> workOutClaimedPaths() {
 		Set<String> claimed = new HashSet<>();
 
 		for (Audio.AudioLayerGroup group : allGroups()) {
@@ -192,9 +194,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			}
 		}
 
-		claimedGeneration = library.getIndexGeneration();
-		claimedPaths = Collections.unmodifiableSet(claimed);
-		return claimedPaths;
+		return Collections.unmodifiableSet(claimed);
 	}
 
 	/**
@@ -213,24 +213,91 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns a derived value if it is still current, or {@code null} if it
-	 * must be worked out again.
+	 * A value worked out from the library's index and the saved groups, kept
+	 * until either changes.
 	 *
 	 * <p>Anything derived from the library's index is only as good as the index
 	 * it was derived from, and the index is rebuilt whenever the library is
 	 * refreshed. Holding a derivation until told to drop it does not work here:
-	 * what would have to do the telling is the thing that saved a group, which
-	 * has no reason to know that anything was derived. Comparing generations
-	 * asks the index instead, which always knows.</p>
+	 * what changes the index has no reason to know that anything was derived
+	 * from it. Comparing generations asks the index instead, which always
+	 * knows. The groups are the other input, and those change only through
+	 * {@link #includeGroup}, which counts its saves; a save that reuses members
+	 * already in the library leaves the index exactly as it was, so the
+	 * generation alone would keep a derivation that knows nothing of the new
+	 * group.</p>
 	 *
-	 * @param value      the derived value, or {@code null} if never worked out
-	 * @param generation the index generation it was derived from
-	 * @param <T>        the derived type
-	 * @return the value if still current, otherwise {@code null}
+	 * <p>The generation and the save count are read <em>before</em> the value is
+	 * worked out, so a change made while it is being worked out leaves it
+	 * marked as older than the change, and it is worked out again. They are read
+	 * once more <em>after</em> it is worked out, and a change seen there means it
+	 * is worked out again before it is returned, so a call does not hand back a
+	 * value older than a save it saw complete while it was working the value out.</p>
+	 *
+	 * <p>The guarantee callers rely on is the usual one for concurrent reads: a
+	 * call that starts after {@link #includeGroup} has returned sees that save,
+	 * because the save count is raised before {@code includeGroup} returns and
+	 * every call reads it first. A call that overlaps a save may return the value
+	 * from either side of it; a save that completes between the final check and
+	 * the return is ordered after that call, exactly as if the call had finished
+	 * a moment sooner.</p>
+	 *
+	 * @param <T> the derived type
 	 */
-	private <T> T derived(T value, long generation) {
-		return value != null && generation == library.getIndexGeneration() ? value : null;
+	private final class Derivation<T> {
+		/** Works the value out. */
+		private final Supplier<T> derive;
+
+		/** The value with what it was worked out from, or {@code null} if never worked out. */
+		private volatile Derived<T> current;
+
+		/**
+		 * Creates a derivation that works its value out with {@code derive}.
+		 *
+		 * @param derive works the value out
+		 */
+		Derivation(Supplier<T> derive) {
+			this.derive = derive;
+		}
+
+		/**
+		 * Returns the value, working it out again if the index or the groups
+		 * have changed since it was last worked out.
+		 *
+		 * @return the current value
+		 */
+		T get() {
+			long generation = library.getIndexGeneration();
+			long saved = saves.get();
+
+			Derived<T> cached = current;
+			if (cached != null && cached.generation() == generation && cached.saves() == saved) {
+				return cached.value();
+			}
+
+			while (true) {
+				T value = derive.get();
+				current = new Derived<>(value, generation, saved);
+
+				long generationAfter = library.getIndexGeneration();
+				long savedAfter = saves.get();
+				if (generationAfter == generation && savedAfter == saved) return value;
+
+				generation = generationAfter;
+				saved = savedAfter;
+			}
+		}
 	}
+
+	/**
+	 * A derived value and what it was worked out from.
+	 *
+	 * @param value      the value
+	 * @param generation the index generation it was worked out from
+	 * @param saves      the number of saves it was worked out after
+	 * @param <T>        the derived type
+	 */
+	private record Derived<T>(T value, long generation, long saves) { }
 
 	/**
 	 * Returns a group standing for a file that no saved group claims.
@@ -350,11 +417,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * @return the captured pitch of each file that has one, by canonical path
 	 */
 	public Map<String, KeyPosition<?>> capturedPitches() {
-		if (library == null) return Map.of();
+		return library == null ? Map.of() : capturedPitches.get();
+	}
 
-		Map<String, KeyPosition<?>> cached = derived(capturedPitches, pitchGeneration);
-		if (cached != null) return cached;
-
+	/** Works out {@link #capturedPitches()} from the index and the stored groups. */
+	private Map<String, KeyPosition<?>> workOutCapturedPitches() {
 		Map<String, KeyPosition<?>> pitches = new HashMap<>();
 
 		for (Audio.AudioLayerGroup group : allGroups()) {
@@ -373,9 +440,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			}
 		}
 
-		pitchGeneration = library.getIndexGeneration();
-		capturedPitches = Collections.unmodifiableMap(pitches);
-		return capturedPitches;
+		return Collections.unmodifiableMap(pitches);
 	}
 
 	/**
@@ -581,7 +646,16 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 *
 	 * <p>A member already present in the library is reused where it lies and is
 	 * not copied again, so {@code targetSource} is consulted only for members
-	 * being added.</p>
+	 * being added. Two members of one group with identical audio are one
+	 * sound, and are written once.</p>
+	 *
+	 * <p>Every member is indexed as it is stored, so the group claims its
+	 * members (see {@link #claimedPaths()}) as soon as this returns, without
+	 * waiting for the library to be refreshed. A save that is then rolled back
+	 * deletes the members it wrote and makes the index forget every file it was
+	 * the first to index, including a member that was already on disk at its
+	 * target, so a failed save leaves no file claimed that was not claimed
+	 * before it; files the index recorded before the save stay indexed.</p>
 	 *
 	 * @param group        the staged group to save
 	 * @param wavSource    resolves the source WAV file for an audio layer
@@ -599,8 +673,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			return Optional.empty();
 		}
 
-		List<File> wavsWritten = new ArrayList<>();
-		List<String> idsAdded = new ArrayList<>();
+		Additions added = new Additions();
 		Audio.AudioLayerGroup.Builder slim = group.toBuilder();
 
 		try {
@@ -616,32 +689,57 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				Audio.AudioLayer layer = group.getLayers(i);
 				if (!layer.hasAudio()) continue;
 
-				String md5 = stripAndStoreLayer(layer, wavSource, targetSource,
-						wavsWritten, idsAdded);
+				String md5 = stripAndStoreLayer(layer, wavSource, targetSource, added);
 				slim.setLayers(i, layer.toBuilder().setAudioRef(md5).build());
 			}
 
 			Audio.AudioLayerGroup slimGroup = slim.build();
 			groupStore.put(slimGroup);
+			saves.incrementAndGet();
 			return Optional.of(slimGroup.getKey());
 		} catch (Exception e) {
 			warn("Failed to save group " + group.getKey() + " (" + e.getMessage() + "); rolling back");
-			rollback(wavsWritten, idsAdded);
+			added.rollback();
 			return Optional.empty();
 		}
 	}
 
 	/**
 	 * Materialises a single audio layer into the main details store and returns
-	 * its MD5 identifier. Records newly-written WAVs and newly-added store ids
-	 * into the supplied rollback accumulators.
+	 * its MD5 identifier. Records the WAVs it writes, the store ids it adds and
+	 * the files it newly indexes into {@code added}, so a failed save can undo
+	 * exactly those.
+	 *
+	 * <p>A member already in the library is referenced where it lies: the content
+	 * is identical by construction, and copying it again under a second name would
+	 * add a duplicate the user never asked for.
+	 *
+	 * <p>Otherwise the member goes to a fresh target. That path may have held other
+	 * bytes earlier in this JVM (a rolled-back save, a file the user since deleted,
+	 * or one since overwritten), and the identity cached for it would then name
+	 * that content: the collision check would accept the wrong file, and the
+	 * indexing and analysis after it would record the wrong one. The cached
+	 * identity is therefore forgotten first, so both read the bytes there now.
+	 *
+	 * <p>The member is indexed now rather than at the next refresh. Until it is,
+	 * it is invisible to everything that reads the index: the group claims no
+	 * file, so the member also shows as a loose row; and a later member of the
+	 * same save with identical audio finds nothing to reuse, and is written again
+	 * under its own name as an unclaimed copy. It is then analysed through the
+	 * single-sample path, so it lands in the main details store with its
+	 * similarity embedding.
+	 *
+	 * <p>A file the index did not already record under the member's identifier
+	 * is an addition of this save, whether the save wrote it or found it already
+	 * on disk, so rollback forgets its index entry. A file the save wrote is
+	 * always forgotten, even if a stale entry already named its path, since
+	 * rollback deletes it.
 	 *
 	 * @param layer        the audio layer to store
 	 * @param wavSource    per-layer source WAV resolver
 	 * @param targetSource per-layer destination resolver, or {@code null} to
 	 *                     write to {@code <libraryRoot>/<md5>.wav}
-	 * @param wavsWritten  accumulator for WAVs created by this call
-	 * @param idsAdded     accumulator for store ids added by this call
+	 * @param added        what this save has added so far, for rollback
 	 * @return the member's MD5 identifier (its {@code audio_ref})
 	 * @throws GroupSaveException if the source WAV is missing, a different file
 	 *         already occupies the target name, the copy fails, or analysis fails
@@ -649,7 +747,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	private String stripAndStoreLayer(Audio.AudioLayer layer,
 									  Function<Audio.AudioLayer, File> wavSource,
 									  Function<Audio.AudioLayer, File> targetSource,
-									  List<File> wavsWritten, List<String> idsAdded) {
+									  Additions added) {
 		File source = wavSource == null ? null : wavSource.apply(layer);
 		if (source == null || !source.isFile()) {
 			throw new GroupSaveException("No source WAV for audio layer " + layer.getLayerId());
@@ -664,14 +762,15 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				? library.getStore().containsKey(md5)
 				: library.get(md5) != null;
 
-		/* A member already in the library is referenced where it lies: the
-		   content is identical by construction, and copying it again under a
-		   second name would add a duplicate the user never asked for. */
-		File target = library.fileFor(md5);
+		// Reuse a file already in the library rather than copying it again
+		File target = reusableFileFor(md5);
 
 		if (target == null) {
 			target = targetSource == null ? null : targetSource.apply(layer);
 			if (target == null) target = new File(libraryRoot, md5 + ".wav");
+
+			// The path may have held other bytes earlier; read what it holds now
+			FileWaveDataProvider.forgetFile(target);
 
 			if (target.exists()) {
 				String existing = identifierOf(target);
@@ -681,39 +780,136 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				}
 			} else {
 				copyWav(source, target);
-				wavsWritten.add(target);
+				added.wavsWritten.add(target);
 			}
 		}
 
-		// Route through the existing single-sample analysis path so the member
-		// lands in the main details store with its similarity embedding.
+		// Index now so later members can reuse it; record it for rollback to forget
+		if (added.wavsWritten.contains(target) || !indexedAs(md5, target)) added.filesIndexed.add(target);
+		library.indexFile(target);
+
 		WaveDetails details = library.getDetailsForFileAwait(target.getAbsolutePath(), true);
 		if (details == null) {
 			throw new GroupSaveException("Analysis failed for audio layer " + layer.getLayerId());
 		}
-		if (!storeHadBefore) idsAdded.add(md5);
+		if (!storeHadBefore) added.idsAdded.add(md5);
 
 		return md5;
 	}
 
 	/**
-	 * Undoes the WAVs and index entries added during a failed
-	 * {@link #includeGroup}. Index entries are removed first so a partially
-	 * written store does not reference a since-deleted WAV.
+	 * Returns the file the library already holds for {@code md5}, checked against
+	 * the bytes it holds now, or {@code null} when no file still holds that content.
+	 *
+	 * <p>The library resolves an identifier to a path it recorded earlier, and a
+	 * path can be overwritten after it was recorded. Reusing it on the strength of
+	 * that record would index and analyse the replacement bytes under {@code md5}.
+	 * So each resolved file has its cached identity forgotten and recomputed; one
+	 * whose content has moved on is indexed again under what it holds now (which
+	 * drops it from {@code md5}), and the next recorded copy is tried. When none
+	 * remains the member is treated as new and placed at a fresh target, where the
+	 * usual collision check applies.</p>
+	 *
+	 * <p>Correcting a stale index entry records what is already on disk, not
+	 * anything this save added, so a rollback leaves the correction in place.</p>
+	 *
+	 * @param md5 the member's content identifier
+	 * @return an existing file holding exactly that content, or {@code null}
 	 */
-	private void rollback(List<File> wavsWritten, List<String> idsAdded) {
-		for (String id : idsAdded) {
-			try {
-				library.remove(id);
-			} catch (Exception e) {
-				warn("Rollback: could not remove index entry " + id + " (" + e.getMessage() + ")");
+	private File reusableFileFor(String md5) {
+		Set<File> rejected = new HashSet<>();
+
+		for (File candidate = library.fileFor(md5); candidate != null; candidate = library.fileFor(md5)) {
+			FileWaveDataProvider.forgetFile(candidate);
+			String current = identifierOf(candidate);
+			if (md5.equals(current)) return candidate;
+
+			// Guard against a resolver that keeps naming the same stale file.
+			if (!rejected.add(candidate)) return null;
+
+			warn(candidate.getName() + " no longer holds " + md5 + " (found " + current
+					+ "); it will not be reused for that content");
+			if (current == null) {
+				library.forgetFile(candidate);
+			} else {
+				library.indexFile(candidate);
 			}
 		}
-		for (File wav : wavsWritten) {
-			try {
-				Files.deleteIfExists(wav.toPath());
-			} catch (Exception e) {
-				warn("Rollback: could not delete " + wav + " (" + e.getMessage() + ")");
+
+		return null;
+	}
+
+	/**
+	 * Returns whether the library's file index already records {@code file} as
+	 * holding {@code md5}, comparing canonical paths so a file named two ways is
+	 * one file.
+	 *
+	 * @param md5  the content identifier
+	 * @param file the file
+	 * @return whether the index records the file under that identifier
+	 */
+	private boolean indexedAs(String md5, File file) {
+		String path = canonicalPath(file);
+		if (path == null) return false;
+
+		return library.getContentGroups().filesFor(md5).stream()
+				.map(this::canonicalPath)
+				.anyMatch(path::equals);
+	}
+
+	/**
+	 * What one {@link #includeGroup} call has added to the library so far, so
+	 * that a failed save can take back exactly that and nothing that was there
+	 * before it.
+	 */
+	private final class Additions {
+		/** WAVs this save wrote. */
+		private final List<File> wavsWritten = new ArrayList<>();
+		/** Details-store ids this save added. */
+		private final List<String> idsAdded = new ArrayList<>();
+		/**
+		 * Files this save indexed that the index did not already record under
+		 * their content: every file it wrote, and any file already on disk that
+		 * it was the first to index.
+		 */
+		private final List<File> filesIndexed = new ArrayList<>();
+
+		/**
+		 * Undoes everything this save added. Details-store entries are removed
+		 * first so a partially written store does not reference a since-deleted
+		 * WAV; each WAV this save wrote is then deleted; and every file this save
+		 * newly indexed is forgotten by the file index, whether or not it was
+		 * deleted. A file left on disk is then unknown to the index again, exactly
+		 * as before the save, so no stored group that names its content claims it
+		 * because of a save that did not happen. A file the index already
+		 * recorded under its content before the save stays indexed.
+		 *
+		 * <p>Forgetting a file drops it from every identifier. Before the save it
+		 * was recorded under none that matched its content; an entry under a
+		 * different identifier would have named content the file no longer
+		 * holds, which the save's indexing corrected and which is not restored.</p>
+		 */
+		void rollback() {
+			for (String id : idsAdded) {
+				try {
+					library.remove(id);
+				} catch (Exception e) {
+					warn("Rollback: could not remove index entry " + id + " (" + e.getMessage() + ")");
+				}
+			}
+			for (File wav : wavsWritten) {
+				try {
+					Files.deleteIfExists(wav.toPath());
+				} catch (Exception e) {
+					warn("Rollback: could not delete " + wav + " (" + e.getMessage() + ")");
+				}
+			}
+			for (File file : filesIndexed) {
+				try {
+					library.forgetFile(file);
+				} catch (Exception e) {
+					warn("Rollback: could not forget " + file + " (" + e.getMessage() + ")");
+				}
 			}
 		}
 	}

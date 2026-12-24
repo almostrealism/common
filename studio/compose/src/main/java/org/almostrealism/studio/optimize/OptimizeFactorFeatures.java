@@ -193,6 +193,17 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	}
 
 	/**
+	 * Returns the unit-range gene factor values that encode each of the given numbers of beats
+	 * as a repeat rate, computed on the device with the formula of {@link #factorForRepeat(double)}.
+	 *
+	 * @param beats the repeat rates in beats
+	 * @return a producer of the encoded factor values, one per element of {@code beats}
+	 */
+	default CollectionProducer factorForRepeat(Producer<PackedCollection> beats) {
+		return log(beats).divide(Math.log(2)).divide(16.0).add(0.5);
+	}
+
+	/**
 	 * Returns the unit-range factor encoding the given repeat speed-up duration in seconds.
 	 *
 	 * @param seconds the repeat speed-up duration in seconds

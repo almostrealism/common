@@ -72,7 +72,7 @@ This protects against a branch's edits to *scripts*, not to the *workflow file*:
 branch that edits `verify-completion.yaml` (or its copy of `implement-plan.yaml`) controls every job in the run.
 That is the same exposure `analysis.yaml` has for `pull_request` runs, and is
 covered by the same mitigations — see "No job that runs pull request code holds
-controller credentials" in `.github/CLAUDE.md`.
+controller credentials" in `docs/ci/remediation-jobs.md`.
 
 **Phase 1: Detect Plan** (`detect-plan`)
 
@@ -244,13 +244,68 @@ The push triggers a new CI run. If the fix resolves the failure, the pipeline su
 
 A push to a pull request only starts a *validate* run of "Build and Test".
 The long-running test lanes run in a separate *test* run, which a deployment
-of the branch starts. "Validate and Test Runs" in `.github/CLAUDE.md`
+of the branch starts. "Validate and Test Runs" in `docs/ci/test-runs.md`
 describes that design.
 
 The controller starts the test run when the review loop ends. A workstream's
 `settledCiTrigger` names the CI to start when one of its coding jobs finishes
 successfully with nothing to commit (`JobCompletionEvent.isSuccessWithoutChanges()`).
 That is how the loop ends: the review that finds nothing to fix.
+
+The loop also ends when no review is coming for a pass whose gates passed. A
+remediation pass may set `settleWithoutReview` (CI's `auto-review-submit` does,
+from the validate run's `gates_passed`); when the controller then dispatches no
+review — it refuses the submission because automated jobs are off, or
+`RemediationBudgetGuard` skips it as a settled repeat (`Skip.settled()`: the
+same pass already ran on the head commit and ended without a change to review,
+and nothing in its review activity is new) — `SettledCiHandler` starts the
+settled CI exactly as a settled review would, on the primary repository and on
+every dependent repository with an open pull request on the branch. The answer
+carries the outcome as `settledCi`. The primary repository's deployment is
+keyed on the heads of those companion pull requests as well as its own
+(`CiTrigger.start` with companions, recorded as the deployment task
+`deploy:<owner/repo@sha,...>`), so when only a companion moved the primary's
+unchanged head is tested again against the new companion revision, and a repeat
+for the same pair still starts nothing. With automated jobs off the workstream is
+only resolved, never registered, and a branch that resolves as a dependent
+repository is answered `matchedAsDependentRepo` instead, since its owner's
+submission starts the runs of both. The per-PR cap and an unreadable remediation
+record stop the loop for a person and never settle it, and so does a repeat of a
+pass that is still running or that failed: the remediation record remembers
+whether the last dispatched pass ended without a change to review
+(`RemediationState.isLastPassSettled()`), and only that outcome is a clean
+review. Each dispatch is recorded with an identity when the submit gate decides
+it (`RemediationState.getLastDispatchId()`), the dispatched job is registered
+carrying that identity (`RemediationPass.dispatchId()`), and only the pass of
+the last dispatch can settle the loop. When a new review thread sends a second
+pass for the same commit, the first pass finishing does not settle the loop
+while the second is still running, even when the first pass's job was
+registered after the second's.
+
+The review activity a pass runs against (`ReviewActivity`, read through
+`PullRequestEscalation.reviewActivity`) covers the branch's companion pull
+requests too: for the owning pull request and each open pull request on the
+branch in the workstream's dependent repositories it records the unresolved
+review threads, the latest comment of every thread still waiting for an agent's
+answer, and each companion's head commit. A companion-only push, or a new
+comment on any of those threads, is new activity, so the pass dispatches instead
+of settling against content no pass has seen. Whether a thread is answered is
+read from the reply marker every agent reply ends with
+(`ReviewThread.AGENT_REPLY_MARKER`), never from a login, since agents post
+through the owner's account. A settled repeat while any thread is still waiting
+is not a clean review — the pass that changed nothing left it unanswered — so
+`RemediationStateStore` decides `UNANSWERED_THREADS` and the guard skips it
+without settling, naming the threads, which the pull request reports as
+`ci: needs attention`.
+
+A pass that ends without a commit and does not settle the loop is reported on
+its pull request by `RemediationOutcomeReporter` (a failing
+`remediation-outcome` status and a comment): one that ended `BLOCKED`,
+`FAILED` or `DEGRADED` (`JobCompletionEvent.isStoppedWithoutChange()`), and one
+that settled the loop while the settled CI could not be started
+(`JobCompletionEvent.isSettledCiRefused()`, set by `StatusEventHandler` from the
+`SettledCiHandler` outcome). Every pass therefore ends in a commit, in the test
+runs starting, or in `ci: needs attention`.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it
@@ -414,6 +469,7 @@ Content-Type: application/json
 | `inactivityTimeoutSeconds` | `integer` | No | This job's silence budget: how long an agent session may produce no output before the inactivity watchdog destroys it. Must be a positive whole number. It can only shorten the runner's own budget; a longer value is held to the runner's when the job launches (`RestartGovernor.inactivityTimeoutMillis`). Echoed in the response when set |
 | `maxWallClockHours` | `integer` | No | Wall-clock ceiling in hours for this job. Overrides the workstream default when present (`0` disables the ceiling); omitted lets the workstream default or `RestartGovernor.DEFAULT_MAX_WALL_CLOCK` apply |
 | `allowedTools` | `string` | No | Comma-separated allowed tools override |
+| `deliverable` | `string` | No | What the job must publish (`JobDeliverable`): `commit` (a commit pushed to the target branch), `commit:<path-glob>` (a pushed commit touching a matching file) or `report` (nothing is checked). A job that ends without its declared deliverable is `FAILED` with an error beginning `deliverableMissing=`; any other value is refused with a 400 |
 
 **Response:**
 
@@ -780,7 +836,7 @@ POST /api/config/accept-automated-jobs {"accept": false}
                                                     -> {"ok": true, "acceptAutomatedJobs": false}
 ```
 
-The MCP equivalent is `controller_update_config accept_automated_jobs:"false"`; call it without arguments to read the current value. It needs an unscoped (superadmin) token, because the switch affects every workspace. The value is held only in memory: a controller restart sets it back to `true`. A POST body without an `accept` field leaves the value unchanged.
+The MCP equivalent is `controller_update_config accept_automated_jobs:"false"`; call it without arguments to read the current value. It needs an unscoped (superadmin) token that is not a job's token, because the switch affects every workspace. The value is held only in memory: a controller restart sets it back to `true`. A POST body without an `accept` field leaves the value unchanged.
 
 **One listener: `dormantForCompletionListeners`.** Set this to `true` on the *listener* (`POST /api/workstreams/{id}/update` with `{"dormantForCompletionListeners": true}`, or in YAML) to drop only the wake-ups aimed at it. Manual submissions to that workstream are not affected. Setting it back to `false` does not replay the wake-ups that were dropped, and it does not reset the coalesce or debounce state: the dormancy gate (gate 3) sits ahead of those gates, so if the listener was woken shortly before it went dormant, a completion arriving soon after you resume it can still be dropped by the per-listener debounce (gate 8) or the coalesce window (gate 4). Once those windows have elapsed, the next completion wakes it. The field defaults to `false` (`Workstream.isDormantForCompletionListeners`).
 
@@ -892,13 +948,19 @@ While a merge of the base branch is in progress, `RepositoryCommitter.restoreRej
 
 Any other rejected path fails the commit. For each one, the failure names the guardrail or failed git command that rejected it, says whether the resolution keeps the target branch's version (reverting the base branch's change), equals the base version, or matches neither, and explains why neither side can stand in for it.
 
-Once the owner has reviewed such a resolution, re-submitting the job with the operator-only `accepted_merge_resolutions` option (`acceptedMergeResolutions` on `/api/submit`) naming the paths commits the agent's resolution of them. The controller signs the grant with `AR_AGENT_BYPASS_SECRET`, exactly as it signs the sensitive-file bypass (`OperatorGrants`), drops a grant it cannot sign, and never takes a signature from the request. The commit records the grant in a `Merge-Resolution-Accepted: <jobId>=<signature>; paths=...` trailer, after stripping any copy the agent wrote. CI's own locks still apply to the result.
+Once the owner has reviewed such a resolution, re-submitting the job with the operator-only `accepted_merge_resolutions` option (`acceptedMergeResolutions` on `/api/submit`) naming the paths commits the agent's resolution of them. A path in a dependent repository is named `<repository>:<path>`, `<repository>` being the dependent checkout's directory name; a plain path names the primary repository only. The controller signs the grant with `AR_AGENT_BYPASS_SECRET`, exactly as it signs the sensitive-file bypass (`OperatorGrants`), drops a grant it cannot sign, and never takes a signature from the request. The commit records the grant in a `Merge-Resolution-Accepted: <jobId>=<signature>; paths=...` trailer, after stripping any copy the agent wrote. CI's own locks still apply to the result.
 
 #### Rescue of a failed job's work
 
 When a job ends in failure (it threw, every change was dropped, or work was left unpublished) after its work changed the working tree, `WorkingTreeRescue` commits the whole tree in a temporary index and pushes it to `rescue/<jobId>`. The job's own index and working tree are not touched. During a merge the rescue commit's second parent is `MERGE_HEAD`, so a rescued merge resolution can be accepted with one fast-forward push: `git push origin rescue/<jobId>:<targetBranch>`. The failure message and the completion event's `rescueRef` name the branch. When the job does not push, or the push fails, the commit is written as a patch to `flowtree-rescue/<jobId>.patch` beside the working directory instead. Either way it is kept locally as `refs/rescue/<jobId>`.
 
 The rescue is for a person to retrieve, so a test-lock finding is listed in its commit message rather than blocking it. Content whose publication is itself the harm is withheld and left at the version a clean merge would give it: CI configuration under the CI-file lock (a pushed branch runs the workflows its own tree defines), files matching the excluded patterns (credentials and keys among them), harness artifacts, and oversized or binary files. Nothing is created for a job that fails before its work changes the tree, or for one whose work the harness reverted as git tampering.
+
+A patch-only rescue of at most 4 MiB also travels on the completion event (`rescuePatch`, Base64). The controller keeps it in its job store and serves it at `GET /api/jobs/<jobId>/rescue.patch`, and the job record's `rescueRef` then names that path, so the work can be downloaded without access to the agent host. The controller persists `rescueRef` in the job record (`job_timing.rescue_ref`), returns it from `GET /api/jobs/<jobId>` (`workstream_get_job`), and lists a workstream's rescued jobs at `GET /api/workstreams/<id>/rescues`, which `workstream_get_status` reports as `pending_rescues`. Each entry says whether a job succeeded on the branch afterwards (`laterSuccess`), when the rescued work may have been redone or dropped.
+
+#### Validation refusals
+
+When change validation refuses a job's work (today the test-hiding audit, `TestHidingAudit`), the refusal is recorded as a `ValidationRefusal`: the rule, the paths it refused, and the rule's own message. The job's failure message names the rule and the paths, the completion event and job record carry it as `validationRefusal` (`job_timing.validation_refusal`), and the rescue commit's message repeats it. The refusal stands on the branch until a job succeeds there: `GET /api/workstreams/<id>/refusal` answers with it, and each later job on the branch reads it (`BranchRefusal`) into a "Change Refused on This Branch" prompt section that tells the agent not to repeat the refused change and to report itself blocked if it cannot do without it. This only makes the refusal visible; it never relaxes the validation or offers a way to apply the refused work.
 
 ---
 

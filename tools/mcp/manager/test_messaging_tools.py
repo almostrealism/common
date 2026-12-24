@@ -886,3 +886,88 @@ class TestSendAlert(unittest.TestCase):
                 server.send_alert(text="Note", recipients="michael")
         finally:
             _grant_all_scopes()
+
+
+@patch.object(server, "_controller_post")
+class TestJobReportBlockedRerun(unittest.TestCase):
+    """Tests for ``job_report_blocked``'s ``rerun_required_labels``.
+
+    The tool resolves the job from the token context set here; the
+    controller post is mocked, so what is asserted is the body sent to the
+    job's ``/blocked`` endpoint and the refusals made before any post.
+    """
+
+    def setUp(self):
+        _grant_all_scopes()
+        server._set_token_context(workstream_id="ws-A", job_id="job-7")
+        self._no_request = patch.object(
+            server.mcp, "get_context", side_effect=LookupError("no active request"))
+        self._no_request.start()
+
+    def tearDown(self):
+        self._no_request.stop()
+        server._set_token_context(workstream_id=None, job_id=None)
+
+    def test_posts_rerun_labels_with_the_block(self, mock_post):
+        """Labels in key:value form travel as an object beside the block."""
+        mock_post.return_value = {"ok": True, "rerunRequested": True}
+        result = server.job_report_blocked(
+            category="missing_resource", detail="no Metal device on this host",
+            rerun_required_labels="platform:macos")
+        self.assertTrue(result["ok"], msg=result.get("error"))
+        path, body = mock_post.call_args[0][0], mock_post.call_args[0][1]
+        self.assertIn("/api/workstreams/ws-A/jobs/job-7/blocked", path)
+        self.assertEqual(body["category"], "missing_resource")
+        self.assertEqual(body["rerunRequiredLabels"], {"platform": "macos"})
+
+    def test_accepts_labels_as_a_json_object(self, mock_post):
+        """A JSON object names the labels as well as the CSV form does."""
+        mock_post.return_value = {"ok": True}
+        server.job_report_blocked(
+            category="missing_resource", detail="needs CUDA",
+            rerun_required_labels='{"platform": "linux", "gpu": "cuda"}')
+        self.assertEqual(mock_post.call_args[0][1]["rerunRequiredLabels"],
+                         {"platform": "linux", "gpu": "cuda"})
+
+    def test_block_without_labels_asks_for_no_rerun(self, mock_post):
+        """A plain block sends exactly the category and detail, as before."""
+        mock_post.return_value = {"ok": True}
+        server.job_report_blocked(category="missing_resource", detail="model absent")
+        self.assertEqual(mock_post.call_args[0][1],
+                         {"category": "missing_resource", "detail": "model absent"})
+
+    def test_rerun_labels_require_missing_resource(self, mock_post):
+        """A re-run is only for a missing resource; another category is refused."""
+        result = server.job_report_blocked(
+            category="guardrail", detail="hook denied the edit",
+            rerun_required_labels="platform:macos")
+        self.assertFalse(result["ok"])
+        self.assertIn("missing_resource", result["error"])
+        mock_post.assert_not_called()
+
+    def test_rerun_labels_must_name_labels(self, mock_post):
+        """A value with no key:value pair is refused rather than ignored."""
+        result = server.job_report_blocked(
+            category="missing_resource", detail="no Metal device",
+            rerun_required_labels="macos")
+        self.assertFalse(result["ok"])
+        self.assertIn("rerun_required_labels", result["error"])
+        mock_post.assert_not_called()
+
+    def test_rerun_is_only_for_the_token_job(self, mock_post):
+        """A job session cannot ask for another job to be re-run."""
+        result = server.job_report_blocked(
+            category="missing_resource", detail="no Metal device",
+            job_id="job-other", rerun_required_labels="platform:macos")
+        self.assertFalse(result["ok"])
+        self.assertIn("job-7", result["error"])
+        mock_post.assert_not_called()
+
+    def test_rerun_of_the_token_job_may_name_it(self, mock_post):
+        """Naming the token's own job explicitly is the same as leaving it out."""
+        mock_post.return_value = {"ok": True}
+        result = server.job_report_blocked(
+            category="missing_resource", detail="no Metal device",
+            job_id="job-7", rerun_required_labels="platform:macos")
+        self.assertTrue(result["ok"], msg=result.get("error"))
+        self.assertIn("/jobs/job-7/blocked", mock_post.call_args[0][0])

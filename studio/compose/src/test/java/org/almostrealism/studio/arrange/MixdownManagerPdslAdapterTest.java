@@ -16,13 +16,15 @@
 
 package org.almostrealism.studio.arrange;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.filter.AudioPassFilter;
 import org.almostrealism.audio.filter.BiquadResponseTable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.heredity.Chromosome;
@@ -125,7 +127,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	 */
 	@After
 	public void restoreFlags() {
-		Destroyable.releaseAll(List.of(this::releaseFixture, restoreFlags));
+		Try.runAll(List.of(this::releaseFixture, restoreFlags));
 	}
 
 	/**
@@ -152,7 +154,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		efx = null;
 		adapter = null;
 		genomeParams = null;
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**
@@ -293,14 +295,45 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	}
 
 	/**
+	 * The coefficient-bank compilation count is a property of the graph, not of what the JVM
+	 * compiled before: measuring the same channel count again, after other channel counts have
+	 * been compiled, gives the same number. Without that, the comparison in
+	 * {@link #coefficientBanksCompileIndependentlyOfChannelCount()} depends on test order.
+	 */
+	@Test(timeout = 300_000)
+	public void coefficientBankCompilationCountIsIndependentOfPriorCompilations() {
+		long first = coefficientBankCompilations(CHANNELS);
+		long fewer = coefficientBankCompilations(CHANNELS - 1);
+		long again = coefficientBankCompilations(CHANNELS);
+		log("coefficient bank kernels: first=" + first + " fewer=" + fewer + " again=" + again);
+		Assert.assertTrue("No kernels were counted for the coefficient banks", first > 0);
+		Assert.assertEquals("Compilations for " + CHANNELS + " channels changed after earlier compilations",
+				first, again);
+	}
+
+	/**
 	 * Builds a fixture with the given channel count and returns how many kernels evaluating its
 	 * producer-valued coefficient banks compiled, on whichever backend is in use.
+	 *
+	 * <p>Every cached instruction set is evicted before the evaluation, so the count does not
+	 * depend on which structurally identical kernels earlier work in the same JVM (another test,
+	 * or the other channel count's measurement) had already compiled: a warm cache would hide
+	 * kernels from one measurement but not the other. The count is taken under the JVM's
+	 * {@link ScopeSettings#enableInstructionSetReuse} setting, which cannot change while it runs,
+	 * so it is the number of compilations an evaluation under that setting actually pays for.</p>
+	 *
+	 * <p>With reuse on (the default), structurally identical per-channel kernels share one
+	 * compilation, so this count catches per-channel kernels that differ but not a graph that
+	 * repeats an identical subgraph per channel. Covering that case needs either a lane with reuse
+	 * off or an oracle that does not depend on the instruction cache, and is tracked as follow-up
+	 * work in the project tracker.</p>
 	 *
 	 * @param channels the fixture's channel count
 	 * @return the number of kernel compilations the evaluation caused
 	 */
 	private long coefficientBankCompilations(int channels) {
 		buildFixture(channels);
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
 		long before = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
 		for (String key : new String[] { "efx_filter_coeffs", "wet_hp_coeffs", "wet_filter_coeffs" }) {
 			evaluateArg(key).destroy();

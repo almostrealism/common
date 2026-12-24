@@ -94,6 +94,19 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 		Assert.assertEquals(8.0, Math.pow(2.0, 16 * (f - 0.5)), 1.0e-6);
 	}
 
+	/**
+	 * The device encoding of a set of repeat choices must match the scalar encoding of
+	 * each choice: these are the factors a channel's repeat-duration choice gene offers.
+	 */
+	@Test(timeout = 60000)
+	public void repeatFactorProducerMatchesScalarEncoding() {
+		PackedCollection factors = factorForRepeat(cp(pack(8.0, 16.0, 32.0))).evaluate();
+		Assert.assertEquals(3, factors.getMemLength());
+		Assert.assertEquals(factorForRepeat(8.0), factors.toDouble(0), EPS);
+		Assert.assertEquals(factorForRepeat(16.0), factors.toDouble(1), EPS);
+		Assert.assertEquals(factorForRepeat(32.0), factors.toDouble(2), EPS);
+	}
+
 	/** Delay seconds must encode with multiplier 60 and exponent 3. */
 	@Test(timeout = 60000)
 	public void delayFactorInvertsToSeconds() {

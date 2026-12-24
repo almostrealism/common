@@ -16,12 +16,16 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -82,6 +86,39 @@ public class CompleteIdentifierSetTest extends TestSuiteBase {
 		Assert.assertTrue("repeat of the same model removes nothing", second.isEmpty());
 		Assert.assertFalse("the completeness predicate is not even consulted", checked.get());
 		Assert.assertTrue("the surviving id is still present", set.contains("x"));
+	}
+
+	/**
+	 * {@link CompleteIdentifierSet#unkept} returns exactly the identifiers the
+	 * predicate rejects and leaves the set and its validated model unchanged,
+	 * so the caller removes each one itself.
+	 */
+	@Test(timeout = 60000)
+	public void unkeptReportsRejectedIdentifiersWithoutRemovingThem() {
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		set.add("keep");
+		set.add("drop-1");
+		set.add("drop-2");
+		Assert.assertTrue(set.revalidate("m1", id -> true).isEmpty());
+
+		List<String> rejected = set.unkept(id -> id.equals("keep"));
+
+		Assert.assertEquals(Set.of("drop-1", "drop-2"), Set.copyOf(rejected));
+		Assert.assertEquals("the set is not changed", 3, set.size());
+		Assert.assertTrue(set.contains("drop-1"));
+		Assert.assertTrue("the validated model is not changed",
+				set.revalidate("m1", id -> false).isEmpty());
+	}
+
+	/** {@link CompleteIdentifierSet#unkept} on an empty set, or with nothing rejected, is empty. */
+	@Test(timeout = 60000)
+	public void unkeptIsEmptyWhenNothingIsRejected() {
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		Assert.assertTrue(set.unkept(id -> false).isEmpty());
+
+		set.add("a");
+		Assert.assertTrue(set.unkept(id -> true).isEmpty());
+		Assert.assertEquals(List.of("a"), set.unkept(id -> false));
 	}
 
 	/** A change to a genuinely new model re-runs the scan against that model. */
@@ -297,5 +334,162 @@ public class CompleteIdentifierSetTest extends TestSuiteBase {
 		Assert.assertFalse("null is never contained", set.contains(null));
 		Assert.assertFalse("remove(null) removes nothing", set.remove(null));
 		Assert.assertTrue("the set is unchanged by null operations", set.isEmpty());
+	}
+
+	/**
+	 * When a write fails and reading whether the stored record is complete fails too, the write's
+	 * failure is the one thrown, carrying the read's failure as a suppressed exception, and the
+	 * identifier stays removed because the record left in place is not known to be complete.
+	 */
+	@Test(timeout = 60000)
+	public void failedCompletenessReadIsSuppressedByTheWriteFailure() {
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		set.add("x");
+
+		IllegalStateException writeFailure = new IllegalStateException("write failed");
+		IllegalArgumentException readFailure = new IllegalArgumentException("read failed");
+
+		try {
+			set.write("x", false, () -> { throw writeFailure; }, () -> { throw readFailure; });
+			Assert.fail("the write's failure was swallowed");
+		} catch (RuntimeException thrown) {
+			Assert.assertSame("the read's failure replaced the write's", writeFailure, thrown);
+			Assert.assertArrayEquals(new Throwable[] { readFailure }, thrown.getSuppressed());
+		}
+
+		Assert.assertFalse("an identifier whose record is not known to be complete was kept", set.contains("x"));
+	}
+
+	/**
+	 * {@link CompleteIdentifierSet#restore(WaveDetailsStore)} seeds every stored identifier
+	 * under the combined key of the four analysis versions the store was validated against,
+	 * so a reopen with all four unchanged skips the scan, and a change to any one of them
+	 * (here the tempo estimator) scans again.
+	 */
+	@Test(timeout = 60000)
+	public void restoreFromStoreSeedsUnderTheCombinedAnalysisKey() {
+		ValidationStore store = new ValidationStore(Set.of("a", "b"),
+				new String[] { "model", "tags", "key", "tempo" });
+		String key = TagValidationKeys.validationKey("model", "tags", "key", "tempo");
+
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		set.restore(store);
+
+		Assert.assertEquals("every stored id is seeded", Set.of("a", "b"), Set.copyOf(set));
+		Assert.assertTrue("the seeded ids are vouched for under the combined key",
+				set.covers(key, List.of("a", "b")));
+		Assert.assertFalse("they are not vouched for under the two-field key",
+				set.covers(TagValidationKeys.validationKey("model", "tags"), List.of("a")));
+
+		AtomicBoolean checked = new AtomicBoolean(false);
+		Assert.assertTrue(set.revalidate(key, id -> {
+			checked.set(true);
+			return false;
+		}).isEmpty());
+		Assert.assertFalse("an unchanged combination is not scanned", checked.get());
+
+		List<String> removed = set.revalidate(TagValidationKeys.validationKey("model", "tags", "key", "tempo2"),
+				id -> id.equals("a"));
+		Assert.assertEquals("a changed tempo version is scanned", List.of("b"), removed);
+	}
+
+	/**
+	 * A store that never recorded a validation seeds its identifiers under no key, so the
+	 * first revalidation scans them.
+	 */
+	@Test(timeout = 60000)
+	public void restoreFromUnvalidatedStoreStillScans() {
+		ValidationStore store = new ValidationStore(Set.of("a"), new String[] { null, null, null, null });
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		set.restore(store);
+
+		Assert.assertTrue(set.contains("a"));
+		Assert.assertFalse(set.covers("model", List.of("a")));
+		Assert.assertEquals(List.of("a"), set.revalidate("model", id -> false));
+	}
+
+	/**
+	 * {@link CompleteIdentifierSet#recordValidated} hands the store all four analysis
+	 * versions, and a completeness test that vouches only for identifiers this set holds
+	 * under the key it was revalidated with.
+	 */
+	@Test(timeout = 60000)
+	public void recordValidatedPassesTheVersionsAndACoverageTest() {
+		String key = TagValidationKeys.validationKey("model", "tags", "key", "tempo");
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		set.add("a");
+		set.add("b");
+		set.revalidate(key, id -> true);
+
+		ValidationStore store = new ValidationStore(Set.of("a", "b"), new String[4]);
+		set.recordValidated(store, "model", "tags", "key", "tempo", key);
+
+		Assert.assertArrayEquals(new String[] { "model", "tags", "key", "tempo" }, store.recorded);
+		Assert.assertTrue("held ids are complete", store.complete.test(Set.of("a", "b")));
+		Assert.assertTrue("an empty store is complete", store.complete.test(Set.of()));
+		Assert.assertFalse("an id the set does not hold is not complete", store.complete.test(Set.of("a", "c")));
+
+		set.recordValidated(store, "model", "tags", "key", "tempo2",
+				TagValidationKeys.validationKey("model", "tags", "key", "tempo2"));
+		Assert.assertEquals("tempo2", store.recorded[3]);
+		Assert.assertFalse("a key the set was not revalidated under vouches for nothing",
+				store.complete.test(Set.of("a")));
+	}
+
+	/**
+	 * A {@link WaveDetailsStore} holding only identifiers and validation markers: it reports
+	 * the given analysis versions and records what {@code setValidatedModel} is called with.
+	 */
+	private static final class ValidationStore implements WaveDetailsStore {
+		/** The identifiers this store reports as stored. */
+		private final Set<String> identifiers;
+		/** The analysis versions this store reports it was validated against. */
+		private final String[] validated;
+		/** The four versions of the latest {@code setValidatedModel} call, or {@code null}. */
+		private String[] recorded;
+		/** The completeness test of the latest {@code setValidatedModel} call, or {@code null}. */
+		private Predicate<Set<String>> complete;
+
+		/**
+		 * @param identifiers the identifiers the store holds
+		 * @param validated   the four analysis versions the store reports
+		 */
+		ValidationStore(Set<String> identifiers, String[] validated) {
+			this.identifiers = identifiers;
+			this.validated = validated;
+		}
+
+		@Override public String[] getValidatedAnalysisVersions() { return validated.clone(); }
+
+		@Override
+		public void setValidatedModel(String modelIdentifier, String tagVersion, String keyVersion,
+									  String tempoVersion, Predicate<Set<String>> complete) {
+			this.recorded = new String[] { modelIdentifier, tagVersion, keyVersion, tempoVersion };
+			this.complete = complete;
+		}
+
+		@Override public Set<String> allIdentifiers() { return identifiers; }
+		@Override public int size() { return identifiers.size(); }
+		@Override public boolean containsKey(String identifier) { return identifiers.contains(identifier); }
+		@Override public WaveDetails get(String identifier) { return null; }
+		@Override public void put(String identifier, WaveDetails details) { throw new UnsupportedOperationException(); }
+
+		@Override
+		public void put(String identifier, WaveDetails details, PackedCollection embeddingVector) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override public void delete(String identifier) { throw new UnsupportedOperationException(); }
+		@Override public List<NeighborResult> searchNeighbors(PackedCollection queryVector, int topK) { return List.of(); }
+		@Override public boolean hasEmbedding(String identifier) { return false; }
+
+		@Override
+		public void insertEmbedding(String identifier, PackedCollection embeddingVector) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override public int indexedEmbeddingCount() { return 0; }
+		@Override public void flush() { }
+		@Override public void close() { }
 	}
 }

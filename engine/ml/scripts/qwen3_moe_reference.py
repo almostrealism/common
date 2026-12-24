@@ -22,7 +22,8 @@ computed here is the same.
 
 Every token of the prompt is run through the decoder at once with a causal mask, and the logits
 of every position are reported, so the framework's one-token-at-a-time run can be compared at each
-step. ``--generate`` continues the prompt greedily.
+step. ``--generate`` continues the prompt greedily, feeding one token at a time after the prompt
+and keeping each layer's rotated keys and values, as the framework's caches do.
 
 Weights are read one tensor at a time from the memory-mapped checkpoint, so a step reads only
 the attention weights and the chosen experts of each layer.
@@ -44,7 +45,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from safetensors_extractor import _upcast  # noqa: E402
+from safetensors_extractor import ShardedCheckpoint  # noqa: E402
 
 
 class Qwen3MoeReference:
@@ -63,38 +64,11 @@ class Qwen3MoeReference:
         self.epsilon = text["rms_norm_eps"]
         self.theta = text["rope_theta"]
         self.prefix = prefix
-        self._shard_of = self._index_shards(directory)
-
-    @staticmethod
-    def _index_shards(directory):
-        """Map every tensor name to the shard that holds it, reading with the safetensors package.
-
-        The checkpoint's format is parsed by ``safetensors.safe_open`` rather than by hand; this
-        only records which ``.safetensors`` shard each name belongs to so a weight can be read from
-        the right one. The shards are memory-mapped, so indexing them reads only their headers.
-        """
-        from safetensors import safe_open
-        shard_of = {}
-        for name in sorted(os.listdir(directory)):
-            if not name.endswith(".safetensors"):
-                continue
-            path = os.path.join(directory, name)
-            with safe_open(path, framework="numpy") as handle:
-                for key in handle.keys():
-                    if key in shard_of:
-                        raise ValueError(f"{key} is defined by more than one shard")
-                    shard_of[key] = path
-        return shard_of
+        self.checkpoint = ShardedCheckpoint(directory)
 
     def weight(self, name):
         """Read one weight of the decoder by its name under the prefix, upcast to ``float32``."""
-        from safetensors import safe_open
-        key = self.prefix + name
-        path = self._shard_of.get(key)
-        if path is None:
-            raise KeyError(key)
-        with safe_open(path, framework="numpy") as handle:
-            return _upcast(handle.get_tensor(key))
+        return self.checkpoint.tensor(self.prefix + name)
 
     def rmsnorm(self, x, weight):
         """Normalize the last axis of x by its root mean square and scale it by weight."""
@@ -111,21 +85,31 @@ class Qwen3MoeReference:
         rotated = np.concatenate([-x[..., half:], x[..., :half]], axis=-1)
         return (x * cos + rotated * sin).astype(np.float32)
 
-    def attention(self, layer, h):
-        """Causal grouped-query self-attention of [tokens, dim] normalized inputs."""
+    def attention(self, layer, h, cache):
+        """Causal grouped-query self-attention of [tokens, dim] normalized inputs.
+
+        The inputs follow the positions already in ``cache``, a dict from layer to the rotated keys
+        and the values of earlier positions, which is extended with this call's.
+        """
         tokens = h.shape[0]
+        past = cache[layer][0].shape[0] if layer in cache else 0
+        positions = np.arange(past, past + tokens)
         base = f"model.layers.{layer}.self_attn."
         q = (h @ self.weight(base + "q_proj.weight").T).reshape(tokens, self.heads, self.head_size)
         k = (h @ self.weight(base + "k_proj.weight").T).reshape(tokens, self.kv_heads, self.head_size)
         v = (h @ self.weight(base + "v_proj.weight").T).reshape(tokens, self.kv_heads, self.head_size)
-        q = self.rotate(self.rmsnorm(q, self.weight(base + "q_norm.weight")), np.arange(tokens))
-        k = self.rotate(self.rmsnorm(k, self.weight(base + "k_norm.weight")), np.arange(tokens))
+        q = self.rotate(self.rmsnorm(q, self.weight(base + "q_norm.weight")), positions)
+        k = self.rotate(self.rmsnorm(k, self.weight(base + "k_norm.weight")), positions)
+        if layer in cache:
+            k = np.concatenate([cache[layer][0], k])
+            v = np.concatenate([cache[layer][1], v])
+        cache[layer] = (k, v)
 
         group = self.heads // self.kv_heads
         k = np.repeat(k, group, axis=1)
         v = np.repeat(v, group, axis=1)
         scores = np.einsum("qhd,khd->hqk", q, k) / np.sqrt(self.head_size)
-        scores = scores + np.triu(np.full((tokens, tokens), -np.inf), 1)
+        scores = scores + np.triu(np.full((tokens, past + tokens), -np.inf), past + 1)
         scores = np.exp(scores - scores.max(axis=-1, keepdims=True))
         scores = scores / scores.sum(axis=-1, keepdims=True)
         context = np.einsum("hqk,khd->qhd", scores, v).reshape(tokens, self.heads * self.head_size)
@@ -151,16 +135,40 @@ class Qwen3MoeReference:
                 out[t] += gate * (self.weight(name + "down_proj.weight") @ (g / (1 + np.exp(-g)) * u))
         return out
 
-    def logits(self, ids):
-        """The vocabulary logits [tokens, vocab] at every position of a token sequence."""
-        x = self.weight("model.embed_tokens.weight")[ids].astype(np.float32)
+    def embed(self, ids):
+        """The input embeddings [tokens, dim] of a token sequence."""
+        return self.weight("model.embed_tokens.weight")[ids].astype(np.float32)
+
+    def forward(self, x, cache):
+        """The vocabulary logits [tokens, vocab] of [tokens, dim] inputs following ``cache``."""
         for layer in range(self.layers):
             base = f"model.layers.{layer}."
-            x = x + self.attention(layer, self.rmsnorm(x, self.weight(base + "input_layernorm.weight")))
+            x = x + self.attention(layer, self.rmsnorm(x, self.weight(base + "input_layernorm.weight")),
+                                   cache)
             x = x + self.mixture(layer, self.rmsnorm(
                 x, self.weight(base + "post_attention_layernorm.weight")))
         x = self.rmsnorm(x, self.weight("model.norm.weight"))
         return x @ self.weight("lm_head.weight").T
+
+    def logits(self, ids):
+        """The vocabulary logits [tokens, vocab] at every position of a token sequence."""
+        return self.forward(self.embed(ids), {})
+
+    def greedy(self, x, count, stop=()):
+        """Continue [tokens, dim] inputs greedily by up to ``count`` tokens, ending after a ``stop`` id.
+
+        Every generated id but a final stop id is fed back. Returns the generated ids and the
+        logits [positions, vocab] of every position fed.
+        """
+        cache = {}
+        rows = [self.forward(x, cache)]
+        generated = []
+        while len(generated) < count:
+            generated.append(int(np.argmax(rows[-1][-1])))
+            if generated[-1] in stop:
+                break
+            rows.append(self.forward(self.embed([generated[-1]]), cache))
+        return generated, np.concatenate(rows)
 
 
 def main():
@@ -182,10 +190,8 @@ def main():
         parser.error("give the prompt with --words or --ids")
 
     model = Qwen3MoeReference(args.checkpoint, args.prefix)
-    for _ in range(args.generate):
-        ids.append(int(np.argmax(model.logits(np.array(ids))[-1])))
-
-    logits = model.logits(np.array(ids))
+    generated, logits = model.greedy(model.embed(np.array(ids)), args.generate)
+    ids = ids + generated
     report = {"ids": ids, "tokens": [names.get(i, "") for i in ids], "positions": []}
     for position, row in enumerate(logits):
         top = np.argsort(-row, kind="stable")[:args.top]

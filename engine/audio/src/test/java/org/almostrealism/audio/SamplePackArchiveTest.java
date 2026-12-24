@@ -24,29 +24,22 @@ import org.almostrealism.io.archive.ArchiveReport.Outcome;
 import org.almostrealism.io.archive.ArchiveReport.Reason;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
-import org.almostrealism.util.TestSuiteBase;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -56,7 +49,7 @@ import java.util.zip.ZipOutputStream;
  * re-import is idempotent by content identity. Each archive is built in the test
  * with {@link ZipOutputStream}; no binary fixtures are checked in.
  */
-public class SamplePackArchiveTest extends TestSuiteBase {
+public class SamplePackArchiveTest extends SamplePackArchiveTestBase {
 
 	/** The number of frames in each fixture WAV (~0.1 s at 44.1 kHz). */
 	private static final int FRAMES = 4410;
@@ -363,11 +356,11 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 		AudioLibrary library = new AudioLibrary(root, 44100);
 		try {
 			Map<String, byte[]> entries = new LinkedHashMap<>();
-			entries.put("Pack/loop.mp3", "not audio we read".getBytes(StandardCharsets.UTF_8));
+			entries.put("Pack/loop.rx2", "not audio we read".getBytes(StandardCharsets.UTF_8));
 			entries.put("Pack/k.wav", wavBytes(0.1, FRAMES));
 
 			Path archive = newArchive("mixed", entries, StandardCharsets.UTF_8);
-			patchCentralHeader(archive, "Pack/loop.mp3", null, null, 10L << 30, null);
+			patchCentralHeader(archive, "Pack/loop.rx2", null, null, 10L << 30, null);
 			Path dest = root.toPath().resolve("incoming");
 
 			PackImportReport report = new SamplePackArchive(archive)
@@ -745,8 +738,8 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 
 	/**
 	 * A central directory that declares fewer records than it holds is rejected,
-	 * because the records past the declared count would stay visible to
-	 * {@link java.util.zip.ZipFile} without ever being safety-classified.
+	 * because the records past the declared count would stay visible to other
+	 * readers of the archive without ever being safety-classified.
 	 *
 	 * @throws Exception if the fixture cannot be built
 	 */
@@ -1169,9 +1162,8 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	 * A duplicated central-directory record is rejected by its archive-safety
 	 * reason before the format and metadata classification runs, so a duplicated
 	 * unsupported name is reported as {@link Reason#DUPLICATE_ENTRY} rather than
-	 * skipped as {@link Reason#UNSUPPORTED_FORMAT}. (An encrypted entry cannot be
-	 * exercised the same way, because the JDK's {@link java.util.zip.ZipFile}
-	 * refuses to open an archive holding one at all.)
+	 * skipped as {@link Reason#UNSUPPORTED_FORMAT}. An encrypted record is rejected
+	 * on its own in the same way; see {@link #encryptedEntryRejectedWithoutAbortingImport()}.
 	 *
 	 * @throws Exception if a fixture or import fails
 	 */
@@ -1193,6 +1185,41 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			Assert.assertEquals("a duplicated entry is not merely skipped as unsupported",
 					0, report.skipped().stream()
 							.filter(e -> e.reason() == Reason.UNSUPPORTED_FORMAT).count());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * An archive holding one encrypted record beside valid WAVs imports the WAVs and
+	 * rejects only the encrypted record as {@link Reason#CORRUPT_ENTRY}: an encrypted
+	 * entry is an entry-level problem, so it never aborts or rolls back the import.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void encryptedEntryRejectedWithoutAbortingImport() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Map<String, byte[]> entries = new LinkedHashMap<>();
+			entries.put("Pack/k1.wav", wavBytes(0.1, FRAMES));
+			entries.put("Pack/secret.wav", wavBytes(0.2, FRAMES));
+			entries.put("Pack/k2.wav", wavBytes(0.3, FRAMES));
+			Path archive = newArchive("encrypted", entries, StandardCharsets.UTF_8);
+			patchCentralHeader(archive, "Pack/secret.wav", 0x1, null, null, null);
+			Path dest = root.toPath().resolve("incoming");
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertEquals(2, report.imported().size());
+			Assert.assertEquals(1, report.rejected().size());
+			Assert.assertEquals("Pack/secret.wav", report.rejected().get(0).name());
+			Assert.assertEquals(Reason.CORRUPT_ENTRY, report.rejected().get(0).reason());
+			Assert.assertTrue(Files.isRegularFile(dest.resolve("Pack/k1.wav")));
+			Assert.assertTrue(Files.isRegularFile(dest.resolve("Pack/k2.wav")));
+			Assert.assertFalse("the encrypted entry is not written", Files.exists(dest.resolve("Pack/secret.wav")));
 		} finally {
 			library.stop(5);
 		}
@@ -1265,128 +1292,6 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 		} finally {
 			library.stop(5);
 		}
-	}
-
-	// ── Fixtures ──────────────────────────────────────────────────────
-
-	/** Creates a fresh temporary directory to serve as a library root. */
-	static File newRoot() throws IOException {
-		File root = Files.createTempDirectory("sample-pack-test").toFile();
-		root.deleteOnExit();
-		return root;
-	}
-
-	/**
-	 * Writes a mono 16-bit WAV filled with a constant value to a byte array, so
-	 * distinct values give distinct content identities.
-	 *
-	 * @param value  the sample value
-	 * @param frames the frame count
-	 * @return the WAV file bytes
-	 * @throws IOException if the WAV cannot be written
-	 */
-	static byte[] wavBytes(double value, int frames) throws IOException {
-		ByteArrayOutputStream bos = new ByteArrayOutputStream();
-		try (WavFile wav = WavFile.newWavFile(bos, 1, frames, 16, 44100L)) {
-			double[][] data = new double[1][frames];
-			for (int i = 0; i < frames; i++) data[0][i] = value;
-			wav.writeFrames(data, frames);
-		}
-		return bos.toByteArray();
-	}
-
-	/**
-	 * Returns a single-entry map.
-	 *
-	 * @param name the entry name
-	 * @param data the entry bytes
-	 * @return the map
-	 */
-	static Map<String, byte[]> singleEntry(String name, byte[] data) {
-		Map<String, byte[]> entries = new LinkedHashMap<>();
-		entries.put(name, data);
-		return entries;
-	}
-
-	/**
-	 * Builds a ZIP archive with the given entries encoded under the given charset.
-	 *
-	 * @param name    the archive base name
-	 * @param entries the entries, in order
-	 * @param charset the name charset (UTF-8 sets the flag; IBM437 does not)
-	 * @return the archive path
-	 * @throws IOException if the archive cannot be written
-	 */
-	static Path newArchive(String name, Map<String, byte[]> entries, Charset charset) throws IOException {
-		Path archive = Files.createTempDirectory("archive").resolve(name + ".zip");
-		try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(archive), charset)) {
-			for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
-				zos.putNextEntry(new ZipEntry(entry.getKey()));
-				zos.write(entry.getValue());
-				zos.closeEntry();
-			}
-		}
-		return archive;
-	}
-
-	/**
-	 * Finds the entry with the given name.
-	 *
-	 * @param catalogue the entries
-	 * @param name      the name to find
-	 * @return the entry, or null
-	 */
-	private static ArchiveEntry find(List<ArchiveEntry> catalogue, String name) {
-		for (ArchiveEntry entry : catalogue) {
-			if (entry.name().equals(name)) return entry;
-		}
-		return null;
-	}
-
-	/**
-	 * Returns whether any entry carries the given reason.
-	 *
-	 * @param entries the entries
-	 * @param reason  the reason to look for
-	 * @return true if present
-	 */
-	private static boolean hasReason(List<Entry> entries, Reason reason) {
-		return entries.stream().anyMatch(e -> e.reason() == reason);
-	}
-
-	/**
-	 * Counts files under a directory whose name contains the given fragment.
-	 * Subtrees the process may not list (the system temporary directory holds
-	 * some on macOS) are skipped rather than failing the walk.
-	 *
-	 * @param dir      the directory (may not exist)
-	 * @param fragment the name fragment
-	 * @return the count, zero if the directory is absent
-	 * @throws IOException if the tree cannot be walked
-	 */
-	private static long countMatching(Path dir, String fragment) throws IOException {
-		if (!Files.exists(dir)) return 0;
-
-		long[] count = new long[1];
-		Files.walkFileTree(dir, new SimpleFileVisitor<>() {
-			@Override
-			public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
-				if (d.getFileName() != null && d.getFileName().toString().contains(fragment)) count[0]++;
-				return FileVisitResult.CONTINUE;
-			}
-
-			@Override
-			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-				if (file.getFileName().toString().contains(fragment)) count[0]++;
-				return FileVisitResult.CONTINUE;
-			}
-
-			@Override
-			public FileVisitResult visitFileFailed(Path file, IOException e) {
-				return FileVisitResult.CONTINUE;
-			}
-		});
-		return count[0];
 	}
 
 	/**

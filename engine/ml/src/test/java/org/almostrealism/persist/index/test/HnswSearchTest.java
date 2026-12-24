@@ -43,7 +43,6 @@ import java.util.Set;
 
 import static org.almostrealism.persist.index.test.DiskStoreTestSupport.deleteRecursively;
 import static org.almostrealism.persist.index.test.DiskStoreTestSupport.makeRecord;
-import static org.almostrealism.persist.index.test.DiskStoreTestSupport.vec;
 
 /**
  * Tests for HNSW vector similarity search integrated into
@@ -81,13 +80,13 @@ public class HnswSearchTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 
-			PackedCollection target = vec(1.0, 0.0, 0.0);
+			PackedCollection target = pack(1.0, 0.0, 0.0);
 			store.put("close", makeRecord("close", "close-to-target", 1),
-					vec(0.9, 0.1, 0.0));
+					pack(0.9, 0.1, 0.0));
 			store.put("far", makeRecord("far", "far-from-target", 2),
-					vec(0.0, 0.0, 1.0));
+					pack(0.0, 0.0, 1.0));
 			store.put("medium", makeRecord("medium", "medium-distance", 3),
-					vec(0.5, 0.5, 0.0));
+					pack(0.5, 0.5, 0.0));
 
 			List<SearchResult<TestRecordProto.TestRecord>> results =
 					store.search(target, 2);
@@ -109,15 +108,15 @@ public class HnswSearchTest extends TestSuiteBase {
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 
 			store.put("exact", makeRecord("exact", "exact-match", 1),
-					vec(1.0, 0.0, 0.0, 0.0));
+					pack(1.0, 0.0, 0.0, 0.0));
 			store.put("close", makeRecord("close", "close-match", 2),
-					vec(0.9, 0.1, 0.0, 0.0));
+					pack(0.9, 0.1, 0.0, 0.0));
 			store.put("orthogonal", makeRecord("orthogonal", "orthogonal", 3),
-					vec(0.0, 1.0, 0.0, 0.0));
+					pack(0.0, 1.0, 0.0, 0.0));
 			store.put("opposite", makeRecord("opposite", "opposite", 4),
-					vec(-1.0, 0.0, 0.0, 0.0));
+					pack(-1.0, 0.0, 0.0, 0.0));
 
-			PackedCollection query = vec(1.0, 0.0, 0.0, 0.0);
+			PackedCollection query = pack(1.0, 0.0, 0.0, 0.0);
 			List<SearchResult<TestRecordProto.TestRecord>> results =
 					store.search(query, 4);
 
@@ -139,17 +138,17 @@ public class HnswSearchTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			store.put("a", makeRecord("a", "alpha", 1),
-					vec(1.0, 0.0, 0.0));
+					pack(1.0, 0.0, 0.0));
 			store.put("b", makeRecord("b", "bravo", 2),
-					vec(0.0, 1.0, 0.0));
+					pack(0.0, 1.0, 0.0));
 			store.put("c", makeRecord("c", "charlie", 3),
-					vec(0.0, 0.0, 1.0));
+					pack(0.0, 0.0, 1.0));
 		}
 
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store2 =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store2.search(vec(1.0, 0.0, 0.0), 1);
+					store2.search(pack(1.0, 0.0, 0.0), 1);
 
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("a", results.get(0).getId());
@@ -164,14 +163,14 @@ public class HnswSearchTest extends TestSuiteBase {
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 
 			store.put("keep", makeRecord("keep", "keeper", 1),
-					vec(1.0, 0.0));
+					pack(1.0, 0.0));
 			store.put("remove", makeRecord("remove", "goner", 2),
-					vec(0.9, 0.1));
+					pack(0.9, 0.1));
 
 			store.delete("remove");
 
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store.search(vec(1.0, 0.0), 10);
+					store.search(pack(1.0, 0.0), 10);
 
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("keep", results.get(0).getId());
@@ -186,7 +185,7 @@ public class HnswSearchTest extends TestSuiteBase {
 			store.put("noVector", makeRecord("noVector", "plain-record", 1));
 
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store.search(vec(1.0, 0.0, 0.0), 5);
+					store.search(pack(1.0, 0.0, 0.0), 5);
 
 			Assert.assertNotNull(results);
 			Assert.assertTrue(results.isEmpty());
@@ -237,9 +236,9 @@ public class HnswSearchTest extends TestSuiteBase {
 		int dimension = 4;
 
 		HnswIndex index = new HnswIndex(dimension, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0, 0.0));
-		index.insert("b", vec(0.0, 1.0, 0.0, 0.0));
-		index.insert("c", vec(0.0, 0.0, 1.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0, 0.0));
+		index.insert("c", pack(0.0, 0.0, 1.0, 0.0));
 		index.save(hnswFile);
 
 		HnswIndex loaded = HnswIndex.load(hnswFile, SimilarityMetric.COSINE);
@@ -247,7 +246,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		Assert.assertEquals(3, loaded.size());
 
 		List<HnswIndex.IdScore> results =
-				loaded.search(vec(1.0, 0.0, 0.0, 0.0), 1);
+				loaded.search(pack(1.0, 0.0, 0.0, 0.0), 1);
 		Assert.assertEquals(1, results.size());
 		Assert.assertEquals("a", results.get(0).id);
 	}
@@ -256,8 +255,8 @@ public class HnswSearchTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void hnswRemoveExcludesFromSearch() {
 		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.insert("b", vec(0.0, 1.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0));
 
 		Assert.assertEquals(2, index.size());
 		index.remove("a");
@@ -266,7 +265,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		Assert.assertTrue(index.contains("b"));
 
 		List<HnswIndex.IdScore> results =
-				index.search(vec(1.0, 0.0, 0.0), 10);
+				index.search(pack(1.0, 0.0, 0.0), 10);
 		Assert.assertEquals(1, results.size());
 		Assert.assertEquals("b", results.get(0).id);
 	}
@@ -276,8 +275,28 @@ public class HnswSearchTest extends TestSuiteBase {
 	public void hnswSearchEmptyIndexReturnsEmpty() {
 		HnswIndex index = new HnswIndex(3);
 		List<HnswIndex.IdScore> results =
-				index.search(vec(1.0, 0.0, 0.0), 5);
+				index.search(pack(1.0, 0.0, 0.0), 5);
 		Assert.assertTrue(results.isEmpty());
+	}
+
+	/**
+	 * A search for zero results on a populated HNSW index returns an empty list, and a search
+	 * for a negative number of results is rejected with an {@link IllegalArgumentException}.
+	 */
+	@Test(timeout = 30000)
+	public void hnswSearchLimitZeroReturnsEmpty() {
+		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0));
+
+		Assert.assertTrue(index.search(pack(1.0, 0.0, 0.0), 0).isEmpty());
+
+		try {
+			index.search(pack(1.0, 0.0, 0.0), -1);
+			Assert.fail("A negative result count was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals(2, index.size());
+		}
 	}
 
 	/** Records without vectors are unaffected by vector search operations. */
@@ -287,7 +306,7 @@ public class HnswSearchTest extends TestSuiteBase {
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 
 			store.put("withVec", makeRecord("withVec", "has-vector", 1),
-					vec(1.0, 0.0, 0.0));
+					pack(1.0, 0.0, 0.0));
 			store.put("noVec", makeRecord("noVec", "no-vector", 2));
 
 			Assert.assertEquals(2, store.size());
@@ -295,7 +314,7 @@ public class HnswSearchTest extends TestSuiteBase {
 			Assert.assertNotNull(store.get("withVec"));
 
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store.search(vec(1.0, 0.0, 0.0), 10);
+					store.search(pack(1.0, 0.0, 0.0), 10);
 
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("withVec", results.get(0).getId());
@@ -308,9 +327,9 @@ public class HnswSearchTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			store.put("a", makeRecord("a", "alpha", 1),
-					vec(1.0, 0.0, 0.0));
+					pack(1.0, 0.0, 0.0));
 			store.put("b", makeRecord("b", "bravo", 2),
-					vec(0.0, 1.0, 0.0));
+					pack(0.0, 1.0, 0.0));
 			store.flush();
 			store.delete("a");
 		}
@@ -318,7 +337,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store2 =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store2.search(vec(1.0, 0.0, 0.0), 10);
+					store2.search(pack(1.0, 0.0, 0.0), 10);
 
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("b", results.get(0).getId());
@@ -329,13 +348,13 @@ public class HnswSearchTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void hnswReinsertUpdatesVector() {
 		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.insert("a", vec(0.0, 1.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("a", pack(0.0, 1.0, 0.0));
 
 		Assert.assertEquals(1, index.size());
 
 		List<HnswIndex.IdScore> results =
-				index.search(vec(0.0, 1.0, 0.0), 1);
+				index.search(pack(0.0, 1.0, 0.0), 1);
 		Assert.assertEquals("a", results.get(0).id);
 		Assert.assertTrue("Should be highly similar after update",
 				results.get(0).score > 0.9f);
@@ -352,7 +371,7 @@ public class HnswSearchTest extends TestSuiteBase {
 	/** Cosine similarity metric normalizes correctly. */
 	@Test(timeout = 30000)
 	public void cosineMetricNormalizesCorrectly() {
-		PackedCollection vec = vec(3.0, 4.0);
+		PackedCollection vec = pack(3.0, 4.0);
 		PackedCollection normalized = SimilarityMetric.COSINE.normalize(vec);
 
 		double norm = 0.0;
@@ -368,23 +387,23 @@ public class HnswSearchTest extends TestSuiteBase {
 	@Test(timeout = 30000, expected = IllegalArgumentException.class)
 	public void hnswInsertWrongDimensionThrows() {
 		HnswIndex index = new HnswIndex(3);
-		index.insert("a", vec(1.0, 0.0, 0.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0, 0.0));
 	}
 
 	/** Search with wrong dimension throws IllegalArgumentException. */
 	@Test(timeout = 30000, expected = IllegalArgumentException.class)
 	public void hnswSearchWrongDimensionThrows() {
 		HnswIndex index = new HnswIndex(3);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.search(vec(1.0, 0.0), 1);
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.search(pack(1.0, 0.0), 1);
 	}
 
 	/** Verify totalSize() counts deleted nodes. */
 	@Test(timeout = 30000)
 	public void hnswTotalSizeIncludesDeletedNodes() {
 		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.insert("b", vec(0.0, 1.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0));
 		index.remove("a");
 
 		Assert.assertEquals(1, index.size());
@@ -399,11 +418,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		HnswIndex index = new HnswIndex(dimension, 4, 50, SimilarityMetric.COSINE);
 
 		for (int i = 0; i < 100; i++) {
-			double[] values = new double[dimension];
-			for (int j = 0; j < dimension; j++) {
-				values[j] = random.nextGaussian();
-			}
-			index.insert("n-" + i, new PackedCollection(dimension).fill(values));
+			index.insert("n-" + i, randn(shape(dimension), random).evaluate());
 		}
 
 		PackedCollection queryVector = randomVector(dimension, random);
@@ -424,7 +439,7 @@ public class HnswSearchTest extends TestSuiteBase {
 	/** Verify normalizing a zero vector does not produce NaN. */
 	@Test(timeout = 30000)
 	public void cosineNormalizeZeroVectorDoesNotProduceNaN() {
-		PackedCollection zeroVec = vec(0.0, 0.0, 0.0);
+		PackedCollection zeroVec = pack(0.0, 0.0, 0.0);
 		PackedCollection normalized = SimilarityMetric.COSINE.normalize(zeroVec);
 
 		for (int i = 0; i < normalized.getMemLength(); i++) {
@@ -438,7 +453,7 @@ public class HnswSearchTest extends TestSuiteBase {
 	/** Cosine similarity of identical normalized vectors is 1.0. */
 	@Test(timeout = 30000)
 	public void cosineIdenticalVectorsHaveSimilarityOne() {
-		PackedCollection a = vec(1.0, 0.0, 0.0);
+		PackedCollection a = pack(1.0, 0.0, 0.0);
 		PackedCollection normalized = SimilarityMetric.COSINE.normalize(a);
 		float sim = SimilarityMetric.COSINE.similarity(normalized, normalized);
 		Assert.assertEquals(1.0f, sim, 0.001f);
@@ -455,17 +470,17 @@ public class HnswSearchTest extends TestSuiteBase {
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 
 			store.put("a", makeRecord("a", "original", 1),
-					vec(1.0, 0.0, 0.0));
+					pack(1.0, 0.0, 0.0));
 			store.put("b", makeRecord("b", "other", 2),
-					vec(0.0, 1.0, 0.0));
+					pack(0.0, 1.0, 0.0));
 
 			// Replace "a" with a new vector pointing toward (0,0,1)
 			store.put("a", makeRecord("a", "replaced", 10),
-					vec(0.0, 0.0, 1.0));
+					pack(0.0, 0.0, 1.0));
 
 			// Search toward the new direction — "a" should be closest
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store.search(vec(0.0, 0.0, 1.0), 1);
+					store.search(pack(0.0, 0.0, 1.0), 1);
 
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("a", results.get(0).getId());
@@ -474,7 +489,7 @@ public class HnswSearchTest extends TestSuiteBase {
 
 			// The old direction should no longer find "a" as top-1
 			List<SearchResult<TestRecordProto.TestRecord>> oldResults =
-					store.search(vec(1.0, 0.0, 0.0), 2);
+					store.search(pack(1.0, 0.0, 0.0), 2);
 			Assert.assertEquals(2, oldResults.size());
 			// "b" is at (0,1,0), "a" is now at (0,0,1); query is (1,0,0)
 			// Both are orthogonal to query; ordering may vary but neither
@@ -498,9 +513,9 @@ public class HnswSearchTest extends TestSuiteBase {
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 
 			store.put("a", makeRecord("a", "with-vector", 1),
-					vec(1.0, 0.0, 0.0));
+					pack(1.0, 0.0, 0.0));
 			store.put("b", makeRecord("b", "also-vectored", 2),
-					vec(0.0, 1.0, 0.0));
+					pack(0.0, 1.0, 0.0));
 
 			// Replace "a" without a vector
 			store.put("a", makeRecord("a", "no-vector-now", 10));
@@ -511,7 +526,7 @@ public class HnswSearchTest extends TestSuiteBase {
 
 			// But "a" must NOT appear in vector search results
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store.search(vec(1.0, 0.0, 0.0), 10);
+					store.search(pack(1.0, 0.0, 0.0), 10);
 
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("b", results.get(0).getId());
@@ -527,9 +542,9 @@ public class HnswSearchTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			store.put("a", makeRecord("a", "alpha", 1),
-					vec(1.0, 0.0, 0.0));
+					pack(1.0, 0.0, 0.0));
 			store.put("b", makeRecord("b", "bravo", 2),
-					vec(0.0, 1.0, 0.0));
+					pack(0.0, 1.0, 0.0));
 			store.flush();
 
 			// Verify hnsw.bin was written
@@ -544,7 +559,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store2 =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store2.search(vec(1.0, 0.0, 0.0), 1);
+					store2.search(pack(1.0, 0.0, 0.0), 1);
 
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("a", results.get(0).getId());
@@ -558,9 +573,9 @@ public class HnswSearchTest extends TestSuiteBase {
 		int dimension = 3;
 
 		HnswIndex index = new HnswIndex(dimension, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.insert("b", vec(0.0, 1.0, 0.0));
-		index.insert("c", vec(0.0, 0.0, 1.0));
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0));
+		index.insert("c", pack(0.0, 0.0, 1.0));
 		index.remove("b");
 
 		Assert.assertEquals(2, index.size());
@@ -576,7 +591,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		Assert.assertTrue(loaded.contains("c"));
 
 		List<HnswIndex.IdScore> results =
-				loaded.search(vec(0.0, 1.0, 0.0), 10);
+				loaded.search(pack(0.0, 1.0, 0.0), 10);
 		for (HnswIndex.IdScore result : results) {
 			Assert.assertNotEquals("Deleted node 'b' should not appear in search",
 					"b", result.id);
@@ -587,14 +602,14 @@ public class HnswSearchTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void hnswSearchAllDeletedReturnsEmpty() {
 		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.insert("b", vec(0.0, 1.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0));
 		index.remove("a");
 		index.remove("b");
 
 		Assert.assertEquals(0, index.size());
 		List<HnswIndex.IdScore> results =
-				index.search(vec(1.0, 0.0, 0.0), 5);
+				index.search(pack(1.0, 0.0, 0.0), 5);
 		Assert.assertTrue("Search with all deleted nodes should return empty",
 				results.isEmpty());
 	}
@@ -603,8 +618,8 @@ public class HnswSearchTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void hnswRemoveTwiceIsIdempotent() {
 		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.insert("b", vec(0.0, 1.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0));
 
 		index.remove("a");
 		Assert.assertEquals(1, index.size());
@@ -617,19 +632,19 @@ public class HnswSearchTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void hnswReinsertDeletedNodeRestoresIt() {
 		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
-		index.insert("a", vec(1.0, 0.0, 0.0));
-		index.insert("b", vec(0.0, 1.0, 0.0));
+		index.insert("a", pack(1.0, 0.0, 0.0));
+		index.insert("b", pack(0.0, 1.0, 0.0));
 
 		index.remove("a");
 		Assert.assertEquals(1, index.size());
 		Assert.assertFalse(index.contains("a"));
 
-		index.insert("a", vec(0.0, 0.0, 1.0));
+		index.insert("a", pack(0.0, 0.0, 1.0));
 		Assert.assertEquals(2, index.size());
 		Assert.assertTrue(index.contains("a"));
 
 		List<HnswIndex.IdScore> results =
-				index.search(vec(0.0, 0.0, 1.0), 1);
+				index.search(pack(0.0, 0.0, 1.0), 1);
 		Assert.assertEquals(1, results.size());
 		Assert.assertEquals("a", results.get(0).id);
 	}
@@ -644,8 +659,8 @@ public class HnswSearchTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 
-			store.put("a", makeRecord("a", "alpha", 1), vec(1.0, 0.0, 0.0));
-			store.put("b", makeRecord("b", "bravo", 2), vec(0.0, 1.0, 0.0));
+			store.put("a", makeRecord("a", "alpha", 1), pack(1.0, 0.0, 0.0));
+			store.put("b", makeRecord("b", "bravo", 2), pack(0.0, 1.0, 0.0));
 
 			store.delete("a");
 			store.delete("b");
@@ -653,7 +668,7 @@ public class HnswSearchTest extends TestSuiteBase {
 			Assert.assertEquals(0, store.size());
 
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store.search(vec(1.0, 0.0, 0.0), 10);
+					store.search(pack(1.0, 0.0, 0.0), 10);
 			Assert.assertNotNull(results);
 			Assert.assertTrue(
 					"Search should return empty when all vectored records are deleted",
@@ -669,10 +684,10 @@ public class HnswSearchTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void cosineSimilaritiesBatchMatchesPerPairSimilarity() {
-		PackedCollection query = SimilarityMetric.COSINE.normalize(vec(1.0, 0.0, 0.0));
-		PackedCollection candidateA = SimilarityMetric.COSINE.normalize(vec(1.0, 0.0, 0.0));
-		PackedCollection candidateB = SimilarityMetric.COSINE.normalize(vec(0.0, 1.0, 0.0));
-		PackedCollection candidateC = SimilarityMetric.COSINE.normalize(vec(0.5, 0.5, 0.0));
+		PackedCollection query = SimilarityMetric.COSINE.normalize(pack(1.0, 0.0, 0.0));
+		PackedCollection candidateA = SimilarityMetric.COSINE.normalize(pack(1.0, 0.0, 0.0));
+		PackedCollection candidateB = SimilarityMetric.COSINE.normalize(pack(0.0, 1.0, 0.0));
+		PackedCollection candidateC = SimilarityMetric.COSINE.normalize(pack(0.5, 0.5, 0.0));
 
 		PackedCollection candidates = new PackedCollection(3, 3);
 		candidates.setFrom(0, candidateA, 0, 3);
@@ -707,7 +722,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		// Many identical vectors so every insertion is an equally strong
 		// candidate neighbor for every other node, forcing backlink overflow.
 		for (int i = 0; i < 20; i++) {
-			index.insert("n-" + i, vec(1.0, 0.0, 0.0, 0.0));
+			index.insert("n-" + i, pack(1.0, 0.0, 0.0, 0.0));
 		}
 
 		Path file = tempDir.toPath().resolve("connection-limit.bin");
@@ -750,8 +765,8 @@ public class HnswSearchTest extends TestSuiteBase {
 	public void hnswLoadLegacyFileWithoutNeighborScoresPreservesNanOnResave() throws Exception {
 		int dimension = 3;
 
-		PackedCollection normalizedA = SimilarityMetric.COSINE.normalize(vec(1.0, 0.0, 0.0));
-		PackedCollection normalizedB = SimilarityMetric.COSINE.normalize(vec(0.0, 1.0, 0.0));
+		PackedCollection normalizedA = SimilarityMetric.COSINE.normalize(pack(1.0, 0.0, 0.0));
+		PackedCollection normalizedB = SimilarityMetric.COSINE.normalize(pack(0.0, 1.0, 0.0));
 
 		Diskstore.HnswNodeData.Builder nodeA = Diskstore.HnswNodeData.newBuilder()
 				.setId("a")
@@ -786,7 +801,7 @@ public class HnswSearchTest extends TestSuiteBase {
 		Assert.assertNotNull(loaded);
 		Assert.assertEquals(2, loaded.size());
 
-		List<HnswIndex.IdScore> results = loaded.search(vec(1.0, 0.0, 0.0), 1);
+		List<HnswIndex.IdScore> results = loaded.search(pack(1.0, 0.0, 0.0), 1);
 		Assert.assertEquals("a", results.get(0).id);
 
 		Path resaved = tempDir.toPath().resolve("legacy-resaved.bin");

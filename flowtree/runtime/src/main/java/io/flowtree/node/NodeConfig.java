@@ -80,6 +80,12 @@ public class NodeConfig {
 	 */
 	private static final String CONTEXT_SUFFIX = ".context";
 
+	/**
+	 * The {@code account} suffix that names the host account an {@link AccountNode} runs
+	 * its jobs as.
+	 */
+	private static final String ACCOUNT_SUFFIX = ".account";
+
 	/** The infix separating a node index from its per-node label key. */
 	private static final String LABELS_INFIX = ".labels.";
 
@@ -127,7 +133,13 @@ public class NodeConfig {
 	private final String context;
 
 	/**
-	 * Constructs a configuration entry for a single Node.
+	 * The host account an {@link AccountNode} runs its jobs as, or {@code null} for a
+	 * kind that runs its jobs as the Server's own account or in a container.
+	 */
+	private final String account;
+
+	/**
+	 * Constructs a configuration entry for a single Node that names no account.
 	 *
 	 * @param index   The Node id / configuration index; must be non-negative.
 	 * @param kind    The kind of Node; must not be {@code null}.
@@ -140,6 +152,24 @@ public class NodeConfig {
 	 */
 	NodeConfig(int index, NodeKind kind, Map<String, String> labels,
 			String image, String cpus, String memory, String context) {
+		this(index, kind, labels, image, cpus, memory, context, null);
+	}
+
+	/**
+	 * Constructs a configuration entry for a single Node.
+	 *
+	 * @param index   The Node id / configuration index; must be non-negative.
+	 * @param kind    The kind of Node; must not be {@code null}.
+	 * @param labels  The capability labels to apply; copied defensively.
+	 * @param image   The container image for a container kind, or {@code null}.
+	 * @param cpus    The CPU allotment for a container kind, or {@code null}.
+	 * @param memory  The memory allotment for a container kind, or {@code null}.
+	 * @param context The container runtime context for a container kind, or
+	 *                {@code null} to use the kind's default.
+	 * @param account The host account an account kind runs its jobs as, or {@code null}.
+	 */
+	NodeConfig(int index, NodeKind kind, Map<String, String> labels,
+			String image, String cpus, String memory, String context, String account) {
 		this.index = index;
 		this.kind = kind;
 		this.labels = new LinkedHashMap<>(labels);
@@ -147,6 +177,7 @@ public class NodeConfig {
 		this.cpus = cpus;
 		this.memory = memory;
 		this.context = context;
+		this.account = account;
 	}
 
 	/**
@@ -205,6 +236,15 @@ public class NodeConfig {
 	}
 
 	/**
+	 * Returns the host account an {@link AccountNode} runs its jobs as.
+	 *
+	 * @return  the configured account, or {@code null} when none was configured.
+	 */
+	public String account() {
+		return account;
+	}
+
+	/**
 	 * Constructs the {@link Node} this entry describes as a child of the given group.
 	 *
 	 * @param group     The owning group.
@@ -227,7 +267,9 @@ public class NodeConfig {
 	 *       group-level value for the same key;</li>
 	 *   <li>for a host-resident kind, the host's detected {@link AutomaticLabel}
 	 *       values, assigned only for a key no earlier source already set, exactly as
-	 *       {@link AutomaticLabel#applyTo(Node)} guarantees.</li>
+	 *       {@link AutomaticLabel#applyTo(Node)} guarantees;</li>
+	 *   <li>for every kind, the {@link NodeKind#LABEL} label naming this entry's kind,
+	 *       again only when no earlier source set that key.</li>
 	 * </ol>
 	 *
 	 * <p>A container kind takes neither the group-level host labels nor the automatic
@@ -252,6 +294,8 @@ public class NodeConfig {
 				label.applyTo(node);
 			}
 		}
+
+		kind.applyTo(node);
 	}
 
 	/**
@@ -264,7 +308,8 @@ public class NodeConfig {
 	 *          entries, so a legacy configuration keeps falling back unchanged.
 	 * @throws IllegalArgumentException  If a kind value is unknown, an index is not a
 	 *         non-negative integer, the indices are not a contiguous range from zero,
-	 *         or a {@code nodes.<i>.labels.*} / {@code nodes.<i>.image|cpus|memory|context}
+	 *         or a {@code nodes.<i>.labels.*} /
+	 *         {@code nodes.<i>.image|cpus|memory|context|account}
 	 *         entry has no matching {@code nodes.<i>.kind} (a mislabelled or
 	 *         misconfigured Node is reported rather than silently dropped).
 	 */
@@ -275,6 +320,7 @@ public class NodeConfig {
 		Map<Integer, String> cpusByIndex = new TreeMap<>();
 		Map<Integer, String> memoryByIndex = new TreeMap<>();
 		Map<Integer, String> contextByIndex = new TreeMap<>();
+		Map<Integer, String> accountByIndex = new TreeMap<>();
 
 		for (Object keyObj : p.keySet()) {
 			String key = (String) keyObj;
@@ -306,13 +352,16 @@ public class NodeConfig {
 			} else if (key.endsWith(CONTEXT_SUFFIX)) {
 				contextByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
 						key.length() - CONTEXT_SUFFIX.length()), key), p.getProperty(key));
+			} else if (key.endsWith(ACCOUNT_SUFFIX)) {
+				accountByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
+						key.length() - ACCOUNT_SUFFIX.length()), key), p.getProperty(key));
 			}
 		}
 
 		if (kinds.isEmpty()) {
 			if (!labelsByIndex.isEmpty() || !imageByIndex.isEmpty()
 					|| !cpusByIndex.isEmpty() || !memoryByIndex.isEmpty()
-					|| !contextByIndex.isEmpty()) {
+					|| !contextByIndex.isEmpty() || !accountByIndex.isEmpty()) {
 				throw new IllegalArgumentException("Typed node attributes were configured "
 						+ "but no nodes.<i>.kind entry is present; add the matching kind or "
 						+ "move the labels to the legacy nodes.labels.* namespace");
@@ -326,6 +375,7 @@ public class NodeConfig {
 		requireMatchingKind(kinds, cpusByIndex.keySet());
 		requireMatchingKind(kinds, memoryByIndex.keySet());
 		requireMatchingKind(kinds, contextByIndex.keySet());
+		requireMatchingKind(kinds, accountByIndex.keySet());
 
 		List<NodeConfig> result = new ArrayList<>(kinds.size());
 		int expected = 0;
@@ -341,7 +391,8 @@ public class NodeConfig {
 					new LinkedHashMap<>());
 			result.add(new NodeConfig(entry.getKey(), entry.getValue(), labels,
 					imageByIndex.get(entry.getKey()), cpusByIndex.get(entry.getKey()),
-					memoryByIndex.get(entry.getKey()), contextByIndex.get(entry.getKey())));
+					memoryByIndex.get(entry.getKey()), contextByIndex.get(entry.getKey()),
+					accountByIndex.get(entry.getKey())));
 		}
 
 		return result;

@@ -18,15 +18,16 @@ This document is the authoritative reference for the CI pipeline of the Almost R
 10. [Job Reference: test-timeout-check](#job-reference-test-timeout-check)
 11. [Job Reference: analysis](#job-reference-analysis)
 12. [Coverage Artifact Naming Convention](#coverage-artifact-naming-convention)
-13. [Layer-Gating Reference Table](#layer-gating-reference-table)
-14. [Dependency Direction Convention](#dependency-direction-convention)
-15. [How to Add a New Test Job](#how-to-add-a-new-test-job)
-16. [How to Add a New Module](#how-to-add-a-new-module)
-17. [How to Modify Layer Flags](#how-to-modify-layer-flags)
-18. [Troubleshooting](#troubleshooting)
-19. [Pre-Edit Checklist for analysis.yaml](#pre-edit-checklist-for-analysisyaml)
-20. [Historical Fixes and Why They Exist](#historical-fixes-and-why-they-exist)
-21. [File Locations Reference](#file-locations-reference)
+13. [Crash Report Artifacts](#crash-report-artifacts)
+14. [Layer-Gating Reference Table](#layer-gating-reference-table)
+15. [Dependency Direction Convention](#dependency-direction-convention)
+16. [How to Add a New Test Job](#how-to-add-a-new-test-job)
+17. [How to Add a New Module](#how-to-add-a-new-module)
+18. [How to Modify Layer Flags](#how-to-modify-layer-flags)
+19. [Troubleshooting](#troubleshooting)
+20. [Pre-Edit Checklist for analysis.yaml](#pre-edit-checklist-for-analysisyaml)
+21. [Historical Fixes and Why They Exist](#historical-fixes-and-why-they-exist)
+22. [File Locations Reference](#file-locations-reference)
 
 ---
 
@@ -195,7 +196,7 @@ changes
   ├── test            (when base/compute/domain/engine changed)
   ├── test-media      (when studio/extern/engine/domain/compute/base changed)
   ├── code-policy-check (when code_changed)
-  └── test-timeout-check (when code_changed)
+  └── test-timeout-check (after build)
                 │
           analysis     (after build, test, test-media complete or are skipped)
 ```
@@ -412,23 +413,26 @@ The `tools/` module has no layer flag. It depends on `engine/ml` (engine layer).
 
 ## Job Reference: test-timeout-check
 
-**Purpose**: Verify that tests annotated `@TestProperties(knownIssue = true)` complete within their extended timeout budget.
+**Purpose**: Verify that every `@Test` annotation in the repository declares a `timeout` parameter, so no test can hang a CI runner indefinitely. It is a static source scan; it runs no test under a time limit.
 
-**Needs**: `changes`
+**Needs**: `build`
 
-**Condition**: `code_changed == 'true'`
+**Condition**: none of its own; it runs whenever `build` succeeds, and `build` runs when `code_changed == 'true'`
 
 **Runner**: `ubuntu-latest`
 
+**Gate**: the test lanes list `test-timeout-check` in their `needs` and require `needs.test-timeout-check.result == 'success'`, so a missing timeout skips every test lane. Its `passed` output is read by the `auto-review` and `auto-resolve` jobs.
+
 ### Steps
 
-1. **Checkout** — full clone
-2. **Run `@TestProperties(knownIssue = true)` tests** — verifies extended-timeout tests do not hang indefinitely
-3. **Run tools/ timeout-specific tests** — tools timeout scenarios
+1. **Checkout Code** — full clone of the PR head
+2. **Set up JDK**, **Restore Maven dependencies**, **Download build artifacts**, **Restore build artifacts** — reuse `build`'s installed artifacts rather than rebuilding
+3. **Check Test Timeouts** — `mvn test -pl tools -Dtest=CodePolicyEnforcementTest#enforceTestTimeouts`, which scans every test source directory and fails if any `@Test` omits `timeout`
+4. **Summary** — writes the result to the job summary
 
-### Purpose of `knownIssue` tests
+### `knownIssue` tests are not run here
 
-Some tests are marked `@TestProperties(knownIssue = true)` to indicate they have known intermittent behavior. These tests run with an extended timeout. The `test-timeout-check` job verifies they complete successfully within that extended budget, catching cases where a known-intermittent test has regressed into a permanent hang.
+No step of this job runs tests marked `@TestProperties(knownIssue = true)`, and neither does any other CI lane: the lanes run with `AR_TEST_PROFILE=pipeline`, under which `TestUtils.getSkipKnownIssues()` returns true. Whether CI should run `knownIssue` tests is an open question for the project owner, not something this job does.
 
 ### Coverage artifacts
 
@@ -515,6 +519,102 @@ All artifacts use:
 - `if-no-files-found: ignore`
 
 The `if-no-files-found: ignore` setting is important: if a job runs but produces no `.exec` files (e.g., no tests in a group produced coverage), the upload step should not fail. The analysis job handles empty or missing coverage gracefully via the `mkdir -p` guard.
+
+---
+
+## Crash Report Artifacts
+
+A forked test JVM that dies natively (a SIGABRT or SIGSEGV inside a GPU driver,
+a JIT compiler crash, the OOM killer) writes no surefire XML, so its cause has to
+be collected separately. Every test lane does this the same way:
+
+1. Each Maven test step runs under `set -o pipefail` and tees its output to
+   `${{ runner.temp }}/mvn-<module>-test.log`.
+2. An `always()` step, **Extract crash reports** (step id
+   `extract-crash-reports`), runs
+   `tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log` with
+   `CRASH_REPORT_DIR` and `CRASH_REPORT_ARTIFACT` (the artifact name) set.
+3. A step, **Upload Crash Reports**, uploads the directory as that artifact with
+   `if-no-files-found: ignore`. It runs under
+   `always() && steps.extract-crash-reports.outcome == 'success'`: when
+   `CRASH_REPORT_DIR` holds files the script did not write, the script exits 1
+   and leaves the directory untouched, and that directory must not be published.
+
+When nothing crashed the script deletes its directory, so a clean run uploads
+nothing. When something did, the artifact holds:
+
+| Path | Contents |
+|------|----------|
+| `crash-summary.txt` | Fork-crash lines (exit code, crashed tests), OOM/signal lines, hs_err excerpts, dumpstream heads |
+| `dumpstreams/` | surefire `.dumpstream` files |
+| `hs_err/` | `hs_err_pid*.log` fatal error logs |
+| `replay/` | `replay_pid*.log` JIT compiler replay files |
+| `host/core-dumps.txt` | `ulimit -c`, the core pattern (`kernel.core_pattern` or `kern.corefile`), `coredumpctl list` or `/cores`, core files present. Metadata only, never a core |
+| `host/kernel-log.txt` | Kernel log lines from the look-back window that name a GPU driver (amdgpu/KFD, NVRM/Xid, DRM, AGX/Metal on macOS), a faulting process or the OOM killer |
+| `host/gpu-status.txt` | `nvidia-smi`, `rocm-smi` or `system_profiler SPDisplaysDataType`, whichever exists |
+| `host/diagnostic-reports/` | macOS only: `java*` crash reports from `DiagnosticReports` written after the job-start marker |
+
+The step also prints bounded excerpts of the hs_err and dumpstream files to the
+job log. It adds a **JVM crash evidence** section to the job summary that names
+the artifact and lists its files.
+
+**Bounds.** Each collected file is cut to `CRASH_MAX_FILE_BYTES` (2 MiB) and each
+directory holds at most `CRASH_MAX_COLLECTED` (10) files. Host captures keep
+`CRASH_HOST_LOG_LINES` (300) lines; kernel logs cover a `CRASH_HOST_LOG_MINUTES` (240) window.
+A host command that is missing or refused (for example `dmesg` in an
+unprivileged container) records that instead of failing the step.
+
+**Paths named in logs.** An hs_err or replay path that a fatal-error banner
+names is collected only when it is a regular file, not a symlink, whose
+directory (symlinks resolved) lies below the workspace or one of
+`CRASH_TEMP_DIRS` (default `$RUNNER_TEMP`, `$TMPDIR` and `/tmp`, where the JVM
+writes these files when its working directory is not writable). Any other path
+is refused and recorded in `crash-summary.txt`, so a path printed by a test
+cannot have an unrelated host file uploaded in the artifact.
+
+**A fresh output tree.** The script creates `CRASH_REPORT_DIR` and its
+subdirectories anew before writing, so a symlink a test left at that path, or
+at `hs_err/` or another subdirectory, cannot redirect a write to a file
+elsewhere on the runner, and no file planted there earlier is uploaded as crash
+evidence. It removes only what it can tell is its own: a symlink at the path
+(unlinked, never followed), or a directory whose whole tree is made of what it
+writes: `crash-summary.txt`, `dumpstreams/*.dumpstream`, `hs_err/hs_err_pid*.log`,
+`replay/replay_pid*.log`, and in `host/` the files `core-dumps.txt`,
+`kernel-log.txt` and `gpu-status.txt` and `diagnostic-reports/java*`, all regular
+files. A top-level subdirectory may also be a symlink, which is unlinked. Any
+other existing path, such as a misconfigured `/tmp` or a directory that holds an
+unrelated file inside `hs_err/`, fails the step and is left untouched, and so does
+a tree the script cannot read. The script resolves the directory's physical path
+(symlinked parents included, as `/tmp` and `/var` are on macOS) once, checks that
+tree, and removes that same physical path, so retargeting a parent symlink
+between the check and the removal cannot redirect it. A path that resolves to
+`/` is always refused.
+
+**Only this job's macOS crash reports.** A self-hosted macOS runner keeps the
+`DiagnosticReports` of every earlier job. `test-mac` and `test-media-mac`
+therefore touch `${{ runner.temp }}/crash-job-start` in a **Mark job start**
+step before their first test step and pass it as `CRASH_JOB_START_FILE`; only
+`java*` reports newer than it are collected. Without the marker none are, and
+`crash-summary.txt` says so.
+
+| Artifact Name | Produced By | Retention |
+|---------------|-------------|-----------|
+| `crash-reports-cpu` | `test` | 7 days |
+| `crash-reports-media` | `test-media` | 7 days |
+| `crash-reports-mac-group-<N>` | `test-mac` | 3 days |
+| `crash-reports-media-mac-group-<N>` | `test-media-mac` | 3 days |
+| `crash-reports-cl-group-<N>` | `test-cl` | 3 days |
+| `crash-reports-media-cl-group-<N>` | `test-media-cl` | 3 days |
+| `crash-reports-cuda-group-<N>` | `test-cuda` | 3 days |
+| `crash-reports-media-cuda-group-<N>` | `test-media-cuda` | 3 days |
+
+`auto-resolve` downloads every `crash-reports-*` artifact with
+`merge-multiple: false`, one directory per artifact, because each one carries a
+`crash-summary.txt` with the same name. `build-vm-crash-prompt.sh` then quotes
+every artifact's summary under its artifact name. The `github_run_artifacts`
+ar-manager tool reads these files from a run without downloading the archive.
+`tools/tests/test_gpu_lane_crash_reports.py` pins the GPU lanes' wiring, and
+`tools/ci/test_extract_crash_reports.py` tests the script.
 
 ---
 
@@ -611,9 +711,11 @@ Follow these steps exactly when adding a new CI test job:
        if-no-files-found: ignore
    ```
 
-7. **Document the new job** in this file (add a row to the layer-gating table, add a job reference section) and in `.github/CLAUDE.md`.
+7. **Collect crash reports**: tee each Maven test step to `${{ runner.temp }}/mvn-<module>-test.log` under `set -o pipefail`, and add the `Extract crash reports` and `Upload Crash Reports` steps with a `crash-reports-<jobname>` artifact (see [Crash Report Artifacts](#crash-report-artifacts)).
 
-8. **Verify `analysis.needs`** contains the new job name.
+8. **Document the new job** in this file (add a row to the layer-gating table, add a job reference section) and in `.github/CLAUDE.md`.
+
+9. **Verify `analysis.needs`** contains the new job name.
 
 ---
 

@@ -44,11 +44,13 @@ import java.nio.file.Paths;
  *     --words The Ġcapital Ġof ĠFrance Ġis --generate 3
  * </pre>
  *
- * <p>The decoder has 48 layers of 128 experts. Routing reads each layer's experts in place through
- * a concatenation producer, so stacking copies nothing; but every expert tensor becomes an argument
- * of the compiled kernel, and the mapped shards are widened to 32-bit floats on load. Holding all of
- * the experts' weights resident this way — roughly 29 billion values across the 48 layers — is about
- * 116 GB, so the test needs a machine with that much memory.</p>
+ * <p>The decoder has 48 layers of 128 experts. Routing reads each layer's experts through a
+ * concatenation producer. Where a kernel can take every expert tensor as an argument, the
+ * concatenation is read in place. Where it cannot (Metal), the concatenation computes groups of
+ * experts with kernels of their own, which copy the experts' weights on every step. The mapped
+ * shards are widened to 32-bit floats on load, and the experts' weights alone (roughly 29 billion
+ * values across the 48 layers) are about 116 GB. The test therefore needs a machine with that much
+ * memory, and twice that where the groups are computed.</p>
  */
 public class Qwen3OmniDecoderTest extends TestSuiteBase {
 
@@ -99,9 +101,10 @@ public class Qwen3OmniDecoderTest extends TestSuiteBase {
 		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
 
 		try (StateDictionary checkpoint = new StateDictionary(CHECKPOINT)) {
-			StateDictionary thinker = checkpoint.group("thinker");
-			Qwen3MoeConfig config = Qwen3MoeConfig.fromCheckpoint(thinker, 8, true, 1e6, 1e-6, SEQ_LEN);
+			Qwen3MoeConfig config = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
+					8, true, 1e6, 1e-6, SEQ_LEN);
 			log("config=" + config);
+			StateDictionary thinker = checkpoint.group("thinker");
 
 			long start = System.currentTimeMillis();
 			try (Qwen3 decoder = new Qwen3(config, thinker, null)) {

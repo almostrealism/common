@@ -45,7 +45,8 @@ _QA_SCRIPTS = [
 # The QA rounds running as pilots. A pilot participates in the shared backlog
 # gate like every QA round; promoting one to a full-cadence round means
 # removing it here.
-_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa")
+_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa",
+           "autonomy-qa", "post-merge-sweep", "stalled-pr")
 
 # The jobs that start planning rounds, which share the MAX_PROJECT_BRANCHES
 # limit and so must share one concurrency group.
@@ -199,7 +200,7 @@ class MasterAgentDispatchTests(unittest.TestCase):
                 self.assertGreaterEqual(int(job["env"]["MIN_INTERVAL_DAYS"]), 1)
 
     def test_qa_intervals_match_the_documented_cadence(self):
-        """The per-job intervals are documented in .github/CLAUDE.md and the workflow header.
+        """The per-job intervals are documented in docs/ci/agent-dispatch.md and the workflow header.
 
         A changed interval that is not reflected there leaves the next reader
         planning around a cadence the workflow no longer has; a QA job added
@@ -218,6 +219,9 @@ class MasterAgentDispatchTests(unittest.TestCase):
             "qa-retrospective": 7,
             "backlog-triage": 1,
             "security-qa": 7,
+            "autonomy-qa": 8,
+            "post-merge-sweep": 3,
+            "stalled-pr": 1,
         }
         actual = {name: int(job["env"]["MIN_INTERVAL_DAYS"])
                   for name, job in self.qa_jobs.items()}
@@ -1251,16 +1255,20 @@ class MasterAgentDispatchTests(unittest.TestCase):
         `ready` stage and the active release). It is a privilege, so it is
         granted to exactly the rounds whose prompt performs that raise: the
         master-fix round (in master-failure-dispatch.yaml) and the backlog-triage
-        round, and no other QA round. A grant spreading to every round is what
-        this pins against."""
+        round — and to the post-merge defect sweep, which sets a priority on each
+        task it files, a field the tracker lets only a planner set — and no
+        other QA round. A grant spreading to every round is what this pins
+        against."""
         granted = {name for name, caller in self.jobs.items()
                    if caller.get("uses", "").endswith("qa-round.yaml")
                    and str(caller.get("with", {}).get("tracker-capabilities", "")).strip()}
-        self.assertEqual({"backlog-triage"}, granted,
-                         "only backlog-triage should grant a tracker role among the "
-                         "master-agent-dispatch QA rounds")
+        self.assertEqual({"backlog-triage", "post-merge-sweep"}, granted,
+                         "only backlog-triage and the post-merge defect sweep should "
+                         "grant a tracker role among the master-agent-dispatch QA rounds")
         self.assertEqual(
             "planner", self.jobs["backlog-triage"]["with"]["tracker-capabilities"])
+        self.assertEqual(
+            "planner", self.jobs["post-merge-sweep"]["with"]["tracker-capabilities"])
 
         with open(_MASTER_FAILURE) as f:
             master_fix = yaml.safe_load(f)["jobs"]["master-fix"]
@@ -1319,8 +1327,8 @@ class MasterAgentDispatchTests(unittest.TestCase):
         with no finding, rather than looping or reporting DEGRADED) and no
         REQUIRED_LABELS (it reads tools and writes tracker, needing no Metal).
         Its template is this repository's own, passed by path, and must name the
-        round's reversibility rules so the round never closes or promotes beyond
-        what a person approves."""
+        round's reversibility rules so the round closes only under its evidence
+        gate and never promotes beyond what a person approves."""
         caller = self.jobs["backlog-triage"]
         self.assertEqual("planner", caller["with"]["tracker-capabilities"])
         prompt = caller["with"]["prompt"]
@@ -1342,8 +1350,8 @@ class MasterAgentDispatchTests(unittest.TestCase):
             text = f.read()
         # The reversibility contract the round must state: fold with an artifact
         # and never close, list already-fixed candidates against master, raise
-        # master blockers through the shared fragment, and leave closing and
-        # non-blocking promotion to a person.
+        # master blockers through the shared fragment, and leave any closing
+        # outside the evidence gate, and non-blocking promotion, to a person.
         for phrase in ("tracker_add_artifact", "reversible", "origin/master",
                        "@include raise-master-blocking.txt", "send_message",
                        "What stays with a person", "changes no files"):

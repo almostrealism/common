@@ -49,12 +49,20 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 
 	/**
 	 * Runs {@value #STEPS} forward/backward steps of a small dense model under copy-based
-	 * layer recording (the {@link DefaultCellularLayer#enableMemoryDataCopy} default) and
-	 * logs the commit-cause breakdown and the top commit-forcing requesters.
+	 * layer recording ({@link DefaultCellularLayer#enableMemoryDataCopy} enabled) and
+	 * logs the commit-cause breakdown and the top commit-forcing requesters. The flag is
+	 * set explicitly because copy-based recording is no longer the default.
 	 */
 	@Test(timeout = 300000)
 	public void trainingCommitBreakdown() {
-		measure(true);
+		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
+		DefaultCellularLayer.enableMemoryDataCopy = true;
+
+		try {
+			measure(true);
+		} finally {
+			DefaultCellularLayer.enableMemoryDataCopy = original;
+		}
 	}
 
 	/**

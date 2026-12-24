@@ -145,6 +145,12 @@ public class JobCompletionEvent {
      * {@link #isSettledWithoutReview()}.
      */
     private boolean onlyIgnoredChanges;
+    /**
+     * Whether the controller tried to start the settled CI this completion
+     * settled the review loop for, and could not. Set on the controller only,
+     * never sent over the wire; see {@link #isSettledCiRefused()}.
+     */
+    private boolean settledCiRefused;
 
     /** Human-readable description of the error, if the job failed. */
     private String errorMessage;
@@ -160,6 +166,16 @@ public class JobCompletionEvent {
      * was rescued; see {@link WorkingTreeRescue}.
      */
     private String rescueRef;
+
+    /**
+     * The rescue patch itself, Base64-encoded, for a rescue that could not be
+     * pushed, so the controller can keep it and serve it without access to the
+     * agent host; {@code null} otherwise. See {@link #withRescuePatch(String)}.
+     */
+    private String rescuePatch;
+
+    /** Why change validation refused this job's work, or {@code null}; see {@link ValidationRefusal}. */
+    private ValidationRefusal validationRefusal;
 
     /**
      * Commits this job pushed to dependent repositories, one entry per push.
@@ -331,6 +347,8 @@ public class JobCompletionEvent {
         if (pullRequestUrl != null) withPullRequestUrl(pullRequestUrl);
         // The instructions already travel in errorMessage; only the location is restored.
         withRescue(JsonFieldExtractor.extractString(body, "rescueRef"), null);
+        withRescuePatch(JsonFieldExtractor.extractString(body, "rescuePatch"));
+        withValidationRefusal(ValidationRefusal.fromJson(body));
         withDependentRepoPushes(DependentRepoPush.listFromJson(body));
         withAutoPublishWhenDegraded(JsonFieldExtractor.extractBoolean(body, "autoPublishWhenDegraded"));
     }
@@ -669,6 +687,28 @@ public class JobCompletionEvent {
     }
 
     /**
+     * Returns whether this completion settled the review loop
+     * ({@link #isSettledWithoutReview()}) but the controller could not start the
+     * test run that is to follow. No agent is at work and no test run is coming,
+     * so nothing else on the pull request would show that the pass is over.
+     *
+     * @return {@code true} when the settled CI was attempted and refused
+     */
+    public boolean isSettledCiRefused() { return settledCiRefused && isSettledWithoutReview(); }
+
+    /**
+     * Records whether the controller's attempt to start the settled CI for this
+     * completion was refused.
+     *
+     * @param settledCiRefused {@code true} when the attempt failed
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withSettledCiRefused(boolean settledCiRefused) {
+        this.settledCiRefused = settledCiRefused;
+        return this;
+    }
+
+    /**
      * Returns whether this job pushed the primary repository's changed files to
      * its branch.
      *
@@ -692,25 +732,31 @@ public class JobCompletionEvent {
     }
 
     /**
-     * Returns whether the job stopped short — it ended {@link Status#BLOCKED}
-     * or {@link Status#FAILED} — leaving its branch as it was: no commit and
-     * nothing pushed to any repository. Such a job starts no new CI run, so
-     * nothing on its pull request reflects that it is over.
+     * Returns whether the job stopped short — it ended {@link Status#BLOCKED},
+     * {@link Status#FAILED} or {@link Status#DEGRADED} — leaving its branch as it
+     * was: no commit and nothing pushed to any repository. Such a job starts no
+     * new CI run, so nothing on its pull request reflects that it is over. A
+     * {@code DEGRADED} job that changed nothing (for one, a review pass the
+     * completion gate held because review threads were left unanswered) is not a
+     * clean review either: it neither settles the loop nor leaves work behind.
      *
-     * @return {@code true} for a blocked or failed job that changed nothing
+     * @return {@code true} for a blocked, failed or degraded job that changed nothing
      */
     public boolean isStoppedWithoutChange() {
-        return (status == Status.BLOCKED || status == Status.FAILED)
+        return (status == Status.BLOCKED || status == Status.FAILED || status == Status.DEGRADED)
                 && (commitHash == null || commitHash.isEmpty()) && !hasPushedWork();
     }
 
     /**
-     * Returns how the job ended, as a short phrase: {@code BLOCKED (category)}
-     * for a blocked job that named its category, otherwise the status name.
+     * Returns how the job ended, as a short phrase: that it ended without a
+     * change but its test run could not be started when
+     * {@link #isSettledCiRefused()}, {@code BLOCKED (category)} for a blocked job
+     * that named its category, otherwise the status name.
      *
      * @return the outcome phrase
      */
     public String outcomeLabel() {
+        if (isSettledCiRefused()) return "without a change, but the test run could not be started";
         String category = getBlockedCategory();
         if (status == Status.BLOCKED && category != null && !category.isEmpty()) {
             return "BLOCKED (" + category + ")";
@@ -719,12 +765,18 @@ public class JobCompletionEvent {
     }
 
     /**
-     * Returns the job's own account of why it stopped: the agent's block detail
-     * for a {@link Status#BLOCKED} job, the error message otherwise.
+     * Returns why the job stopped: for a completion that settled the review loop
+     * but whose test run could not be started ({@link #isSettledCiRefused()}),
+     * why no test run follows it; otherwise the job's own account, the agent's
+     * block detail for a {@link Status#BLOCKED} job and the error message for
+     * any other.
      *
      * @return the reason, or {@code "no reason was given"} when there is none
      */
     public String stopReason() {
+        if (isSettledCiRefused()) {
+            return "the controller could not start the full test run of the branch and its companion pull requests";
+        }
         String text = status == Status.BLOCKED ? getBlockedDetail() : errorMessage;
         return text == null || text.isBlank() ? "no reason was given" : text.strip();
     }
@@ -993,6 +1045,53 @@ public class JobCompletionEvent {
     public String getRescueRef() { return rescueRef; }
 
     /**
+     * Attaches the rescue patch of a rescue that could not be pushed.
+     *
+     * @param base64Patch the patch bytes, Base64-encoded; {@code null} for none
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withRescuePatch(String base64Patch) {
+        this.rescuePatch = base64Patch == null || base64Patch.isEmpty() ? null : base64Patch;
+        return this;
+    }
+
+    /**
+     * Returns the rescue patch this event carries.
+     *
+     * @return the Base64-encoded patch, or {@code null} when the event carries none
+     */
+    public String getRescuePatch() { return rescuePatch; }
+
+    /**
+     * Returns the controller path that serves the rescue patch of the job
+     * {@code jobId} once its completion event has delivered it.
+     *
+     * @param jobId the job identifier
+     * @return the path, relative to the controller's base URL
+     */
+    public static String rescuePatchPath(String jobId) {
+        return "/api/jobs/" + jobId + "/rescue.patch";
+    }
+
+    /**
+     * Records why change validation refused this job's work.
+     *
+     * @param refusal the refusal, or {@code null} when validation did not refuse it
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withValidationRefusal(ValidationRefusal refusal) {
+        this.validationRefusal = refusal;
+        return this;
+    }
+
+    /**
+     * Returns why change validation refused this job's work.
+     *
+     * @return the refusal, or {@code null} when it was not refused
+     */
+    public ValidationRefusal getValidationRefusal() { return validationRefusal; }
+
+    /**
      * Sets the commits this job pushed to dependent repositories.
      *
      * @param pushes the dependent-repo pushes; {@code null} is treated as empty
@@ -1053,6 +1152,8 @@ public class JobCompletionEvent {
 
         root.put("pullRequestUrl", pullRequestUrl);
         root.put("rescueRef", rescueRef);
+        if (rescuePatch != null) root.put("rescuePatch", rescuePatch);
+        if (validationRefusal != null) validationRefusal.toJson(root);
 
         ArrayNode pushesArray = root.putArray(DependentRepoPush.JSON_FIELD);
         for (DependentRepoPush push : dependentRepoPushes) push.toJson(pushesArray);

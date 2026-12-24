@@ -477,7 +477,7 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 		} else if (previous > 0 && duration > 0 && previous != duration) {
 			TimeCell channelClock = mixer.getSample(c).getClock();
 			if (channelClock != null) {
-				channelClock.rephaseLeft(duration * sampleRate);
+				channelClock.rephaseLeft().get().run();
 			}
 		}
 	}

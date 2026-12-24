@@ -77,7 +77,7 @@ import java.util.Objects;
  * <p><strong>Efficient copying into existing buffer:</strong></p>
  * <pre>{@code
  * PackedCollection source = new PackedCollection(shape(100));
- * source.fill(pos -> pos[0]);
+ * integers(0, 100).into(source.each()).evaluate();
  *
  * CollectionProvider<PackedCollection> provider = new CollectionProvider<>(source);
  * PackedCollection destination = new PackedCollection(shape(100));

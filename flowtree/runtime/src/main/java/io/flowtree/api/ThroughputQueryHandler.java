@@ -19,6 +19,8 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.channel.SyndicationLedger;
+import io.flowtree.channel.SyndicationWindow;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.WindowQuery;
@@ -50,6 +52,11 @@ import java.util.function.Supplier;
  * favour of one form, since a stale preset would otherwise silently replace the
  * window the caller asked for.</p>
  *
+ * <p>The response carries a {@code syndication} section read from the
+ * {@link SyndicationLedger} over the same window and workstream filter (see
+ * {@link SyndicationWindow}); when no ledger is open, or it cannot be read, the
+ * section says it is unavailable instead of reporting no syndication.</p>
+ *
  * @author Michael Murray
  * @see FlowTreeApiEndpoint
  * @see WindowStats
@@ -59,6 +66,12 @@ class ThroughputQueryHandler {
     /** Supplies the current stats store, or {@code null} when stats are not configured. */
     private final Supplier<JobStatsStore> storeSupplier;
 
+    /** Supplies the syndication ledger, or {@code null} when none is open. */
+    private final Supplier<SyndicationLedger> ledgerSupplier;
+
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
+
     /** Silence after which a running job stops accruing agent time in the window measures. */
     private Duration silentThreshold = StatsQueryHandler.DEFAULT_SILENT_THRESHOLD;
 
@@ -66,12 +79,28 @@ class ThroughputQueryHandler {
     private Duration lostThreshold = PendingJob.DEFAULT_LOST_THRESHOLD;
 
     /**
-     * Constructs a handler reading through {@code storeSupplier}.
+     * Constructs a handler with no syndication ledger, whose responses report
+     * the syndication section unavailable.
      *
      * @param storeSupplier supplies the current stats store, possibly {@code null}
+     * @param badRequest    builds the 400 response for a rejected request
      */
-    ThroughputQueryHandler(Supplier<JobStatsStore> storeSupplier) {
+    ThroughputQueryHandler(Supplier<JobStatsStore> storeSupplier, GitHubProxyHandler.ErrorResponder badRequest) {
+        this(storeSupplier, null, badRequest);
+    }
+
+    /**
+     * Constructs a handler reading through {@code storeSupplier}.
+     *
+     * @param storeSupplier  supplies the current stats store, possibly {@code null}
+     * @param ledgerSupplier supplies the syndication ledger, possibly {@code null}
+     * @param badRequest     builds the 400 response for a rejected request
+     */
+    ThroughputQueryHandler(Supplier<JobStatsStore> storeSupplier, Supplier<SyndicationLedger> ledgerSupplier,
+                           GitHubProxyHandler.ErrorResponder badRequest) {
         this.storeSupplier = storeSupplier;
+        this.ledgerSupplier = ledgerSupplier;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -107,10 +136,9 @@ class ThroughputQueryHandler {
      * can tell "stats off" from a transport failure.</p>
      *
      * @param session the NanoHTTPD session supplying query parameters
-     * @param error   callback used to build HTTP 400 error responses
      * @return an HTTP response carrying the {@link WindowStats} JSON
      */
-    Response handleWindow(IHTTPSession session, GitHubProxyHandler.ErrorResponder error) {
+    Response handleWindow(IHTTPSession session) {
         JobStatsStore store = storeSupplier == null ? null : storeSupplier.get();
         if (store == null) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -126,30 +154,45 @@ class ThroughputQueryHandler {
         String fromParam = emptyToNull(params.get("from"));
         String toParam = emptyToNull(params.get("to"));
         if (preset != null && (fromParam != null || toParam != null)) {
-            return error.respond("Supply either 'preset' or 'from'/'to', not both");
+            return badRequest.respond("Supply either 'preset' or 'from'/'to', not both");
         }
         try {
             if (preset != null) {
                 query = WindowQuery.ofPreset(preset, now, silentThreshold).withWorkstream(workstream);
             } else {
                 if (fromParam == null || toParam == null) {
-                    return error.respond("Supply 'preset' (1h/3h/6h/24h/7d) or both 'from' and 'to' "
+                    return badRequest.respond("Supply 'preset' (1h/3h/6h/24h/7d) or both 'from' and 'to' "
                             + "as ISO-8601 instants");
                 }
                 Instant from = Instant.parse(fromParam);
                 Instant to = Instant.parse(toParam);
                 if (!to.isAfter(from)) {
-                    return error.respond("'to' must be after 'from'");
+                    return badRequest.respond("'to' must be after 'from'");
                 }
                 query = new WindowQuery(from, to, workstream, silentThreshold);
             }
         } catch (IllegalArgumentException | DateTimeException e) {
-            return error.respond(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
 
         WindowStats stats = store.getWindowStats(query, now, lostThreshold);
+        stats.addSection("syndication", syndicationWindow(query).toJson());
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
             "application/json", stats.toJson());
+    }
+
+    /**
+     * Returns the syndication window for {@code query}: the ledger's window,
+     * or an unavailable window when there is no readable ledger.
+     *
+     * @param query the window and optional workstream filter
+     * @return the syndication window, never {@code null}
+     */
+    SyndicationWindow syndicationWindow(WindowQuery query) {
+        SyndicationLedger ledger = ledgerSupplier == null ? null : ledgerSupplier.get();
+        if (ledger == null) return SyndicationWindow.unavailable("syndication ledger not open");
+        SyndicationWindow window = ledger.window(query.from(), query.to(), query.workstreamId());
+        return window == null ? SyndicationWindow.unavailable("syndication ledger could not be read") : window;
     }
 
     /** Returns {@code null} for a {@code null} or empty string, else the string. */

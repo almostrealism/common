@@ -51,8 +51,13 @@ public class ScopeSettings {
 	/**
 	 * When {@code true}, instruction-set sub-expressions are eligible for reuse across
 	 * compilation units. Controlled by {@code AR_INSTRUCTION_SET_REUSE}.
+	 *
+	 * <p>This is fixed for the lifetime of the JVM: whether an operation shares a compiled
+	 * instruction set is decided when it is compiled, and a setting that changed afterwards would
+	 * leave operations compiled under both regimes side by side. A test that needs a fresh
+	 * compilation clears the shared instruction cache instead.</p>
 	 */
-	public static boolean enableInstructionSetReuse =
+	public static final boolean enableInstructionSetReuse =
 			SystemUtils.isEnabled("AR_INSTRUCTION_SET_REUSE").orElse(true);
 
 	/** When {@code true}, masking is applied to instance-level reference expressions. */
@@ -257,25 +262,6 @@ public class ScopeSettings {
 	 */
 	public static boolean enableBoundsMemoization =
 			SystemUtils.isEnabled("AR_EXPRESSION_BOUNDS_MEMOIZATION").orElse(true);
-
-	/**
-	 * When {@code true}, parent {@link Expression} constructors canonicalise
-	 * their children array via {@link LeafInternTable#canonicalize(Expression[])}.
-	 * Each freshly-allocated leaf whose value has already been seen collapses
-	 * onto a shared canonical instance, reducing long-lived retention of
-	 * duplicate immutable leaves.
-	 *
-	 * <p>Off by default while the leaf-interning prototype is evaluated.</p>
-	 */
-	public static boolean enableLeafInterning = false;
-
-	/**
-	 * Maximum number of canonical entries the {@link LeafInternTable} will
-	 * hold. When the table is full, lookups still return existing canonicals
-	 * but new entries are not added — the table degrades gracefully rather
-	 * than growing without bound or evicting hot entries.
-	 */
-	public static int maxLeafInternTableSize = 4096;
 
 	/**
 	 * When {@code true}, expression tree warnings (oversized trees, excessive nodes)

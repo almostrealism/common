@@ -16,11 +16,10 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.compute.ComputeRequirement;
+import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
@@ -34,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Comparator;
 import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 /**
  * The checks a connectome written by {@code studio/bioscience/scripts/connectome_csr.py} must
@@ -163,10 +163,50 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	 * @return the parsed JSON
 	 * @throws IOException if the file cannot be read
 	 */
-	protected static JsonElement json(File directory, String name) throws IOException {
+	protected static JsonNode json(File directory, String name) throws IOException {
 		try (Reader reader = Files.newBufferedReader(new File(directory, name).toPath(), StandardCharsets.UTF_8)) {
-			return JsonParser.parseReader(reader);
+			return new ObjectMapper().readTree(reader);
 		}
+	}
+
+	/**
+	 * Returns the synapse weight a Brian2 reference ran with: the recorded one, or the model's for
+	 * a manifest that predates recording it.
+	 *
+	 * @param manifest the reference's manifest
+	 * @return the synaptic potential of one synapse in millivolts
+	 */
+	protected static double synapseWeight(JsonNode manifest) {
+		return manifest.has("synapse_mv") ? manifest.get("synapse_mv").asDouble() : ConnectomeNetwork.SYNAPSE_WEIGHT;
+	}
+
+	/**
+	 * Returns the neuron indices a Brian2 reference's manifest records under a key, or none when
+	 * the manifest predates recording them (as for the optional second stimulated set and the
+	 * silenced neurons).
+	 *
+	 * @param manifest the reference's manifest
+	 * @param key      the key of the indices
+	 * @return the indices
+	 */
+	protected static int[] indices(JsonNode manifest, String key) {
+		return !manifest.has(key) ? new int[0]
+				: StreamSupport.stream(manifest.get(key).spliterator(), false)
+						.mapToInt(JsonNode::asInt).toArray();
+	}
+
+	/**
+	 * Returns the body ids a Brian2 reference's manifest records under a key, where they are
+	 * written as strings, or none when the manifest predates recording them.
+	 *
+	 * @param manifest the reference's manifest
+	 * @param key      the key of the body ids
+	 * @return the body ids
+	 */
+	protected static long[] bodyIds(JsonNode manifest, String key) {
+		return !manifest.has(key) ? new long[0]
+				: StreamSupport.stream(manifest.get(key).spliterator(), false)
+						.mapToLong(e -> Long.parseLong(e.asText())).toArray();
 	}
 
 	/**
@@ -177,19 +217,19 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	 * @throws IOException if a file cannot be read
 	 */
 	protected void assertTotals(File directory) throws IOException {
-		JsonObject metadata = json(directory, METADATA_FILE).getAsJsonObject();
+		JsonNode metadata = json(directory, METADATA_FILE);
 
 		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
 			 StateDictionary raw = new StateDictionary(directory.getPath())) {
-			assertEquals(metadata.get("neurons").getAsInt(), connectome.getNeuronCount());
-			assertEquals(metadata.get("edges").getAsInt(), connectome.getEdgeCount());
+			assertEquals(metadata.get("neurons").asInt(), connectome.getNeuronCount());
+			assertEquals(metadata.get("edges").asInt(), connectome.getEdgeCount());
 
 			int[] weights = raw.require("weights").toIntArray();
-			assertEquals(metadata.get("synapses").getAsLong(),
+			assertEquals(metadata.get("synapses").asLong(),
 					IntStream.of(weights).mapToLong(Math::abs).sum());
-			assertEquals(metadata.get("inhibitory_edges").getAsLong(),
+			assertEquals(metadata.get("inhibitory_edges").asLong(),
 					IntStream.of(weights).filter(w -> w < 0).count());
-			log("dataset=" + metadata.get("dataset").getAsString() + " neurons="
+			log("dataset=" + metadata.get("dataset").asText() + " neurons="
 					+ connectome.getNeuronCount() + " edges=" + connectome.getEdgeCount());
 		}
 	}
@@ -205,7 +245,7 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	 * @throws IOException if a file cannot be read
 	 */
 	protected void assertSpotChecks(File directory) throws IOException {
-		JsonArray checks = json(directory, SPOT_CHECKS_FILE).getAsJsonArray();
+		JsonNode checks = json(directory, SPOT_CHECKS_FILE);
 		assertTrue(checks.size() > 0);
 
 		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
@@ -215,36 +255,36 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 			int[] weights = raw.require("weights").toIntArray();
 			double[] signs = connectome.getSigns().toArray();
 
-			for (JsonElement element : checks) {
-				JsonObject check = element.getAsJsonObject();
-				int index = check.get("index").getAsInt();
-				assertEquals(index, connectome.indexOf(check.get("body_id").getAsLong()));
-				assertEquals(check.get("body_id").getAsLong(), connectome.getBodyId(index));
+			for (JsonNode element : checks) {
+				JsonNode check = element;
+				int index = check.get("index").asInt();
+				assertEquals(index, connectome.indexOf(check.get("body_id").asLong()));
+				assertEquals(check.get("body_id").asLong(), connectome.getBodyId(index));
 
 				int start = offsets[index];
 				int end = offsets[index + 1];
-				assertEquals(check.toString(), check.get("in_degree").getAsInt(), end - start);
-				assertEquals(check.toString(), check.get("in_synapses").getAsLong(),
+				assertEquals(check.toString(), check.get("in_degree").asInt(), end - start);
+				assertEquals(check.toString(), check.get("in_synapses").asLong(),
 						IntStream.range(start, end).mapToLong(k -> Math.abs(weights[k])).sum());
 
 				int[] strongest = IntStream.range(start, end).boxed()
 						.sorted(Comparator.<Integer>comparingInt(k -> -Math.abs(weights[k]))
 								.thenComparingLong(k -> connectome.getBodyId(presynaptic[k])))
 						.mapToInt(Integer::intValue).toArray();
-				JsonArray inputs = check.getAsJsonArray("strongest_inputs");
+				JsonNode inputs = check.get("strongest_inputs");
 				for (int p = 0; p < inputs.size(); p++) {
-					JsonObject input = inputs.get(p).getAsJsonObject();
-					assertEquals(check.toString(), input.get("body_id").getAsLong(),
+					JsonNode input = inputs.get(p);
+					assertEquals(check.toString(), input.get("body_id").asLong(),
 							connectome.getBodyId(presynaptic[strongest[p]]));
-					assertEquals(check.toString(), input.get("weight").getAsInt(), weights[strongest[p]]);
+					assertEquals(check.toString(), input.get("weight").asInt(), weights[strongest[p]]);
 				}
 
 				try (PackedCollection column = matmul(cp(connectome.getWeights()), connectome.mask(index)).evaluate()) {
 					double[] values = column.toArray();
 					assertEquals(connectome.getNeuronCount(), values.length);
-					assertEquals(check.toString(), check.get("out_degree").getAsInt(),
+					assertEquals(check.toString(), check.get("out_degree").asInt(),
 							IntStream.range(0, values.length).filter(i -> values[i] != 0.0).count());
-					assertEquals(check.toString(), check.get("out_synapses").getAsDouble(),
+					assertEquals(check.toString(), check.get("out_synapses").asDouble(),
 							IntStream.range(0, values.length).mapToDouble(i -> Math.abs(values[i])).sum(), 0.0);
 					assertTrue(check.toString(), IntStream.range(0, values.length)
 							.allMatch(i -> values[i] * signs[index] >= 0.0));

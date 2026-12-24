@@ -897,7 +897,7 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		PackedCollection a = transientCollection();
 		a.fill(3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0);
 
-		a.setDelegate(null, 0, new DefaultTraversalOrdering(SIZE - 1));
+		a.setDelegate(null, 0, new DefaultTraversalOrdering(SIZE));
 
 		MemoryData[] targets = { new PackedCollection(SIZE - 1), new PackedCollection(SIZE), null };
 

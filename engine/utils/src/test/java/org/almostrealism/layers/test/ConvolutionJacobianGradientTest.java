@@ -103,6 +103,28 @@ public class ConvolutionJacobianGradientTest extends TestSuiteBase implements La
 	}
 
 	/**
+	 * The input and filter gradients of a convolution whose windows start two positions
+	 * apart agree with their definition, as does its forward pass, so the strided traversal
+	 * of the input is differentiated as the sum over only the windows that read each element.
+	 */
+	@Test(timeout = 20 * 60000)
+	public void stridedGradients() {
+		try (Convolution conv = new Convolution(2)) {
+			Producer<PackedCollection> in = cp(conv.input);
+			CollectionProducer operator = conv.operator(in);
+			Assert.assertEquals(conv.outputShape.getTotalSize(), operator.getShape().getTotalSize());
+
+			try (PackedCollection forward = evaluate(operator)) {
+				assertValuesMatch("strided forward", conv.forward, forward.toArray(0, conv.forward.length));
+			}
+
+			assertGradientMatches("strided input", operator, in, cp(conv.gradient), conv.inputGradient);
+			assertGradientMatches("strided filter", conv.operator(cp(conv.input)), cp(conv.filters),
+					cp(conv.gradient), conv.filterGradient);
+		}
+	}
+
+	/**
 	 * The convolution operator rejects an input or filters that are not 4-D, and filters
 	 * whose channel count differs from the input's, before any computation is built.
 	 */
@@ -244,14 +266,17 @@ public class ConvolutionJacobianGradientTest extends TestSuiteBase implements La
 	 * definition of the convolution. Closing it releases the input, filters and gradient.
 	 */
 	private class Convolution implements AutoCloseable {
+		/** Distance between the windows of consecutive output positions. */
+		private final int stride;
+
 		/** Height and width of the output. */
-		private final int out = SIZE - KERNEL + 1;
+		private final int out;
 
 		/** Shape of the input. */
 		private final TraversalPolicy inputShape = shape(1, CHANNELS, SIZE, SIZE);
 
 		/** Shape of the output. */
-		private final TraversalPolicy outputShape = shape(1, FILTERS, out, out);
+		private final TraversalPolicy outputShape;
 
 		/** The input. */
 		private final PackedCollection input = new PackedCollection(inputShape).randnFill();
@@ -261,10 +286,10 @@ public class ConvolutionJacobianGradientTest extends TestSuiteBase implements La
 				new PackedCollection(shape(FILTERS, CHANNELS, KERNEL, KERNEL)).randnFill();
 
 		/** The upstream gradient. */
-		private final PackedCollection gradient = new PackedCollection(outputShape).randnFill();
+		private final PackedCollection gradient;
 
 		/** The forward pass, computed from the definition. */
-		private final double[] forward = new double[outputShape.getTotalSize()];
+		private final double[] forward;
 
 		/** The gradient with respect to the input, computed from the definition. */
 		private final double[] inputGradient = new double[inputShape.getTotalSize()];
@@ -272,8 +297,24 @@ public class ConvolutionJacobianGradientTest extends TestSuiteBase implements La
 		/** The gradient with respect to the filters, computed from the definition. */
 		private final double[] filterGradient = new double[filters.getShape().getTotalSize()];
 
-		/** Computes the forward pass and both gradients from the definition. */
+		/** Computes the forward pass and both gradients of a unit-stride convolution. */
 		Convolution() {
+			this(1);
+		}
+
+		/**
+		 * Computes the forward pass and both gradients from the definition of a convolution
+		 * whose windows start {@code stride} positions apart along both spatial axes.
+		 *
+		 * @param stride the distance between the windows of consecutive output positions
+		 */
+		Convolution(int stride) {
+			this.stride = stride;
+			this.out = (SIZE - KERNEL) / stride + 1;
+			this.outputShape = shape(1, FILTERS, out, out);
+			this.gradient = new PackedCollection(outputShape).randnFill();
+			this.forward = new double[outputShape.getTotalSize()];
+
 			double[] x = input.toArray(0, inputShape.getTotalSize());
 			double[] w = filters.toArray(0, filters.getShape().getTotalSize());
 			double[] g = gradient.toArray(0, outputShape.getTotalSize());
@@ -285,7 +326,7 @@ public class ConvolutionJacobianGradientTest extends TestSuiteBase implements La
 						for (int c = 0; c < CHANNELS; c++) {
 							for (int ki = 0; ki < KERNEL; ki++) {
 								for (int kj = 0; kj < KERNEL; kj++) {
-									int xi = (c * SIZE + i + ki) * SIZE + j + kj;
+									int xi = (c * SIZE + i * stride + ki) * SIZE + j * stride + kj;
 									int wi = ((f * CHANNELS + c) * KERNEL + ki) * KERNEL + kj;
 									forward[o] += x[xi] * w[wi];
 									inputGradient[xi] += g[o] * w[wi];
@@ -305,7 +346,7 @@ public class ConvolutionJacobianGradientTest extends TestSuiteBase implements La
 		 * @return the convolution of the input by {@link #filters}
 		 */
 		CollectionProducer operator(Producer<PackedCollection> in) {
-			return (CollectionProducer) convolution2dOperator(inputShape, filters, null).getResultant(in);
+			return (CollectionProducer) convolution2dOperator(inputShape, filters, null, stride).getResultant(in);
 		}
 
 		/** Releases the input, filters and upstream gradient. */

@@ -123,6 +123,13 @@ public class InstructionPromptBuilder {
      */
     private List<DependentMergeConflict> dependentMergeConflicts;
 
+    /**
+     * Dependent repositories whose branch still carries an earlier round's
+     * commits that the base does not have; rendered so the agent knows, before
+     * it starts, that those commits are published with its work.
+     */
+    private List<DependentLeftoverWork> dependentLeftovers;
+
     /** Maximum cost budget in USD (0 or negative to omit the budget instruction). */
     private double maxBudgetUsd;
 
@@ -136,6 +143,9 @@ public class InstructionPromptBuilder {
     private String planningDocument;
     /** Filesystem paths to dependent repo checkouts made available to the agent. */
     private List<String> dependentRepoPaths;
+
+    /** The branch's pull requests across every repository, or {@code null}. */
+    private BranchPullRequests branchPullRequests;
 
     /**
      * Description of a git tampering violation from a prior session.
@@ -166,6 +176,9 @@ public class InstructionPromptBuilder {
      * instruction rather than restarting the original one.
      */
     private String conversationCatchUp;
+
+    /** The refusal standing on the branch, rendered; see {@link #setBranchRefusal(String)}. */
+    private String branchRefusal;
 
     /**
      * Refutation findings from the falsification phase. When non-empty, a
@@ -362,13 +375,46 @@ public class InstructionPromptBuilder {
      */
     public InstructionPromptBuilder setMergeConflicts(MergeConflictSummary summary) {
         if (summary == null) {
+            dependentLeftovers = null;
             return setHasMergeConflicts(false)
                     .setMergeConflictFiles(null)
                     .setDependentMergeConflicts(null);
         }
+        dependentLeftovers = summary.dependentLeftovers();
         return setHasMergeConflicts(summary.primaryConflict())
                 .setMergeConflictFiles(summary.primaryConflictFiles())
                 .setDependentMergeConflicts(summary.dependentConflicts());
+    }
+
+    /**
+     * Appends the Earlier Work in Dependent Repositories section when a
+     * dependent branch carries commits from an earlier round that the base
+     * does not have: each repository, what became of the earlier pull request,
+     * and the commits, which the harness keeps and publishes with this job's
+     * work. Nothing is appended when there are none.
+     *
+     * @param sb the prompt being built
+     */
+    private void appendDependentLeftovers(StringBuilder sb) {
+        if (dependentLeftovers == null || dependentLeftovers.isEmpty()) return;
+        sb.append("## Earlier Work in Dependent Repositories\n");
+        sb.append("The branch `").append(targetBranch).append("` already existed in the ");
+        sb.append("following dependent repositories, from an earlier round of work, and carries ");
+        sb.append("commits that origin/").append(baseBranch).append(" does not have. The harness ");
+        sb.append("kept them and merged origin/").append(baseBranch).append(" in; they will be ");
+        sb.append("published together with your work:\n");
+        for (DependentLeftoverWork leftover : dependentLeftovers) {
+            sb.append("   - `").append(leftover.repoPath()).append("` (earlier pull request: ");
+            sb.append(leftover.pullRequestState().toLowerCase()).append(")\n");
+            for (String commit : leftover.commits()) {
+                sb.append("      - ").append(commit).append('\n');
+            }
+        }
+        sb.append("If origin/").append(baseBranch).append(" has since made the same change ");
+        sb.append("differently, or the earlier work no longer belongs, edit the affected files ");
+        sb.append("so they match origin/").append(baseBranch).append(" (for example with ");
+        sb.append("`git show origin/").append(baseBranch).append(":<path>`); do not reset, ");
+        sb.append("rebase or rewrite the branch.\n\n");
     }
 
     /**
@@ -425,6 +471,21 @@ public class InstructionPromptBuilder {
      */
     public InstructionPromptBuilder setDependentRepoPaths(List<String> dependentRepoPaths) {
         this.dependentRepoPaths = dependentRepoPaths;
+        return this;
+    }
+
+    /**
+     * Sets the branch's pull requests across the primary and dependent
+     * repositories. When the branch spans dependent repositories, the prompt
+     * lists its open pull request in every repository and states that review
+     * feedback on any of them is in scope; a single-repository branch is not
+     * looked up at all.
+     *
+     * @param branchPullRequests the branch's pull requests, or {@code null} for none
+     * @return this builder for chaining
+     */
+    public InstructionPromptBuilder setBranchPullRequests(BranchPullRequests branchPullRequests) {
+        this.branchPullRequests = branchPullRequests;
         return this;
     }
 
@@ -493,6 +554,22 @@ public class InstructionPromptBuilder {
      */
     public InstructionPromptBuilder setConversationCatchUp(String catchUp) {
         this.conversationCatchUp = catchUp;
+        return this;
+    }
+
+    /**
+     * Sets the change-validation refusal that stands on this job's branch: a
+     * previous job's work was refused, and this job must not repeat it.
+     *
+     * <p>When non-empty, a section after the branch-continuity guidance quotes
+     * the refusal and tells the agent to avoid the refused change or report
+     * itself blocked. Rendered by {@link BranchRefusal#render()}.</p>
+     *
+     * @param refusal the rendered refusal, or {@code null}/empty when none stands
+     * @return this builder for chaining
+     */
+    public InstructionPromptBuilder setBranchRefusal(String refusal) {
+        this.branchRefusal = refusal;
         return this;
     }
 
@@ -586,6 +663,7 @@ public class InstructionPromptBuilder {
      *   <li>Branch Context (always)</li>
      *   <li>Working directory and branch info</li>
      *   <li>Branch Awareness and Continuity (when target branch is set)</li>
+     *   <li>Change Refused on This Branch (when {@link #setBranchRefusal} is non-empty)</li>
      *   <li>Working Efficiently (always) — short, general efficiency principles</li>
      *   <li>Test Verification Reminder (always)</li>
      *   <li>Budget and turn limits (when applicable)</li>
@@ -879,7 +957,8 @@ public class InstructionPromptBuilder {
         if (workstreamUrl != null && !workstreamUrl.isEmpty()) {
             sb.append("You can read and respond to GitHub PR review comments using ");
             sb.append("github_pr_find, github_pr_review_comments, github_pr_reviews, ");
-            sb.append("github_pr_conversation, and github_pr_reply. ");
+            sb.append("github_pr_conversation, and github_pr_reply; github_pr_comment posts a ");
+            sb.append("top-level comment on a PR's conversation when there is no thread to reply to. ");
             sb.append("Use these to check for code review feedback and address it. ");
             sb.append("Pass include_resolved=true to github_pr_review_comments to also see ");
             sb.append("comments on threads that have already been marked resolved -- the default ");
@@ -887,6 +966,7 @@ public class InstructionPromptBuilder {
             sb.append("top-level review verdicts and their bodies (a reviewer's overview text, or ");
             sb.append("GitHub Copilot's per-round summary) -- that content is invisible to ");
             sb.append("github_pr_review_comments and github_pr_conversation.\n\n");
+            appendBranchPullRequests(sb);
 
             sb.append("Use github_update_pr to correct a pull request's title or description ");
             sb.append("when it no longer matches the branch; it edits only those two fields, ");
@@ -999,6 +1079,8 @@ public class InstructionPromptBuilder {
             sb.append("all conflict markers and staging the files.\n\n");
         }
 
+        appendDependentLeftovers(sb);
+
         // Remote branch context -- user instructions always refer to remote branches
         sb.append("## Branch Context\n");
         sb.append("This work is being done in a sandboxed environment. ");
@@ -1031,7 +1113,10 @@ public class InstructionPromptBuilder {
             sb.append("repository and to make the changes the primary repository's fix ");
             sb.append("genuinely requires — they are NOT the target of the task. Do not go ");
             sb.append("hunting for work in them; change one only when the primary repository's ");
-            sb.append("fix cannot be completed without it.\n\n");
+            sb.append("fix cannot be completed without it. The one exception is review feedback ");
+            sb.append("on this branch's own pull requests: a review thread on the branch's pull ");
+            sb.append("request in a dependent repository is part of this branch's work, and ");
+            sb.append("resolving it there is in scope.\n\n");
             sb.append("They are on the same branch (");
             sb.append(targetBranch != null ? targetBranch : "default");
             sb.append(") and any changes you make in them will be committed automatically when ");
@@ -1097,10 +1182,20 @@ public class InstructionPromptBuilder {
             sb.append("real bug that needs fixing vs. an environment/configuration issue.\n\n");
         }
 
-        // Working efficiently -- general principles distilled from
-        // retrospective analyses of past sessions. Phrased as short, general
-        // rules applicable to any runner/model; deliberately brief so the
-        // guidance itself does not waste context.
+        // A change refused on this branch must not be repeated; see setBranchRefusal.
+        if (branchRefusal != null && !branchRefusal.isEmpty()) {
+            sb.append("## Change Refused on This Branch\n");
+            sb.append(branchRefusal).append("\n\n");
+            sb.append("Do NOT make the refused change again: it will be refused again and this ");
+            sb.append("job will fail with nothing committed. Reach the goal another way. If the ");
+            sb.append("task cannot be done without the refused change, stop and call ");
+            sb.append("`job_report_blocked` with `category=\"guardrail\"` and a `detail` naming ");
+            sb.append("the rule and the paths above. Never weaken, bypass or work around the ");
+            sb.append("validation, and do not copy the refused work back from a rescue branch.\n\n");
+        }
+
+        // Working efficiently -- short, general principles distilled from
+        // retrospectives of past sessions, brief so they do not waste context.
         sb.append("## Working Efficiently\n");
         sb.append("Apply these principles to keep the session focused. If a tool pattern ");
         sb.append("starts to feel repetitive, stop and re-read this list; the problem is ");
@@ -1283,6 +1378,34 @@ public class InstructionPromptBuilder {
         sb.append("\n--- END USER REQUEST ---");
 
         return sb.toString();
+    }
+
+    /**
+     * Appends the Pull Requests on This Branch section when the branch spans
+     * dependent repositories: the branch's open pull request in every
+     * repository, and that review feedback on any of them is in scope. Without
+     * it an agent asked to resolve PR comments reads the primary pull request,
+     * finds it clean, and reports success while a companion pull request in a
+     * dependent repository still has open threads.
+     *
+     * @param sb the prompt under construction
+     */
+    private void appendBranchPullRequests(StringBuilder sb) {
+        if (branchPullRequests == null || !branchPullRequests.spansDependentRepositories()) return;
+        sb.append("## Pull Requests on This Branch\n");
+        sb.append("This branch lives in more than one repository, so it can have a pull ");
+        sb.append("request in each: the primary repository's and a companion pull request in ");
+        sb.append("each dependent repository. Its open pull requests are:\n");
+        sb.append(branchPullRequests.listing("- ", "(none found; check again with github_pr_find)"));
+        sb.append("\nReview feedback on ANY of these pull requests is part of this branch's ");
+        sb.append("work and in scope. A request about \"PR comments\" or review feedback ");
+        sb.append("covers every one of them, not just the primary repository's. Called ");
+        sb.append("without org/repo, github_pr_find, github_pr_review_comments, ");
+        sb.append("github_pr_reviews and github_pr_conversation return results for every ");
+        sb.append("repository, each labelled by repo; reply to a thread with github_pr_reply, ");
+        sb.append("passing that thread's org/repo and pr_number. A job asked to act on ");
+        sb.append("review feedback does not end as a success while a thread on any of ");
+        sb.append("these pull requests is unresolved, unanswered and unaddressed.\n\n");
     }
 
     /**

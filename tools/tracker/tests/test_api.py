@@ -277,6 +277,20 @@ class TestTasks(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["task"]["status"], "closed")
 
+    def test_a_reopened_task_keeps_its_first_closure_through_the_api(self):
+        """No PUT can clear the closure record: an agent deciding whether a
+        person reopened a task reads it even after the description is gone."""
+        task_id = self.client.post("/v1/tasks", json={"title": "Task"}).json()["task"]["id"]
+        closed = self.client.put(f"/v1/tasks/{task_id}", json={
+            "status": "closed", "description": "Closed by backlog triage: 2026-12-16."})
+        first_closed_at = closed.json()["task"]["first_closed_at"]
+        self.assertIsNotNone(first_closed_at)
+        self.client.put(f"/v1/tasks/{task_id}", json={
+            "status": "open", "description": "", "first_closed_at": None})
+        task = self.client.get(f"/v1/tasks/{task_id}").json()["task"]
+        self.assertEqual("open", task["status"])
+        self.assertEqual(first_closed_at, task["first_closed_at"])
+
     def test_update_task_clear_release(self):
         rel_resp = self.client.post("/v1/releases", json={"name": "0.38"})
         release_id = rel_resp.json()["release"]["id"]

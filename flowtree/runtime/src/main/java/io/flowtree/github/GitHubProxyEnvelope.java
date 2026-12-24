@@ -42,12 +42,30 @@ import java.util.Base64;
  *       {@code "encoding":"base64"} so the caller knows to decode it.</li>
  * </ul>
  *
+ * <p>When GitHub sent rate-limit headers they are added as {@code retryAfter},
+ * {@code rateLimitRemaining} and {@code rateLimitReset} (see {@link GitHubRateLimit}),
+ * so a caller refused with 403 or 429 knows how long to wait.</p>
+ *
  * @param status      the HTTP status GitHub returned
  * @param linkHeader  the pagination {@code Link} header, or {@code null}
  * @param body        the raw response body
  * @param contentType the response {@code Content-Type}, or {@code null} if absent
+ * @param rateLimit   the response's rate-limit headers
  */
-public record GitHubProxyEnvelope(int status, String linkHeader, byte[] body, String contentType) {
+public record GitHubProxyEnvelope(int status, String linkHeader, byte[] body, String contentType,
+                                  GitHubRateLimit rateLimit) {
+
+    /**
+     * Creates an envelope for a response that carried no rate-limit headers.
+     *
+     * @param status      the HTTP status GitHub returned
+     * @param linkHeader  the pagination {@code Link} header, or {@code null}
+     * @param body        the raw response body
+     * @param contentType the response {@code Content-Type}, or {@code null} if absent
+     */
+    public GitHubProxyEnvelope(int status, String linkHeader, byte[] body, String contentType) {
+        this(status, linkHeader, body, contentType, GitHubRateLimit.NONE);
+    }
 
     /**
      * Renders this envelope as JSON.
@@ -60,6 +78,7 @@ public record GitHubProxyEnvelope(int status, String linkHeader, byte[] body, St
         json.append(",\"link\":\"")
             .append(JsonFieldExtractor.escapeJson(linkHeader != null ? linkHeader : ""))
             .append("\"");
+        if (rateLimit != null) rateLimit.appendTo(json);
         String text = text();
         if (text == null) {
             json.append(",\"encoding\":\"base64\",\"body\":\"")

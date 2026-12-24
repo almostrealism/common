@@ -17,10 +17,13 @@
 package io.flowtree.controller;
 
 import io.flowtree.github.PullRequestEscalation;
+import io.flowtree.github.ReviewThread;
+import io.flowtree.github.ReviewThreadListing;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.Assert.assertTrue;
 
@@ -40,9 +43,9 @@ public class RemediationEscalationTest extends TestSuiteBase {
                         "https://github.com/o/r/pull/42#discussion_r1", "data race on lane sum")),
                 List.of(new PullRequestEscalation.Finding("src/Bar.java", 7,
                         "https://github.com/o/r/blob/abc/src/Bar.java#L7", null)), true);
-        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch) -> facts);
+        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch, dependents) -> facts);
 
-        String message = escalation.compose("git@github.com:o/r.git", "feature", 10);
+        String message = escalation.compose("git@github.com:o/r.git", "feature", List.of(), 10);
 
         assertTrue("states the cap", message.contains("cap"));
         assertTrue("links the PR", message.contains("https://github.com/o/r/pull/42"));
@@ -54,13 +57,37 @@ public class RemediationEscalationTest extends TestSuiteBase {
                     && message.contains("https://github.com/o/r/blob/abc/src/Bar.java#L7"));
     }
 
+    /**
+     * The ping lists the unresolved threads of the branch's companion pull
+     * request in a dependent repository, under a section naming that pull
+     * request, so the person paged sees every thread the loop left behind.
+     */
+    @Test(timeout = 30000)
+    public void listsCompanionThreads() {
+        String companionThread = "https://github.com/o/lib/pull/7#discussion_r10";
+        ReviewThread thread = new ReviewThread(false, 1, "Lib.java", 4, companionThread, "owner",
+                "Please handle the empty input.", companionThread, "Please handle the empty input.");
+        PullRequestEscalation.Companion companion = new PullRequestEscalation.Companion("o/lib",
+                "https://github.com/o/lib/pull/7", "aaa111", new ReviewThreadListing(List.of(thread), true));
+        PullRequestEscalation facts = new PullRequestEscalation("https://github.com/o/r/pull/42",
+                List.of(), List.of(), true, Set.of(), List.of(companion));
+        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch, dependents) -> facts);
+
+        String message = escalation.compose("git@github.com:o/r.git", "feature", List.of("o/lib"), 10);
+
+        assertTrue(message, message.contains(
+                "Unresolved review threads on the companion pull request https://github.com/o/lib/pull/7"));
+        assertTrue("lists the companion thread's file and link",
+                message.contains("Lib.java") && message.contains(companionThread));
+    }
+
     /** With no unresolved threads or TODOs, each section says so explicitly. */
     @Test(timeout = 30000)
     public void saysNoneForEmptySections() {
         RemediationEscalation escalation =
-                new RemediationEscalation((repoUrl, branch) -> PullRequestEscalation.NONE);
+                new RemediationEscalation((repoUrl, branch, dependents) -> PullRequestEscalation.NONE);
 
-        String message = escalation.compose("git@github.com:o/r.git", "feature", 10);
+        String message = escalation.compose("git@github.com:o/r.git", "feature", List.of(), 10);
 
         assertTrue("states the cap", message.contains("cap"));
         assertTrue("names the review-thread section", message.contains("Unresolved review threads"));
@@ -71,9 +98,9 @@ public class RemediationEscalationTest extends TestSuiteBase {
     /** A null lookup result degrades to the plain cap message, never a crash. */
     @Test(timeout = 30000)
     public void degradesToThePlainMessageWhenLookupReturnsNull() {
-        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch) -> null);
+        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch, dependents) -> null);
 
-        String message = escalation.compose(null, null, 10);
+        String message = escalation.compose(null, null, null, 10);
 
         assertTrue(message.contains(RemediationBudgetGuard.capReachedMessage(10)));
     }

@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.model.WeightGroup;
 
@@ -124,6 +125,25 @@ public class Qwen3MoeConfig extends Qwen3Config {
 		return new Qwen3MoeConfig(embeddings.length(1), hiddenDim, layers.members().size(),
 				heads, kvHeads, headSize, embeddings.length(0), seqLen, ropeTheta,
 				experts.members().size(), expertsPerToken, renormalize, epsilon);
+	}
+
+	/**
+	 * Reads a configuration from a checkpoint's weights, as
+	 * {@link #fromCheckpoint(WeightGroup, int, boolean, double, double, int)} does, taking what
+	 * the weights do not show from the decoder's section of the checkpoint's {@code config.json}
+	 * (the {@code text_config} of a Qwen3-Omni {@code thinker_config}): {@code num_experts_per_tok},
+	 * {@code norm_topk_prob}, {@code rope_theta} and {@code rms_norm_eps}.
+	 *
+	 * @param weights the checkpoint
+	 * @param text    the decoder's section of {@code config.json}
+	 * @param seqLen  number of positions the key and value caches hold
+	 * @return the configuration
+	 * @throws IllegalArgumentException if a field is absent or does not have its published JSON type
+	 */
+	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, JsonNode text, int seqLen) {
+		return fromCheckpoint(weights, CheckpointJson.integer(text, "num_experts_per_tok"),
+				CheckpointJson.bool(text, "norm_topk_prob"), CheckpointJson.number(text, "rope_theta"),
+				CheckpointJson.number(text, "rms_norm_eps"), seqLen);
 	}
 
 	/**
