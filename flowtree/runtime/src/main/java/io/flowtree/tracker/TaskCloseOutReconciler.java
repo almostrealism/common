@@ -120,7 +120,7 @@ public class TaskCloseOutReconciler implements ConsoleFeatures {
         Map<String, List<String>> changed = new LinkedHashMap<>();
         for (String workstreamId : tracker.workstreamsAwaitingCloseOut()) {
             Workstream ws = workstreams.apply(workstreamId);
-            if (ws == null || !"feature".equals(ws.getKind())) continue;
+            if (ws == null || ws.isLongLived()) continue;
             String branch = ws.getDefaultBranch();
             // TODO(review): the "master" default duplicates a pervasive idiom; hoist onto
             // Workstream as getEffectiveBaseBranch() once that file is under its length cap.

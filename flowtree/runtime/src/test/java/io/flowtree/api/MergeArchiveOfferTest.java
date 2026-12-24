@@ -61,6 +61,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Tests the archive offer {@link GitHubWebhookHandler} attaches to a merged
@@ -912,6 +913,38 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, delivery.archiveOffer().reason());
         assertTrue(trackerQueries.isEmpty());
         assertFalse(workstream.isArchived());
+    }
+
+    /**
+     * The merged pull request itself never defers the offer, even while
+     * GitHub's listing still reports it open; only another one does.
+     */
+    @Test(timeout = 30000)
+    public void mergedPullRequestStillListedOpenDoesNotDeferOffer() {
+        branchPullRequests.put("example-org/example-repo", List.of(pullRequest(42, "open", false)));
+
+        MergeArchiveOffer offer = deliverClosed("d-lagging-listing", true).archiveOffer();
+
+        assertEquals(Disposition.OFFERED, offer.disposition());
+        assertTrue(offer.openPullRequests().isEmpty());
+    }
+
+    /**
+     * An {@link Error} raised by the pull-request lookup is a defect, not a
+     * failed lookup: it is not read as a deferred offer but reaches the caller.
+     */
+    @Test(timeout = 30000)
+    public void errorInPullRequestLookupIsNotSwallowed() {
+        handler.setPullRequests((ownerRepo, branch) -> {
+            throw new AssertionError("lookup defect");
+        });
+
+        try {
+            deliverClosed("d-lookup-error", true);
+            fail("an Error from the pull-request lookup was swallowed");
+        } catch (AssertionError e) {
+            assertEquals("lookup defect", e.getMessage());
+        }
     }
 
     /**

@@ -206,7 +206,10 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
     /**
      * Runs the pull-request lookups, so one that outlasts
      * {@link #PULL_REQUEST_LOOKUP_MILLIS} can be abandoned without holding the
-     * delivery. Daemon threads, created on demand and released when idle.
+     * delivery. An abandoned lookup is cancelled by interruption, which ends
+     * the GitHub exchange it is waiting on, so its thread is released at once
+     * rather than left blocked. Daemon threads, created on demand and released
+     * when idle.
      */
     private final ExecutorService lookups = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "merge-offer-pull-requests");
@@ -354,7 +357,7 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
                     eventType, event.action(), event.headBranch(), event.headRepoUrl());
             return new Delivery(Outcome.IGNORED, null);
         }
-        MergeArchiveOffer offer = event.isMerge() ? archiveOfferFor(workstreamId) : null;
+        MergeArchiveOffer offer = event.isMerge() ? archiveOfferFor(workstreamId, event.pullRequest()) : null;
         String offerText = offer == null ? null : offer.slackText();
         String message = offerText == null ? announcement : announcement + "\n" + offerText;
         boolean posted;
@@ -389,15 +392,18 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
      * announced, without an offer, rather than losing the delivery.
      *
      * @param workstreamId the matched workstream
+     * @param merged       the pull request that merged, which the branch's
+     *                     listing may still show open for a moment and which is
+     *                     therefore never one of the others that defer the offer
      * @return the offer, or {@code null} when the workstream is no longer known
      *         or the offer could not be decided
      */
-    private MergeArchiveOffer archiveOfferFor(String workstreamId) {
+    private MergeArchiveOffer archiveOfferFor(String workstreamId, PullRequest merged) {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
         if (workstream == null) return null;
         try {
             MergeArchiveOffer offer = MergeArchiveOffer.of(workstream,
-                    notifiers.getInFlightJobIds(workstreamId), () -> openPullRequests(workstream), tracker);
+                    notifiers.getInFlightJobIds(workstreamId), () -> openPullRequests(workstream, merged), tracker);
             if (offer.backlogError() != null) {
                 warn("Could not list linked backlog tasks for workstreamId=" + workstreamId
                         + ": linkedBacklogError=" + offer.backlogError());
@@ -411,16 +417,20 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
     }
 
     /**
-     * Lists the pull requests still open on {@code workstream}'s branch, in its
-     * own and its dependent repositories, waiting at most
-     * {@link #PULL_REQUEST_LOOKUP_MILLIS}.
+     * Lists the pull requests other than {@code merged} still open on
+     * {@code workstream}'s branch, in its own and its dependent repositories,
+     * waiting at most {@link #PULL_REQUEST_LOOKUP_MILLIS}. A lookup that fails
+     * with an exception leaves the offer deferred, since the offer is only an
+     * addition to the announcement; an {@link Error} is a defect, not a failed
+     * lookup, and is rethrown.
      *
      * @param workstream the merged workstream
+     * @param merged     the pull request that merged, or {@code null}
      * @return the open pull requests, or {@code null} when no lookup is
      *         configured, or the lookup failed, could not read a repository or
      *         did not answer in time
      */
-    private List<PullRequest> openPullRequests(Workstream workstream) {
+    private List<PullRequest> openPullRequests(Workstream workstream, PullRequest merged) {
         BiFunction<String, String, List<PullRequest>> lister = pullRequests;
         String id = workstream.getWorkstreamId();
         if (lister == null) {
@@ -430,14 +440,18 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
         Future<List<PullRequest>> lookup = lookups.submit(() -> workstream.openPullRequests(lister));
         try {
             List<PullRequest> open = lookup.get(PULL_REQUEST_LOOKUP_MILLIS, TimeUnit.MILLISECONDS);
-            if (open == null) warn("Could not check the open pull requests of workstreamId=" + id);
-            return open;
+            if (open == null) {
+                warn("Could not check the open pull requests of workstreamId=" + id);
+                return null;
+            }
+            return open.stream().filter(pr -> !pr.isSamePullRequest(merged)).toList();
         } catch (TimeoutException e) {
             lookup.cancel(true);
             warn("Open pull requests of workstreamId=" + id + " not listed within "
                     + PULL_REQUEST_LOOKUP_MILLIS + " ms");
             return null;
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error error) throw error;
             warn("Could not check the open pull requests of workstreamId=" + id, e.getCause());
             return null;
         } catch (InterruptedException e) {

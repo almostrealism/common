@@ -40,7 +40,7 @@ own; the offer is carried out with `/flowtree archive` or `workstream_archive`.
 |------------|-----------------------------------------|
 | `kind` `standing` or `orchestrator`, or granted the `planner` tracker role (`Workstream#getArchivalExemption()`, the exemption archive triage's lifecycle classifier labels the workstream with) | Nothing: it outlives any one pull request. |
 | A job is running (`STARTED`) or accepted but not started (`SUBMITTED`) | No offer; the jobs are named, to archive once they finish. |
-| Another pull request on the workstream's branch is still open, in its repository or in a dependent repository the branch is carried into | No offer; the open pull requests are named, to archive once they are merged or closed. |
+| Another pull request on the workstream's branch is still open, in its repository or in a dependent repository the branch is carried into (the merged pull request itself never counts, even while GitHub's listing still shows it open; `PullRequest#isSamePullRequest`) | No offer; the open pull requests are named, to archive once they are merged or closed. |
 | Those pull requests cannot be checked: no lookup is configured, a repository is not on GitHub, GitHub cannot be asked or does not answer within `PULL_REQUEST_LOOKUP_MILLIS` (4 s), the listing fills a whole page (`PULL_REQUEST_PAGE_SIZE`) and so may leave an open one unlisted, or a pull request's state cannot be read | No offer: an unknown is never read as "nothing open". |
 | Otherwise | The offer to archive, listing the open `backlog` tasks still linked to the workstream. |
 

@@ -84,6 +84,23 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Reports whether {@code other} is this same pull request: the same number
+     * in the same repository, as read from each one's {@link #htmlUrl()}. A
+     * branch's listing and a webhook payload describe one pull request by
+     * different JSON, so identity is decided by these two values alone.
+     *
+     * @param other the pull request to compare with, or {@code null}
+     * @return {@code true} when both name a repository and a number and they
+     *         agree, ignoring the case of the repository
+     */
+    public boolean isSamePullRequest(PullRequest other) {
+        if (other == null) return false;
+        String repository = ownerRepoFromUrl(htmlUrl());
+        return repository != null && number() == other.number()
+                && repository.equalsIgnoreCase(ownerRepoFromUrl(other.htmlUrl()));
+    }
+
+    /**
      * Reports whether the pull request was merged.
      *
      * @return {@code true} when the pull request has a merge time

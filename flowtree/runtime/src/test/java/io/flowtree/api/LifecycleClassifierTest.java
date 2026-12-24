@@ -80,9 +80,9 @@ public class LifecycleClassifierTest extends TestSuiteBase {
 		LifecycleClassifier.Classification cls = LifecycleClassifier.classify(
 				planner, prs, 14, Instant.now().minus(30, ChronoUnit.DAYS));
 		assertEquals("planner", cls.label);
-		assertTrue(planner.isArchivalExempt());
-		assertFalse(workstream(null).isArchivalExempt());
-		assertTrue(workstream("orchestrator").isArchivalExempt());
+		assertFalse(planner.isLongLived());
+		assertFalse(workstream(null).isLongLived());
+		assertTrue(workstream("orchestrator").isLongLived());
 		assertEquals(TrackerRoles.PLANNER, planner.getArchivalExemption());
 		assertEquals("orchestrator", workstream("orchestrator").getArchivalExemption());
 		assertEquals(null, workstream(null).getArchivalExemption());

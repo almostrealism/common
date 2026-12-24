@@ -1227,24 +1227,22 @@ public class Workstream {
     }
 
     /**
-     * Returns whether this workstream outlives any one pull request and is
-     * therefore never proposed for archival: its {@code kind} is
-     * {@code standing} or {@code orchestrator}, or it holds the
-     * {@link TrackerRoles#PLANNER planner} tracker role. Archive triage and the
-     * offer made when a pull request merges both ask this one question, so
-     * they cannot disagree about a workstream.
+     * Returns whether this workstream's {@code kind} names one that outlives
+     * any one pull request ({@code standing} or {@code orchestrator}) rather
+     * than a single {@code feature} branch; see
+     * {@link WorkstreamLifecycle#isLongLived()}.
      *
-     * @return {@code true} when the workstream is never archived on a merge or
-     *         by triage
-     * @see #getArchivalExemption()
+     * @return {@code true} for every kind but {@code feature}
      */
-    public boolean isArchivalExempt() {
-        return getArchivalExemption() != null;
+    public boolean isLongLived() {
+        return lifecycle.isLongLived();
     }
 
     /**
      * Names what exempts this workstream from archival; see
-     * {@link WorkstreamLifecycle#archivalExemption(boolean)}.
+     * {@link WorkstreamLifecycle#archivalExemption(boolean)}. Archive triage
+     * and the offer made when a pull request merges both ask this one
+     * question, so they cannot disagree about a workstream.
      *
      * @return {@code "standing"}, {@code "orchestrator"} or {@code "planner"},
      *         or {@code null} when the workstream is not exempt
@@ -1446,7 +1444,7 @@ public class Workstream {
             json.append(",\"dormantForCompletionListeners\":true");
         }
         // kind is omitted when it is the default ("feature") so the common case adds no noise.
-        if (!"feature".equals(getKind())) {
+        if (lifecycle.isLongLived()) {
             json.append(",\"kind\":\"").append(JsonFieldExtractor.escapeJson(getKind())).append("\"");
         }
 

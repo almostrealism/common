@@ -139,4 +139,30 @@ public class PullRequestTest extends TestSuiteBase {
             assertFalse(json, unreadable.isOpen());
         }
     }
+
+    /**
+     * A pull request is the same as another only when both carry the same
+     * number in the same repository, read from their HTML URLs; the same
+     * number in another repository is a different pull request.
+     */
+    @Test(timeout = 30000)
+    public void isSamePullRequestComparesRepositoryAndNumber() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        PullRequest listed = new PullRequest(mapper.readTree(
+                "{\"number\":42,\"state\":\"open\",\"html_url\":\"https://github.com/acme/app/pull/42\"}"));
+        PullRequest event = new PullRequest(mapper.readTree(
+                "{\"number\":42,\"merged\":true,\"html_url\":\"https://github.com/Acme/App/pull/42\"}"));
+        PullRequest companion = new PullRequest(mapper.readTree(
+                "{\"number\":42,\"html_url\":\"https://github.com/acme/companion/pull/42\"}"));
+        PullRequest other = new PullRequest(mapper.readTree(
+                "{\"number\":43,\"html_url\":\"https://github.com/acme/app/pull/43\"}"));
+        PullRequest noUrl = new PullRequest(mapper.readTree("{\"number\":42}"));
+
+        assertTrue(listed.isSamePullRequest(event));
+        assertTrue(event.isSamePullRequest(listed));
+        assertFalse(listed.isSamePullRequest(companion));
+        assertFalse(listed.isSamePullRequest(other));
+        assertFalse(listed.isSamePullRequest(null));
+        assertFalse(noUrl.isSamePullRequest(noUrl));
+    }
 }

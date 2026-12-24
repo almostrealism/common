@@ -52,7 +52,7 @@ import java.util.Set;
  * MCP tools are the intended runtime entry points.</p>
  *
  * @author Michael Murray
- * @see Workstream#isArchivalExempt()
+ * @see Workstream#getArchivalExemption()
  */
 final class WorkstreamLifecycle {
 
