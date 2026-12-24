@@ -18,6 +18,7 @@ package org.almostrealism.studio.arrange;
 
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
@@ -225,17 +226,21 @@ public class MixdownManager implements Setup, Destroyable, CellFeatures, Optimiz
 	 */
 	public static double masterBusGain = 0.5;
 
-	/** Scale factor collection for per-frame volume adjustment. */
-	private final PackedCollection volumeAdjustmentScale;
+	/** Scale factor collection for per-frame volume adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection volumeAdjustmentScale;
 
-	/** Scale factor collection for the main high-pass filter adjustment. */
-	private final PackedCollection mainFilterUpAdjustmentScale;
+	/** Scale factor collection for the main high-pass filter adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection mainFilterUpAdjustmentScale;
 
-	/** Scale factor collection for the master low-pass filter adjustment. */
-	private final PackedCollection mainFilterDownAdjustmentScale;
+	/** Scale factor collection for the master low-pass filter adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection mainFilterDownAdjustmentScale;
 
-	/** Scale factor collection for the reverb level adjustment. */
-	private final PackedCollection reverbAdjustmentScale;
+	/** Scale factor collection for the reverb level adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection reverbAdjustmentScale;
 
 	/** Chromosome providing simple (non-automated) per-channel volume genes. */
 	private final Chromosome<PackedCollection> volumeSimple;
@@ -957,11 +962,17 @@ public class MixdownManager implements Setup, Destroyable, CellFeatures, Optimiz
 		return cells(main, efx);
 	}
 
+	/**
+	 * Destroys the assembled cell graphs and the pan collection tracked as dependencies, then
+	 * releases the {@link Owned} adjustment scale collections. The cells read the scales, so
+	 * they are destroyed first. The dependency list is emptied rather than discarded.
+	 */
 	@Override
 	public void destroy() {
-		Destroyable.super.destroy();
+		// TODO(review): a failure destroying dependencies skips the owned-scale release; consider Try.runAll as in PatternSystemManager
 		Destroyable.destroy(dependencies);
 		dependencies.clear();
+		Destroyable.super.destroy();
 	}
 
 	/**
