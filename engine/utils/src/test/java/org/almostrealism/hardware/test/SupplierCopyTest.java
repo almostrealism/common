@@ -43,8 +43,9 @@ import java.util.function.Supplier;
  * {@link MemoryDataFeatures#enableAssignmentCopy} is on. That setting is fixed when the interface is
  * initialized, so the tests of the assignment build it with {@link #supplierAssignment}, and those
  * of {@code copy} hold for either value. The assignment has one kernel thread per element, so a copy
- * longer than {@link ScopeSettings#maxStatements} is a kernel of the same size as a short one; the memory each supplier returns is resolved every time the copy runs; offsets of the
- * supplied memory are honored; it writes what a {@link MemoryDataCopy} writes; and it orders
+ * longer than {@link ScopeSettings#maxStatements} is a kernel of the same size as a short one; the
+ * memory each supplier returns is resolved every time the copy runs; offsets of the supplied memory
+ * are honored; it writes what a {@link MemoryDataCopy} writes; and it orders
  * correctly against a computation that reads its destination in the same {@link OperationList}.
  */
 public class SupplierCopyTest extends TestSuiteBase {
@@ -212,6 +213,24 @@ public class SupplierCopyTest extends TestSuiteBase {
 
 			Assignment<MemoryData> copy = supplierAssignment(7,() -> dst, () -> src);
 			Assert.assertEquals(7, copy.getParallelism());
+		}
+	}
+
+	/**
+	 * A {@link DynamicProducerForMemoryData} with a count above one has a signature that depends only
+	 * on that count, whatever memory its supplier returns, and one without such a count has none.
+	 */
+	@Test(timeout = 120000)
+	public void countedDynamicProducerSignature() {
+		try (PackedCollection first = new PackedCollection(7);
+			 PackedCollection second = new PackedCollection(9)) {
+			String seven = new DynamicProducerForMemoryData<MemoryData>(() -> first, 7).signature();
+			Assert.assertNotNull(seven);
+			Assert.assertEquals(seven, new DynamicProducerForMemoryData<MemoryData>(() -> second, 7).signature());
+			Assert.assertNotEquals(seven, new DynamicProducerForMemoryData<MemoryData>(() -> second, 9).signature());
+
+			Assert.assertNull(new DynamicProducerForMemoryData<MemoryData>(() -> first, 1).signature());
+			Assert.assertNull(new DynamicProducerForMemoryData<MemoryData>(() -> first).signature());
 		}
 	}
 

@@ -321,6 +321,31 @@ public class AcceleratedProcessDetailsFailureTest {
 		Assert.assertNull(failed.get());
 	}
 
+	/**
+	 * Once one request has failed and settled the readiness latch, a later failing request for
+	 * another argument is rethrown, and the failure that is reported stays the first one.
+	 */
+	@Test(timeout = 30000)
+	public void secondFailedRequestIsRethrown() {
+		AcceleratedProcessDetails details = new AcceleratedProcessDetails(
+				new Object[2], 0, new MemoryReplacementManager(null, null, null), SEPARATE_THREAD);
+		details.setReadyLatch(new DefaultLatchSemaphore((OperationMetadata) null, 1));
+
+		IllegalStateException first = new IllegalStateException("first argument failed");
+		IllegalStateException second = new IllegalStateException("second argument failed");
+		AtomicReference<Throwable> failed = new AtomicReference<>();
+		details.whenReady(() -> { });
+		details.whenReadyFailed(failed::set);
+
+		details.request(0, () -> { throw first; });
+		IllegalStateException thrown = Assert.assertThrows(IllegalStateException.class, () ->
+				details.request(1, () -> { throw second; }));
+
+		Assert.assertSame(second, thrown);
+		Assert.assertSame(first, failed.get());
+		Assert.assertSame(first, awaitFailure(details).getCause());
+	}
+
 	/** A successful dispatch never invokes a registered failure handler. */
 	@Test(timeout = 30000)
 	public void whenReadyFailedDoesNotRunOnSuccess() {
