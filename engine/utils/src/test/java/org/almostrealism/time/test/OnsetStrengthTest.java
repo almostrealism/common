@@ -88,6 +88,25 @@ public class OnsetStrengthTest extends TestSuiteBase implements TemporalFeatures
 		}
 	}
 
+	/**
+	 * {@link TemporalFeatures#spectralFlux} of a small spectrogram is, for each frame after the
+	 * first, the sum over the bands of the rise from the previous frame, with falls counted as zero.
+	 */
+	@Test(timeout = 60000)
+	public void spectralFluxSumsRectifiedRises() {
+		PackedCollection spectrogram = pack(
+				1.0, 2.0, 3.0,
+				2.0, 1.0, 5.0,
+				2.0, 1.0, 5.0,
+				0.0, 4.0, 4.5).reshape(shape(4, 3));
+
+		PackedCollection flux = spectralFlux(cp(spectrogram)).evaluate();
+		assertEquals(3, flux.getShape().getTotalSize());
+		assertEquals(3.0, flux.toDouble(0), 1e-6);
+		assertEquals(0.0, flux.toDouble(1), 1e-6);
+		assertEquals(3.0, flux.toDouble(2), 1e-6);
+	}
+
 	/** Pure silence has no onsets: the flux envelope is identically zero. */
 	@Test(timeout = 120000)
 	public void silenceHasNoOnsets() {
