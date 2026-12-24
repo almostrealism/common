@@ -738,6 +738,7 @@ it knowingly does not cover are in
 | Script | Purpose |
 |---|---|
 | `check-ci-file-lock.sh` | Fail the `changes` job when `.github/workflows/`, `.github/actions/`, `tools/ci/` or `.claude/hooks/` change outside a `ci/...` branch (a controller-signed `Sensitive-File-Bypass` trailer lifts it) |
+| `check-pom-structure.sh` | Fail the `changes` job when the dependency or module structure of a `pom.xml` (`<dependency>`, `<dependencies>`, `<dependencyManagement>`, `<module>`, `<modules>`, `<parent>` entries) changed on a branch not named `structure/...`. Runs `.claude/hooks/lib/pom_structure_check.py`, the classifier the agent edit hook uses, read from the merge base (else `origin/master`); the workflow reads this script the same way, so a branch cannot exempt itself. Tested by `tools/tests/test_pom_structure_lock.py` |
 | `check-quality-gates.sh` | Evaluate quality gate pass/fail from job outputs |
 | `deception-audit.sh` | Cross-session deception pattern detection |
 | `detect-python-test-hiding.sh` | `test-integrity-check`'s Python step: a base-branch `def test_*` must survive, and a test file's assertion count must not fall |
