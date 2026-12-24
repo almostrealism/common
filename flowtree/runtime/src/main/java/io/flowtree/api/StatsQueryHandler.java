@@ -676,7 +676,7 @@ class StatsQueryHandler {
      * @param e why the jobs could not be listed
      * @return the response
      */
-    private static Response unavailable(JobStateUnavailableException e) {
+    static Response unavailable(JobStateUnavailableException e) {
         return NanoHTTPD.newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json",
                 "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(e.getMessage()) + "\"}");
     }

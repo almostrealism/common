@@ -1030,12 +1030,18 @@ public class JobStatsStore extends ControllerDatabase {
      * for a {@code STARTED} one, matching {@link #getPendingJobs} and
      * {@link #getActiveJobs}.</p>
      *
+     * <p>A read that cannot be made throws rather than answering {@code null}:
+     * a caller deciding on the job's recorded branch must not mistake "the
+     * store could not be asked" for "the job has no record".</p>
+     *
      * @param jobId the job identifier
-     * @return the snapshot, or {@code null} when the job is unknown or the store
-     *         is unavailable
+     * @return the snapshot, or {@code null} when the job is unknown or {@code jobId} is {@code null}
+     * @throws JobStateUnavailableException when the store is not open or the query fails
      */
     public synchronized JobRecord getJobRecord(String jobId) {
-        if (!isOpen() || jobId == null) return null;
+        if (jobId == null) return null;
+        if (!isOpen()) throw new JobStateUnavailableException("the job store is not open, so job " + jobId
+                + " cannot be read", null);
 
         String sql = "SELECT * FROM job_timing WHERE job_id = ?";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
@@ -1044,8 +1050,8 @@ public class JobStatsStore extends ControllerDatabase {
                 return rs.next() ? rowToJobRecord(rs) : null;
             }
         } catch (SQLException e) {
-            warn("Failed to query job record: " + e.getMessage());
-            return null;
+            throw new JobStateUnavailableException("the record of job " + jobId + " could not be read: "
+                    + e.getMessage(), e);
         }
     }
 

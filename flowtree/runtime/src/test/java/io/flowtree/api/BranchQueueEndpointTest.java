@@ -690,6 +690,27 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         Assert.assertEquals(List.of("now"), prompts());
     }
 
+    /**
+     * When which jobs are in flight cannot be read, a submission that asked to
+     * queue is neither started nor queued behind nothing: unknown is not
+     * "none", so the gate refuses it with its reason and no entry is recorded.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queueSubmissionIsRefusedWhileJobStateIsUnknown() throws IOException {
+        stats.close();
+
+        String reply = post("/api/submit", body("unknown", queue()), 200);
+        Assert.assertNull(reply, JsonFieldExtractor.extractString(reply, "jobId"));
+        Assert.assertNull(reply, JsonFieldExtractor.extractString(reply, "queueId"));
+        Assert.assertTrue(reply, JsonFieldExtractor.extractBoolean(reply, "skipped"));
+        Assert.assertEquals(reply, BranchSubmissionGate.JOB_STATE_UNKNOWN, field(reply, "refusal"));
+        Assert.assertTrue(reply, field(reply, "reason").contains("cannot be determined"));
+        Assert.assertTrue("nothing was dispatched", server.queued.isEmpty());
+        Assert.assertTrue("nothing was queued", waitingQueueIds().isEmpty());
+    }
+
     /** The request fields that ask to queue. */
     private static String queue() {
         return ",\"queueOnBranch\":true";

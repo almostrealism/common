@@ -17,9 +17,9 @@
 package io.flowtree.controller;
 
 /**
- * Thrown when the controller's job record cannot say which jobs are in flight:
- * the {@link JobStatsStore} is not open, its query failed, or no notifier
- * holds the workstream's jobs.
+ * Thrown when the controller's job record cannot say which jobs are in flight,
+ * or what one of them was recorded to do: the {@link JobStatsStore} is not
+ * open, its query failed, or no notifier holds the workstream's jobs.
  *
  * <p>This is distinct from an empty answer. "No job is running" is a fact a
  * caller may act on — submit the next job, offer to archive the workstream —
@@ -28,6 +28,7 @@ package io.flowtree.controller;
  *
  * @see JobStatsStore#getActiveJobs(String)
  * @see JobStatsStore#getPendingJobs(String)
+ * @see JobStatsStore#getJobRecord(String)
  */
 public class JobStateUnavailableException extends IllegalStateException {
 

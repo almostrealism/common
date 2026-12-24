@@ -1137,6 +1137,8 @@ def workstream_submit_task(
     # submit-time guard uses; nothing was submitted, so it is reported as one.
     if result.get("refusal") == "collision":
         return submit_preflight.controller_collision_refusal(result)
+    if result.get("refusal") == "jobStateUnknown":
+        return submit_preflight.controller_unknown_state_refusal(result)
 
     if result.get("ok") and result.get("queued"):
         queue_id = result.get("queueId", "")

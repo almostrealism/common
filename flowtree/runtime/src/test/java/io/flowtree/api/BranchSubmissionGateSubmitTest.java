@@ -18,6 +18,8 @@ package io.flowtree.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.flowtree.controller.JobRecord;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;
@@ -322,6 +324,36 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * When the record of a job in flight cannot be read, the branch that job
+     * was submitted to is unknown, so the submission is refused as unknown
+     * state. It is never judged by the job's workstream's own branch, which
+     * would let a submission start beside a job sent to its branch from
+     * another workstream.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void unreadableJobRecordRefusesTheSubmission() throws IOException {
+        store.close();
+        UnreadableRecordStore unreadable = new UnreadableRecordStore(
+                new File(Files.createTempDirectory("branch-gate-record").toFile(), "stats").getAbsolutePath());
+        store = unreadable;
+        store.initialize();
+        endpoint.setStatsStore(store);
+        notifier.setStatsStore(store);
+        register("ws-elsewhere", REPO, "feature/elsewhere", null);
+        String elsewhere = submit("{\"prompt\":\"work\",\"workstreamId\":\"ws-elsewhere\",\"targetBranch\":\""
+                + BRANCH + "\"}").path("jobId").asText();
+        assertFalse(elsewhere.isEmpty());
+
+        unreadable.failRecords = true;
+        JsonNode refused = submit(body(WORKSTREAM_ID));
+        assertFalse(refused.toString(), refused.hasNonNull("jobId"));
+        Assert.assertEquals(refused.toString(), "jobStateUnknown", refused.path("refusal").asText());
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
      * A job recorded for another branch does not block, even on a workstream
      * whose own branch is the one asked for: each in-flight job is judged by
      * the branch recorded for it.
@@ -375,7 +407,8 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
 
     /**
      * When the job store cannot answer, whether a job is in flight is
-     * unknown, so the submission is refused rather than read as "no jobs".
+     * unknown, so the submission is refused rather than read as "no jobs", and
+     * the refusal says the state is unknown rather than reporting a collision.
      *
      * @throws IOException if a request fails
      */
@@ -385,7 +418,8 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
 
         JsonNode response = submit(body(WORKSTREAM_ID));
         assertFalse(response.toString(), response.hasNonNull("jobId"));
-        assertEquals("collision", response.path("refusal").asText());
+        assertEquals("jobStateUnknown", response.path("refusal").asText());
+        assertEquals(0, response.path("blockingJobs").size());
         assertTrue(server.queued.isEmpty());
     }
 
@@ -428,5 +462,28 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
         HttpURLConnection conn = openPost("/api/submit", json);
         String response = conn.getResponseCode() < 400 ? readBody(conn) : readErrorBody(conn);
         return MAPPER.readTree(response);
+    }
+
+    /** A job store whose single-job reads fail on demand while its listings still answer. */
+    private static final class UnreadableRecordStore extends JobStatsStore {
+        /** Whether {@link #getJobRecord} fails. */
+        private volatile boolean failRecords;
+
+        /**
+         * Creates the store.
+         *
+         * @param dbPath the database path
+         */
+        UnreadableRecordStore(String dbPath) {
+            super(dbPath);
+        }
+
+        /** Fails while {@link #failRecords} is set, and reads the record otherwise. */
+        @Override
+        public synchronized JobRecord getJobRecord(String jobId) {
+            if (failRecords) throw new JobStateUnavailableException("the record of job " + jobId
+                    + " could not be read", null);
+            return super.getJobRecord(jobId);
+        }
     }
 }

@@ -37,6 +37,15 @@ final class DeduplicationSpawner {
     /** Maximum number of method names included in a single deduplication prompt. */
     static final int MAX_DEDUP_METHODS = 50;
 
+    /**
+     * Request field asking the controller to queue the follow-up behind the
+     * branch's in-flight work. The calling job is still in flight when it
+     * spawns the audit, so the controller's one-job-per-branch gate would refuse
+     * an immediate start; queued, the audit starts once the calling job has
+     * ended and pushed the methods it audits.
+     */
+    static final String QUEUE_ON_BRANCH = "queueOnBranch";
+
     /** JSON mapper used to build the spawn-request payload. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -47,7 +56,8 @@ final class DeduplicationSpawner {
      * Submits a deduplication follow-up job to the supplied workstream URL.
      *
      * <p>Fire-and-forget: any error is logged via {@code warn} and does not
-     * affect the calling job's outcome.</p>
+     * affect the calling job's outcome. The follow-up is submitted with
+     * {@link #QUEUE_ON_BRANCH}, so it waits for the calling job to end.</p>
      *
      * @param newMethods    method names that may need deduplication
      * @param baseBranch    the configured base branch (e.g. {@code "master"},
@@ -93,6 +103,7 @@ final class DeduplicationSpawner {
             payload.put("workstreamId", workstreamId);
             payload.put("description", "Deduplication audit: " + newMethods.size() + " new method(s)");
             payload.put("automated", true);
+            payload.put(QUEUE_ON_BRANCH, true);
             String json = MAPPER.writeValueAsString(payload);
 
             log.accept("Spawning deduplication job on workstream " + workstreamId);

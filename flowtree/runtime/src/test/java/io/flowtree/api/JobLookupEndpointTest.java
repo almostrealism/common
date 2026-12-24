@@ -173,6 +173,20 @@ public class JobLookupEndpointTest extends TestSuiteBase {
     }
 
     /**
+     * A store that cannot be read answers 503, not 404: whether the job
+     * exists is then unknown, and "the store could not be asked" is never
+     * reported as "no such job".
+     */
+    @Test(timeout = 30000)
+    public void unreadableStoreIsUnavailableNotNotFound() throws Exception {
+        store.recordJobSubmitted("pending", "ws-1", "queued work", "someone", null, Instant.now(), null, null);
+        store.close();
+        HttpURLConnection conn = (HttpURLConnection) new URL(
+                "http://localhost:" + port + "/api/jobs/pending").openConnection();
+        assertEquals(503, conn.getResponseCode());
+    }
+
+    /**
      * A workstream's job listings answer from the store: the active listing
      * holds its started jobs, the pending listing its accepted but unstarted
      * ones, and neither holds another workstream's.

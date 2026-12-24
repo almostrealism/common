@@ -551,7 +551,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             return false;
         }
         String reason = JsonFieldExtractor.extractString(response, "reason");
-        if (BranchSubmissionGate.COLLISION.equals(JsonFieldExtractor.extractString(response, "refusal"))) {
+        String refusal = JsonFieldExtractor.extractString(response, "refusal");
+        if (BranchSubmissionGate.COLLISION.equals(refusal) || BranchSubmissionGate.JOB_STATE_UNKNOWN.equals(refusal)) {
             queue.save(entry.withState(State.QUEUED, null, QueuedJob.CONTROLLER, Instant.now()));
             warn("Queue entry " + entry.queueId() + " on " + entry.branch() + " stays queued: " + reason);
             return false;

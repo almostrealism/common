@@ -1045,6 +1045,29 @@ class TestControllerBranchGate(unittest.TestCase):
     @patch.object(server, "_controller_get")
     @patch.object(server, "_find_workstream")
     @patch.object(server, "_controller_post")
+    def test_unknown_job_state_is_not_reported_as_a_collision(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        """A controller that could not read the jobs in flight refuses with
+        jobStateUnknown; the answer is ok=False and does not advise running
+        beside a job, since no job is known to block the branch."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _NO_PR
+        mock_post.return_value = {
+            "ok": True, "skipped": True, "refusal": "jobStateUnknown",
+            "reason": "Submission refused: whether a job is in flight on it cannot be determined",
+            "blockingJobs": []}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertEqual("jobStateUnknown", result["refusal"])
+        self.assertIn("cannot be determined", result["error"])
+        self.assertNotIn("concurrent_on_branch", " ".join(result["next_steps"]))
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
     def test_concurrent_choice_is_forwarded_to_the_controller(
             self, mock_post, mock_find, mock_get, mock_pr):
         """Without the choice in the request the controller would refuse the

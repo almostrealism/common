@@ -319,6 +319,32 @@ def controller_collision_refusal(result: dict) -> dict:
     }
 
 
+def controller_unknown_state_refusal(result: dict) -> dict:
+    """Report the controller's refusal when it could not read the jobs in flight.
+
+    Whether the branch has a job in flight is then unknown, so the controller
+    refused rather than read the failure as "no jobs". Nothing is known to
+    block the branch, so neither queueing nor running beside a job is advised:
+    the submission is retried once the controller's job record can be read.
+
+    Args:
+        result: The controller's ``/api/submit`` response, carrying
+            ``refusal: "jobStateUnknown"`` and ``reason``.
+
+    Returns:
+        dict with ok=False, the controller's reason and next_steps.
+    """
+    return {
+        "ok": False,
+        "refusal": "jobStateUnknown",
+        "error": result.get("reason") or "The controller refused the submission: "
+                 "it could not read which jobs are in flight on the branch.",
+        "next_steps": [
+            "Check controller_health; resubmit once the controller's job store answers.",
+        ],
+    }
+
+
 def _merged_lookup_refusal(task: dict, detail: str) -> dict:
     """Build the refusal for a task whose merged-PR check could not be made."""
     return {"ok": False, "refusal": "preflight:unverifiable", "task_id": task.get("id"),

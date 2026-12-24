@@ -750,7 +750,10 @@ judged by the repository and branch recorded for it at submission, so a job sent
 explicit `targetBranch` on another workstream blocks that branch too. The tool forwards
 `concurrent_on_branch` as `concurrentOnBranch`, the only way past the controller's check,
 and reports the controller's refusal as `ok=False` with `refusal: "collision"` and the
-`blocking_jobs`.
+`blocking_jobs`. When the controller cannot read which jobs are in flight it refuses with
+`refusal: "jobStateUnknown"` instead, reported as `ok=False` with that refusal: no job is
+known to block the branch, so the submission is retried once the controller's job store
+answers rather than queued or run beside one.
 
 ### Submission preflight
 

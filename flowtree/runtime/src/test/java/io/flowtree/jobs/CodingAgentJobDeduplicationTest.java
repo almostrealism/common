@@ -16,12 +16,17 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.JsonFieldExtractor;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Tests for the deduplication helpers on {@link CodingAgentJob}: mode constants,
@@ -171,5 +176,26 @@ public class CodingAgentJobDeduplicationTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void extractWorkstreamId_null_returnsNull() {
 		assertNull(DeduplicationSpawner.extractWorkstreamId(null));
+	}
+
+	/**
+	 * Verifies that a spawned deduplication audit asks to queue behind the
+	 * branch's in-flight work: the spawning job is still in flight, so the
+	 * controller would refuse an immediate start, and queued the audit runs
+	 * once that job has ended and pushed the methods it audits.
+	 */
+	@Test(timeout = 30000)
+	public void spawnedAuditQueuesBehindTheSpawningJob() {
+		List<String> posted = new ArrayList<>();
+		DeduplicationSpawner.submitSpawnJob(List.of("newMethod"), "master",
+				"http://host:7700/api/workstreams/ws-1/jobs/job-abc",
+				(url, json) -> {
+					posted.add(url);
+					posted.add(json);
+				}, line -> { }, line -> { });
+		assertEquals(2, posted.size());
+		assertEquals("http://host:7700/api/submit", posted.get(0));
+		assertTrue(posted.get(1), JsonFieldExtractor.extractBoolean(posted.get(1), "queueOnBranch"));
+		assertEquals("ws-1", JsonFieldExtractor.extractString(posted.get(1), "workstreamId"));
 	}
 }

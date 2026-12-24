@@ -962,9 +962,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * <p>A coding-agent job is refused while another job on the same repository
      * branch is active or pending, whatever workstream holds it, unless the body
      * sets {@code concurrentOnBranch}; the refusal is a skip with
-     * {@code refusal: "collision"} naming the blocking jobs. The check and the
-     * reservation are atomic, and the reservation is held for the whole of this
-     * call; see {@link BranchSubmissionGate}.</p>
+     * {@code refusal: "collision"} naming the blocking jobs, or
+     * {@code refusal: "jobStateUnknown"} when the jobs in flight cannot be read.
+     * The check is made under the queue lock {@link BranchQueue#admit} holds for
+     * the rest of this call, so it and the job's {@code SUBMITTED} row are atomic;
+     * see {@link BranchSubmissionGate}.</p>
      *
      * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
@@ -973,311 +975,309 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * @return JSON response with {@code ok}, {@code jobId}, and {@code workstreamId}
      */
     private Response handleSubmit(String body, String pathWorkstreamId, boolean byPerson) {
-        try (BranchSubmissionGate.Claim claim = branchGate.claim()) {
-            if (body == null) {
-                return errorResponse("Failed to read request body");
-            }
-            String legacyConfigErr = PhaseConfigResolver.rejectLegacyRequestFields(body);
-            if (legacyConfigErr != null) return errorResponse(legacyConfigErr);
-
-            // A shell-command job runs a single command against the repository
-            // instead of a coding agent. It is selected by jobType="shell" or by
-            // the mere presence of a "command" field, and requires no prompt.
-            String jobType = JsonFieldExtractor.extractString(body, "jobType");
-            String command = JsonFieldExtractor.extractString(body, "command");
-            boolean shellJob = "shell".equals(jobType) || (command != null && !command.isEmpty());
-
-            String prompt = JsonFieldExtractor.extractString(body, "prompt");
-            if (shellJob) {
-                if (command == null || command.isEmpty()) {
-                    return errorResponse("Missing required field: command for jobType=shell");
-                }
-            } else if (prompt == null || prompt.isEmpty()) {
-                return errorResponse("Missing required field: prompt");
-            }
-
-            // See the javadoc above for why this is shell-job-only.
-            boolean selfNotify = JsonFieldExtractor.extractBoolean(body, "selfNotify");
-            if (selfNotify && !shellJob) {
-                return errorResponse("selfNotify is only supported for shell-command jobs (jobType=shell)");
-            }
-
-            // Validate the request's own resource limits before the automated-job
-            // gate, resolution, and the skip/accept paths below, so an invalid limit
-            // is always a 400 rather than masked by an earlier path. See applyTo below.
-            ResourceLimitOverrides limits = new ResourceLimitOverrides(body);
-            String limitsError = limits.validationError();
-            if (limitsError != null) return errorResponse(limitsError);
-
-            // Labels and the deduplication mode travel unencoded in the job wire
-            // format, so a value that would not decode as written is refused here.
-            String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
-            try {
-                JsonFieldExtractor.extractStringObject(body, "requiredLabels").forEach(AbstractJobFactory::requireEncodableLabel);
-                JobFactory.requireUnencodedEntry("deduplicationMode", deduplicationMode);
-            } catch (IllegalArgumentException e) {
-                return errorResponse(e.getMessage());
-            }
-
-            // Reject automated jobs when the gate is closed
-            boolean automated = JsonFieldExtractor.extractBoolean(body, "automated");
-            if (automated && !automatedJobs.isAccepting()) {
-                log("Rejected automated job submission (automated jobs are currently disabled)");
-                return newFixedLengthResponse(Response.Status.OK, "application/json",
-                        settledCiHandler.automatedRejection(body, pathWorkstreamId, workstreamRegistrationHandler()));
-            }
-
-            // Explicit ID, then branch/repo, then path ID, then (createWorkstreamIfMissing)
-            // registration; see WorkstreamRegistrationHandler#resolveOrRegister.
-            String targetBranch = JsonFieldExtractor.extractString(body, "targetBranch");
-            String bodyRepoUrl = JsonFieldExtractor.extractString(body, "repoUrl");
-            WorkstreamRegistrationHandler.Registration resolution = workstreamRegistrationHandler()
-                    .resolveOrRegister(body, targetBranch, bodyRepoUrl, pathWorkstreamId,
-                            JsonFieldExtractor.extractBoolean(body, "createWorkstreamIfMissing"));
-            if (resolution.failure() != null) return resolution.failure();
-
-            Workstream workstream = resolution.workstream();
-            boolean workstreamCreated = !resolution.existing();
-            String workstreamId = workstream.getWorkstreamId();
-
-            // The effective labels may be workstream defaults loaded from configuration,
-            // which nothing above has checked, so they are checked before any are applied.
-            Map<String, String> requiredLabels = workstream.requiredLabelsWith(
-                    JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
-            try {
-                requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
-            } catch (IllegalArgumentException e) {
-                return errorResponse(e.getMessage());
-            }
-
-            // Resolved only as a dependent-repo match: decline rather than review
-            // the wrong checkout (see method javadoc). Before the git-identity
-            // check — a job that is never queued needs no identity.
-            if (resolution.matchedAsDependentRepo()) {
-                String reason = "Branch " + targetBranch + " of " + bodyRepoUrl
-                    + " is covered as a dependent repo of workstream " + workstreamId;
-                log("Skipping job submission — " + reason);
-                return skippedResponse(reason, ",\"matchedAsDependentRepo\":true,\"workstreamId\":\""
-                    + JsonFieldExtractor.escapeJson(workstreamId) + "\"");
-            }
-
-            // Validate git identity before submitting - commits will fail without it.
-            // Shell-command jobs never commit, so git identity is not required.
-            if (!shellJob) {
-                String gitUserName = workstream.getGitUserName();
-                String gitUserEmail = workstream.getGitUserEmail();
-                if (gitUserName == null || gitUserName.isEmpty()
-                        || gitUserEmail == null || gitUserEmail.isEmpty()) {
-                    return errorResponse("Git identity not configured for workstream "
-                        + workstreamId + ". Set gitUserName and gitUserEmail "
-                        + "in the workstream config or via /flowtree config.");
-                }
-            }
-
-            workstreamRegistrationHandler().backfillChannel(workstream);
-
-            // Timestamp guard: skip a stale submission (an old CI run's auto-resolve)
-            // when a newer job already exists on this workstream.
-            String startedAfterStr = JsonFieldExtractor.extractString(body, "startedAfter");
-            if (startedAfterStr != null && !startedAfterStr.isEmpty()) {
-                try {
-                    long startedAfter = Long.parseLong(startedAfterStr);
-                    if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfter)) {
-                        log("Skipping job submission — newer job exists on workstream "
-                            + workstreamId + " (startedAfter=" + startedAfter + ")");
-                        return skippedResponse("Newer job exists on this workstream", "");
-                    }
-                } catch (NumberFormatException e) {
-                    log("Invalid startedAfter value: " + startedAfterStr);
-                }
-            }
-            // No bypass exists for any of these checks; see TestExecutionLimitsSubmissionValidator.
-            Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest, console()).validate(
-                    workstreamId, command, JsonFieldExtractor.extractString(body, "postCompletionCommand"), prompt);
-            if (testLimitsRejection != null) return testLimitsRejection;
-            // Start now, or wait behind the branch's in-flight work; see BranchQueue.
-            Response queued = branchQueue.admit(body, !shellJob, workstreamId,
-                    bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
-                    targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
-            if (queued != null) return queued;
-            if (server == null) {
-                return errorResponse("No FlowTree server configured");
-            }
-            NodeProxy[] peers = server.getNodeGroup().getServers();
-            if (peers.length == 0) {
-                String json = "{\"ok\":false,\"error\":\"No agents connected\"}";
-                return newFixedLengthResponse(Response.Status.OK,
-                        "application/json", json);
-            }
-
-            // One job in flight per branch, decided before any guard below records anything.
-            if (!shellJob) {
-                BranchSubmissionGate.Refusal refusal = claim.reserve(workstream, bodyRepoUrl, targetBranch,
-                        JsonFieldExtractor.extractBoolean(body, BranchQueue.CONCURRENT_ON_BRANCH));
-                if (refusal != null) {
-                    log("Refused job submission on workstream " + workstreamId + ": " + refusal.reason());
-                    return skippedResponse(refusal.reason(), refusal.responseFields());
-                }
-            }
-
-            // Remediation passes are gated per PR, after the no-server/no-agents
-            // rejections above: the gate counts the pass and records it as dispatched,
-            // so a pass recorded but never queued would make a retry look like a repeat.
-            RemediationBudgetGuard.Admission admission =
-                    remediationGuard.admit(workstreamId, RemediationSubmission.from(body, byPerson));
-            RemediationBudgetGuard.Skip remediationSkip = admission.skip();
-            if (remediationSkip != null) {
-                return skippedResponse(remediationSkip.reason(), ",\"settled\":" + remediationSkip.settled()
-                    + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip)
-                    + remediationSkip.responseFields());
-            }
-
-            String repoUrl = bodyRepoUrl;
-            String baseBranch = JsonFieldExtractor.extractString(body, "baseBranch");
-            String jobDescription = JsonFieldExtractor.extractString(body, "description");
-            boolean autoCreatePr = JsonFieldExtractor.extractBoolean(body, "autoCreatePr");
-            boolean createPrAsDraft = JsonFieldExtractor.extractBoolean(body, "createPrAsDraft");
-            String postCompletionCommand = JsonFieldExtractor.extractString(body, "postCompletionCommand");
-            String postCompletionWorkingDir = JsonFieldExtractor.extractString(body, "postCompletionWorkingDir");
-            int postCompletionTimeoutSeconds = JsonFieldExtractor.extractInt(body, "postCompletionTimeoutSeconds");
-            int maxPostCompletionPasses = JsonFieldExtractor.extractInt(body, "maxPostCompletionPasses");
-            int delaySeconds = JsonFieldExtractor.extractInt(body, "delaySeconds");
-
-            int clampedTimeoutSeconds =
-                    PostCompletionCommandValidator.clampTimeoutSeconds(postCompletionTimeoutSeconds);
-            if (clampedTimeoutSeconds != postCompletionTimeoutSeconds) {
-                log("Clamping postCompletionTimeoutSeconds from " + postCompletionTimeoutSeconds
-                        + " to " + clampedTimeoutSeconds + " for workstream " + workstreamId);
-                postCompletionTimeoutSeconds = clampedTimeoutSeconds;
-            }
-
-            if (shellJob) {
-                return shellCommandSubmissionHandler().handle(workstream, command, targetBranch, repoUrl,
-                        requiredLabels, delaySeconds, selfNotify);
-            }
-
-            // Start from the workstream's job defaults, then apply request overrides
-            CodingAgentJob.Factory factory = workstream.newJobFactory(prompt, targetBranch);
-            if (jobDescription != null && !jobDescription.isEmpty()) {
-                factory.setDescription(jobDescription);
-            }
-            factory.setAgentEnv(workstream.agentEnvWith(
-                    JsonFieldExtractor.extractStringObject(body, "agentEnv")));
-            limits.applyTo(workstream, factory);
-            limits.getClamped().forEach((field, value) -> log("Clamped " + field + " to the workstream limit "
-                    + value + " for workstream " + workstreamId));
-            if (baseBranch != null) factory.setBaseBranch(baseBranch);
-            if (repoUrl != null) factory.setRepoUrl(repoUrl);
-
-            // Default workspace path from listener (global config)
-            if (listener != null && listener.getDefaultWorkspacePath() != null) {
-                factory.setDefaultWorkspacePath(listener.getDefaultWorkspacePath());
-            }
-
-            JobOptionOverrides options = new JobOptionOverrides(body);
-            if (options.validationError() != null) return errorResponse(options.validationError());
-            options.applyTo(factory);
-
-            // Operator grants: the controller reads them off the request body here
-            // and signs each with a secret the agent never sees; see OperatorGrants.
-            List<String> acceptedResolutions = List.of();
-            if (JsonFieldExtractor.hasField(body, "acceptedMergeResolutions")) {
-                try {
-                    acceptedResolutions =
-                            JsonFieldExtractor.extractStrictStringArray(body, "acceptedMergeResolutions");
-                } catch (IllegalArgumentException e) {
-                    log("acceptedMergeResolutions ignored, so no merge resolution"
-                            + " will be accepted: " + e.getMessage());
-                }
-            }
-            factory.applyOperatorGrants(acceptedResolutions, System.getenv("AR_AGENT_BYPASS_SECRET"));
-            if (postCompletionCommand != null && !postCompletionCommand.isEmpty()) {
-                factory.setPostCompletionCommand(postCompletionCommand);
-                if (postCompletionWorkingDir != null && !postCompletionWorkingDir.isEmpty()) {
-                    factory.setPostCompletionWorkingDir(postCompletionWorkingDir);
-                }
-                if (postCompletionTimeoutSeconds > 0) {
-                    factory.setPostCompletionTimeoutSeconds(postCompletionTimeoutSeconds);
-                }
-                if (maxPostCompletionPasses > 0) {
-                    factory.setMaxPostCompletionPasses(maxPostCompletionPasses);
-                }
-            }
-
-            // Required labels for Node routing (e.g., {"platform": "macos"}), resolved and checked above.
-            for (Map.Entry<String, String> entry : requiredLabels.entrySet()) {
-                factory.setRequiredLabel(entry.getKey(), entry.getValue());
-            }
-
-            // Phase config layers (request / workstream / workspace / controller default)
-            // resolve through the resolver the Slack listener shares.
-            String wsId = workstream.getWorkspaceId();
-            WorkspaceEntry wsEntry = (wsId != null && !wsId.isEmpty()) ? workspaceLookup.apply(wsId) : null;
-            if (wsId != null && !wsId.isEmpty() && wsEntry == null) log("submitWorkspaceMissing workspaceId=" + wsId);
-            PhaseConfigBundle requestBundle = PhaseConfigResolver.bundleFromRequest(body);
-            PhaseConfigBundle fallbackBundle = PhaseConfigResolver.fallbackBundleFromRequest(body);
-            SubmissionConfigResolver configResolver = SubmissionConfigResolver.resolve(
-                    requestBundle, fallbackBundle, workstream, wsEntry);
-            if (configResolver.error() != null) return errorResponse(configResolver.error());
-            configResolver.applyTo(factory);
-
-            // Auto-create PR on successful completion
-            if (autoCreatePr) {
-                factory.setAutoCreatePr(true);
-                factory.setCreatePrAsDraft(createPrAsDraft);
-                autoPrPublisher.register(factory.getTaskId(),
-                    AutoPrContext.forJob(factory, workstream.getGithubOrg(), createPrAsDraft));
-            }
-
-            // Build workstream URL for status reporting
-            String jobUrl = workstream.jobUrl(getListeningPort(), factory.getTaskId());
-            if (jobUrl != null) factory.setWorkstreamUrl(jobUrl);
-
-            // Generate temporary ar-manager auth token
-            String sharedSecret = FlowTreeController.loadSharedSecret();
-            if (sharedSecret != null && !sharedSecret.isEmpty() && arManagerUrl != null) {
-                String arToken = SecretsRequestHandler.generateTemporaryToken(
-                    workstreamId, factory.getTaskId(), sharedSecret, 43200);
-                if (arToken != null) {
-                    factory.setArManagerUrl(arManagerUrl);
-                    factory.setArManagerToken(arToken);
-                }
-            }
-            workstream.applyCapabilities(factory, factory.getTargetBranch(),
-                    JsonFieldExtractor.extractBoolean(body, "bypassAgentPermissionPrompts"));
-            if (pushedToolsConfig != null && !pushedToolsConfig.isEmpty()) {
-                factory.setPushedToolsConfig(pushedToolsConfig);
-            } else {
-                warn("no pushedToolsConfig to forward to " + factory.getTaskId()
-                    + " (value: " + McpConfigBuilder.pushedToolsConfigPreview(pushedToolsConfig) + ")");
-            }
-
-            // Controller-owned SUBMITTED row; see JobLifecycleRecorder.
-            jobLifecycleRecorder.recordSubmitted(factory.getTaskId(), workstreamId,
-                    factory.getDisplaySummary(),
-                    JsonFieldExtractor.extractString(body, "submittedBy"),
-                    requiredLabels, Instant.now(), factory.getTargetBranch(), factory.getRepoUrl());
-            remediationGuard.dispatched(factory.getTaskId(), workstreamId,
-                    admission.reportedOn(JsonFieldExtractor.extractString(body, "reportedCommit")));
-            branchQueue.started(factory.getTaskId());
-            // Persist for restart recovery; cleared at the terminal choke point.
-            if (pendingJobRecovery != null) {
-                pendingJobRecovery.persist(factory.getTaskId(), factory.toWire(), body);
-            }
-
-            // Notify that the job has been submitted (not yet executing)
-            JobCompletionEvent startEvent = JobCompletionEvent.started(factory.getTaskId(), factory.getDisplaySummary());
-            startEvent.withGitInfo(factory.getTargetBranch(), null, null, null, false);
-            notifiers.completionListener(workstream.getWorkstreamId()).onJobSubmitted(workstream.getWorkstreamId(), startEvent);
-            if (delayedJobs.submit(factory, delaySeconds)) {
-                log("Delayed job via API: " + factory.getTaskId() + " (delaySeconds=" + delaySeconds + ")");
-            } else {
-                log("Submitted job via API: " + factory.getTaskId());
-            }
-
-            return newFixedLengthResponse(Response.Status.OK, "application/json", new AcceptedSubmission(factory,
-                    workstreamId, configResolver, limits, workstreamCreated).toJson());
+        if (body == null) {
+            return errorResponse("Failed to read request body");
         }
+        String legacyConfigErr = PhaseConfigResolver.rejectLegacyRequestFields(body);
+        if (legacyConfigErr != null) return errorResponse(legacyConfigErr);
+
+        // A shell-command job runs a single command against the repository
+        // instead of a coding agent. It is selected by jobType="shell" or by
+        // the mere presence of a "command" field, and requires no prompt.
+        String jobType = JsonFieldExtractor.extractString(body, "jobType");
+        String command = JsonFieldExtractor.extractString(body, "command");
+        boolean shellJob = "shell".equals(jobType) || (command != null && !command.isEmpty());
+
+        String prompt = JsonFieldExtractor.extractString(body, "prompt");
+        if (shellJob) {
+            if (command == null || command.isEmpty()) {
+                return errorResponse("Missing required field: command for jobType=shell");
+            }
+        } else if (prompt == null || prompt.isEmpty()) {
+            return errorResponse("Missing required field: prompt");
+        }
+
+        // See the javadoc above for why this is shell-job-only.
+        boolean selfNotify = JsonFieldExtractor.extractBoolean(body, "selfNotify");
+        if (selfNotify && !shellJob) {
+            return errorResponse("selfNotify is only supported for shell-command jobs (jobType=shell)");
+        }
+
+        // Validate the request's own resource limits before the automated-job
+        // gate, resolution, and the skip/accept paths below, so an invalid limit
+        // is always a 400 rather than masked by an earlier path. See applyTo below.
+        ResourceLimitOverrides limits = new ResourceLimitOverrides(body);
+        String limitsError = limits.validationError();
+        if (limitsError != null) return errorResponse(limitsError);
+
+        // Labels and the deduplication mode travel unencoded in the job wire
+        // format, so a value that would not decode as written is refused here.
+        String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
+        try {
+            JsonFieldExtractor.extractStringObject(body, "requiredLabels").forEach(AbstractJobFactory::requireEncodableLabel);
+            JobFactory.requireUnencodedEntry("deduplicationMode", deduplicationMode);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
+
+        // Reject automated jobs when the gate is closed
+        boolean automated = JsonFieldExtractor.extractBoolean(body, "automated");
+        if (automated && !automatedJobs.isAccepting()) {
+            log("Rejected automated job submission (automated jobs are currently disabled)");
+            return newFixedLengthResponse(Response.Status.OK, "application/json",
+                    settledCiHandler.automatedRejection(body, pathWorkstreamId, workstreamRegistrationHandler()));
+        }
+
+        // Explicit ID, then branch/repo, then path ID, then (createWorkstreamIfMissing)
+        // registration; see WorkstreamRegistrationHandler#resolveOrRegister.
+        String targetBranch = JsonFieldExtractor.extractString(body, "targetBranch");
+        String bodyRepoUrl = JsonFieldExtractor.extractString(body, "repoUrl");
+        WorkstreamRegistrationHandler.Registration resolution = workstreamRegistrationHandler()
+                .resolveOrRegister(body, targetBranch, bodyRepoUrl, pathWorkstreamId,
+                        JsonFieldExtractor.extractBoolean(body, "createWorkstreamIfMissing"));
+        if (resolution.failure() != null) return resolution.failure();
+
+        Workstream workstream = resolution.workstream();
+        boolean workstreamCreated = !resolution.existing();
+        String workstreamId = workstream.getWorkstreamId();
+
+        // The effective labels may be workstream defaults loaded from configuration,
+        // which nothing above has checked, so they are checked before any are applied.
+        Map<String, String> requiredLabels = workstream.requiredLabelsWith(
+                JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
+        try {
+            requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
+
+        // Resolved only as a dependent-repo match: decline rather than review
+        // the wrong checkout (see method javadoc). Before the git-identity
+        // check — a job that is never queued needs no identity.
+        if (resolution.matchedAsDependentRepo()) {
+            String reason = "Branch " + targetBranch + " of " + bodyRepoUrl
+                + " is covered as a dependent repo of workstream " + workstreamId;
+            log("Skipping job submission — " + reason);
+            return skippedResponse(reason, ",\"matchedAsDependentRepo\":true,\"workstreamId\":\""
+                + JsonFieldExtractor.escapeJson(workstreamId) + "\"");
+        }
+
+        // Validate git identity before submitting - commits will fail without it.
+        // Shell-command jobs never commit, so git identity is not required.
+        if (!shellJob) {
+            String gitUserName = workstream.getGitUserName();
+            String gitUserEmail = workstream.getGitUserEmail();
+            if (gitUserName == null || gitUserName.isEmpty()
+                    || gitUserEmail == null || gitUserEmail.isEmpty()) {
+                return errorResponse("Git identity not configured for workstream "
+                    + workstreamId + ". Set gitUserName and gitUserEmail "
+                    + "in the workstream config or via /flowtree config.");
+            }
+        }
+
+        workstreamRegistrationHandler().backfillChannel(workstream);
+
+        // Timestamp guard: skip a stale submission (an old CI run's auto-resolve)
+        // when a newer job already exists on this workstream.
+        String startedAfterStr = JsonFieldExtractor.extractString(body, "startedAfter");
+        if (startedAfterStr != null && !startedAfterStr.isEmpty()) {
+            try {
+                long startedAfter = Long.parseLong(startedAfterStr);
+                if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfter)) {
+                    log("Skipping job submission — newer job exists on workstream "
+                        + workstreamId + " (startedAfter=" + startedAfter + ")");
+                    return skippedResponse("Newer job exists on this workstream", "");
+                }
+            } catch (NumberFormatException e) {
+                log("Invalid startedAfter value: " + startedAfterStr);
+            }
+        }
+        // No bypass exists for any of these checks; see TestExecutionLimitsSubmissionValidator.
+        Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest, console()).validate(
+                workstreamId, command, JsonFieldExtractor.extractString(body, "postCompletionCommand"), prompt);
+        if (testLimitsRejection != null) return testLimitsRejection;
+        // Start now, or wait behind the branch's in-flight work; see BranchQueue.
+        Response queued = branchQueue.admit(body, !shellJob, workstreamId,
+                bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
+                targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
+        if (queued != null) return queued;
+        if (server == null) {
+            return errorResponse("No FlowTree server configured");
+        }
+        NodeProxy[] peers = server.getNodeGroup().getServers();
+        if (peers.length == 0) {
+            String json = "{\"ok\":false,\"error\":\"No agents connected\"}";
+            return newFixedLengthResponse(Response.Status.OK,
+                    "application/json", json);
+        }
+
+        // One job in flight per branch, decided before any guard below records anything.
+        if (!shellJob) {
+            BranchSubmissionGate.Refusal refusal = branchGate.check(workstream, bodyRepoUrl, targetBranch,
+                    JsonFieldExtractor.extractBoolean(body, BranchQueue.CONCURRENT_ON_BRANCH));
+            if (refusal != null) {
+                log("Refused job submission on workstream " + workstreamId + ": " + refusal.reason());
+                return skippedResponse(refusal.reason(), refusal.responseFields());
+            }
+        }
+
+        // Remediation passes are gated per PR, after the no-server/no-agents
+        // rejections above: the gate counts the pass and records it as dispatched,
+        // so a pass recorded but never queued would make a retry look like a repeat.
+        RemediationBudgetGuard.Admission admission =
+                remediationGuard.admit(workstreamId, RemediationSubmission.from(body, byPerson));
+        RemediationBudgetGuard.Skip remediationSkip = admission.skip();
+        if (remediationSkip != null) {
+            return skippedResponse(remediationSkip.reason(), ",\"settled\":" + remediationSkip.settled()
+                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip)
+                + remediationSkip.responseFields());
+        }
+
+        String repoUrl = bodyRepoUrl;
+        String baseBranch = JsonFieldExtractor.extractString(body, "baseBranch");
+        String jobDescription = JsonFieldExtractor.extractString(body, "description");
+        boolean autoCreatePr = JsonFieldExtractor.extractBoolean(body, "autoCreatePr");
+        boolean createPrAsDraft = JsonFieldExtractor.extractBoolean(body, "createPrAsDraft");
+        String postCompletionCommand = JsonFieldExtractor.extractString(body, "postCompletionCommand");
+        String postCompletionWorkingDir = JsonFieldExtractor.extractString(body, "postCompletionWorkingDir");
+        int postCompletionTimeoutSeconds = JsonFieldExtractor.extractInt(body, "postCompletionTimeoutSeconds");
+        int maxPostCompletionPasses = JsonFieldExtractor.extractInt(body, "maxPostCompletionPasses");
+        int delaySeconds = JsonFieldExtractor.extractInt(body, "delaySeconds");
+
+        int clampedTimeoutSeconds =
+                PostCompletionCommandValidator.clampTimeoutSeconds(postCompletionTimeoutSeconds);
+        if (clampedTimeoutSeconds != postCompletionTimeoutSeconds) {
+            log("Clamping postCompletionTimeoutSeconds from " + postCompletionTimeoutSeconds
+                    + " to " + clampedTimeoutSeconds + " for workstream " + workstreamId);
+            postCompletionTimeoutSeconds = clampedTimeoutSeconds;
+        }
+
+        if (shellJob) {
+            return shellCommandSubmissionHandler().handle(workstream, command, targetBranch, repoUrl,
+                    requiredLabels, delaySeconds, selfNotify);
+        }
+
+        // Start from the workstream's job defaults, then apply request overrides
+        CodingAgentJob.Factory factory = workstream.newJobFactory(prompt, targetBranch);
+        if (jobDescription != null && !jobDescription.isEmpty()) {
+            factory.setDescription(jobDescription);
+        }
+        factory.setAgentEnv(workstream.agentEnvWith(
+                JsonFieldExtractor.extractStringObject(body, "agentEnv")));
+        limits.applyTo(workstream, factory);
+        limits.getClamped().forEach((field, value) -> log("Clamped " + field + " to the workstream limit "
+                + value + " for workstream " + workstreamId));
+        if (baseBranch != null) factory.setBaseBranch(baseBranch);
+        if (repoUrl != null) factory.setRepoUrl(repoUrl);
+
+        // Default workspace path from listener (global config)
+        if (listener != null && listener.getDefaultWorkspacePath() != null) {
+            factory.setDefaultWorkspacePath(listener.getDefaultWorkspacePath());
+        }
+
+        JobOptionOverrides options = new JobOptionOverrides(body);
+        if (options.validationError() != null) return errorResponse(options.validationError());
+        options.applyTo(factory);
+
+        // Operator grants: the controller reads them off the request body here
+        // and signs each with a secret the agent never sees; see OperatorGrants.
+        List<String> acceptedResolutions = List.of();
+        if (JsonFieldExtractor.hasField(body, "acceptedMergeResolutions")) {
+            try {
+                acceptedResolutions =
+                        JsonFieldExtractor.extractStrictStringArray(body, "acceptedMergeResolutions");
+            } catch (IllegalArgumentException e) {
+                log("acceptedMergeResolutions ignored, so no merge resolution"
+                        + " will be accepted: " + e.getMessage());
+            }
+        }
+        factory.applyOperatorGrants(acceptedResolutions, System.getenv("AR_AGENT_BYPASS_SECRET"));
+        if (postCompletionCommand != null && !postCompletionCommand.isEmpty()) {
+            factory.setPostCompletionCommand(postCompletionCommand);
+            if (postCompletionWorkingDir != null && !postCompletionWorkingDir.isEmpty()) {
+                factory.setPostCompletionWorkingDir(postCompletionWorkingDir);
+            }
+            if (postCompletionTimeoutSeconds > 0) {
+                factory.setPostCompletionTimeoutSeconds(postCompletionTimeoutSeconds);
+            }
+            if (maxPostCompletionPasses > 0) {
+                factory.setMaxPostCompletionPasses(maxPostCompletionPasses);
+            }
+        }
+
+        // Required labels for Node routing (e.g., {"platform": "macos"}), resolved and checked above.
+        for (Map.Entry<String, String> entry : requiredLabels.entrySet()) {
+            factory.setRequiredLabel(entry.getKey(), entry.getValue());
+        }
+
+        // Phase config layers (request / workstream / workspace / controller default)
+        // resolve through the resolver the Slack listener shares.
+        String wsId = workstream.getWorkspaceId();
+        WorkspaceEntry wsEntry = (wsId != null && !wsId.isEmpty()) ? workspaceLookup.apply(wsId) : null;
+        if (wsId != null && !wsId.isEmpty() && wsEntry == null) log("submitWorkspaceMissing workspaceId=" + wsId);
+        PhaseConfigBundle requestBundle = PhaseConfigResolver.bundleFromRequest(body);
+        PhaseConfigBundle fallbackBundle = PhaseConfigResolver.fallbackBundleFromRequest(body);
+        SubmissionConfigResolver configResolver = SubmissionConfigResolver.resolve(
+                requestBundle, fallbackBundle, workstream, wsEntry);
+        if (configResolver.error() != null) return errorResponse(configResolver.error());
+        configResolver.applyTo(factory);
+
+        // Auto-create PR on successful completion
+        if (autoCreatePr) {
+            factory.setAutoCreatePr(true);
+            factory.setCreatePrAsDraft(createPrAsDraft);
+            autoPrPublisher.register(factory.getTaskId(),
+                AutoPrContext.forJob(factory, workstream.getGithubOrg(), createPrAsDraft));
+        }
+
+        // Build workstream URL for status reporting
+        String jobUrl = workstream.jobUrl(getListeningPort(), factory.getTaskId());
+        if (jobUrl != null) factory.setWorkstreamUrl(jobUrl);
+
+        // Generate temporary ar-manager auth token
+        String sharedSecret = FlowTreeController.loadSharedSecret();
+        if (sharedSecret != null && !sharedSecret.isEmpty() && arManagerUrl != null) {
+            String arToken = SecretsRequestHandler.generateTemporaryToken(
+                workstreamId, factory.getTaskId(), sharedSecret, 43200);
+            if (arToken != null) {
+                factory.setArManagerUrl(arManagerUrl);
+                factory.setArManagerToken(arToken);
+            }
+        }
+        workstream.applyCapabilities(factory, factory.getTargetBranch(),
+                JsonFieldExtractor.extractBoolean(body, "bypassAgentPermissionPrompts"));
+        if (pushedToolsConfig != null && !pushedToolsConfig.isEmpty()) {
+            factory.setPushedToolsConfig(pushedToolsConfig);
+        } else {
+            warn("no pushedToolsConfig to forward to " + factory.getTaskId()
+                + " (value: " + McpConfigBuilder.pushedToolsConfigPreview(pushedToolsConfig) + ")");
+        }
+
+        // Controller-owned SUBMITTED row; see JobLifecycleRecorder.
+        jobLifecycleRecorder.recordSubmitted(factory.getTaskId(), workstreamId,
+                factory.getDisplaySummary(),
+                JsonFieldExtractor.extractString(body, "submittedBy"),
+                requiredLabels, Instant.now(), factory.getTargetBranch(), factory.getRepoUrl());
+        remediationGuard.dispatched(factory.getTaskId(), workstreamId,
+                admission.reportedOn(JsonFieldExtractor.extractString(body, "reportedCommit")));
+        branchQueue.started(factory.getTaskId());
+        // Persist for restart recovery; cleared at the terminal choke point.
+        if (pendingJobRecovery != null) {
+            pendingJobRecovery.persist(factory.getTaskId(), factory.toWire(), body);
+        }
+
+        // Notify that the job has been submitted (not yet executing)
+        JobCompletionEvent startEvent = JobCompletionEvent.started(factory.getTaskId(), factory.getDisplaySummary());
+        startEvent.withGitInfo(factory.getTargetBranch(), null, null, null, false);
+        notifiers.completionListener(workstream.getWorkstreamId()).onJobSubmitted(workstream.getWorkstreamId(), startEvent);
+        if (delayedJobs.submit(factory, delaySeconds)) {
+            log("Delayed job via API: " + factory.getTaskId() + " (delaySeconds=" + delaySeconds + ")");
+        } else {
+            log("Submitted job via API: " + factory.getTaskId());
+        }
+
+        return newFixedLengthResponse(Response.Status.OK, "application/json", new AcceptedSubmission(factory,
+                workstreamId, configResolver, limits, workstreamCreated).toJson());
     }
 
     /**

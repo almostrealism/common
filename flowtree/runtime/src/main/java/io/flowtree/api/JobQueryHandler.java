@@ -21,6 +21,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.RescuedJob;
 import io.flowtree.controller.JobRecord;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.JobCompletionEvent;
@@ -265,13 +266,19 @@ public final class JobQueryHandler {
      * no notifier has seen yet.</p>
      *
      * @param jobId the job identifier
-     * @return JSON object for the job event, or 404 if not found
+     * @return JSON object for the job event, 404 if not found, or 503 when the
+     *         job store cannot be read
      */
     Response getJob(String jobId) {
         StatsQueryHandler statsHandler = stats != null ? stats.get() : null;
         JobStatsStore store = statsHandler != null ? statsHandler.store() : null;
 
-        JobRecord record = store != null ? store.getJobRecord(jobId) : null;
+        JobRecord record;
+        try {
+            record = store != null ? store.getJobRecord(jobId) : null;
+        } catch (JobStateUnavailableException e) {
+            return StatsQueryHandler.unavailable(e);
+        }
         JobCompletionEvent event = record != null ? record.event() : notifiers.findJob(jobId);
         if (event == null) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.NOT_FOUND,

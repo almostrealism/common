@@ -31,10 +31,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 /**
- * Tests that {@link JobStatsStore#getActiveJobs(String)} and
- * {@link JobStatsStore#getPendingJobs(String)} report a query they could not
- * answer as an error, never as an empty list: "no job is in flight" decides
- * whether another job may start and whether a workstream may be archived.
+ * Tests that {@link JobStatsStore#getActiveJobs(String)},
+ * {@link JobStatsStore#getPendingJobs(String)} and
+ * {@link JobStatsStore#getJobRecord(String)} report a query they could not
+ * answer as an error, never as an empty answer: "no job is in flight" decides
+ * whether another job may start and whether a workstream may be archived, and
+ * a job's recorded branch decides which branch it holds.
  */
 public class JobStatsStoreFailedQueryTest extends TestSuiteBase {
 
@@ -70,6 +72,7 @@ public class JobStatsStoreFailedQueryTest extends TestSuiteBase {
 
         assertUnavailable(() -> store.getPendingJobs("ws-1"));
         assertUnavailable(() -> store.getActiveJobs(null));
+        assertUnavailable(() -> store.getJobRecord("job-1"));
     }
 
     /** A query that fails against an open store is an error, not "no jobs". */
@@ -85,6 +88,7 @@ public class JobStatsStoreFailedQueryTest extends TestSuiteBase {
 
         assertUnavailable(() -> broken.getActiveJobs("ws-1"));
         assertUnavailable(() -> broken.getPendingJobs("ws-1"));
+        assertUnavailable(() -> broken.getJobRecord("job-1"));
     }
 
     /**

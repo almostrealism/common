@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * What {@link BranchQueue} does with the answer when it replays a waiting
  * entry's submission: a {@link BranchSubmissionGate} refusal
- * ({@code refusal: "collision"}) means the entry has not had its turn, so it
+ * ({@code refusal: "collision"} or {@code "jobStateUnknown"}) means the entry has not had its turn, so it
  * stays queued and starts on a later pass; any other skip finishes it.
  */
 public class BranchQueueReplayRefusalTest extends TestSuiteBase {
@@ -122,6 +122,25 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
         String started = queue.entryJson(queueId);
         Assert.assertEquals(started, "STARTED", JsonFieldExtractor.extractString(started, "state"));
         Assert.assertEquals(started, "replayed-job", JsonFieldExtractor.extractString(started, "startedJobId"));
+    }
+
+    /**
+     * An entry whose replay the gate refuses because the jobs in flight cannot
+     * be read ({@code refusal: "jobStateUnknown"}) has not had its turn either:
+     * it goes back to {@code QUEUED} at its place rather than being finished.
+     *
+     * @throws IOException if a response cannot be read
+     */
+    @Test(timeout = 60000)
+    public void unknownJobStateRefusalKeepsTheEntryQueued() throws IOException {
+        String queueId = queueBehindAheadJob();
+        reply.set("{\"ok\":true,\"skipped\":true,\"reason\":\"cannot be determined\",\"refusal\":\""
+                + BranchSubmissionGate.JOB_STATE_UNKNOWN + "\",\"blockingJobs\":[]}");
+        queue.advance(REPO, BRANCH);
+        Assert.assertFalse("the entry was replayed", replayed.isEmpty());
+        String refused = queue.entryJson(queueId);
+        Assert.assertEquals(refused, "QUEUED", JsonFieldExtractor.extractString(refused, "state"));
+        Assert.assertEquals(refused, 1, JsonFieldExtractor.extractInt(refused, "position"));
     }
 
     /**
