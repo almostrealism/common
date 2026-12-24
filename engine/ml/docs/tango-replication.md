@@ -102,7 +102,8 @@ Delivered:
 * **Parity test** (`TangoUNetParityTest`) against a reference forward pass of the published
   weights, skipped with a message naming the missing fixture and how to produce it, and the
   script `engine/ml/scripts/dump_tango_unet_reference.py` with instructions in
-  `engine/ml/scripts/README.md`.
+  `engine/ml/scripts/README.md`. It builds the full-size network, so like the measurement
+  below it is marked high-memory and needs `AR_HARDWARE_MEMORY_SCALE=7`.
 
 ### Measurements
 

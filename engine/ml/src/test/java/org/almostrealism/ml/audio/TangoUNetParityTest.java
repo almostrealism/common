@@ -19,6 +19,7 @@ package org.almostrealism.ml.audio;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.SAMEResamplingTestBase;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.util.TestProperties;
 import org.junit.Test;
 
 import java.io.File;
@@ -63,10 +64,14 @@ public class TangoUNetParityTest extends SAMEResamplingTestBase {
 	 * The network reproduces the reference prediction within a small fraction of the reference
 	 * magnitude.
 	 *
+	 * <p>The full-size U-Net holds about 4.9 GiB of device memory, more than the default memory
+	 * scale provides, so the test is declared high-memory and needs
+	 * {@code AR_HARDWARE_MEMORY_SCALE=7}; see {@code engine/ml/docs/tango-replication.md}.</p>
+	 *
 	 * @throws IOException if a reference file cannot be read
 	 */
-	// TODO(review): the full-size U-Net exceeds the default memory scale (see tango-replication.md); declare its memory need.
 	@Test(timeout = 2400000)
+	@TestProperties(highMemory = true)
 	public void forwardMatchesReference() throws IOException {
 		File weightDir = firstExisting(WEIGHT_DIRS, "conv_in.weight");
 		File refDir = firstExisting(REFERENCE_DIRS, "tango_unet_output");

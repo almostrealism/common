@@ -214,7 +214,9 @@ strictly, and runs it in float32 on a seeded `[1, 8, 256, 16]` latent at trainin
 with a seeded `[1, 16, 1024]` context whose last five tokens are masked. Its outputs go to
 the git-ignored directories `engine/ml/target/test-classes/tango-unet-weights` and
 `tango-unet-references`, where the parity test looks by default; elsewhere, point
-`AR_TANGO_UNET_WEIGHTS` and `AR_TANGO_UNET_REFERENCES` at them. The weights are about
+`AR_TANGO_UNET_WEIGHTS` and `AR_TANGO_UNET_REFERENCES` at them. The parity test is
+high-memory: run it with high-memory tests enabled and `AR_HARDWARE_MEMORY_SCALE=7`, since the
+full-size network holds about 4.9 GiB of device memory. The weights are about
 3.5 GB in float32 and are published under a non-commercial licence: never commit them or
 the reference dumps.
 
