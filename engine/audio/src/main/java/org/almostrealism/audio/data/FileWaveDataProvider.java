@@ -27,7 +27,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -152,13 +151,33 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 
 	@Override
 	public String getIdentifier() {
-		return identifiers.computeIfAbsent(getKey(), k -> {
-			try (InputStream is = Files.newInputStream(Paths.get(getKey()))) {
-				return DigestUtils.md5Hex(is);
-			} catch (IOException e) {
-				return null;
-			}
-		});
+		return identifiers.computeIfAbsent(getKey(), k -> computeIdentifier(new File(k)));
+	}
+
+	/**
+	 * Computes the content identifier of a file from its current bytes: the
+	 * lowercase hexadecimal MD5 of the whole file, the same value
+	 * {@link #getIdentifier()} reports. This is the one definition of that
+	 * identity.
+	 *
+	 * <p>Unlike {@link #getIdentifier()}, this never consults or fills the
+	 * per-path identifier cache, so it reflects the file as it is now even if
+	 * the path was rewritten after it was first identified. Callers that must
+	 * check whether a file still holds the content it was identified by use
+	 * this rather than the cached value.</p>
+	 *
+	 * @param file the file to identify
+	 * @return the identifier, or {@code null} if the file is {@code null} or
+	 *         cannot be read
+	 */
+	public static String computeIdentifier(File file) {
+		if (file == null) return null;
+
+		try (InputStream is = Files.newInputStream(file.toPath())) {
+			return DigestUtils.md5Hex(is);
+		} catch (IOException e) {
+			return null;
+		}
 	}
 
 	/**

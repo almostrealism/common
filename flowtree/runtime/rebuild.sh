@@ -55,6 +55,23 @@ Usage: flowtree/runtime/rebuild.sh [services...] [--agents] [--with-llm]
                  rehearsal never retags the images a live stack runs. CI runs
                  this on every pull request and every push to master, and the
                  deploy workflow refuses a commit whose rehearsal did not pass.
+  --publish=PREFIX
+                 After a rehearsal passed, push the rehearsal's controller-stack
+                 images to PREFIX-<service>:<commit> and write the image
+                 manifest (IMAGE_MANIFEST, default
+                 flowtree/runtime/target/rehearsed-images.manifest): the line
+                 "commit <sha>", then "<service> <repository>@sha256:<digest>"
+                 for each of PREFLIGHT_SERVICES. Builds, starts and stops
+                 nothing. CI runs it in master's push run, after the rehearsal.
+  --images=FILE  Deploy the images an image manifest names instead of building
+                 any: no Maven build and no docker build. Every image is pulled
+                 by its digest and must carry exactly that digest before
+                 anything running is touched; then the same preflight, swap and
+                 rollback as a build deploy run. The containers that come up
+                 must run those images. On success FILE is recorded as
+                 ${FLOWTREE_HOST_DIR}/deploy/current.manifest, and the manifest
+                 it replaced as previous.manifest. Deploys the whole controller
+                 stack, so it takes no service names.
   service names  Rebuild specific controller-stack services
 
 Examples:
@@ -63,6 +80,8 @@ Examples:
   flowtree/runtime/rebuild.sh --agents-only          # agents only
   flowtree/runtime/rebuild.sh --agents --with-llm    # full stack + agents + local LLM
   flowtree/runtime/rebuild.sh flowtree-controller    # just the controller service
+  flowtree/runtime/rebuild.sh --images=/Users/Shared/flowtree/deploy/previous.manifest
+                                                     # roll back to the digests deployed before
 
 Agents are not containers running a Server any more. Each machine runs one
 host Server (installed by flowtree/runtime/agent/macos/install.sh or
@@ -127,12 +146,20 @@ AGENTS_ONLY=false
 WITH_LLM=false
 USE_CACHE=false
 REHEARSE=false
+IMAGES_MANIFEST=""
+PUBLISH_PREFIX=""
 SERVICES=()
 
 for arg in "$@"; do
   case "${arg}" in
     --help|-h)      usage ;;
     --rehearse)     REHEARSE=true ;;
+    --images=?*)    IMAGES_MANIFEST="${arg#--images=}" ;;
+    --publish=?*)   PUBLISH_PREFIX="${arg#--publish=}" ;;
+    --images*|--publish*)
+      echo "ERROR: ${arg} needs a value: --images=FILE or --publish=PREFIX." >&2
+      exit 1
+      ;;
     --agents)       AGENTS=true ;;
     --agents-only)  AGENTS_ONLY=true ;;
     --with-llm|--llm) WITH_LLM=true ;;
@@ -140,6 +167,151 @@ for arg in "$@"; do
     *)              SERVICES+=("${arg}") ;;
   esac
 done
+
+# The controller-stack services built from this repository. fleet-db and
+# fleet-grafana run pinned public images and are never preflighted: a second
+# Postgres on the live data directory would corrupt it. These are also the
+# services an image manifest names, one line each.
+PREFLIGHT_SERVICES=(ar-memory ar-tracker flowtree-controller ar-manager)
+
+# ── Image manifests ────────────────────────────────────────────────
+#
+# A deploy ships the images the rehearsal of its commit built and
+# preflighted, identified by content digest, rather than rebuilding them: a
+# rebuild re-pulls base images and re-resolves unpinned dependencies, so what
+# it ships is not what was tested. The rehearsal in master's push run pushes
+# its images (--publish) and records them in a manifest; the deploy gate
+# (tools/ci/require_rehearsed_commit.py) fetches that manifest from the same
+# run and checks that it names the commit being deployed; --images deploys
+# it. The format, one record per line:
+#
+#   commit <40-hex commit the rehearsal built>
+#   <service> <repository>@sha256:<64-hex digest>   (one per PREFLIGHT_SERVICES)
+
+MANIFEST_COMMIT_PATTERN='^[0-9a-f]{40}$'
+MANIFEST_REPOSITORY_PATTERN='^[a-z0-9][a-z0-9._/:-]*$'
+MANIFEST_REF_PATTERN='^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$'
+
+# read_image_manifest FILE: validate FILE and load it into IMAGE_COMMIT and the
+# parallel arrays IMAGE_SERVICES/IMAGE_REFS. Refuses (exit 1) a file that is
+# not a regular readable file, lacks the commit line, names a service twice or
+# one that is not in PREFLIGHT_SERVICES, misses one, or carries a reference
+# that is not pinned by a sha256 digest.
+read_image_manifest() {
+  local file="$1" first=true service ref extra known listed
+  IMAGE_COMMIT=""
+  IMAGE_SERVICES=()
+  IMAGE_REFS=()
+  if [ ! -f "${file}" ] || [ ! -r "${file}" ]; then
+    echo "ERROR: the image manifest ${file} is not a readable file." >&2
+    exit 1
+  fi
+  while read -r service ref extra || [ -n "${service}" ]; do
+    if [ -z "${service}" ]; then
+      continue
+    fi
+    if [ "${first}" = true ]; then
+      first=false
+      if [ "${service}" != commit ] || [ -n "${extra}" ] || ! [[ "${ref}" =~ ${MANIFEST_COMMIT_PATTERN} ]]; then
+        echo "ERROR: the image manifest ${file} does not start with the commit it was built from." >&2
+        exit 1
+      fi
+      IMAGE_COMMIT="${ref}"
+      continue
+    fi
+    if [ -n "${extra}" ] || ! [[ "${ref}" =~ ${MANIFEST_REF_PATTERN} ]]; then
+      echo "ERROR: the image manifest names ${service} with a reference that is not pinned to one sha256 digest." >&2
+      exit 1
+    fi
+    known=false
+    for listed in "${PREFLIGHT_SERVICES[@]}"; do
+      [ "${listed}" != "${service}" ] || known=true
+    done
+    for listed in ${IMAGE_SERVICES[@]+"${IMAGE_SERVICES[@]}"}; do
+      if [ "${listed}" = "${service}" ]; then
+        echo "ERROR: the image manifest names ${service} twice." >&2
+        exit 1
+      fi
+    done
+    if [ "${known}" = false ]; then
+      echo "ERROR: the image manifest names ${service}, which is not a controller-stack service." >&2
+      exit 1
+    fi
+    IMAGE_SERVICES+=("${service}")
+    IMAGE_REFS+=("${ref}")
+  done < "${file}"
+  if [ -z "${IMAGE_COMMIT}" ]; then
+    echo "ERROR: the image manifest ${file} does not start with the commit it was built from." >&2
+    exit 1
+  fi
+  for service in "${PREFLIGHT_SERVICES[@]}"; do
+    if ! printf '%s\n' ${IMAGE_SERVICES[@]+"${IMAGE_SERVICES[@]}"} | grep -qx "${service}"; then
+      echo "ERROR: the image manifest names no image for ${service}." >&2
+      exit 1
+    fi
+  done
+}
+
+# repo_digest_of IMAGE REPOSITORY: the REPOSITORY@sha256:... content digest
+# IMAGE carries, or nothing.
+repo_digest_of() {
+  docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null \
+    | awk -v p="$2@sha256:" 'index($0, p) == 1 && length($0) == length(p) + 64 { print; exit }' \
+    || true
+}
+
+# publish_rehearsed_images PREFIX OUT: push the rehearsal project's images to
+# PREFIX-<service>:<commit> and write the manifest of their digests to OUT.
+publish_rehearsed_images() {
+  local prefix="$1" out="$2" project commit service repo digest tmp
+  project="${REHEARSAL_PROJECT:-flowtree-rehearsal}"
+  commit="$(git rev-parse HEAD)"
+  if ! [[ "${prefix}" =~ ${MANIFEST_REPOSITORY_PATTERN} ]]; then
+    echo "ERROR: --publish=${prefix} is not a lower-case image repository prefix." >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "${out}")"
+  tmp="${out}.tmp"
+  echo "commit ${commit}" > "${tmp}"
+  for service in "${PREFLIGHT_SERVICES[@]}"; do
+    repo="${prefix}-${service}"
+    docker tag "${project}-${service}" "${repo}:${commit}"
+    docker push "${repo}:${commit}"
+    digest="$(repo_digest_of "${repo}:${commit}" "${repo}")"
+    if [ -z "${digest}" ]; then
+      rm -f "${tmp}"
+      echo "ERROR: ${repo}:${commit} was pushed but carries no ${repo} digest." >&2
+      exit 1
+    fi
+    echo "${service} ${digest}" >> "${tmp}"
+  done
+  mv "${tmp}" "${out}"
+  echo "Published the rehearsed images of ${commit}:"
+  cat "${out}"
+}
+
+if [ -n "${PUBLISH_PREFIX}" ]; then
+  if [ -n "${IMAGES_MANIFEST}" ] || [ "${REHEARSE}" = true ] || [ ${#SERVICES[@]} -gt 0 ]; then
+    echo "ERROR: --publish runs alone, after a rehearsal has passed." >&2
+    exit 1
+  fi
+  publish_rehearsed_images "${PUBLISH_PREFIX}" \
+    "${IMAGE_MANIFEST:-flowtree/runtime/target/rehearsed-images.manifest}"
+  exit 0
+fi
+
+if [ -n "${IMAGES_MANIFEST}" ]; then
+  if [ "${REHEARSE}" = true ] || [ "${AGENTS_ONLY}" = true ] || [ ${#SERVICES[@]} -gt 0 ]; then
+    echo "ERROR: --images deploys the whole controller stack; it takes no service names" >&2
+    echo "  and cannot be combined with --rehearse or --agents-only." >&2
+    exit 1
+  fi
+  # Validated before anything is generated, pulled or started, and copied as
+  # validated: a rollback reads previous.manifest, which the record rewrites.
+  read_image_manifest "${IMAGES_MANIFEST}"
+  IMAGES_SNAPSHOT="$(mktemp)"
+  cp "${IMAGES_MANIFEST}" "${IMAGES_SNAPSHOT}"
+fi
 
 # ── Agent env file for --with-llm ──────────────────────────────────
 #
@@ -439,7 +611,10 @@ fi
 
 NEEDS_BUILD=false
 
-if [ "${AGENTS_ONLY}" = true ] || [ "${AGENTS}" = true ]; then
+# An --images deploy builds nothing: its images were built by the rehearsal.
+if [ -n "${IMAGES_MANIFEST}" ]; then
+  NEEDS_BUILD=false
+elif [ "${AGENTS_ONLY}" = true ] || [ "${AGENTS}" = true ]; then
   NEEDS_BUILD=true
 elif [ ${#SERVICES[@]} -eq 0 ] || printf '%s\n' "${SERVICES[@]}" | grep -qwE "flowtree-controller|ar-manager"; then
   NEEDS_BUILD=true
@@ -487,10 +662,6 @@ AGENT_COMPOSE="flowtree/runtime/agent/docker-compose.yml"
 # Seconds `up --wait` allows every service to become healthy, for the
 # preflight, the swap and a rollback alike.
 DEPLOY_WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-6000}"
-# The controller-stack services built from this repository. fleet-db and
-# fleet-grafana run pinned public images and are never preflighted: a second
-# Postgres on the live data directory would corrupt it.
-PREFLIGHT_SERVICES=(ar-memory ar-tracker flowtree-controller ar-manager)
 # Host paths the preflight shares read-only (or, for the model cache, as a
 # download cache only). They match the mounts in ${CONTROLLER_COMPOSE}.
 HOST_FLOWTREE_DIR="${FLOWTREE_HOST_DIR}"
@@ -706,7 +877,76 @@ EOF
 # the previous one. Always-fresh defaults are worth the few extra
 # seconds of cold build per deploy.
 
-if [ "${AGENTS_ONLY}" = false ]; then
+# transfer_manifest_images: pull every image of the manifest by its digest,
+# require each to carry exactly that digest, and only then give each the name
+# the compose project runs it under. A failed or partial transfer exits here,
+# before the preflight, with nothing running stopped or replaced: a running
+# container references its image by id, never by the name retagged here.
+transfer_manifest_images() {
+  local project index ref repo digest
+  project="$(compose_project "${CONTROLLER_COMPOSE}")"
+  echo "Transferring the rehearsed images of ${IMAGE_COMMIT}..."
+  for index in "${!IMAGE_REFS[@]}"; do
+    if ! docker pull "${IMAGE_REFS[${index}]}"; then
+      echo "ERROR: could not transfer ${IMAGE_REFS[${index}]}." >&2
+      echo "  Nothing running was stopped or replaced; the current stack is untouched." >&2
+      exit 1
+    fi
+  done
+  for index in "${!IMAGE_REFS[@]}"; do
+    ref="${IMAGE_REFS[${index}]}"
+    repo="${ref%@*}"
+    digest="$(repo_digest_of "${ref}" "${repo}")"
+    if [ "${digest}" != "${ref}" ]; then
+      echo "ERROR: the image transferred for ${IMAGE_SERVICES[${index}]} is not the digest the" >&2
+      echo "  rehearsal of ${IMAGE_COMMIT} recorded (${ref}); refusing to deploy it." >&2
+      echo "  Nothing running was stopped or replaced; the current stack is untouched." >&2
+      exit 1
+    fi
+  done
+  for index in "${!IMAGE_REFS[@]}"; do
+    docker tag "${IMAGE_REFS[${index}]}" "${project}-${IMAGE_SERVICES[${index}]}"
+  done
+}
+
+# verify_running_manifest_images: after the swap, require every service of the
+# manifest to run, from exactly the image its digest names.
+verify_running_manifest_images() {
+  local index id running expected
+  for index in "${!IMAGE_REFS[@]}"; do
+    id="$(docker compose -f "${CONTROLLER_COMPOSE}" ps -q "${IMAGE_SERVICES[${index}]}" 2>/dev/null | head -1 || true)"
+    running=""
+    if [ -n "${id}" ]; then
+      running="$(docker inspect -f '{{.Image}}' "${id}" 2>/dev/null || true)"
+    fi
+    expected="$(docker image inspect -f '{{.Id}}' "${IMAGE_REFS[${index}]}" 2>/dev/null || true)"
+    if [ -z "${running}" ] || [ "${running}" != "${expected}" ]; then
+      echo "ERROR: ${IMAGE_SERVICES[${index}]} is not running the rehearsed image ${IMAGE_REFS[${index}]}." >&2
+      return 1
+    fi
+  done
+  echo "Every controller-stack service runs the rehearsed image of ${IMAGE_COMMIT}."
+}
+
+# record_deployed_manifest: keep the manifest just deployed as current.manifest
+# and the one it replaced as previous.manifest, so a rollback to the digests
+# deployed before is one command: rebuild.sh --images=<dir>/previous.manifest.
+record_deployed_manifest() {
+  local dir="${FLOWTREE_HOST_DIR}/deploy"
+  mkdir -p "${dir}"
+  cp "${IMAGES_SNAPSHOT}" "${dir}/incoming.manifest.tmp"
+  if [ -f "${dir}/current.manifest" ] && ! cmp -s "${dir}/current.manifest" "${dir}/incoming.manifest.tmp"; then
+    mv "${dir}/current.manifest" "${dir}/previous.manifest"
+  fi
+  mv "${dir}/incoming.manifest.tmp" "${dir}/current.manifest"
+  rm -f "${IMAGES_SNAPSHOT}"
+  echo "Deployed images recorded in ${dir}/current.manifest; roll back with" \
+    "flowtree/runtime/rebuild.sh --images=${dir}/previous.manifest"
+}
+
+if [ -n "${IMAGES_MANIFEST}" ]; then
+  transfer_manifest_images
+elif [ "${AGENTS_ONLY}" = false ]; then
   # The ar-manager image records which commit its documentation corpus and
   # snapshot index were built from (the CORPUS_COMMIT build argument in
   # docker-compose.yml). The build context excludes .git/, so the commit is
@@ -857,7 +1097,9 @@ fi
 # proves it builds (the rehearsal relies on this) before anything running is
 # replaced. No agent credentials are needed: no agent runs on this daemon.
 
-if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
+# An --images deploy builds no image at all: the rehearsal of its commit built
+# this one, and each host install builds it into the daemons its Nodes use.
+if [ -z "${IMAGES_MANIFEST}" ] && { [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; }; then
   echo "Building the agent worker image (cache=${USE_CACHE})..."
   docker compose -f "${AGENT_COMPOSE}" build ${NO_CACHE_FLAG} --pull
 fi
@@ -888,7 +1130,16 @@ if [ "${AGENTS_ONLY}" = false ]; then
   CONTROLLER_SNAPSHOT="$(mktemp)"
   snapshot_running "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" ${SERVICES[@]+"${SERVICES[@]}"}
   echo "Replacing the controller stack..."
-  swap_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack" ${SERVICES[@]+"${SERVICES[@]}"}
+  if [ -n "${IMAGES_MANIFEST}" ]; then
+    swap_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack" --no-build
+    if ! verify_running_manifest_images; then
+      rollback_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack"
+      exit 1
+    fi
+    record_deployed_manifest
+  else
+    swap_stack "${CONTROLLER_COMPOSE}" "${CONTROLLER_SNAPSHOT}" "controller stack" ${SERVICES[@]+"${SERVICES[@]}"}
+  fi
   rm -f "${CONTROLLER_SNAPSHOT}"
 fi
 
