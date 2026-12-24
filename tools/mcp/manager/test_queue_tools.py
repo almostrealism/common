@@ -208,7 +208,35 @@ class TestQueuedSubmission(unittest.TestCase):
             self.assertEqual("collision", refusal["refusal"])
             self.assertNotIn("In-flight jobs:", refusal["error"])
             self.assertNotIn("Pull request #", refusal["error"])
-            self.assertIn("queue_on_branch=true", refusal["error"])
+            self.assertIn("concurrent_on_branch=true", refusal["error"])
+        self.assertIn("queue_on_branch=true", submit_preflight.collision_refusal({})["error"])
+
+    def test_label_only_collision_does_not_recommend_queueing(self):
+        """A label with no in-flight job is told to wait, since queueing it is refused."""
+        descriptor = {"jobs": [], "labels": ["ci: auto-review"],
+                      "pr": {"number": 7, "url": "https://example.invalid/pr/7"}}
+        self.assertIsNotNone(submit_preflight.queued_label_refusal(descriptor))
+        refusal = submit_preflight.collision_refusal(descriptor)
+        error = refusal["error"]
+        self.assertNotIn("queue_on_branch=true", error)
+        self.assertIn("Wait until the label clears", error)
+        self.assertIn("agent_dispatched_labels", error)
+        self.assertIn("Pull request #7 (https://example.invalid/pr/7)", error)
+        self.assertEqual(2, len(refusal["next_steps"]))
+        self.assertNotIn("queue_on_branch", refusal["next_steps"][0])
+        self.assertIn("label clears", refusal["next_steps"][0])
+        self.assertIn("concurrent_on_branch=true", refusal["next_steps"][1])
+
+    def test_jobs_with_labels_still_recommend_queueing(self):
+        """Labels beside an in-flight job keep the queue offer, which the queue accepts."""
+        descriptor = {"jobs": [{"jobId": "job-a", "state": "STARTED"}],
+                      "labels": ["ci: auto-fix"],
+                      "pr": {"number": 7, "url": "https://example.invalid/pr/7"}}
+        self.assertIsNone(submit_preflight.queued_label_refusal(descriptor))
+        refusal = submit_preflight.collision_refusal(descriptor)
+        self.assertIn("queue_on_branch=true", refusal["error"])
+        self.assertNotIn("Wait until the label clears", refusal["error"])
+        self.assertIn("queue_on_branch=true", refusal["next_steps"][0])
 
 
 class TestQueueTools(unittest.TestCase):

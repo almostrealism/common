@@ -33,6 +33,14 @@ _IMPLEMENT = re.compile(r"\bimplement(?:ing)?\b", re.IGNORECASE)
 # The plan header statuses under which implementation may be dispatched.
 _DISPATCHABLE_PLAN_STATUSES = ("approved", "in-progress")
 
+# What a caller does when an agent-dispatched PR label, with no job in flight,
+# is all that blocks a submission: the controller queue cannot wait on a label.
+_WAIT_FOR_LABEL = (
+    "Wait until the label clears (workstream_context reports the pull request's "
+    "agent_dispatched_labels) and submit then. Only if the two jobs touch disjoint "
+    "files and may run at the same time, resubmit with concurrent_on_branch=true "
+    "instead of queue_on_branch.")
+
 # The deliverable forms the controller accepts (io.flowtree.jobs.JobDeliverable).
 _DELIVERABLE = re.compile(r"(?:commit|report|commit:\S+)")
 
@@ -204,11 +212,7 @@ def queued_label_refusal(collision: Optional[dict]) -> Optional[dict]:
             f"carries agent-dispatched label(s) {', '.join(collision['labels'])}, so "
             "CI has sent an agent to this branch, but the controller has no job in "
             "flight on it for queue_on_branch to wait on: the job would start at "
-            "once, beside that agent. Wait until the label clears "
-            "(workstream_context reports the pull request's agent_dispatched_labels) "
-            "and submit then. Only if the two jobs touch disjoint files and may run "
-            "at the same time, resubmit with concurrent_on_branch=true instead of "
-            "queue_on_branch."
+            "once, beside that agent. " + _WAIT_FOR_LABEL
         ),
     }
 
@@ -217,9 +221,12 @@ def collision_refusal(descriptor: dict) -> dict:
     """Build the refusal returned when a submission would collide.
 
     It explains the collision and lists the in-flight jobs and any
-    agent-dispatched PR labels. It offers ``queue_on_branch`` first, the
-    controller-held queue that runs the job after the in-flight work;
-    ``concurrent_on_branch`` is named only as the way to run beside it.
+    agent-dispatched PR labels. When jobs are in flight it offers
+    ``queue_on_branch`` first, the controller-held queue that runs the job after
+    them. When only a label collides there is nothing for that queue to wait on
+    (:func:`queued_label_refusal` refuses it), so the caller is told to wait for
+    the label to clear instead. ``concurrent_on_branch`` is named only as the
+    way to run beside the other work.
 
     Args:
         descriptor: The descriptor from the collision guard
@@ -252,23 +259,30 @@ def collision_refusal(descriptor: dict) -> dict:
             f"agent-dispatched label(s): {', '.join(labels)}. This means CI "
             "already sent an agent to work this branch.")
     lines.append("")
-    # TODO(review): a label-only collision (no jobs) still recommends queue_on_branch, which queued_label_refusal refuses.
-    lines.append(
-        "To run the new work after the in-flight work, resubmit with "
-        "queue_on_branch=true: the controller queues it behind that work and "
-        "starts it when the branch is free (add run_if_ahead_fails=true to start "
-        "it even if the job ahead fails). Otherwise wait until that job has "
-        "finished (workstream_get_job reports a terminal status) and submit "
-        "then. A LOST job blocks too: the controller "
-        "can still dispatch it to a worker or re-dispatch it on restart. Only if "
-        "the two jobs touch disjoint files and may run at the same time, "
-        "resubmit with concurrent_on_branch=true.")
+    if labels and not jobs:
+        lines.append(
+            "The controller has no job in flight on this branch, so queue_on_branch "
+            "has nothing to wait on and would be refused. " + _WAIT_FOR_LABEL)
+        first_step = ("Wait until the pull request's agent-dispatched label clears, "
+                      "then submit again.")
+    else:
+        lines.append(
+            "To run the new work after the in-flight work, resubmit with "
+            "queue_on_branch=true: the controller queues it behind that work and "
+            "starts it when the branch is free (add run_if_ahead_fails=true to start "
+            "it even if the job ahead fails). Otherwise wait until that job has "
+            "finished (workstream_get_job reports a terminal status) and submit "
+            "then. A LOST job blocks too: the controller "
+            "can still dispatch it to a worker or re-dispatch it on restart. Only if "
+            "the two jobs touch disjoint files and may run at the same time, "
+            "resubmit with concurrent_on_branch=true.")
+        first_step = "Resubmit with queue_on_branch=true to run after the in-flight work."
     return {
         "ok": False,
         "refusal": "collision",
         "error": "\n".join(lines),
         "next_steps": [
-            "Resubmit with queue_on_branch=true to run after the in-flight work.",
+            first_step,
             "Only if the jobs may run at the same time on this branch, resubmit "
             "with concurrent_on_branch=true.",
         ],
