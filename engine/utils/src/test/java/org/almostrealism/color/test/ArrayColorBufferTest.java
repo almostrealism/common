@@ -18,6 +18,7 @@ package org.almostrealism.color.test;
 
 import org.almostrealism.color.RGB;
 import org.almostrealism.color.buffer.ArrayColorBuffer;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -29,8 +30,14 @@ import org.junit.Test;
  * to the neighbour's centre.
  */
 public class ArrayColorBufferTest extends TestSuiteBase {
-	/** The tolerance for comparing colour channels. */
-	private static final double TOLERANCE = 1e-9;
+	/**
+	 * The tolerance for comparing colour channels. {@link RGB} channels are stored at the
+	 * hardware precision, so under FP32 each channel of the weighted average carries rounding
+	 * in the last place; the tolerance is never tighter than the strict machine epsilon of
+	 * that precision.
+	 */
+	private static final double TOLERANCE =
+			Math.max(1e-9, Hardware.getLocalHardware().getPrecision().epsilon(true));
 
 	/**
 	 * Returns a buffer of the given size with every cell set to the same colour.
