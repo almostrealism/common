@@ -156,8 +156,8 @@ public class BatchedNoteGatherTest extends TestSuiteBase implements TemporalFeat
 
 		PackedCollection mergedColl = new PackedCollection(TARGET_LENGTH);
 		for (int l = 0; l < LAYERS; l++) {
-			PackedCollection resampled = renderer.buildResampleProducer(in.getSources()[l],
-							in.getScalar(BatchedNoteInputs.ratioIndex(l)))
+			PackedCollection resampled = renderer.getSignalChain().resample(in.getSources()[l],
+							c(in.getScalar(BatchedNoteInputs.ratioIndex(l))))
 					.get().evaluate();
 			ParameterizedLayerEnvelope.Filter lf =
 					(ParameterizedLayerEnvelope.Filter) ((PatternNoteLayer) inner.getLayers().get(l)).getFilter();

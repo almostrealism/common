@@ -28,6 +28,7 @@ import org.almostrealism.audio.tone.PitchSystem;
 import org.almostrealism.audio.tone.Scale;
 import org.almostrealism.audio.tone.ScaleShape;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.studio.persistence.AudioLayerPitch;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.time.Frequency;
 import org.almostrealism.util.TestSuiteBase;
@@ -87,6 +88,11 @@ public class KeyPitchSystemGeneralityTest extends TestSuiteBase {
 		@Override
 		public QuarterTone next() {
 			return new QuarterTone(position + 1);
+		}
+
+		@Override
+		public PitchSystem<QuarterTone> system() {
+			return QuarterToneSystem.INSTANCE;
 		}
 	}
 
@@ -195,6 +201,27 @@ public class KeyPitchSystemGeneralityTest extends TestSuiteBase {
 		// The Java mapping resolves the tonic and scale within the fixture system.
 		Assert.assertEquals(2 * 24 + 17, key.tonicKeyPosition(2).position());
 		Assert.assertEquals(7, key.scale(0).length());
+	}
+
+	/**
+	 * A captured pitch of a registered non-Western system is written and read back through
+	 * {@link AudioLayerPitch} without any change to persistence: the write half derives the
+	 * system's number from the position itself, as the read half resolves it through the
+	 * {@link PitchSystem} registry.
+	 */
+	@Test(timeout = 10000)
+	public void quarterTonePositionRoundTripsThroughCapturedPitch() throws InvalidProtocolBufferException {
+		QuarterTone position = QuarterToneSystem.INSTANCE.keyPosition(53);
+
+		Audio.KeyPositionData data = AudioLayerPitch.toKeyPositionData(position);
+		Assert.assertEquals(QUARTER_TONE_NUMBER, data.getSystemValue());
+		Assert.assertEquals(53, data.getPosition());
+
+		KeyPosition<?> decoded = AudioLayerPitch.fromKeyPositionData(
+				Audio.KeyPositionData.parseFrom(data.toByteArray()));
+		Assert.assertNotNull("A registered system's captured pitch was not read back", decoded);
+		Assert.assertSame(QuarterToneSystem.INSTANCE, decoded.system());
+		Assert.assertEquals(53, decoded.position());
 	}
 
 	/**

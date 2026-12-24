@@ -126,7 +126,7 @@ public class BatchedSssChainTest extends TestSuiteBase
 			CollectionProducer merged = null;
 			for (int l = 0; l < LAYERS; l++) {
 				PackedCollection resampled =
-						renderer.buildResampleProducer(sourceByLayerNote[l][n],
+						renderer.getSignalChain().resample(sourceByLayerNote[l][n],
 								cp(w.ratios[l].get(n, shape(1))))
 								.get().evaluate();
 				CollectionProducer layer = cp(resampled)

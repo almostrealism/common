@@ -423,6 +423,17 @@ public enum WesternChromatic implements KeyPosition<WesternChromatic> {
 		return scale().valueAt(position() + 1);
 	}
 
+	/**
+	 * Returns the {@link WesternChromaticSystem}, the pitch system every Western chromatic key
+	 * belongs to.
+	 *
+	 * @return {@link WesternChromaticSystem#INSTANCE}
+	 */
+	@Override
+	public PitchSystem<WesternChromatic> system() {
+		return WesternChromaticSystem.INSTANCE;
+	}
+
 	/** Returns the standard Western chromatic scale. */
 	public static Scale<WesternChromatic> scale() {
 		return new Scale<>() {

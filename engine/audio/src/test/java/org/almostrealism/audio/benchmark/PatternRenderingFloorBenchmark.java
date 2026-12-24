@@ -144,12 +144,12 @@ public class PatternRenderingFloorBenchmark extends PatternRenderingFloorBenchma
 	 * Builds the per-note linear-resample producer that maps a {@code [SOURCE_SIZE]}
 	 * source array onto a {@code [NOTE_SIZE]} output via fractional-position lerp.
 	 *
-	 * <p>Delegates to {@link org.almostrealism.audio.BatchedPatternRenderer#buildResampleProducer}
+	 * <p>Delegates to {@link org.almostrealism.audio.BatchedSignalChainFactory#resample(PackedCollection, io.almostrealism.relation.Producer)}
 	 * so the benchmark and production code share a single implementation. Returns the
 	 * producer un-compiled so callers can chain additional kernels onto it.</p>
 	 */
 	private CollectionProducer buildResampleProducer(PackedCollection source) {
-		return SINGLE_NOTE_RENDERER.buildResampleProducer(source, RESAMPLE_RATIO);
+		return SINGLE_NOTE_RENDERER.getSignalChain().resample(source, c(RESAMPLE_RATIO));
 	}
 
 	/**

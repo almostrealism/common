@@ -167,11 +167,13 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 
 	/**
 	 * Layer merge: resamples each source layer by its per-note ratio, multiplies it by its
-	 * per-layer envelope and sums the layers.
+	 * per-layer envelope when one is given, and sums the layers. The percussion chain, which has
+	 * no per-layer envelope, passes {@code null} envelopes.
 	 *
 	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
 	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
-	 * @param layerEnvelopes  per-layer per-note per-sample envelopes, each shape {@code [n, targetLength]}
+	 * @param layerEnvelopes  per-layer per-note per-sample envelopes, each shape {@code [n, targetLength]},
+	 *                        or {@code null} to sum the resampled layers without an envelope
 	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
 	 * @param sourceOffsets   per-layer per-note raw frame at the start of each source row, each
 	 *                        shape {@code [n]}, or {@code null} when every row starts at frame 0
@@ -191,8 +193,10 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 		CollectionProducer merged = null;
 		for (int i = 0; i < sources.length; i++) {
 			CollectionProducer layer = resample(sources[i], ratios[i], samplingOffsets,
-					sourceOffsets == null ? null : sourceOffsets[i])
-					.multiply(layerEnvelopes[i].reshape(shape(totalSamples)));
+					sourceOffsets == null ? null : sourceOffsets[i]);
+			if (layerEnvelopes != null) {
+				layer = layer.multiply(layerEnvelopes[i].reshape(shape(totalSamples)));
+			}
 			merged = (merged == null) ? layer : merged.add(layer);
 		}
 
@@ -296,7 +300,8 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 * Offset-aware scatter-add over an uncompiled {@code flatRows} producer (flat shape
 	 * {@code [noteCount * rowLength]}): places each note's row into a {@code [windowWidth]}
 	 * output at the note's destination offset, summing overlaps, so it can be fused directly
-	 * onto an upstream chain and compiled as a single kernel.
+	 * onto an upstream chain and compiled as a single kernel. This is the batched form of the
+	 * per-note ranged accumulate {@code PatternFeatures.sumToDestination} performs.
 	 *
 	 * <p>For output frame {@code f} and note {@code n}, the contribution is
 	 * {@code rows[n, f - destOffsets[n]]} when {@code 0 <= f - destOffsets[n] < rowLength}, and

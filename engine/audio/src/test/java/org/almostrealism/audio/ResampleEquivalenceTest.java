@@ -30,7 +30,7 @@ import java.util.Random;
 
 /**
  * Verifies that the batched kernel's resample
- * ({@link BatchedPatternRenderer#buildResampleProducer}) matches the production
+ * ({@link BatchedSignalChainFactory#resample(PackedCollection, io.almostrealism.relation.Producer)}) matches the production
  * note-audio resample ({@code WaveDataProvider.getChannelData(channel, rate)},
  * the interpolation used by {@code NoteAudioProvider}) for the same source and
  * pitch ratio. This is the linchpin for batched-vs-per-note acoustic
@@ -109,7 +109,7 @@ public class ResampleEquivalenceTest extends TestSuiteBase implements TemporalFe
 
 		NoteAudioProvider provider = NoteAudioProvider.create(() -> source, WesternChromatic.C1);
 		PackedCollection reference = provider.getProvider().getChannelData(0, ratio);
-		PackedCollection batched = renderer.buildResampleProducer(source, ratio).get().evaluate();
+		PackedCollection batched = renderer.getSignalChain().resample(source, c(ratio)).get().evaluate();
 
 		int n = Math.min(TARGET_LENGTH, reference.getMemLength());
 		double sumSqDiff = 0.0;

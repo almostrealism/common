@@ -110,7 +110,7 @@ public class BatchedSssPlaybackTest extends BatchedSssTestBase {
 				// The reference resamples note by note with a host scalar while the
 				// batched path reads the collection, so it takes the ratio from there.
 				PackedCollection resampled =
-						renderer.buildResampleProducer(sourceByLayerNote[l][n],
+						renderer.getSignalChain().resample(sourceByLayerNote[l][n],
 										cp(ratios[l].get(n, shape(1))))
 								.get().evaluate();
 				CollectionProducer shaped =

@@ -126,7 +126,7 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 		for (int n = 0; n < N; n++) {
 			// Resample source[n] to [TARGET_LENGTH] using note n's ratio.
 			PackedCollection resampled =
-					renderer.buildResampleProducer(sources[n], ratioValues[n])
+					renderer.getSignalChain().resample(sources[n], c(ratioValues[n]))
 							.get().evaluate();
 
 			// Row n of filterCutoffs, as a view rather than a copy back through the host.

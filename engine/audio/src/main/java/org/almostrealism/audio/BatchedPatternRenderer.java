@@ -21,7 +21,6 @@ import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
-import io.almostrealism.relation.Producer;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.audio.filter.MultiOrderFilterEnvelopeProcessor;
 import org.almostrealism.collect.CollectionFeatures;
@@ -69,10 +68,6 @@ import java.util.List;
  * <p>This class owns the dispatches, their bound buffers and the window they write. The
  * producers for each chain stage come from a {@link BatchedSignalChainFactory} of the same shape,
  * and the envelope curves from its {@link BatchedEnvelopeCurveFactory}.</p>
- *
- * <p>Resample algorithm is identical to
- * {@code PatternRenderingFloorBenchmark.buildResampleProducer} and
- * {@code buildBatchedResampleVolume}, lifted verbatim into production code.</p>
  *
  * @see org.almostrealism.audio.filter.AudioProcessingUtils
  */
@@ -832,55 +827,15 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	public CollectionProducer buildBatchedPercussionChainPlaced(PackedCollection[] sources,
 			PackedCollection[] ratios, PackedCollection[] volumeAdsr, PackedCollection destOffsets,
 			PackedCollection samplingOffsets, PackedCollection[] sourceOffsets, int windowWidth) {
-		if (sources.length == 0) throw new IllegalArgumentException("At least one source layer is required");
 		int totalSamples = n * targetLength;
-		CollectionProducer merged = null;
-		for (int i = 0; i < sources.length; i++) {
-			CollectionProducer layer = chain.resample(sources[i], ratios[i], samplingOffsets,
-					sourceOffsets == null ? null : sourceOffsets[i]);
-			merged = (merged == null) ? layer : merged.add(layer);
-		}
-		CollectionProducer voiced = merged;
+		CollectionProducer voiced = chain.merged(sources, ratios, null, samplingOffsets, sourceOffsets)
+				.reshape(shape(totalSamples));
 		if (volumeAdsr != null) {
 			CollectionProducer volumeEnv2D =
 					chain.getEnvelopeCurves().volumeEnvelopeCurve(volumeAdsr, samplingOffsets);
-			voiced = merged.multiply(volumeEnv2D.reshape(shape(totalSamples)));
+			voiced = voiced.multiply(volumeEnv2D.reshape(shape(totalSamples)));
 		}
-		return chain.scatterAdd(voiced.reshape(shape(n * targetLength)), destOffsets, n, targetLength, windowWidth);
-	}
-
-	/**
-	 * Builds a per-note linear-resample producer that maps a
-	 * {@code [sourceLength]} source to {@code [targetLength]} via
-	 * fractional-position lerp.
-	 *
-	 * <p>This is the single-note form used for per-note reference comparisons
-	 * and as a building block. The algorithm is identical to
-	 * {@code PatternRenderingFloorBenchmark.buildResampleProducer}.</p>
-	 *
-	 * @param source source audio buffer of length {@code sourceLength}
-	 * @param ratio  resample ratio — reads source at {@code sample × ratio}
-	 * @return an uncompiled {@link CollectionProducer} of shape
-	 *         {@code [targetLength]}
-	 */
-	public CollectionProducer buildResampleProducer(PackedCollection source, double ratio) {
-		return buildResampleProducer(source, c(ratio));
-	}
-
-	/**
-	 * Resamples one note's source at the given ratio, the ratio supplied as a producer.
-	 *
-	 * <p>This is the form to reach for when the ratio is already held in a collection —
-	 * one note's entry in a per-note ratio buffer, say. Reading it out as a {@code double}
-	 * to call the other form only has it wrapped straight back up here.</p>
-	 *
-	 * @param source source audio buffer of length {@code sourceLength}
-	 * @param ratio  resample ratio — reads source at {@code sample × ratio}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [targetLength]}
-	 */
-	public CollectionProducer buildResampleProducer(PackedCollection source,
-												   Producer<PackedCollection> ratio) {
-		return chain.resample(source, ratio);
+		return chain.scatterAdd(voiced, destOffsets, n, targetLength, windowWidth);
 	}
 
 	/**
@@ -962,7 +917,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * placement: identical to {@link #buildBatchedSssChain} through the
 	 * volume-envelope stage, but the per-note {@code [targetLength]} voiced rows
 	 * are scattered into a {@code [windowWidth]} output at their per-note
-	 * destination offsets (the same mechanism as {@link #buildScatterAdd})
+	 * destination offsets (the {@link BatchedSignalChainFactory#scatterAdd} mechanism)
 	 * instead of being summed in alignment. This is the full real-time pattern
 	 * render form: one fused kernel from three source layers to a placed, summed
 	 * output window. No intermediate buffer is materialized between the chain and
@@ -1100,46 +1055,5 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 				chain.getEnvelopeCurves().volumeEnvelopeCurve(volumeAdsr, samplingOffsets), samplingOffsets, sourceOffsets);
 		return chain.scatterAdd(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
-	}
-
-	/**
-	 * Builds an offset-aware scatter-add that places each note's
-	 * {@code [rowLength]} row into a {@code [windowWidth]} output buffer at the
-	 * note's per-note destination offset, summing overlaps into one window.
-	 *
-	 * <p>This is the batched form of the per-note ranged accumulate performed
-	 * today by {@code PatternFeatures.sumToDestination}
-	 * ({@code dest.range(shape, destOffset) += audio.range(shape, sourceOffset)}).
-	 * It <em>generalizes</em> the aligned reduction at the tail of
-	 * {@link #buildBatchedChain}: when every destination offset is {@code 0} and
-	 * {@code rowLength == windowWidth}, this produces the same result as
-	 * {@code permute([N, W]) → traverse(1).sum()}.</p>
-	 *
-	 * <p>For output frame {@code f} and note {@code n}, the contribution is
-	 * {@code rows[n, f - destOffsets[n]]} when
-	 * {@code 0 <= f - destOffsets[n] < rowLength}, and {@code 0} otherwise. A row
-	 * whose placement runs past {@code windowWidth} is truncated — that audio
-	 * belongs to a later window and is supplied on the next tick via the note's
-	 * advancing sampling offset.</p>
-	 *
-	 * <p>The returned producer is uncompiled; no {@code evaluate()} occurs here.
-	 * The index split uses {@code divide} (not multiply-by-reciprocal) so the
-	 * integer {@code floor} is exact for any {@code windowWidth}.</p>
-	 *
-	 * @param rows        per-note rows packed row-by-row, shape
-	 *                    {@code [noteCount, rowLength]}
-	 * @param destOffsets per-note destination offsets in frames, shape
-	 *                    {@code [noteCount]}
-	 * @param noteCount   number of notes (rows)
-	 * @param rowLength   samples per note row
-	 * @param windowWidth width of the output window in frames
-	 * @return an uncompiled {@link CollectionProducer} of shape
-	 *         {@code [windowWidth]}
-	 */
-	public CollectionProducer buildScatterAdd(PackedCollection rows,
-											  PackedCollection destOffsets,
-											  int noteCount, int rowLength, int windowWidth) {
-		return chain.scatterAdd(cp(rows).reshape(shape(noteCount * rowLength)),
-				destOffsets, noteCount, rowLength, windowWidth);
 	}
 }
