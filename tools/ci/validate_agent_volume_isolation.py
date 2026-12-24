@@ -210,8 +210,11 @@ class Volume:
 def resolve_env(value: str) -> str:
     """Substitute compose variable interpolation in *value*.
 
-    A variable with a default uses that default, and ``${VAR+alt}`` uses
-    ``alt`` when the variable is set. ``$$`` is a literal ``$``. A variable
+    Defaults follow compose: ``${VAR-default}`` uses the default only when
+    the variable is unset, ``${VAR:-default}`` also when it is empty, and
+    ``${VAR+alt}`` uses ``alt`` when the variable is set. The environment the
+    validator runs in stands for the deploy environment, as it does for a
+    variable with no default. ``$$`` is a literal ``$``. A variable
     with no default, braced or not, takes its value from the environment;
     when it is unset it is replaced by a stable placeholder unique to the
     variable name (``<<VAR>>``) so that two services referencing the same
@@ -226,9 +229,8 @@ def resolve_env(value: str) -> str:
         op, arg = match.group("op"), match.group("arg")
         env = os.environ.get(name)
         is_set = env is not None and (env != "" or not (op or "").startswith(":"))
-        # TODO(review): ${VAR-default} ignores a set VAR; decide whether a deploy-time value must be assumed unknown.
         if op is not None and op.endswith("-"):
-            return arg
+            return env if is_set else arg
         if op is not None and op.endswith("+"):
             return arg if is_set else ""
         if env is not None and env != "":

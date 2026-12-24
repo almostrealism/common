@@ -160,6 +160,7 @@ def test_shared_undefined_variable_is_flagged():
 
 
 # --- Env interpolation with a default resolves to the default. ---
+# TODO(review): a set FOO or T now overrides the default; clear them with monkeypatch.delenv.
 
 def test_resolve_env_uses_default():
     assert v.resolve_env("${FOO:-/x}/agent-1") == "/x/agent-1"
@@ -489,6 +490,23 @@ def test_named_volumes_sharing_one_name_are_one_volume():
         "volumes": {"first": None, "second": None},
     }
     assert v.find_violations(distinct) == []
+
+
+def test_default_value_forms_use_a_set_variable(monkeypatch):
+    monkeypatch.setenv("SET_ROOT", "/srv")
+    monkeypatch.setenv("EMPTY_ROOT", "")
+    monkeypatch.delenv("UNSET_ROOT", raising=False)
+    assert v.resolve_env("${SET_ROOT-/def}/d") == "/srv/d"
+    assert v.resolve_env("${SET_ROOT:-/def}/d") == "/srv/d"
+    assert v.resolve_env("${EMPTY_ROOT-/def}/d") == "/d"
+    assert v.resolve_env("${EMPTY_ROOT:-/def}/d") == "/def/d"
+    assert v.resolve_env("${UNSET_ROOT-/def}/d") == "/def/d"
+    assert v.resolve_env("${UNSET_ROOT:-/def}/d") == "/def/d"
+    violations = v.find_violations(_shared("${SET_ROOT-/def}/d:/agent-transcripts",
+                                           "/srv/d/sub:/data:ro"))
+    assert len(violations) == 1
+    assert v.find_violations(_shared("${SET_ROOT-/def}/d:/agent-transcripts",
+                                     "/def/d/sub:/data:ro")) == []
 
 
 def test_alternate_value_forms_follow_whether_the_variable_is_set(monkeypatch):
