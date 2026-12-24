@@ -16,18 +16,22 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.AtomicAccumulation;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.InstructionSet;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.Precision;
+import io.almostrealism.code.Termination;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.scope.Cases;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
+import io.almostrealism.scope.Variable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.jvm.JVMMemoryProvider;
@@ -39,6 +43,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 
 /**
@@ -183,14 +188,7 @@ public class JavaComputeContextTest extends TestSuiteBase {
 
 			PackedCollection destination = new PackedCollection(2);
 			PackedCollection view = new PackedCollection(5).range(shape(2), 3);
-			List<ArrayVariable<? extends Object>> arguments = scope.getArgumentVariables();
-			Object[] values = arguments.stream()
-					.map(a -> a.getName().equals("out") ? destination : view)
-					.toArray();
-			Assert.assertEquals(2, values.length);
-
-			InstructionSet instructions = Hardware.getLocalHardware().getComputeContext().deliver(scope);
-			instructions.get(scope.getName(), values.length).accept(values, null).waitFor();
+			run(scope, Map.of("out", destination, "x", view));
 			return destination.toArray();
 		});
 
@@ -222,18 +220,160 @@ public class JavaComputeContextTest extends TestSuiteBase {
 			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(1)), floored.toDouble()));
 
 			PackedCollection destination = new PackedCollection(2);
-			PackedCollection input = pack(1, 2, 3, 4, 5);
-			Object[] values = scope.getArgumentVariables().stream()
-					.map(a -> a.getName().equals("out") ? destination : input)
-					.toArray();
-			Assert.assertEquals(2, values.length);
-
-			InstructionSet instructions = Hardware.getLocalHardware().getComputeContext().deliver(scope);
-			instructions.get(scope.getName(), values.length).accept(values, null).waitFor();
+			run(scope, Map.of("out", destination, "x", pack(1, 2, 3, 4, 5)));
 			return destination.toArray();
 		});
 
 		assertValues(new double[] { 2, 1 }, result);
+	}
+
+	/**
+	 * {@link Cases} runs the first branch whose condition holds, and the branch beyond the last
+	 * condition when none holds: the sign of [5], [-2] and [0] is written as 1, -1 and 0. Each
+	 * destination starts at 9, so a value of 9 would mean no branch ran.
+	 */
+	@Test(timeout = 60000)
+	public void casesRunTheFirstBranchWhoseConditionHolds() {
+		double[] result = java(() -> new double[] { sign(5), sign(-2), sign(0) });
+		assertValues(new double[] { 1, -1, 0 }, result);
+	}
+
+	/**
+	 * A {@link Termination} ends the kernel: the assignment before it is made and the one after
+	 * it is not, so a destination of [0, 0] becomes [1, 0].
+	 */
+	@Test(timeout = 60000)
+	public void terminationSkipsTheRemainingStatements() {
+		double[] result = java(() -> {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(2));
+
+			Scope<Void> scope = new Scope<>("terminated");
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), e(1.0)));
+			scope.getStatements().add(new Termination());
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(1)), e(2.0)));
+
+			PackedCollection destination = new PackedCollection(2);
+			run(scope, Map.of("out", destination));
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 1, 0 }, result);
+	}
+
+	/**
+	 * A local array declared in the kernel holds values for the child scope that uses it, as the
+	 * body of a loop uses the arrays its scope declares, and an {@link AtomicAccumulation} adds
+	 * to an array element rather than replacing it: with x = [2, 3] copied into a local array and
+	 * both elements accumulated into a destination that starts at 10, the destination is 15.
+	 */
+	@Test(timeout = 60000)
+	public void localArrayAccumulatesIntoTheDestination() {
+		double[] result = java(() -> {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(1));
+			ArrayVariable<Double> x = new ArrayVariable<>(Double.class, "x", e(2));
+
+			Scope<Void> scope = new Scope<>("accumulate");
+			ArrayVariable<Double> local = (ArrayVariable<Double>) scope.declareArray("local", e(2));
+
+			Scope<Void> body = new Scope<>("accumulateBody");
+			body.getStatements().add(new ExpressionAssignment<>(local.reference(e(0)), x.reference(e(0))));
+			body.getStatements().add(new ExpressionAssignment<>(local.reference(e(1)), x.reference(e(1))));
+			body.getStatements().add(new AtomicAccumulation<>(out.reference(e(0)), local.reference(e(0))));
+			body.getStatements().add(new AtomicAccumulation<>(out.reference(e(0)), local.reference(e(1))));
+			scope.add(body);
+
+			PackedCollection destination = pack(10.0);
+			run(scope, Map.of("out", destination, "x", pack(2, 3)));
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 15 }, result);
+	}
+
+	/**
+	 * A call to another scope passes each array by reference and each other argument by value,
+	 * converted to the type of the parameter: the callee writes {@code x[0] * factor} into
+	 * {@code out[0]}, so calling it with x = [4] and the integer 3 leaves [12] in the caller's
+	 * destination.
+	 */
+	@Test(timeout = 60000)
+	public void callPassesArraysAndValuesToTheCallee() {
+		double[] result = java(() -> {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(1));
+			ArrayVariable<Double> x = new ArrayVariable<>(Double.class, "x", e(1));
+
+			Scope<Void> callee = new Scope<>("scaled");
+			callee.getParameters().add(new Variable<>("factor", Double.class));
+			Expression<Double> factor = new StaticReference<>(Double.class, "factor");
+			Expression<Double> scaled = (Expression<Double>) x.reference(e(0)).multiply(factor);
+			callee.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), scaled));
+
+			Scope<Void> caller = new Scope<>("caller");
+			caller.getRequiredScopes().add(callee);
+			caller.getMethods().add(callee.call(e(3)));
+
+			PackedCollection destination = new PackedCollection(1);
+			run(caller, Map.of("out", destination, "x", pack(4.0)));
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 12 }, result);
+	}
+
+	/**
+	 * Delivers a scope that tests the sign of a single value with {@link Cases}, and runs it.
+	 *
+	 * @param value the value
+	 * @return 1 for a positive value, -1 for a negative value and 0 for zero
+	 */
+	protected double sign(double value) {
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(1));
+		ArrayVariable<Double> x = new ArrayVariable<>(Double.class, "x", e(1));
+
+		Cases<Void> cases = new Cases<>("signCases");
+		cases.addCase(x.reference(e(0)).greaterThan(e(0.0)), branch("positive", out, 1.0), null);
+		cases.addCase(x.reference(e(0)).lessThan(e(0.0)), branch("negative", out, -1.0), null);
+		cases.addCase(null, branch("zero", out, 0.0), null);
+
+		Scope<Void> scope = new Scope<>("sign");
+		scope.add(cases);
+
+		PackedCollection destination = pack(9.0);
+		run(scope, Map.of("out", destination, "x", pack(value)));
+		return destination.toDouble(0);
+	}
+
+	/**
+	 * Returns a scope that writes a constant into the first element of an array.
+	 *
+	 * @param name  the name of the scope
+	 * @param out   the array
+	 * @param value the constant
+	 * @return the scope
+	 */
+	protected Scope<Void> branch(String name, ArrayVariable<Double> out, double value) {
+		Scope<Void> scope = new Scope<>(name);
+		scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), e(value)));
+		return scope;
+	}
+
+	/**
+	 * Delivers a hand-built scope to the current compute context and runs it once, binding each
+	 * of its arguments to the collection given for that argument's name.
+	 *
+	 * @param scope    the scope
+	 * @param bindings the collection for each argument, by name
+	 */
+	protected void run(Scope<?> scope, Map<String, PackedCollection> bindings) {
+		List<ArrayVariable<? extends Object>> arguments = scope.getArgumentVariables();
+		Object[] values = arguments.stream().map(a -> bindings.get(a.getName())).toArray();
+		Assert.assertEquals("arguments of " + scope.getName(), bindings.size(), values.length);
+		for (int i = 0; i < values.length; i++) {
+			Assert.assertNotNull("binding for " + arguments.get(i).getName(), values[i]);
+		}
+
+		InstructionSet instructions = Hardware.getLocalHardware().getComputeContext().deliver(scope);
+		instructions.get(scope.getName(), values.length).accept(values, null).waitFor();
 	}
 
 	/**
