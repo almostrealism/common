@@ -55,6 +55,7 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
      into every worker.
    - `WorkerProcessNode` and `DockerNode` depend on coding-agent job classes.
    - The platform's documentation describes the controller as the centre of FlowTree.
+
    None of these breaks the platform when no controller exists. All of them are the
    ground on which the next platform-to-controller dependency would be built.
 4. **One open pull request adds real dependencies of the platform on the controller:**
@@ -63,6 +64,7 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
      forever while the controller is unreachable;
    - a `getWorkstreamUrl()` "controller URL" is added to the base `Job` interface;
    - peer status carries a `claims` flag.
+
    After the audit, #1466 was reworked in answer to the owner's review (A3 "#1466 since
    the audit"). `Job.getWorkstreamUrl()` is gone, and the HTTP claim moved into
    `jobs/StartClaim`, called from `GitManagedJob`. The platform keeps a generic
@@ -78,6 +80,7 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
    - In headless Servers no peer status is ever sent, because the periodic send requires
      the interactive `Client` singleton.
    - In my run, one worker ran 7 of 8 jobs while the other sat idle for 20 seconds (A6).
+
    The fix belongs in the platform and involves no controller.
 6. **The plan** (Part B):
    - Split the controller into a new module `ar-flowtree-controller` that depends on the
@@ -238,6 +241,7 @@ differs between `780e9597e0` and it, so this section still holds there.
   - #1445 added `jobs/FileStagingConfig.isStructureBranch`, the `structure/` exemption
     in `jobs/MavenDependencyProtectionRule.java:50`, and the pom-structure lock (B1
     step 2).
+
   None of them adds a platform-to-controller edge.
 - **Class counts in A1 are higher.** Excluding `package-info`: `controller` 36 (A1: 32),
   `api` 46 (41), `slack` 14, `workstream` 17 (16), `channel` 8, `submission` 6 (5),
@@ -503,7 +507,22 @@ A recheck for the fourteenth review pass (2026-12-24, after the merge of `738b3e
 #1516, #1517 and #1518, opened later, change nothing under `flowtree/`, and #1515 still
 changes nothing there. The head of #1466 **has** changed; see "#1466 since the audit"
 below. Only the 30 newest open pull requests could be listed, so the rows older than
-#1483 were not rechecked.
+#1483 were not rechecked then.
+
+A later recheck the same day looked up every remaining row by its branch and diffed each
+head against master:
+- All ten rows not marked merged in A0 are still open, and no other FlowTree pull request
+  was found.
+- Three of them have grown past the table's description:
+  - #1478 also changes the job-side `jobs/DeduplicationSpawner` (its audit follow-up is
+    queued behind the calling job);
+  - #1457 also changes the job-side `jobs/PullRequestDetector`, and controller classes in
+    `submission`, `workstream` and `controller`;
+  - #1456 also changes `base/JsonFieldExtractor`, and no longer changes main code in
+    `submission`.
+- None of the additions is in the platform, and the job-side ones add no import of a
+  controller package, so the "None" entries stand. The B1 table "Open pull requests at each step" and B4 describe the
+  current heads.
 
 ### #1466 in detail
 
@@ -554,10 +573,10 @@ does make sense". The thread is unresolved. Every Copilot review was "unable to 
 
 The description and table above are the audit's reading of the head as it was then. The
 head was reworked later. Read from `origin/ci/fleet-deploy-agent-runner` at the
-fourteenth review pass, it has 14 commits and changes 66 files, +4196/−491. The newest
-commit, "Let a job claim its own start instead of exposing a controller URL", answers the
-owner's review thread (the agent's reply in that thread describes it; the thread is still
-unresolved):
+fourteenth review pass, it had 14 commits and changed 66 files, +4196/−491. The commit "Let
+a job claim its own start instead of exposing a controller URL" answers the owner's review
+thread (the agent's reply in that thread describes it; the thread was still unresolved at
+that pass):
 - `Job.getWorkstreamUrl()` is removed from `ar-flowtreeapi`'s `Job`. In its place `Job`
   has `default StartVerdict claimStart(String worker)`, which returns `GRANTED`, and the
   new enum `io.flowtree.job.StartVerdict` (`GRANTED`, `REFUSED`, `RETRY`).
@@ -569,6 +588,11 @@ unresolved):
   worker's slot. Its javadoc still says "The controller grants a repeated claim".
 - `JobDispatchHandler` and `controller/JobStartDecisions` import `jobs.StartClaim`
   (no longer `JobStatsStore`).
+
+It has since gained a merge of master and one commit, "Test a status report's startable slot
+count directly" (16 commits, 68 files, +4296/−506). That commit tidies `JobCustody`, makes
+`withdraw(taskId)` a `Node` method that `NodeGroup` overrides, and records a claimed job's
+staged trigger reason. Nothing in the lists above or below changes.
 
 What this changes in the classification table:
 - **Gone from the platform:** `node/StartClaim.java`, its `HttpURLConnection` and
@@ -687,12 +711,14 @@ may use the platform (it embeds a Server); the platform may not use the controll
   - a busy Node that can give a waiting job back to an idle peer;
   - withdrawal by task id;
   - a Node that reports which jobs it holds, if the owner wants that (B5 question 3).
+
   Every consumer, including a desktop application embedding a Node, benefits from these.
 - **Controller-specific:**
   - "this job was accepted by me and is lost";
   - "this job may be re-offered";
   - "only one attempt may start";
   - statistics, Slack threads, remediation.
+
   These live in the controller module or in `CodingAgentJob`. Things that must happen
   before a job runs (dispatch, custody, loss detection) are either general platform
   mechanics with no controller in them, or controller reasoning over its own embedded
@@ -1407,10 +1433,10 @@ acting.
 | #1466 | `Job.java`, new `job/StartVerdict`, `Server`, `msg/*`, `node/*` (incl. `JobCustody`, `RelayDispatch`, `NodeJobQueue`, `NodePeers`), `api/*`, `controller/*`, `jobs/GitManagedJob`, new `jobs/StartClaim`, `McpConfigBuilder` | Conflicts with move (a): it edits `node/JobCustody.java`. At the audit its `node/StartClaim` and `Job.getWorkstreamUrl()` would have failed `PlatformIndependenceTest` by design; the reworked head has neither (A3 "#1466 since the audit"), and its `claims` flag and `Job.claimStart` hook are not caught by any check, only by review. B4: close and rework, subject to B5 question 7. | Its controller files move. | Its job edits move. |
 | #1503 | `controller/QueueWaitStats`, `WindowStatsAggregator` | None | Both files move; rebase follows the rename | None |
 | #1488 | `github/ReviewThread`, `jobs/BranchPullRequests` | Conflicts with move (d): `ReviewThread` moves to `io.flowtree.jobs`, and `BranchPullRequests`' import changes | None | `BranchPullRequests` moves |
-| #1484 | `api/*`, `github/PullRequest` and four other `github` classes, `workstream/*`, `tracker/TaskCloseOutReconciler`, `controller/RemediationOutcomeReporter`, `jobs/PullRequestDetector` | Conflicts with move (d): `PullRequest` moves, and `PullRequestDetector`'s import changes | The controller files move | `PullRequestDetector` moves |
-| #1478 | `api/*`, `controller/*`, `github/GitHubProxyHandler`, `slack/{NotifierRegistry,SlackListener,SlackNotifier,StandardJob,StandardJobs}`, `workstream/*` | Import conflicts with move (b) (`CiPromptScript` in the `slack` files; `JobCompletionListener`, `JobAlertNotifier` in `NotifierRegistry`/`SlackNotifier`) | All its files move | None |
-| #1457 | `api/{CompanionDispatch,FlowTreeApiEndpoint,WorkstreamRegistrationHandler}`, `slack/{NotifierRegistry,SlackNotifier}` | Import conflicts with move (b) | All move | None |
-| #1456 | `api/*` handlers and `FlowTreeApiEndpoint`, `submission/*` | Import conflicts with move (b) in `FlowTreeApiEndpoint` | All move | None |
+| #1484 | `api/*`, `github/PullRequest` and three other `github` classes, `workstream/*`, `tracker/TaskCloseOutReconciler`, `controller/RemediationOutcomeReporter`, `jobs/PullRequestDetector` | Conflicts with move (d): `PullRequest` moves, and `PullRequestDetector`'s import changes | The controller files move | `PullRequestDetector` moves |
+| #1478 | `api/*`, `controller/*`, `github/GitHubProxyHandler`, `slack/{NotifierRegistry,SlackListener,SlackNotifier,StandardJob,StandardJobs}`, `workstream/*`, `jobs/DeduplicationSpawner` | Import conflicts with move (b) (`CiPromptScript` in the `slack` files; `JobCompletionListener`, `JobAlertNotifier` in `NotifierRegistry`/`SlackNotifier`; `JobCompletionListener` in `api/BranchQueue`; three imports in `FlowTreeApiEndpoint`) | The controller files move | `DeduplicationSpawner` moves |
+| #1457 | `api/{BranchQueue,CompanionDispatch,FlowTreeApiEndpoint,SettledCiHandler,WorkstreamRegistrationHandler}`, `controller/RemediationBudgetGuard`, `slack/{NotifierRegistry,SlackNotifier}`, `submission/*`, `workstream/*`, `jobs/PullRequestDetector` | Import conflicts with move (b), and with move (d) in `PullRequestDetector`, whose `PullRequest` import changes | The controller files move | `PullRequestDetector` moves |
+| #1456 | `api/*` handlers and `FlowTreeApiEndpoint`, `flowtree/base/.../JsonFieldExtractor` | Import conflicts with move (b) in `FlowTreeApiEndpoint` | The `api` files move | None |
 | #1437 | `api/FlowTreeApiEndpoint`, `InFlightSubmissionGuard` | Import conflicts with move (b) in `FlowTreeApiEndpoint` | Both move | None |
 | #1386 | `jobs/McpConfigBuilder` | None | None | It moves |
 | #1334 | `flowtree/base/.../FtignoreMatcher`, `jobs/JobCompletionEvent`, `McpConfigBuilder` | Conflict with move (b)'s rewording of `JobCompletionEvent`'s javadoc | None | Both job files move |
@@ -1654,7 +1680,8 @@ chooses; no step waits for any of them (Owner decision 3).
 | PR | State | Recommendation | Reason |
 |---|---|---|---|
 | #1466 Dispatch waiting jobs first-come… | Open | **Close, and rework as three pull requests.** (1) Platform: `NodeJobQueue`, `NodePeers`, least-load placement, `acceptJob`, `RelayDispatch` without the claims filter, `RelayHandOffs` acknowledgement and slots, `NodeGroup.publishStatus` without `claims`, local `withdraw`. Delivered as step 4's M9, with B3's no-controller suite. (2) Job: the start claim inside `CodingAgentJob` (M8), if the owner wants re-offers (B5 question 6). (3) Controller: claim/withdraw endpoints, dispatch view, re-offer, free-worker escalation, `JobStartDecisions`, in `ar-flowtree-controller`. Drop from the platform the `claims` field, the re-offer filter, `NodeStartClaimTest` and the start-claim section of `node-relay.md`; `jobs/StartClaim` goes with part (2). Whether `Job.claimStart`/`StartVerdict` and `Node`'s retry loop are dropped too, or kept as part (2)'s platform hook with a bounded retry, is B5 question 7. | At the audit it made the platform depend on the controller (A3), and the owner's review rejected `Job.getWorkstreamUrl()`. The rework since then (A3 "#1466 since the audit") removed that method and moved the HTTP claim into job code, but left the claim's hook, retry loop, `claims` flag and re-offer filter in the platform. If it stays open, it conflicts with Step 0+1 move (a). Its reworked platform pieces would pass the barriers, so only review stops them merging as they are. More than half of it is platform-general and valuable (A6). |
-| #1503, #1478, #1457, #1456, #1437 | Open | **Keep; merge whenever ready.** | Controller-only. #1478, #1457, #1456 and #1437 have import conflicts with Step 0+1 move (b), and all five move whole at step 2. |
+| #1503, #1456, #1437 | Open | **Keep; merge whenever ready.** | Controller code, plus a `flowtree/base` helper in #1456. #1456 and #1437 have import conflicts with Step 0+1 move (b); the controller files of all three move at step 2. |
+| #1478, #1457 | Open | **Keep; merge whenever ready.** | Controller code plus one job class each (`DeduplicationSpawner`; `PullRequestDetector`). Both have import conflicts with Step 0+1 move (b), and #1457 also with move (d). #1457 and #1484 both edit `PullRequestDetector`, so whichever merges second rebases onto the other as well. |
 | #1484 | Open | **Keep; merge whenever ready.** | Controller plus a job-side change (`PullRequestDetector`). It also edits `github/PullRequest`, which Step 0+1 move (d) relocates, so whichever merges second rebases onto the move. |
 | #1488 | Open | **Keep; merge whenever ready.** | It edits `github/ReviewThread`, which Step 0+1 move (d) relocates. |
 | #1386, #1334 | Open | **Keep; merge whenever ready.** | Job-side and `base` helpers. No platform change; their job files move at step 3. |
@@ -1711,6 +1738,7 @@ given for each.
   - it is this branch (`structure/flowtree-controller-separation`, pull request #1504),
     implemented after the owner approves the plan by marking #1504 ready;
   - or #1504 merges as the plan alone and Step 0+1 is a new branch.
+
   Which one?
 
 **Blocking step 2:**
