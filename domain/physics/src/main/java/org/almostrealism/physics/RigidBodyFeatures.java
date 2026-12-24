@@ -16,14 +16,12 @@
 
 package org.almostrealism.physics;
 
-import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.VectorFeatures;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
 
 import java.util.List;
 
@@ -136,37 +134,6 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		int n = shape(vectors).length(0);
 		CollectionProducer repeated = repeat(3, traverse(1, vectors)).reshape(n, 3, 3);
 		return multiply(c(matrices), repeated).sum(2).reshape(n, 3);
-	}
-
-	/**
-	 * Returns the mean linear speed of the bodies: the mean of the lengths of their linear
-	 * velocities.
-	 *
-	 * @param velocities the linear velocities of the bodies, shaped {@code (N, 3)}
-	 * @return the mean speed, shaped {@code (1)}
-	 */
-	default CollectionProducer meanSpeed(Producer<PackedCollection> velocities) {
-		int n = shape(velocities).length(0);
-		return length(traverse(1, velocities)).reshape(shape(n).traverse(0)).sum().divide(n);
-	}
-
-	/**
-	 * Builds the operations that replace the states of the bodies by the given computation of
-	 * their next states. A computation of the next states reads the states of other bodies (a
-	 * contact couples two of them), so it is assigned to a separate buffer and copied over the
-	 * states by a later operation, and the two operations are dispatched one after the other.
-	 *
-	 * @param states     the states of the bodies, shaped {@code (N, 8, 3)}
-	 * @param next       a buffer of the same shape as the states
-	 * @param nextStates the computation of the next states, shaped {@code (N, 8, 3)}
-	 * @return the operations
-	 */
-	default OperationList advance(Producer<PackedCollection> states, Producer<PackedCollection> next,
-								  Producer<PackedCollection> nextStates) {
-		OperationList op = new OperationList("Rigid Body Advance", false);
-		op.add(a(next, nextStates));
-		op.add(a(states, next));
-		return op;
 	}
 
 	/**
@@ -319,9 +286,6 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 									   Producer<PackedCollection> force) {
 		int n = shape(states).length(0);
 		int pairs = shape(contacts).length(0);
-		int n = shape(states).length(0);
-		CollectionProducer firstIncidence = oneHotRows(n, first).transpose().reshape(n, pairs);
-		CollectionProducer secondIncidence = oneHotRows(n, second).transpose().reshape(n, pairs);
 
 		CollectionProducer point = subset(shape(pairs, 3), contacts, 0, 0);
 		CollectionProducer normal = subset(shape(pairs, 3), contacts, 0, 3);
@@ -362,8 +326,7 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 
 	/**
 	 * Sums the per-contact vectors that belong to each body: the product of the incidence matrix
-	 * of the bodies and contacts (the transposed {@link #oneHotRows one-hot rows} of the body of
-	 * each contact) with the per-contact vectors.
+	 * of the bodies and contacts with the per-contact vectors.
 	 *
 	 * @param incidence  {@code (N, P)}: {@code 1} where body {@code i} takes part in contact
 	 *                   {@code k}, otherwise {@code 0}: the transpose of the

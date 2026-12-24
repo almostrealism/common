@@ -47,8 +47,7 @@ import java.util.function.Supplier;
  *   <li>the explicit Euler {@link RigidBodyFeatures#integrate integration} of every body;</li>
  *   <li>the force on every body, from the given force function, evaluated at the integrated
  *       locations, together with the {@link RigidBodyFeatures#respond impulse response} to every
- *       contact, computed from the integrated velocities;</li>
- *   <li>the update listeners of every body.</li>
+ *       contact, computed from the integrated velocities.</li>
  * </ol>
  * <p>Each update is assigned to a next-state collection and copied back over the bank by a later
  * operation of the same step, so that no element of the state is read after it has been written.
@@ -65,8 +64,8 @@ import java.util.function.Supplier;
  * seen by it.</p>
  *
  * <h2>Memory</h2>
- * <p>The instance owns its banks and {@link #destroy()} releases them. The states of its bodies
- * are views of those banks, so the bodies must not be used once it is destroyed.</p>
+ * <p>The system owns its banks and {@link #destroy()} releases them. The states of its bodies are
+ * views of those banks, so the bodies must not be used once the system is destroyed.</p>
  *
  * @author Michael Murray
  */
@@ -98,7 +97,7 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 	private PackedCollection dt;
 
 	/**
-	 * Builds a system of the given bodies, moving their states into its banks.
+	 * Builds a system of the given bodies, moving their states into the banks of the system.
 	 *
 	 * @param bodies the bodies, at least one
 	 * @param force  the force on a body, as a computation shaped {@code (3)}; it is evaluated after
@@ -146,7 +145,8 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 
 	/**
 	 * Builds the computation of the states after the forces are replaced and every contact is
-	 * responded to.
+	 * responded to. The pairs that can touch are the pairs {@code (j, k)}, {@code j < k}, for which
+	 * {@link RigidBody#contact(RigidBody)} gives a computation.
 	 *
 	 * @return the computation of the next states
 	 */
@@ -158,7 +158,18 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 		List<Producer<PackedCollection>> contacts = new ArrayList<>();
 		List<int[]> pairs = new ArrayList<>();
 
-		if (touching.isEmpty()) {
+		for (int j = 0; j < n; j++) {
+			for (int k = j + 1; k < n; k++) {
+				CollectionProducer contact = bodies.get(j).contact(bodies.get(k));
+
+				if (contact != null) {
+					contacts.add(contact.reshape(1, CONTACT_SIZE));
+					pairs.add(new int[] { j, k });
+				}
+			}
+		}
+
+		if (contacts.isEmpty()) {
 			return applyImpulse(cp(states), cp(inertias), cp(scalars),
 					zeros(shape(n, 3)), zeros(shape(n, 3)), forces);
 		}
@@ -173,7 +184,7 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 	}
 
 	/**
-	 * Returns the bodies, in bank order.
+	 * Returns the bodies of this system, in bank order.
 	 *
 	 * @return the bodies
 	 */

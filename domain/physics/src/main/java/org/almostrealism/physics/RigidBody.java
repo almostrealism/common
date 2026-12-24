@@ -393,8 +393,7 @@ public interface RigidBody extends RigidBodyFeatures {
 		 * Applies a linear impulse to the body: the linear momentum grows by the impulse and the
 		 * linear velocity is recomputed from it.
 		 *
-		 * @param impulse  the impulse vector to add to linear momentum, shaped {@code (3)}
-		 * @see #impulse(Producer, Producer)
+		 * @param impulse  the impulse vector to add to linear momentum
 		 */
 		public void linearImpulse(Producer<PackedCollection> impulse) {
 			impulse(impulse, zeros(shape(3)));
@@ -404,7 +403,7 @@ public interface RigidBody extends RigidBodyFeatures {
 		 * Applies a linear impulse to the body.
 		 *
 		 * @param impulse  the impulse vector to add to linear momentum
-		 * @see #impulse(Producer, Producer)
+		 * @see #linearImpulse(Producer)
 		 */
 		public void linearImpulse(Vector impulse) { linearImpulse(cp(impulse)); }
 
@@ -424,6 +423,7 @@ public interface RigidBody extends RigidBodyFeatures {
 		 * @param angular the impulse to add to angular momentum, shaped {@code (3)}
 		 */
 		public void impulse(Producer<PackedCollection> linear, Producer<PackedCollection> angular) {
+			// TODO(review): runs an unoptimized OperationList and compiles per call; the merge fix dropped the optimized/cached variant
 			advance("Rigid Body Impulse", applyImpulse(cp(data), cp(inverseInertia), cp(properties),
 					reshape(shape(1, 3), linear), reshape(shape(1, 3), angular))).get().run();
 		}

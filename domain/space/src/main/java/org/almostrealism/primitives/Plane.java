@@ -129,7 +129,6 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * computing it from {@link #up} and {@link #normal} on first call.
 	 *
 	 * @return the cached across vector
-	 * @see #acrossAxis()
 	 */
 	public double[] getAcross() {
 		if (this.across == null)
@@ -149,6 +148,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * Returns the computation of the across axis, {@code up} cross {@code normal}.
 	 *
 	 * @return the across axis, shaped {@code (3)}
+	 * @see #getAcross()
 	 */
 	protected CollectionProducer acrossAxis() { return crossProduct(upAxis(), normal); }
 
@@ -174,7 +174,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * @return the signed distance, shaped {@code (1)}
 	 */
 	public CollectionProducer elevation(Producer<PackedCollection> x) {
-		return dotProduct(x, normal);
+		return along(x, normal);
 	}
 
 	/**
@@ -188,8 +188,8 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	@Override
 	public CollectionProducer containment(Producer<PackedCollection> x) {
 		return within(abs(elevation(x)), this.thick)
-				.multiply(within(abs(dotProduct(x, upAxis())), this.h / 2.0))
-				.multiply(within(abs(dotProduct(x, acrossAxis())), this.w / 2.0));
+				.multiply(within(abs(along(x, upAxis())), this.h / 2.0))
+				.multiply(within(abs(along(x, acrossAxis())), this.w / 2.0));
 	}
 
 	/**
@@ -276,7 +276,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 */
 	@Override
 	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
-		return concat(shape(2), dotProduct(xyz, acrossAxis()).divide(this.w).add(0.5),
-				dotProduct(xyz, upAxis()).divide(this.h).multiply(-1.0).add(0.5));
+		return concat(shape(2), along(xyz, acrossAxis()).divide(this.w).add(0.5),
+				along(xyz, upAxis()).divide(this.h).multiply(-1.0).add(0.5));
 	}
 }
