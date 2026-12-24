@@ -45,6 +45,26 @@ import java.util.OptionalLong;
  * is replaced by the constant {@code 0}. If the context has changed, a new {@code KernelIndex}
  * bound to the new context is returned.</p>
  *
+ * <h2>Equality is loose: it ignores the context</h2>
+ * <p>{@code KernelIndex} inherits {@link DefaultIndex#compare(Expression)},
+ * {@link DefaultIndex#hashCode()} and therefore {@link Expression#equals(Object)}: two indices
+ * are equal when they have the same {@link #getName() name}, which is {@code "kernel"} followed
+ * by the {@link #getKernelAxis() axis}. The bound {@link KernelStructureContext}, and with it
+ * the kernel maximum, takes no part. This is deliberate. Analyses ask about the kernel index
+ * with an index that carries no context, or a different one, such as
+ * {@code getIndexOptions(kernel())} or {@link #withIndex(Index, int)}, and must find the
+ * context-bearing index inside an expression. Expressions that differ only in the context
+ * their kernel index was built under also render the same code
+ * ({@link #getExpression(LanguageOperations)} depends on the axis alone).</p>
+ *
+ * <p>The consequence is that {@code equals} cannot serve as an identity key wherever the
+ * context matters. Code that must keep indices of different contexts apart, such as anything
+ * that canonicalizes or memoizes by value, compares {@link #getKernelAxis()} and
+ * {@link #getStructureContext()} itself rather than relying on {@code equals}; and code that
+ * needs the kernel maximum reads it from the context passed to it
+ * ({@link #computeUpperBound(KernelStructureContext)} prefers that context over the bound
+ * one) rather than from whichever equal index it happened to find.</p>
+ *
  * @see KernelIndexChild
  * @see KernelStructureContext
  */
