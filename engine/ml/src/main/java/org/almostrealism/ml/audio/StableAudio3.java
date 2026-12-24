@@ -185,7 +185,10 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 *                           less than one sample, and when it needs, with the headroom, more
 	 *                           than {@code maxSamples} samples
 	 * @param headroomSeconds    seconds of latent generated beyond the requested duration
-	 * @param maxSamples         the longest clip the models produce, in samples
+	 * @param maxSamples         the longest clip the models produce, in samples; must be an aligned
+	 *                           length of {@code autoencoder} ({@link SAMEAutoEncoder#alignedAudioLength(int)}),
+	 *                           as the released {@link #MAX_SAMPLES} and {@link #MEDIUM_MAX_SAMPLES} are
+	 * @throws IllegalArgumentException if {@code maxSamples} is not an aligned length of the autoencoder
 	 */
 	public StableAudio3(DiffusionTransformerConfig config, StateDictionary transformerWeights,
 						AudioAttentionConditioner conditioner, SAMEAutoEncoder autoencoder,
@@ -214,6 +217,12 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 			throw new IllegalArgumentException("maxSeconds " + maxSeconds + " with " + headroomSeconds +
 					" seconds of headroom needs " + coveredSamples + " samples, beyond the " +
 					maxSamples + " the decoder can produce");
+		}
+
+		int alignedMax = autoencoder.alignedAudioLength(maxSamples);
+		if (alignedMax != maxSamples) {
+			throw new IllegalArgumentException("maxSamples " + maxSamples +
+					" is not an aligned length for the autoencoder; use " + alignedMax);
 		}
 
 		this.conditioner = conditioner;
