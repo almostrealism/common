@@ -310,7 +310,7 @@ Limits:
 | #1457 | Route every companion-branch submission through its owning workstream | `CompanionDispatch`, `WorkstreamRegistrationHandler`, `NotifierRegistry` (controller) | None |
 | #1456 | Give API handlers request collaborators; shrink FlowTreeApiEndpoint | API handler refactor, `submission/PhaseSwitchOverrides` | None |
 | #1452 | Gate workstream registration on controller-held facts | per-branch queue held on the controller (`BranchQueue`, `BranchQueueStore`, `QueuedJob`), `RegistrationGate`, `RegistrationLedger`, `SplitAudit`; `jobs/McpConfigBuilder` | None |
-| #1445 | Allow pom.xml dependency/module changes only on structure/ branches | `base/JsonFieldExtractor`, `jobs/FileStagingConfig`, `MavenDependencyProtectionRule`, `submission/JobOptionOverrides` | None |
+| #1445 | Allow pom.xml dependency/module changes only on structure/ branches | `base/JsonFieldExtractor`, `jobs/FileStagingConfig`, `MavenDependencyProtectionRule`, `submission/JobOptionOverrides`. Outside FlowTree it rewrites the root `CLAUDE.md` module and dependency rules and adds a pom-structure lock (B1 step 2) | None |
 | #1444 | Hold owner-only BLOCKED verdicts, label them, act on already-done | controller remediation (`OwnerActionHold`, `PullRequestStateCache`); jobs: `BlockReport`, `CodingAgentJobEvent`, `GitCommitHandler`, `GitRepositorySetup`, `GitManagedJob.publishesBaseSync()` | None. It extends events that coding-agent jobs already send to the controller; a job doing so is allowed. |
 | #1437 | Never run two goal-decomposition jobs at once for one tracker project | `InFlightSubmissionGuard` (controller) | None |
 | #1386 | Bind every MCP tool's arguments to its published schema | `jobs/McpConfigBuilder` | None |
@@ -323,7 +323,8 @@ A later review rechecked this table. None of the pull requests opened after the 
 (#1505 to #1511) changes anything under `flowtree/`. The head of #1466 was unchanged:
 the same 11 commits and the same diff size, with its last commit dated before the audit.
 Pull requests older than #1465 were not rechecked, so whether each is still open must be
-confirmed before B4 is acted on.
+confirmed before B4 is acted on. A further recheck found #1445 still open, and found that
+#1512 and #1513, opened later, change nothing under `flowtree/`.
 
 ### #1466 in detail
 
@@ -618,11 +619,11 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
    - After this step the job code references no controller package and the platform
      references no job package. B3 item 2 verifies it.
 2. **Create `flowtree/controller` (`ar-flowtree-controller`)** on this `structure/` branch:
-   - The root `CLAUDE.md` forbids agents to create a Maven module: no new module
+   - The root `CLAUDE.md` on master forbids agents to create a Maven module: no new module
      `pom.xml` and no new `<module>` entry in the root `pom.xml` (whose `flowtree/*`
-     entries list the six modules today). The owner therefore creates the empty module
-     and its `<module>` entry by hand. An agent may move code into it after that
-     (B5 question 6).
+     entries list the six modules today). Unless #1445 lands first (below), the owner
+     therefore creates the empty module and its `<module>` entry by hand. An agent may
+     move code into it after that (B5 question 6).
    - Move the controller packages, their tests (`flowtree/runtime/src/test/java/io/flowtree/{api,controller,slack,workstream,channel,submission,tracker,github}`
      and `node/JobCustodyTest`), the controller resources (`workstreams-example.yaml`,
      etc.) and the controller's Docker/compose/start scripts.
@@ -631,12 +632,25 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
    - These are `<dependency>` changes, and so are step 3's. The root `CLAUDE.md` tells
      agents never to change dependencies, and on master the job-side
      `MavenDependencyProtectionRule` rejects any `<dependency>` addition, removal or
-     change when a job runs with Maven-dependency enforcement on. Pull request #1445
-     (open at the audit; recheck it, as A3 says for pull requests older than #1465)
-     would allow such changes on `structure/` branches; until something like it
-     lands, the owner makes the `pom.xml` dependency edits or runs those jobs with the
-     enforcement off (B5 question 6). Step 0's enforcer rule is plugin configuration,
-     which the rule does not flag.
+     change when a job runs with Maven-dependency enforcement on. Until something like
+     #1445 lands, the owner makes the `pom.xml` dependency edits or runs those jobs with
+     the enforcement off (B5 question 6). Step 0's enforcer rule is plugin
+     configuration, which the rule does not flag.
+   - Pull request #1445 (still open at the last recheck) changes both constraints, not
+     only the job-side rule:
+     - It rewrites the root `CLAUDE.md` so that an agent may add modules and change
+       dependencies on a `structure/` branch, and still may not on any other branch.
+     - It exempts `structure/` target branches in `MavenDependencyProtectionRule`.
+     - It adds a pom-structure lock: `tools/ci/agent-protection/check-pom-structure.sh`
+       in the `changes` job, and rewrites the `block-pom-write.sh` edit hook (already on
+       master, where it refuses such changes on every branch) to share its rule. Both refuse a
+       `<dependency>`, `<dependencies>`, `<dependencyManagement>`, `<module>`, `<modules>`
+       or `<parent>` change on any branch not named `structure/...`.
+
+     If it lands before step 2, an agent on this branch may create the module itself.
+     It also makes this step's pom edits impossible anywhere except on a `structure/`
+     branch, including the companion `ci/` pull request, which therefore carries only
+     the workflow changes.
    - At this step the job code is still in the runtime, so the controller depends on the
      runtime only.
    - The controller image's class path changes (its main class,
@@ -846,7 +860,8 @@ where it runs:
 | #1484 | **Keep as is.** | Controller plus a small job-side clean-up (`PullRequestDetector`). |
 | #1444 | **Keep as is.** | Controller remediation, and job events that the job sends to the controller, which the rule permits. |
 | #1488 | **Keep as is**, but note that it edits `github/ReviewThread`, which B1 step 1d moves to the job side. | Job/controller code only. |
-| #1445, #1386, #1334 | **Keep as is.** | Job-side and `base` helpers; no platform change. |
+| #1445 | **Keep as is**; decide its timing with B5 question 6. | No platform change. It is the pull request that would let an agent create `ar-flowtree-controller` and move the `<dependency>` entries of B1 steps 2 and 3 on a `structure/` branch, and it adds the pom-structure lock those steps must pass (B1 step 2). |
+| #1386, #1334 | **Keep as is.** | Job-side and `base` helpers; no platform change. |
 
 ### Other open plans that touch the platform
 
@@ -894,8 +909,10 @@ waiting job, busy-aware routing, and host admission"):
    `pom.xml` and root `<module>` entry. Do you want to do that before step 2 begins,
    or to take step 2 entirely by hand? Steps 2 and 3 also move `<dependency>` entries
    between `pom.xml` files, which agents are told never to do and which
-   `MavenDependencyProtectionRule` refuses under enforcement (B1 step 2): should #1445
-   land first, or will you make those edits yourself?
+   `MavenDependencyProtectionRule` refuses under enforcement (B1 step 2). #1445 lifts
+   both prohibitions on `structure/` branches, which would let an agent do all of step 2
+   on this branch: should #1445 land first, or will you create the module and make those
+   edits yourself?
 7. Should a FlowTree platform-independence rule be added to the locked
    `CodePolicyViolationDetector` family as well, on top of the enforcer rule, the
    reference test and Checkstyle `ImportControl` proposed in B3?
