@@ -514,6 +514,11 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * the overlay, and {@link WeightGroup#stacked} of that group, reads each replacement in its
 	 * member's place and every other member's tensor from the base.</p>
 	 *
+	 * <p>A read through the overlay is recorded in this dictionary under the same name, whether
+	 * the overlay holds a replacement or the base's tensor for it: the weight the name stands for
+	 * is used by the reader either way, so {@link #requireAllRead} on the base reports only names
+	 * no reader asked for.</p>
+	 *
 	 * @param replacements the tensors to use in place of this dictionary's, by the same names
 	 * @return the overlaid dictionary
 	 * @throws IllegalArgumentException if a replacement names a weight this dictionary does not

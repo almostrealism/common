@@ -89,4 +89,37 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 			Assert.assertEquals(List.of("block.a.weight", "block.b.weight"), dictionary.unreadKeys());
 		}
 	}
+
+	/**
+	 * A read through a view of a view reaches every dictionary in the chain, by the name the weight
+	 * has in each, and a failed lookup through the chain records nothing.
+	 */
+	@Test(timeout = 60000)
+	public void readsThroughChainedViewsReachTheBase() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("model.block.a.weight", new PackedCollection(shape(1)));
+		weights.put("model.block.b.weight", new PackedCollection(shape(1)));
+		weights.put("model.head.weight", new PackedCollection(shape(2)));
+		Map<String, PackedCollection> replacement = new HashMap<>();
+		replacement.put("model.head.weight", new PackedCollection(shape(2)));
+
+		try (StateDictionary dictionary = new StateDictionary(weights);
+			 StateDictionary replacements = new StateDictionary(replacement)) {
+			StateDictionary model = dictionary.overlay(replacements).group("model");
+			StateDictionary block = model.group("block");
+
+			Assert.assertThrows(IllegalArgumentException.class, () -> block.require("c.weight"));
+			Assert.assertNull(block.get("c.weight"));
+			Assert.assertEquals(3, dictionary.unreadKeys().size());
+
+			block.require("a.weight");
+			model.get("head.weight");
+			Assert.assertEquals(List.of("b.weight"), block.unreadKeys());
+			Assert.assertEquals(List.of("block.b.weight"), model.unreadKeys());
+			Assert.assertEquals(List.of("model.block.b.weight"), dictionary.unreadKeys());
+
+			block.get("b.weight");
+			dictionary.requireAllRead("the chained views");
+		}
+	}
 }

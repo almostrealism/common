@@ -202,22 +202,6 @@ public interface DiffusionFeatures extends LayerFeatures {
 	/**
 	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer, so that
 	 * a computed (rather than learned) frequency ladder can drive it without leaving the graph: the
-	 * cosines of {@code 2 * pi * input * frequencies^T} followed by their sines.
-	 *
-	 * @param batchSize   batch dimension
-	 * @param outFeatures number of output features; must be even for sin/cos pairs
-	 * @param input       the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param frequencies the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @return a producer of the Fourier feature projection
-	 */
-	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
-											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies) {
-		return fourierFeatures(batchSize, outFeatures, input, frequencies, true);
-	}
-
-	/**
-	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer: the
 	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and
 	 * then their cosines and sines, in that order or the reverse. This is the one computation behind
 	 * every sinusoidal embedding of this interface and its extensions, whether the frequencies are

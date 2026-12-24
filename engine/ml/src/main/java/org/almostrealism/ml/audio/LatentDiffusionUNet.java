@@ -519,7 +519,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 * @param key  the weight's name
 	 * @param dims the expected shape
 	 * @return the weight, viewed in the expected shape
-	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in another size
+	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in another shape
+	 *                                  (trailing unit dimensions aside)
 	 * @see StateDictionary#require(String, TraversalPolicy)
 	 */
 	private PackedCollection weight(String key, int... dims) {

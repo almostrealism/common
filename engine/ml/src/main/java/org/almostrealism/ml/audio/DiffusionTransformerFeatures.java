@@ -123,7 +123,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 */
 	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
 											   Producer<PackedCollection> input, PackedCollection learnedWeights) {
-		return fourierFeatures(batchSize, outFeatures, input, cp(learnedWeights));
+		return fourierFeatures(batchSize, outFeatures, input, cp(learnedWeights), true);
 	}
 
 	/**
@@ -232,7 +232,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
-				in -> fourierFeatures(batchSize, outFeatures, in, frequencies));
+				in -> fourierFeatures(batchSize, outFeatures, in, frequencies, true));
 	}
 
 	/**

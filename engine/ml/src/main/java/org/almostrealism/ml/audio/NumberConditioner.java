@@ -263,7 +263,7 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	 * @return a producer of the {@code [1, outDim]} embedding
 	 */
 	public CollectionProducer embed(Producer<PackedCollection> normalized) {
-		CollectionProducer fourier = fourierFeatures(BATCH, fourierDim, normalized, frequencies);
+		CollectionProducer fourier = fourierFeatures(BATCH, fourierDim, normalized, frequencies, true);
 
 		CollectionProducer embedding = matmul(fourier, cp(projWeight).transpose(1));
 
