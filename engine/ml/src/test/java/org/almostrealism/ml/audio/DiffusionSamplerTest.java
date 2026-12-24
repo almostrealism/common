@@ -17,10 +17,13 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Random;
 
 /**
@@ -158,6 +161,159 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 
 		PackedCollection output = model.forward(null, null, null, null);
 		assertEquals(0.0, output.toDouble(0), 0.0);
+	}
+
+	/**
+	 * {@link DiffusionSampler#sample(PackedCollection, long, PackedCollection, PackedCollection)} runs
+	 * the whole schedule over a copy of the given start: the start itself is left unmodified, the same
+	 * seed reproduces the same result, and a start of another shape is rejected rather than reshaped.
+	 */
+	@Test(timeout = 60000)
+	public void sampleFromGivenStartKeepsStartAndRejectsWrongShape() {
+		TraversalPolicy latentShape = shape(BATCH, CHANNELS, SEQ_LEN);
+		DiffusionSampler sampler = new DiffusionSampler(
+				new ConditioningSensitiveModel(latentShape), new PingPongSamplingStrategy(new LogSNRShift()),
+				1000, latentShape)
+				.setNumInferenceSteps(4)
+				.setVerbose(false);
+
+		PackedCollection positive = new PackedCollection(shape(1, 1)).fill(1.0);
+		PackedCollection start = new PackedCollection(latentShape).randnFill(new Random(7));
+		double[] original = start.toArray();
+
+		double[] first = sampler.sample(start, 42L, null, positive).toArray();
+		double[] again = sampler.sample(start, 42L, null, positive).toArray();
+
+		assertEquals(latentShape.getTotalSize(), first.length);
+		for (int i = 0; i < original.length; i++) {
+			assertEquals("start element " + i, original[i], start.toDouble(i), 0.0);
+			assertEquals("element " + i, first[i], again[i], 0.0);
+		}
+
+		try {
+			sampler.sample(new PackedCollection(shape(BATCH, CHANNELS, SEQ_LEN / 2)), 42L, null, positive);
+			Assert.fail("A start of the wrong shape must be rejected");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("does not match"));
+		}
+	}
+
+	/**
+	 * Every random draw of the sampling loop goes through {@link SamplingStrategy#sampleNoise} with the
+	 * latent's shape: one per step whose target noise level is above zero. {@link DiffusionSampler#sampleFrom}
+	 * additionally draws the noise it adds to the start latent and, to stay on the trajectory of a full
+	 * run, discards one strategy draw for every step it skips.
+	 */
+	@Test(timeout = 60000)
+	public void loopAndSkippedStepsDrawStrategyNoise() {
+		TraversalPolicy latentShape = shape(BATCH, CHANNELS, SEQ_LEN);
+		CountingStrategy strategy = new CountingStrategy(new PingPongSamplingStrategy(new LogSNRShift()));
+		int steps = 4;
+		DiffusionSampler sampler = new DiffusionSampler(
+				new ZeroDiffusionModel(latentShape), strategy, 1000, latentShape)
+				.setNumInferenceSteps(steps)
+				.setVerbose(false);
+
+		double[] timesteps = strategy.getTimesteps(1000, steps, SEQ_LEN);
+		int startStep = steps / 2;
+
+		sampler.sample(42L, null, null);
+		assertEquals(noisyTargets(timesteps, 0, steps), strategy.draws);
+		assertTrue(strategy.allLatentShaped(latentShape));
+
+		strategy.draws = 0;
+		sampler.sampleFrom(new PackedCollection(latentShape).randnFill(new Random(7)), 0.5, 42L, null, null);
+		assertEquals(1 + startStep + noisyTargets(timesteps, startStep, steps), strategy.draws);
+		assertTrue(strategy.allLatentShaped(latentShape));
+	}
+
+	/**
+	 * Counts the steps in {@code [from, to)} whose target noise level is above zero, which are the
+	 * steps that draw noise.
+	 *
+	 * @param timesteps the schedule
+	 * @param from      the first step
+	 * @param to        the step after the last
+	 * @return the number of noisy targets
+	 */
+	private static int noisyTargets(double[] timesteps, int from, int to) {
+		int count = 0;
+		for (int step = from; step < to; step++) {
+			if (timesteps[step + 1] > 0) count++;
+		}
+
+		return count;
+	}
+
+	/**
+	 * A {@link SamplingStrategy} that delegates to another and records every call to
+	 * {@link #sampleNoise}, so a test can tell which draws the sampler made.
+	 */
+	private static class CountingStrategy implements SamplingStrategy {
+		/** The strategy doing the work. */
+		private final SamplingStrategy delegate;
+
+		/** Number of {@link #sampleNoise} calls since the last reset. */
+		private int draws;
+
+		/** The shape the most recent {@link #sampleNoise} call asked for. */
+		private int[] lastShape;
+
+		/** Whether every call asked for the same shape. */
+		private boolean consistentShape = true;
+
+		/**
+		 * Creates the wrapper.
+		 *
+		 * @param delegate the strategy doing the work
+		 */
+		private CountingStrategy(SamplingStrategy delegate) {
+			this.delegate = delegate;
+		}
+
+		/**
+		 * Whether every draw so far asked for the given latent shape.
+		 *
+		 * @param latentShape the expected shape
+		 * @return true if every draw had that shape
+		 */
+		private boolean allLatentShaped(TraversalPolicy latentShape) {
+			return consistentShape && Arrays.equals(lastShape, latentShape.extent());
+		}
+
+		@Override
+		public double[] getTimesteps(int numSteps, int numInferenceSteps) {
+			return delegate.getTimesteps(numSteps, numInferenceSteps);
+		}
+
+		@Override
+		public double[] getTimesteps(int numSteps, int numInferenceSteps, int sequenceLength) {
+			return delegate.getTimesteps(numSteps, numInferenceSteps, sequenceLength);
+		}
+
+		@Override
+		public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
+									   double t, double tPrev, PackedCollection noise) {
+			return delegate.step(x, modelOutput, t, tPrev, noise);
+		}
+
+		@Override
+		public PackedCollection sampleInitialNoise(int[] shape, Random random) {
+			return delegate.sampleInitialNoise(shape, random);
+		}
+
+		@Override
+		public PackedCollection sampleNoise(int[] shape, Random random) {
+			if (lastShape != null && !Arrays.equals(lastShape, shape)) consistentShape = false;
+			lastShape = shape.clone();
+			draws++;
+			return delegate.sampleNoise(shape, random);
+		}
+
+		@Override
+		public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
+			return delegate.addNoise(cleanSample, t, noise);
+		}
 	}
 
 	/**

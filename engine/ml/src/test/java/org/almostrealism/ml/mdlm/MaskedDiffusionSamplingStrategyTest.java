@@ -231,6 +231,38 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Through {@link DiffusionSampler#sampleFrom}, a clean sequence is partly re-masked by
+	 * {@link MaskedDiffusionSamplingStrategy#addNoise} and denoised from the middle of the schedule,
+	 * the skipped steps discarding the vocabulary-sized uniform draws they would have made: the same
+	 * seed reproduces the same sequence, no mask remains, and every position the re-masking left alone
+	 * keeps its token.
+	 */
+	@Test(timeout = 120000)
+	public void samplerSampleFromRemasksAndCompletes() {
+		TraversalPolicy tokens = shape(BATCH, SEQ_LEN);
+		Random random = new Random(SEED);
+		PackedCollection logits = randomLogits(random);
+		PackedCollection clean = randomTokens(random, 0.0);
+		double[] original = clean.toArray();
+		DiffusionSampler sampler = new DiffusionSampler(new FixedLogits(logits), strategy, 0, tokens)
+				.setNumInferenceSteps(6)
+				.setVerbose(false);
+
+		double[] first = sampler.sampleFrom(clean, 0.5, 11L, null, null).toArray();
+		double[] again = sampler.sampleFrom(clean, 0.5, 11L, null, null).toArray();
+		Assert.assertArrayEquals(first, again, 0.0);
+
+		double[] uniforms = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, new Random(11L)).toArray();
+		double startT = strategy.getTimesteps(0, 6)[3];
+		for (int p = 0; p < BATCH * SEQ_LEN; p++) {
+			Assert.assertTrue("token " + first[p], first[p] >= 0 && first[p] < MASK);
+			if (uniforms[p * VOCAB] >= startT) {
+				Assert.assertEquals("unmasked position " + p, original[p], first[p], 0.0);
+			}
+		}
+	}
+
+	/**
 	 * A configuration of the smallest denoiser over the given vocabulary, which is all a strategy
 	 * reads of it.
 	 *

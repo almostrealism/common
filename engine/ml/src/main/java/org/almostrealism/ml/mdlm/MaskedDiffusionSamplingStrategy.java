@@ -147,6 +147,11 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	 * Draws the noise of one step: one uniform value in {@code [0, 1)} per position and vocabulary
 	 * entry, as the reference draws it for its Gumbel-max sampling.
 	 *
+	 * <p>The draw is made on the host so that a seed reproduces the reference's draw exactly. It is
+	 * {@code seqLen * vocabSize} values per sequence and step (about 51 million at the released
+	 * {@code 1024 x 50258}), so at that size it can cost more than the denoiser; drawing on the device,
+	 * or only at masked positions, is the planned remedy once that is measured.</p>
+	 *
 	 * @param shape  the shape of the token sequence, {@code (batch, seqLen)}
 	 * @param random the source of the noise
 	 * @return the noise, {@code (batch, seqLen, vocabSize)}
@@ -154,7 +159,6 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	@Override
 	public PackedCollection sampleNoise(int[] shape, Random random) {
 		int[] noiseShape = IntStream.concat(IntStream.of(shape), IntStream.of(vocabSize)).toArray();
-		// TODO(review): host RNG fills seqLen * vocabSize uniforms per step (~51M at 1024 x 50258); consider device-side draws
 		return new PackedCollection(noiseShape).randFill(random);
 	}
 
