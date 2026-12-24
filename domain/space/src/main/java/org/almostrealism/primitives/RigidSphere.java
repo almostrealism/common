@@ -16,9 +16,13 @@
 
 package org.almostrealism.primitives;
 
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.ParticleGroup;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.SurfaceLight;
@@ -27,26 +31,32 @@ import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.physics.RigidBody;
 
 import java.awt.*;
+import java.util.Arrays;
 
 
 /**
  * A sphere that participates in rigid-body simulation, provides particle-group vertices
  * for rendering, and optionally acts as a spherical area light.
  *
+ * <p>The sphere owns its {@link State} and the directions of its particle-group vertices, and
+ * {@link #destroy()} releases them.</p>
+ *
  * @author  Michael Murray
  */
-public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, SurfaceLight {
+public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, SurfaceLight, Destroyable {
 	/** The current rigid-body simulation state (position, velocity, inertia, forces). */
-	private final State state;
+	@Owned
+	private State state;
 
 	/** Optional {@link SphericalLight} placed at the sphere surface, or {@code null} if disabled. */
 	private SphericalLight light;
 
-	/** Number of samples along each angular axis when computing particle vertices. */
-	private final int radialSample;
-
-	/** World-space vertex positions arranged on the sphere surface for particle rendering. */
-	private final double[][] vertices;
+	/**
+	 * The offsets of the particle-group vertices from the centre of a unit sphere, shaped
+	 * {@code (radialSample * radialSample, 3)}.
+	 */
+	@Owned
+	private PackedCollection unitVertices;
 
 	/**
 	 * Constructs a new Sphere object using (0.0, 0.0, 0.0) for all vector values
@@ -78,14 +88,43 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 		
 		double a = (2.0 / 5.0) * mass * radius * radius;
 		
-		this.radialSample = radialSample;
-		this.vertices = new double[radialSample * radialSample][3];
-		
+		this.unitVertices = unitVertices(radialSample);
+
 		this.state = new State();
 		this.state.init(x, r, v, w, f, t, mass, new TransformMatrix(new double[][] {{a, 0.0, 0.0, 0.0},
 																			{0.0, a, 0.0, 0.0},
 																			{0.0, 0.0, a, 0.0},
 																			{0.0, 0.0, 0.0, 1.0}}), e);
+		super.setLocation(this.state.x);
+	}
+
+	/**
+	 * Returns the directions from the centre of a sphere to its particle-group vertices: for
+	 * {@code i} and {@code j} below {@code radialSample}, with {@code theta = 2 pi i / radialSample}
+	 * and {@code phi = 2 pi j / radialSample}, row {@code i * radialSample + j} is
+	 * {@code (cos phi sin theta, sin phi sin theta, cos theta)}. The angles depend only on the
+	 * sample counts, so this is computed once, when the sphere is built.
+	 *
+	 * @param radialSample the number of samples along each angular axis
+	 * @return the unit directions, shaped {@code (radialSample * radialSample, 3)}
+	 */
+	private static PackedCollection unitVertices(int radialSample) {
+		double[] directions = new double[radialSample * radialSample * 3];
+
+		for (int i = 0; i < radialSample; i++) {
+			double theta = 2 * Math.PI * i / radialSample;
+
+			for (int j = 0; j < radialSample; j++) {
+				double phi = 2 * Math.PI * j / radialSample;
+				int k = 3 * (i * radialSample + j);
+				directions[k] = Math.cos(phi) * Math.sin(theta);
+				directions[k + 1] = Math.sin(phi) * Math.sin(theta);
+				directions[k + 2] = Math.cos(theta);
+			}
+		}
+
+		CollectionFeatures features = CollectionFeatures.getInstance();
+		return features.pack(features.shape(radialSample * radialSample, 3), directions);
 	}
 	
 	/**
@@ -108,101 +147,48 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	@Override
 	public void updateModel() {
 		double r = super.getSize();
-		double a = (2.0 / 5.0) * this.state.mass * r * r;
-		
-		this.state.in = new TransformMatrix(new double[][] {{a, 0.0, 0.0, 0.0},
+		double a = (2.0 / 5.0) * this.state.getMass() * r * r;
+
+		this.state.setInertia(new TransformMatrix(new double[][] {{a, 0.0, 0.0, 0.0},
 														{0.0, a, 0.0, 0.0},
 														{0.0, 0.0, a, 0.0},
-														{0.0, 0.0, 0.0, 1.0}});
+														{0.0, 0.0, 0.0, 1.0}}));
 
-		this.state.setAngularVelocity(this.state.w);
+		this.state.setAngularVelocity(this.state.getAngularVelocity());
 
-		super.setLocation(this.state.x);
-		
+		super.setLocation(this.state.getLocation());
+
 		if (this.light != null) {
 			this.light.setLocation(super.getLocation());
 			this.light.setSize(1.01 * r);
 		}
-		
-		this.updateVertices();
-	}
-	
-	/** Recomputes the particle-group vertex positions based on the current state and radius. */
-	public void updateVertices() {
-		for (int i = 0; i < this.radialSample; i++) {
-			double theta = 2 * Math.PI * i / this.radialSample;
-			double sintheta = Math.sin(theta);
-			double costheta = Math.cos(theta);
-			
-			for (int j = 0; j < this.radialSample; j++) {
-				int k = i * this.radialSample + j;
-				
-				double phi = 2 * Math.PI * j / this.radialSample;
-				
-				double sinphi = Math.sin(phi);
-				double cosphi = Math.cos(phi);
-				
-				double r = super.getSize();
-				
-				this.vertices[k][0] = this.state.x.getX() + r * cosphi * sintheta;
-				this.vertices[k][1] = this.state.x.getY() + r * sinphi * sintheta;
-				this.vertices[k][2] = this.state.x.getZ() + r * costheta;
-				
-				Vector v = new Vector(this.vertices[k][0], this.vertices[k][1], this.vertices[k][2]);
-				
-				v.subtractFrom(this.state.x);
-				
-				// this.rotateXMatrix.transform(v, TransformMatrix.TRANSFORM_AS_LOCATION);
-				// this.rotateYMatrix.transform(v, TransformMatrix.TRANSFORM_AS_LOCATION);
-				// this.rotateZMatrix.transform(v, TransformMatrix.TRANSFORM_AS_LOCATION);
-				
-				v.addTo(this.state.x);
-				
-				this.vertices[k][0] = v.getX();
-				this.vertices[k][1] = v.getY();
-				this.vertices[k][2] = v.getZ();
-			}
-		}
 	}
 	
 	/**
-	 * Computes the contact point and normal between this sphere and the given rigid body.
+	 * Returns the distance from the surface of this sphere to the given point, negative inside.
 	 *
-	 * @param b the other rigid body to test against
-	 * @return a two-element array {@code {contactPoint, normal}} if intersecting, or an empty array
+	 * @param point the point, shaped {@code (3)}
+	 * @return the distance, shaped {@code (1)}
 	 */
 	@Override
-	public Vector[] intersect(RigidBody b) {
-		double r = super.getSize();
-		
-		if (b instanceof RigidSphere) {
-			State s = b.getState();
-			double sr = ((RigidSphere)b).getSize();
-			
-			Vector d = s.x.subtract(this.state.x);
-			
-			if (d.length() < (sr + r)) {
-				d.divideBy(d.length());
-				return new Vector[] {d.multiply(r), d};
-			} else {
-				return new Vector[0];
-			}
-		} else if (b instanceof RigidPlane) {
-			RigidBody.State p = b.getState();
-			double d = this.state.x.getY() - p.x.getY();
-			
-			if (Math.abs(d) <= r) {
-				if (d >= 0)
-					return new Vector[] {new Vector(this.state.x.getX(), p.x.getY(), this.state.x.getZ()), new Vector(0.0, 1.0, 0.0)};
-				else
-					return new Vector[] {new Vector(this.state.x.getX(), p.x.getY(), this.state.x.getZ()), new Vector(0.0, -1.0, 0.0)};
-			} else {
-				return new Vector[0];
-			}
-		} else {
-			return new Vector[0];
-		}
+	public CollectionProducer surfaceDistance(Producer<PackedCollection> point) {
+		return length(subtract(point, cp(state.getLocation()))).subtract(c(getRadius()));
 	}
+
+	/**
+	 * Returns the outward normal of this sphere in the direction of the given point.
+	 *
+	 * @param point the point, shaped {@code (3)}
+	 * @return the unit normal, shaped {@code (3)}
+	 */
+	@Override
+	public CollectionProducer surfaceNormal(Producer<PackedCollection> point) {
+		return normalize(subtract(point, cp(state.getLocation())));
+	}
+
+	/** The collision surface of a sphere is the ball of its radius about its location. */
+	@Override
+	public double getContactRadius() { return getRadius(); }
 
 	/**
 	 * Delegates to {@link #getValueAt(Producer)}.
@@ -214,7 +200,19 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 * @see org.almostrealism.algebra.ParticleGroup#getParticleVertices()
 	 */
 	@Override
-	public double[][] getParticleVertices() { return this.vertices; }
+	public double[][] getParticleVertices() {
+		int count = unitVertices.getShape().length(0);
+		double[] positions = cp(unitVertices).multiply(getRadius())
+				.add(repeat(count, cp(state.getLocation())).reshape(count, 3))
+				.evaluate().toArray();
+
+		double[][] vertices = new double[count][];
+		for (int k = 0; k < count; k++) {
+			vertices[k] = Arrays.copyOfRange(positions, 3 * k, 3 * k + 3);
+		}
+
+		return vertices;
+	}
 	
 	/**
 	 * @see RigidBody#getState()

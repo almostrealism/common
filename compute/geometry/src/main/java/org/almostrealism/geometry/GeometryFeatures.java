@@ -16,6 +16,7 @@
 
 package org.almostrealism.geometry;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.PairFeatures;
 import org.almostrealism.algebra.ScalarFeatures;
@@ -162,6 +163,46 @@ public interface GeometryFeatures extends ScalarFeatures, PairFeatures, RayFeatu
 									Producer<PackedCollection> phase,
 									Producer<PackedCollection> amp) {
 		return sin(c(TWO_PI).multiply(divide(input, wavelength).subtract(phase))).multiply(amp);
+	}
+
+	/**
+	 * Computes directions distributed uniformly over the unit sphere from pairs of values
+	 * distributed uniformly over {@code [0, 1)}: for the pair {@code (u, v)} the height of the
+	 * direction is {@code z = 1 - 2u}, which is uniform over {@code [-1, 1]} (Archimedes' hat-box
+	 * theorem), and its azimuth is {@code 2 pi v}. The values may be drawn on the device
+	 * ({@code rand}) or supplied as an input collection.
+	 *
+	 * @param uniform the pairs of uniform values, shaped {@code (N, 2)} or {@code (2)}
+	 * @return the directions, shaped {@code (N, 3)}
+	 */
+	default CollectionProducer sphericalDirection(Producer<PackedCollection> uniform) {
+		int count = (int) (shape(uniform).getTotalSizeLong() / 2);
+
+		CollectionProducer values = c(uniform).reshape(count, 2);
+		CollectionProducer z = subset(shape(count, 1), values, 0, 0).multiply(-2.0).add(1.0);
+		CollectionProducer azimuth = subset(shape(count, 1), values, 0, 1).multiply(TWO_PI);
+		CollectionProducer radius = sqrt(max(z.multiply(z).multiply(-1.0).add(1.0), c(0.0)));
+		return vector(radius.multiply(cos(azimuth)), radius.multiply(sin(azimuth)), z);
+	}
+
+	/**
+	 * Computes directions distributed uniformly over the hemispheres on the side of the given
+	 * normals: the {@link #sphericalDirection(Producer) spherical direction} of each pair of
+	 * uniform values, negated when it is on the far side of its normal.
+	 *
+	 * @param orient  the unit normals, shaped {@code (3)} or {@code (N, 3)}
+	 * @param uniform one pair of values in {@code [0, 1)} per normal, shaped {@code (N, 2)}
+	 * @return the directions, with the shape of {@code orient}
+	 */
+	default CollectionProducer hemisphericalDirection(Producer<PackedCollection> orient,
+													 Producer<PackedCollection> uniform) {
+		TraversalPolicy shape = shape(orient);
+		int count = (int) (shape.getTotalSizeLong() / 3);
+
+		CollectionProducer sphere = sphericalDirection(uniform);
+		CollectionProducer side = greaterThan(dotProduct(reshape(shape(count, 3), orient), sphere),
+				c(0.0), c(1.0), c(-1.0), true);
+		return scale(sphere, side).reshape(shape);
 	}
 
 	/**

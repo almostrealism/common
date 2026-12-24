@@ -17,6 +17,7 @@
 package org.almostrealism.stats;
 
 import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 
 /**
@@ -59,14 +60,30 @@ import org.almostrealism.collect.PackedCollection;
  */
 public interface SphericalProbabilityDistribution {
 	/**
-	 * Generates a sample direction from this spherical distribution.
+	 * Returns the computation of a sample direction from this spherical distribution.
 	 *
-	 * <p>The sample is generated based on the incoming direction and surface orientation,
-	 * and represents a probabilistic outgoing direction according to this distribution.</p>
+	 * <p>The sample is computed from the incoming direction and surface orientation, and
+	 * represents a probabilistic outgoing direction according to this distribution. Both may be a
+	 * single vector, shaped {@code (3)}, or a batch of vectors, shaped {@code (N, 3)}, in which
+	 * case one direction is sampled for each pair. A distribution that is random draws its
+	 * random values as part of the computation it returns, so each call is a new sample.</p>
+	 *
+	 * @param in the incoming direction vector (typically normalized)
+	 * @param orient the surface orientation/normal vector (typically normalized)
+	 * @return a producer of the sampled outgoing direction, with the shape of {@code orient}
+	 */
+	Producer<PackedCollection> getSample(Producer<PackedCollection> in, Producer<PackedCollection> orient);
+
+	/**
+	 * Returns the computation of a sample direction for the given incoming direction and surface
+	 * orientation; see {@link #getSample(Producer, Producer)}.
 	 *
 	 * @param in the incoming direction vector (typically normalized)
 	 * @param orient the surface orientation/normal vector (typically normalized)
 	 * @return a producer that generates a sampled outgoing direction
 	 */
-	Producer<PackedCollection> getSample(double[] in, double[] orient);
+	default Producer<PackedCollection> getSample(double[] in, double[] orient) {
+		CollectionFeatures features = CollectionFeatures.getInstance();
+		return getSample(features.cp(features.pack(in)), features.cp(features.pack(orient)));
+	}
 }

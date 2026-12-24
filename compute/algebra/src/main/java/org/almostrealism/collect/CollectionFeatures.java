@@ -504,6 +504,8 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		if (axis < 0) {
+			// A single input that already has the output shape is its own concatenation
+			if (producers.length == 1) return c(producers[0]);
 			throw new UnsupportedOperationException();
 		}
 

@@ -18,6 +18,7 @@ package org.almostrealism.primitives;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.physics.Absorber;
 import org.almostrealism.physics.Clock;
@@ -65,14 +66,14 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	 */
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) {
-		double d = Math.abs(x.dotProduct(new Vector(this.normal.get().evaluate(), 0)));
-		if (d > this.thick) return false;
-
-		double y = Math.abs(x.dotProduct(new Vector(this.up)));
-
-		double z = Math.abs(x.dotProduct(new Vector(getAcross())));
-
-		return Math.sqrt(y * y + z * z) > this.radius;
+		CollectionProducer point = cp(x);
+		CollectionProducer y = along(point, upAxis());
+		CollectionProducer z = along(point, acrossAxis());
+		CollectionProducer inSlab = greaterThan(c(this.thick), abs(elevation(point)),
+				c(1.0), c(0.0), true);
+		CollectionProducer outsideHole = greaterThan(y.multiply(y).add(z.multiply(z)),
+				c(this.radius * this.radius), c(1.0), c(0.0));
+		return inSlab.multiply(outsideHole).evaluate().toDouble(0) != 0.0;
 	}
 
 	/** No-op: absorption delay is not used by this absorber. */

@@ -440,7 +440,9 @@ public interface VectorFeatures extends ScalarFeatures {
 	 * Multiplies every vector by its own scalar. For a single vector the scalar has shape
 	 * {@code (1)}; for a batch of vectors with shape {@code (N, M)} the scalars have shape
 	 * {@code (N, 1)}, one per vector, and are repeated along the innermost axis so that each
-	 * scales every component of its vector.
+	 * scales every component of its vector. The scalars are read in order, one per vector,
+	 * whatever axis they are traversed along: an untraversed {@code (N, 1)} collection scales the
+	 * vectors exactly as one traversed along its last axis does.
 	 *
 	 * @param vectors the vector, or batch of vectors, to scale
 	 * @param scalars the scale of each vector
@@ -452,6 +454,11 @@ public interface VectorFeatures extends ScalarFeatures {
 
 		if (shape.getDimensions() >= 2) {
 			int vectorDim = shape.length(shape.getDimensions() - 1);
+			int count = shape.getTotalSize() / vectorDim;
+			if (shape(s).getTotalSizeLong() == count) {
+				s = reshape(shape(count, 1).traverse(1), s);
+			}
+
 			s = repeat(vectorDim, s).reshape(shape);
 		}
 

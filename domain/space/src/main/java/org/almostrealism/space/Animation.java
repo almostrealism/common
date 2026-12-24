@@ -16,14 +16,16 @@
 
 package org.almostrealism.space;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Gradient;
-import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorFeatures;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.physics.RigidBody;
+import org.almostrealism.physics.RigidBodySystem;
 import org.almostrealism.time.Temporal;
 
 import java.io.FileInputStream;
@@ -257,19 +259,50 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * @return the mean linear velocity magnitude of the rigid bodies, or 0.0 if the scene contains none
 	 */
 	public double getAverageLinearVelocity() {
-		double total = 0.0;
-		int count = 0;
+		List<RigidBody> bodies = getRigidBodies();
+		if (bodies.isEmpty()) return 0.0;
+
+		Producer[] speeds = bodies.stream()
+				.map(body -> length(cp(body.getState().getLinearVelocity())))
+				.toArray(Producer[]::new);
+		return concat(0, speeds).sum().divide(bodies.size()).evaluate().toDouble(0);
+	}
+
+	/**
+	 * Returns the surfaces of this scene that are {@link RigidBody rigid bodies}, in scene order.
+	 *
+	 * @return the rigid bodies of this scene
+	 */
+	public List<RigidBody> getRigidBodies() {
+		List<RigidBody> bodies = new ArrayList<>();
 
 		for (ShadableSurface s : this) {
-			if (s instanceof RigidBody) {
-				total += ((RigidBody) s).getState().getLinearVelocity().length();
-				count++;
+			if (s instanceof RigidBody) bodies.add((RigidBody) s);
+		}
+
+		return bodies;
+	}
+
+	/**
+	 * Returns the force on the given body: the sum of the normals of the gradients that the
+	 * {@link #addForce(Function) force functions} give for it, at the location of the body, or
+	 * zero when there are none.
+	 *
+	 * @param body the body
+	 * @return the force, shaped {@code (3)}
+	 */
+	protected Producer<PackedCollection> force(RigidBody body) {
+		CollectionProducer total = zeros(shape(3));
+
+		for (Function<RigidBody, Gradient<?>> f : forces) {
+			Gradient<?> gradient = f.apply(body);
+
+			if (gradient != null) {
+				total = total.add(gradient.getNormalAt(cp(body.getState().getLocation())));
 			}
 		}
 
-		if (count == 0) return 0.0;
-
-		return total / count;
+		return total;
 	}
 
 	/**
@@ -326,6 +359,9 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 
 		int iterationsPerFrame = iterationsPerFrame();
 
+		List<RigidBody> bodies = getRigidBodies();
+		RigidBodySystem system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
+
 		for (int i = 0; i < this.itr; i++) {
 			try {
 				if (getSleepEachFrame() && i * this.dt % this.fdt == 0) Thread.sleep((int)(this.fdt * 1000));
@@ -333,79 +369,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 				warn(ie.getMessage(), ie);
 			}
 
-			for (ShadableSurface s : this)
-				if (s instanceof RigidBody) ((RigidBody) s).getState().update(dt);
-
-			// TODO  Keep this array from iteration to iteration
-			boolean[][] intersected = new boolean[size()][size()];
-
-			s: for (ShadableSurface s : this) {
-				if (!(s instanceof RigidBody)) continue s;
-
-				Vector g = new Vector(0.0, 0.0, 0.0);
-
-				for (Function<RigidBody, Gradient<?>> f : forces) {
-					Gradient<?> grad = f.apply((RigidBody) s);
-
-					if (grad != null) {
-						g.addTo((Vector) grad.getNormalAt(v(((RigidBody) s).getState().getLocation())).get()
-								.evaluate(new Object[] { ((RigidBody) s).getState() }));
-					}
-				}
-
-				((RigidBody) s).getState().setForce(g);
-			}
-
-			j: for (int j = 0; j < size(); j++) {
-				if (!(get(j) instanceof RigidBody)) continue j;
-
-				k: for (int k = 0; k < size(); k++) {
-					if (k == j) continue k;
-					if (intersected[j][k]) continue k;
-					if (!(get(k) instanceof RigidBody)) continue k;
-
-					RigidBody a = (RigidBody) get(j);
-					RigidBody b = (RigidBody) get(k);
-
-					Vector[] intersect = a.intersect(b);
-
-					if (intersect.length >= 2) {
-						intersected[j][k] = true;
-						intersected[k][j] = true;
-
-						Vector p = intersect[0];
-						Vector n = intersect[1];
-
-						// System.out.println(this.totalTime + ": Intersection (" + a + " / " +
-						//					b + "): " + p.toString() + " / " + n.toString());
-
-						Vector pa = a.getState().getLinearVelocity().add(a.getState().getAngularVelocity().crossProduct(p.subtract(a.getState().getLocation())));
-						Vector pb = b.getState().getLinearVelocity().add(b.getState().getAngularVelocity().crossProduct(p.subtract(b.getState().getLocation())));
-						double e = (a.getState().getRestitution() + b.getState().getRestitution()) / 2.0;
-						double vr = n.dotProduct(pa.subtract(pb));
-
-						if (vr >= 0) continue k;
-
-						Vector ra = p.subtract(a.getState().getLocation());
-						Vector rb = p.subtract(b.getState().getLocation());
-
-						TransformMatrix ita = a.getState().getInertia().getInverse();
-						TransformMatrix itb = b.getState().getInertia().getInverse();
-
-						double l = (-(1.0 + e) * vr) / (1 / a.getState().getMass() + 1 / b.getState().getMass() +
-								n.dotProduct(ita.transformAsOffset(ra.crossProduct(n)).crossProduct(ra)) +
-								n.dotProduct(itb.transformAsOffset(rb.crossProduct(n)).crossProduct(rb)));
-
-						Vector li = n.multiply(l);
-
-						a.getState().linearImpulse(li);
-						b.getState().linearImpulse(li.minus());
-
-						a.getState().angularImpulse(p.subtract(a.getState().getLocation()).crossProduct(li));
-						b.getState().angularImpulse(p.subtract(b.getState().getLocation()).crossProduct(li));
-					}
-				}
-			}
+			if (system != null) system.step(dt);
 
 			this.totalTime = this.totalTime + this.dt;
 
@@ -436,12 +400,12 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			}
 
 			if (this.vdt > 0.0) {
-				double a = this.getAverageLinearVelocity();
+				double a = system == null ? 0.0 : system.getAverageLinearVelocity();
 
 				if (a == 0.0)
 					this.dt = this.vdt;
 				else
-					this.dt = this.vdt / this.getAverageLinearVelocity();
+					this.dt = this.vdt / a;
 
 				log("dt = " + this.dt);
 			}

@@ -17,6 +17,7 @@
 package org.almostrealism.primitives;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.physics.RigidBody;
 import org.almostrealism.projection.PinholeCamera;
 import org.almostrealism.time.Temporal;
@@ -29,7 +30,7 @@ import java.util.function.Supplier;
  *
  * @author  Michael Murray
  */
-public class RigidBodyPinholeCamera implements Temporal {
+public class RigidBodyPinholeCamera implements Temporal, VectorFeatures {
 	/** The rigid-body simulation state that drives the camera pose. */
 	private final RigidBody.State model;
 
@@ -66,7 +67,7 @@ public class RigidBodyPinholeCamera implements Temporal {
 	 * @param d the magnitude of the impulse
 	 */
 	public void forward(double d) {
-		this.model.linearImpulse(model.getRotation().divide(model.getRotation().length()).multiply(d));
+		this.model.linearImpulse(normalize(cp(model.getRotation())).multiply(d));
 	}
 	
 	/**
@@ -75,7 +76,7 @@ public class RigidBodyPinholeCamera implements Temporal {
 	 * @param d the magnitude of the impulse
 	 */
 	public void backward(double d) {
-		this.model.linearImpulse(model.getRotation().divide(model.getRotation().length()).multiply(-d));
+		this.model.linearImpulse(normalize(cp(model.getRotation())).multiply(-d));
 	}
 	
 	/** Rotates the camera to the left (not yet implemented). */

@@ -31,6 +31,7 @@ import org.almostrealism.physics.Absorber;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.projection.PinholeCamera;
 import org.almostrealism.physics.Volume;
+import org.almostrealism.physics.VolumeFeatures;
 import org.almostrealism.utils.PriorityQueue;
 
 /**
@@ -44,7 +45,7 @@ import org.almostrealism.utils.PriorityQueue;
  *
  * @author  Michael Murray
  */
-public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Volume<Ray> {
+public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Volume<Ray>, VolumeFeatures {
 	/** The physics clock used to track simulation time. */
 	private Clock clock;
 
@@ -292,9 +293,11 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public Clock getClock() { return this.clock; }
 
-	/** Returns {@code true} if the point is inside either the pinhole or the film plane volume. */
+	/** A point is inside when it is inside either the pinhole or the film plane volume. */
 	@Override
-	public boolean inside(Producer<PackedCollection> x) { return pinhole.inside(x) || plane.inside(x); }
+	public CollectionProducer containment(Producer<PackedCollection> x) {
+		return max(pinhole.containment(x), plane.containment(x));
+	}
 
 	/** Returns {@code null}: direct value evaluation is not supported. */
 	@Override
@@ -304,19 +307,23 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return plane.getNormalAt(x); }
 
-	/** Returns the minimum intersection distance with either the pinhole or the film plane. */
+	/** Returns the nearer of the intersections with the pinhole and the film plane. */
 	@Override
-	public double intersect(Vector x, Vector p) {
-		return Math.min(pinhole.intersect(x, p), plane.intersect(x, p));
+	public CollectionProducer intersection(Producer<PackedCollection> x, Producer<PackedCollection> p) {
+		return nearest(pinhole.intersection(x, p), plane.intersection(x, p));
 	}
 
 	/** Delegates to the film plane's surface-coordinate mapping. */
 	@Override
-	public double[] getSurfaceCoords(Producer<PackedCollection> xyz) { return plane.getSurfaceCoords(xyz); }
+	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
+		return plane.surfaceCoordinates(xyz);
+	}
 
 	/** Delegates to the film plane's spatial-coordinate mapping. */
 	@Override
-	public double[] getSpatialCoords(double[] uv) { return plane.getSpatialCoords(uv); }
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+		return plane.spatialCoordinates(uv);
+	}
 
 	/**
 	 * Attempts to absorb the photon: first at the pinhole, then (if not at pinhole) at the film plane.

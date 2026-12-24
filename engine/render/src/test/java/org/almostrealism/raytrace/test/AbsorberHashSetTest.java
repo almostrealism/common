@@ -18,6 +18,7 @@ package org.almostrealism.raytrace.test;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.electrostatic.PotentialMap;
@@ -54,6 +55,22 @@ public class AbsorberHashSetTest extends TestSuiteBase {
 		private final double intersectDistance;
 
 		StubVolume(double intersectDistance) { this.intersectDistance = intersectDistance; }
+
+		@Override
+		public CollectionProducer containment(Producer<PackedCollection> x) { return c(1.0); }
+
+		@Override
+		public CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+			return cp(pack(intersectDistance, 1.0));
+		}
+
+		@Override
+		public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) { return c(0.0, 0.0); }
+
+		@Override
+		public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+			return concat(shape(3), c(uv, 0), c(uv, 1), c(0.0));
+		}
 
 		@Override
 		public boolean inside(Producer<PackedCollection> x) { return true; }

@@ -18,10 +18,11 @@ package org.almostrealism.primitives;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
-import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.physics.Volume;
+import org.almostrealism.physics.VolumeFeatures;
 
 /**
  * An infinite-extent physical plane used as a base for absorption and pinhole-camera
@@ -34,10 +35,7 @@ import org.almostrealism.physics.Volume;
  *
  * @author  Michael Murray
  */
-public class Plane implements Volume<RGB>, CodeFeatures {
-	/** Stores the last computed distance value for debugging purposes. */
-	public static double d = 0.0;
-
+public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	/** Width of the active region (typically in micrometres). */
 	protected double w;
 
@@ -134,63 +132,120 @@ public class Plane implements Volume<RGB>, CodeFeatures {
 	 */
 	public double[] getAcross() {
 		if (this.across == null)
-			this.across = new Vector(this.up).crossProduct(new Vector(normal.get().evaluate(), 0)).toArray();
+			this.across = crossProduct(upAxis(), normal).evaluate().toArray();
 
 		return this.across;
 	}
 
-	@Override
-	public boolean inside(Producer<PackedCollection> x) {
-		double d = Math.abs(dotProduct(x, normal).get().evaluate().toDouble(0));
-		Plane.d = d;
-		if (d > this.thick) return false;
+	/**
+	 * Returns the up axis as a constant vector.
+	 *
+	 * @return the up axis, shaped {@code (3)}
+	 */
+	protected CollectionProducer upAxis() { return vector(up[0], up[1], up[2]); }
 
-		double y = Math.abs(dotProduct(x, vector(up[0], up[1], up[2])).get().evaluate().toDouble(0));
-		if (y > this.h / 2.0) return false;
+	/**
+	 * Returns the across axis as a constant vector.
+	 *
+	 * @return the across axis, shaped {@code (3)}
+	 * @see #getAcross()
+	 */
+	protected CollectionProducer acrossAxis() { return vector(getAcross()); }
 
-		double[] across = getAcross();
-		double z = Math.abs(dotProduct(x, vector(across[0], across[1], across[2])).get().evaluate().toDouble(0));
-		return !(z > this.w / 2.0);
+	/**
+	 * Returns the component of the given point along the given axis. The products of the
+	 * components are summed explicitly rather than reduced, so that a query which reads several
+	 * projections (an intersection tests containment at both faces, a box compares its walls) is
+	 * one kernel instead of one kernel per projection.
+	 *
+	 * @param x    the point, shaped {@code (3)}
+	 * @param axis the axis, shaped {@code (3)}
+	 * @return the component, shaped {@code (1)}
+	 */
+	protected CollectionProducer along(Producer<PackedCollection> x, Producer<PackedCollection> axis) {
+		return x(x).multiply(x(axis)).add(y(x).multiply(y(axis))).add(z(x).multiply(z(axis)));
 	}
 
 	/**
-	 * Returns the distance along the given direction, in multiples of its length, from the given
-	 * point to the nearest face of the slab ahead of it within the active region, or
-	 * {@link #MISS} if there is none.
+	 * Returns the signed distance of the given point from the middle of the slab, along the
+	 * normal.
+	 *
+	 * @param x the point, relative to the centre of the plane, shaped {@code (3)}
+	 * @return the signed distance, shaped {@code (1)}
+	 */
+	public CollectionProducer elevation(Producer<PackedCollection> x) {
+		return along(x, normal);
+	}
+
+	/**
+	 * A point is inside when it is no further from the middle of the slab than its
+	 * half-thickness along the normal, half the height along the up axis and half the width
+	 * along the across axis.
+	 *
+	 * @param x the point, relative to the centre of the plane
+	 * @return {@code 1} inside and {@code 0} outside
+	 */
+	@Override
+	public CollectionProducer containment(Producer<PackedCollection> x) {
+		return within(abs(elevation(x)), this.thick)
+				.multiply(within(abs(along(x, upAxis())), this.h / 2.0))
+				.multiply(within(abs(along(x, acrossAxis())), this.w / 2.0));
+	}
+
+	/**
+	 * Returns {@code 1} where the given value is at most the given limit and {@code 0} elsewhere.
+	 *
+	 * @param value the value, shaped {@code (1)}
+	 * @param limit the limit
+	 * @return the flag, shaped {@code (1)}
+	 */
+	private CollectionProducer within(CollectionProducer value, double limit) {
+		return greaterThan(c(limit), value, c(1.0), c(0.0), true);
+	}
+
+	/**
+	 * Returns the computation of the distance along the given direction, in multiples of its
+	 * length, from the given point to the nearest face of the slab ahead of it within the active
+	 * region. A direction parallel to the slab meets neither face.
 	 *
 	 * @param p the starting point
 	 * @param d the direction
-	 * @return the distance to the nearest face, or {@link #MISS}
+	 * @return the distance to the nearest face and the hit flag
 	 */
 	@Override
-	public double intersect(Vector p, Vector d) {
-		Vector n = new Vector(normal.get().evaluate(), 0);
-		double a = p.dotProduct(n);
-		double b = d.dotProduct(n);
+	public CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+		CollectionProducer a = elevation(p);
+		CollectionProducer b = elevation(d);
+		CollectionProducer crosses = greaterThan(abs(b), c(0.0), c(1.0), c(0.0));
+		CollectionProducer rate = b.add(crosses.multiply(-1.0).add(1.0));
 
-		if (b == 0.0) return MISS;
-
-		return Math.min(faceDistance(p, d, n, (this.thick - a) / b),
-						faceDistance(p, d, n, (-this.thick - a) / b));
+		return nearest(face(p, d, a, rate, crosses, 1.0), face(p, d, a, rate, crosses, -1.0));
 	}
 
 	/**
-	 * Checks a hit on one face of the slab: it counts if it is ahead of the starting point and
+	 * Returns the hit on one face of the slab: it counts if it is ahead of the starting point and
 	 * within the active region. The region is tested at the hit moved half way back towards the
 	 * middle of the slab, so that the test does not depend on rounding at the face itself.
 	 *
-	 * @param p the starting point
-	 * @param d the direction
-	 * @param n the surface normal
-	 * @param t the distance to the face
-	 * @return {@code t}, or {@link #MISS} if the hit does not count
+	 * @param p       the starting point
+	 * @param d       the direction
+	 * @param a       the elevation of the starting point along the normal
+	 * @param rate    the rate of change of the elevation along the direction, replaced by one where
+	 *                the direction is parallel to the slab so that the distance stays finite
+	 * @param crosses {@code 1} where the direction is not parallel to the slab
+	 * @param side    {@code 1} for the face on the side the normal points to, {@code -1} for the
+	 *                other
+	 * @return the hit, shaped {@code (2)}
 	 */
-	private double faceDistance(Vector p, Vector d, Vector n, double t) {
-		if (!(t >= 0.0)) return MISS;
-
-		Vector x = d.multiply(t).add(p);
-		Vector probe = x.subtract(n.multiply(Math.signum(x.dotProduct(n)) * this.thick / 2.0));
-		return this.inside(value(probe)) ? t : MISS;
+	private CollectionProducer face(Producer<PackedCollection> p, Producer<PackedCollection> d,
+									CollectionProducer a, CollectionProducer rate,
+									CollectionProducer crosses, double side) {
+		CollectionProducer t = a.multiply(-1.0).add(side * this.thick).divide(rate);
+		CollectionProducer probe = c(p).add(c(d).multiply(t))
+				.subtract(c(normal).multiply(side * this.thick / 2.0));
+		CollectionProducer hit = greaterThan(t, c(0.0), c(1.0), c(0.0), true)
+				.multiply(containment(probe)).multiply(crosses);
+		return intersectionAt(t, hit);
 	}
 
 	@Override
@@ -199,17 +254,29 @@ public class Plane implements Volume<RGB>, CodeFeatures {
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return normal; }
 
+	/**
+	 * Returns the point at the given surface coordinates: {@code u} runs along the across axis over
+	 * the width and {@code v} down the up axis over the height, both centred on the plane.
+	 *
+	 * @param uv the surface coordinates
+	 * @return the point
+	 */
 	@Override
-	public double[] getSpatialCoords(double[] uv) {
-		return new Vector(getAcross()).multiply((uv[0] - 0.5) * this.w)
-				.add(new Vector(this.up).multiply((0.5 - uv[1]) * this.h)).toArray();
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+		return acrossAxis().multiply(c(uv, 0).subtract(0.5).multiply(this.w))
+				.add(upAxis().multiply(c(uv, 1).multiply(-1.0).add(0.5).multiply(this.h)));
 	}
 
+	/**
+	 * Returns the surface coordinates of the given point, the inverse of
+	 * {@link #spatialCoordinates(Producer)} for points on the plane.
+	 *
+	 * @param xyz the point
+	 * @return the surface coordinates
+	 */
 	@Override
-	public double[] getSurfaceCoords(Producer<PackedCollection> v) {
-		double[] xyz = v.get().evaluate().toArray();
-
-		return new double[] { 0.5 + new Vector(getAcross()).dotProduct(new Vector(xyz)) / this.w,
-							0.5 - new Vector(this.up).dotProduct(new Vector(xyz)) / this.h };
+	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
+		return concat(shape(2), along(xyz, acrossAxis()).divide(this.w).add(0.5),
+				along(xyz, upAxis()).divide(this.h).multiply(-1.0).add(0.5));
 	}
 }
