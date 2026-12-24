@@ -662,10 +662,11 @@ tonal "phasiness": the fitted signal-to-residual ratio of a sum of separated sin
 
 ### Performance
 
-Stretching is block-wise. Each block of 32 frames runs five compiled kernels (the STFT in polar
-form, the onset segments, the phase scan, the phase-locked overlap-add and its normalisation), with the scans
-quadratic only in the block size. The kernels are compiled once per frame size and hop pair and
-reused for every block of every clip, so the cost per second of audio and the device memory the
+Stretching is block-wise. Each block of 32 frames runs three computations, one per buffer that
+outlives the block: the phase scan (with the STFT in polar form and the onset segments inside it),
+the phase-locked overlap-add into the carried accumulator, and the normalisation of the completed
+samples, with the scans quadratic only in the block size. The computations depend only on the frame
+size and hop pair, so every block of every clip runs the same compiled kernels, and the cost per second of audio and the device memory the
 vocoder holds do not depend on the clip's length. `TimeStretchPerformanceTest` measures a warm run
 of a one-second mono 1.5x stretch and saves an operation profile for `ar-profile-analyzer`. It
 asserts only a generous floor that catches a gross regression such as per-frame recompilation.

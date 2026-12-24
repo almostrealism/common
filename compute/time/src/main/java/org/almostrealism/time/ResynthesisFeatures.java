@@ -215,7 +215,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer windowProduct =
 				win.multiply(window(analysisWindow, fftSize)).reshape(shape(fftSize));
 
-		return overlapAdd(windowed, windowProduct, numFrames, fftSize, hopSize, overlaps, outputLength);
+		return normalizedOverlap(overlapSums(windowed, windowProduct, false, numFrames, fftSize, hopSize,
+				overlaps, outputLength), outputLength);
 	}
 
 	/**
@@ -409,10 +410,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * candidates per bin, a view of those per-bin values rather than a gather through computed
 	 * indices (which the optimiser would materialise per window entry). The agreement test compares
 	 * the cosine of the advance difference, which is periodic in whole turns and so needs no wrap,
-	 * and each per-candidate table (nearness, the bin's own bonus, the position) is computed from
-	 * the window position once, into a buffer of one entry per candidate, which the window
-	 * arithmetic repeats over the bins as a view; repeating the table's expression instead would
-	 * make a constant of the window's size that the optimiser evaluates into a full buffer. The search
+	 * and each per-candidate table (nearness, the bin's own bonus, the position) is a function of
+	 * the window position alone, which the window arithmetic broadcasts over the bins. The search
 	 * takes one {@link #max} per bin over keys that carry each candidate's position below its
 	 * quantised score (an embedded {@link #indexOfMax} would double its expression with every
 	 * candidate), so the cost is linear in the frame size and the window. At a frame where the synthesis phase restarts from the
@@ -490,9 +489,9 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		double scale = PHASE_LOCK_SCORE_SCALE;
 		CollectionProducer offsets = integers(0, width);
 		CollectionProducer distance = abs(offsets.subtract(c((double) radius)));
-		CollectionProducer position = cp(offsets.evaluate());
-		CollectionProducer nearness = cp(c(radius + 1.0).subtract(distance).multiply(c(scale)).evaluate());
-		CollectionProducer own = cp(greaterThan(c(0.5), distance, c(0.5 * scale), c(0.0)).evaluate());
+		CollectionProducer position = offsets;
+		CollectionProducer nearness = c(radius + 1.0).subtract(distance).multiply(c(scale));
+		CollectionProducer own = greaterThan(c(0.5), distance, c(0.5 * scale), c(0.0));
 		CollectionProducer disagreement = c(advance).reshape(shape(blockFrames, fftSize)).traverse(2).repeat(width)
 				.reshape(windows).subtract(binWindows(advance, blockFrames, fftSize, radius));
 		CollectionProducer agreement = cos(disagreement.multiply(c(2.0 * Math.PI)));
@@ -581,17 +580,12 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer windowProduct = repeat(0, blockFrames, win.multiply(window(analysisWindow, fftSize)))
 				.reshape(shape(size)).multiply(valid);
 
-		TraversalPolicy groups = shape(length, overlaps).traverse(1);
-		CollectionProducer numerator = sum(overlapGather(windowed, true, blockFrames, fftSize, hopSize,
-				overlaps, length).reshape(groups)).reshape(shape(length, 1));
-		CollectionProducer denominator = sum(overlapGather(windowProduct, true, blockFrames, fftSize, hopSize,
-				overlaps, length).reshape(groups)).reshape(shape(length, 1));
 		// the previous accumulator moved back by one block: entry i reads entry i + 2*advance, or is zero past its end
 		CollectionProducer entry = integers(0, 2 * length);
 		CollectionProducer kept = greaterThan(c(2.0 * (length - advance)), entry.add(c(0.5)), c(1.0), c(0.0));
 		CollectionProducer carried = c(shape(2 * length), previous, entry.add(c(2.0 * advance)).multiply(kept))
 				.multiply(kept).reshape(shape(length, 2));
-		return carried.add(concat(1, numerator, denominator));
+		return carried.add(overlapSums(windowed, windowProduct, true, blockFrames, fftSize, hopSize, overlaps, length));
 	}
 
 	/**
@@ -604,9 +598,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * @return the normalised samples, shaped {@code [count]}
 	 */
 	default CollectionProducer normalizedOverlap(Producer<PackedCollection> accumulator, int count) {
-		CollectionProducer entry = integers(0, count).multiply(c(2.0));
-		CollectionProducer num = c(shape(count), accumulator, entry);
-		CollectionProducer den = c(shape(count), accumulator, entry.add(c(1.0)));
+		CollectionProducer num = subset(shape(count, 1), accumulator, 0, 0).reshape(shape(count));
+		CollectionProducer den = subset(shape(count, 1), accumulator, 0, 1).reshape(shape(count));
 		return num.divide(greaterThan(den, c(COLA_EPSILON), den, c(COLA_EPSILON)));
 	}
 
@@ -806,33 +799,33 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	}
 
 	/**
-	 * Performs the COLA-normalised overlap-add that both {@link #istft} forms share: each of the
-	 * {@code outputLength} output samples sums the windowed contributions of the frames that cover
-	 * it and divides by the overlap-added product of the analysis and synthesis windows.
+	 * Overlap-adds windowed frames and the window product they carry: the numerator and denominator
+	 * of the COLA-normalised inverse STFT, which every form of it (the whole-signal {@link #istft}
+	 * and the block-wise {@link #overlapAccumulate}) builds here and divides with
+	 * {@link #normalizedOverlap}. Each of the {@code outputLength} samples sums the contributions of
+	 * the frames that cover it.
 	 *
-	 * @param windowed     the windowed time-domain frames, flattened to {@code [numFrames*fftSize]}
-	 * @param windowProduct the product of the analysis and synthesis windows, shaped {@code [fftSize]}
-	 * @param numFrames    the number of frames
-	 * @param fftSize      the frame length
-	 * @param hopSize      the synthesis hop
-	 * @param overlaps     the maximum number of frames covering any sample, {@code ceil(fftSize/hopSize)}
-	 * @param outputLength the reconstructed signal length
-	 * @return a producer for the reconstructed signal, shaped {@code [outputLength]}
+	 * @param windowed      the windowed time-domain frames, flattened to {@code [numFrames*fftSize]}
+	 * @param windowProduct the product of the analysis and synthesis windows: one {@code [fftSize]}
+	 *                      window every frame shares, or one per frame flattened like {@code windowed}
+	 *                      when {@code framedWindow}
+	 * @param framedWindow  whether {@code windowProduct} holds one window per frame
+	 * @param numFrames     the number of frames
+	 * @param fftSize       the frame length
+	 * @param hopSize       the synthesis hop
+	 * @param overlaps      the maximum number of frames covering any sample, {@code ceil(fftSize/hopSize)}
+	 * @param outputLength  the number of samples
+	 * @return the overlap-added frames and window product of each sample, shaped {@code [outputLength, 2]}
 	 */
-	private CollectionProducer overlapAdd(CollectionProducer windowed,
-															CollectionProducer windowProduct,
-															int numFrames, int fftSize, int hopSize,
-															int overlaps, int outputLength) {
+	private CollectionProducer overlapSums(CollectionProducer windowed, CollectionProducer windowProduct,
+										   boolean framedWindow, int numFrames, int fftSize, int hopSize,
+										   int overlaps, int outputLength) {
 		TraversalPolicy groups = shape(outputLength, overlaps).traverse(1);
-		CollectionProducer numerator =
-				overlapGather(windowed, true, numFrames, fftSize, hopSize, overlaps, outputLength);
-		CollectionProducer denominator =
-				overlapGather(windowProduct, false, numFrames, fftSize, hopSize, overlaps, outputLength);
-
-		CollectionProducer num = sum(numerator.reshape(groups)).reshape(shape(outputLength));
-		CollectionProducer den = sum(denominator.reshape(groups)).reshape(shape(outputLength));
-		CollectionProducer safeDen = greaterThan(den, c(COLA_EPSILON), den, c(COLA_EPSILON));
-		return num.divide(safeDen);
+		CollectionProducer numerator = sum(overlapGather(windowed, true, numFrames, fftSize, hopSize,
+				overlaps, outputLength).reshape(groups)).reshape(shape(outputLength, 1));
+		CollectionProducer denominator = sum(overlapGather(windowProduct, framedWindow, numFrames, fftSize, hopSize,
+				overlaps, outputLength).reshape(groups)).reshape(shape(outputLength, 1));
+		return concat(1, numerator, denominator);
 	}
 
 	/**

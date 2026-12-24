@@ -88,7 +88,7 @@ public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStr
 	 * stays far above the warm time at every length is the signature of kernels compiled per length.
 	 */
 	@Test(timeout = 2400000)
-	public void perSecondCostIsFlatWithLength() {
+	public void perSecondCostIsFlatWithLength() throws InterruptedException {
 		if (skipLongTests) return;
 
 		int[] seconds = {1, 5, 20, 60, 180};
@@ -167,14 +167,11 @@ public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStr
 		 * Stops sampling and returns the peak reading above the baseline, including one final sample.
 		 *
 		 * @return the peak additional allocated device memory, in bytes
+		 * @throws InterruptedException if the test thread is interrupted while waiting for the sampler
 		 */
-		long finish() {
+		long finish() throws InterruptedException {
 			running = false;
-			try {
-				join();
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
-			}
+			join();
 			return Math.max(0, Math.max(peak, sample()) - baseline);
 		}
 	}

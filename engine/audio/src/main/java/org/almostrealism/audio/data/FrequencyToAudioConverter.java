@@ -216,15 +216,16 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 			details.setFrameCount(outputLength);
 		}
 
-		PackedCollection spectra = null;
+		PackedCollection binPhase = null;
 		PackedCollection output = null;
 
 		try {
-			spectra = createComplexSpectra(freqData, freqChannels, freqFrames, freqBins,
-					fftSize, hopSize, phaseRandom());
+			binPhase = basePhases(fftSize / 2, phaseRandom());
+			CollectionProducer spectra = createComplexSpectra(freqData, binPhase, freqChannels, freqFrames,
+					freqBins, fftSize, hopSize);
 
 			// No analysis window was ever applied, so the overlap-add is normalised by sum(w), not sum(w^2)
-			CollectionProducer reconstructed = istft(cp(spectra),
+			CollectionProducer reconstructed = istft(spectra,
 					WindowComputation.Type.RECTANGULAR, WindowComputation.Type.HANN_PERIODIC, hopSize);
 			int reconstructedLength = (freqFrames - 1) * hopSize + fftSize;
 			CollectionProducer fitted = outputLength <= reconstructedLength
@@ -242,7 +243,7 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 
 			log("Converted " + freqFrames + " frames to " + outputLength + " samples");
 		} finally {
-			release(spectra, output);
+			release(binPhase, output);
 		}
 	}
 
@@ -307,15 +308,14 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 	 * frames, and running them once for the whole sequence avoids paying for a separate
 	 * evaluation or copy per frame.</p>
 	 *
-	 * <p>The intermediate phase buffers are released in a {@code finally} block, so a
-	 * failure part-way through does not strand their native allocations.</p>
-	 *
 	 * <p>The output is a single channel. When the magnitudes describe more than one
 	 * channel, the magnitude of each bin is averaged across the channels before the
 	 * phase is applied, so a multi-channel analysis yields a mono reconstruction.</p>
 	 *
 	 * @param freqData the magnitude spectrum for every frame of every channel,
 	 *                 laid out as (channels, frames, bins)
+	 * @param binPhase the base phase of each of the {@code fftSize / 2} transform bins, from
+	 *                 {@link #basePhases(int, Random)}
 	 * @param channels the number of channels in {@code freqData}
 	 * @param frames   the number of frames
 	 * @param bins     the number of magnitude values per frame
@@ -323,62 +323,61 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 	 *                 {@link #synthesisSize(int, int)}); each source bin then fills
 	 *                 {@code fftSize / (2 * bins)} adjacent transform bins
 	 * @param hopSize  the number of samples between consecutive frames
-	 * @param random   the generator the base phases are drawn from
-	 * @return the spectra, shaped (frames, fftSize, 2), each in interleaved
+	 * @return the producer of the spectra, shaped (frames, fftSize, 2), each in interleaved
 	 *         format [re0, im0, re1, im1, ...]
 	 */
-	private PackedCollection createComplexSpectra(PackedCollection freqData, int channels,
-												  int frames, int bins, int fftSize, int hopSize,
-												  Random random) {
+	private CollectionProducer createComplexSpectra(PackedCollection freqData, PackedCollection binPhase,
+													int channels, int frames, int bins, int fftSize, int hopSize) {
 		int spread = fftSize / (2 * bins);
 		int synthesisBins = fftSize / 2;
 
-		PackedCollection binPhase = null;
-		PackedCollection angle = null;
+		// The base phase repeated across every frame: basePhase[t][k] = binPhase[k].
+		CollectionProducer basePhase = repeat(frames, traverse(0, cp(binPhase)))
+				.reshape(shape(frames, synthesisBins));
 
-		try {
-			// One realized base phase per transform bin; the DC bin is zeroed so that it stays real.
-			binPhase = rand(shape(synthesisBins), random)
-					.multiply(2 * Math.PI)
-					.multiply(greaterThan(integers(0, synthesisBins), c(0.5), c(1.0), c(0.0)))
-					.evaluate();
+		// Frame number mod N and bin number, each from its own bounded sequence broadcast
+		// over the table. The absolute frame number is never formed as a value.
+		CollectionProducer frameIndex = repeat(synthesisBins, traverse(1, frameResidues(frames, fftSize)))
+				.reshape(shape(frames, synthesisBins));
+		CollectionProducer binIndex = repeat(frames, traverse(0, integers(0, synthesisBins)))
+				.reshape(shape(frames, synthesisBins));
 
-			// The base phase repeated across every frame: basePhase[t][k] = binPhase[k].
-			CollectionProducer basePhase = repeat(frames, traverse(0, cp(binPhase)))
-					.reshape(shape(frames, synthesisBins));
+		// Per (frame, bin) advance 2*pi*m/N, m = (t mod N) * (k * (hop mod N) mod N) mod N.
+		CollectionProducer binStep = multiplyMod(binIndex, c((double) (hopSize % fftSize)), fftSize);
+		CollectionProducer advance = multiplyMod(frameIndex, binStep, fftSize)
+				.multiply(2 * Math.PI / fftSize);
 
-			// Frame number mod N and bin number, each from its own bounded sequence broadcast
-			// over the table. The absolute frame number is never formed as a value.
-			CollectionProducer frameIndex = repeat(synthesisBins, traverse(1, frameResidues(frames, fftSize)))
-					.reshape(shape(frames, synthesisBins));
-			CollectionProducer binIndex = repeat(frames, traverse(0, integers(0, synthesisBins)))
-					.reshape(shape(frames, synthesisBins));
+		CollectionProducer sourceMagnitude = channels == 1 ? cp(freqData).reshape(shape(frames, bins)) :
+				cp(freqData).reshape(shape(channels, frames * bins)).permute(1, 0)
+						.sum(1).divide(channels).reshape(shape(frames, bins));
 
-			// Per (frame, bin) advance 2*pi*m/N, m = (t mod N) * (k * (hop mod N) mod N) mod N.
-			CollectionProducer binStep = multiplyMod(binIndex, c((double) (hopSize % fftSize)), fftSize);
-			CollectionProducer advance = multiplyMod(frameIndex, binStep, fftSize)
-					.multiply(2 * Math.PI / fftSize);
+		// Each source bin covers 'spread' adjacent transform bins, the band it was measured over.
+		CollectionProducer magnitude = (spread == 1 ? sourceMagnitude :
+				repeat(spread, traverse(2, sourceMagnitude))).reshape(shape(frames, synthesisBins, 1));
+		CollectionProducer phase = basePhase.add(advance).reshape(shape(frames, synthesisBins, 1));
 
-			// Realize the full phase table once: the per-bin base phase plus the advance.
-			angle = basePhase.add(advance).evaluate();
+		CollectionProducer half = concat(2,
+				magnitude.multiply(cos(phase)),
+				magnitude.multiply(sin(phase)));
 
-			CollectionProducer sourceMagnitude = channels == 1 ? cp(freqData).reshape(shape(frames, bins)) :
-					cp(freqData).reshape(shape(channels, frames * bins)).permute(1, 0)
-							.sum(1).divide(channels).reshape(shape(frames, bins));
+		return conjugateSymmetric(half);
+	}
 
-			// Each source bin covers 'spread' adjacent transform bins, the band it was measured over.
-			CollectionProducer magnitude = (spread == 1 ? sourceMagnitude :
-					repeat(spread, traverse(2, sourceMagnitude))).reshape(shape(frames, synthesisBins, 1));
-			CollectionProducer phase = cp(angle).reshape(shape(frames, synthesisBins, 1));
-
-			CollectionProducer half = concat(2,
-					magnitude.multiply(cos(phase)),
-					magnitude.multiply(sin(phase)));
-
-			return conjugateSymmetric(half).evaluate();
-		} finally {
-			release(binPhase, angle);
-		}
+	/**
+	 * Draws the base phase of every transform bin, once: a uniform angle in {@code [0, 2*pi)}
+	 * per bin, with the DC bin zeroed so that it stays real. The draw is realized so that
+	 * every frame, and both the cosine and the sine of {@link #createComplexSpectra}, read the
+	 * same angle; a random producer re-drawn by each reader would not.
+	 *
+	 * @param synthesisBins the number of transform bins below the Nyquist frequency
+	 * @param random        the generator the phases are drawn from
+	 * @return the base phases, shaped {@code (synthesisBins)}, owned by the caller
+	 */
+	private PackedCollection basePhases(int synthesisBins, Random random) {
+		return rand(shape(synthesisBins), random)
+				.multiply(2 * Math.PI)
+				.multiply(greaterThan(integers(0, synthesisBins), c(0.5), c(1.0), c(0.0)))
+				.evaluate();
 	}
 
 	/**

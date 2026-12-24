@@ -16,7 +16,6 @@
 
 package org.almostrealism.audio;
 
-import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.BandLimitedResampler;
@@ -214,14 +213,13 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 			int copy = Math.min(outFrames, frames);
 
 			BandLimitedResampler resampler = new BandLimitedResampler(sampleRate, resampleRate);
-			TraversalPolicy channelShape = shape(frames);
 			PackedCollection output =
-					new PackedCollection(channels == 1 ? channelShape : shape(channels, frames));
+					new PackedCollection(channels == 1 ? shape(frames) : shape(channels, frames));
+			output.clear();
 
 			for (int ch = 0; ch < channels; ch++) {
 				try (PackedCollection resampled = resampler.resample(stretched.getChannelData(ch), outFrames)) {
-					pad(channelShape, c(resampled.range(shape(copy), 0)), 0)
-							.into(output.range(channelShape.traverseEach(), ch * frames)).evaluate();
+					output.setFrom(ch * frames, resampled, 0, copy);
 				}
 			}
 			return new WaveData(output, sampleRate);

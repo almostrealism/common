@@ -697,8 +697,8 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 		OptionalDouble constant = Algebraic.getConstant(b);
 		if (constant.isPresent()) {
 			double lowValue = constant.getAsDouble() % radix;
-			low = CollectionFeatures.getInstance().c(lowValue);
-			high = CollectionFeatures.getInstance().c((constant.getAsDouble() - lowValue) / radix);
+			low = c(lowValue);
+			high = c((constant.getAsDouble() - lowValue) / radix);
 		} else {
 			low = b.mod(radix);
 			high = b.subtract(low).divide(radix);

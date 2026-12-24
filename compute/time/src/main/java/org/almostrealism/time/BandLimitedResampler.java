@@ -18,13 +18,10 @@ package org.almostrealism.time;
 
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Input;
 
 import java.math.BigInteger;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Converts a signal from one sample rate to another with the band-limited (windowed-sinc)
@@ -39,14 +36,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * Nyquist frequencies, so the window's transition band lies below the output Nyquist frequency.
  * Samples before the start and after the end of the signal are zero.</p>
  *
- * <p>The output is produced {@link #BLOCK_LENGTH} samples at a time by one kernel, compiled once per
- * number of taps and reused for every block of every signal, whatever its length. Its inputs are a
- * fixed-length window of the signal, the block's fractional start, the step and the cutoff. The host
- * only chooses where each window starts, {@code floor(b * BLOCK_LENGTH * P / Q)} in integer
- * arithmetic; the fractional starts {@code ((b * BLOCK_LENGTH * P) mod Q) / Q} of all blocks are
- * computed on the device in one evaluation, exactly with {@link #multiplyMod}, so the position stays
- * exact however long the signal is (in single precision while {@code Q} is at most {@code 2^16}),
- * and every operation on a sample happens in a kernel.</p>
+ * <p>The output is produced {@link #BLOCK_LENGTH} samples at a time by one computation whose inputs
+ * are a fixed-length window of the signal, the block's fractional start, the step and the cutoff, so
+ * every block of every signal, whatever its length, runs the same compiled kernel, and a resampler
+ * with the same number of taps reuses it through the framework's instruction cache. The host only
+ * chooses where each block reads: its window start {@code floor(b * BLOCK_LENGTH * P / Q)} and its
+ * fractional start {@code ((b * BLOCK_LENGTH * P) mod Q) / Q}, both from exact integer arithmetic on
+ * the block index, so the position stays exact however long the signal is. Every operation on a
+ * sample happens in the kernel.</p>
  *
  * @author Michael Murray
  */
@@ -64,9 +61,6 @@ public class BandLimitedResampler implements TemporalFeatures {
 	 * the Nyquist frequency reaches full attenuation just below it.
 	 */
 	public static final double ROLLOFF = 0.9;
-
-	/** The compiled kernels used so far, keyed by the number of taps. */
-	private static final Map<Integer, Evaluable<? extends PackedCollection>> KERNELS = new ConcurrentHashMap<>();
 
 	/** The input samples per output sample, {@code P} of the reduced ratio. */
 	private final int inputStep;
@@ -111,11 +105,11 @@ public class BandLimitedResampler implements TemporalFeatures {
 		this.taps = 2 * ZERO_CROSSINGS * reach;
 		this.windowLength = BLOCK_LENGTH * reach + taps + 2;
 
-		this.kernel = KERNELS.computeIfAbsent(taps, t -> Process.optimized(bandLimitedResample(
-				Input.value(shape(windowLength), 0), Input.value(shape(1), 1),
-				Input.value(shape(1), 2), Input.value(shape(1), 3), BLOCK_LENGTH, t)).get());
-		this.stepValue = c(step).evaluate();
-		this.cutoff = c(ROLLOFF * Math.min(1.0, 1.0 / step)).evaluate();
+		this.kernel = Process.optimized(bandLimitedResample(Input.value(shape(windowLength), 0),
+				Input.value(shape(1), 1), Input.value(shape(1), 2), Input.value(shape(1), 3),
+				BLOCK_LENGTH, taps)).get();
+		this.stepValue = PackedCollection.of(step);
+		this.cutoff = PackedCollection.of(step > 1.0 ? ROLLOFF / step : ROLLOFF);
 	}
 
 	/** Returns the number of input samples per output sample. */
@@ -149,16 +143,17 @@ public class BandLimitedResampler implements TemporalFeatures {
 					outputStep + " exceeds the integer buffer range");
 		}
 
-		try (PackedCollection starts = blockStarts(blocks);
+		try (PackedCollection start = new PackedCollection(1);
 			 PackedCollection padded = new PackedCollection((int) paddedLength);
 			 PackedCollection blocksOut = new PackedCollection(blocks * BLOCK_LENGTH)) {
 			padded.clear();
 			padded.setFrom(half, signal, 0, length);
 
 			for (int b = 0; b < blocks; b++) {
+				// the block's first output position past the window's centre tap: ((b * BLOCK_LENGTH * P) mod Q) / Q
+				start.fill((double) ((long) b * BLOCK_LENGTH * inputStep % outputStep) / outputStep + half);
 				kernel.into(blocksOut.range(shape(BLOCK_LENGTH), b * BLOCK_LENGTH))
-						.evaluate(padded.range(shape(windowLength), (int) windowStart(b)),
-								starts.range(shape(1), b), stepValue, cutoff);
+						.evaluate(padded.range(shape(windowLength), (int) windowStart(b)), start, stepValue, cutoff);
 			}
 
 			PackedCollection result = new PackedCollection(outLength);
@@ -179,22 +174,4 @@ public class BandLimitedResampler implements TemporalFeatures {
 		return (long) b * BLOCK_LENGTH * inputStep / outputStep;
 	}
 
-	/**
-	 * Computes, on the device, the position of each block's first output sample within its input
-	 * window: {@code ((b * BLOCK_LENGTH * P) mod Q) / Q} past the window's centre tap, half the taps
-	 * in. The remainder is formed exactly with {@link #multiplyMod}, so it stays exact however many
-	 * blocks there are (in single precision while {@code Q} is at most {@code 2^16}). The count is
-	 * rounded up to a power of two, so the computation is compiled for a handful of sizes rather than
-	 * for every signal length.
-	 *
-	 * @param blocks the number of blocks
-	 * @return at least {@code blocks} starts, one per block, owned by the caller
-	 */
-	private PackedCollection blockStarts(int blocks) {
-		int capacity = Integer.highestOneBit(Math.max(1, blocks - 1)) << 1;
-		int q = outputStep;
-		CollectionProducer block = integers(0, capacity).mod((double) q);
-		CollectionProducer advance = c((double) Math.floorMod((long) BLOCK_LENGTH * inputStep, (long) q));
-		return multiplyMod(block, advance, q).divide(c((double) q)).add(c(taps / 2.0)).evaluate();
-	}
 }

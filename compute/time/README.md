@@ -435,8 +435,10 @@ the scan. On a one-second sum of separated sinusoids (440, 1230 and 5000 Hz) the
 signal-to-residual ratio rises from 33-41 dB to 68-76 dB at ratios 1.25 to 1.75; on partials
 3.7 bins apart it rises by 3.2-3.8 dB (`PhaseVocoderQualityTest`).
 
-`StreamingPhaseVocoder` runs those stages as five kernels compiled once per frame size, hop pair
-and block size, consuming a signal in pieces of any size. The only host work is copying samples into
+`StreamingPhaseVocoder` runs those stages as three computations per block, one per buffer that
+outlives the block (the carried synthesis phase, the carried overlap-add accumulator and the
+completed samples), with the analysis and onset segmentation inside the computations that read them,
+consuming a signal in pieces of any size. The only host work is copying samples into
 a fixed input window and handing completed output to a consumer. Fed a whole signal, it produces the
 whole-signal `stft -> phaseVocoder -> istft` output up to rounding (`StreamingPhaseVocoderTest`
 measures about `1e-15` in double precision, including at block boundaries).
@@ -446,12 +448,12 @@ measures about `1e-15` in double precision, including at block boundaries).
 `TemporalFeatures.bandLimitedResample(window, start, step, cutoff, outLength, taps)` reads a signal
 at positions `start + i * step` through a Blackman-windowed sinc of `taps` taps with a given cutoff
 (as a fraction of the input Nyquist frequency), entirely on the device. `BandLimitedResampler(fromRate,
-toRate)` applies it to a whole signal in fixed blocks of 512 output samples, compiling one kernel per
+toRate)` applies it to a whole signal in fixed blocks of 512 output samples with one computation per
 tap count (32 zero crossings either side, widened by the step when it decimates, so the cutoff of
 `0.9 / step` is met with the same transition width). With the rate ratio `P / Q` in lowest terms,
-the host loop only positions each block's input window at `floor(b * 512 * P / Q)`; the fractional
-starts `((b * 512 * P) mod Q) / Q` are computed on the device with `multiplyMod`, so positions stay
-exact however long the signal is. Since every output sample is formed from its own taps, block
+the host loop only positions each block: its input window at `floor(b * 512 * P / Q)` and its
+fractional start `((b * 512 * P) mod Q) / Q`, both from exact integer arithmetic on the block index,
+so positions stay exact however long the signal is. Since every output sample is formed from its own taps, block
 boundaries are invisible in the output.
 
 The audio-facing `WaveData` time-stretch and pitch-shift primitives in the audio module are built
