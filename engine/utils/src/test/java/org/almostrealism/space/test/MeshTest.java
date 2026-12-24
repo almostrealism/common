@@ -19,6 +19,7 @@ package org.almostrealism.space.test;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.BoundingSolid;
+import org.almostrealism.geometry.ContinuousField;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.Triangle;
@@ -264,6 +265,25 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertFalse(m.isTreeLoaded());
 		m.loadTree();
 		Assert.assertTrue(m.isTreeLoaded());
+	}
+
+	/**
+	 * Once the tree is loaded, intersectAt goes through the {@link org.almostrealism.space.SpacePartition}
+	 * tree, which reaches the mesh's triangles through {@link Mesh#getSurface(int)}; a ray
+	 * straight down onto the triangle must report the hit point on it.
+	 */
+	@Test(timeout = 30000)
+	public void loadedTreeIntersectionFindsTriangle() {
+		Mesh m = singleTriangle();
+		m.loadTree();
+
+		ContinuousField field = m.intersectAt(ray(0.2, 0.3, 5.0, 0.0, 0.0, -1.0));
+		Assert.assertNotNull(field);
+
+		PackedCollection hit = field.get(0).get().evaluate();
+		Assert.assertEquals(0.2, hit.toDouble(0), 1e-5);
+		Assert.assertEquals(0.3, hit.toDouble(1), 1e-5);
+		Assert.assertEquals(0.0, hit.toDouble(2), 1e-5);
 	}
 
 	/** getSurface returns the Triangle at the requested index. */

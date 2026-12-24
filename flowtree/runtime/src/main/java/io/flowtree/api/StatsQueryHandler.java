@@ -423,6 +423,22 @@ class StatsQueryHandler {
     }
 
     /**
+     * Routes a {@code GET /api/stats...} request to the endpoint its path
+     * names: {@code /api/stats/daily} to {@link #handleDaily}, every other
+     * stats path to {@link #handle}.
+     *
+     * @param session the NanoHTTPD session supplying the URI and query parameters
+     * @param error   callback used to build HTTP 400 error responses
+     * @return the response of the endpoint the path names
+     */
+    Response route(IHTTPSession session, GitHubProxyHandler.ErrorResponder error) {
+        if ("/api/stats/daily".equals(session.getUri())) {
+            return handleDaily(session, error);
+        }
+        return handle(session, error);
+    }
+
+    /**
      * Handles a {@code GET /api/stats} request.
      *
      * <p>When no stats store is configured a JSON error object is returned

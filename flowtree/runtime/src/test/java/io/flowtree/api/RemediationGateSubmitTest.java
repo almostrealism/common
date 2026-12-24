@@ -122,6 +122,69 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
                 TRIGGER_COMMIT, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
     }
 
+    /**
+     * A conflict-resolution pass names no trigger commit, so the per-PR gate
+     * evaluates it without one, but it names the head it was dispatched for as
+     * {@code reportedCommit}. The pass is registered on that head, so its outcome
+     * is reported only while that commit is still the head; the commit does not
+     * feed the gate, which records no last-dispatched commit for it.
+     */
+    @Test(timeout = 15000)
+    public void aReportedCommitIsRegisteredWithoutFeedingTheGate() throws IOException {
+        endpoint.setServer(new QueueCapturingServer());
+
+        HttpURLConnection conn = openPost("/api/submit",
+                "{\"prompt\":\"Resolve the merge conflict.\",\"workstreamId\":\"" + WORKSTREAM_ID + "\","
+                + "\"remediationPass\":true,\"reportedCommit\":\"c9\","
+                + "\"description\":\"Resolve merge conflict with master\"}");
+        assertEquals(200, conn.getResponseCode());
+        String response = readBody(conn);
+        String jobId = response.replaceAll("(?s).*\"jobId\":\"([^\"]+)\".*", "$1");
+
+        Assert.assertEquals("the pass is registered on the head it was dispatched for",
+                "c9", remediationStore.registeredPass(jobId).triggerCommit());
+        assertNull("the reported head is not a trigger commit for the gate",
+                remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+    }
+
+    /**
+     * A review pass names both its trigger commit and the head it reports on.
+     * The trigger commit is the one the pass was sent for, so the pass is
+     * registered on it and the gate records it; the reported commit is used only
+     * when no trigger commit is named.
+     */
+    @Test(timeout = 15000)
+    public void aTriggerCommitTakesPrecedenceOverTheReportedCommit() throws IOException {
+        endpoint.setServer(new QueueCapturingServer());
+
+        HttpURLConnection conn = openPost("/api/submit",
+                "{\"prompt\":\"Review the branch.\",\"workstreamId\":\"" + WORKSTREAM_ID + "\","
+                + "\"remediationPass\":true,\"triggerCommit\":\"" + TRIGGER_COMMIT + "\","
+                + "\"reportedCommit\":\"c9\",\"description\":\"Review branch changes\"}");
+        assertEquals(200, conn.getResponseCode());
+        String jobId = readBody(conn).replaceAll("(?s).*\"jobId\":\"([^\"]+)\".*", "$1");
+
+        Assert.assertEquals("the pass is registered on its trigger commit",
+                TRIGGER_COMMIT, remediationStore.registeredPass(jobId).triggerCommit());
+        Assert.assertEquals("the gate records the trigger commit, not the reported one",
+                TRIGGER_COMMIT, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+    }
+
+    /**
+     * A skip says whether it settled the review loop, so a submitter that holds
+     * the settlement back (until a slower gate has passed) can tell a settled
+     * repeat from a skip that stops the loop, such as the cap.
+     */
+    @Test(timeout = 15000)
+    public void aSkipSaysWhetherItSettled() throws IOException {
+        endpoint.setServer(new QueueCapturingServer());
+        fillTheCap();
+
+        String response = readBody(postRemediationPass());
+        assertTrue(response, response.contains("\"skipped\":true"));
+        assertTrue(response, response.contains("\"settled\":false"));
+    }
+
     /** At the cap, CI's pass over {@code POST /api/submit} is refused and nothing changes. */
     @Test(timeout = 15000)
     public void aCiPassAtTheCapIsRefused() throws IOException {

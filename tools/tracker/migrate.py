@@ -302,6 +302,22 @@ END;
 """
 
 
+# v9: a revision number on each task, for conditional updates.
+#
+# revision - how many times the task has been updated, starting at 0. Every
+#           store statement that updates a task row increments it in the same
+#           statement (store.TrackerStore), so two reads that return the same
+#           revision saw the same task, even when both writes fell in the same
+#           second of updated_at. A writer that read a task passes the revision
+#           it read as the precondition of its update, and the store applies
+#           the update only while the row still has it. Adding the column with
+#           a constant default leaves every existing row as it is; their
+#           revision reads as 0.
+_SCHEMA_V9 = """
+ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+"""
+
+
 class ReadySlotViolations(RuntimeError):
     """Raised when the v7 migration finds workstreams that already hold more
     than one open, ready linked task. The schema is left at v6 until a person
@@ -399,6 +415,10 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     if version < 8:
         _apply(conn, _SCHEMA_V8 + "UPDATE schema_version SET version = 8;")
         version = 8
+
+    if version < 9:
+        _apply(conn, _SCHEMA_V9 + "UPDATE schema_version SET version = 9;")
+        version = 9
 
 
 def _apply(conn: sqlite3.Connection, script: str) -> None:

@@ -489,7 +489,7 @@ public abstract class CollectionProducerComputationAdapter
 	 */
 	private void forEachStatement(KernelStructureContext context,
 								  BiConsumer<Expression<Double>, Expression<?>> statement) {
-		ArrayVariable<Double> output = (ArrayVariable<Double>) getOutputVariable();
+		ArrayVariable<Double> output = getOutputVariable();
 
 		int statementCount = getStatementCount(context);
 		boolean relativeOutput = isOutputRelative() || statementCount != getMemLength();
