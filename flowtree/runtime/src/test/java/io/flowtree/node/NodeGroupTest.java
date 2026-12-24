@@ -16,11 +16,17 @@
 
 package io.flowtree.node;
 
+import io.flowtree.msg.Message;
+import io.flowtree.msg.NodeProxy;
+import io.flowtree.test.HeaderOnlySocket;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * Exercises the {@link NodeGroup} aggregate as it is actually assembled: constructing a
@@ -229,5 +235,53 @@ public class NodeGroupTest extends OfflineNodeTestBase {
 		} catch (NumberFormatException expected) {
 			// the configurator parses the value eagerly, as documented
 		}
+	}
+
+	/**
+	 * A status report a peer sends to a group lists the relayed jobs it holds, and the group's
+	 * message handler records that each listed hand-off reached the peer. The next report, sent
+	 * once the job has finished and no longer listing it, then frees the job's slot instead of
+	 * still counting the hand-off as on its way. Without the acknowledgement that hand-off would
+	 * still be counted, since it was made within the report's settle window.
+	 *
+	 * @throws Exception if the peer or the message cannot be created
+	 */
+	@Test(timeout = 20000)
+	public void statusReportAcknowledgesRelayedJobItLists() throws Exception {
+		NodeGroup group = new NodeGroup(groupProperties(1), null);
+		try {
+			NodeProxy peer = new NodeProxy(new HeaderOnlySocket());
+			group.getHandOffs().record("relayed-job", peer, Instant.now());
+			group.getHandOffs().record("unlisted-job", peer, Instant.now());
+
+			receiveStatus(group, peer, new NodeStatusReport(true, Collections.emptyMap(), 0, 2,
+					Set.of("relayed-job"), Boolean.TRUE));
+			Assert.assertEquals("only the unlisted hand-off awaits a report", 1,
+					group.getHandOffs().countAwaitingReport(peer));
+
+			receiveStatus(group, peer, new NodeStatusReport(false, Collections.emptyMap(), 2, 2,
+					Collections.emptySet(), Boolean.TRUE));
+			Assert.assertEquals("the finished relayed job no longer occupies a slot", 1,
+					group.getHandOffs().countAwaitingReport(peer));
+			Assert.assertEquals(Integer.valueOf(1), group.getHandOffs().freeSlotsOf(peer));
+		} finally {
+			group.stop();
+		}
+	}
+
+	/**
+	 * Delivers {@code report} to {@code group} as a {@link Message#ServerStatus} from {@code peer}.
+	 *
+	 * @param group   the receiving group
+	 * @param peer    the sending peer
+	 * @param report  the status the peer reports
+	 * @throws Exception if the message cannot be created
+	 */
+	private static void receiveStatus(NodeGroup group, NodeProxy peer, NodeStatusReport report)
+			throws Exception {
+		Message status = new Message(Message.ServerStatus, -1, peer);
+		status.setString("jobtime:0.0;activity:1.0;" + report.encode());
+		Assert.assertTrue("a status payload carrying report fields is handled",
+				group.recievedMessage(status, -1));
 	}
 }

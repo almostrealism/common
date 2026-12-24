@@ -312,8 +312,9 @@ public class NodeStatusReportTest extends TestSuiteBase {
 	/**
 	 * Drives a full {@code ServerStatus} payload through {@link NodeGroupMessageHandler} and
 	 * asserts the parsed busy flag and labels land on the sending {@link NodeProxy}, so
-	 * {@link NodeProxy#getStatus()} reflects what the peer reported. The handler's status branch
-	 * does not touch its {@link NodeGroup}, so the group is unneeded here.
+	 * {@link NodeProxy#getStatus()} reflects what the peer reported. A handler built without a
+	 * {@link NodeGroup} still applies the report; it only skips the relay hand-off acknowledgement
+	 * that needs a group, which {@code NodeGroupTest} covers.
 	 */
 	@Test(timeout = 10000)
 	public void handlerAppliesReportedStatusToProxy() throws Exception {
