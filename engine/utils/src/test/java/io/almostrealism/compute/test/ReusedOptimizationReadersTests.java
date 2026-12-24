@@ -67,12 +67,16 @@ public class ReusedOptimizationReadersTests extends TestSuiteBase {
 	/**
 	 * Asserts the value of the graph {@code x * total + x / total}: element {@code [r, c]} is
 	 * {@code 820 (c + 1) + (c + 1) / 820}.
+	 *
+	 * <p>The largest element is about {@code 32800}, where one unit in the last place of a
+	 * 32-bit float is about {@code 0.004}, so the comparison is relative to the size of the
+	 * value rather than a fixed absolute difference.</p>
 	 */
 	private void assertSharedValue(PackedCollection result) {
 		for (int r = 0; r < ROWS; r++) {
 			for (int c = 0; c < COLS; c++) {
 				double expected = ROW_SUM * (c + 1) + (c + 1) / ROW_SUM;
-				Assert.assertEquals("[" + r + ", " + c + "]", expected, result.toDouble(r * COLS + c), 1e-3);
+				assertSimilar("[" + r + ", " + c + "]", expected, result.toDouble(r * COLS + c), 1e-6);
 			}
 		}
 	}
