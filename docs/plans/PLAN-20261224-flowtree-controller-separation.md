@@ -129,7 +129,7 @@ The libraries only controller code uses are:
 
 NanoHTTPD, HSQLDB, the AWS SDK and Tomcat are also used by platform classes
 (`www/WebServerNode`, `fs/OutputServer`, `Server` and `aws/*`, `www/TomcatNode`), so they
-stay with the runtime; NanoHTTPD is also what every `api` handler is built on, which the
+stay with the runtime; NanoHTTPD is also what the `api` handlers are built on, which the
 controller module gets through its runtime dependency. Jetty (`jetty-server`) is different:
 its only importer is `airflow/AirflowJobFactory`, which A1 classes as job code, so the
 Jetty dependency leaves the runtime together with `airflow` at B1 step 3.
@@ -529,9 +529,13 @@ platform defect.
    exists on master: jobs a group takes from its own factory go through
    `NodeGroup.routeJob`, whose `findNodeForJob` already picks the capable Node with the
    lowest activity rating. What is missing is the network path: `Connection` queues a
-   received job on its own Node and bypasses the group (item 1 above), except on a relay
-   Node.
-   <!-- TODO(review): also exempt: a Job message addressed to the group (receiver -1) already goes through routeJob via NodeGroupMessageHandler.recievedMessage. -->
+   received job on its own Node and bypasses the group (item 1 above). There are two
+   exceptions today: on a Node labelled `role=relay`, `Connection.recievedMessage` hands the
+   job to its group, and a `Job` message addressed to the group itself (receiver `-1`) is
+   routed by `NodeGroupMessageHandler.recievedMessage` through
+   `NodeGroup.routeJobFromHandler` to `routeJob`. Neither covers relay traffic:
+   `Connection.sendJob` addresses the message to the specific remote Node
+   (`m.send(this.id)`), so a relayed job lands on that Node, not on its group.
 6. **Embedding latency.** A group with no servers wakes on `addJob`/`addTask` instead of
    sleeping `10 × minSleep`, and the default factory is polled without the isolated-group
    multiplier.
