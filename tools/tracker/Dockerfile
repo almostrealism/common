@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY api.py store.py task_rules.py migrate.py server.py incidents.py incident_api.py \
+COPY api.py store.py task_rules.py migrate.py server.py task_title.py incidents.py incident_api.py \
      import_vendor_promotion_log.py vendor_promotion_log_seed.jsonl ./
 
 RUN mkdir -p /data

@@ -219,6 +219,18 @@ consumer's (the workstream's dependent repository), at that checkout's
 merge-base (`AgentProtectionTooling`; see
 `flowtree/runtime/docs/file-staging.md`, "Consumer repositories").
 
+**The quality-gates route names its failing gates.** The "Stage submit
+request (quality gates)" step reads the gate names off
+`quality-gate-failures.txt` (each `- <gate>: ...` line) into `FAILING_GATES`,
+which `stage-submit-request.sh` stages and `submit-staged-request.sh` accepts
+only as a comma-separated list of plain names. `submit-agent-job.sh` sends it as
+`failingGates`, and the controller's owner-action hold uses it: a held gate that
+no longer fails is released, and a pass that also has another failing gate is
+dispatched. When the controller holds a pass on an owner-action verdict it
+answers `skipped` with `ownerAction` and the gate, and `submit-agent-job.sh`
+marks the head with a failing `owner-action` status, which the labeller reads
+as `ci: owner action` (see `flowtree/runtime/docs/ci-integration.md`).
+
 **A required test job's `failure` result must never go unresolved on
 `auto-resolve`'s attempt.** The `Check for incomplete test execution` step
 reads every required job's raw `needs.<job>.result`, and when any is `failure`

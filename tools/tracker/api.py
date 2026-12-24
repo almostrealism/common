@@ -198,6 +198,60 @@ def _task_field_error(store, body: dict, task_id: Optional[str] = None,
     return None
 
 
+def _possible_duplicates(store, body: dict, project_id: str, title: str,
+                         source: str) -> tuple:
+    """Find the open tasks an agent's new task may duplicate, and decide
+    whether they hold up its creation.
+
+    Every open task of the project whose title closely matches *title* (see
+    :meth:`TrackerStore.similar_open_tasks`) holds up the creation until the
+    caller confirms the new task is distinct from it, by naming it in the
+    body's ``not_duplicate_of`` list. Two kinds of match never hold it up: a
+    task the caller named there, and, for a task derived from a goal document,
+    an earlier task of the same document whose title is not the same, since
+    that is another item of the same plan.
+
+    Returns:
+        ``(error, similar)``: a response to return instead of creating the
+        task (a 400 for a malformed ``not_duplicate_of``, a 409 naming the
+        matches to confirm), or None; and every match, which a created task's
+        response reports as ``similar_tasks``.
+    """
+    confirmed = body.get("not_duplicate_of") or []
+    if not isinstance(confirmed, list) or not all(isinstance(i, str) for i in confirmed):
+        return _bad_request("not_duplicate_of must be a list of task ids"), []
+    similar = store.similar_open_tasks(project_id, title, source)
+    blocking = [
+        match for match in similar
+        if match["id"] not in confirmed
+        and not (source.startswith(GOAL_SOURCE_PREFIX) and match["source"] == source
+                 and match["similarity"] < 1.0)
+    ]
+    if not blocking:
+        return None, similar
+    own = sum(1 for match in blocking if match["same_workstream"])
+    return JSONResponse({
+        "ok": False,
+        "error": (
+            f"Not created: {len(blocking)} open task(s) of this project have closely matching "
+            f"titles ({own} filed from your own workstream). If one of them already covers "
+            "this work, add what you found to it as an artifact instead. If the new task is "
+            "distinct from every one of them, repeat the call with not_duplicate_of naming "
+            "their ids."),
+        "possible_duplicates": blocking,
+        "not_duplicate_of": [match["id"] for match in blocking],
+    }, status_code=409), similar
+
+
+def _created(task: dict, similar: list) -> JSONResponse:
+    """Return the 201 response for a created *task*, naming the *similar*
+    open tasks the caller confirmed it is distinct from, if any."""
+    body = {"ok": True, "task": task}
+    if similar:
+        body["similar_tasks"] = similar
+    return JSONResponse(body, status_code=201)
+
+
 def _conflict(refusal) -> JSONResponse:
     """Return the 409 response for a write the store refused because of the
     task's current state: a :class:`ReadySlotTaken` (the body names the
@@ -541,6 +595,13 @@ def create_http_app(store, auth_token: Optional[str] = None,
         field_error = _task_field_error(store, body)
         if field_error:
             return _bad_request(field_error)
+        source = (body.get("source") or _PERSON_SOURCE).strip()
+        similar = []
+        if source != _PERSON_SOURCE and body.get("project_id"):
+            refusal, similar = _possible_duplicates(
+                store, body, body["project_id"], title, source)
+            if refusal:
+                return refusal
         try:
             task = store.create_task(
                 title=title,
@@ -551,12 +612,12 @@ def create_http_app(store, auth_token: Optional[str] = None,
                 release_id=body.get("release_id") or None,
                 workstream_id=body.get("workstream_id") or None,
                 stage=body.get("stage") or "backlog",
-                source=(body.get("source") or "person").strip(),
+                source=source,
                 blocked_by=body.get("blocked_by") or None,
             )
         except ReadySlotTaken as refusal:
             return _conflict(refusal)
-        return JSONResponse({"ok": True, "task": task}, status_code=201)
+        return _created(task, similar)
 
     async def get_task(request: Request) -> JSONResponse:
         """GET /v1/tasks/{id}"""
@@ -1101,6 +1162,11 @@ def create_http_app(store, auth_token: Optional[str] = None,
         follow-up tasks is capped. Without a release the task goes into the
         next release the store chooses. The project must exist; the release, when
         given, is used as-is.
+
+        An open task of the project whose title closely matches holds the
+        filing up with a 409 until the body's ``not_duplicate_of`` names it;
+        see :func:`_possible_duplicates`. ``POST /v1/tasks`` applies the same
+        check to every task an agent files into a project.
         """
         auth_err = await _check_auth(request)
         if auth_err:
@@ -1124,6 +1190,9 @@ def create_http_app(store, auth_token: Optional[str] = None,
         for key in ("description", "release_id"):
             if key in body and body[key] is not None and not isinstance(body[key], str):
                 return _bad_request(f"{key} must be a string or null")
+        refusal, similar = _possible_duplicates(store, body, project_id, title, source)
+        if refusal:
+            return refusal
         result = store.file_follow_up_task(
             title=title,
             source=source,
@@ -1144,7 +1213,7 @@ def create_http_app(store, auth_token: Optional[str] = None,
             )
         if status == "db_error":
             return _bad_request(f"write rejected by the database: {result['error']}")
-        return JSONResponse({"ok": True, "task": result["task"]}, status_code=201)
+        return _created(result["task"], similar)
 
     routes = [
         Route("/api/health", health),

@@ -119,6 +119,8 @@ EXCLUDED_TOOLS = (
     "action_log_query",
     "channel_update",
     "job_syndicate",
+    "workstream_withdraw_queued_job",
+    "workstream_release_held_job",
 )
 
 # Restored to a dispatch-capable workstream's allowlist. Mirrors
