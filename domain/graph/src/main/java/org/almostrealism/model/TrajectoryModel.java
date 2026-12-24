@@ -76,10 +76,13 @@ import java.util.Map;
  * {@link DifferentiableTemporal#getParameters()}, each initially {@link ParameterUpdate#disabled()},
  * so a model on which nothing is set trains nothing. {@link #setParameterUpdate(ParameterUpdate)}
  * installs an update on every parameter; {@link #setParameterUpdate(String, ParameterUpdate)}
- * replaces one. A parameter whose update is not {@link ParameterUpdate#isEnabled() enabled} gets
- * no accumulator and no VJP operation. The adjoint, its runner and the update list are built on
- * the first {@link #submitBackward}, from the slots as they stand then; a setter called after that
- * throws, because the set of accumulators is fixed.</p>
+ * replaces one. A parameter whose update is not {@link ParameterUpdate#isEnabled() enabled}, or
+ * is not {@link ParameterUpdate#isAppliedTo(org.almostrealism.hardware.MemoryData) applied to} the
+ * parameter's collection (as for an update {@link ParameterUpdate#excluding(java.util.Collection)
+ * excluding} frozen weights), gets no accumulator, no VJP operation and no update. The adjoint,
+ * its runner and the update list are built on the first {@link #submitBackward}, from the slots
+ * as they stand then; a setter called after that throws, because the set of accumulators is
+ * fixed.</p>
  *
  * <h2>Contracts</h2>
  * <ul>
@@ -304,8 +307,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		List<String> trainable = new ArrayList<>();
 		List<Producer<PackedCollection>> targets = new ArrayList<>();
 		updates.forEach((name, update) -> {
-			// TODO(review): also skip a parameter the update is not isAppliedTo (master's freeze mechanism).
-			if (update.isEnabled()) {
+			if (update.isEnabled() && update.isAppliedTo(parameters.get(name))) {
 				trainable.add(name);
 				targets.add(cp(parameters.get(name)));
 			}

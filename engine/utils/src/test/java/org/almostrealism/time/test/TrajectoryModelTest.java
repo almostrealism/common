@@ -369,6 +369,43 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	}
 
 	/**
+	 * An enabled update {@link ParameterUpdate#excluding excluding} the weights, as
+	 * {@code Model.freeze} installs it, leaves the weights without an accumulator or a gradient,
+	 * exactly as a disabled update would; excluding a collection that is not a parameter trains
+	 * every parameter.
+	 */
+	@Test(timeout = 300000)
+	public void excludedParameterIsFrozen() {
+		Population p = new Population(63, true);
+
+		Harness frozen = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
+		frozen.model.setParameterUpdate(frozen.capture().excluding(List.of(p.weights)));
+		frozen.loss();
+		frozen.backward();
+		Assert.assertEquals(2, frozen.model.getAdjoint().getTargets().size());
+		Assert.assertTrue(frozen.model.getAdjoint().getTargets().get(0).refersTo(cp(p.gain)));
+		Assert.assertTrue(frozen.model.getAdjoint().getTargets().get(1).refersTo(cp(p.bias)));
+		Assert.assertEquals(2, frozen.model.getAdjoint().getAccumulators().size());
+		for (double v : frozen.captured.get("weights").toArray()) Assert.assertEquals(0.0, v, 0.0);
+		double norm = 0.0;
+		for (double v : frozen.captured.get("gain").toArray()) norm += Math.abs(v);
+		Assert.assertTrue("gain gradient is zero", norm > 0.0);
+		frozen.destroy();
+
+		try (PackedCollection unrelated = new PackedCollection(1)) {
+			Harness all = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
+			all.model.setParameterUpdate(all.capture().excluding(List.of(unrelated)));
+			all.loss();
+			all.backward();
+			Assert.assertEquals(3, all.model.getAdjoint().getTargets().size());
+			Assert.assertEquals(3, all.model.getAdjoint().getAccumulators().size());
+			all.destroy();
+		}
+
+		p.destroy();
+	}
+
+	/**
 	 * An unknown parameter name is rejected, and both setters throw once the first backward pass
 	 * has built the adjoint.
 	 */
