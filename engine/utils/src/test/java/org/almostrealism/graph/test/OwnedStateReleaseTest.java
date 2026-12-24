@@ -81,23 +81,26 @@ public class OwnedStateReleaseTest extends TestSuiteBase implements AllocationTe
 
 	/**
 	 * A time cell has no accessor for its counter or its reset slots, so their release is
-	 * measured: destroying the cell returns the allocated memory to what it was before the cell
-	 * was created.
+	 * measured: destroying the cell releases at least every byte that creating it allocated. The
+	 * release is compared against what the cell allocated rather than against the reading taken
+	 * before it existed, because the reading covers the whole process and an unrelated release
+	 * landing meanwhile would otherwise fail a cell that released everything.
 	 */
 	@Test(timeout = 60000)
 	public void timeCellReleasesCounterAndResets() {
 		long before = allocatedMemory();
 		TimeCell cell = new TimeCell(1024);
 		long during = allocatedMemory();
+		long allocated = during - before;
 
 		cell.destroy();
 		cell.destroy();
 
-		long after = settledAllocatedMemory(before, 2000);
+		long after = settledAllocatedMemory(during - allocated, 2000);
 		log("allocated before=" + before + " during=" + during + " after=" + after);
-		assertTrue("The time cell allocated no memory to measure", during > before);
-		// TODO(review): exact equality on global memory fails if an unrelated release lands; assert during - after instead
-		assertEquals(before, after);
+		assertTrue("The time cell allocated no memory to measure", allocated > 0);
+		assertTrue("Destroying released " + (during - after) + " of " + allocated + " bytes",
+				during - after >= allocated);
 	}
 
 	/**
