@@ -232,6 +232,37 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     }
 
     /**
+     * {@code openPullRequestHead} reports the head commit of the open pull
+     * request on a branch, and {@code null} for a closed one, a branch with
+     * none, a missing branch, and a repository URL that is not a GitHub one.
+     */
+    @Test(timeout = 30000)
+    public void openPullRequestHeadReadsTheOpenPull() throws IOException {
+        String listing = "[{\"number\":4,\"state\":\"closed\",\"html_url\":\"http://x/pull/4\","
+                + "\"head\":{\"ref\":\"feature/x\",\"sha\":\"closedsha\"}},"
+                + "{\"number\":5,\"state\":\"open\",\"html_url\":\"http://x/pull/5\","
+                + "\"head\":{\"ref\":\"feature/x\",\"sha\":\"opensha\"}}]";
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> respond(exchange, listing));
+        server.start();
+        try {
+            GitHubProxyHandler handler = new GitHubProxyHandler(
+                    Map.of("almostrealism", "tok"),
+                    "http://127.0.0.1:" + server.getAddress().getPort());
+            String repo = "https://github.com/almostrealism/common.git";
+
+            assertEquals("opensha", handler.openPullRequestHead(repo, "feature/x"));
+            assertNull("no open PR on the branch", handler.openPullRequestHead(repo, "no/such"));
+            assertNull("no branch", handler.openPullRequestHead(repo, ""));
+            assertNull("no branch", handler.openPullRequestHead(repo, null));
+            assertNull("no repository", handler.openPullRequestHead(null, "feature/x"));
+            assertNull("not a GitHub repository", handler.openPullRequestHead("not a url", "feature/x"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
      * Every GitHub URL form a workstream or CI system supplies reduces to the
      * same {@code owner/repo} slug: SSH, HTTPS, {@code ssh://}, credentialed,
      * suffix-less, trailing-slash, uppercase-host and explicit-port forms.

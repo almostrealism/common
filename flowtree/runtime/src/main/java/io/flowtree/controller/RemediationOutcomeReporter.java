@@ -21,6 +21,7 @@ import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.github.CommitStatus;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
@@ -60,6 +61,23 @@ import java.util.regex.Pattern;
  * UUIDs) are removed. Should the write guard still refuse the status or the
  * comment, it is written again without the agent's text.</p>
  *
+ * <p>The comment ends with a hidden marker ({@link #marker}) naming the head
+ * and the outcome. The commit status is the labeller's first source, but a
+ * controller whose GitHub token may comment and not set commit statuses (as
+ * on the pull requests where this was found) leaves only the comment, so the
+ * labeller reads the marker too and the label does not keep claiming an
+ * agent is at work.</p>
+ *
+ * <p>Two verdicts get more than a report. An owner-action verdict
+ * ({@link JobCompletionEvent#isBlockedOwnerAction()}) is reported as waiting on
+ * the owner, naming the gate and paths and saying that the gate's remediation
+ * is now held ({@link RemediationBudgetGuard}). An
+ * {@link BlockReport#ALREADY_DONE already-done} verdict whose job pushed
+ * nothing — the head already carries the fix — re-runs the failed jobs of the
+ * head's newest failed run instead of leaving the pull request idle; the job
+ * itself publishes the harness's merge of the base branch when it made one, so
+ * that case never reaches here.</p>
+ *
  * <p>The GitHub calls run on {@link #executor}, off the status-event request
  * that delivered the terminal event. Every failure is logged and dropped: the
  * report is best-effort and never affects the job's own record.</p>
@@ -71,6 +89,15 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
 
     /** The commit-status context {@code pr-status-labels.py} reads the outcome from. */
     public static final String STATUS_CONTEXT = "remediation-outcome";
+
+    /** The marker outcome of a pass that stopped with no agent at work: {@code ci: needs attention}. */
+    static final String OUTCOME_STOPPED = "stopped";
+
+    /** The marker outcome of an owner-action verdict: {@code ci: owner action}. */
+    static final String OUTCOME_OWNER_ACTION = "owner-action";
+
+    /** The marker outcome of an already-done verdict whose failed jobs were re-run. */
+    static final String OUTCOME_RERUN = "rerun";
 
     /** The longest stretch of the agent's text quoted in a comment. */
     static final int MAX_QUOTED = 1500;
@@ -167,12 +194,37 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
             return;
         }
         String reason = publicText(ownerRepo, event.stopReason());
-        if (!github.setCommitStatus(ownerRepo, pr.headSha(), status(event, reason), token)) {
+        String rerun = event.isBlockedAlreadyDone() ? github.rerunFailedJobs(ownerRepo, pr.headSha(), token) : null;
+        if (rerun == null
+                && !github.setCommitStatus(ownerRepo, pr.headSha(), status(event, reason), token)) {
             github.setCommitStatus(ownerRepo, pr.headSha(), status(event, null), token);
         }
-        if (!github.commentOnPullRequest(ownerRepo, pr.number(), comment(event, reason), token)) {
-            github.commentOnPullRequest(ownerRepo, pr.number(), comment(event, null), token);
+        String marker = marker(pr.headSha(), event, rerun);
+        if (!github.commentOnPullRequest(ownerRepo, pr.number(),
+                comment(event, reason, ownerRepo, rerun) + marker, token)) {
+            github.commentOnPullRequest(ownerRepo, pr.number(), comment(event, null, ownerRepo, rerun) + marker,
+                    token);
         }
+    }
+
+    /**
+     * Returns the hidden marker that ends the comment: the head the outcome is
+     * about and what it means for the label ({@value #OUTCOME_OWNER_ACTION},
+     * {@value #OUTCOME_RERUN} or {@value #OUTCOME_STOPPED}), and for an
+     * owner-action verdict its gate. {@code tools/ci/pr-status-labels.py} reads
+     * it ({@code MARKER_PATTERN} there), so the two must change together.
+     *
+     * @param head  the head commit the outcome is reported on
+     * @param event the terminal event
+     * @param rerun the run whose failed jobs were re-run, or {@code null}
+     * @return the marker, with the blank line that separates it from the text
+     */
+    static String marker(String head, JobCompletionEvent event, String rerun) {
+        String outcome = rerun != null ? OUTCOME_RERUN
+                : event.isBlockedOwnerAction() ? OUTCOME_OWNER_ACTION : OUTCOME_STOPPED;
+        String gate = event.isBlockedOwnerAction() && event.getBlockedGate() != null
+                ? " gate=" + event.getBlockedGate().replaceAll("[^A-Za-z0-9_.-]", "-") : "";
+        return "\n\n<!-- " + STATUS_CONTEXT + " head=" + head + " outcome=" + outcome + gate + " -->";
     }
 
     /**
@@ -194,7 +246,9 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
     }
 
     /**
-     * Returns the comment that tells the pull request why the pass stopped.
+     * Returns the comment that tells the pull request why the pass stopped, as
+     * {@link #comment(JobCompletionEvent, String, String, String)} does for a
+     * plain stop.
      *
      * @param event  the terminal event
      * @param reason the public form of the agent's reason, or {@code null} to
@@ -202,8 +256,29 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
      * @return the comment body (Markdown)
      */
     String comment(JobCompletionEvent event, String reason) {
+        return comment(event, reason, null, null);
+    }
+
+    /**
+     * Returns the comment that tells the pull request why the pass stopped and
+     * what happens next: for an owner-action verdict, that the gate waits on the
+     * owner and its remediation is held; for an already-done verdict whose
+     * failed jobs were re-run, which run; otherwise that no agent is at work.
+     *
+     * @param event     the terminal event
+     * @param reason    the public form of the agent's reason, or {@code null} to
+     *                  leave it out
+     * @param ownerRepo the repository the comment is written to, for redacting
+     *                  the verdict's gate and paths, or {@code null} to leave
+     *                  them unredacted
+     * @param rerun     the run whose failed jobs were re-run, or {@code null}
+     * @return the comment body (Markdown)
+     */
+    String comment(JobCompletionEvent event, String reason, String ownerRepo, String rerun) {
+        boolean owner = event.isBlockedOwnerAction();
         StringBuilder body = new StringBuilder();
-        body.append("**The automated remediation pass on this pull request ended without a commit.**\n\n");
+        body.append(owner ? "**Owner action required on this pull request.**\n\n"
+                : "**The automated remediation pass on this pull request ended without a commit.**\n\n");
         body.append("The job ended ").append(event.outcomeLabel()).append(".");
         if (reason != null) {
             String quoted = reason.length() > MAX_QUOTED
@@ -211,9 +286,37 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
             body.append(" The agent's reason:\n\n> ")
                     .append(quoted.replace("\n", "\n> "));
         }
-        body.append("\n\nNo agent is working on this pull request now, so it reads ")
-                .append("`ci: needs attention`. A new commit starts the pipeline again.");
+        if (owner) {
+            String gate = redact(ownerRepo, event.getBlockedGate());
+            body.append("\n\nOnly the repository owner can clear `").append(gate).append("`. The verdict concerns ")
+                    .append(String.join(", ", event.getBlockedPaths().stream()
+                            .map(p -> "`" + redact(ownerRepo, p) + "`").toList()))
+                    .append(". Further `").append(gate).append("` passes are held: a new commit does not send ")
+                    .append("another agent unless it changes one of those paths or the gate passes, and an ")
+                    .append("override or bypass for the gate, or `/flowtree review`, releases the hold. ")
+                    .append("Remediation of any other failure is still dispatched. Until then the pull ")
+                    .append("request reads `ci: owner action`.");
+        } else if (rerun != null) {
+            body.append("\n\nThe agent found the work already done, so the failed jobs of workflow run ")
+                    .append(rerun).append(" were re-run on it instead of leaving the pull request idle.");
+        } else {
+            body.append("\n\nNo agent is working on this pull request now, so it reads ")
+                    .append("`ci: needs attention`. A new commit starts the pipeline again.");
+        }
         return body.toString();
+    }
+
+    /**
+     * Returns {@code text} fit for {@code ownerRepo} ({@link #publicText}), or
+     * unchanged when no repository is given.
+     *
+     * @param ownerRepo the repository the text is written to, or {@code null}
+     * @param text      the agent's text, or {@code null}
+     * @return the text; empty for {@code null}
+     */
+    private String redact(String ownerRepo, String text) {
+        if (text == null) return "";
+        return ownerRepo == null ? text : publicText(ownerRepo, text);
     }
 
     /**
