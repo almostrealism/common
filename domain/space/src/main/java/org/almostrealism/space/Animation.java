@@ -379,6 +379,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		String name = instance;
 
 		RigidBodySystem system = rigidBodySystem(getRigidBodies());
+		// TODO(review): system.meanSpeed() reads one bank; this concat takes one argument per body
 		Evaluable<? extends PackedCollection> speed = system == null || this.vdt <= 0.0
 				? null : Process.optimized(getAverageLinearVelocity()).get();
 		SimulationRunner runner = new SimulationRunner(
