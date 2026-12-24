@@ -105,16 +105,88 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
      */
     @Test(timeout = 60000)
     public void concurrentSubmissionsAcceptExactlyOne() throws Exception {
-        int submitters = 8;
+        List<String> bodies = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            bodies.add("{\"prompt\":\"work " + i + "\",\"workstreamId\":\"" + WORKSTREAM_ID + "\"}");
+        }
+        assertExactlyOneAccepted(bodies);
+    }
+
+    /**
+     * Submissions released at the same instant for two workstreams registered
+     * on the same repository branch enqueue exactly one job: a reservation
+     * held for one workstream blocks the other, not only its own.
+     *
+     * @throws Exception if a submission thread fails
+     */
+    @Test(timeout = 60000)
+    public void concurrentSubmissionsAcrossWorkstreamsOnOneBranchAcceptExactlyOne() throws Exception {
+        register("ws-twin", "git@github.com:example-org/example-repo.git", BRANCH, null);
+        List<String> bodies = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            String workstreamId = i % 2 == 0 ? WORKSTREAM_ID : "ws-twin";
+            bodies.add("{\"prompt\":\"work " + i + "\",\"workstreamId\":\"" + workstreamId + "\"}");
+        }
+        assertExactlyOneAccepted(bodies);
+    }
+
+    /**
+     * A submission that passes the gate and is then rejected by a later
+     * guard releases its reservation, so it never leaves the branch held: the
+     * next submission is accepted.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void submissionRejectedAfterTheGateReleasesTheBranch() throws IOException {
+        JsonNode rejected = submit("{\"prompt\":\"work\",\"workstreamId\":\"" + WORKSTREAM_ID
+                + "\",\"postCompletionCommand\":\"mvn test -pl engine/utils\"}");
+        assertFalse(rejected.toString(), rejected.path("ok").asBoolean());
+        assertFalse(rejected.toString(), rejected.hasNonNull("jobId"));
+        assertTrue(server.queued.isEmpty());
+
+        JsonNode accepted = submit(body(WORKSTREAM_ID));
+        assertTrue(accepted.toString(), accepted.hasNonNull("jobId"));
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * A job that was accepted and never picked up holds its branch, and the
+     * explicit concurrent-on-branch choice is the way past it: an operator can
+     * still run work on the branch beside the dropped job.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void concurrentOnBranchAdmitsAJobBesideALostOne() throws IOException {
+        store.recordJobSubmitted("job-dropped", WORKSTREAM_ID, "dropped work", null, null,
+                Instant.now().minusSeconds(48 * 3600));
+        assertEquals("collision", submit(body(WORKSTREAM_ID)).path("refusal").asText());
+
+        JsonNode beside = submit("{\"prompt\":\"beside it\",\"workstreamId\":\"" + WORKSTREAM_ID
+                + "\",\"concurrentOnBranch\":true}");
+        assertTrue(beside.toString(), beside.hasNonNull("jobId"));
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * Posts every body from its own thread, all released at the same instant,
+     * and asserts that exactly one is accepted and every other is refused as
+     * a collision.
+     *
+     * @param bodies the submission bodies
+     * @throws Exception if a submission thread fails
+     */
+    private void assertExactlyOneAccepted(List<String> bodies) throws Exception {
+        int submitters = bodies.size();
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(submitters);
         try {
             List<Future<JsonNode>> results = new ArrayList<>();
-            for (int i = 0; i < submitters; i++) {
-                int n = i;
+            for (String json : bodies) {
                 Callable<JsonNode> submit = () -> {
                     start.await();
-                    return submit("{\"prompt\":\"work " + n + "\",\"workstreamId\":\"" + WORKSTREAM_ID + "\"}");
+                    return submit(json);
                 };
                 results.add(pool.submit(submit));
             }

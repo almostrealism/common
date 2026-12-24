@@ -66,8 +66,10 @@ Paths under `…/` are in `flowtree/runtime/src/main/java/io/flowtree/`. MCP too
 - **No self-submission.** `workstream_submit_task` refuses a job token's submission to the
   caller's own workstream, because two agent sessions would commit to the same branch at once.
   The collision guard also refuses a target that has a job in flight, and the controller's
-  `BranchSubmissionGate` refuses the same atomically for every source, so two submissions made
-  close together cannot both pass; only `concurrent_on_branch` waives it. The `queue_behind_inflight`
+  `BranchSubmissionGate` refuses the same atomically for every source that submits through
+  `/api/submit`, so two submissions made close together cannot both pass; only
+  `concurrent_on_branch` waives it. A person's channel message and a completion-listener
+  wake-up queue their jobs without passing the gate. The `queue_behind_inflight`
   flag, which lifted that guard without ordering anything, has been removed and is refused
   (`submit_preflight.removed_queue_flag_refusal`).
 - **Shell jobs.** `workstream_submit_task(job_type="shell", command=...)` runs a command on a

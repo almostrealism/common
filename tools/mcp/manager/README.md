@@ -703,7 +703,8 @@ removed `queue_behind_inflight` flag, whose name promised the queueing it never 
 refused by name.
 
 This guard is the early, readable refusal. The controller enforces the same rule itself,
-atomically, for every submission source (this tool, CI, schedules, Slack commands): its
+atomically, for every source that submits through `/api/submit` (this tool, CI, schedules,
+`/flowtree` commands; a person's channel message and a completion-listener wake-up do not): its
 `BranchSubmissionGate` refuses a coding-agent job while another job on the same repository
 branch is active or pending — a `LOST` or `UNRESPONSIVE` job included — whichever workstream
 holds that branch, as its own branch or as a dependent repository's. The tool forwards

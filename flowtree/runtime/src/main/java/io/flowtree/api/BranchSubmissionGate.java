@@ -47,9 +47,13 @@ import java.util.Objects;
  * its branch under the gate's lock: the in-flight check and the reservation
  * are one step, and a reservation blocks every later claim on the branch
  * until the submission's handling ends — by which time an accepted job's
- * {@code SUBMITTED} row exists and blocks in its place. Every submission
- * source reaches this gate: {@code POST /api/submit} from a tool or CI, a
- * schedule, a person's Slack command, and the controller's own re-runs.</p>
+ * {@code SUBMITTED} row exists and blocks in its place. Every source that
+ * submits through {@code POST /api/submit} or its in-process form reaches this
+ * gate: a tool or CI, a schedule, a person's {@code /flowtree} command, and
+ * the controller's own re-runs. Two paths queue a job without it: a person's
+ * message in a workstream channel ({@code SlackListener}) and a
+ * completion-listener wake-up ({@code CompletionListenerFanout}). Their jobs
+ * are still recorded in flight, so the gate refuses submissions behind them.</p>
  *
  * <p>The one way past it is the submission's own {@code concurrentOnBranch}
  * choice, the explicit decision to run beside the job in flight. When the job
@@ -65,6 +69,8 @@ import java.util.Objects;
  * @see FlowTreeApiEndpoint
  */
 public final class BranchSubmissionGate implements ConsoleFeatures {
+
+    // TODO(review): SlackListener channel messages and CompletionListenerFanout wake-ups call server.addTask directly, so they can still start a second job beside one in flight.
 
     /**
      * The registered workstreams, any of which may commit to a submission's
