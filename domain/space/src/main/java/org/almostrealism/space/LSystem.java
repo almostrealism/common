@@ -179,10 +179,10 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 *
 	 * <p>The symbols are read on the host only to decide the shape of the turtle's path: each
 	 * STEP extends the position graph by the current direction, each turning symbol extends the
-	 * direction graph by a rotation, and PUSH/POP save and restore the position and direction
-	 * graphs. No arithmetic is done while the sequence is read. The locations of every placed
-	 * surface are then computed together by evaluating one graph, so a sequence costs a single
-	 * evaluation however many symbols it has.</p>
+	 * direction graph by the rotation of that turn, and PUSH/POP save and restore the position and
+	 * direction graphs. The rotations of the four turns are worked out once, before the sequence is
+	 * read. The locations of every placed surface are then computed together by evaluating one
+	 * graph, however many symbols the sequence has.</p>
 	 *
 	 * <p>A turn is a composition of rotations, which preserve length, so the direction always
 	 * has the length of {@code d} and a step needs no rescaling. Rescaling it anyway would put
@@ -210,6 +210,9 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 		Producer<PackedCollection> dir = cp(d);
 		ArrayDeque<Producer<PackedCollection>> pstack = new ArrayDeque<>();
 		ArrayDeque<Producer<PackedCollection>> dstack = new ArrayDeque<>();
+		Map<Object, TransformMatrix> turns = Map.of(
+				LSystem.FORWARD, turn(this.forward), LSystem.BACKWARD, turn(this.backward),
+				LSystem.LEFT, turn(this.left), LSystem.RIGHT, turn(this.right));
 
 		for (Object symbol : data) {
 			if (symbol.equals(LSystem.STEP)) {
@@ -219,14 +222,8 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 				s.add(next);
 				locations.add(reshape(shape(1, 3), p));
 				base = next;
-			} else if (symbol.equals(LSystem.FORWARD)) {
-				dir = rotate(this.forward, dir);
-			} else if (symbol.equals(LSystem.BACKWARD)) {
-				dir = rotate(this.backward, dir);
-			} else if (symbol.equals(LSystem.LEFT)) {
-				dir = rotate(this.left, dir);
-			} else if (symbol.equals(LSystem.RIGHT)) {
-				dir = rotate(this.right, dir);
+			} else if (turns.containsKey(symbol)) {
+				dir = turns.get(symbol).transform(dir, TransformMatrix.TRANSFORM_AS_OFFSET);
 			} else if (symbol.equals(LSystem.PUSH)) {
 				pstack.addFirst(p);
 				dstack.addFirst(dir);
@@ -243,7 +240,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 					locations.toArray(new Producer[0])).evaluate();
 
 			for (int i = 0; i < s.size(); i++) {
-				s.get(i).setLocation(new Vector(placed, i * 3));
+				s.get(i).setLocation(Vector.view(placed, i));
 			}
 		}
 
@@ -251,23 +248,17 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	}
 
 	/**
-	 * Extends a direction graph by a turn: a rotation about the X axis by the X component of
+	 * Returns the transform of a turn: a rotation about the X axis by the X component of
 	 * {@code rotation}, then about the Y axis by its Y component, then about the Z axis by its
-	 * Z component, each applied as an offset transform.
+	 * Z component. It applies to a direction as an offset.
 	 *
-	 * @param rotation  the rotation angles about each axis, in radians
-	 * @param direction the direction before the turn
-	 * @return the direction after the turn
+	 * @param rotation the rotation angles about each axis, in radians
+	 * @return the combined rotation
 	 */
-	protected Producer<PackedCollection> rotate(Vector rotation, Producer<PackedCollection> direction) {
-		Producer<PackedCollection> result = direction;
-		result = TransformMatrix.createRotateXMatrix(rotation.getX())
-				.transform(result, TransformMatrix.TRANSFORM_AS_OFFSET);
-		result = TransformMatrix.createRotateYMatrix(rotation.getY())
-				.transform(result, TransformMatrix.TRANSFORM_AS_OFFSET);
-		result = TransformMatrix.createRotateZMatrix(rotation.getZ())
-				.transform(result, TransformMatrix.TRANSFORM_AS_OFFSET);
-		return result;
+	private TransformMatrix turn(Vector rotation) {
+		return TransformMatrix.createRotateZMatrix(rotation.getZ())
+				.multiply(TransformMatrix.createRotateYMatrix(rotation.getY()))
+				.multiply(TransformMatrix.createRotateXMatrix(rotation.getX()));
 	}
 	
 	/**

@@ -61,7 +61,7 @@ public class SphereGeometryTest extends TestSuiteBase {
 		Sphere s = new Sphere(new Vector(0.0, 0.0, 0.0), 1.0);
 		Ray r = new Ray(new Vector(0.0, 0.0, 5.0), new Vector(0.0, 0.0, -1.0));
 
-		assertEquals(4.0, s.estimateDistance(r), TOLERANCE);
+		assertEquals(4.0, s.estimateDistance(cp(r)).evaluate().toDouble(), TOLERANCE);
 	}
 
 	/**
@@ -73,7 +73,7 @@ public class SphereGeometryTest extends TestSuiteBase {
 		Sphere s = new Sphere(new Vector(1.0, -2.0, 0.5), 0.75);
 		Ray r = new Ray(new Vector(2.5, 1.0, -1.5), new Vector(1.0, 0.0, 0.0));
 
-		assertEquals(Math.sqrt(15.25) - 0.75, s.estimateDistance(r), TOLERANCE);
+		assertEquals(Math.sqrt(15.25) - 0.75, s.estimateDistance(cp(r)).evaluate().toDouble(), TOLERANCE);
 	}
 
 	/**
@@ -94,13 +94,13 @@ public class SphereGeometryTest extends TestSuiteBase {
 			double expected = Math.sqrt(dx * dx + dy * dy + dz * dz) - 0.75;
 
 			assertEquals(expected, s.estimateDistance(cp(r)).evaluate().toDouble(), TOLERANCE);
-			assertEquals(expected, s.estimateDistance(r), TOLERANCE);
+			assertEquals(expected, s.surfaceDistance(cp(r.getOrigin())).evaluate().toDouble(), TOLERANCE);
 		}
 	}
 
 	/**
 	 * A march that advances the ray origin by each distance estimate composes into one graph,
-	 * evaluated once, and reaches the same origin as stepping the host estimate one ray at a time.
+	 * evaluated once, and reaches the same origin as evaluating the estimate one step at a time.
 	 */
 	@Test(timeout = 60000)
 	public void marchComposesIntoOneGraph() {
@@ -113,7 +113,7 @@ public class SphereGeometryTest extends TestSuiteBase {
 		double y = start.getY();
 		double z = start.getZ();
 		for (int i = 0; i < steps; i++) {
-			double d = s.estimateDistance(new Ray(new Vector(x, y, z), direction));
+			double d = s.estimateDistance(cp(new Ray(new Vector(x, y, z), direction))).evaluate().toDouble();
 			x += direction.getX() * d;
 			y += direction.getY() * d;
 			z += direction.getZ() * d;

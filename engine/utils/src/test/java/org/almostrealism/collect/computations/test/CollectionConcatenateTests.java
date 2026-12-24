@@ -379,4 +379,19 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 			inputs.forEach(PackedCollection::destroy);
 		}
 	}
+
+	/**
+	 * Concatenating one input gives that input, along any axis. The result is the input itself
+	 * rather than a copy, so only the input is destroyed.
+	 */
+	@Test(timeout = 60000)
+	public void concatenatesASingleInput() {
+		try (PackedCollection input = integers(0, 6).add(c(1.0)).reshape(shape(2, 3)).evaluate()) {
+			for (int axis = 0; axis < 2; axis++) {
+				PackedCollection result = concat(axis, cp(input)).evaluate();
+				Assert.assertEquals(shape(2, 3), result.getShape());
+				Assert.assertArrayEquals(new double[] {1, 2, 3, 4, 5, 6}, result.toArray(), 0.0);
+			}
+		}
+	}
 }

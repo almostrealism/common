@@ -32,15 +32,11 @@ import org.almostrealism.geometry.Curve;
  * <p>The geometry of a volume is a set of computations: {@link #containment(Producer)},
  * {@link #intersection(Producer, Producer)}, {@link #surfaceCoordinates(Producer)} and
  * {@link #spatialCoordinates(Producer)} each build a graph over their arguments, so a volume can
- * be composed with the computation that uses it (another volume, a photon step) and evaluated as
- * one kernel. The host forms, {@link #inside(Producer)}, {@link #intersect(Vector, Vector)},
+ * be composed with the computation that uses it (another volume, a photon step) and optimized
+ * together with it. The host forms, {@link #inside(Producer)}, {@link #intersect(Vector, Vector)},
  * {@link #getSurfaceCoords(Producer)} and {@link #getSpatialCoords(double[])}, evaluate those
  * computations for callers that decide something about a single photon on the host, such as an
  * absorber that chooses whether to keep it.</p>
- *
- * <p>The host forms compile each query with {@code get()}: a query is element-wise, with no
- * reduction that several consumers read, so it needs no isolation and is compiled as one kernel.
- * Implementations keep their queries free of reductions (see {@link VolumeFeatures#nearest}).</p>
  *
  * <p>An intersection is shaped {@code (2)}: the distance and a flag that is {@code 1} when the
  * line meets the volume ahead of its starting point and {@code 0} when it does not, in which case
@@ -101,7 +97,7 @@ public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	 * @return  True if the point is within this volume, false otherwise.
 	 */
 	default boolean inside(Producer<PackedCollection> x) {
-		return containment(x).get().evaluate().toDouble(0) != 0.0;
+		return containment(x).evaluate().toDouble(0) != 0.0;
 	}
 
 	/**
@@ -114,7 +110,7 @@ public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	 *          position.
 	 */
 	default double intersect(Vector p, Vector d) {
-		PackedCollection result = intersection(cp(p), cp(d)).get().evaluate();
+		PackedCollection result = intersection(cp(p), cp(d)).evaluate();
 		return result.toDouble(1) == 0.0 ? MISS : result.toDouble(0);
 	}
 
@@ -125,7 +121,7 @@ public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	 * @return  {u, v} - Position in surface coordinates (u,v between 0.0 and 1.0).
 	 */
 	default double[] getSurfaceCoords(Producer<PackedCollection> xyz) {
-		return surfaceCoordinates(xyz).get().evaluate().toArray();
+		return surfaceCoordinates(xyz).evaluate().toArray();
 	}
 
 	/**
@@ -135,6 +131,6 @@ public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	 * @return  {x, y, z} - Position in spatial coordinates.
 	 */
 	default double[] getSpatialCoords(double[] uv) {
-		return spatialCoordinates(c(uv)).get().evaluate().toArray();
+		return spatialCoordinates(c(uv)).evaluate().toArray();
 	}
 }

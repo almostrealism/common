@@ -67,13 +67,31 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) {
 		CollectionProducer point = cp(x);
-		CollectionProducer y = along(point, upAxis());
-		CollectionProducer z = along(point, acrossAxis());
-		CollectionProducer inSlab = greaterThan(c(this.thick), abs(elevation(point)),
-				c(1.0), c(0.0), true);
-		CollectionProducer outsideHole = greaterThan(y.multiply(y).add(z.multiply(z)),
-				c(this.radius * this.radius), c(1.0), c(0.0));
-		return inSlab.multiply(outsideHole).evaluate().toDouble(0) != 0.0;
+		return within(abs(elevation(point)), this.thick)
+				.multiply(outsideHole(point)).evaluate().toDouble(0) != 0.0;
+	}
+
+	/**
+	 * A point is inside when it is inside the slab but not in the hole, so a line that passes
+	 * through the hole does not meet the volume.
+	 *
+	 * @param x the point, relative to the centre of the hole
+	 * @return {@code 1} inside and {@code 0} outside
+	 */
+	@Override
+	public CollectionProducer containment(Producer<PackedCollection> x) {
+		return super.containment(x).multiply(outsideHole(x));
+	}
+
+	/**
+	 * Returns whether a point is further from the axis of the hole than its radius.
+	 *
+	 * @param x the point, relative to the centre of the hole
+	 * @return {@code 1} outside the hole and {@code 0} in it, shaped {@code (1)}
+	 */
+	private CollectionProducer outsideHole(Producer<PackedCollection> x) {
+		CollectionProducer distanceSq = sq(dotProduct(x, up)).add(sq(dotProduct(x, getAcross())));
+		return greaterThan(distanceSq, c(this.radius * this.radius), c(1.0), c(0.0));
 	}
 
 	/** No-op: absorption delay is not used by this absorber. */

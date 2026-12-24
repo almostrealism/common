@@ -17,6 +17,7 @@
 package org.almostrealism.primitives.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
 import org.almostrealism.primitives.RigidSphere;
 import org.almostrealism.util.TestSuiteBase;
@@ -141,13 +142,13 @@ public class RigidSphereTest extends TestSuiteBase {
 		RigidSphere a = sphereAt(ZERO);
 		RigidSphere b = sphereAt(new Vector(1.5, 0.0, 0.0));
 
-		Vector[] contact = a.intersect(b);
-		assertEquals(2, contact.length);
+		PackedCollection contact = a.contact(b).evaluate();
+		assertEquals(1.0, contact.toDouble(6), 0.0);
 
 		// The normal points from a towards b, and the contact sits a radius along it.
-		assertEquals(1.0, contact[1].getX(), TOLERANCE);
-		assertEquals(0.0, contact[1].getY(), TOLERANCE);
-		assertEquals(1.0, contact[0].getX(), TOLERANCE);
+		assertEquals(1.0, contact.toDouble(3), TOLERANCE);
+		assertEquals(0.0, contact.toDouble(4), TOLERANCE);
+		assertEquals(1.0, contact.toDouble(0), TOLERANCE);
 	}
 
 	/** Two spheres further apart than the sum of their radii do not collide. */
@@ -155,7 +156,7 @@ public class RigidSphereTest extends TestSuiteBase {
 	public void separatedSpheresDoNotCollide() {
 		RigidSphere a = sphereAt(ZERO);
 		RigidSphere b = sphereAt(new Vector(3.0, 0.0, 0.0));
-		assertEquals(0, a.intersect(b).length);
+		assertEquals(0.0, a.contact(b).evaluate().toDouble(6), 0.0);
 	}
 
 	/** Drawing a rigid sphere is not yet supported. */

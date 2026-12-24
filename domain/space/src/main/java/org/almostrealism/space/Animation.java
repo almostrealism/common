@@ -23,6 +23,7 @@ import org.almostrealism.algebra.Gradient;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.physics.RigidBody;
@@ -264,7 +265,11 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	public double getAverageLinearVelocity() {
 		List<RigidBody> bodies = getRigidBodies();
 		if (bodies.isEmpty()) return 0.0;
-		return meanLinearSpeed(bodies).evaluate().toDouble(0);
+
+		CollectionProducer velocities = concat(0, bodies.stream()
+				.map(body -> cp(body.getState().getLinearVelocity()).reshape(1, 3))
+				.toArray(Producer[]::new));
+		return meanSpeed(velocities).evaluate().toDouble(0);
 	}
 
 	/**
@@ -291,17 +296,14 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * @return the force, shaped {@code (3)}
 	 */
 	protected Producer<PackedCollection> force(RigidBody body) {
-		CollectionProducer total = zeros(shape(3));
+		List<Producer<?>> applied = new ArrayList<>();
 
 		for (Function<RigidBody, Gradient<?>> f : forces) {
 			Gradient<?> gradient = f.apply(body);
-
-			if (gradient != null) {
-				total = total.add(gradient.getNormalAt(cp(body.getState().getLocation())));
-			}
+			if (gradient != null) applied.add(gradient.getNormalAt(cp(body.getState().getLocation())));
 		}
 
-		return total;
+		return applied.isEmpty() ? zeros(shape(3)) : add(applied);
 	}
 
 	/**
@@ -340,10 +342,10 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	public void setListener(Temporal l) { this.listener = l; }
 
 	/**
-	 * Runs the animation. This is the host boundary of the simulation: the rigid bodies of the
-	 * scene form a {@link RigidBodySystem} whose steps a {@link SimulationRunner} dispatches, one at
-	 * a time because each frame and each change of the time step is decided here. With a velocity
-	 * time step, the mean speed of the bodies is read after every step to choose the next one.
+	 * Runs the animation. The rigid bodies of the scene form a {@link RigidBodySystem}, or a system
+	 * with nothing to step when there are none, and a {@link SimulationRunner} owns the loop over
+	 * its steps. The host work of the animation is a boundary listener of that runner: before each
+	 * step it {@link #completeIteration completes} the iteration before it and sets the time step.
 	 */
 	@Override
 	public void run() {
@@ -361,68 +363,97 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			log("Error reading instance file. Zero will be used.");
 		}
 
-		int iterationsPerFrame = iterationsPerFrame();
+		int perFrame = iterationsPerFrame();
+		String name = instance;
 
 		List<RigidBody> bodies = getRigidBodies();
 		RigidBodySystem system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
-		SimulationRunner runner = system == null ? null : new SimulationRunner(system, this.dt);
 		Evaluable<? extends PackedCollection> speed = system == null || this.vdt <= 0.0
-				? null : Process.optimized(meanLinearSpeed(bodies)).get();
+				? null : Process.optimized(system.meanSpeed()).get();
+		SimulationRunner runner = new SimulationRunner(
+				system == null ? () -> new OperationList("No Rigid Bodies") : system, this.dt);
 
-		for (int i = 0; i < this.itr; i++) {
-			try {
-				if (getSleepEachFrame() && i * this.dt % this.fdt == 0) Thread.sleep((int)(this.fdt * 1000));
-			} catch (InterruptedException ie) {
-				warn(ie.getMessage(), ie);
-			}
+		try {
+			runner.addBoundaryListener(1, step -> {
+				if (step > 0) completeIteration((int) step - 1, perFrame, name, speed);
+				awaitFrame((int) step);
+				if (system != null) system.setTimeStep(this.dt);
+			});
 
-			if (runner != null) {
-				system.setTimeStep(this.dt);
-				runner.run(1);
-			}
-
-			this.totalTime = this.totalTime + this.dt;
-
-			// Move clock forward until it reaches the total time elapsed
-//			while (clock.getTime() < totalTime * 1000 * 1000) {
-//				clock.tick().run();
-//			}
-
-			if ((i + 1) % iterationsPerFrame == 0 || this.vdt > 0.0) {
-				if (this.listener != null) this.listener.tick().get().run();
-
-				try {
-					long time = System.currentTimeMillis();
-					Properties p = this.generateProperties();
-
-					log("Writing simulation state: " + time);
-
-					String head = "Simulation state for instance " + instance + ": " + this.totalTime;
-
-					if (this.logState)
-						p.store(new FileOutputStream(dir == null ? (time + ".state") : (dir + time + ".state")), head);
-					p.store(new FileOutputStream(dir == null ? "latest.state" : (dir + "latest.state")), head);
-				} catch (IOException ioe) {
-					log("IO error writing state " + i * this.dt);
-				}
-
-				if (this.render) this.writeImage(i, instance);
-			}
-
-			if (this.vdt > 0.0) {
-				double a = speed == null ? 0.0 : speed.evaluate().toDouble(0);
-
-				if (a == 0.0)
-					this.dt = this.vdt;
-				else
-					this.dt = this.vdt / a;
-
-				log("dt = " + this.dt);
-			}
+			runner.run(this.itr);
+			if (this.itr > 0) completeIteration(this.itr - 1, perFrame, name, speed);
+		} finally {
+			runner.destroy();
 		}
 
-		if (runner != null) runner.destroy();
 		this.writeEncodeScript(instance);
+	}
+
+	/**
+	 * Sleeps for the duration of a frame when the given iteration starts one and
+	 * {@link #setSleepEachFrame(boolean) sleeping} is enabled.
+	 *
+	 * @param i the index of the iteration about to run
+	 */
+	private void awaitFrame(int i) {
+		if (!getSleepEachFrame() || i * this.dt % this.fdt != 0) return;
+
+		try {
+			Thread.sleep((int) (this.fdt * 1000));
+		} catch (InterruptedException ie) {
+			warn(ie.getMessage(), ie);
+		}
+	}
+
+	/**
+	 * Does the host work that follows an iteration: advances the total time, writes a frame when
+	 * the iteration ends one, and, with a velocity time step, reads the mean speed of the bodies to
+	 * choose the next time step.
+	 *
+	 * @param i        the index of the iteration that has run
+	 * @param perFrame the number of iterations per frame
+	 * @param instance the simulation instance identifier
+	 * @param speed    the mean speed of the bodies, or null when it does not set the time step
+	 */
+	private void completeIteration(int i, int perFrame, String instance,
+								   Evaluable<? extends PackedCollection> speed) {
+		this.totalTime = this.totalTime + this.dt;
+
+		if ((i + 1) % perFrame == 0 || this.vdt > 0.0) writeFrame(i, instance);
+
+		if (this.vdt > 0.0) {
+			double a = speed == null ? 0.0 : speed.evaluate().toDouble(0);
+			this.dt = a == 0.0 ? this.vdt : this.vdt / a;
+			log("dt = " + this.dt);
+		}
+	}
+
+	/**
+	 * Writes a frame: notifies the listener, stores the simulation state, and writes the image when
+	 * {@link #setRenderEachFrame(boolean) rendering} is enabled.
+	 *
+	 * @param i        the index of the iteration that ended the frame
+	 * @param instance the simulation instance identifier
+	 */
+	private void writeFrame(int i, String instance) {
+		if (this.listener != null) this.listener.tick().get().run();
+
+		try {
+			long time = System.currentTimeMillis();
+			Properties p = this.generateProperties();
+
+			log("Writing simulation state: " + time);
+
+			String head = "Simulation state for instance " + instance + ": " + this.totalTime;
+
+			if (this.logState)
+				p.store(new FileOutputStream(dir == null ? (time + ".state") : (dir + time + ".state")), head);
+			p.store(new FileOutputStream(dir == null ? "latest.state" : (dir + "latest.state")), head);
+		} catch (IOException ioe) {
+			log("IO error writing state " + i * this.dt);
+		}
+
+		if (this.render) this.writeImage(i, instance);
 	}
 
 	/**

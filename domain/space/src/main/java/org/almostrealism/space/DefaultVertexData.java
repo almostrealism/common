@@ -16,13 +16,12 @@
 
 package org.almostrealism.space;
 
-import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
-import org.almostrealism.graph.mesh.TriangleFeatures;
 
 /**
  * Default implementation of {@link Mesh.VertexData} that provides storage for
@@ -61,7 +60,7 @@ import org.almostrealism.graph.mesh.TriangleFeatures;
  * @see Mesh
  * @see Mesh.VertexData
  */
-public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, CodeFeatures {
+public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	/** Packed collection of 3D vertex positions (shape: {@code vertexCount × 3}). */
 	private final PackedCollection vertices;
 
@@ -181,7 +180,7 @@ public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, Cod
 	 * @param p3    the index of the third vertex
 	 */
 	public void setTriangle(int index, int p1, int p2, int p3) {
-		this.triangles.range(shape(3), index * 3).set(0, p1, p2, p3);
+		this.triangles.get(index, shape(3)).set(0, p1, p2, p3);
 	}
 
 	/**
@@ -207,21 +206,18 @@ public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, Cod
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The corners of every triangle are gathered from the vertex positions by the
-	 * connectivity in a single kernel (see {@link TriangleFeatures#corners(Producer, Producer)}).</p>
-	 *
-	 * <p>Returns shape (N, 3, 3) where N is the triangle count - 3 vertices with 3 components each.
+	 * <p>The corners of every triangle are gathered from the vertex positions through the
+	 * connectivity.</p>
 	 *
 	 * @throws IllegalStateException if there are no triangles, since a collection of zero
 	 *                               corners cannot be allocated
 	 */
 	@Override
-	public PackedCollection getMeshPointData() {
+	public CollectionProducer getMeshPointData() {
 		if (triangles == null) {
 			throw new IllegalStateException("Vertex data has no triangles to gather corners for");
 		}
 
-		PackedCollection corners = corners(cp(vertices), cp(triangles)).evaluate();
-		return Vector.table(3, getTriangleCount(), corners, 0);
+		return rows(shape(getTriangleCount(), 3, 3), cp(vertices), cp(triangles)).traverse(1);
 	}
 }

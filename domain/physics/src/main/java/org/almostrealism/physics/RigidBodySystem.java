@@ -135,10 +135,9 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 	@Override
 	public Supplier<Runnable> tick() {
 		OperationList step = new OperationList("Rigid Body Step", false);
-		step.add(a("Rigid Body Integration", cp(next), integrate(cp(states), cp(inertias), cp(scalars), cp(dt))));
-		step.add(a("Rigid Body Integrated State", cp(states), cp(next)));
-		step.add(a("Rigid Body Response", cp(next), response()));
-		step.add(a("Rigid Body Responded State", cp(states), cp(next)));
+		step.add(advance("Rigid Body Integration", cp(states), cp(next),
+				integrate(cp(states), cp(inertias), cp(scalars), cp(dt))));
+		step.add(advance("Rigid Body Response", cp(states), cp(next), response()));
 		bodies.forEach(body -> step.add(body.getState().notification()));
 		return step;
 	}
@@ -174,13 +173,30 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 					zeros(shape(n, 3)), zeros(shape(n, 3)), forces);
 		}
 
-		CollectionProducer first = concat(0, pairs.stream().map(pair -> c((double) pair[0]))
-				.toArray(Producer[]::new));
-		CollectionProducer second = concat(0, pairs.stream().map(pair -> c((double) pair[1]))
-				.toArray(Producer[]::new));
-
 		return respond(cp(states), cp(inertias), cp(scalars),
-				concat(0, contacts.toArray(new Producer[0])), first, second, forces);
+				concat(0, contacts.toArray(new Producer[0])),
+				pairMembers(pairs, 0), pairMembers(pairs, 1), forces);
+	}
+
+	/**
+	 * Returns the index of one of the two bodies of every pair, as a constant. The pairs are part
+	 * of the structure of the step, which the host decides.
+	 *
+	 * @param pairs  the pairs of bodies
+	 * @param member the body of each pair, {@code 0} or {@code 1}
+	 * @return the indices, shaped {@code (P)}
+	 */
+	private CollectionProducer pairMembers(List<int[]> pairs, int member) {
+		return c(pairs.stream().mapToDouble(pair -> pair[member]).toArray());
+	}
+
+	/**
+	 * Returns the mean linear speed of the bodies.
+	 *
+	 * @return the mean speed, shaped {@code (1)}
+	 */
+	public CollectionProducer meanSpeed() {
+		return meanSpeed(stateRow(cp(states), LINEAR_VELOCITY));
 	}
 
 	/**

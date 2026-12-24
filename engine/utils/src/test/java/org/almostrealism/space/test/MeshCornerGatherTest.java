@@ -84,7 +84,7 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 			data.setTriangle(i, triangles[i][0], triangles[i][1], triangles[i][2]);
 		}
 
-		PackedCollection corners = data.getMeshPointData();
+		PackedCollection corners = data.getMeshPointData().evaluate();
 		Assert.assertEquals(3, corners.getShape().getDimensions());
 		Assert.assertEquals(triangles.length, corners.getShape().length(0));
 		assertCorners(triangles, positions, corners);
@@ -120,7 +120,7 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 
 		int[][] triangles = m.getTriangleData();
 		Assert.assertTrue(triangles.length > 10);
-		assertCorners(triangles, positions, m.getMeshPointData());
+		assertCorners(triangles, positions, m.getMeshPointData().evaluate());
 
 		assertEquals(positions[1], early);
 		assertEquals(normalBefore, new Vector(cached.getNormalAt(Vector.blank()).get().evaluate(), 0));
@@ -150,7 +150,7 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 
 		source[0].setTo(new Vector(99.0, 99.0, 99.0));
 
-		assertCorners(m.getTriangleData(), positions, m.getMeshPointData());
+		assertCorners(m.getTriangleData(), positions, m.getMeshPointData().evaluate());
 		assertEquals(new Vector(0.0, 0.0, 4.0), m.getVectors()[3].getNormal());
 	}
 
@@ -183,7 +183,7 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 		assertEquals(position(3), data.getPosition(3));
 
 		try {
-			data.getMeshPointData();
+			data.getMeshPointData().evaluate();
 			Assert.fail("Expected IllegalStateException for vertex data without triangles");
 		} catch (IllegalStateException expected) {
 			Assert.assertTrue(expected.getMessage().contains("no triangles"));
@@ -206,7 +206,7 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 	 */
 	private void assertGatherRejected(Mesh m) {
 		try {
-			m.getMeshPointData();
+			m.getMeshPointData().evaluate();
 			Assert.fail("Expected IllegalStateException for a mesh without triangles");
 		} catch (IllegalStateException expected) {
 			Assert.assertTrue(expected.getMessage().contains("no triangles"));
@@ -226,11 +226,11 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 		for (int i = 0; i < longer.length; i++) longer[i] = new int[] {i, i + 1, i + 2};
 
 		Mesh m = new Mesh(positions, longer);
-		assertCorners(longer, positions, m.getMeshPointData());
+		assertCorners(longer, positions, m.getMeshPointData().evaluate());
 
 		int[][] shorter = {{23, 5, 0}, {7, 19, 2}};
 		m.setTriangleData(shorter);
-		assertCorners(shorter, positions, m.getMeshPointData());
+		assertCorners(shorter, positions, m.getMeshPointData().evaluate());
 	}
 
 	/**
@@ -243,7 +243,7 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 
 		Mesh m = new Mesh(new Vector[] { position(0), position(1), position(2) },
 				new int[][] {{0, 1, 2}});
-		Assert.assertEquals(9, m.getMeshPointData().getMemLength());
+		Assert.assertEquals(9, m.getMeshPointData().evaluate().getMemLength());
 		m.destroy();
 		m.destroy();
 	}

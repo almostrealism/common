@@ -45,11 +45,8 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	/** Half-thickness of the plane slab used for photon absorption tests. */
 	protected double thick = 0.5;
 
-	/** Unit vector pointing "up" across the surface; defines the V axis. */
-	protected double[] up;
-
-	/** Unit vector pointing "across" the surface; defined as {@code up} cross {@code normal}. */
-	protected double[] across;
+	/** Producer that evaluates to the unit vector pointing "up" across the surface, the V axis. */
+	protected Producer<PackedCollection> up;
 
 	/** Producer that evaluates to the outward surface-normal vector. */
 	protected Producer<PackedCollection> normal;
@@ -97,9 +94,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 *
 	 * @param p  {x, y, z} - The vector normal to the absorption plane.
 	 */
-	public void setSurfaceNormal(Producer<PackedCollection> p) {
-		this.normal = p; this.across = null;
-	}
+	public void setSurfaceNormal(Producer<PackedCollection> p) { this.normal = p; }
 
 	/**
 	 * Returns the outward surface-normal vector for this plane.
@@ -114,7 +109,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * @param p  {x, y, z} - The vector pointing upwards across the surface of this
 	 *           absorption plane. This vector must be orthagonal to the surface normal.
 	 */
-	public void setOrientation(double[] p) { this.up = p; this.across = null; }
+	public void setOrientation(Producer<PackedCollection> p) { this.up = p; }
 
 	/**
 	 * Returns the orientation vector pointing upward across the surface.
@@ -122,49 +117,15 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * @return  {x, y, z} - The vector pointing upwards across the surface of this
 	 *           absorption plane.
 	 */
-	public double[] getOrientation() { return this.up; }
-	
-	/**
-	 * Returns the vector that points across the surface (i.e., the U axis),
-	 * computing it from {@link #up} and {@link #normal} on first call.
-	 *
-	 * @return the cached across vector
-	 */
-	public double[] getAcross() {
-		if (this.across == null)
-			this.across = acrossAxis().evaluate().toArray();
-
-		return this.across;
-	}
+	public Producer<PackedCollection> getOrientation() { return this.up; }
 
 	/**
-	 * Returns the up axis as a constant vector.
-	 *
-	 * @return the up axis, shaped {@code (3)}
-	 */
-	protected CollectionProducer upAxis() { return vector(up[0], up[1], up[2]); }
-
-	/**
-	 * Returns the computation of the across axis, {@code up} cross {@code normal}.
+	 * Returns the computation of the unit vector that points across the surface (the U axis),
+	 * {@link #getOrientation() up} cross {@link #getSurfaceNormal() normal}.
 	 *
 	 * @return the across axis, shaped {@code (3)}
-	 * @see #getAcross()
 	 */
-	protected CollectionProducer acrossAxis() { return crossProduct(upAxis(), normal); }
-
-	/**
-	 * Returns the component of the given point along the given axis. The products of the
-	 * components are summed explicitly rather than reduced, so that a query which reads several
-	 * projections (an intersection tests containment at both faces, a box compares its walls) is
-	 * one kernel instead of one kernel per projection.
-	 *
-	 * @param x    the point, shaped {@code (3)}
-	 * @param axis the axis, shaped {@code (3)}
-	 * @return the component, shaped {@code (1)}
-	 */
-	protected CollectionProducer along(Producer<PackedCollection> x, Producer<PackedCollection> axis) {
-		return x(x).multiply(x(axis)).add(y(x).multiply(y(axis))).add(z(x).multiply(z(axis)));
-	}
+	public CollectionProducer getAcross() { return crossProduct(up, normal); }
 
 	/**
 	 * Returns the signed distance of the given point from the middle of the slab, along the
@@ -174,7 +135,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * @return the signed distance, shaped {@code (1)}
 	 */
 	public CollectionProducer elevation(Producer<PackedCollection> x) {
-		return along(x, normal);
+		return dotProduct(x, normal);
 	}
 
 	/**
@@ -188,8 +149,8 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	@Override
 	public CollectionProducer containment(Producer<PackedCollection> x) {
 		return within(abs(elevation(x)), this.thick)
-				.multiply(within(abs(along(x, upAxis())), this.h / 2.0))
-				.multiply(within(abs(along(x, acrossAxis())), this.w / 2.0));
+				.multiply(within(abs(dotProduct(x, up)), this.h / 2.0))
+				.multiply(within(abs(dotProduct(x, getAcross())), this.w / 2.0));
 	}
 
 	/**
@@ -199,7 +160,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * @param limit the limit
 	 * @return the flag, shaped {@code (1)}
 	 */
-	private CollectionProducer within(CollectionProducer value, double limit) {
+	protected CollectionProducer within(CollectionProducer value, double limit) {
 		return greaterThan(c(limit), value, c(1.0), c(0.0), true);
 	}
 
@@ -214,12 +175,27 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 */
 	@Override
 	public CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+		return nearest(faces(p, d));
+	}
+
+	/**
+	 * Returns where the line from the given point along the given direction meets each of the two
+	 * faces of the slab, for a volume made of several slabs to choose the {@link #nearest nearest}
+	 * from.
+	 *
+	 * @param p the starting point, relative to the centre of the plane
+	 * @param d the direction
+	 * @return the hit on the face the normal points to and on the other, each shaped {@code (2)}
+	 */
+	public CollectionProducer[] faces(Producer<PackedCollection> p, Producer<PackedCollection> d) {
 		CollectionProducer a = elevation(p);
 		CollectionProducer b = elevation(d);
 		CollectionProducer crosses = greaterThan(abs(b), c(0.0), c(1.0), c(0.0));
 		CollectionProducer rate = b.add(crosses.multiply(-1.0).add(1.0));
 
-		return nearest(face(p, d, a, rate, crosses, 1.0), face(p, d, a, rate, crosses, -1.0));
+		return new CollectionProducer[] {
+				face(p, d, a, rate, crosses, 1.0), face(p, d, a, rate, crosses, -1.0)
+		};
 	}
 
 	/**
@@ -263,8 +239,8 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 */
 	@Override
 	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
-		return acrossAxis().multiply(c(uv, 0).subtract(0.5).multiply(this.w))
-				.add(upAxis().multiply(c(uv, 1).multiply(-1.0).add(0.5).multiply(this.h)));
+		return getAcross().multiply(c(uv, 0).subtract(0.5).multiply(this.w))
+				.add(c(up).multiply(c(uv, 1).multiply(-1.0).add(0.5).multiply(this.h)));
 	}
 
 	/**
@@ -276,7 +252,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 */
 	@Override
 	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
-		return concat(shape(2), along(xyz, acrossAxis()).divide(this.w).add(0.5),
-				along(xyz, upAxis()).divide(this.h).multiply(-1.0).add(0.5));
+		return concat(shape(2), dotProduct(xyz, getAcross()).divide(this.w).add(0.5),
+				dotProduct(xyz, up).divide(this.h).multiply(-1.0).add(0.5));
 	}
 }

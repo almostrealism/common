@@ -16,9 +16,14 @@
 
 package org.almostrealism.physics.test;
 
+import io.almostrealism.compute.Process;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.TransformMatrix;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.physics.RigidBody;
+import org.almostrealism.physics.RigidBodyFeatures;
 import org.almostrealism.physics.RigidBodySystem;
 import org.almostrealism.primitives.RigidPlane;
 import org.almostrealism.primitives.RigidSphere;
@@ -26,6 +31,7 @@ import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -38,7 +44,7 @@ import java.util.List;
  * (a missing term, a wrong sign or a wrong factor) changes a result by far more.</p>
  *
  * <p>The earlier host loop in the animation could not resolve a contact whose normal it received
- * from a sphere-sphere or plane-sphere {@link RigidBody#intersect intersection}: those normals
+ * from a sphere-sphere or plane-sphere {@link RigidBody#contact contact}: those normals
  * point from the first body toward the second, while the loop treated them as pointing the other
  * way, so it saw every approach as a separation and applied no impulse. It also gave the second
  * body an angular impulse of the wrong sign, and the sphere-sphere contact point was an offset
@@ -80,6 +86,30 @@ public class RigidBodySystemTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Runs a change to the state of one body.
+	 *
+	 * @param change the operations of the change
+	 */
+	private void run(OperationList change) {
+		Process.optimized(change.flatten()).get().run();
+	}
+
+	/**
+	 * Asserts that a contact is the given point and normal, with its flag set.
+	 *
+	 * @param point   the expected contact point, {x, y, z}
+	 * @param normal  the expected normal, {x, y, z}
+	 * @param contact the computation of the contact
+	 */
+	private void assertContact(double[] point, double[] normal, CollectionProducer contact) {
+		PackedCollection result = contact.evaluate();
+		assertEquals(RigidBodyFeatures.CONTACT_SIZE, result.getMemLength());
+		assertVector(point[0], point[1], point[2], new Vector(result, 0));
+		assertVector(normal[0], normal[1], normal[2], new Vector(result, 3));
+		assertEquals(1.0, result.toDouble(6), 0.0);
+	}
+
+	/**
 	 * Asserts that a vector has the expected components.
 	 *
 	 * @param x      the expected x component
@@ -117,7 +147,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 						{0.0, 0.0, 5.0, 0.0},
 						{0.0, 0.0, 0.0, 1.0}}), 1.0);
 
-		state.update(0.5);
+		run(state.update(c(0.5)));
 
 		assertVector(1.5, 1.5, 4.0, state.getLocation());
 		assertVector(0.0, 1.0, 0.5, state.getRotation());
@@ -137,22 +167,21 @@ public class RigidBodySystemTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void linearImpulseUpdatesVelocity() {
 		RigidSphere s = sphere(ZERO, new Vector(1.0, 0.0, 0.0), 2.0, 1.0);
-		s.getState().linearImpulse(new Vector(0.0, 4.0, 0.0));
+		run(s.getState().impulse(vector(0.0, 4.0, 0.0), vector(0.0, 0.0, 0.0)));
 
 		assertVector(2.0, 4.0, 0.0, s.getState().getLinearMomentum());
 		assertVector(1.0, 2.0, 0.0, s.getState().getLinearVelocity());
 	}
 
 	/**
-	 * Successive impulses of every form accumulate, each acting only on its own momentum, while
-	 * the response to them is compiled once and reused. With mass {@code 2}, inertia
-	 * {@code diag(2, 4, 5)} and velocity {@code (1, 0, 0)}:
+	 * Successive impulses accumulate, each acting only on its own momentum. With
+	 * mass {@code 2}, inertia {@code diag(2, 4, 5)} and velocity {@code (1, 0, 0)}:
 	 * <ul>
-	 *   <li>a linear impulse {@code (0, 4, 0)} as a computation gives {@code p = (2, 4, 0)},
+	 *   <li>a linear impulse {@code (0, 4, 0)} gives {@code p = (2, 4, 0)},
 	 *       {@code v = (1, 2, 0)}</li>
 	 *   <li>an angular impulse {@code (2, 4, 5)} gives {@code l = (2, 4, 5)}, {@code w = (1, 1, 1)}
 	 *       and leaves the linear momentum alone</li>
-	 *   <li>a linear impulse {@code (2, 0, 0)} as a value gives {@code p = (4, 4, 0)},
+	 *   <li>a linear impulse {@code (2, 0, 0)} gives {@code p = (4, 4, 0)},
 	 *       {@code v = (2, 2, 0)} and leaves the angular momentum alone</li>
 	 *   <li>both at once, {@code (0, 0, -2)} and {@code (0, -4, 0)}, give {@code p = (4, 4, -2)},
 	 *       {@code v = (2, 2, -1)}, {@code l = (2, 0, 5)} and {@code w = (1, 0, 1)}</li>
@@ -168,22 +197,22 @@ public class RigidBodySystemTest extends TestSuiteBase {
 						{0.0, 0.0, 5.0, 0.0},
 						{0.0, 0.0, 0.0, 1.0}}), 1.0);
 
-		state.linearImpulse(vector(0.0, 4.0, 0.0));
+		run(state.impulse(vector(0.0, 4.0, 0.0), vector(0.0, 0.0, 0.0)));
 		assertVector(2.0, 4.0, 0.0, state.getLinearMomentum());
 		assertVector(1.0, 2.0, 0.0, state.getLinearVelocity());
 		assertVector(0.0, 0.0, 0.0, state.getAngularMomentum());
 
-		state.angularImpulse(new Vector(2.0, 4.0, 5.0));
+		run(state.impulse(vector(0.0, 0.0, 0.0), vector(2.0, 4.0, 5.0)));
 		assertVector(2.0, 4.0, 0.0, state.getLinearMomentum());
 		assertVector(2.0, 4.0, 5.0, state.getAngularMomentum());
 		assertVector(1.0, 1.0, 1.0, state.getAngularVelocity());
 
-		state.linearImpulse(new Vector(2.0, 0.0, 0.0));
+		run(state.impulse(vector(2.0, 0.0, 0.0), vector(0.0, 0.0, 0.0)));
 		assertVector(4.0, 4.0, 0.0, state.getLinearMomentum());
 		assertVector(2.0, 2.0, 0.0, state.getLinearVelocity());
 		assertVector(2.0, 4.0, 5.0, state.getAngularMomentum());
 
-		state.impulse(vector(0.0, 0.0, -2.0), vector(0.0, -4.0, 0.0));
+		run(state.impulse(vector(0.0, 0.0, -2.0), vector(0.0, -4.0, 0.0)));
 		assertVector(4.0, 4.0, -2.0, state.getLinearMomentum());
 		assertVector(2.0, 2.0, -1.0, state.getLinearVelocity());
 		assertVector(2.0, 0.0, 5.0, state.getAngularMomentum());
@@ -201,10 +230,10 @@ public class RigidBodySystemTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void impulseAfterBindingActsOnTheBank() {
 		RigidSphere s = sphere(ZERO, new Vector(1.0, 0.0, 0.0), 2.0, 1.0);
-		s.getState().linearImpulse(new Vector(0.0, 4.0, 0.0));
+		run(s.getState().impulse(vector(0.0, 4.0, 0.0), vector(0.0, 0.0, 0.0)));
 
 		RigidBodySystem system = new RigidBodySystem(List.of(s), body -> zeros(shape(3)));
-		s.getState().linearImpulse(new Vector(0.0, 0.0, 2.0));
+		run(s.getState().impulse(vector(0.0, 0.0, 2.0), vector(0.0, 0.0, 0.0)));
 		assertVector(1.0, 2.0, 1.0, s.getState().getLinearVelocity());
 
 		run(system, 0.5, 1);
@@ -225,7 +254,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 
 		RigidBodySystem system = new RigidBodySystem(List.of(a, b, c), body -> zeros(shape(3)));
 		run(system, 0.25, 1);
-		reference.getState().update(0.25);
+		run(reference.getState().update(c(0.25)));
 
 		assertVector(0.25, 0.0, 0.0, a.getState().getLocation());
 		assertVector(1.0, 0.0, 0.0, a.getState().getLinearVelocity());
@@ -235,7 +264,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 
 		Vector expected = reference.getState().getLocation();
 		assertVector(expected.getX(), expected.getY(), expected.getZ(), b.getState().getLocation());
-		assertEquals(2.0, system.meanLinearSpeed(system.getBodies()).evaluate().toDouble(0), TOLERANCE);
+		assertEquals(2.0, system.meanSpeed().evaluate().toDouble(0), TOLERANCE);
 	}
 
 	/**
@@ -337,10 +366,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		RigidPlane plane = new RigidPlane();
 		RigidSphere ball = sphere(new Vector(2.0, 0.5, 3.0), ZERO, 1.0, 1.0);
 
-		Vector[] contact = ball.intersect(plane);
-		assertEquals(2, contact.length);
-		assertVector(2.0, 0.0, 3.0, contact[0]);
-		assertVector(0.0, -1.0, 0.0, contact[1]);
+		assertContact(new double[] {2.0, 0.0, 3.0}, new double[] {0.0, -1.0, 0.0}, ball.contact(plane));
 	}
 
 	/**
@@ -352,9 +378,28 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		RigidSphere a = sphere(new Vector(5.0, 1.0, 0.0), ZERO, 1.0, 1.0);
 		RigidSphere b = sphere(new Vector(5.0, 2.5, 0.0), ZERO, 1.0, 1.0);
 
-		Vector[] contact = a.intersect(b);
-		assertEquals(2, contact.length);
-		assertVector(5.0, 2.0, 0.0, contact[0]);
-		assertVector(0.0, 1.0, 0.0, contact[1]);
+		assertContact(new double[] {5.0, 2.0, 0.0}, new double[] {0.0, 1.0, 0.0}, a.contact(b));
+	}
+
+	/**
+	 * A system of many bodies responds to every contact among them in one step: twelve unit spheres
+	 * form six separate pairs, ten apart, giving 66 pairs that can touch of which six do. In pair
+	 * {@code i} the closing velocities {@code i + 1} and {@code -(i + 1)} of two equal, perfectly
+	 * elastic spheres are exchanged.
+	 */
+	@Test(timeout = 120000)
+	public void manyBodiesRespondTogether() {
+		List<RigidBody> bodies = new ArrayList<>();
+		for (int i = 0; i < 6; i++) {
+			bodies.add(sphere(new Vector(0.0, 10.0 * i, 0.0), new Vector(i + 1.0, 0.0, 0.0), 1.0, 1.0));
+			bodies.add(sphere(new Vector(1.9, 10.0 * i, 0.0), new Vector(-(i + 1.0), 0.0, 0.0), 1.0, 1.0));
+		}
+
+		run(new RigidBodySystem(bodies, body -> zeros(shape(3))), 0.0, 1);
+
+		for (int i = 0; i < 6; i++) {
+			assertVector(-(i + 1.0), 0.0, 0.0, bodies.get(2 * i).getState().getLinearVelocity());
+			assertVector(i + 1.0, 0.0, 0.0, bodies.get(2 * i + 1).getState().getLinearVelocity());
+		}
 	}
 }

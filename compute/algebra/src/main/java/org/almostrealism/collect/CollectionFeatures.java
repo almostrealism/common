@@ -468,6 +468,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@link #repeatItems(TraversalPolicy, Producer)}), so a shared value can be concatenated
 	 * with a batch of values.</p>
 	 *
+	 * <p>A single input that already has the given shape is returned as it is, so when it
+	 * provides an existing collection the result evaluates to that collection, not a copy.</p>
+	 *
 	 * @param shape the shape of the concatenated output
 	 * @param inputs the producers to concatenate
 	 * @return a producer computing the concatenation

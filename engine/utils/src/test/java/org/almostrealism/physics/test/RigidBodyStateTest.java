@@ -16,6 +16,7 @@
 
 package org.almostrealism.physics.test;
 
+import io.almostrealism.compute.Process;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.physics.RigidBody;
@@ -29,7 +30,7 @@ import org.junit.Test;
  * <p>Angular momentum L relates to angular velocity w through the moment of
  * inertia matrix I by {@code L = I w} — as the {@code l} field javadoc,
  * {@link RigidBody.State#init}, {@link RigidBody.State#update} and
- * {@link RigidBody.State#angularImpulse} all specify. In particular, when the
+ * {@link RigidBody.State#impulse} all specify. In particular, when the
  * inertia matrix is the identity, angular momentum must equal angular velocity
  * exactly and must NOT be scaled by the (scalar) mass. These tests pin that
  * invariant for the mutator methods.</p>
@@ -146,7 +147,7 @@ public class RigidBodyStateTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link RigidBody.State#update(double)} integrates the orientation vector {@code r} by its
+	 * {@link RigidBody.State#update} integrates the orientation vector {@code r} by its
 	 * kinematic rate {@code dr/dt = w x r}, so the increment over one step must scale with the
 	 * length of that step, exactly as the position, momentum and angular-momentum terms do.
 	 *
@@ -164,7 +165,7 @@ public class RigidBodyStateTest extends TestSuiteBase {
 				new Vector(0.0, 0.0, 0.0), new Vector(0.0, 0.0, 0.0),
 				1.0, new TransformMatrix(), 1.0);
 
-		state.update(0.5);
+		Process.optimized(state.update(c(0.5)).flatten()).get().run();
 
 		assertVectorEquals(new Vector(1.0, 0.5, 0.0), state.r);
 	}

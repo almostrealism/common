@@ -73,7 +73,7 @@ public class VolumeComputationTest extends TestSuiteBase {
 		slab.setWidth(4.0);
 		slab.setHeight(2.0);
 		slab.setThickness(0.1);
-		slab.setOrientation(new double[] {0.0, 1.0, 0.0});
+		slab.setOrientation(vector(0.0, 1.0, 0.0));
 		slab.setSurfaceNormal(vector(0.0, 0.0, 1.0));
 
 		PackedCollection parallel = slab.intersection(vector(0.0, 0.0, 5.0), vector(1.0, 0.0, 0.0)).evaluate();
@@ -114,7 +114,7 @@ public class VolumeComputationTest extends TestSuiteBase {
 		Plane slab = new Plane();
 		slab.setWidth(4.0);
 		slab.setHeight(2.0);
-		slab.setOrientation(new double[] {0.0, 1.0, 0.0});
+		slab.setOrientation(vector(0.0, 1.0, 0.0));
 		slab.setSurfaceNormal(vector(0.0, 0.0, 1.0));
 
 		PackedCollection corner = slab.spatialCoordinates(slab.surfaceCoordinates(vector(2.0, 1.0, 0.0)))

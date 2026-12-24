@@ -16,14 +16,13 @@
 
 package org.almostrealism.physics;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.VectorFeatures;
-import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-
-import java.util.List;
+import org.almostrealism.hardware.OperationList;
 
 /**
  * Producer graphs for rigid-body dynamics over a batch of bodies.
@@ -109,31 +108,34 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 	}
 
 	/**
-	 * Returns the mean of the lengths of the linear velocities of the given bodies.
+	 * Returns the mean of the lengths of the given velocities.
 	 *
-	 * @param bodies the bodies, at least one
-	 * @return the mean linear speed, shaped {@code (1)}
+	 * @param velocities the velocities, shaped {@code (N, 3)}, such as the
+	 *                   {@link #LINEAR_VELOCITY} {@link #stateRow row} of the states of the bodies
+	 * @return the mean speed, shaped {@code (1)}
 	 */
-	default CollectionProducer meanLinearSpeed(List<RigidBody> bodies) {
-		Producer[] speeds = bodies.stream()
-				.map(body -> length(cp(body.getState().getLinearVelocity())))
-				.toArray(Producer[]::new);
-		return concat(0, speeds).sum().divide(bodies.size());
+	default CollectionProducer meanSpeed(Producer<PackedCollection> velocities) {
+		int n = shape(velocities).length(0);
+		return length(1, velocities).reshape(shape(n).traverse(0)).sum().divide(n);
 	}
 
 	/**
-	 * Multiplies each vector by its own 3x3 matrix, as the inverse inertia tensor of a body maps its
-	 * angular momentum to its angular velocity.
+	 * Returns the operations that replace the states of the bodies by the given computation of
+	 * their next states: an assignment to a separate collection and a copy of it back over the
+	 * states, so that no element of a state is read after it has been written.
 	 *
-	 * @param matrices the matrices, shaped {@code (N, 3, 3)}
-	 * @param vectors  the vectors, shaped {@code (N, 3)}
-	 * @return the products, shaped {@code (N, 3)}
+	 * @param name       the name of the change
+	 * @param states     the states of the bodies, shaped {@code (N, 8, 3)}
+	 * @param next       the collection the next states are assigned to, shaped {@code (N, 8, 3)}
+	 * @param nextStates the computation of the next states, shaped {@code (N, 8, 3)}
+	 * @return the operations of the change
 	 */
-	default CollectionProducer transformEach(Producer<PackedCollection> matrices,
-											 Producer<PackedCollection> vectors) {
-		int n = shape(vectors).length(0);
-		CollectionProducer repeated = repeat(3, traverse(1, vectors)).reshape(n, 3, 3);
-		return multiply(c(matrices), repeated).sum(2).reshape(n, 3);
+	default OperationList advance(String name, Producer<PackedCollection> states,
+								  Producer<PackedCollection> next, Producer<PackedCollection> nextStates) {
+		OperationList op = new OperationList(name, false);
+		op.add(a(name, next, nextStates));
+		op.add(a(name, states, next));
+		return op;
 	}
 
 	/**
@@ -166,7 +168,7 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		CollectionProducer f = stateRow(states, FORCE);
 		CollectionProducer t = stateRow(states, TORQUE);
 
-		CollectionProducer spin = crossProduct(transformEach(inverseInertia, l), r);
+		CollectionProducer spin = crossProduct(matmul(inverseInertia, l).reshape(n, 3), r);
 		CollectionProducer nextP = p.add(scale(f, step));
 		CollectionProducer nextL = l.add(scale(t, step));
 
@@ -175,29 +177,10 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 	}
 
 	/**
-	 * Builds the states that result from adding a linear and an angular impulse to every body:
-	 * the momenta grow by the impulses and the velocities are recomputed from them. Location,
-	 * rotation, force and torque are carried over unchanged.
-	 *
-	 * @param states          the states of the bodies, shaped {@code (N, 8, 3)}
-	 * @param inverseInertia  the inverse inertia tensors, shaped {@code (N, 3, 3)}
-	 * @param properties      the scalar properties, shaped {@code (N, 2)}
-	 * @param linearImpulse   the linear impulse of every body, shaped {@code (N, 3)}
-	 * @param angularImpulse  the angular impulse of every body, shaped {@code (N, 3)}
-	 * @return the next states, shaped {@code (N, 8, 3)}
-	 */
-	default CollectionProducer applyImpulse(Producer<PackedCollection> states,
-											Producer<PackedCollection> inverseInertia,
-											Producer<PackedCollection> properties,
-											Producer<PackedCollection> linearImpulse,
-											Producer<PackedCollection> angularImpulse) {
-		return applyImpulse(states, inverseInertia, properties, linearImpulse, angularImpulse,
-				stateRow(states, FORCE));
-	}
-
-	/**
 	 * Builds the states that result from adding a linear and an angular impulse to every body and
-	 * replacing the force applied to every body. The torque is carried over unchanged.
+	 * replacing the force applied to every body: the momenta grow by the impulses and the
+	 * velocities are recomputed from them. Location, rotation and torque are carried over
+	 * unchanged. A caller that keeps the forces passes the {@link #FORCE} row of the states.
 	 *
 	 * @param states          the states of the bodies, shaped {@code (N, 8, 3)}
 	 * @param inverseInertia  the inverse inertia tensors, shaped {@code (N, 3, 3)}
@@ -243,7 +226,7 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 									 Producer<PackedCollection> torque) {
 		int n = shape(location).length(0);
 		CollectionProducer linearVelocity = c(linearMomentum).divide(bodyProperty(properties, MASS));
-		CollectionProducer angularVelocity = transformEach(inverseInertia, angularMomentum);
+		CollectionProducer angularVelocity = matmul(inverseInertia, angularMomentum).reshape(n, 3);
 
 		return concat(1,
 				reshape(shape(n, 1, 3), location), reshape(shape(n, 1, 3), rotation),
@@ -358,7 +341,7 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		int n = shape(inverseInertia).length(0);
 		CollectionProducer tensors = rows(shape(pairs, 9), reshape(shape(n, 9), inverseInertia), bodies)
 				.reshape(pairs, 3, 3);
-		return dotProduct(normal, crossProduct(transformEach(tensors, crossProduct(arm, normal)), arm))
-				.reshape(pairs, 1);
+		CollectionProducer spin = matmul(tensors, crossProduct(arm, normal)).reshape(pairs, 3);
+		return dotProduct(normal, crossProduct(spin, arm)).reshape(pairs, 1);
 	}
 }

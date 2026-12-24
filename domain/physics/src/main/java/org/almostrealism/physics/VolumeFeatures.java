@@ -16,6 +16,9 @@
 
 package org.almostrealism.physics;
 
+import io.almostrealism.collect.CollectionExpression;
+import io.almostrealism.expression.MaximumValue;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
@@ -27,13 +30,6 @@ import org.almostrealism.collect.CollectionProducer;
  */
 public interface VolumeFeatures extends CollectionFeatures {
 	/**
-	 * The distance a missed candidate is pushed to by {@link #nearest(CollectionProducer...)} so
-	 * that any hit is nearer. It is far beyond any distance in a simulated scene and well within
-	 * the range of single precision.
-	 */
-	double UNREACHABLE = 1.0e30;
-
-	/**
 	 * Returns an intersection at the given distance that is a hit where the given flag is
 	 * {@code 1} and a miss where it is {@code 0}.
 	 *
@@ -42,14 +38,18 @@ public interface VolumeFeatures extends CollectionFeatures {
 	 * @return the intersection, shaped {@code (2)}
 	 */
 	default CollectionProducer intersectionAt(CollectionProducer distance, CollectionProducer hit) {
-		return concat(shape(2), distance.multiply(hit), hit);
+		return concat(shape(2), distance, c(1.0)).multiply(hit);
 	}
 
 	/**
 	 * Returns the intersection of the given candidates that is nearest: the hit with the smallest
 	 * distance, or a miss when none of them is a hit. A volume made of several parts (faces,
-	 * walls) intersects a line where the nearest of its parts does. The choice is a chain of
-	 * element-wise minima, so it needs no reduction and composes into any kernel.
+	 * walls) intersects a line where the nearest of its parts does.
+	 *
+	 * <p>The candidates are ranked by distance, with every miss ranked at the largest finite value
+	 * of the target precision, and the {@link #indexOfMin(Producer) first} of the lowest is
+	 * selected. The selected candidate is returned as it is, with its own hit flag, so whether
+	 * the result is a hit never depends on the value a miss is ranked at.</p>
 	 *
 	 * @param candidates the intersections to choose from, each shaped {@code (2)}; at least one
 	 * @return the nearest intersection, shaped {@code (2)}
@@ -57,14 +57,13 @@ public interface VolumeFeatures extends CollectionFeatures {
 	default CollectionProducer nearest(CollectionProducer... candidates) {
 		if (candidates.length == 1) return candidates[0];
 
-		CollectionProducer key = null;
-		for (CollectionProducer candidate : candidates) {
-			CollectionProducer distance = subset(shape(1), candidate, 0);
-			CollectionProducer miss = subset(shape(1), candidate, 1).multiply(-1.0).add(1.0);
-			CollectionProducer candidateKey = distance.add(miss.multiply(UNREACHABLE));
-			key = key == null ? candidateKey : min(key, candidateKey);
-		}
+		CollectionProducer all = concat(candidates).reshape(candidates.length, 2);
+		CollectionProducer distances = subset(shape(candidates.length, 1), all, 0, 0);
+		CollectionProducer hits = subset(shape(candidates.length, 1), all, 0, 1);
+		CollectionProducer missed = compute("missedDistance",
+				CollectionExpression.create(shape(1), idx -> new MaximumValue()));
 
-		return intersectionAt(key, greaterThan(c(UNREACHABLE / 2.0), key, c(1.0), c(0.0)));
+		CollectionProducer ranks = greaterThan(hits, c(0.0), distances, missed);
+		return rows(shape(2), all, indexOfMin(ranks.reshape(candidates.length)));
 	}
 }

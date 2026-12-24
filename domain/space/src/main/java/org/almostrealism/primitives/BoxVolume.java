@@ -16,8 +16,6 @@
 
 package org.almostrealism.primitives;
 
-import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -25,8 +23,9 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.physics.Volume;
 import org.almostrealism.physics.VolumeFeatures;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * The six walls of a hollow box centred on the origin, each a {@link Plane} slab, for confining an
@@ -44,37 +43,59 @@ import java.util.List;
  *
  * <p>Every query is a computation over all six walls at once: containment is whether any wall
  * contains the point, an intersection the {@link #nearest(CollectionProducer...) nearest} of the
- * walls' intersections, and the normal and surface coordinates are those of the
- * {@link #nearestWall(Producer) nearest wall}, selected inside the kernel by one flag per wall.
- * Only the layout of the walls (their directions and offsets) is worked out when the box is
- * configured.</p>
+ * intersections with the faces of the walls, and the normal and surface coordinates are those of the
+ * {@link #nearestWall(CollectionProducer) nearest wall}, selected by its index.</p>
+ *
+ * <p>The walls are described along the box's own axes, where their directions and offsets are
+ * constants: axis 0 is the normal, axis 1 the cross product of the orientation and the normal and
+ * axis 2 the orientation. A query turns its arguments onto those axes with the {@link #axes() axes
+ * of the box}, which are part of its computation, and turns a resulting direction or point back.</p>
  *
  * @author Samuel Tepper
  */
-public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, Destroyable {
-	/** One wall: a slab and the position of its centre relative to the centre of the box. */
+public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures {
+	/** One wall: a slab facing along an axis of the box, and its distance from the centre. */
 	private static class Wall implements CodeFeatures {
-		/** The slab, centred on its own origin. */
+		/** The slab, centred on its own origin, with its directions along the axes of the box. */
 		private final Plane plane;
 
-		/** The outward unit normal of the wall, shaped {@code (3)}. */
-		private final PackedCollection normal;
-
-		/** The centre of the wall relative to the centre of the box, shaped {@code (3)}. */
-		private final PackedCollection offset;
+		/** The distance of the middle of the slab from the centre of the box. */
+		private final double reach;
 
 		/**
 		 * Creates a wall.
 		 *
-		 * @param plane  the slab
-		 * @param normal the outward unit normal
-		 * @param offset the centre of the wall relative to the centre of the box
+		 * @param axis      the axis of the box the wall faces along
+		 * @param direction {@code 1} for the wall facing along the axis, {@code -1} against it
+		 * @param upAxis    the axis of the box the height of the wall runs along
+		 * @param w         the width of the wall
+		 * @param h         the height of the wall
+		 * @param thickness the thickness, as passed to {@link Plane#setThickness(double)}
+		 * @param reach     the distance of the middle of the wall from the centre of the box
 		 */
-		Wall(Plane plane, PackedCollection normal, PackedCollection offset) {
-			this.plane = plane;
-			this.normal = normal;
-			this.offset = offset;
+		Wall(int axis, double direction, int upAxis, double w, double h, double thickness, double reach) {
+			this.reach = reach;
+			this.plane = new Plane();
+			this.plane.setWidth(w);
+			this.plane.setHeight(h);
+			this.plane.setThickness(thickness);
+			this.plane.setSurfaceNormal(vector(i -> i == axis ? direction : 0.0));
+			this.plane.setOrientation(vector(i -> i == upAxis ? 1.0 : 0.0));
 		}
+
+		/**
+		 * Returns the outward unit normal of this wall.
+		 *
+		 * @return the normal along the axes of the box, shaped {@code (3)}
+		 */
+		CollectionProducer normal() { return c(plane.getSurfaceNormal()); }
+
+		/**
+		 * Returns the centre of this wall relative to the centre of the box.
+		 *
+		 * @return the centre along the axes of the box, shaped {@code (3)}
+		 */
+		CollectionProducer offset() { return normal().multiply(reach); }
 
 		/**
 		 * Returns the given point relative to the centre of this wall.
@@ -82,16 +103,7 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 		 * @param x the point relative to the centre of the box
 		 * @return the point relative to the wall
 		 */
-		CollectionProducer local(Producer<PackedCollection> x) {
-			return subtract(x, cp(offset));
-		}
-
-		/**
-		 * Returns the outward unit normal of this wall.
-		 *
-		 * @return the normal, shaped {@code (3)}
-		 */
-		CollectionProducer normal() { return cp(normal); }
+		CollectionProducer local(Producer<PackedCollection> x) { return subtract(x, offset()); }
 
 		/**
 		 * Returns whether this wall contains the given point.
@@ -114,14 +126,14 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 		}
 
 		/**
-		 * Returns where the given line first meets this wall.
+		 * Returns where the given line meets each face of this wall.
 		 *
 		 * @param p the position relative to the centre of the box
 		 * @param d the direction
-		 * @return the distance and the hit flag, shaped {@code (2)}
+		 * @return the distances and the hit flags, each shaped {@code (2)}
 		 */
-		CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
-			return plane.intersection(local(p), d);
+		CollectionProducer[] faces(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+			return plane.faces(local(p), d);
 		}
 
 		/**
@@ -141,7 +153,7 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 		 * @return the point relative to the centre of the box, shaped {@code (3)}
 		 */
 		CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
-			return plane.spatialCoordinates(uv).add(cp(offset));
+			return plane.spatialCoordinates(uv).add(offset());
 		}
 	}
 
@@ -165,14 +177,6 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 
 	/** The walls, built when first needed after a change. */
 	private List<Wall> walls;
-
-	/**
-	 * The directions and offsets of the walls, of which the normals and offsets of
-	 * {@link #walls} are views. It is replaced, and the one it replaces destroyed, when the walls
-	 * are rebuilt, so a computation built before a change to the box must not be used after it.
-	 */
-	@Owned
-	private PackedCollection layout;
 
 	/**
 	 * Sets the width, the extent along the cross product of the orientation and the normal.
@@ -259,87 +263,90 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 	public double getWallThickness() { return this.wallThickness; }
 
 	/**
-	 * Returns the walls, building them from the current dimensions and directions if needed. The
-	 * layout of the walls (the box's axes, each wall's normal and the offset of its centre) is one
-	 * computation, evaluated once here when the box is configured. The walls are, in order, the
-	 * bottom and top (along the normal), the two sides (along the cross product of the
+	 * Returns the walls, building them from the current dimensions if needed. The walls are, in
+	 * order, the bottom and top (along the normal), the two sides (along the cross product of the
 	 * orientation and the normal) and the two ends (along the orientation).
 	 *
 	 * @return the six walls
-	 * @throws IllegalStateException if the normal or orientation is missing, or they are parallel
 	 */
 	private List<Wall> walls() {
 		if (walls != null) return walls;
 
-		if (normal == null || orientation == null) {
-			throw new IllegalStateException("The box needs a surface normal and an orientation");
-		}
-
-		CollectionProducer n = normalize(vector(normal));
-		CollectionProducer facing = vector(orientation);
-		CollectionProducer projected = facing.subtract(n.multiply(dotProduct(facing, n)));
-		CollectionProducer o = normalize(projected);
-		CollectionProducer side = crossProduct(o, n);
-
-		CollectionProducer[] rows = {
-				n, o,
-				n, n.minus(), side, side.minus(), o, o.minus(),
-				n.multiply(height / 2.0), n.multiply(-height / 2.0),
-				side.multiply(width / 2.0), side.multiply(-width / 2.0),
-				o.multiply(depth / 2.0), o.multiply(-depth / 2.0),
-				concat(shape(3), length(projected), c(0.0), c(0.0)) };
-		for (int i = 0; i < rows.length; i++) {
-			rows[i] = rows[i].reshape(1, 3);
-		}
-
-		PackedCollection computed = concat(0, rows).evaluate();
-		if (computed.toDouble(3 * (rows.length - 1)) == 0.0) {
-			computed.destroy();
-			throw new IllegalStateException("The box orientation is parallel to its surface normal");
-		}
-
-		if (layout != null) layout.destroy();
-		layout = computed;
-
-		double[][] extents = { {width, depth}, {width, depth}, {height, depth}, {height, depth},
-				{width, height}, {width, height} };
-		List<Wall> built = new ArrayList<>();
-		for (int i = 0; i < extents.length; i++) {
-			PackedCollection up = layout.range(shape(3), 3 * (i < 4 ? 1 : 0));
-			built.add(wall(layout.range(shape(3), 3 * (2 + i)), up, extents[i][0], extents[i][1],
-					layout.range(shape(3), 3 * (8 + i))));
-		}
-
-		walls = built;
+		walls = List.of(
+				new Wall(0, 1.0, 2, width, depth, wallThickness, height / 2.0),
+				new Wall(0, -1.0, 2, width, depth, wallThickness, height / 2.0),
+				new Wall(1, 1.0, 2, height, depth, wallThickness, width / 2.0),
+				new Wall(1, -1.0, 2, height, depth, wallThickness, width / 2.0),
+				new Wall(2, 1.0, 0, width, height, wallThickness, depth / 2.0),
+				new Wall(2, -1.0, 0, width, height, wallThickness, depth / 2.0));
 		return walls;
 	}
 
 	/**
-	 * Creates one wall.
+	 * Rejects directions that cannot orient the box: the two configured directions must both be
+	 * present and must not be parallel, which they are when their components are proportional.
 	 *
-	 * @param n      the outward unit normal
-	 * @param up     the unit direction of the wall's height
-	 * @param w      the width
-	 * @param h      the height
-	 * @param offset the centre of the wall relative to the centre of the box
-	 * @return the wall
+	 * @throws IllegalStateException if the normal or orientation is missing, or they are parallel
 	 */
-	private Wall wall(PackedCollection n, PackedCollection up, double w, double h, PackedCollection offset) {
-		Plane plane = new Plane();
-		plane.setWidth(w);
-		plane.setHeight(h);
-		plane.setThickness(wallThickness);
-		plane.setOrientation(up.toArray());
-		plane.setSurfaceNormal(cp(n));
-		return new Wall(plane, n, offset);
+	private void requireDirections() {
+		if (normal == null || orientation == null) {
+			throw new IllegalStateException("The box needs a surface normal and an orientation");
+		}
+
+		if (normal[0] * orientation[1] == normal[1] * orientation[0]
+				&& normal[1] * orientation[2] == normal[2] * orientation[1]
+				&& normal[2] * orientation[0] == normal[0] * orientation[2]) {
+			throw new IllegalStateException("The box orientation is parallel to its surface normal");
+		}
 	}
 
 	/**
-	 * Returns the computation of which wall is nearest the given point, as one flag per wall that
-	 * is {@code 1} for that wall alone: among the walls that contain the point if any does,
-	 * otherwise among all of them, the one whose middle plane is nearest, the first of equally
-	 * near ones. Each flag is a product of comparisons between the walls' keys, so the selection
-	 * is element-wise and needs no reduction.
+	 * Returns the computation of the axes of the box as the rows of a matrix: the surface normal,
+	 * the cross product of the orientation and the normal, and the orientation made perpendicular
+	 * to the normal, each of unit length. The product of this matrix and a point is the point along
+	 * the axes of the box, and the product of a row of coordinates along those axes and this matrix
+	 * is the point they describe.
+	 *
+	 * <p>The cross product of the orientation and the normal depends only on the part of the
+	 * orientation that is perpendicular to the normal, and the cross product of the normal with it
+	 * is that part, scaled, so the three rows only need to be brought to unit length together.</p>
+	 *
+	 * @return the axes, shaped {@code (3, 3)}
+	 * @throws IllegalStateException if the normal or orientation is missing, or they are parallel
+	 */
+	private CollectionProducer axes() {
+		requireDirections();
+
+		CollectionProducer n = vector(normal);
+		CollectionProducer side = crossProduct(vector(orientation), n);
+		return normalize(concat(n, side, crossProduct(n, side)).reshape(3, 3));
+	}
+
+	/**
+	 * Returns the given point or direction along the {@link #axes() axes of the box}.
+	 *
+	 * @param x the point or direction, shaped {@code (3)}
+	 * @return its components along the axes, shaped {@code (3)}
+	 */
+	private CollectionProducer toAxes(Producer<PackedCollection> x) {
+		return matmul(axes(), x).reshape(3);
+	}
+
+	/**
+	 * Returns the point or direction with the given components along the {@link #axes() axes of
+	 * the box}, the inverse of {@link #toAxes(Producer)}.
+	 *
+	 * @param components the components along the axes, shaped {@code (3)}
+	 * @return the point or direction, shaped {@code (3)}
+	 */
+	private CollectionProducer fromAxes(CollectionProducer components) {
+		return matmul(components.reshape(1, 3), axes()).reshape(3);
+	}
+
+	/**
+	 * Returns the computation of which wall is nearest the given point: among the walls that
+	 * contain the point if any does, otherwise among all of them, the one whose middle plane is
+	 * nearest, the first of equally near ones.
 	 *
 	 * <p>The key of a wall is its distance, plus a penalty larger than the wall thickness when it
 	 * does not contain the point. A wall that contains the point is no further than the thickness
@@ -347,66 +354,23 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 	 * that agree on containment the keys keep the order of the distances. The penalty is small, so
 	 * single precision resolves the distances it is added to.</p>
 	 *
-	 * @param x the point relative to the centre of the box
-	 * @return the flags, each shaped {@code (1)}
+	 * @param x the point along the axes of the box
+	 * @return the index of the wall, shaped {@code (1)}
 	 */
-	protected CollectionProducer[] nearestWall(Producer<PackedCollection> x) {
-		List<Wall> all = walls();
-		CollectionProducer[] keys = new CollectionProducer[all.size()];
+	private CollectionProducer nearestWall(CollectionProducer x) {
 		double penalty = 2.0 * wallThickness + 1.0;
-
-		for (int i = 0; i < all.size(); i++) {
-			Wall wall = all.get(i);
-			CollectionProducer outside = wall.containment(x).multiply(-1.0).add(1.0);
-			CollectionProducer distance = wall.distance(x);
-			keys[i] = distance.add(outside.multiply(penalty));
-		}
-
-		CollectionProducer[] flags = new CollectionProducer[all.size()];
-		for (int i = 0; i < all.size(); i++) {
-			CollectionProducer flag = c(1.0);
-
-			for (int j = 0; j < all.size(); j++) {
-				if (j == i) continue;
-				flag = flag.multiply(greaterThan(keys[j], keys[i], c(1.0), c(0.0), j > i));
-			}
-
-			flags[i] = flag;
-		}
-
-		return flags;
+		return indexOfMin(perWall(wall ->
+				wall.distance(x).add(wall.containment(x).multiply(-1.0).add(1.0).multiply(penalty))));
 	}
 
 	/**
-	 * Returns {@code 1} where any of the given flags is {@code 1} and {@code 0} where none is.
+	 * Returns one value for every wall, in the order of the walls.
 	 *
-	 * @param flags the flags, each {@code 0} or {@code 1}
-	 * @return the combined flag
+	 * @param value the computation of the value of a wall, shaped {@code (n)}
+	 * @return the values one after another, shaped {@code (6 n)}
 	 */
-	private CollectionProducer any(CollectionProducer... flags) {
-		CollectionProducer none = c(1.0);
-		for (CollectionProducer flag : flags) {
-			none = none.multiply(flag.multiply(-1.0).add(1.0));
-		}
-
-		return none.multiply(-1.0).add(1.0);
-	}
-
-	/**
-	 * Returns the value of the wall that the given flags select: the sum of each wall's value
-	 * weighted by its flag, exactly one of which is {@code 1}.
-	 *
-	 * @param flags  one flag per wall
-	 * @param values one value per wall
-	 * @return the value of the selected wall
-	 */
-	private CollectionProducer select(CollectionProducer[] flags, CollectionProducer[] values) {
-		CollectionProducer result = values[0].multiply(flags[0]);
-		for (int i = 1; i < values.length; i++) {
-			result = result.add(values[i].multiply(flags[i]));
-		}
-
-		return result;
+	private CollectionProducer perWall(Function<Wall, CollectionProducer> value) {
+		return concat(walls().stream().map(value).toArray(CollectionProducer[]::new));
 	}
 
 	@Override
@@ -414,26 +378,26 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 		return null;
 	}
 
-	/** Returns the outward normal of the {@link #nearestWall(Producer) nearest wall}. */
+	/** Returns the outward normal of the {@link #nearestWall(CollectionProducer) nearest wall}. */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) {
-		return select(nearestWall(x), walls().stream().map(Wall::normal)
-				.toArray(CollectionProducer[]::new));
+		return fromAxes(rows(shape(3), perWall(Wall::normal), nearestWall(toAxes(x))));
 	}
 
 	/** A point is inside the box when it is inside any of its walls. */
 	@Override
 	public CollectionProducer containment(Producer<PackedCollection> x) {
-		return any(walls().stream()
-				.map(wall -> wall.containment(x))
-				.toArray(CollectionProducer[]::new));
+		CollectionProducer point = toAxes(x);
+		return max(perWall(wall -> wall.containment(point)));
 	}
 
-	/** A line meets the box where it meets the nearest of its walls. */
+	/** A line meets the box where it meets the nearest of the faces of its walls. */
 	@Override
 	public CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+		CollectionProducer position = toAxes(p);
+		CollectionProducer direction = toAxes(d);
 		return nearest(walls().stream()
-				.map(wall -> wall.intersection(p, d))
+				.flatMap(wall -> Stream.of(wall.faces(position, direction)))
 				.toArray(CollectionProducer[]::new));
 	}
 
@@ -443,38 +407,23 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures, 
 	 */
 	@Override
 	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
-		List<Wall> all = walls();
-		CollectionProducer scaled = c(uv, 0).multiply(all.size());
-		CollectionProducer index = bound(floor(scaled), 0.0, all.size() - 1.0);
+		int count = walls().size();
+		CollectionProducer scaled = c(uv, 0).multiply(count);
+		CollectionProducer index = bound(floor(scaled), 0.0, count - 1.0);
 		CollectionProducer onWall = concat(shape(2), scaled.subtract(index), c(uv, 1));
-
-		CollectionProducer[] flags = new CollectionProducer[all.size()];
-		CollectionProducer[] positions = new CollectionProducer[all.size()];
-		for (int i = 0; i < all.size(); i++) {
-			flags[i] = greaterThan(index, c(i - 0.5), c(1.0), c(0.0))
-					.multiply(greaterThan(c(i + 0.5), index, c(1.0), c(0.0)));
-			positions[i] = all.get(i).spatialCoordinates(onWall);
-		}
-
-		return select(flags, positions);
+		return fromAxes(rows(shape(3), perWall(wall -> wall.spatialCoordinates(onWall)), index));
 	}
 
 	/**
-	 * Returns the surface coordinates of the given point on the {@link #nearestWall(Producer)
-	 * nearest wall}, laid side by side as the class documentation describes.
+	 * Returns the surface coordinates of the given point on the {@link
+	 * #nearestWall(CollectionProducer) nearest wall}, laid side by side as the class documentation
+	 * describes.
 	 */
 	@Override
 	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
-		List<Wall> all = walls();
-		CollectionProducer[] flags = nearestWall(xyz);
-		CollectionProducer[] coordinates = new CollectionProducer[all.size()];
-		CollectionProducer[] indices = new CollectionProducer[all.size()];
-		for (int i = 0; i < all.size(); i++) {
-			coordinates[i] = all.get(i).surfaceCoordinates(xyz);
-			indices[i] = c((double) i);
-		}
-
-		CollectionProducer uv = select(flags, coordinates);
-		return concat(shape(2), select(flags, indices).add(c(uv, 0)).divide(all.size()), c(uv, 1));
+		CollectionProducer point = toAxes(xyz);
+		CollectionProducer index = nearestWall(point);
+		CollectionProducer uv = rows(shape(2), perWall(wall -> wall.surfaceCoordinates(point)), index);
+		return concat(shape(2), index.add(c(uv, 0)).divide(walls().size()), c(uv, 1));
 	}
 }

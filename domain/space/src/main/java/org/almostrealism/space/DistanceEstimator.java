@@ -30,8 +30,7 @@ import org.almostrealism.geometry.Ray;
  * <p>The estimate is a computation over a ray producer, {@link #estimateDistance(Producer)},
  * so that it can be composed with the rest of a graph: a ray-marching loop advances the ray
  * origin by each estimate and asks for the next one, and the whole march is one graph rather
- * than one evaluation per step. {@link #estimateDistance(Ray)} evaluates that computation for
- * a single ray, for callers at a host boundary.</p>
+ * than one evaluation per step.</p>
  *
  * @author Michael Murray
  */
@@ -46,16 +45,4 @@ public interface DistanceEstimator extends CollectionFeatures {
 	 *         values indicate no intersection)
 	 */
 	CollectionProducer estimateDistance(Producer<PackedCollection> ray);
-
-	/**
-	 * Evaluates {@link #estimateDistance(Producer)} for a single ray. This is a convenience for
-	 * callers at a host boundary; code that estimates distances repeatedly, such as a march,
-	 * composes the producer form instead: each call builds and evaluates a new graph.
-	 *
-	 * @param r the ray to estimate against
-	 * @return an estimated distance value (may be an underestimate; negative values indicate no intersection)
-	 */
-	default double estimateDistance(Ray r) {
-		return estimateDistance(cp(r)).evaluate().toDouble();
-	}
 }

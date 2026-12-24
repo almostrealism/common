@@ -509,10 +509,9 @@ for (RigidBody body : bodies) {
 // Sphere implements DistanceEstimator
 public interface DistanceEstimator {
     CollectionProducer estimateDistance(Producer<PackedCollection> ray);
-    default double estimateDistance(Ray r);  // evaluates the producer form once
 }
 
-// Ray marching composes the producer form, so a whole march is one graph
+// Ray marching composes the estimate, so a whole march is one graph
 Sphere sphere = new Sphere(...);
 CollectionProducer distance = sphere.estimateDistance(cp(ray));
 

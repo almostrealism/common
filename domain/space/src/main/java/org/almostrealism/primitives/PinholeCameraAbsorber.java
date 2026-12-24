@@ -98,7 +98,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		this.pinhole = new Pinhole();
 		this.pinhole.setRadius(focalLength / (2.0 * fNum));
 		this.pinhole.setSurfaceNormal(vector(norm[0], norm[1], norm[2]));
-		this.pinhole.setOrientation(orient);
+		this.pinhole.setOrientation(vector(orient));
 		
 		this.planePos = VectorMath.multiply(norm, -focalLength, true);
 	}
@@ -139,7 +139,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		if (this.plane == null) {
 			this.plane = new AbsorptionPlane();
 			this.plane.setSurfaceNormal(vector(norm[0], norm[1], norm[2]));
-			this.plane.setOrientation(VectorMath.clone(orient));
+			this.plane.setOrientation(vector(orient));
 		}
 	}
 	
@@ -205,12 +205,12 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public void setUpDirection(Vector v) {
 		initPlane(new double[3], v.toArray());
-		this.plane.setOrientation(v.toArray());
+		this.plane.setOrientation(value(v));
 	}
 
 	@Override
 	public Vector getUpDirection() {
-		return new Vector(this.plane.getOrientation());
+		return new Vector(this.plane.getOrientation().evaluate(), 0);
 	}
 
 	/** Returns the f-number of this camera (focal length divided by aperture diameter). */

@@ -153,9 +153,8 @@ Notes on the declarations:
 
 Testing a ray against a surface, and the set of points-with-directions that results. The
 core intersection operation (`Intersectable.intersectAt`, returning a `ContinuousField`) is
-producer-valued, and so is `DistanceEstimator.estimateDistance(Producer)` (with a host
-`estimateDistance(Ray) : double` convenience that evaluates it); the host-valued members are,
-on `ShadableSurface`, the `getShadeFront`/`getShadeBack` flags
+producer-valued, and so is `DistanceEstimator.estimateDistance(Producer)`; the host-valued
+members are, on `ShadableSurface`, the `getShadeFront`/`getShadeBack` flags
 (`boolean`) and `calculateBoundingSolid` (which returns a `BoundingSolid`).
 
 | Type | Declared as | Module (package) | Members |
@@ -164,7 +163,7 @@ on `ShadableSurface`, the `getShadeFront`/`getShadeBack` flags
 | `DiscreteField` | `extends NodeList<Producer<PackedCollection>>` | `compute/geometry` (`org.almostrealism.geometry`) | none of its own — a list of `Ray` producers |
 | `ContinuousField` | `extends DiscreteField, Gradient<PackedCollection>` | `compute/geometry` (`org.almostrealism.geometry`) | none of its own |
 | `ShadableSurface` | `extends ShadableCurve, Intersectable<PackedCollection>` | `domain/color` (`org.almostrealism.color`) | `getShadeFront`, `getShadeBack`, `calculateBoundingSolid` |
-| `DistanceEstimator` | interface (no supertype) | `domain/space` (`org.almostrealism.space`) | `estimateDistance(Producer) : CollectionProducer`, `estimateDistance(Ray) : double` (default, evaluates the producer form) |
+| `DistanceEstimator` | interface (no supertype) | `domain/space` (`org.almostrealism.space`) | `estimateDistance(Producer) : CollectionProducer` |
 
 Notes and the cross-links this family already carries:
 

@@ -131,8 +131,9 @@ for (int i = 0; i < steps; i++) {
 RigidBody.State body = new RigidBody.State();
 body.init(location, rotation, velocity, angularVelocity, force, torque, mass, inertia, restitution);
 
-// One explicit Euler step of this body alone (a RigidBodySystem steps many at once)
-body.update(deltaTime);
+// One explicit Euler step of this body alone (a RigidBodySystem steps many at once): the
+// operations are returned, to be composed with others and optimized before they are run
+Process.optimized(body.update(c(deltaTime)).flatten()).get().run();
 Vector newPosition = body.getLocation();
 ```
 

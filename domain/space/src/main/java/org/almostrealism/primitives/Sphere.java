@@ -284,14 +284,25 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 	}
 
 	/**
+	 * Returns the distance from the surface of this sphere to the given point: the distance of the
+	 * point from the centre less the radius, negative inside.
+	 *
+	 * @param point the point, shaped {@code (3)}
+	 * @return the distance, shaped {@code (1)}
+	 */
+	public CollectionProducer surfaceDistance(Producer<PackedCollection> point) {
+		return length(subtract(point, cp(getLocation()))).subtract(c(getSize()));
+	}
+
+	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The estimate is the distance from the ray origin to the centre of this sphere less its
-	 * radius, whatever the ray direction.</p>
+	 * <p>The estimate is the {@link #surfaceDistance(Producer) distance} of the ray origin from
+	 * the surface, whatever the ray direction.</p>
 	 */
 	@Override
 	public CollectionProducer estimateDistance(Producer<PackedCollection> ray) {
-		return length(subtract(origin(ray), cp(getLocation()))).subtract(c(getSize()));
+		return surfaceDistance(origin(ray));
 	}
 
 	@Override

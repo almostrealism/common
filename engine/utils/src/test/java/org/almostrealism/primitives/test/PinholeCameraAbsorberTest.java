@@ -45,7 +45,7 @@ public class PinholeCameraAbsorberTest extends TestSuiteBase {
 	private Pinhole pinhole(double radius) {
 		Pinhole pinhole = new Pinhole();
 		pinhole.setSurfaceNormal(vector(0.0, 0.0, 1.0));
-		pinhole.setOrientation(new double[] { 0.0, 1.0, 0.0 });
+		pinhole.setOrientation(vector(0.0, 1.0, 0.0));
 		pinhole.setRadius(radius);
 		return pinhole;
 	}
@@ -60,7 +60,7 @@ public class PinholeCameraAbsorberTest extends TestSuiteBase {
 		AbsorptionPlane plane = new AbsorptionPlane();
 		plane.disableDisplay();
 		plane.setSurfaceNormal(vector(0.0, 0.0, 1.0));
-		plane.setOrientation(new double[] { 0.0, 1.0, 0.0 });
+		plane.setOrientation(vector(0.0, 1.0, 0.0));
 		plane.setPixelSize(1.0);
 		plane.setWidth(4.0);
 		plane.setHeight(4.0);

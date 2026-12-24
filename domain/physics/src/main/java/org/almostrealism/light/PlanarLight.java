@@ -19,7 +19,6 @@ package org.almostrealism.light;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorFeatures;
-import org.almostrealism.algebra.VectorMath;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.PointLight;
@@ -27,7 +26,6 @@ import org.almostrealism.color.RGB;
 import org.almostrealism.color.RGBFeatures;
 import org.almostrealism.color.SurfaceLight;
 import org.almostrealism.geometry.Locatable;
-import org.almostrealism.geometry.UniformSphericalRandom;
 
 /**
  * A planar area light source that emits photons from a rectangular surface.
@@ -56,9 +54,6 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 
 	/** When {@code true}, emission directions are distributed over a hemisphere; otherwise normal only. */
 	private boolean lightProp = false;
-
-	/** Alignment blend factor between the random hemisphere direction and the surface normal. */
-	private final double align = 0.0;
 
 	/** Optional color tint applied to all light samples produced by this planar light. */
 	private RGB color;
@@ -136,18 +131,16 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 		return v(getColor());
 	}
 
+	/**
+	 * Returns the direction of the next photon: the surface normal, or, when
+	 * {@link #setLightPropagation(boolean) light propagation} is over a hemisphere, a direction
+	 * uniform over the hemisphere on the side of the normal.
+	 */
 	@Override
 	public Producer<PackedCollection> emit() {
 		super.last += super.delta;
-
-		if (!this.lightProp)
-			return v(this.normal);
-
-		Vector v = UniformSphericalRandom.getInstance().evaluate(new Object[0]);
-		if (v.dotProduct(this.normal) < 0)
-			v.multiplyBy(-1.0);
-
-		return normalize(vector(VectorMath.addMultiple(v.toArray(), this.normal.toArray(), this.align)));
+		return this.lightProp ?
+				hemisphericalDirection(v(this.normal), rand(shape(1, 2))) : v(this.normal);
 	}
 
 	@Override

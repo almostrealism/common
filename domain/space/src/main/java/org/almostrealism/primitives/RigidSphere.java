@@ -79,17 +79,25 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	public RigidSphere(Vector x, Vector r, Vector v, Vector w, Vector f, Vector t,
 					double mass, double e, double radius, int radialSample) {
 		super(x, radius);
-		
-		double a = (2.0 / 5.0) * mass * radius * radius;
-		
 		this.radialSample = radialSample;
 
 		this.state = new State();
-		this.state.init(x, r, v, w, f, t, mass, new TransformMatrix(new double[][] {{a, 0.0, 0.0, 0.0},
-																			{0.0, a, 0.0, 0.0},
-																			{0.0, 0.0, a, 0.0},
-																			{0.0, 0.0, 0.0, 1.0}}), e);
+		this.state.init(x, r, v, w, f, t, mass, inertia(mass, radius), e);
 		super.setLocation(this.state.x);
+	}
+
+	/**
+	 * Returns the inertia tensor of a uniform solid ball about its centre: {@code (2 / 5) m r^2}
+	 * about every axis.
+	 *
+	 * @param mass   the mass of the ball
+	 * @param radius the radius of the ball
+	 * @return the inertia tensor
+	 */
+	private static TransformMatrix inertia(double mass, double radius) {
+		double a = (2.0 / 5.0) * mass * radius * radius;
+		return new TransformMatrix(new double[][] {
+				{a, 0.0, 0.0, 0.0}, {0.0, a, 0.0, 0.0}, {0.0, 0.0, a, 0.0}, {0.0, 0.0, 0.0, 1.0}});
 	}
 
 	/**
@@ -128,35 +136,16 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 */
 	@Override
 	public void updateModel() {
-		double r = super.getSize();
-		double a = (2.0 / 5.0) * this.state.getMass() * r * r;
-
-		this.state.setInertia(new TransformMatrix(new double[][] {{a, 0.0, 0.0, 0.0},
-														{0.0, a, 0.0, 0.0},
-														{0.0, 0.0, a, 0.0},
-														{0.0, 0.0, 0.0, 1.0}}));
-
-		this.state.setAngularVelocity(this.state.getAngularVelocity());
+		this.state.setInertia(inertia(this.state.getMass(), getRadius()));
 
 		super.setLocation(this.state.getLocation());
 
 		if (this.light != null) {
 			this.light.setLocation(super.getLocation());
-			this.light.setSize(1.01 * r);
+			this.light.setSize(1.01 * getRadius());
 		}
 	}
 	
-	/**
-	 * Returns the distance from the surface of this sphere to the given point, negative inside.
-	 *
-	 * @param point the point, shaped {@code (3)}
-	 * @return the distance, shaped {@code (1)}
-	 */
-	@Override
-	public CollectionProducer surfaceDistance(Producer<PackedCollection> point) {
-		return length(subtract(point, cp(state.getLocation()))).subtract(c(getRadius()));
-	}
-
 	/**
 	 * Returns the outward normal of this sphere in the direction of the given point.
 	 *
@@ -165,7 +154,7 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 */
 	@Override
 	public CollectionProducer surfaceNormal(Producer<PackedCollection> point) {
-		return normalize(subtract(point, cp(state.getLocation())));
+		return normalize(subtract(point, cp(getLocation())));
 	}
 
 	/** The collision surface of a sphere is the ball of its radius about its location. */
