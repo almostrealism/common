@@ -127,9 +127,12 @@ The libraries only controller code uses are:
   enforcer exception in `flowtree/runtime/pom.xml` exists only for them.
 - `jackson-dataformat-yaml`, imported by `workstream/WorkstreamConfig.java:25`.
 
-NanoHTTPD, HSQLDB, the AWS SDK, Tomcat and Jetty are also used by platform or job classes
-(`www/WebServerNode`, `fs/OutputServer`, `Server`, `www/TomcatNode`,
-`airflow/AirflowJobFactory`), so they stay with the runtime.
+NanoHTTPD, HSQLDB, the AWS SDK and Tomcat are also used by platform classes
+(`www/WebServerNode`, `fs/OutputServer`, `Server` and `aws/*`, `www/TomcatNode`), so they
+stay with the runtime; NanoHTTPD is also what every `api` handler is built on, which the
+controller module gets through its runtime dependency. Jetty (`jetty-server`) is different:
+its only importer is `airflow/AirflowJobFactory`, which A1 classes as job code, so the
+Jetty dependency leaves the runtime together with `airflow` at B1 step 3.
 
 ### Packages of `ar-flowtree-runtime`
 
@@ -251,7 +254,7 @@ to that Server as a peer.
 | **P3** | `node/WorkerProcessNode.java:20-21`, `node/DockerNode.java:20,165,186` → `jobs.CodingAgentJobWorker`, `jobs.ContainerWorkerResult` | The platform's worker-process protocol lives in the coding-agent job package, which transitively references `GitManagedJob` and `CodingAgentJobOutput`. | #1138 (2026-11-28) | **Unaffected** at run time; it is a compile-time coupling of platform to job code, which blocks the module split. |
 | **P4** | `node/NodeStatusReport.java` (javadoc `:29-38`: "so the controller can tell a submitter… renders it from `GET /api/agents`"). Built in `Server.java:1020-1031` (`getStatusMessage`: busy flag, labels, free/total slots, **task ids of every held job**). Parsed in `node/NodeGroupMessageHandler.java:249-285` into `NodeProxy.setStatus`. Stored at `msg/NodeProxy.java:351,970-989`; rendered by `describeStatus` `:998` and `toJson` `:1017`, whose callers are `JobCustody` and `api/AgentsQueryHandler.java:84`. | The platform's peer-status payload carries fields that only controller code reads; no platform routing code reads `getStatus()`, `canRun`, `hasFreeSlot` or `heldJobs`. | busy/labels: #1081 (2026-11-27). Slots and held ids: #1451 (2026-12-22). | **Unaffected.** The status is sent to every peer, not to a controller, and a receiver that ignores it loses nothing. **Separate platform defect:** the only sender is `msg/NodeProxy.java:1194-1225`. It fires after every 40 received messages, and only when `Client.getCurrentClient()` is non-null (`:1207-1209`). A headless Server (`ServerLauncher`, the fleet's host Servers, the controller's embedded Server) never sets a `Client`. In A4 scenario 1, after about 60 seconds every peer status on every Server still read `labels=? busy=? slots=? jobs=? (never reported)`, `activity=0.0`. The run shows only the symptom over that window; that the `Client` check is the cause is established by reading. |
 | **P5** | `node/JobCustody.java` (whole class; `Place.CONTROLLER_QUEUE` `:66-67`; "still queued on the controller" `:136-137`, `:175-176`). Supported by `node/RelayHandOffs.java` (written by the relay at `node/Node.java:1020`, held at `node/NodeGroup.java:134`, exposed `:1093`), `Node.hasJob` `node/Node.java:1119`, `NodeGroup.holdsJob` `:1047`, `appendHeldTaskIds` (`Node.java:1135`, `NodeGroup.java:1064`), `NodeGroup.getFreeSlotCount` `:1080`. | The controller's lost-job custody logic, placed in the platform package. Its only main callers are `controller/LostJobRecovery.java` and `controller/CompletionListenerFanoutWiring.java:108`. `hasJob`/`holdsJob` have no main callers at all. | `hasJob`: #846 (2026-11-06). `JobCustody`, `RelayHandOffs`, held ids, slots: #1451 (2026-12-22). | **Unaffected** (A4): the relay records hand-offs whether or not anyone reads them. The ledger is bounded at 4096 entries (`RelayHandOffs.DEFAULT_CAPACITY`). |
-| **P6** | `node/Node.java:1536-1541`, the worker relay guard `js > minJobs && (working \|\| js > 1)`, commented "This prevents eager relay-back to the controller by idle workers". | A platform behaviour justified by the fleet's star topology. The behaviour itself is general: an idle worker should run what it was given rather than bounce it. | Commit "Fix dependent repo branch switching and worker node relay loop" (2026-04-06), which reached master through #188. | **Unaffected:** the guard reads only local state. Its interaction with the load-blind relay is part of A6. |
+| **P6** | `node/Node.java:1536-1542`, the worker relay guard `js > minJobs && (working \|\| js > 1)`, commented "This prevents eager relay-back to the controller by idle workers". | A platform behaviour justified by the fleet's star topology. The behaviour itself is general: an idle worker should run what it was given rather than bounce it. | Commit "Fix dependent repo branch switching and worker node relay loop" (2026-04-06), which reached master through #188. | **Unaffected:** the guard reads only local state. Its interaction with the load-blind relay is part of A6. |
 | **P7** | Comments and javadoc that describe platform classes in controller terms: `node/NodeGroup.java:53` ("When an agent connects to the controller"), `:1057-1058`; `node/Node.java:1113`; `node/AutomaticLabel.java:175`; `node/RelayHandOffs.java:34`; `node/NodeGroupNodeConfig.java:312`. | Documentation only. | Various | No behaviour. These are the textual seed of the misunderstanding; see B3. |
 
 Items searched for and **not found on master**:
@@ -315,6 +318,12 @@ Limits:
 
 All twelve "None" rows add code to `ar-flowtree-runtime`, the module the platform also
 lives in. The direction is allowed, but each adds to what the split must move.
+
+A later review rechecked this table. None of the pull requests opened after the audit
+(#1505 to #1511) changes anything under `flowtree/`. The head of #1466 was unchanged:
+the same 11 commits and the same diff size, with its last commit dated before the audit.
+Pull requests older than #1465 were not rechecked, so whether each is still open must be
+confirmed before B4 is acted on.
 
 ### #1466 in detail
 
@@ -484,8 +493,11 @@ may use the platform (it embeds a Server); the platform may not use the controll
    with weighting, it weighs by the peer's reported activity rating, which headless
    Servers never report (P4). Nothing knows whether the peer is busy.
 3. A busy worker re-relays its backlog only with probability `r` per activity iteration
-   (`node/Node.java:1514-1528`), and only when `js > minJobs && (working || js > 1)`
-   (`:1540-1541`). The activity sleep grows with load, so a busy worker iterates rarely.
+   (`r` computed at `node/Node.java:1516-1531`, drawn at `:1543`), and only when
+   `js > minJobs && (working || js > 1)` (`:1541-1542`). The activity sleep grows with
+   load, so a busy worker iterates rarely. The `else if (js > this.maxJobs)` branch meant
+   to double `r` for a long queue (`:1527-1528`) is unreachable unless `minJobs` exceeds
+   `maxJobs`, because the `js > this.minJobs` test before it already matched.
 4. When it does re-relay, it sends to a random peer. In the fleet's star topology that
    peer is the hub, whose relay may send the job straight back (A4 scenario 2).
 5. Once handed off, a job is never offered elsewhere unless that random re-relay happens.
@@ -506,14 +518,20 @@ platform defect.
    so old peers still work. (#1466's `RelayDispatch` minus the claims filter.)
 3. **Acknowledged, refusable hand-off.** The receiver accepts or declines; on decline or
    silence the sender keeps custody and the job goes back to the head of its queue
-   (extending `relayJobToPeer`'s requeue-on-failure, `node/Node.java:999-1024`, to a
+   (extending `relayJobToPeer`'s requeue-on-failure, `node/Node.java:997-1024`, to a
    decline). This keeps "a relay moves custody, never copies it", so the platform never
    creates two runs of one job.
 4. **Give back or steal.** A worker whose Node is busy and whose queue holds a job not yet
    started offers it back to peers with a free slot. An idle Node may also ask its peers
    for work. Either way custody moves by the same acknowledged hand-off.
 5. **Placement on arrival.** A job arriving at a Server is placed by the group on its
-   least-loaded capable Node (#1466's `acceptJob` and least-load placement).
+   least-loaded capable Node (#1466's `acceptJob` and least-load placement). Part of this
+   exists on master: jobs a group takes from its own factory go through
+   `NodeGroup.routeJob`, whose `findNodeForJob` already picks the capable Node with the
+   lowest activity rating. What is missing is the network path: `Connection` queues a
+   received job on its own Node and bypasses the group (item 1 above), except on a relay
+   Node.
+   <!-- TODO(review): also exempt: a Job message addressed to the group (receiver -1) already goes through routeJob via NodeGroupMessageHandler.recievedMessage. -->
 6. **Embedding latency.** A group with no servers wakes on `addJob`/`addTask` instead of
    sleeping `10 × minSleep`, and the default factory is polled without the isolated-group
    multiplier.
@@ -640,7 +658,9 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
      move to `flowtree/agents`.
    - `ar-flowtree-agents` gains `ar-flowtree-runtime`; `ar-flowtree-runtime` drops
      `ar-flowtree-agents`. `ServerLauncher`'s default factory (`AirflowJobFactory`)
-     becomes a launch argument, or moves with it.
+     becomes a launch argument, or moves with it. `jetty-server`, imported only by
+     `AirflowJobFactory` (A1), moves from the runtime `pom.xml` to the agents one at the
+     same time.
    - `ar-flowtree-runtime` also drops `ar-flowtree-python`, which step 0's allowlist
      schedules for this step. Its only main-code user is the CLI's Jython interpreter
      (`cli/FlowTreeCliCommands`, `cli/FlowTreeCliServer` → `JythonJob`, A1), so this step
