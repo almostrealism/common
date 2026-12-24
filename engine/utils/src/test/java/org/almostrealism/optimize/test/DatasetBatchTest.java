@@ -28,6 +28,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -81,6 +83,18 @@ public class DatasetBatchTest extends TestSuiteBase {
 		assertBatch(batches.get(1), 3, 3);
 
 		Assert.assertTrue(batches(samples(2), 3, true).isEmpty());
+	}
+
+	/**
+	 * Batching stacks samples with {@link ValueTarget#stack(List)}, which accepts only
+	 * {@link PackedCollection} samples, so {@link Dataset} may only be parameterized by
+	 * {@link PackedCollection} types. A wider bound would let a dataset of another memory
+	 * type compile and then fail inside the stacking at run time.
+	 */
+	@Test(timeout = 30000)
+	public void datasetElementsAreBatchable() {
+		TypeVariable<?> element = Dataset.class.getTypeParameters()[0];
+		Assert.assertArrayEquals(new Type[] { PackedCollection.class }, element.getBounds());
 	}
 
 	/** A batch size that is not positive is rejected rather than producing empty batches. */

@@ -35,11 +35,11 @@ import java.util.stream.Stream;
  * <p>Supports three common MCP server patterns:</p>
  * <ul>
  *   <li><b>Decorator pattern:</b> {@code @mcp.tool()} decorating individual
- *       {@code def function_name()} definitions (used by ar-manager, ar-memory,
- *       ar-profile-analyzer, ar-secrets)</li>
+ *       {@code def function_name()} definitions (used by ar-manager, ar-commit,
+ *       ar-profile-analyzer, ar-secrets, ar-transcript-analyzer)</li>
  *   <li><b>List-tools pattern:</b> {@code @server.list_tools()} returning a
  *       list of {@code Tool(name="tool_name", ...)} entries (used by
- *       ar-test-runner, ar-jmx, ar-docs)</li>
+ *       ar-build-validator, ar-test-runner, ar-jmx, ar-docs)</li>
  *   <li><b>Dynamic registration pattern:</b> {@code server.tool()(fn)} calls
  *       in a loop over a list of function references</li>
  * </ul>
