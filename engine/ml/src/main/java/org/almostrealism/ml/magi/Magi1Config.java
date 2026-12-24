@@ -119,7 +119,8 @@ public final class Magi1Config {
 	public Magi1Config(int layers, int hiddenSize, int ffnHiddenSize, int heads, int queryGroups, int headDim,
 					   int channels, int[] patch, int captionChannels, int captionLength,
 					   int conditionSize, int projectionGroups) {
-		if (heads * headDim != hiddenSize || heads % queryGroups != 0 || heads % projectionGroups != 0
+		if (queryGroups < 1 || projectionGroups < 1 || patch == null
+				|| heads * headDim != hiddenSize || heads % queryGroups != 0 || heads % projectionGroups != 0
 				|| headDim % 8 != 0 || patch.length != 3) {
 			throw new IllegalArgumentException("Inconsistent MAGI-1 configuration: hidden " + hiddenSize
 					+ ", heads " + heads + ", groups " + queryGroups + ", head " + headDim
@@ -323,9 +324,14 @@ public final class Magi1Config {
 	 *
 	 * @param step the chunk's denoising step, in {@code [0, steps]}
 	 * @return the number of chunks attended
+	 * @throws IllegalArgumentException if the step lies outside {@code [0, steps]}
 	 */
 	public int lookback(int step) {
-		if (step >= steps) {
+		if (step < 0 || step > steps) {
+			throw new IllegalArgumentException("A denoising step lies in [0, " + steps + "], not " + step);
+		}
+
+		if (step == steps) {
 			return cleanLookback;
 		}
 
