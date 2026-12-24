@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -371,6 +372,8 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"channel_list",
 			"channel_update",
 			"job_syndicate",
+			"workstream_withdraw_queued_job",
+			"workstream_release_held_job",
 			"consult",
 			"inference_health",
 			"workstream_context",
@@ -452,6 +455,18 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 		assertFalse("manager tool sources must be locatable from the test working"
 			+ " directory; a silent skip here would let MCP tool/schema drift go"
 			+ " undetected", managerSources.isEmpty());
+
+		List<String> queueParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "workstream_submit_task");
+		for (String param : List.of("queue_on_branch", "run_if_ahead_fails", "concurrent_on_branch")) {
+			assertTrue("workstream_submit_task must declare " + param + " in signature",
+				queueParams.contains(param));
+		}
+		for (String tool : List.of("workstream_withdraw_queued_job", "workstream_release_held_job")) {
+			List<String> params = McpToolDiscovery.discoverToolParameters(managerSources, tool);
+			assertTrue(tool + " must declare queue_id and reason in signature",
+				params.contains("queue_id") && params.contains("reason"));
+		}
 
 		List<String> copilotParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_request_copilot_review");
@@ -919,7 +934,8 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	 * switches such as {@code protectTestFiles} and {@code useTmux}). The check is
 	 * one-directional on purpose — the controller may read keys no MCP tool
 	 * sends (Slack, CI, and other clients post the same endpoint), but a tool
-	 * key the controller drops is always a bug.</p>
+	 * key the controller drops is always a bug. {@code BranchQueue} is scanned
+	 * too: it reads the queue and concurrency keys off the body.</p>
 	 */
 	@Test(timeout = 30000)
 	public void submitTaskPayloadKeysAreAllConsumedByController() {
@@ -953,6 +969,8 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"src/main/java/io/flowtree/submission/ResourceLimitOverrides.java");
 		assertNotNull("ResourceLimitOverrides.java must be locatable for the"
 			+ " submit parity guard", limits);
+		Path queue = locateModuleSource("src/main/java/io/flowtree/api/BranchQueue.java");
+		assertNotNull("BranchQueue.java must be locatable for the submit parity guard", queue);
 		Path options = locateModuleSource(
 			"src/main/java/io/flowtree/submission/JobOptionOverrides.java");
 		assertNotNull("JobOptionOverrides.java must be locatable for the"
@@ -963,6 +981,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 		consumed.addAll(controllerConsumedKeys(resolver));
 		consumed.addAll(controllerConsumedKeys(registration));
 		consumed.addAll(controllerConsumedKeys(limits));
+		consumed.addAll(controllerConsumedKeys(queue));
 		consumed.addAll(controllerConsumedKeys(options));
 
 		List<String> missing = new ArrayList<>();
@@ -981,8 +1000,10 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	/**
 	 * Reads the JSON request-body keys a controller source file consumes:
 	 * {@code (body, "key")} extraction-helper arguments and {@code .get("key")} /
-	 * {@code .has("key")} {@code JsonNode} reads. Returns an empty set when the
-	 * file is {@code null} or cannot be read.
+	 * {@code .has("key")} {@code JsonNode} reads. A {@code (body, NAME)} argument
+	 * naming a {@code static final String NAME = "key"} constant of the same file
+	 * counts as the key. Returns an empty set when the file is {@code null} or
+	 * cannot be read.
 	 *
 	 * @param source the controller source file to scan; may be {@code null}
 	 * @return the set of request-body keys the file consumes
@@ -1000,6 +1021,13 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 		while (body.find()) keys.add(body.group(1));
 		Matcher node = Pattern.compile("\\.(?:get|has)\\(\\s*\"([A-Za-z0-9_]+)\"").matcher(text);
 		while (node.find()) keys.add(node.group(1));
+		Map<String, String> constants = new HashMap<>();
+		Matcher constant = Pattern.compile("static final String ([A-Z0-9_]+) = \"([A-Za-z0-9_]+)\";").matcher(text);
+		while (constant.find()) constants.put(constant.group(1), constant.group(2));
+		Matcher named = Pattern.compile("body\\s*,\\s*([A-Z0-9_]+)\\s*\\)").matcher(text);
+		while (named.find()) {
+			if (constants.containsKey(named.group(1))) keys.add(constants.get(named.group(1)));
+		}
 		return keys;
 	}
 
