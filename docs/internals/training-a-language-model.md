@@ -398,7 +398,10 @@ the loss right without any change to the loss: `NegativeLogLikelihood` averages 
 batch's loss is the mean over every position of every window and its gradient the mean of the
 windows' gradients. `NextTokenDataset.batch(b)` returns a dataset over the same region, stride, cap
 and rotation whose samples hold `b` consecutive windows in that layout; a pass yields whole batches
-only, so its window count is a multiple of `b`. The batch size changes no weight, so
+only, so its window count is a multiple of `b`, because a model is compiled for one batch size.
+`NextTokenDataset.batch(b, false)` keeps the windows left over as a smaller final sample in the same
+layout, for a consumer that can read one; `Dataset.batch` documents that an implementation lays a
+batch out as the model it feeds reads it. The batch size changes no weight, so
 `CausalLanguageModelConfig.withBatchSize(1)` gives a model of one window over the same
 `StateDictionary`, which is how a batched run scores the held-out windows one at a time and
 generates. `SlidingWindowAutoregressiveModel` refuses a batched model, since it slides one window; the
