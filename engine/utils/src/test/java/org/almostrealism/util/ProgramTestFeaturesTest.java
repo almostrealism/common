@@ -27,6 +27,10 @@ import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 /**
  * Tests what {@link ProgramTestFeatures} accepts as evidence that two producers do or do not
  * compile to the same program, and that comparing programs leaves the caller's profile in place.
@@ -73,6 +77,46 @@ public class ProgramTestFeaturesTest extends TestSuiteBase {
 			Assert.assertTrue(Hardware.getLocalHardware().isProfileAssigned());
 		} finally {
 			Hardware.getLocalHardware().clearProfile();
+		}
+	}
+
+	/**
+	 * {@link AbstractComputeContext#observeCompilations} gives the listener the compilations of its
+	 * workload, returns the workload's result, and restores the previous listener both when the
+	 * workload completes and when it throws.
+	 */
+	@Test(timeout = 60000)
+	public void observeCompilationsRestoresThePreviousListener() {
+		CompilationTimingListener previous = AbstractComputeContext.compilationTimingListener;
+		CompilationTimingListener outer = (metadata, arguments, code, nanos) -> { };
+		AbstractComputeContext.compilationTimingListener = outer;
+
+		try {
+			List<String> sources = Collections.synchronizedList(new ArrayList<>());
+			PackedCollection x = new PackedCollection(shape(8)).fill(2.0);
+			Hardware.getLocalHardware().getComputer().evictAllInstructions();
+
+			PackedCollection result = AbstractComputeContext.observeCompilations(
+					(metadata, arguments, code, nanos) -> sources.add(code),
+					() -> cp(x).multiply(cp(x)).add(1.0).evaluate());
+			Assert.assertFalse("no compilation was observed", sources.isEmpty());
+			Assert.assertEquals(5.0, result.toDouble(3), 1e-6);
+			Assert.assertSame(outer, AbstractComputeContext.compilationTimingListener);
+
+			IllegalStateException failure = new IllegalStateException("workload failed");
+
+			try {
+				AbstractComputeContext.observeCompilations((metadata, arguments, code, nanos) -> { }, () -> {
+					throw failure;
+				});
+				Assert.fail("the failure of the workload was not propagated");
+			} catch (IllegalStateException thrown) {
+				Assert.assertSame(failure, thrown);
+			}
+
+			Assert.assertSame(outer, AbstractComputeContext.compilationTimingListener);
+		} finally {
+			AbstractComputeContext.compilationTimingListener = previous;
 		}
 	}
 

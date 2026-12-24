@@ -16,7 +16,6 @@
 
 package org.almostrealism.util;
 
-import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.profile.OperationSource;
 import io.almostrealism.relation.Producer;
@@ -106,7 +105,8 @@ public interface ProgramTestFeatures {
 	}
 
 	/**
-	 * Compiles and evaluates a producer through the normal optimized path, with the instruction
+	 * Compiles and evaluates a producer through {@link Producer#evaluate(Object...)}, the normal
+	 * optimized path, with the instruction
 	 * cache evicted first, and returns every program compiled for it, in no particular order. The
 	 * producer is evaluated because a kernel is compiled the first time it runs; its output is
 	 * not destroyed, since it may be a collection the caller owns.
@@ -125,7 +125,7 @@ public interface ProgramTestFeatures {
 		Hardware.getLocalHardware().getComputer().evictAllInstructions();
 
 		AbstractComputeContext.observeCompilations(profile.getCompilationListener(),
-				() -> Process.optimized(producer).get().evaluate());
+				() -> producer.evaluate());
 
 		Map<String, List<OperationSource>> sources = profile.getOperationSources();
 		Assert.assertNotNull("compiling " + producer.getClass().getSimpleName() + " produced no program", sources);
