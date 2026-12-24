@@ -210,7 +210,8 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	 * @param crossV        cross-attention value projection, {@code [dim, contextDim]}
 	 * @param crossOut      cross-attention output projection, {@code [dim, dim]}
 	 * @param crossOutBias  cross-attention output bias, {@code [dim]}
-	 * @param context       the context, {@code [batch, contextSeqLen, contextDim]}
+	 * @param context       the block producing the context, {@code [batch, contextSeqLen, contextDim]},
+	 *                      an input of the same model as the block's sequence
 	 * @param contextMask   one validity value per context token, {@code [batch, contextSeqLen]},
 	 *                      or {@code null} when every token is valid
 	 * @param norm3Weight   feed-forward pre-norm scale, {@code [dim]}
@@ -231,7 +232,7 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 												 PackedCollection crossQ, PackedCollection crossK,
 												 PackedCollection crossV, PackedCollection crossOut,
 												 PackedCollection crossOutBias,
-												 Producer<PackedCollection> context,
+												 Block context,
 												 Producer<PackedCollection> contextMask,
 												 PackedCollection norm3Weight, PackedCollection norm3Bias,
 												 PackedCollection ffInWeight, PackedCollection ffInBias,

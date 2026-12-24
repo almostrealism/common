@@ -555,9 +555,11 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * {@code projected_cross_attention} layer of {@link #SEQUENCE_ATTENTION_ASSET}, the attention
 	 * of a latent diffusion U-Net to its text conditioning.
 	 *
-	 * <p>The keys and values are projected from {@code context} by {@link #contextHeads} and enter
-	 * the layer as constant operands, so the key and value projections receive no gradient from a
-	 * backward pass through this block: it serves inference over a frozen checkpoint.</p>
+	 * <p>The keys and values are projected by {@link #contextHeads} on {@link Block#branch() branches}
+	 * of {@code context} and feed the score and context products as graph operands, as
+	 * {@link #sequenceCrossAttention} does, so a backward pass reaches the key and value projections.
+	 * {@code context} is an input of the same {@link org.almostrealism.model.Model} as the query
+	 * (added with {@link org.almostrealism.model.Model#addInput(Block)}).</p>
 	 *
 	 * @param batchSize     the batch dimension
 	 * @param seqLen        the query sequence length
@@ -571,7 +573,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param bv            value bias, {@code [inner]}, or {@code null}
 	 * @param wo            output projection, {@code [dim, inner]}
 	 * @param bo            output bias, {@code [dim]}, or {@code null}
-	 * @param context       the context, {@code [batch, contextSeqLen, contextDim]}
+	 * @param context       the block producing the context, {@code [batch, contextSeqLen, contextDim]}
 	 * @param contextMask   one validity value per context token, {@code [batch, contextSeqLen]},
 	 *                      or {@code null} when every token is valid
 	 * @return the cross-attention block, {@code [batch, seqLen, dim] -> [batch, seqLen, dim]}
@@ -581,11 +583,11 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 										  PackedCollection wk, PackedCollection bk,
 										  PackedCollection wv, PackedCollection bv,
 										  PackedCollection wo, PackedCollection bo,
-										  Producer<PackedCollection> context,
+										  Block context,
 										  Producer<PackedCollection> contextMask) {
 		Map<String, Object> args = projectedAttentionArguments(batchSize, seqLen, heads, wq, bq, wo, bo);
-		args.put("keys", contextHeads(batchSize, contextSeqLen, heads, context, wk, bk));
-		args.put("values", contextHeads(batchSize, contextSeqLen, heads, context, wv, bv));
+		args.put("keys", contextHeads(context, heads, wk, bk));
+		args.put("values", contextHeads(context, heads, wv, bv));
 		args.put("key_mask", contextMask != null ? contextMask : everyPositionValid(batchSize, contextSeqLen));
 
 		PdslLoader loader = new PdslLoader();
@@ -594,25 +596,26 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	}
 
 	/**
-	 * Projects an encoder context to the keys or values of an attention, one row per head:
+	 * Projects an encoder context to the keys or values of an attention, one row per head, on a
+	 * {@link Block#branch() branch} of the block producing the context:
 	 * {@code [batch, contextSeqLen, contextDim] -> [batch, heads, contextSeqLen, inner / heads]}.
+	 * The projection is a layer of the graph, so a backward pass through whatever reads the branch
+	 * reaches its weights.
 	 *
-	 * @param batchSize     the batch dimension
-	 * @param contextSeqLen the number of context tokens
-	 * @param heads         the number of attention heads, dividing {@code inner}
-	 * @param context       the context, {@code [batch, contextSeqLen, contextDim]}
-	 * @param weight        the projection, {@code [inner, contextDim]}
-	 * @param bias          the projection bias, {@code [inner]}, or {@code null}
-	 * @return the projected context, one row per head
+	 * @param context the block producing the context, {@code [batch, contextSeqLen, contextDim]}
+	 * @param heads   the number of attention heads, dividing {@code inner}
+	 * @param weight  the projection, {@code [inner, contextDim]}
+	 * @param bias    the projection bias, {@code [inner]}, or {@code null}
+	 * @return the branch producing the projected context, one row per head
 	 */
-	default CollectionProducer contextHeads(int batchSize, int contextSeqLen, int heads,
-											Producer<PackedCollection> context,
-											PackedCollection weight, PackedCollection bias) {
+	default Block contextHeads(Block context, int heads, PackedCollection weight, PackedCollection bias) {
+		TraversalPolicy contextShape = context.getOutputShape();
 		int inner = weight.getShape().length(0);
-		int contextDim = weight.getShape().length(1);
-		return linear(c(context).reshape(batchSize, contextSeqLen, contextDim), weight, bias)
-				.reshape(batchSize, contextSeqLen, heads, inner / heads)
-				.permute(0, 2, 1, 3);
+		SequentialBlock projected = context.branch();
+		projected.add(dense(weight, bias));
+		projected.reshape(contextShape.length(0), contextShape.length(1), heads, inner / heads);
+		projected.permute(0, 2, 1, 3);
+		return projected;
 	}
 
 	/**

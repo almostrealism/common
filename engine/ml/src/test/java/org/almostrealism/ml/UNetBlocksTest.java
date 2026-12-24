@@ -29,6 +29,7 @@ import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Random;
+import java.util.function.Function;
 
 /**
  * Tests of the latent diffusion U-Net building blocks of {@link UNetFeatures} and
@@ -127,9 +128,9 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		AttentionWeights w = new AttentionWeights(random, 4, 4);
 		Assert.assertThrows(IllegalArgumentException.class, () -> projectedSelfAttention(1, 5, 3,
 				w.q, null, w.k, null, w.v, null, w.out, w.outBias));
-		PackedCollection context = gaussian(shape(1, 2, 4), random);
+		Block context = passThrough(shape(1, 2, 4));
 		Assert.assertThrows(IllegalArgumentException.class, () -> projectedCrossAttention(1, 5, 2, 3,
-				w.q, null, w.k, null, w.v, null, w.out, w.outBias, cp(context), null));
+				w.q, null, w.k, null, w.v, null, w.out, w.outBias, context, null));
 	}
 
 	/** A residual block that changes its channels runs its skip path through a 1x1 convolution. */
@@ -203,11 +204,11 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection mask = pack(1.0, 0.0, 1.0).reshape(shape(1, contextLen));
 		AttentionWeights w = new AttentionWeights(random, dim, contextDim);
 
-		Block attention = projectedCrossAttention(1, seqLen, contextLen, heads, w.q, null, w.k, null, w.v, null,
-				w.out, w.outBias, cp(context), cp(mask));
 		assertMatches("cross attention",
 				attention(values(input), seqLen, values(context), contextLen, values(mask), heads, w),
-				run(attention, input));
+				run(contextInput -> projectedCrossAttention(1, seqLen, contextLen, heads,
+						w.q, null, w.k, null, w.v, null, w.out, w.outBias, contextInput, cp(mask)),
+						shape(1, seqLen, dim), input, context));
 	}
 
 	/**
@@ -238,12 +239,15 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection projOutBias = gaussian(shape(channels), random);
 		TransformerWeights t = new TransformerWeights(random, channels, contextDim, inner);
 
+		Model model = new Model(shape);
+		Block contextInput = passThrough(shape(1, contextLen, contextDim));
+		model.addInput(contextInput);
 		Block block = crossAttentionTransformerBlock(1, positions, contextLen, heads, LAYER_NORM_EPSILON,
 				t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
 				t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out, t.cross.outBias,
-				cp(context), null, t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias);
-		Block transformer = unetSpatialTransformer(shape, 2, GROUP_NORM_EPSILON, normWeight, normBias,
-				projIn, projInBias, block, projOut, projOutBias);
+				contextInput, null, t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias);
+		model.add(unetSpatialTransformer(shape, 2, GROUP_NORM_EPSILON, normWeight, normBias,
+				projIn, projInBias, block, projOut, projOutBias));
 
 		double[] x = values(input);
 		double[] normalized = GroupNormPrimitiveTest.hostGroupNorm(shape, 2, x, values(normWeight), values(normBias));
@@ -267,14 +271,12 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			}
 		}
 
-		Model model = new Model(shape);
-		model.add(transformer);
 		try (CompiledModel compiled = model.compile(false)) {
-			double[] actual = compiled.forward(input).toArray();
+			double[] actual = compiled.forward(input, context).toArray();
 			assertMatches("spatial transformer", expected, actual);
 
-			cp(gaussian(shape(1, contextLen, contextDim), new Random(17))).into(context).evaluate();
-			double[] changed = compiled.forward(input).toArray();
+			PackedCollection changedContext = gaussian(shape(1, contextLen, contextDim), new Random(17));
+			double[] changed = compiled.forward(input, changedContext).toArray();
 			Assert.assertTrue("a different context must change the output",
 					maxDifference(actual, changed) > 1e-3);
 		}
@@ -299,10 +301,6 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection context = gaussian(shape(1, contextLen, contextDim), random);
 		TransformerWeights t = new TransformerWeights(random, dim, contextDim, 8);
 
-		Block block = crossAttentionTransformerBlock(1, seqLen, contextLen, heads, epsilon,
-				t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
-				t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out, t.cross.outBias,
-				cp(context), null, t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias);
 
 		double[] ones = new double[contextLen];
 		Arrays.fill(ones, 1.0);
@@ -312,7 +310,13 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				heads, LAYER_NORM_EPSILON, t);
 		Assert.assertTrue("the epsilon must matter for this input", maxDifference(expected, defaultEpsilon) > 1e-2);
 
-		assertMatches("transformer block epsilon=" + epsilon, expected, run(block, input));
+		assertMatches("transformer block epsilon=" + epsilon, expected,
+				run(contextInput -> crossAttentionTransformerBlock(1, seqLen, contextLen, heads, epsilon,
+						t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
+						t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out,
+						t.cross.outBias, contextInput, null, t.norm3Weight, t.norm3Bias,
+						t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias),
+						shape(1, seqLen, dim), input, context));
 	}
 
 	/**
@@ -600,7 +604,28 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	}
 
 	/**
-	 * Compiles {@code block} into a model and forwards {@code input} once.
+	 * Compiles a block that attends to a context into a model whose second input is that context,
+	 * and forwards {@code input} and {@code context} once.
+	 *
+	 * @param attention  builds the block from the context input block
+	 * @param inputShape the block's input shape
+	 * @param input      the input
+	 * @param context    the context
+	 * @return the output values
+	 */
+	private double[] run(Function<Block, Block> attention, TraversalPolicy inputShape,
+						 PackedCollection input, PackedCollection context) {
+		Model model = new Model(inputShape);
+		Block contextInput = passThrough(context.getShape());
+		model.addInput(contextInput);
+		model.add(attention.apply(contextInput));
+		try (CompiledModel compiled = model.compile(false)) {
+			return compiled.forward(input, context).toArray();
+		}
+	}
+
+	/**
+	 * Compiles a block on its own and runs it once.
 	 *
 	 * @param block the block
 	 * @param input the input

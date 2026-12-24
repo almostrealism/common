@@ -127,35 +127,6 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer, so that
-	 * a computed (rather than learned) frequency ladder can drive it without leaving the graph.
-	 *
-	 * @param batchSize   batch dimension
-	 * @param outFeatures number of output features; must be even for sin/cos pairs
-	 * @param input       the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param frequencies the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @return a producer of the Fourier feature projection
-	 */
-	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
-											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies) {
-		// Output dim should be even for sin/cos pairs
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
-		CollectionProducer values = c(input);
-		CollectionProducer weights = c(frequencies);
-
-		CollectionProducer f = multiply(
-				c(2.0 * Math.PI),
-				matmul(values, weights.transpose(1))
-		);
-
-		return concat(shape(batchSize, outFeatures), cos(f), sin(f));
-	}
-
-	/**
 	 * Builds a two-layer MLP timestep embedding that maps a scalar timestep
 	 * to a dense conditioning vector.
 	 * <p>

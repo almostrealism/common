@@ -136,12 +136,11 @@ has not been analysed; the test saves the step's profile to `results/tango_unet_
 
 ### Limits of this stage
 
-* **Inference only at batch 1.** The cross-attention keys and values are computed from the
-  context buffer as constants of the graph, so the key and value projections receive no
-  gradient; training the U-Net is out of scope for the replication. (The skip connections are
-  graph edges, branches joined by `concat`, and do carry gradients.)
-  Classifier-free guidance therefore runs the conditional and unconditional branches as two
-  calls rather than as one batch of two.
+* **Batch 1.** The network is built for a batch of one, so classifier-free guidance runs the
+  conditional and unconditional branches as two calls rather than as one batch of two. Training
+  the U-Net is out of scope for the replication, although the graph does not prevent it: the
+  context is a model input whose branches the cross-attention keys and values are projected on,
+  and the skip connections are branches joined by `concat`, so both are graph edges.
 * **The published sampling schedule cannot be expressed yet** (`scaled_linear` betas,
   v-prediction): the sampler step in the tests uses the framework's DDIM step on its cosine
   schedule. This exercises the network inside the sampler machinery but is not Tango's

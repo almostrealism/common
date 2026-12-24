@@ -165,7 +165,8 @@ layer projected_self_attention(batch: int, seq_len: int, heads: int, head_dim: i
  * and values of an encoder context (the text conditioning of a latent diffusion U-Net). The keys and
  * values arrive already projected from the context and laid out one row per head,
  * [batch, heads, context_len, head_dim], because they are computed from a different input than the
- * sequence this layer transforms; they are constant operands of the two products. key_mask,
+ * sequence this layer transforms; bound to branches of that input, they are graph operands of the two
+ * products, so the backward pass reaches their projections. key_mask,
  * [batch, context_len], removes the context's padding tokens from the softmax.
  * [batch, seq_len, dim] -> [batch, seq_len, out_dim], where out_dim is the height of wo.
  *

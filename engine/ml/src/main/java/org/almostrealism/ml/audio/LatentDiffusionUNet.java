@@ -85,9 +85,9 @@ import java.util.Set;
  *
  * <p>Each skip connection is a {@link SequentialBlock#branch() branch} of the encoder half that the
  * decoder half {@link #concat(int, Block, io.almostrealism.compute.ComputeRequirement...) joins}
- * along the channels, an edge of the graph. The cross-attention keys and values are projected from
- * the context buffer, so the network is built for inference: that path carries no gradient to the
- * key and value projections.</p>
+ * along the channels, an edge of the graph. The context is an input of the same model, and every
+ * cross-attention projects its keys and values on a branch of it, so those projections are graph
+ * edges as well.</p>
  */
 public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, DiffusionTransformerFeatures {
 
@@ -118,8 +118,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	/** The timestep embedding of the current call, captured from the timestep input. */
 	private PackedCollection timeEmbedding;
 
-	/** The context of the current call, captured from the context input. */
-	private PackedCollection context;
+	/** The context input, whose branches the cross-attention keys and values are projected on. */
+	private Block context;
 
 	/** The class embedding of the current call, projected from the global conditioning input. */
 	private PackedCollection classEmbedding;
@@ -264,8 +264,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	}
 
 	/**
-	 * Assembles the network: the timestep and context inputs, whose values are captured for the
-	 * blocks to read, then the encoder half, the middle block, the decoder half and the output stage.
+	 * Assembles the network: the timestep input, whose embedding is captured for the residual blocks
+	 * to read, the context input, which every cross-attention branches, then the encoder half, the middle block, the decoder half and the output stage.
 	 *
 	 * @return the network
 	 */
@@ -286,10 +286,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		time.andThen(into(timeEmbedding));
 		network.addInput(time);
 
-		Block contextInput = passThrough(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
-		context = buffer(contextInput.getOutputShape());
-		contextInput.andThen(into(context));
-		network.addInput(contextInput);
+		context = passThrough(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
+		network.addInput(context);
 
 		if (config.hasClassEmbedding()) {
 			int classDim = config.getClassEmbedInputDim();
@@ -458,7 +456,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 				weight(block + ".attn2.to_v.weight", channels, contextDim),
 				weight(block + ".attn2.to_out.0.weight", channels, channels),
 				weight(block + ".attn2.to_out.0.bias", channels),
-				cp(context), contextMask == null ? null : cp(contextMask).reshape(BATCH, contextLength),
+				context, contextMask == null ? null : cp(contextMask).reshape(BATCH, contextLength),
 				weight(block + ".norm3.weight", channels), weight(block + ".norm3.bias", channels),
 				weight(block + ".ff.net.0.proj.weight", 2 * inner, channels),
 				weight(block + ".ff.net.0.proj.bias", 2 * inner),

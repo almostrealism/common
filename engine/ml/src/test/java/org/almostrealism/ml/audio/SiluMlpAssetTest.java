@@ -267,6 +267,36 @@ public class SiluMlpAssetTest extends TestSuiteBase implements DiffusionTransfor
 		assertClose("conditioning asset vs java assembly", java, asset);
 	}
 
+	/**
+	 * The producer-level {@code siluMlp} with no first linear weight activates its input directly,
+	 * {@code linear(silu(x))}, the timestep shift projection of a U-Net residual block: it matches
+	 * the host arithmetic of SiLU followed by the second projection and its bias.
+	 */
+	@Test(timeout = 300000)
+	public void siluMlpWithoutFirstWeightActivatesTheInput() {
+		Weights w = new Weights(6, 6, 4, 19L);
+		double[] row = w.input().toArray();
+		double[] activated = new double[w.in];
+		for (int i = 0; i < w.in; i++) {
+			activated[i] = row[i] / (1.0 + Math.exp(-row[i]));
+		}
+
+		double[] expected = new HostReference(w).project(w.wOut, w.bOut, activated, w.out);
+		double[] actual = siluMlp(cp(w.input()), null, null, w.wOut, w.bOut).evaluate().toArray();
+		assertClose("siluMlp without first weight", expected, actual);
+	}
+
+	/**
+	 * A first linear bias without a first linear weight has nothing to be added to, so the
+	 * producer-level {@code siluMlp} rejects it instead of silently dropping it.
+	 */
+	@Test(timeout = 60000)
+	public void siluMlpRejectsFirstBiasWithoutFirstWeight() {
+		Weights w = new Weights(6, 6, 4, 23L);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> siluMlp(cp(w.input()), null, w.bIn, w.wOut, w.bOut));
+	}
+
 	/** Builds the asset-backed SiLU MLP for {@code w}, compiles it and runs one forward pass. */
 	private double[] runAsset(Weights w) {
 		return run(siluMlp(shape(1, w.in), w.wIn, w.bIn, w.wOut, w.bOut), w.input(), shape(1, w.in));

@@ -19,6 +19,7 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -188,18 +189,59 @@ public interface DiffusionFeatures extends LayerFeatures {
 		}
 
 		int hDim = inputCount / 2;
+		CollectionProducer frequencies = integers(0, hDim)
+				.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp()
+				.multiply(scale / (2.0 * Math.PI)).reshape(hDim, 1);
 
 		return input -> {
 			int batch = shape(input).getTotalSize();
-			CollectionProducer frequencies = integers(0, hDim)
-					.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp()
-					.traverse(0).repeat(batch).reshape(batch, hDim);
-			CollectionProducer arguments = c(input).reshape(batch).traverse(1).repeat(hDim)
-					.reshape(batch, hDim).multiply(frequencies).multiply(scale);
-			CollectionProducer sines = sin(arguments);
-			CollectionProducer cosines = cos(arguments);
-			return flip ? concat(1, cosines, sines) : concat(1, sines, cosines);
+			return fourierFeatures(batch, inputCount, c(input).reshape(batch, 1), frequencies, flip);
 		};
+	}
+
+	/**
+	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer, so that
+	 * a computed (rather than learned) frequency ladder can drive it without leaving the graph: the
+	 * cosines of {@code 2 * pi * input * frequencies^T} followed by their sines.
+	 *
+	 * @param batchSize   batch dimension
+	 * @param outFeatures number of output features; must be even for sin/cos pairs
+	 * @param input       the scalar input producer of shape {@code [batchSize, inFeatures]}
+	 * @param frequencies the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
+	 * @return a producer of the Fourier feature projection
+	 */
+	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
+											   Producer<PackedCollection> input,
+											   Producer<PackedCollection> frequencies) {
+		return fourierFeatures(batchSize, outFeatures, input, frequencies, true);
+	}
+
+	/**
+	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer: the
+	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and
+	 * then their cosines and sines, in that order or the reverse. This is the one computation behind
+	 * every sinusoidal embedding of this interface and its extensions, whether the frequencies are
+	 * learned, a geometric ladder or the timestep ladder of {@link #timesteps}.
+	 *
+	 * @param batchSize    batch dimension
+	 * @param outFeatures  number of output features; must be even for sin/cos pairs
+	 * @param input        the scalar input producer of shape {@code [batchSize, inFeatures]}
+	 * @param frequencies  the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
+	 * @param cosinesFirst whether the cosines precede the sines
+	 * @return a producer of the Fourier feature projection, {@code [batchSize, outFeatures]}
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
+	 */
+	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
+											   Producer<PackedCollection> input,
+											   Producer<PackedCollection> frequencies,
+											   boolean cosinesFirst) {
+		if (outFeatures % 2 != 0) {
+			throw new IllegalArgumentException("Output features must be even for Fourier features");
+		}
+
+		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), c(frequencies).transpose(1)));
+		TraversalPolicy shape = shape(batchSize, outFeatures);
+		return cosinesFirst ? concat(shape, cos(f), sin(f)) : concat(shape, sin(f), cos(f));
 	}
 
 	/**
