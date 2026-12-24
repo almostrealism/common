@@ -20,6 +20,7 @@ import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.code.Precision;
 import io.almostrealism.expression.ArithmeticGenerator;
+import io.almostrealism.expression.ArrayPropertyValue;
 import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Constant;
 import io.almostrealism.expression.ConstantValue;
@@ -37,6 +38,7 @@ import io.almostrealism.expression.NAryExpression;
 import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.Quotient;
+import io.almostrealism.expression.SizeValue;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.expression.Tangent;
@@ -282,6 +284,32 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 		Assert.assertTrue(offset.compare(a.getOffsetValue()));
 		Assert.assertFalse(offset.compare(b.getOffsetValue()));
 		Assert.assertThrows(UnsupportedOperationException.class, () -> offset.assign(e(1)));
+	}
+
+	/**
+	 * The size of an array shares the array-property contract of its offset: it names its
+	 * array, depends on it alone, has no known upper bound, is never negative, cannot be
+	 * assigned, and is distinct from the offset of the same array.
+	 */
+	@Test(timeout = 30000)
+	public void sizeValueNamesItsArray() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(8));
+
+		Expression<Integer> size = a.length();
+		Assert.assertTrue(size instanceof SizeValue);
+		Assert.assertTrue(size instanceof ArrayPropertyValue);
+		Assert.assertSame(a, ((ArrayPropertyValue) size).getArray());
+		Assert.assertEquals("aSize", size.getExpression(new LanguageOperationsStub()));
+		Assert.assertTrue(size.getDependencies().contains(a));
+		Assert.assertFalse(size.getDependencies().contains(b));
+		Assert.assertEquals(OptionalLong.of(0), size.lowerBound(null));
+		Assert.assertFalse(size.upperBound(null).isPresent());
+
+		Assert.assertTrue(a.getOffsetValue() instanceof ArrayPropertyValue);
+		Assert.assertFalse(size.compare(a.getOffsetValue()));
+		Assert.assertFalse(size.compare(b.length()));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> size.assign(e(1)));
 	}
 
 	/**

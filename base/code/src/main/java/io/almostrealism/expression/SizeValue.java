@@ -16,7 +16,6 @@
 
 package io.almostrealism.expression;
 
-import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.scope.ArrayVariable;
@@ -27,10 +26,9 @@ import java.util.OptionalLong;
  * An expression that yields the size of an {@link ArrayVariable}.
  *
  * <p>Renders to the language-specific variable size name via
- * {@link io.almostrealism.lang.LanguageOperations#getVariableSizeName}.
- * Assignment is not supported since the size is computed by the runtime.</p>
+ * {@link io.almostrealism.lang.LanguageOperations#getVariableSizeName}.</p>
  */
-public class SizeValue extends StaticReference<Integer> {
+public class SizeValue extends ArrayPropertyValue {
 
 	/**
 	 * Constructs a size-value expression for the given array variable.
@@ -38,37 +36,18 @@ public class SizeValue extends StaticReference<Integer> {
 	 * @param referent the array variable whose size this expression represents
 	 */
 	public SizeValue(ArrayVariable<?> referent) {
-		super(Integer.class, null, referent);
-	}
-
-	/**
-	 * Returns the array variable whose size this expression represents.
-	 *
-	 * @return the array variable
-	 */
-	public ArrayVariable<?> getArray() {
-		return (ArrayVariable<?>) getReferent();
+		super(null, referent);
 	}
 
 	@Override
 	public String getExpression(LanguageOperations lang) {
-		return lang.getVariableSizeName((ArrayVariable) getReferent());
+		return lang.getVariableSizeName(getArray());
 	}
 
 	@Override
 	protected OptionalLong computeUpperBound(KernelStructureContext context) {
 		// TODO  This value can probably be known
 		return OptionalLong.empty();
-	}
-
-	@Override
-	protected OptionalLong computeLowerBound(KernelStructureContext context) {
-		return OptionalLong.of(0);
-	}
-
-	@Override
-	public ExpressionAssignment<Integer> assign(Expression exp) {
-		throw new UnsupportedOperationException();
 	}
 
 }
