@@ -193,9 +193,8 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 				throw new PdslParseException(
 						"key_mask() expects a [batch, heads, queries, keys] score shape, got " + scoresShape);
 			}
-			CollectionProducer bias = mask.forInput(scoresShape).add(-1.0).multiply(MASKED_LOGIT_PENALTY);
-			return layer("keyMask", scoresShape, scoresShape,
-					logits -> add(c(logits), broadcast(scoresShape, 3, bias)));
+			CollectionProducer bias = keyLogitMask(scoresShape, mask.forInput(scoresShape));
+			return layer("keyMask", scoresShape, scoresShape, logits -> add(c(logits), bias));
 		};
 	}
 

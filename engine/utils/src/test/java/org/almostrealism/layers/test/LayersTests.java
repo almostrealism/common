@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -289,6 +290,41 @@ public class LayersTests extends TestSuiteBase implements LayerFeatures, Distrib
 		double[] actual = each.evaluate().toArray();
 		for (int i = 0; i < expected.length; i++) {
 			assertEquals(expected[i], actual[i]);
+		}
+	}
+
+	/**
+	 * The producer form of {@link LayerFeatures#linear(CollectionProducer, CollectionProducer, Producer)}
+	 * accepts a weight and a bias that are computations of the graph: the weight is stored as an
+	 * offset from one and the bias at half scale, and the result is {@code x @ W^T + b} with the
+	 * converted values. Without a bias the same weight gives {@code x @ W^T} alone.
+	 */
+	@Test(timeout = 60000)
+	public void linearAppliesProducedWeightAndBias() {
+		PackedCollection x = PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		PackedCollection storedWeight = PackedCollection.of(0.0, -1.0, 0.0, -1.0, 1.0, -1.0).reshape(shape(2, 3));
+		PackedCollection halfBias = PackedCollection.of(0.5, -1.0);
+
+		PackedCollection biased = linear(cp(x), cp(storedWeight).add(1.0), cp(halfBias).multiply(2.0)).evaluate();
+		Assert.assertEquals(2, biased.getShape().length(0));
+		Assert.assertEquals(2, biased.getShape().length(1));
+		double[] expected = { 5.0, 2.0, 11.0, 8.0 };
+		double[] actual = biased.toArray();
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], actual[i]);
+		}
+
+		double[] unbiased = linear(cp(x), cp(storedWeight).add(1.0), null).evaluate().toArray();
+		double[] expectedUnbiased = { 4.0, 4.0, 10.0, 10.0 };
+		for (int i = 0; i < expectedUnbiased.length; i++) {
+			assertEquals(expectedUnbiased[i], unbiased[i]);
+		}
+
+		try {
+			linear(cp(x), cp(PackedCollection.of(1.0, 2.0, 3.0, 4.0)).reshape(shape(2, 2)), null);
+			Assert.fail("A weight that does not map three input features must be refused");
+		} catch (IllegalArgumentException expectedFailure) {
+			Assert.assertTrue(expectedFailure.getMessage().contains("3 input features"));
 		}
 	}
 

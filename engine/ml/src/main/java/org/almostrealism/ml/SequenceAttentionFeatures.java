@@ -763,6 +763,24 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	}
 
 	/**
+	 * Builds the additive key mask for attention logits of the given shape from one validity value
+	 * per key: {@code (validity - 1) * MASKED_LOGIT_PENALTY}, broadcast over the head and query
+	 * axes, so a key marked zero receives a penalty large enough that its softmax weight vanishes
+	 * and a key marked one is left unchanged. It is the mask the PDSL {@code key_mask(mask)} stage
+	 * adds to the scores of {@link #SDPA_ASSET}, and the one a caller of the computation form of
+	 * {@link #scaledDotProductAttention(CollectionProducer, CollectionProducer, CollectionProducer,
+	 * CollectionProducer) scaled dot-product attention} passes for padded keys.
+	 *
+	 * @param scoresShape the logit shape {@code (batch, heads, queries, keys)}
+	 * @param validity    one for each key that may be attended and zero for one that may not,
+	 *                    shape {@code (batch, keys)}
+	 * @return a producer of the mask with shape {@code scoresShape}
+	 */
+	default CollectionProducer keyLogitMask(TraversalPolicy scoresShape, Producer<PackedCollection> validity) {
+		return broadcast(scoresShape, 3, c(validity).add(-1.0).multiply(MASKED_LOGIT_PENALTY));
+	}
+
+	/**
 	 * Scaled dot-product attention with an arbitrary additive logit mask, as one computation
 	 * rather than a block: {@code softmax(Q Kᵀ / sqrt(d) + mask) V}, the softmax taken over the
 	 * keys. Unlike the PDSL-backed {@link #scaledDotProductAttention(int, int, int, int, int,

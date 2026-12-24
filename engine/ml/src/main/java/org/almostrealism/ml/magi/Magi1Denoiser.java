@@ -349,8 +349,8 @@ public class Magi1Denoiser implements SequenceAttentionFeatures, DiffusionTransf
 				.reshape(captionCount, groups, config.getHeadDim()), p + "self_attention.k_layernorm_xattn"));
 		CollectionProducer crossValue = attentionHeads(crossKeyValue.subset(half, 0, 0, 1, 0)
 				.reshape(captionCount, groups, config.getHeadDim()));
-		CollectionProducer captionBias = broadcast(shape(1, heads, count, captionCount), 3,
-				c(captionMask).reshape(shape(1, captionCount)).add(-1.0).multiply(MASKED_LOGIT_PENALTY));
+		CollectionProducer captionBias = keyLogitMask(shape(1, heads, count, captionCount),
+				c(captionMask).reshape(shape(1, captionCount)));
 		CollectionProducer cross = attentionRows(scaledDotProductAttention(crossQuery,
 				groupedQueryHeads(crossKey, heads), groupedQueryHeads(crossValue, heads), captionBias));
 
