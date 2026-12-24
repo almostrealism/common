@@ -262,6 +262,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 * @throws IllegalStateException if the main path's gradient arrived before this one
 	 */
 	private void recordContribution(Block child) {
+		// TODO(review): released latches across passes; a child appended after a compile can be rejected falsely
 		if (!contributors.add(child)) {
 			contributors.clear();
 			contributors.add(child);
