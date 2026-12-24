@@ -152,7 +152,33 @@ public class OperationSource {
 	 */
 	public String canonicalForm() {
 		String arguments = argumentNames == null ? "" : String.join(", ", argumentNames);
-		Matcher matcher = NUMBERED_IDENTIFIER.matcher("arguments: " + arguments + "\n" + source);
+		return canonicalize("arguments: " + arguments + "\n" + source);
+	}
+
+	/**
+	 * Returns the {@link #getSource() source} of this program alone in the form of
+	 * {@link #canonicalForm()}: every identifier the code generator numbered is replaced by
+	 * {@code id<n>}, in the order of its first appearance in the source. The
+	 * {@link #getArgumentNames() argument names} are left out, since they describe the producers
+	 * bound to the program rather than the program, so two compilations that bind differently
+	 * named producers to the same program share this form.
+	 *
+	 * @return the canonical form of the source of this program
+	 */
+	public String canonicalSource() {
+		return canonicalize(source);
+	}
+
+	/**
+	 * Replaces every identifier of the given text that the code generator numbered by
+	 * {@code id<n>}, where {@code n} is the order of its first appearance, keeping the numbered
+	 * identifiers of the language itself.
+	 *
+	 * @param text the text to canonicalize
+	 * @return the canonical text
+	 */
+	private static String canonicalize(String text) {
+		Matcher matcher = NUMBERED_IDENTIFIER.matcher(text);
 		Map<String, String> names = new HashMap<>();
 		StringBuilder canonical = new StringBuilder();
 

@@ -94,4 +94,23 @@ public class OperationSourceCanonicalFormTests extends TestSuiteBase {
 		Assert.assertEquals("arguments: a, b\nx = y;", named.canonicalForm());
 		Assert.assertNotEquals(plain.canonicalForm(), named.canonicalForm());
 	}
+
+	/**
+	 * The canonical source leaves out the argument names, so programs that bind differently named
+	 * producers share it, while a difference in the source itself remains.
+	 */
+	@Test(timeout = 10000)
+	public void canonicalSourceOmitsArgumentNames() {
+		OperationSource first = new OperationSource(
+				"void f_add_17(float *_v3) { _v3[0] = exp(_v3[1]); }", List.of("a"), List.of("_v3", "x"));
+		OperationSource second = new OperationSource(
+				"void f_add_91(float *_v28) { _v28[0] = exp(_v28[1]); }", List.of("b"), List.of("_v28", "y"));
+		OperationSource other = new OperationSource(
+				"void f_add_91(float *_v28) { _v28[0] = log(_v28[1]); }", List.of("b"), List.of("_v28", "y"));
+
+		Assert.assertEquals("void id0(float *id1) { id1[0] = exp(id1[1]); }", first.canonicalSource());
+		Assert.assertEquals(first.canonicalSource(), second.canonicalSource());
+		Assert.assertNotEquals(first.canonicalForm(), second.canonicalForm());
+		Assert.assertNotEquals(first.canonicalSource(), other.canonicalSource());
+	}
 }

@@ -16,11 +16,11 @@
 
 package org.almostrealism.collect.computations;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Producer;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.List;
@@ -72,7 +72,7 @@ public class IndexOfMinComputation extends IndexOfExtremumComputation {
 	 * @param positions the number of positions to find for each group
 	 */
 	public IndexOfMinComputation(Producer<PackedCollection> input, int positions) {
-		this(CollectionFeatures.getInstance().shape(input), positions, input);
+		this(Shape.requireShape("indexOfMin", input), positions, input);
 	}
 
 	/**

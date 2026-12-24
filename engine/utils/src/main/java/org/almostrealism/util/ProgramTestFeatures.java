@@ -152,15 +152,16 @@ public interface ProgramTestFeatures {
 	}
 
 	/**
-	 * Returns the lines of the canonical source of the programs, without the names of their
-	 * arguments, which describe the producers bound to a program rather than the program.
+	 * Returns the lines of the {@link OperationSource#canonicalSource() canonical source} of the
+	 * programs, sorted by program so that the result does not depend on the order in which the
+	 * programs were recorded.
 	 *
 	 * @param programs the programs
 	 * @return the lines of their canonical source
 	 */
 	private String[] sourceLines(List<OperationSource> programs) {
-		List<OperationSource> unnamed = programs.stream()
-				.map(p -> new OperationSource(p.getSource(), null, null)).collect(Collectors.toList());
-		return String.join("\n", canonicalForms(unnamed)).split("\n");
+		List<String> sources = programs.stream().map(OperationSource::canonicalSource)
+				.sorted().collect(Collectors.toList());
+		return String.join("\n", sources).split("\n");
 	}
 }
