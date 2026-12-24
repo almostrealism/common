@@ -489,3 +489,39 @@ def test_named_volumes_sharing_one_name_are_one_volume():
         "volumes": {"first": None, "second": None},
     }
     assert v.find_violations(distinct) == []
+
+
+def test_alternate_value_forms_follow_whether_the_variable_is_set(monkeypatch):
+    monkeypatch.setenv("SET_ROOT", "/srv")
+    monkeypatch.setenv("EMPTY_ROOT", "")
+    monkeypatch.delenv("UNSET_ROOT", raising=False)
+    assert v.resolve_env("${SET_ROOT+/alt}/d") == "/alt/d"
+    assert v.resolve_env("${SET_ROOT:+/alt}/d") == "/alt/d"
+    assert v.resolve_env("${EMPTY_ROOT+/alt}/d") == "/alt/d"
+    assert v.resolve_env("${EMPTY_ROOT:+/alt}/d") == "/d"
+    assert v.resolve_env("${UNSET_ROOT+/alt}/d") == "/d"
+    assert v.resolve_env("${UNSET_ROOT:+/alt}/d") == "/d"
+    violations = v.find_violations(_shared("${SET_ROOT:+/alt}/d:/agent-transcripts",
+                                           "/alt/d/sub:/data:ro"))
+    assert len(violations) == 1
+    assert v.find_violations(_shared("${UNSET_ROOT:+/alt}/d:/agent-transcripts",
+                                     "/alt/d/sub:/data:ro")) == []
+
+
+def test_legacy_external_name_is_the_volume_it_names():
+    compose = {
+        "services": {
+            "agent-1": {"volumes": ["first:/agent-transcripts"]},
+            "agent-2": {"volumes": ["second:/data:ro"]},
+        },
+        "volumes": {"first": {"external": {"name": "shared"}}, "second": {"name": "shared"}},
+    }
+    assert len(v.find_violations(compose)) == 1
+    project_key = {
+        "services": {
+            "agent-1": {"volumes": ["shared:/agent-transcripts"]},
+            "agent-2": {"volumes": ["second:/data:ro"]},
+        },
+        "volumes": {"shared": None, "second": {"name": "shared"}},
+    }
+    assert v.find_violations(project_key) == []
