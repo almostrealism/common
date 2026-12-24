@@ -61,9 +61,9 @@ more than one replica shares its writable mounts with itself. Path-gated on `age
 `changes` (no Maven build). Does not upload coverage. Part of the `all-checks`
 gate (skipped → treated as passing).
 
-## Branch checks: test integrity, the CI file lock, and agent-commit-validation
+## Branch checks: test integrity, the CI file lock, the pom.xml structure lock, and agent-commit-validation
 
-Three separate checks hold a branch's change set, each in the job where it
+Four separate checks hold a branch's change set, each in the job where it
 belongs:
 
 - **`test-integrity-check` is the test rule.** An existing test may be edited
@@ -82,6 +82,21 @@ belongs:
   agent's workflow edit is dropped at staging rather than failing a pipeline.
   A signed bypass covers only the commits that carry it: every commit that
   changes a CI file must carry its own valid trailer.
+- **The pom.xml structure lock also runs in `changes`.**
+  `check-pom-structure.sh` fails the first job when a branch not named
+  `structure/...` adds, removes or rewrites a `<dependency>`,
+  `<dependencies>`, `<dependencyManagement>`, `<module>`, `<modules>` or
+  `<parent>` entry in any `pom.xml`, compared with the merge base. Versions,
+  properties and coordinates of existing entries pass on every branch. The
+  definition is `.claude/hooks/lib/pom_structure_check.py`, shared with the
+  agent edit hook `block-pom-write.sh`. Both the script and the classifier are
+  read from the merge base (else `origin/master`, else — only on the branch
+  that introduces them — the head), never from a head that already has a
+  trusted copy, so editing either on the branch exempts nothing. A
+  `structure/` branch does not unlock CI files, and a `ci/` branch does not
+  unlock pom structure. There is no signed bypass. The harness applies the
+  same exemption to `MavenDependencyProtectionRule`.
+  `tools/tests/test_pom_structure_lock.py` runs the step itself.
 - **`agent-commit-validation` rejects a change set that only edits master's
   tests** — every changed file a test file that exists at the merge-base, none
   of them gaining a new test. Those tests pass on master, so such a change set
