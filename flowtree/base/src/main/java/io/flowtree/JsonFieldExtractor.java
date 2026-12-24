@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -249,6 +250,19 @@ public final class JsonFieldExtractor {
 
 		String rest = json.substring(colonPos + 1).trim();
 		return rest.startsWith("true");
+	}
+
+	/**
+	 * Passes a boolean field to {@code action} when the field is present, and does nothing
+	 * otherwise. This is how a request applies an optional override: presence decides, so an
+	 * explicit {@code false} is applied while an absent field leaves the default untouched.
+	 *
+	 * @param json   the JSON string
+	 * @param field  the field name
+	 * @param action receives the field's value when it is present
+	 */
+	public static void ifBooleanPresent(String json, String field, Consumer<Boolean> action) {
+		if (hasField(json, field)) action.accept(extractBoolean(json, field));
 	}
 
 	/**
