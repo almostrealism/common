@@ -116,19 +116,6 @@ public final class JobCustody {
 	private final boolean claimed;
 
 	/**
-	 * Creates a custody finding for a job never handed to a worker, or whose copies' claims are
-	 * unknown.
-	 *
-	 * @param place     where the job sits
-	 * @param capacity  whether a worker that could run it is free
-	 * @param reason    why the job is judged to be there
-	 * @param workers   the controller's view of each connected worker
-	 */
-	private JobCustody(Place place, Capacity capacity, String reason, List<String> workers) {
-		this(place, capacity, reason, workers, null, false);
-	}
-
-	/**
 	 * Creates a custody finding.
 	 *
 	 * @param place      where the job sits
@@ -136,7 +123,8 @@ public final class JobCustody {
 	 * @param reason     why the job is judged to be there
 	 * @param workers    the controller's view of each connected worker
 	 * @param offeredAt  when the job was last handed to a worker, or {@code null}
-	 * @param claimed    whether every worker that may hold a copy claims its starts
+	 * @param claimed    whether every worker that may hold a copy claims its starts; {@code false}
+	 *                   where that is unknown, which keeps the job from being offered again
 	 */
 	private JobCustody(Place place, Capacity capacity, String reason, List<String> workers,
 					   Instant offeredAt, boolean claimed) {
@@ -159,9 +147,9 @@ public final class JobCustody {
 	public static JobCustody queuedLocally(boolean queuedLocally) {
 		return queuedLocally
 				? new JobCustody(Place.CONTROLLER_QUEUE, Capacity.UNKNOWN,
-						"it is still queued on the controller", List.of())
+						"it is still queued on the controller", List.of(), null, false)
 				: new JobCustody(Place.PEER, Capacity.UNKNOWN,
-						"it was handed to a peer that never reported starting it", List.of());
+						"it was handed to a peer that never reported starting it", List.of(), null, false);
 	}
 
 	/**
@@ -170,7 +158,7 @@ public final class JobCustody {
 	 * @return  the finding
 	 */
 	public static JobCustody unknown() {
-		return new JobCustody(Place.UNKNOWN, Capacity.UNKNOWN, "its whereabouts are unknown", List.of());
+		return new JobCustody(Place.UNKNOWN, Capacity.UNKNOWN, "its whereabouts are unknown", List.of(), null, false);
 	}
 
 	/**
@@ -194,15 +182,15 @@ public final class JobCustody {
 			workers.add(peer.describeStatus(now));
 		}
 
+		RelayHandOffs.HandOff handOff = group.getHandOffs().get(taskId);
+		Instant offeredAt = handOff == null ? null : handOff.at();
+
 		Set<String> held = new LinkedHashSet<>();
 		group.appendHeldTaskIds(held);
 		if (held.contains(taskId)) {
 			return new JobCustody(Place.CONTROLLER_QUEUE, capacityAmong(peers, requiredLabels),
-					"it is still queued on the controller", workers);
+					"it is still queued on the controller", workers, offeredAt, false);
 		}
-
-		RelayHandOffs.HandOff handOff = group.getHandOffs().get(taskId);
-		Instant offeredAt = handOff == null ? null : handOff.at();
 		for (NodeProxy peer : peers) {
 			Set<String> jobs = peer.getStatus().heldJobs();
 			if (jobs != null && jobs.contains(taskId)) {
@@ -220,7 +208,7 @@ public final class JobCustody {
 				if (unreporting != null) {
 					return new JobCustody(Place.UNKNOWN, Capacity.UNKNOWN, "it was handed to " + peer
 							+ " at " + handOff.at() + ", which has since disconnected, and "
-							+ unreporting + " does not report the jobs it holds", workers);
+							+ unreporting + " does not report the jobs it holds", workers, offeredAt, false);
 				}
 				return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "it was handed to " + peer
 						+ " at " + handOff.at() + ", which has since disconnected, and no queue on"
@@ -243,7 +231,7 @@ public final class JobCustody {
 
 		if (unreporting != null) {
 			return new JobCustody(Place.UNKNOWN, Capacity.UNKNOWN, "it is not on the controller,"
-					+ " and " + unreporting + " does not report the jobs it holds", workers);
+					+ " and " + unreporting + " does not report the jobs it holds", workers, null, false);
 		}
 		return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "no queue on the controller or on"
 				+ " any of the " + peers.size() + " connected workers holds it", workers, null,

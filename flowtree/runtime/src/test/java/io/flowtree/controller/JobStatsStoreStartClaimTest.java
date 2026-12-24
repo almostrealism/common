@@ -24,6 +24,8 @@ import org.junit.Test;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -121,6 +123,37 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 			Assert.assertTrue(store.cancelIfInFlight("job-1", granted.plusSeconds(90), "stopped"));
 			Assert.assertEquals(StartVerdict.REFUSED,
 					store.claimStart("job-1", WORKSTREAM, "host/42/Node 0", granted.plusSeconds(120)));
+		} finally {
+			store.close();
+		}
+	}
+
+	/**
+	 * A claim for a job with no row records the trigger reason staged for it before the row
+	 * existed, as {@link JobStatsStore#recordJobStarted} would, rather than {@code manual}.
+	 *
+	 * @throws Exception if the temporary directory cannot be created or the row cannot be read
+	 */
+	@Test(timeout = 30000)
+	public void claimInsertingARowKeepsTheStagedTriggerReason() throws Exception {
+		File dir = Files.createTempDirectory("start-claim-trigger").toFile();
+		dir.deleteOnExit();
+		JobStatsStore store = open(dir);
+		try {
+			store.setTriggerReason("woken", "completion_listener");
+			Assert.assertEquals(StartVerdict.GRANTED,
+					store.claimStart("woken", WORKSTREAM, "worker-a", SUBMITTED_AT.plusSeconds(60)));
+			store.recordJobStarted("woken", WORKSTREAM, "work", null, SUBMITTED_AT.plusSeconds(61));
+
+			try (PreparedStatement ps = store.connection().prepareStatement(
+					"SELECT trigger_reason, node FROM job_timing WHERE job_id = ?")) {
+				ps.setString(1, "woken");
+				try (ResultSet rs = ps.executeQuery()) {
+					Assert.assertTrue(rs.next());
+					Assert.assertEquals("completion_listener", rs.getString(1));
+					Assert.assertEquals("worker-a", rs.getString(2));
+				}
+			}
 		} finally {
 			store.close();
 		}

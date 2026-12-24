@@ -185,9 +185,7 @@ public class JobStatsStore extends ControllerDatabase {
         if (!isOpen() || jobId == null || jobId.isEmpty()) return;
         if (submittedAt == null) return;
 
-        String pendingReason = pendingTriggerReasons.get(jobId);
-        String triggerReason = (pendingReason != null && !pendingReason.isEmpty())
-                ? pendingReason : "manual";
+        String triggerReason = stagedTriggerReason(jobId);
 
         String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?)) "
             + "AS vals(jid, wid, sts, sta, dsc, tr, sby, rl) ON job_timing.job_id = vals.jid "
@@ -306,6 +304,18 @@ public class JobStatsStore extends ControllerDatabase {
         } catch (SQLException e) {
             warn("Failed to record job started: " + e.getMessage());
         }
+    }
+
+    /**
+     * Returns the trigger reason {@linkplain #setTriggerReason staged} for a job whose row did
+     * not exist yet, or {@code "manual"} when none is staged; the reason stays staged.
+     *
+     * @param jobId  the job identifier
+     * @return  the reason to record when the job's row is inserted
+     */
+    private String stagedTriggerReason(String jobId) {
+        String pending = pendingTriggerReasons.get(jobId);
+        return pending != null && !pending.isEmpty() ? pending : "manual";
     }
 
     /**
@@ -1021,7 +1031,8 @@ public class JobStatsStore extends ControllerDatabase {
     public synchronized StartVerdict claimStart(String jobId, String workstreamId, String worker,
                                                 Instant claimedAt) {
         if (startDecisions == null || jobId == null || claimedAt == null) return StartVerdict.RETRY;
-        return startDecisions.claimStart(jobId, workstreamId, worker, claimedAt);
+        return startDecisions.claimStart(jobId, workstreamId, worker, claimedAt,
+                stagedTriggerReason(jobId));
     }
 
     /**

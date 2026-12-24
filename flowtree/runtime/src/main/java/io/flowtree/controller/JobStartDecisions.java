@@ -105,23 +105,27 @@ class JobStartDecisions implements ConsoleFeatures {
 	 * @param workstreamId  the job's workstream, recorded when the job has no row
 	 * @param worker        the claiming worker, recorded as the job's node
 	 * @param claimedAt     the start time recorded for the job
+	 * @param triggerReason the trigger reason recorded when the job has no row
 	 * @return the verdict
 	 */
-	StartVerdict claimStart(String jobId, String workstreamId, String worker, Instant claimedAt) {
+	StartVerdict claimStart(String jobId, String workstreamId, String worker, Instant claimedAt,
+							String triggerReason) {
 		String sql = "MERGE INTO job_timing USING (VALUES(CAST(? AS VARCHAR(255)), CAST(? AS VARCHAR(255)), "
-			+ "CAST(? AS TIMESTAMP), CAST(? AS VARCHAR(255)))) AS vals(jid, wid, sta, nd) "
+			+ "CAST(? AS TIMESTAMP), CAST(? AS VARCHAR(255)), CAST(? AS VARCHAR(64)))) "
+			+ "AS vals(jid, wid, sta, nd, tr) "
 			+ "ON job_timing.job_id = vals.jid "
 			+ "WHEN MATCHED AND job_timing.completed_at IS NULL AND (job_timing.status = 'SUBMITTED' "
 			+ "OR (job_timing.status = 'STARTED' AND job_timing.node = vals.nd)) "
 			+ "THEN UPDATE SET started_at = CASE WHEN job_timing.status = 'SUBMITTED' "
 			+ "THEN vals.sta ELSE job_timing.started_at END, status = 'STARTED', node = vals.nd "
 			+ "WHEN NOT MATCHED AND vals.wid IS NOT NULL THEN INSERT (job_id, workstream_id, status, "
-			+ "started_at, trigger_reason, node) VALUES (vals.jid, vals.wid, 'STARTED', vals.sta, 'manual', vals.nd)";
+			+ "started_at, trigger_reason, node) VALUES (vals.jid, vals.wid, 'STARTED', vals.sta, vals.tr, vals.nd)";
 		try (PreparedStatement ps = connection.prepareStatement(sql)) {
 			ps.setString(1, jobId);
 			ps.setString(2, JobStatsStore.truncate(workstreamId, 255));
 			ps.setTimestamp(3, Timestamp.from(claimedAt));
 			ps.setString(4, JobStatsStore.truncate(worker, 255));
+			ps.setString(5, triggerReason);
 			return ps.executeUpdate() > 0 ? StartVerdict.GRANTED : StartVerdict.REFUSED;
 		} catch (SQLException e) {
 			warn("Failed to claim the start of job " + jobId + ": " + e.getMessage());

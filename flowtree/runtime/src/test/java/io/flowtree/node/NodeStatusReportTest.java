@@ -414,6 +414,29 @@ public class NodeStatusReportTest extends TestSuiteBase {
 		Assert.assertNull(NodeStatusReport.unknown().hasFreeSlot());
 	}
 
+	/**
+	 * The startable slot count is the reported free slot count when there is one, even when it
+	 * disagrees with the busy flag; without it the busy flag counts as one slot or none; and a
+	 * report with neither is unknown.
+	 */
+	@Test(timeout = 10000)
+	public void startableSlotsPrefersFreeSlotsOverBusyFlag() {
+		Assert.assertEquals(Integer.valueOf(2),
+				new NodeStatusReport(true, null, 2, 4, List.of()).startableSlots());
+		Assert.assertEquals(Integer.valueOf(0),
+				new NodeStatusReport(false, null, 0, 4, List.of()).startableSlots());
+		Assert.assertEquals(Boolean.FALSE,
+				new NodeStatusReport(false, null, 0, 4, List.of()).hasFreeSlot());
+
+		Assert.assertEquals("an idle peer without slots can start one job",
+				Integer.valueOf(1), NodeStatusReport.parse("busy:false").startableSlots());
+		Assert.assertEquals("a busy peer without slots can start none",
+				Integer.valueOf(0), NodeStatusReport.parse("busy:true").startableSlots());
+		Assert.assertNull(NodeStatusReport.unknown().startableSlots());
+		Assert.assertNull("a garbled slots field with no busy flag is unknown",
+				NodeStatusReport.parse("slots:x/2;jobs:").startableSlots());
+	}
+
 	/** The JSON rendering carries the slots and held jobs, as null when unknown. */
 	@Test(timeout = 10000)
 	public void toJsonRendersSlotsAndHeldJobs() {

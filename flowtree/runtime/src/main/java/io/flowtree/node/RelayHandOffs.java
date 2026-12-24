@@ -158,8 +158,8 @@ public final class RelayHandOffs {
 
 	/**
 	 * Returns how many of {@code peer}'s execution slots are free for another job: the
-	 * {@linkplain NodeStatusReport#startableSlots() startable slots} of its latest report, less the hand-offs that report does not yet reflect
-	 * ({@link #countAwaitingReport}).
+	 * {@linkplain NodeStatusReport#startableSlots() startable slots} of its latest report, less
+	 * the hand-offs that report does not yet reflect ({@link #countAwaitingReport}).
 	 *
 	 * @param peer  the peer
 	 * @return  the free slots, or {@code null} when the peer's report does not say

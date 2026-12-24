@@ -913,16 +913,17 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * @return  whether any queue held it
 	 * @see #sendKill(String, int)
 	 */
+	@Override
 	public boolean withdraw(String taskId) {
 		if (taskId == null) return false;
 		boolean removed;
 		synchronized (this.tasks) {
 			removed = this.tasks.removeIf(f -> taskId.equals(f.getTaskId()));
 		}
-		removed |= this.jobs.removeTask(taskId);
-		removed |= this.relayNode.jobs.removeTask(taskId);
+		removed |= super.withdraw(taskId);
+		removed |= this.relayNode.withdraw(taskId);
 		synchronized (this.nodes) {
-			for (Node n : this.nodes) removed |= n.jobs.removeTask(taskId);
+			for (Node n : this.nodes) removed |= n.withdraw(taskId);
 		}
 		return removed;
 	}

@@ -1129,7 +1129,18 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	}
 
 	/**
-	 * Removes all queued jobs with the specified task ID from this node's queue
+	 * Removes every queued job with task id {@code taskId} from this node without telling its
+	 * peers; {@link #sendKill(String, int)} also sends the kill on.
+	 *
+	 * @param taskId  the task id
+	 * @return  whether any job was removed
+	 */
+	public boolean withdraw(String taskId) {
+		return this.jobs.removeTask(taskId);
+	}
+
+	/**
+	 * {@linkplain #withdraw Withdraws} the specified task from this node's queue
 	 * and broadcasts a {@link Message#Kill} message to all peer connections,
 	 * propagating the kill signal through the network up to {@code relay} hops.
 	 *
@@ -1137,7 +1148,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @param relay the number of additional hops to relay the kill signal
 	 */
 	public void sendKill(String task, int relay) {
-		this.jobs.removeTask(task);
+		withdraw(task);
 
 		Connection[] p = this.getPeers();
 		
