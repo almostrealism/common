@@ -19,6 +19,7 @@ package org.almostrealism.ml.audio;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.ml.AttentionVariant;
+import org.almostrealism.ml.ResamplingConfig;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -95,6 +96,81 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		long parameters = parameterCount(decoder, "inv_freq");
 		log("sameLargeDecoderParameters=" + parameters);
 		assertEquals(426_062_384L, parameters);
+	}
+
+	/**
+	 * The attention variant fixes the projection widths: standard attention reads a {@code 3x}
+	 * self-attention projection and {@code 1x} / {@code 2x} cross-attention projections, the paired
+	 * differential variant {@code 5x}, {@code 2x} and {@code 3x}; the variant survives every other
+	 * {@code with...} copy, and an unset variant is standard.
+	 */
+	@Test(timeout = 60000)
+	public void attentionVariantFixesProjectionSections() {
+		DiffusionTransformerConfig standard = StableAudio3.smallTransformer(COND_DIM, COND_SEQ_LEN);
+		assertEquals(AttentionVariant.STANDARD, standard.getAttentionVariant());
+		assertEquals(3, standard.getSelfAttentionSections());
+		assertEquals(1, standard.getCrossQuerySections());
+		assertEquals(2, standard.getCrossContextSections());
+		assertEquals(AttentionVariant.STANDARD, standard.withAttentionVariant(null).getAttentionVariant());
+
+		DiffusionTransformerConfig paired = standard.withAttentionVariant(AttentionVariant.PAIRED_DIFFERENTIAL)
+				.withSequenceLengths(16, 9).withMemoryTokens(4).withPaddingMask(false);
+		assertEquals(AttentionVariant.PAIRED_DIFFERENTIAL, paired.getAttentionVariant());
+		assertEquals(5, paired.getSelfAttentionSections());
+		assertEquals(2, paired.getCrossQuerySections());
+		assertEquals(3, paired.getCrossContextSections());
+		Assert.assertArrayEquals(new int[] {5 * 1024, 1024},
+				paired.weightShapes().get("model.model.transformer.layers.0.self_attn.to_qkv.weight"));
+	}
+
+	/**
+	 * The transformer reads no learned differential lambda, so a configuration asking for
+	 * {@link AttentionVariant#DIFFERENTIAL} is rejected rather than failing later at build time.
+	 */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void transformerRejectsLearnedLambdaVariant() {
+		StableAudio3.smallTransformer(COND_DIM, COND_SEQ_LEN).withAttentionVariant(AttentionVariant.DIFFERENTIAL);
+	}
+
+	/** A sliding-window configuration needs a window of at least one segment. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void slidingConfigurationRequiresAWindow() {
+		ResamplingConfig.sliding(512, 1536, 24, 64, 16, 12, true, true, 3.0, 1, 0, 0);
+	}
+
+	/** Sinusoidal blocks beyond the depth are rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void slidingConfigurationRejectsSinusoidalBlocksBeyondDepth() {
+		ResamplingConfig.sliding(1536, 512, 24, 64, 16, 12, false, true, 3.0, 1, 1, 13);
+	}
+
+	/** The reserved sliding window cannot be selected through the chunked constructor, which has no window. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void chunkedConstructorRejectsSlidingWindow() {
+		new ResamplingConfig(512, 768, 12, 64, 16, 32, 6, true, true, false, 3.0, 1,
+				ResamplingConfig.AttentionWindow.SLIDING);
+	}
+
+	/**
+	 * The released SAME-L sides: neither has a chunk midpoint shift, the window is one segment, and
+	 * only the decoder gates any layers sinusoidally, the last seven of its twelve.
+	 */
+	@Test(timeout = 60000)
+	public void largeAutoencoderConfigurations() {
+		ResamplingConfig encoder = SAMEAutoEncoder.largeEncoderConfig();
+		ResamplingConfig decoder = SAMEAutoEncoder.largeDecoderConfig();
+		assertEquals(ResamplingConfig.AttentionWindow.SLIDING, encoder.getWindow());
+		assertFalse(encoder.isChunkMidpointShift());
+		assertEquals(1, encoder.getSlidingWindow());
+		assertEquals(0, encoder.getSinusoidalBlocks());
+		assertEquals(8, decoder.getSinusoidalBlocks());
+		int sinusoidal = 0;
+		for (int i = 0; i < decoder.getDepth(); i++) {
+			if (decoder.isSinusoidal(i)) sinusoidal++;
+		}
+		assertEquals(7, sinusoidal);
+		assertEquals(0, SAMEAutoEncoder.smallEncoderConfig().getSlidingWindow());
+		assertEquals(0, SAMEAutoEncoder.smallDecoderConfig().getWindowPositions());
 	}
 
 	/**

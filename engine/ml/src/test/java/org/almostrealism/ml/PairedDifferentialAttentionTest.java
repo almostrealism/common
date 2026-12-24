@@ -19,6 +19,7 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.Receptor;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.model.Block;
@@ -217,6 +218,122 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		double[] actual = runCross(heads, seqLen, contextLen, toQ, toKv, out, qNorm, kNorm,
 				constant(shape(BATCH, heads), 0.0), context, input);
 		assertClose("zero lambda vs standard cross-attention", expected, actual, FRAMEWORK_TOLERANCE);
+	}
+
+	/** A lambda that does not hold one value per head is rejected by the differential cross-attention. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void crossAttentionRejectsLambdaOfWrongSize() {
+		buildCross(1, null, PackedCollection.of(1.0, 1.0), constant(shape(BATCH, 3), 1.0));
+	}
+
+	/** The differential cross-attention requires a query norm. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void crossAttentionRequiresQueryNorm() {
+		buildCross(1, null, null, unitLambda(BATCH, 2));
+	}
+
+	/** The differential cross-attention supports a batch of one only. */
+	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
+	public void crossAttentionRejectsLargerBatch() {
+		buildCross(2, null, PackedCollection.of(1.0, 1.0), unitLambda(1, 2));
+	}
+
+	/**
+	 * The paired variant's cross-attention has two maps and no single score tensor, so asking it to
+	 * capture scores is refused at build time rather than leaving the capture buffer untouched.
+	 */
+	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
+	public void crossAttentionRejectsScoreCapture() {
+		buildCross(1, protein -> () -> () -> { }, PackedCollection.of(1.0, 1.0), null);
+	}
+
+	/** Without a score receptor the paired cross-attention builds a block of the query's shape. */
+	@Test(timeout = 60000)
+	public void crossAttentionBuildsWithoutScoreCapture() {
+		Block block = buildCross(1, null, PackedCollection.of(1.0, 1.0), null);
+		assertEquals(BATCH * 2 * 4, block.getOutputShape().getTotalSize());
+	}
+
+	/**
+	 * A features type without {@link DifferentialAttentionFeatures} cannot build the paired variant's
+	 * cross-attention, and says so instead of silently building standard cross-attention.
+	 */
+	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
+	public void baseCrossAttentionRejectsPairedVariant() {
+		AttentionFeatures base = new AttentionFeatures() { };
+		base.crossAttention(AttentionVariant.PAIRED_DIFFERENTIAL, BATCH, 2, 3, 4, 2,
+				gaussian(8, 4), gaussian(12, 4), gaussian(4, 4), PackedCollection.of(1.0, 1.0), null,
+				PackedCollection.of(1.0, 1.0), null, new Model(shape(BATCH, 3, 4)).sequential(), null,
+				ProjectionFactory.dense(), NormalizationType.RMS);
+	}
+
+	/** The paired variant is not causal, so a causal self-attention request is rejected. */
+	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
+	public void causalSelfAttentionIsRejected() {
+		selfAttention(BATCH, 2, 2, 1, AttentionVariant.PAIRED_DIFFERENTIAL, gaussian(10, 2), gaussian(2, 2),
+				null, null, null, null, PackedCollection.of(0.0), null, ProjectionFactory.dense(),
+				NormalizationType.RMS, null, true);
+	}
+
+	/**
+	 * The sliding-window logit mask is zero exactly where {@code i - left <= j <= i + right} and the
+	 * masking penalty elsewhere, for every head, with an asymmetric window so that swapping the two
+	 * sides would be detected.
+	 */
+	@Test(timeout = 60000)
+	public void windowLogitMaskBandsEachQuery() {
+		int length = 5;
+		int left = 2;
+		int right = 1;
+		double[] mask = windowLogitMask(shape(1, 2, length, length), left, right).evaluate()
+				.doubleStream().toArray();
+		assertEquals(2 * length * length, mask.length);
+		for (int h = 0; h < 2; h++) {
+			for (int i = 0; i < length; i++) {
+				for (int j = 0; j < length; j++) {
+					boolean inside = j >= i - left && j <= i + right;
+					assertEquals("head " + h + " query " + i + " key " + j,
+							inside ? 0.0 : -MASKED_LOGIT_PENALTY, mask[(h * length + i) * length + j], 1.0);
+				}
+			}
+		}
+	}
+
+	/** A window extending a negative number of positions before the query is rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void windowLogitMaskRejectsNegativeLeft() {
+		windowLogitMask(shape(1, 1, 3, 3), -1, 0);
+	}
+
+	/** A window extending a negative number of positions after the query is rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void windowLogitMaskRejectsNegativeRight() {
+		windowLogitMask(shape(1, 1, 3, 3), 0, -1);
+	}
+
+	/**
+	 * Builds, without running it, the paired differential cross-attention of two heads of two features
+	 * over three context positions and two query positions, through {@link #crossAttention} when
+	 * {@code lambda} is {@code null} and through {@link #differentialCrossAttention} otherwise.
+	 *
+	 * @param batch  the batch dimension
+	 * @param scores the score receptor (only for the {@link #crossAttention} route)
+	 * @param qNorm  the query norm scale, or {@code null} for none
+	 * @param lambda the lambda, or {@code null} to route through {@link #crossAttention}
+	 * @return the block
+	 */
+	private Block buildCross(int batch, Receptor<PackedCollection> scores, PackedCollection qNorm,
+							 Producer<PackedCollection> lambda) {
+		PackedCollection kNorm = PackedCollection.of(1.0, 1.0);
+		SequentialBlock context = new Model(shape(batch, 3, 4)).sequential();
+		if (lambda == null) {
+			return crossAttention(AttentionVariant.PAIRED_DIFFERENTIAL, batch, 2, 3, 4, 2,
+					gaussian(8, 4), gaussian(12, 4), gaussian(4, 4), qNorm, null, kNorm, null,
+					context, scores, ProjectionFactory.dense(), NormalizationType.RMS);
+		}
+
+		return differentialCrossAttention(batch, 2, 3, 4, 2, gaussian(8, 4), gaussian(12, 4), gaussian(4, 4),
+				qNorm, null, kNorm, null, context, lambda, ProjectionFactory.dense(), NormalizationType.RMS);
 	}
 
 	/**
