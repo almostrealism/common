@@ -696,10 +696,29 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					+ " does not hold " + n + " copies of " + inputShape);
 		}
 
+		return layer("repeatEach", inputShape, outputShape,
+				input -> repeatEach(c(input), size, n).reshape(outputShape), requirements);
+	}
+
+	/**
+	 * Duplicates every consecutive run of {@code size} elements of a computation {@code n} times,
+	 * as one computation of the same graph: the computation form of
+	 * {@link #repeatEach(TraversalPolicy, TraversalPolicy, int, int, ComputeRequirement...)},
+	 * which builds its layer from this method. The copies of each run are adjacent:
+	 * {@code output[(r * n + k) * size + i] = input[r * size + i]} for {@code 0 <= k < n}. The
+	 * duplication is a single gather whose indices are computed by the graph.
+	 *
+	 * @param input the input, read flat, holding a whole number of runs
+	 * @param size  the run length
+	 * @param n     the number of consecutive copies of each run
+	 * @return the duplication, flat, of {@code n} times the input's elements
+	 */
+	default CollectionProducer repeatEach(CollectionProducer input, int size, int n) {
+		int inputSize = input.getShape().getTotalSize();
 		CollectionProducer index = integers(0, inputSize * n);
 		CollectionProducer sourceRun = floor(floor(index.divide(size)).divide(n));
-		return gather("repeatEach", inputShape, outputShape,
-				sourceRun.multiply(size).add(index.mod(size)), requirements);
+		return c(shape(inputSize * n), input.reshape(shape(inputSize)),
+				sourceRun.multiply(size).add(index.mod(size)));
 	}
 
 	/**
@@ -907,7 +926,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 									  PackedCollection weightIn, PackedCollection biasIn,
 									  PackedCollection weightOut, PackedCollection biasOut) {
 		CollectionProducer hidden = linear(x, weightIn, biasIn);
-		return linear(hidden.multiply(sigmoid(hidden)), weightOut, biasOut);
+		return linear(silu(hidden), weightOut, biasOut);
 	}
 
 	/**

@@ -183,45 +183,11 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		}
 		PackedCollection filters = weights.reshape(filterShape);
 
-		Factor<PackedCollection> operator = input -> {
-			CollectionProducer in = c(input);
-
-			// Apply padding if needed
-			if (padding > 0) {
-				in = pad(shape(batchSize, inputChannels, paddedLength), in, 0, 0, padding);
-			}
-
-			// Reshape for convolution: (batch, 1, channels, paddedLength) - 4D
-			CollectionProducer conv = in.reshape(-1, 1, inputChannels, paddedLength);
-			CollectionProducer filter = cp(filters.reshape(1, outputChannels, inputChannels, kernelSize));
-
-			// Define positions for weighted sum
-			// Use batch from reshaped producer to match conv2d's pattern
-			int bs = conv.getShape().length(0);
-			TraversalPolicy resultShape = shape(bs, outputChannels, 1, outLength);
-			TraversalPolicy inputPositions = resultShape
-					.withRate(1, 1, outputChannels)
-					.withRate(2, inputChannels, 1)
-					.withRate(3, stride, 1);  // Add stride rate for position variation
-			TraversalPolicy filterPositions = resultShape
-					.withRate(0, 1, bs)
-					.withRate(2, inputChannels, 1)
-					.withRate(3, kernelSize, outLength);
-			TraversalPolicy groupShape = shape(1, 1, inputChannels, kernelSize);
-
-			CollectionProducer result = weightedSum("conv1dFilter",
-					inputPositions, filterPositions,
-					groupShape, conv, filter);
-
-			// Add bias if provided
-			if (bias != null) {
-				int t = outLength;
-				result = result.reshape(bs, outputChannels, t)
-						.add(cp(bias).repeat(bs).traverse(2).repeat(t));
-			}
-
-			return result.reshape(-1, outputChannels, outLength).traverseEach();
-		};
+		TraversalPolicy paddedShape = shape(batchSize, inputChannels, paddedLength);
+		Factor<PackedCollection> convolution = convolutionOperator(paddedShape, filters, bias, new int[] { stride });
+		Factor<PackedCollection> operator = padding > 0
+				? input -> convolution.getResultant(pad(paddedShape, c(input), 0, 0, padding))
+				: convolution;
 
 		return layer("conv1d", inputShape.traverse(1), outputShape.traverse(1),
 					operator, bias != null ? List.of(filters, bias) : List.of(filters),
@@ -654,56 +620,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 					+ " and filters " + filterShape);
 		}
 
-		if (biases != null && biases.getShape().getTotalSize() != filterShape.length(0)) {
-			throw new IllegalArgumentException("Convolution requires one bias per filter, not biases "
-					+ biases.getShape() + " for filters " + filterShape);
-		}
-
-		int batch = inputShape.length(0);
-		int channels = inputShape.length(1);
-		int height = inputShape.length(2);
-		int width = inputShape.length(3);
-		int filterCount = filterShape.length(0);
-		int size = filterShape.length(2);
-		int outHeight = (height - size) / stride + 1;
-		int outWidth = (width - size) / stride + 1;
-
-		return input -> {
-			CollectionProducer conv =
-					c(input).reshape(-1, 1, channels, height, width);
-			CollectionProducer filter =
-					cp(filters.reshape(1, filterCount, channels, size, size));
-
-			int bs = conv.getShape().length(0);
-
-			TraversalPolicy resultShape = shape(batch, filterCount, 1, outHeight, outWidth);
-			TraversalPolicy inputPositions = resultShape
-					.withRate(1, 1, filterCount)
-					.withRate(2, channels, 1)
-					.withRate(3, stride, 1)
-					.withRate(4, stride, 1);
-			TraversalPolicy filterPositions = resultShape
-					.withRate(0, 1, batch)
-					.withRate(2, channels, 1)
-					.withRate(3, size, outHeight)
-					.withRate(4, size, outWidth);
-			TraversalPolicy groupShape =
-					shape(1, 1, channels, size, size);
-			CollectionProducer result =
-					weightedSum("convolutionFilter",
-							inputPositions, filterPositions,
-							groupShape, conv, filter);
-
-			if (biases != null) {
-				int t = outHeight * outWidth;
-				result = result.reshape(bs, filterCount, t)
-						.add(cp(biases).repeat(bs).traverse(2).repeat(t));
-			}
-
-			return result
-					.reshape(-1, filterCount, outHeight, outWidth)
-					.traverseEach();
-		};
+		return convolutionOperator(inputShape, filters, biases, new int[] { stride, stride });
 	}
 
 	/**
@@ -740,8 +657,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 								PackedCollection biases, int[] strides,
 								int[] paddingBefore, int[] paddingAfter,
 								ComputeRequirement... requirements) {
-		requireVolumeAxes("paddingBefore", paddingBefore, 0);
-		requireVolumeAxes("paddingAfter", paddingAfter, 0);
+		requireAxes("paddingBefore", paddingBefore, 3, 0);
+		requireAxes("paddingAfter", paddingAfter, 3, 0);
 
 		if (inputShape.getDimensions() != 5) {
 			throw new IllegalArgumentException("A 3-D convolution requires a 5-D input, not " + inputShape);
@@ -751,8 +668,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 				inputShape.length(2) + paddingBefore[0] + paddingAfter[0],
 				inputShape.length(3) + paddingBefore[1] + paddingAfter[1],
 				inputShape.length(4) + paddingBefore[2] + paddingAfter[2]);
-		Factor<PackedCollection> operator = convolution3dOperator(paddedShape, filters, biases, strides);
-		TraversalPolicy outputShape = convolution3dOutputShape(paddedShape, filters.getShape(), strides);
+		requireAxes("strides", strides, 3, 1);
+		Factor<PackedCollection> operator = convolutionOperator(paddedShape, filters, biases, strides);
+		TraversalPolicy outputShape = convolutionOutputShape(paddedShape, filters.getShape(), strides);
 		CellularLayer layer = layer("convolution3d",
 				paddedShape.traverse(1), outputShape.traverse(1), operator,
 				biases == null ? List.of(filters) : List.of(filters, biases),
@@ -766,25 +684,6 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		block.add(pad(inputShape, paddedShape, 0, 0, paddingBefore[0], paddingBefore[1], paddingBefore[2]));
 		block.add(layer);
 		return block;
-	}
-
-	/**
-	 * Creates a 3-D convolution block with the same zero padding on both sides of each volume
-	 * axis, the shape of PyTorch's {@code Conv3d(in, out, kernel, stride, padding)}.
-	 *
-	 * @param inputShape   the input shape {@code (batch, channels, depth, height, width)}
-	 * @param filters      the filters, of shape {@code (filters, channels, kD, kH, kW)}
-	 * @param biases       the bias of each filter, or {@code null}
-	 * @param strides      the stride along the depth, height and width axes
-	 * @param padding      the zeros added on both sides of the depth, height and width axes
-	 * @param requirements optional compute requirements
-	 * @return the convolution block
-	 * @see #convolution3d(TraversalPolicy, PackedCollection, PackedCollection, int[], int[], int[], ComputeRequirement...)
-	 */
-	default Block convolution3d(TraversalPolicy inputShape, PackedCollection filters,
-								PackedCollection biases, int[] strides, int[] padding,
-								ComputeRequirement... requirements) {
-		return convolution3d(inputShape, filters, biases, strides, padding, padding, requirements);
 	}
 
 	/**
@@ -813,106 +712,129 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
-	 * Builds the forward operator of a 3-D convolution without padding: a weighted sum of every
-	 * {@code channels × kD × kH × kW} window of the input with each filter, the window of output
-	 * position {@code (d, y, x)} starting at input position
-	 * {@code (d * strides[0], y * strides[1], x * strides[2])}, plus the bias of the filter when one
-	 * is given. The result has the shape {@link #convolution3dOutputShape}.
+	 * Builds the forward operator of a convolution without padding over any number of volume axes
+	 * (one for a sequence, two for an image, three for a video): a weighted sum of every
+	 * {@code channels × k1 × ... × kN} window of the input with each filter, the window of output
+	 * position {@code (p1, ..., pN)} starting at input position
+	 * {@code (p1 * strides[0], ..., pN * strides[N - 1])}, plus the bias of the filter when one is
+	 * given. The result has the shape {@link #convolutionOutputShape}. This is the one convolution
+	 * operator: the 1-D, 2-D and 3-D convolution layers are all built from it.
 	 *
-	 * @param inputShape the input shape {@code (batch, channels, depth, height, width)}
-	 * @param filters    the filters, of shape {@code (filters, channels, kD, kH, kW)}
+	 * <p>The windows slide over the input, so the weighted sum's traversal of the input cannot be
+	 * transposed, and its gradient with respect to the input contracts the full Jacobian of the
+	 * operator.</p>
+	 *
+	 * @param inputShape the input shape {@code (batch, channels, L1, ..., LN)}
+	 * @param filters    the filters, of shape {@code (filters, channels, k1, ..., kN)}
 	 * @param biases     the bias of each filter, of shape {@code (filters)}, or {@code null}
-	 * @param strides    the stride along the depth, height and width axes
+	 * @param strides    the stride along each volume axis
 	 * @return the convolution operator
-	 * @throws IllegalArgumentException if the shapes do not describe a 3-D convolution or a stride
-	 *                                  is not positive
+	 * @throws IllegalArgumentException if the shapes do not describe a convolution, a stride is not
+	 *                                  positive, or the number of biases differs from the number of
+	 *                                  filters
 	 */
-	default Factor<PackedCollection> convolution3dOperator(TraversalPolicy inputShape,
-														   PackedCollection filters,
-														   PackedCollection biases,
-														   int[] strides) {
+	default Factor<PackedCollection> convolutionOperator(TraversalPolicy inputShape,
+														 PackedCollection filters,
+														 PackedCollection biases,
+														 int[] strides) {
 		TraversalPolicy filterShape = filters.getShape();
-		TraversalPolicy outputShape = convolution3dOutputShape(inputShape, filterShape, strides);
+		TraversalPolicy outputShape = convolutionOutputShape(inputShape, filterShape, strides);
 
 		if (biases != null && biases.getShape().getTotalSize() != filterShape.length(0)) {
 			throw new IllegalArgumentException("Convolution requires one bias per filter, not biases "
 					+ biases.getShape() + " for filters " + filterShape);
 		}
 
+		int axes = strides.length;
 		int batch = inputShape.length(0);
 		int channels = inputShape.length(1);
 		int filterCount = filterShape.length(0);
-		int outDepth = outputShape.length(2);
-		int outHeight = outputShape.length(3);
-		int outWidth = outputShape.length(4);
+		int volume = outputShape.getTotalSize() / (batch * filterCount);
 
+		int[] window = new int[axes + 3];
+		int[] filterLayout = new int[axes + 3];
+		int[] result = new int[axes + 3];
+		int[] output = new int[axes + 2];
+		output[0] = -1;
+		output[1] = filterCount;
+		window[0] = -1;
+		window[1] = 1;
+		window[2] = channels;
+		filterLayout[0] = 1;
+		filterLayout[1] = filterCount;
+		filterLayout[2] = channels;
+		result[0] = batch;
+		result[1] = filterCount;
+		result[2] = 1;
+		for (int a = 0; a < axes; a++) {
+			window[a + 3] = inputShape.length(a + 2);
+			filterLayout[a + 3] = filterShape.length(a + 2);
+			result[a + 3] = outputShape.length(a + 2);
+			output[a + 2] = outputShape.length(a + 2);
+		}
+
+		TraversalPolicy resultShape = shape(result);
+		TraversalPolicy inputPositions = resultShape.withRate(1, 1, filterCount).withRate(2, channels, 1);
+		TraversalPolicy filterPositions = resultShape.withRate(0, 1, batch).withRate(2, channels, 1);
+		for (int a = 0; a < axes; a++) {
+			inputPositions = inputPositions.withRate(a + 3, strides[a], 1);
+			filterPositions = filterPositions.withRate(a + 3, filterLayout[a + 3], result[a + 3]);
+		}
+
+		TraversalPolicy groupShape = shape(filterLayout).replaceDimension(1, 1);
+		TraversalPolicy inputWindows = inputPositions;
+		TraversalPolicy filterWindows = filterPositions;
 		return input -> {
-			CollectionProducer conv = c(input).reshape(-1, 1, channels,
-					inputShape.length(2), inputShape.length(3), inputShape.length(4));
-			CollectionProducer filter = cp(filters.reshape(1, filterCount, channels,
-					filterShape.length(2), filterShape.length(3), filterShape.length(4)));
+			CollectionProducer out = weightedSum("convolutionFilter", inputWindows, filterWindows,
+					groupShape, c(input).reshape(window), cp(filters.reshape(filterLayout)));
 
-			TraversalPolicy resultShape = shape(batch, filterCount, 1, outDepth, outHeight, outWidth);
-			TraversalPolicy inputPositions = resultShape
-					.withRate(1, 1, filterCount)
-					.withRate(2, channels, 1)
-					.withRate(3, strides[0], 1)
-					.withRate(4, strides[1], 1)
-					.withRate(5, strides[2], 1);
-			TraversalPolicy filterPositions = resultShape
-					.withRate(0, 1, batch)
-					.withRate(2, channels, 1)
-					.withRate(3, filterShape.length(2), outDepth)
-					.withRate(4, filterShape.length(3), outHeight)
-					.withRate(5, filterShape.length(4), outWidth);
-			TraversalPolicy groupShape = shape(1, 1, channels,
-					filterShape.length(2), filterShape.length(3), filterShape.length(4));
-			CollectionProducer result = weightedSum("convolution3dFilter",
-					inputPositions, filterPositions, groupShape, conv, filter);
-
-			int volume = outDepth * outHeight * outWidth;
 			if (biases != null) {
-				result = result.reshape(batch, filterCount, volume)
+				out = out.reshape(batch, filterCount, volume)
 						.add(cp(biases).repeat(batch).traverse(2).repeat(volume));
 			}
 
-			return result.reshape(-1, filterCount, outDepth, outHeight, outWidth).traverseEach();
+			return out.reshape(output).traverseEach();
 		};
 	}
 
 	/**
-	 * Returns the output shape of a 3-D convolution without padding over an input of the given
-	 * shape: {@code (batch, filters, (D - kD) / sD + 1, (H - kH) / sH + 1, (W - kW) / sW + 1)}.
+	 * Returns the output shape of a convolution without padding over an input of the given shape:
+	 * {@code (batch, filters, (L1 - k1) / s1 + 1, ..., (LN - kN) / sN + 1)}.
 	 *
-	 * @param inputShape  the input shape {@code (batch, channels, depth, height, width)}
-	 * @param filterShape the filter shape {@code (filters, channels, kD, kH, kW)}
-	 * @param strides     the stride along the depth, height and width axes
+	 * @param inputShape  the input shape {@code (batch, channels, L1, ..., LN)}
+	 * @param filterShape the filter shape {@code (filters, channels, k1, ..., kN)}
+	 * @param strides     the stride along each volume axis
 	 * @return the output shape
-	 * @throws IllegalArgumentException if the shapes do not describe a 3-D convolution, or a
-	 *                                  stride is not positive
+	 * @throws IllegalArgumentException if the shapes do not describe a convolution over
+	 *                                  {@code strides.length} volume axes, or a stride is not
+	 *                                  positive
 	 */
-	default TraversalPolicy convolution3dOutputShape(TraversalPolicy inputShape,
-													 TraversalPolicy filterShape, int[] strides) {
-		requireVolumeAxes("strides", strides, 1);
+	default TraversalPolicy convolutionOutputShape(TraversalPolicy inputShape,
+												   TraversalPolicy filterShape, int[] strides) {
+		int axes = strides.length;
+		requireAxes("strides", strides, axes, 1);
 
-		if (inputShape.getDimensions() != 5 || filterShape.getDimensions() != 5
+		if (axes < 1 || inputShape.getDimensions() != axes + 2 || filterShape.getDimensions() != axes + 2
 				|| filterShape.length(1) != inputShape.length(1)) {
-			throw new IllegalArgumentException("A 3-D convolution requires a 5-D input and 5-D filters "
-					+ "with matching channels, not input " + inputShape + " and filters " + filterShape);
+			throw new IllegalArgumentException("A convolution over " + axes + " volume axes requires "
+					+ (axes + 2) + "-D input and filters with matching channels, not input " + inputShape
+					+ " and filters " + filterShape);
 		}
 
-		int[] out = new int[3];
-		for (int a = 0; a < 3; a++) {
+		int[] out = new int[axes + 2];
+		out[0] = inputShape.length(0);
+		out[1] = filterShape.length(0);
+		for (int a = 0; a < axes; a++) {
 			int length = inputShape.length(a + 2);
 			int kernel = filterShape.length(a + 2);
 			if (kernel > length) {
 				throw new IllegalArgumentException("Filter " + filterShape + " does not fit within input "
 						+ inputShape + " along volume axis " + a);
 			}
-			out[a] = (length - kernel) / strides[a] + 1;
+			out[a + 2] = (length - kernel) / strides[a] + 1;
 		}
 
-		return shape(inputShape.length(0), filterShape.length(0), out[0], out[1], out[2]);
+		return shape(out);
 	}
 
 	/**
@@ -948,9 +870,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 								  PackedCollection biases, int[] strides,
 								  int[] cropBefore, int[] cropAfter,
 								  ComputeRequirement... requirements) {
-		requireVolumeAxes("strides", strides, 1);
-		requireVolumeAxes("cropBefore", cropBefore, 0);
-		requireVolumeAxes("cropAfter", cropAfter, 0);
+		requireAxes("strides", strides, 3, 1);
+		requireAxes("cropBefore", cropBefore, 3, 0);
+		requireAxes("cropAfter", cropAfter, 3, 0);
 
 		TraversalPolicy filterShape = filters.getShape();
 		if (inputShape.getDimensions() != 5 || filterShape.getDimensions() != 5
@@ -1130,8 +1052,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @return the rearrangement block
 	 */
 	default Block patchUnembedding3d(int batch, int channels, int[] grid, int[] patch) {
-		requireVolumeAxes("grid", grid, 1);
-		requireVolumeAxes("patch", patch, 1);
+		requireAxes("grid", grid, 3, 1);
+		requireAxes("patch", patch, 3, 1);
 
 		TraversalPolicy tokenShape = shape(batch, grid[0] * grid[1] * grid[2],
 				patch[0] * patch[1] * patch[2] * channels);
@@ -1143,17 +1065,19 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
-	 * Requires a per-axis argument of a volumetric layer to name exactly the three volume axes,
+	 * Requires a per-axis argument of a volumetric layer to name exactly {@code axes} volume axes,
 	 * each with a value of at least {@code minimum}.
 	 *
 	 * @param name    the argument name, for the error message
 	 * @param values  the per-axis values
+	 * @param axes    the number of volume axes
 	 * @param minimum the smallest value allowed
-	 * @throws IllegalArgumentException if there are not three values or one is below the minimum
+	 * @throws IllegalArgumentException if there is not one value per axis or one is below the minimum
 	 */
-	private void requireVolumeAxes(String name, int[] values, int minimum) {
-		if (values == null || values.length != 3) {
-			throw new IllegalArgumentException(name + " requires one value for each of the 3 volume axes");
+	private void requireAxes(String name, int[] values, int axes, int minimum) {
+		if (values == null || values.length != axes) {
+			throw new IllegalArgumentException(name + " requires one value for each of the " + axes
+					+ " volume axes");
 		}
 
 		for (int v : values) {

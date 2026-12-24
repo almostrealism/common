@@ -266,6 +266,31 @@ public class LayersTests extends TestSuiteBase implements LayerFeatures, Distrib
 	}
 
 	/**
+	 * The computation forms of SiLU and of the exact GELU apply their activation to every element
+	 * of a multi-dimensional input and keep its shape: SiLU against {@code x * sigmoid(x)} on the
+	 * host, and GELU against published values of {@code x * Phi(x)}, including zero and both signs.
+	 */
+	@Test(timeout = 60000)
+	public void activationComputationsMatchReferenceValues() {
+		double[] inputs = { -2.0, -1.0, 0.0, 0.5, 1.0, 2.0 };
+		double[] gelu = { -0.04550026389635842, -0.15865525393145707, 0.0,
+				0.34573123063700656, 0.8413447460685429, 1.9544997361036416 };
+		PackedCollection input = PackedCollection.of(-2.0, -1.0, 0.0, 0.5, 1.0, 2.0).reshape(shape(2, 3));
+
+		PackedCollection silu = silu(cp(input)).evaluate();
+		PackedCollection exact = geluErf(cp(input)).evaluate();
+		assertEquals(input.getShape().getTotalSize(), silu.getShape().getTotalSize());
+		assertEquals(2, exact.getShape().length(0));
+
+		double[] siluValues = silu.toArray();
+		double[] geluValues = exact.toArray();
+		for (int i = 0; i < inputs.length; i++) {
+			assertEquals("silu(" + inputs[i] + ")", inputs[i] / (1.0 + Math.exp(-inputs[i])), siluValues[i], 1e-5);
+			assertEquals("geluErf(" + inputs[i] + ")", gelu[i], geluValues[i], 1e-5);
+		}
+	}
+
+	/**
 	 * The backward pass of the GELU layer delivers to its input the output gradient times the
 	 * derivative of the tanh approximation of GELU, element by element:
 	 * {@code d/dx[0.5 x (1 + tanh(u))] = 0.5 (1 + tanh(u)) + 0.5 x (1 - tanh(u)^2) du/dx} with

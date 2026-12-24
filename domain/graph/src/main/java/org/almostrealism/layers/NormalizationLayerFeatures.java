@@ -454,15 +454,38 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		}
 
 		TraversalPolicy outputShape = shape.traverse(1);
-		return layer("norm", outputShape, outputShape, input -> {
-			CollectionProducer in = c(input).reshape(-1, groups, Math.toIntExact(size / groups));
-			CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
-			out = out.reshape(-1, Math.toIntExact(size)).traverse(1);
+		return layer("norm", outputShape, outputShape,
+				input -> norm(c(input), size, groups, w == null ? null : cp(w), b == null ? null : cp(b), eps)
+						.reshape(outputShape.traverseEach()),
+				prop, setup, requirements);
+	}
 
-			if (w != null) out = out.multiply(perFeature(out, w));
-			if (b != null) out = out.add(perFeature(out, b));
-			return out.reshape(outputShape.traverseEach());
-		}, prop, setup, requirements);
+	/**
+	 * Group-normalizes a computation: the computation the
+	 * {@link #norm(TraversalPolicy, int, int, PackedCollection, PackedCollection, double, boolean,
+	 * ComputeRequirement...) norm layer} applies, and the one implementation of its statistics.
+	 * Every run of {@code size} elements is split into {@code groups} groups; each group is
+	 * centred on its mean and divided by the square root of its variance plus {@code eps}, and
+	 * the run is then scaled by {@code weight} and shifted by {@code bias}.
+	 *
+	 * @param input  the input, a whole number of runs of {@code size} elements
+	 * @param size   the elements of each run, which is also the number of parameters
+	 * @param groups the normalization groups of each run, a divisor of {@code size}
+	 * @param weight the per-element scale, {@code size} values, or {@code null} for none
+	 * @param bias   the per-element shift, {@code size} values, or {@code null} for none
+	 * @param eps    the constant added to the variance
+	 * @return the normalized runs, shape {@code (runs, size)} traversed by run
+	 */
+	default CollectionProducer norm(CollectionProducer input, int size, int groups,
+									Producer<PackedCollection> weight, Producer<PackedCollection> bias,
+									double eps) {
+		CollectionProducer in = input.reshape(-1, groups, size / groups);
+		CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
+		out = out.reshape(-1, size).traverse(1);
+
+		if (weight != null) out = out.multiply(perFeature(out, weight));
+		if (bias != null) out = out.add(perFeature(out, bias));
+		return out;
 	}
 
 	/**
@@ -783,9 +806,9 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	/**
 	 * Layer-normalizes every run of the last axis of {@code input} as a computation rather than a
 	 * layer: each run of {@code size} features is centred on its mean, divided by the square root
-	 * of its variance plus {@code eps}, scaled by {@code weight} and shifted by {@code bias}, with
-	 * the same statistics as the single-group {@link #norm(TraversalPolicy, int, int,
-	 * PackedCollection, PackedCollection, double, boolean, ComputeRequirement...) norm} layer. The
+	 * of its variance plus {@code eps}, scaled by {@code weight} and shifted by {@code bias}: the
+	 * single-group {@link #norm(CollectionProducer, int, int, Producer, Producer, double) norm}
+	 * computation, which the norm layer applies too, over the last axis of {@code input}. The
 	 * weight and bias are producers, so a model whose checkpoint stores the scale as an offset
 	 * from one (a zero-centred LayerNorm) passes {@code cp(weight).add(1.0)} and the conversion
 	 * stays in the graph.
@@ -800,14 +823,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 										 Producer<PackedCollection> bias, double eps) {
 		TraversalPolicy shape = input.getShape();
 		int size = shape.length(shape.getDimensions() - 1);
-
-		CollectionProducer in = input.reshape(-1, 1, size);
-		CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
-		out = out.reshape(-1, size).traverse(1);
-
-		if (weight != null) out = out.multiply(perFeature(out, weight));
-		if (bias != null) out = out.add(perFeature(out, bias));
-		return out.reshape(shape);
+		return norm(input, size, 1, weight, bias, eps).reshape(shape);
 	}
 
 	/**

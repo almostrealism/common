@@ -212,7 +212,7 @@ distilled model adds `t_embedder(step size)` to the timestep embedding ([DIT]
 
 | Part | Framework before this stage | This stage |
 |---|---|---|
-| 3-D convolution, causal in time | none (1-D and 2-D only) | `ConvolutionLayerFeatures.convolution3d`, `causalConvolution3d`, `convolution3dOperator` |
+| 3-D convolution, causal in time | 1-D and 2-D layers, each with its own copy of the weighted-sum operator | `ConvolutionLayerFeatures.convolution3d`, `causalConvolution3d`; the 1-D, 2-D and 3-D layers now share one N-axis `convolutionOperator` |
 | 3-D transposed convolution | none (1-D only) | `convTranspose3d`, `causalConvTranspose3d` |
 | Spatio-temporal patch embedding and its inverse | 1-D patchify in a PDSL asset | `patchEmbedding3d` (exactly a 3-D convolution of kernel = stride), `patchUnembedding3d` |
 | 3-axis rotary embedding | 1-D RoPE with explicit angle tables; a CLAP2-specific 2-D table | `RotationFeatures.axialRotaryAngles` (any number of axes, offset and rescaled coordinates, learnable bands) |
@@ -380,8 +380,9 @@ memory (GPU through Metal or OpenCL); the reference's recommended single device 
 
 1. **Denoiser completion and parity** — produce the fixture on a GPU host and pass
    `Magi1BlockParityTest`; then whole-model parity of one forward pass (all 34 layers).
-2. **Sampling** — a sampler driving `ChunkDenoisingSchedule` with per-chunk times (the
-   `DiffusionSampler`/`SamplingStrategy` API carries one scalar `t`), Euler flow-matching
+2. **Sampling** — `DiffusionSampler`, which owns every sampling loop, generalized so that
+   `SamplingStrategy` and `DiffusionModel` carry a time per chunk (they carry one scalar `t`
+   today) and driven by `ChunkDenoisingSchedule`, not a separate MAGI-specific loop; Euler flow-matching
    steps, the key range of §3.4 as the lookback, a key/value cache of clean chunks, and the
    three-pass classifier-free guidance of §3.5.
 3. **Video autoencoder** — the ViT VAE of §3.1: patch embedding (`patchEmbedding3d` with

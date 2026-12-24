@@ -22,10 +22,10 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.SequenceAttentionFeatures;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.ml.audio.DiffusionTransformerFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 
-import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -69,14 +69,17 @@ import java.util.Map;
  * guidance, per-chunk captions (one caption is shared by the window), distillation's step-size
  * embedding, and batches of more than one video.</p>
  */
-public class Magi1Denoiser implements SequenceAttentionFeatures {
+public class Magi1Denoiser implements SequenceAttentionFeatures, DiffusionTransformerFeatures {
 	// Tracked follow-up: "Make Magi1Denoiser a DiffusionModel (generalize DiffusionModel for a per-chunk time vector)"
 
 	/** The configuration. */
 	private final Magi1Config config;
 
-	/** The weights, by their published names, in the shapes of {@link Magi1Config#checkpointShapes()}. */
-	private final Map<String, PackedCollection> weights;
+	/** The weights, by their published names. */
+	private final StateDictionary stateDict;
+
+	/** The shape each published weight is read in, from {@link Magi1Config#checkpointShapes()}. */
+	private final Map<String, TraversalPolicy> shapes;
 
 	/**
 	 * Creates the denoiser over the given weights, which carry the published checkpoint names.
@@ -89,17 +92,9 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 	 */
 	public Magi1Denoiser(Magi1Config config, StateDictionary stateDict) {
 		this.config = config;
-		this.weights = new HashMap<>();
-
-		for (Map.Entry<String, TraversalPolicy> entry : config.checkpointShapes().entrySet()) {
-			PackedCollection value = stateDict.require(entry.getKey());
-			if (value.getShape().getTotalSize() != entry.getValue().getTotalSize()) {
-				throw new IllegalArgumentException("Weight " + entry.getKey() + " has shape " + value.getShape()
-						+ " where the checkpoint layout has " + entry.getValue());
-			}
-
-			weights.put(entry.getKey(), value.reshape(entry.getValue()));
-		}
+		this.stateDict = stateDict;
+		this.shapes = config.checkpointShapes();
+		shapes.forEach(stateDict::require);
 	}
 
 	/**
@@ -116,25 +111,12 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 	 * @return the weight, in its checkpoint shape
 	 */
 	protected PackedCollection weight(String key) {
-		PackedCollection value = weights.get(key);
-		if (value == null) {
-			throw new IllegalArgumentException("No weight " + key);
+		TraversalPolicy shape = shapes.get(key);
+		if (shape == null) {
+			throw new IllegalArgumentException("No weight " + key + " in the checkpoint layout");
 		}
 
-		return value;
-	}
-
-	/**
-	 * Projects every row of {@code input} by a published linear weight, and bias when one is named.
-	 *
-	 * @param input   the rows, shape {@code (rows, in)}
-	 * @param weight  the published name of the {@code (out, in)} weight
-	 * @param bias    the published name of the bias, or {@code null}
-	 * @return the projection, shape {@code (rows, out)}
-	 */
-	protected CollectionProducer linear(CollectionProducer input, String weight, String bias) {
-		return c(denseOperator(input.getShape(), weight(weight), bias == null ? null : weight(bias))
-				.getResultant(input));
+		return stateDict.require(key, shape);
 	}
 
 	/**
@@ -167,20 +149,25 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 	 * {@code 1000 * t} — cosines then sines over {@code 128} frequencies
 	 * {@code 10000^(-i / 128)} — through a {@code SiLU} MLP.
 	 *
+	 * <p>The features are the framework's {@link #fourierFeatures(int, int, Producer, Producer)}
+	 * ({@code [cos(2 pi t f), sin(2 pi t f)]}) over the geometric ladder of
+	 * {@link #expoFourierFrequencies(int, double, double)} running from {@code 1000 / (2 pi)}
+	 * to {@code 1000 / (2 pi) * 10000^(-127 / 128)}, and the MLP is {@link #siluMlp}.</p>
+	 *
 	 * @param times the flow-matching time of each chunk (0 noise, 1 clean), shape {@code (chunks)}
 	 * @return the embeddings, shape {@code (chunks, conditionSize)}
 	 */
 	public CollectionProducer timestepEmbedding(CollectionProducer times) {
 		int chunks = times.getShape().getTotalSize();
-		int half = Magi1Config.FREQUENCY_EMBEDDING_SIZE / 2;
-		CollectionProducer frequencies = exp(integers(0, half)
-				.multiply(-Math.log(Magi1Config.TIMESTEP_MAX_PERIOD) / half))
-				.multiply(Magi1Config.TIMESTEP_RESCALE);
-		CollectionProducer arguments = matmul(times.reshape(shape(chunks, 1)), frequencies.reshape(shape(1, half)));
-		CollectionProducer features = concat(1, cos(arguments), sin(arguments));
+		int size = Magi1Config.FREQUENCY_EMBEDDING_SIZE;
+		int half = size / 2;
+		double first = Magi1Config.TIMESTEP_RESCALE / (2 * Math.PI);
+		double last = first * Math.pow(Magi1Config.TIMESTEP_MAX_PERIOD, -(half - 1.0) / half);
+		CollectionProducer features = fourierFeatures(chunks, size, times.reshape(shape(chunks, 1)),
+				expoFourierFrequencies(size, first, last));
 
-		CollectionProducer hidden = silu(linear(features, "t_embedder.mlp.0.weight", "t_embedder.mlp.0.bias"));
-		return linear(hidden, "t_embedder.mlp.2.weight", "t_embedder.mlp.2.bias");
+		return siluMlp(features, weight("t_embedder.mlp.0.weight"), weight("t_embedder.mlp.0.bias"),
+				weight("t_embedder.mlp.2.weight"), weight("t_embedder.mlp.2.bias"));
 	}
 
 	/**
@@ -198,8 +185,8 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 		int row = config.getCaptionLength() - (unconditional ? 1 : 2);
 		CollectionProducer nullCaption = cp(weight("y_embedder.null_caption_embedding"))
 				.subset(shape(1, config.getCaptionChannels()), row, 0);
-		CollectionProducer adaptive = linear(nullCaption, "y_embedder.y_proj_adaln.0.weight",
-				"y_embedder.y_proj_adaln.0.bias");
+		CollectionProducer adaptive = linear(nullCaption, weight("y_embedder.y_proj_adaln.0.weight"),
+				weight("y_embedder.y_proj_adaln.0.bias"));
 		return timestepEmbedding(times).add(adaptive.repeat(chunks).reshape(shape(chunks, config.getConditionSize())));
 	}
 
@@ -211,7 +198,8 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 	 * @return the caption tokens, shape {@code (captionTokens, hidden)}
 	 */
 	public CollectionProducer captionTokens(CollectionProducer caption) {
-		return silu(linear(caption, "y_embedder.y_proj_xattn.0.weight", "y_embedder.y_proj_xattn.0.bias"));
+		return silu(linear(caption, weight("y_embedder.y_proj_xattn.0.weight"),
+				weight("y_embedder.y_proj_xattn.0.bias")));
 	}
 
 	/**
@@ -276,8 +264,8 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 		TraversalPolicy concatenated = shape(count, 2 * width);
 		TraversalPolicy expanded = shape(count, config.getFfnHiddenSize());
 
-		CollectionProducer gates = tanh(linear(silu(condition), p + "ada_modulate_layer.proj.0.weight",
-				p + "ada_modulate_layer.proj.0.bias").multiply(1.0 / Magi1Config.GATE_SOFTCAP))
+		CollectionProducer gates = tanh(linear(silu(condition), weight(p + "ada_modulate_layer.proj.0.weight"),
+				weight(p + "ada_modulate_layer.proj.0.bias")).multiply(1.0 / Magi1Config.GATE_SOFTCAP))
 				.multiply(Magi1Config.GATE_SOFTCAP);
 		int chunks = condition.getShape().length(0);
 		CollectionProducer attentionGate = perToken(gates.subset(shape(chunks, width), 0, 0), count);
@@ -292,9 +280,10 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 
 		SequentialBlock mlp = new SequentialBlock(tokens);
 		mlp.add(layer("magiMlpIn", tokens, expanded,
-				input -> geluErf(linear(plainNorm(c(input), p + "mlp.layer_norm"), p + "mlp.linear_fc1.weight", null))));
+				input -> geluErf(linear(plainNorm(c(input), p + "mlp.layer_norm"),
+						weight(p + "mlp.linear_fc1.weight"), null))));
 		mlp.add(layer("magiMlpResidual", expanded, tokens,
-				input -> centredNorm(linear(c(input), p + "mlp.linear_fc2.weight", null).multiply(mlpGate),
+				input -> centredNorm(linear(c(input), weight(p + "mlp.linear_fc2.weight"), null).multiply(mlpGate),
 						p + "mlp_post_norm")));
 
 		SequentialBlock block = new SequentialBlock(tokens);
@@ -326,18 +315,18 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 		CollectionProducer normalized = plainNorm(tokens, p + "self_attention.linear_qkv.layer_norm");
 
 		CollectionProducer query = attentionHeads(centredNorm(perHead(linear(normalized,
-				p + "self_attention.linear_qkv.q.weight", null), heads), p + "self_attention.q_layernorm"));
+				weight(p + "self_attention.linear_qkv.q.weight"), null), heads), p + "self_attention.q_layernorm"));
 		CollectionProducer key = attentionHeads(centredNorm(perHead(linear(normalized,
-				p + "self_attention.linear_qkv.k.weight", null), groups), p + "self_attention.k_layernorm"));
+				weight(p + "self_attention.linear_qkv.k.weight"), null), groups), p + "self_attention.k_layernorm"));
 		CollectionProducer value = attentionHeads(perHead(linear(normalized,
-				p + "self_attention.linear_qkv.v.weight", null), groups));
+				weight(p + "self_attention.linear_qkv.v.weight"), null), groups));
 		CollectionProducer self = attentionRows(scaledDotProductAttention(applyRotaryPositionEmbedding(query, angles),
 				groupedQueryHeads(applyRotaryPositionEmbedding(key, angles), heads),
 				groupedQueryHeads(value, heads), selfMask));
 
 		CollectionProducer crossQuery = attentionHeads(centredNorm(perHead(linear(normalized,
-				p + "self_attention.linear_qkv.qx.weight", null), heads), p + "self_attention.q_layernorm_xattn"));
-		CollectionProducer crossKeyValue = linear(caption, p + "self_attention.linear_kv_xattn.weight", null)
+				weight(p + "self_attention.linear_qkv.qx.weight"), null), heads), p + "self_attention.q_layernorm_xattn"));
+		CollectionProducer crossKeyValue = linear(caption, weight(p + "self_attention.linear_kv_xattn.weight"), null)
 				.reshape(captionCount, groups, 2, config.getHeadDim());
 		TraversalPolicy half = shape(captionCount, groups, 1, config.getHeadDim());
 		CollectionProducer crossKey = attentionHeads(centredNorm(crossKeyValue.subset(half, 0, 0, 0, 0)
@@ -406,7 +395,7 @@ public class Magi1Denoiser implements SequenceAttentionFeatures {
 
 		block.add(layer("magiFinal", shape(count, width), shape(count, patchSize),
 				input -> linear(centredNorm(c(input), "videodit_blocks.final_layernorm"),
-						"final_linear.linear.weight", null)));
+						weight("final_linear.linear.weight"), null)));
 		block.reshape(1, count, patchSize);
 		block.add(patchUnembedding3d(1, config.getChannels(), grid, patch));
 		return block;

@@ -16,6 +16,9 @@
 
 package org.almostrealism.ml;
 
+import org.almostrealism.ml.audio.DistributionShift;
+import org.almostrealism.ml.audio.FluxDistributionShift;
+
 /**
  * The staggered noise schedule of chunk-wise autoregressive diffusion: a sequence (of video
  * frames, for example) is cut into chunks, and consecutive chunks are denoised concurrently at
@@ -90,6 +93,11 @@ public class ChunkDenoisingSchedule {
 	 * which runs from 0 (noise) to 1 (clean) and, for a shift above one, spends more steps near
 	 * the noisy end.
 	 *
+	 * <p>The warp is the {@link FluxDistributionShift} with {@code alpha = 1 / shift}:
+	 * {@code alpha * u / (1 + (alpha - 1) * u)} equals {@code u / (shift - (shift - 1) * u)}. Only
+	 * the squaring of the uniform grid and the clean-is-larger time direction are specific to
+	 * this schedule.</p>
+	 *
 	 * @param chunks the number of chunks generated
 	 * @param steps  the number of denoising steps every chunk passes through
 	 * @param window the greatest number of chunks denoised together, a divisor of {@code steps}
@@ -103,10 +111,11 @@ public class ChunkDenoisingSchedule {
 			throw new IllegalArgumentException("The resolution shift must be at least one, not " + shift);
 		}
 
+		DistributionShift warp = new FluxDistributionShift(1.0 / shift);
 		double[] times = new double[steps + 1];
 		for (int k = 0; k <= steps; k++) {
 			double u = Math.pow((double) k / steps, 2);
-			times[k] = u / (shift - (shift - 1.0) * u);
+			times[k] = warp.shift(u, 0);
 		}
 
 		return new ChunkDenoisingSchedule(chunks, steps, window, times);

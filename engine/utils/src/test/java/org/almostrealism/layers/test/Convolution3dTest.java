@@ -166,7 +166,7 @@ public class Convolution3dTest extends TestSuiteBase implements CompilationMeasu
 		int[] strides = { 1, 2, 2 };
 		int[] padding = { 1, 1, 1 };
 
-		Block conv = convolution3d(inputShape, filters, bias, strides, padding);
+		Block conv = convolution3d(inputShape, filters, bias, strides, padding, padding);
 		assertTrue("shape", shape(1, 3, 4, 3, 3).equalsIgnoreAxis(conv.getOutputShape()));
 
 		double[] expected = reference(input.toArray(), inputShape, filters.toArray(), filters.getShape(),
