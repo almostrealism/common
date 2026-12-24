@@ -63,6 +63,12 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
      forever while the controller is unreachable;
    - a `getWorkstreamUrl()` "controller URL" is added to the base `Job` interface;
    - peer status carries a `claims` flag.
+   After the audit, #1466 was reworked in answer to the owner's review (A3 "#1466 since
+   the audit"). `Job.getWorkstreamUrl()` is gone, and the HTTP claim moved into
+   `jobs/StartClaim`, called from `GitManagedJob`. The platform keeps a generic
+   `Job.claimStart(worker)` hook that the Node retries forever, the `claims` flag and the
+   re-offer filter. None of those names a controller, so the Step 0+1 barriers do not
+   catch them (B5 question 7).
    At the audit, twelve other open pull requests changed only controller or job code
    (A3). Three of those have since merged (#1445, #1444, #1452), and nine are still open
    (B4).
@@ -215,6 +221,8 @@ rewrites; name the class and method there instead. All paths are under
 The audit was not redone. This revision compared the audit commit `7a31d22205` with the
 master this branch last merged (`780e9597e0`, the merge of #1452) under `flowtree/`. Since
 the sandbox could not fetch, pull-request state was confirmed through the GitHub API.
+The branch has since merged `738b3ed7ec` (the merge of #1479); nothing under `flowtree/`
+differs between `780e9597e0` and it, so this section still holds there.
 - **The platform is unchanged.** No file under `node/`, `msg/`, `Server*.java`,
   `flowtree/api` or `flowtree/agents` changed, so every platform citation (A1, A2 P1-P7,
   A4, A6) still holds.
@@ -491,6 +499,12 @@ revision (A0), #1445, #1444 and #1452 had merged and every other row was still o
 opened later, is not a FlowTree pull request. #1515 is the companion CI change (B1); it
 changes nothing under `flowtree/`.
 
+A recheck for the fourteenth review pass (2026-12-24, after the merge of `738b3ed7ec`):
+#1516, #1517 and #1518, opened later, change nothing under `flowtree/`, and #1515 still
+changes nothing there. The head of #1466 **has** changed; see "#1466 since the audit"
+below. Only the 30 newest open pull requests could be listed, so the rows older than
+#1483 were not rechecked.
+
 ### #1466 in detail
 
 Head `ci/fleet-deploy-agent-runner`, base master: 11 commits, 54 files, +3932/−398.
@@ -535,6 +549,43 @@ does make sense". The thread is unresolved. Every Copilot review was "unable to 
 | `NodeJobQueue`, `NodePeers` (thread-safe queue and peer set); `Node.getLoad()` and least-load `findNodeForJob`; `Node.acceptJob` (an arriving job is placed by the group); `RelayDispatch`'s rule of offering the earliest job to a peer that can start it now and never pushing to a busy peer; `RelayHandOffs` acknowledgement and per-peer free-slot accounting; `NodeGroup.publishStatus()` on a timer and on start/stop (replacing the `Client`-singleton send, which fixes the P4 defect); local `NodeGroup.withdraw(taskId)`; `Server.getStatusMessage()` delegating to the group | **Platform-general, no controller in it — worth keeping**, once the controller wording and the claims flag are removed |
 | `api/JobDispatchHandler` withdraw and dispatch view; `JobStartDecisions.cancelIf`/withdraw; the 15-minute free-worker escalation; manager tools | **Controller-side**: fine in the controller module |
 | `JobCustody` additions (`offeredAt`, `claimed`, `isReofferable`, `appendTo(ObjectNode)`); `LostJobRecovery` re-offer; the claim endpoint and `JobStartDecisions.claimStart` | Controller-side in location. Re-offering is safe only because of the platform claim, so as built it stands or falls with the claim. If the claim moves into the job (B2 item M8), these can stay on the controller unchanged in meaning. `JobDispatchHandler` and `JobStatsStore` import `node.StartClaim` and must stop doing so. |
+
+### #1466 since the audit
+
+The description and table above are the audit's reading of the head as it was then. The
+head was reworked later. Read from `origin/ci/fleet-deploy-agent-runner` at the
+fourteenth review pass, it has 14 commits and changes 66 files, +4196/−491. The newest
+commit, "Let a job claim its own start instead of exposing a controller URL", answers the
+owner's review thread (the agent's reply in that thread describes it; the thread is still
+unresolved):
+- `Job.getWorkstreamUrl()` is removed from `ar-flowtreeapi`'s `Job`. In its place `Job`
+  has `default StartVerdict claimStart(String worker)`, which returns `GRANTED`, and the
+  new enum `io.flowtree.job.StartVerdict` (`GRANTED`, `REFUSED`, `RETRY`).
+- `StartClaim` moved from `node` to `jobs` and takes `(workstreamUrl, taskId, worker)`.
+  `GitManagedJob.claimStart` builds one from its own workstream URL; it is the only
+  override.
+- `Node.claimStart(Job)` now calls `j.claimStart(worker)` and sleeps
+  `Node.START_CLAIM_RETRY_MILLIS` (15 s) on every `RETRY`, with no limit, holding the
+  worker's slot. Its javadoc still says "The controller grants a repeated claim".
+- `JobDispatchHandler` and `controller/JobStartDecisions` import `jobs.StartClaim`
+  (no longer `JobStatsStore`).
+
+What this changes in the classification table:
+- **Gone from the platform:** `node/StartClaim.java`, its `HttpURLConnection` and
+  `/api/jobs/…/claim` path, and `Job.getWorkstreamUrl()`. The claim's HTTP call is now job
+  code calling the controller, which the rule allows.
+- **Still in the platform:** the `Job.claimStart` hook and `StartVerdict`; the unbounded
+  retry loop in `Node`; `NodeStatusReport.CLAIMS_KEY`/`claimsStarts`, whose javadoc says
+  the peer "claims each start from the controller"; the re-offer filter in
+  `RelayDispatch` (still `reoffer && !status.isClaimingStarts()`); `JobCustody`'s new
+  fields in `node`; the "Start claims" section of `node-relay.md`, which still describes
+  `POST /api/jobs/{jobId}/claim`. `NodeStartClaimTest`, in the `node` test package,
+  imports `jobs.StartClaim` and runs a NanoHTTPD stub controller.
+- Apart from `JobCustody`, which move (a) takes out of `node`, none of the remaining
+  main-source platform pieces names a controller in code (only in javadoc), so the Step
+  0+1 reference check would pass them (B1 "What the barriers protect against"). Whether the
+  generic hook may stay is B5 question 7. Move (a) still conflicts: `node/JobCustody.java`
+  is edited.
 
 ## A4. Does the platform work without a controller today?
 
@@ -982,8 +1033,10 @@ Protected:
   any new artifact added to the ban.
 - A platform class gaining a reference to a job or controller class, an HTTP client, a
   controller path, port or environment name, or a field or method named for a
-  controller or workstream. This covers the shapes of #1466 (`StartClaim`'s
-  `HttpURLConnection` and `/api/jobs/…/claim` route, and `Job.getWorkstreamUrl()`).
+  controller or workstream. This covers the shapes #1466 had at the audit (`StartClaim`'s
+  `HttpURLConnection` and `/api/jobs/…/claim` route in `node`, and
+  `Job.getWorkstreamUrl()`). #1466's rework has since removed those from the platform
+  itself; what it keeps there (A3 "#1466 since the audit") is the kind listed next.
 - A job class gaining a reference to a controller package.
 
 Not protected until the later steps:
@@ -992,9 +1045,10 @@ Not protected until the later steps:
   the module keeps growing until steps 2 and 3 move it out.
 - **Controller-shaped data and behaviour written in platform terms.** Examples are a
   peer-status field that only the controller reads (like `NodeStatusReport`'s held ids,
-  P4) or a `claims` boolean. Nothing in it names a controller. Only review (B3 item 5)
-  and the owner as code owner (B3 item 7) catch it, until B5 questions 3 and 4 decide
-  what peer status may carry.
+  P4), a `claims` boolean, or a generic `Job` hook whose only non-default answer comes
+  from the controller (#1466's `Job.claimStart`). Nothing in it names a controller. Only
+  review (B3 item 5) and the owner as code owner (B3 item 7) catch it, until B5 questions
+  3, 4 and 7 decide what peer status and the `Job` interface may carry.
 - **The client tools** (`cli`, `ui`, `test/SubmitJobMain`, `CodingAgentClient`,
   `Manager`), until step 3.
 - **The runtime's existing dependencies on `ar-flowtree-agents` and
@@ -1350,7 +1404,7 @@ acting.
 
 | PR | FlowTree main files it changes | At Step 0+1 | At step 2 | At step 3 |
 |---|---|---|---|---|
-| #1466 | `Job.java`, `Server`, `msg/*`, `node/*` (incl. `JobCustody`, new `StartClaim`, `RelayDispatch`, `NodeJobQueue`, `NodePeers`), `api/*`, `controller/*`, `jobs/GitManagedJob`, `McpConfigBuilder` | Conflicts with move (a): it edits `node/JobCustody.java`. After the barriers merge, its `StartClaim`, `claims` flag and `Job.getWorkstreamUrl()` fail `PlatformIndependenceTest` by design. B4: close and rework. | Its controller files move. | Its job edits move. |
+| #1466 | `Job.java`, new `job/StartVerdict`, `Server`, `msg/*`, `node/*` (incl. `JobCustody`, `RelayDispatch`, `NodeJobQueue`, `NodePeers`), `api/*`, `controller/*`, `jobs/GitManagedJob`, new `jobs/StartClaim`, `McpConfigBuilder` | Conflicts with move (a): it edits `node/JobCustody.java`. At the audit its `node/StartClaim` and `Job.getWorkstreamUrl()` would have failed `PlatformIndependenceTest` by design; the reworked head has neither (A3 "#1466 since the audit"), and its `claims` flag and `Job.claimStart` hook are not caught by any check, only by review. B4: close and rework, subject to B5 question 7. | Its controller files move. | Its job edits move. |
 | #1503 | `controller/QueueWaitStats`, `WindowStatsAggregator` | None | Both files move; rebase follows the rename | None |
 | #1488 | `github/ReviewThread`, `jobs/BranchPullRequests` | Conflicts with move (d): `ReviewThread` moves to `io.flowtree.jobs`, and `BranchPullRequests`' import changes | None | `BranchPullRequests` moves |
 | #1484 | `api/*`, `github/PullRequest` and four other `github` classes, `workstream/*`, `tracker/TaskCloseOutReconciler`, `controller/RemediationOutcomeReporter`, `jobs/PullRequestDetector` | Conflicts with move (d): `PullRequest` moves, and `PullRequestDetector`'s import changes | The controller files move | `PullRequestDetector` moves |
@@ -1374,7 +1428,7 @@ Items from A2 (P*) and A5, in order:
 | M5 | Platform worker-process protocol leaves the job package (B1 step 1c). | Medium: two launch scripts run `io.flowtree.jobs.CodingAgentJobWorker` by name, so both must change in step: the agent worker image's entrypoint (`flowtree/runtime/agent/entrypoint.sh`) and the account-worker launcher (`flowtree/runtime/agent/host/account-worker.sh`, `run`). Their comments, and those in `agent/Dockerfile`, `agent/docker-compose.yml` and `rebuild.sh`, name the class too. |
 | M6 | `FLOWTREE_ROOT_HOST` (P1) stays the platform's root-peer setting, documented as "a peer this Server keeps connected", never as "the controller". Jobs stop reading it to find the controller's HTTP host and use the URL they carry (`workstreamUrl`) or a job-specific variable (B5 question 5). Tests stay offline by default. | Medium: the `0.0.0.0` placeholder substitution in `WorkspaceResolver` and `ManagedToolsDownloader` exists because jobs carry a controller-relative URL. A job-specific variable must be set on every worker host before the jobs stop reading the old one. |
 | M7 | Reword P6/P7 comments and javadoc in platform terms. | None. |
-| M8 | **Start claim, if the owner wants re-offers:** a first step in `CodingAgentJob.run` (or a `GitManagedJob` hook), with the controller endpoint and `JobStartDecisions` from #1466 on the controller side. The Node, `Job` interface and peer status learn nothing. | Medium: a job refused at start must end cleanly as a no-op and report that it did so. The policy when the controller is unreachable must be decided (B5 question 6). |
+| M8 | **Start claim, if the owner wants re-offers:** a first step in `CodingAgentJob.run` (or a `GitManagedJob` hook), with the controller endpoint and `JobStartDecisions` from #1466 on the controller side. The Node, `Job` interface and peer status learn nothing. #1466's rework took the other route: a `Job.claimStart` hook the Node calls, overridden by `GitManagedJob` (A3 "#1466 since the audit"); which one is wanted is B5 question 7. | Medium: a job refused at start must end cleanly as a no-op and report that it did so. The policy when the controller is unreachable must be decided (B5 question 6). |
 | M9 | Platform A6 fixes 1-6, salvaged from #1466 where noted, each with tests in the no-controller suite. | Medium to high: relay behaviour changes for every consumer. Land behind the existing fallback (no reports ⇒ today's behaviour) and measure with the A4 scenario 2 harness turned into a test. |
 | M10 | `DockerNode`'s mounts become Node configuration: the per-job writable directory (today always `/agent-transcripts`, rooted at `TRANSCRIPT_DIR_HOST`) and the read-only key directory (today `SSH_KEY_DIR` mounted at `/home/agent/.ssh`). The fleet's host configuration sets today's values. Its javadoc describes "an image whose entrypoint runs the platform worker" instead of "the agent image". | Medium, like M4: a host whose configuration is not updated would start containers without the transcript mount, and the agent image's entrypoint guard would still pass, because it allows that one writable mount but does not require it (`agent/entrypoint.sh:67-72`). Mitigate in the same way as M4: change the fleet host configuration in the same pull request and log each Node's mounts at startup. |
 
@@ -1523,7 +1577,7 @@ where it runs:
    that override.
 
    The `CodePolicyViolationDetector` family is locked on every branch; a FlowTree rule
-   there is the owner's choice (B5 question 7).
+   there is the owner's choice (B5 question 8).
 3. **A no-controller end-to-end suite** in `ar-flowtree-runtime`'s tests. With the split
    done, the controller module cannot be on that class path, and the suite asserts it
    (`Class.forName("io.flowtree.controller.FlowTreeController")` must fail). The suite:
@@ -1599,7 +1653,7 @@ chooses; no step waits for any of them (Owner decision 3).
 
 | PR | State | Recommendation | Reason |
 |---|---|---|---|
-| #1466 Dispatch waiting jobs first-come… | Open | **Close, and rework as three pull requests.** (1) Platform: `NodeJobQueue`, `NodePeers`, least-load placement, `acceptJob`, `RelayDispatch` without the claims filter, `RelayHandOffs` acknowledgement and slots, `NodeGroup.publishStatus` without `claims`, local `withdraw`. Delivered as step 4's M9, with B3's no-controller suite. (2) Job: the start claim inside `CodingAgentJob` (M8), if the owner wants re-offers (B5 question 6). (3) Controller: claim/withdraw endpoints, dispatch view, re-offer, free-worker escalation, `JobStartDecisions`, in `ar-flowtree-controller`. Drop `StartClaim`, `Job.getWorkstreamUrl()`, the `claims` field, `NodeStartClaimTest` and the start-claim section of `node-relay.md`. | It makes the platform depend on the controller (A3), and the owner's review rejects `Job.getWorkstreamUrl()`. If it stays open, it conflicts with Step 0+1 move (a), and once the barriers merge its platform pieces fail them by design. More than half of it is platform-general and valuable (A6). |
+| #1466 Dispatch waiting jobs first-come… | Open | **Close, and rework as three pull requests.** (1) Platform: `NodeJobQueue`, `NodePeers`, least-load placement, `acceptJob`, `RelayDispatch` without the claims filter, `RelayHandOffs` acknowledgement and slots, `NodeGroup.publishStatus` without `claims`, local `withdraw`. Delivered as step 4's M9, with B3's no-controller suite. (2) Job: the start claim inside `CodingAgentJob` (M8), if the owner wants re-offers (B5 question 6). (3) Controller: claim/withdraw endpoints, dispatch view, re-offer, free-worker escalation, `JobStartDecisions`, in `ar-flowtree-controller`. Drop from the platform the `claims` field, the re-offer filter, `NodeStartClaimTest` and the start-claim section of `node-relay.md`; `jobs/StartClaim` goes with part (2). Whether `Job.claimStart`/`StartVerdict` and `Node`'s retry loop are dropped too, or kept as part (2)'s platform hook with a bounded retry, is B5 question 7. | At the audit it made the platform depend on the controller (A3), and the owner's review rejected `Job.getWorkstreamUrl()`. The rework since then (A3 "#1466 since the audit") removed that method and moved the HTTP claim into job code, but left the claim's hook, retry loop, `claims` flag and re-offer filter in the platform. If it stays open, it conflicts with Step 0+1 move (a). Its reworked platform pieces would pass the barriers, so only review stops them merging as they are. More than half of it is platform-general and valuable (A6). |
 | #1503, #1478, #1457, #1456, #1437 | Open | **Keep; merge whenever ready.** | Controller-only. #1478, #1457, #1456 and #1437 have import conflicts with Step 0+1 move (b), and all five move whole at step 2. |
 | #1484 | Open | **Keep; merge whenever ready.** | Controller plus a job-side change (`PullRequestDetector`). It also edits `github/PullRequest`, which Step 0+1 move (d) relocates, so whichever merges second rebases onto the move. |
 | #1488 | Open | **Keep; merge whenever ready.** | It edits `github/ReviewThread`, which Step 0+1 move (d) relocates. |
@@ -1715,10 +1769,29 @@ given for each.
    (M8, and part (2) of the #1466 rework)? If yes, the exactly-once start is a claim made
    by `CodingAgentJob`. When the controller cannot be reached at start, should the job
    proceed or end?
+7. *(New; raised by #1466's rework, A3 "#1466 since the audit".)* Is a generic
+   start-claim hook acceptable in the platform? #1466 now adds `Job.claimStart(String
+   worker)` and the `StartVerdict` enum to `ar-flowtreeapi`, and `Node` loops on
+   `StartVerdict.RETRY` every 15 s with no limit while the worker holds its slot. Nothing
+   in that names a controller, and `Job.claimStart` grants by default. M8 as written
+   keeps the claim inside the job's own `run` instead, so that "the Node, `Job` interface
+   and peer status learn nothing".
+   - For the hook: a dispatcher that can offer a job twice is not specific to the
+     controller, and a hook that the Node calls lets the worker drop a refused job
+     without running any of it.
+   - Against it: every consumer's Node now asks the job before running it, and the only
+     override is `GitManagedJob.claimStart` (inherited by `CodingAgentJob` and
+     `ShellCommandJob`), which asks the controller. A job that answers `RETRY` forever blocks
+     a worker slot forever, with no limit in the platform. The `claims` peer-status flag
+     and `RelayDispatch`'s re-offer filter exist only for that implementation.
+   - If the hook is kept, the plan's M8 and B4 #1466 row change: part (2) of the
+     rework keeps `Job.claimStart` and `StartVerdict`, the Node's retry needs a bound
+     or a configured policy, and `claims` becomes a general peer-status field to be
+     decided with question 3. If not, M8 stands and the hook is dropped with the rest.
 
 **Blocking no step:**
 
-7. *(First draft 7.)* Should a FlowTree platform-independence rule be added to the locked
+8. *(First draft 7.)* Should a FlowTree platform-independence rule be added to the locked
    `CodePolicyViolationDetector` family as well? It would come on top of the Enforcer
    rule, the reference test and the Checkstyle `ImportControl` proposed in B3.
 
