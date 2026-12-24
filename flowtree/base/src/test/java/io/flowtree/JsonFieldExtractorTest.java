@@ -677,4 +677,19 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 		JsonFieldExtractor.ifBooleanPresent(body, "missing", applied::add);
 		Assert.assertEquals(List.of(true, false), applied);
 	}
+
+	/**
+	 * {@link JsonFieldExtractor#ifBooleanPresent} takes the value from the top-level field, so a
+	 * same-named key nested earlier in the body cannot override it, and a nested key alone does
+	 * not count as present. A present non-boolean value is applied as {@code false}.
+	 */
+	@Test(timeout = 10000)
+	public void ifBooleanPresentReadsTopLevelValue() {
+		List<Boolean> applied = new ArrayList<>();
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true},\"x\":false}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":false},\"x\":true}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true}}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"x\":\"true\"}", "x", applied::add);
+		Assert.assertEquals(List.of(false, true, false), applied);
+	}
 }

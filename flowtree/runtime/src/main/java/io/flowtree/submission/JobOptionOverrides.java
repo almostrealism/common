@@ -33,8 +33,7 @@ import io.flowtree.jobs.JobDeliverable;
  * every phase toggle) is applied whenever the field is present, so its presence
  * marks the override; a count that only raises a default
  * ({@code maxDeduplicationPasses}, {@code maxReviewPasses}) is applied only
- * when positive. The phase and session toggles are read by
- * {@link PhaseSwitchOverrides}. Resource caps that are clamped to the workstream's limits are
+ * when positive. Resource caps that are clamped to the workstream's limits are
  * {@link ResourceLimitOverrides}; the phase configuration is resolved by
  * {@link SubmissionConfigResolver}.</p>
  *
@@ -115,13 +114,22 @@ public final class JobOptionOverrides {
         int maxDeduplicationPasses = JsonFieldExtractor.extractInt(body, "maxDeduplicationPasses");
         if (maxDeduplicationPasses > 0) factory.setMaxDeduplicationPasses(maxDeduplicationPasses);
 
-        new PhaseSwitchOverrides(body).applyTo(factory);
+        JsonFieldExtractor.ifBooleanPresent(body, "enforceOrganizationalPlacement",
+                factory::setEnforceOrganizationalPlacement);
+        JsonFieldExtractor.ifBooleanPresent(body, "objectOrientedReviewEnabled",
+                factory::setObjectOrientedReviewEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "hpcDesignReviewEnabled", factory::setHpcDesignReviewEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "retrospectiveEnabled", factory::setRetrospectiveEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "falsificationEnabled", factory::setFalsificationEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "collaborative", factory::setCollaborative);
 
+        JsonFieldExtractor.ifBooleanPresent(body, "useTmux", factory::setUseTmux);
         if (JsonFieldExtractor.hasField(body, "maxWallClockHours"))
             factory.setMaxWallClockHours(JsonFieldExtractor.extractInt(body, "maxWallClockHours"));
         JsonFieldExtractor.ifBooleanPresent(body, "sensitiveFileProtectionEnabled",
                 factory::setSensitiveFileProtectionEnabled);
 
+        JsonFieldExtractor.ifBooleanPresent(body, "reviewEnabled", factory::setReviewEnabled);
         int maxReviewPasses = JsonFieldExtractor.extractInt(body, "maxReviewPasses");
         if (maxReviewPasses > 0) factory.setMaxReviewPasses(maxReviewPasses);
     }
