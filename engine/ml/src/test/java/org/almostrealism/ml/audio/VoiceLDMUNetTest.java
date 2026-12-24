@@ -29,6 +29,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -50,6 +51,8 @@ import java.util.concurrent.locks.LockSupport;
  *       configuration implies, and the key mapping reads every one and rejects a mismatch</li>
  *   <li>the map has the expected shape after every level and every skip connection</li>
  *   <li>each condition reaches the output, and changing neither changes nothing</li>
+ *   <li>a description embedding summed with the timestep embedding, rather than concatenated,
+ *       adds exactly its projection</li>
  *   <li>dual classifier-free guidance equals a hand-computed combination of the four network
  *       predictions, and drives {@link DiffusionSampler}</li>
  * </ul>
@@ -85,11 +88,19 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 	 * @return the configuration
 	 */
 	static LatentDiffusionUNetConfig smallConfig() {
+		return unconditionedConfig().withClassEmbedding(CLASS_DIM, true);
+	}
+
+	/**
+	 * The topology of {@link #smallConfig()} without the description embedding.
+	 *
+	 * @return the configuration
+	 */
+	static LatentDiffusionUNetConfig unconditionedConfig() {
 		int c = 8;
 		return new LatentDiffusionUNetConfig(4, 4, new int[] { c, 2 * c, 3 * c, 5 * c },
 				new boolean[] { false, true, true, true }, new int[] { 2, 2, 2, 2 }, 2,
-				4, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 16, 8, true, 0.0, 1000)
-				.withClassEmbedding(CLASS_DIM, true);
+				4, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 16, 8, true, 0.0, 1000);
 	}
 
 	/**
@@ -228,6 +239,59 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 					() -> unet.forward(x, t, content, null));
 		} finally {
 			unet.destroy();
+		}
+	}
+
+	/**
+	 * A description embedding added to the timestep embedding, rather than concatenated with it,
+	 * keeps the width every residual block reads. Its projection reaches the output, and a
+	 * projection of all zeros adds nothing: the network then predicts exactly what the same
+	 * network without class conditioning predicts, whatever the description.
+	 */
+	@Test(timeout = 900000)
+	public void summedDescriptionEmbeddingAddsToTheTimestepEmbedding() {
+		LatentDiffusionUNetConfig summed = unconditionedConfig().withClassEmbedding(CLASS_DIM, false);
+		Assert.assertEquals(summed.getTimeEmbedDim(), summed.getBlocksTimeEmbedDim());
+
+		Random random = new Random(11);
+		PackedCollection x = new PackedCollection(shape(1, 4, 16, 8)).randnFill(random);
+		PackedCollection t = pack(0.6).reshape(shape(1, 1));
+		PackedCollection content = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(random);
+		PackedCollection description = new PackedCollection(shape(1, CLASS_DIM)).randnFill(random);
+		PackedCollection otherDescription = new PackedCollection(shape(1, CLASS_DIM)).randnFill(random);
+
+		LatentDiffusionUNet conditioned = new LatentDiffusionUNet(summed,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(summed, true).weights(WEIGHT_SEED)));
+		try {
+			conditioned.compile(null);
+			double[] reference = conditioned.forward(x, t, content, description).toArray();
+			for (double v : reference) Assert.assertTrue("output must be finite", Double.isFinite(v));
+			LatentDiffusionUNetTest.assertChanged("a different description", reference,
+					conditioned.forward(x, t, content, otherDescription).toArray());
+		} finally {
+			conditioned.destroy();
+		}
+
+		Map<String, PackedCollection> silent = new LatentDiffusionUNetWeightFixture(summed, true).weights(WEIGHT_SEED);
+		Map<String, PackedCollection> plain = new HashMap<>();
+		silent.forEach((key, weight) -> {
+			if (!key.startsWith("class_embedding.")) plain.put(key, weight.clone());
+		});
+		silent.replace("class_embedding.weight", new PackedCollection(shape(summed.getTimeEmbedDim(), CLASS_DIM)))
+				.destroy();
+		silent.replace("class_embedding.bias", new PackedCollection(shape(summed.getTimeEmbedDim()))).destroy();
+
+		LatentDiffusionUNet zeroProjection = new LatentDiffusionUNet(summed, new StateDictionary(silent));
+		LatentDiffusionUNet unconditioned = new LatentDiffusionUNet(unconditionedConfig(), new StateDictionary(plain));
+		try {
+			double[] expected = unconditioned.forward(x, t, content, null).toArray();
+			Assert.assertArrayEquals("a zero class embedding must add nothing", expected,
+					zeroProjection.forward(x, t, content, description).toArray(), 1e-6);
+			Assert.assertArrayEquals("a zero class embedding must add nothing", expected,
+					zeroProjection.forward(x, t, content, otherDescription).toArray(), 1e-6);
+		} finally {
+			zeroProjection.destroy();
+			unconditioned.destroy();
 		}
 	}
 

@@ -31,9 +31,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * The conditional U-Net of a latent diffusion model, assembled for inference from a checkpoint in the
@@ -100,9 +98,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	/** The weights, or {@code null} to allocate empty ones. */
 	private final StateDictionary stateDictionary;
 
-	/** The weights of {@link #stateDictionary} the network has not read yet. */
-	private final Set<String> unusedWeights;
-
 	/** The collections this model allocated and releases on {@link #destroy()}. */
 	private final List<PackedCollection> allocated;
 
@@ -168,13 +163,9 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		this.config = config;
 		this.contextMask = contextMask;
 		this.stateDictionary = stateDictionary;
-		this.unusedWeights = new HashSet<>();
 		this.allocated = new ArrayList<>();
 		this.skipShapes = new ArrayList<>();
 		this.levelShapes = new ArrayList<>();
-		if (stateDictionary != null) {
-			unusedWeights.addAll(stateDictionary.keySet());
-		}
 	}
 
 	/**
@@ -537,21 +528,19 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 			return buffer(expected);
 		}
 
-		PackedCollection weight = stateDictionary.require(key, expected);
-		unusedWeights.remove(key);
-		return weight;
+		return stateDictionary.require(key, expected);
 	}
 
 	/**
 	 * Checks that the network read every weight of the dictionary.
 	 *
 	 * @throws IllegalArgumentException naming a weight the network did not use
+	 * @see StateDictionary#requireAllRead(String)
 	 */
 	protected void validateWeights() {
-		unusedWeights.stream().sorted().findFirst().ifPresent(key -> {
-			throw new IllegalArgumentException(unusedWeights.size()
-					+ " weights were not used by the U-Net, such as " + key);
-		});
+		if (stateDictionary != null) {
+			stateDictionary.requireAllRead("the U-Net");
+		}
 	}
 
 	@Override

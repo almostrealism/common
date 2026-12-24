@@ -47,10 +47,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -111,6 +113,19 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private final boolean owning;
 
 	/**
+	 * The names of the weights read from this dictionary with {@link #get} or {@link #require},
+	 * directly or through a {@link #group} or {@link #overlay} of it, which {@link #requireAllRead}
+	 * compares against the names it holds.
+	 */
+	private final Set<String> readKeys;
+
+	/**
+	 * Records a read of one of this view's weights, by the name it has in the dictionary the view
+	 * was taken from; {@code null} for a dictionary that is not a view of another.
+	 */
+	private final Consumer<String> sourceReads;
+
+	/**
 	 * Create a {@link StateDictionary} by loading weights from the specified directory.
 	 *
 	 * @param weightsDirectory Directory containing protobuf weight files
@@ -119,6 +134,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(String weightsDirectory) throws IOException {
 		super(weightsDirectory);
 		this.owning = true;
+		this.readKeys = new HashSet<>();
+		this.sourceReads = null;
 		init();
 	}
 
@@ -131,6 +148,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(AssetGroupInfo assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.readKeys = new HashSet<>();
+		this.sourceReads = null;
 		init();
 	}
 
@@ -143,6 +162,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(List<Asset> assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.readKeys = new HashSet<>();
+		this.sourceReads = null;
 		init();
 	}
 
@@ -153,7 +174,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), true);
+		this(weights, new HashMap<>(), true, null);
 	}
 
 	/**
@@ -164,12 +185,17 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights         Map of weight names to PackedCollections
 	 * @param sourceEncodings the integer source encoding of each entry that has one
 	 * @param owning          whether this dictionary owns the tensors' native memory
+	 * @param sourceReads     records a read in the dictionary this one is a view of, by the name
+	 *                        the weight has there, or {@code null} when it is not a view
 	 */
 	private StateDictionary(Map<String, PackedCollection> weights,
-							Map<String, NumberSystem> sourceEncodings, boolean owning) {
+							Map<String, NumberSystem> sourceEncodings, boolean owning,
+							Consumer<String> sourceReads) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
 		this.owning = owning;
+		this.readKeys = new HashSet<>();
+		this.sourceReads = sourceReads;
 	}
 
 	/**
@@ -389,7 +415,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection get(String key) {
-		return weights.get(key);
+		PackedCollection weight = weights.get(key);
+		if (weight != null) recordRead(key);
+		return weight;
 	}
 
 	/**
@@ -404,6 +432,20 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection require(String key) {
+		PackedCollection weight = lookup(key);
+		recordRead(key);
+		return weight;
+	}
+
+	/**
+	 * Get a weight by key without recording it as read, failing when the dictionary has none by
+	 * that name; the failure names the keys closest to the requested one.
+	 *
+	 * @param key Weight key
+	 * @return PackedCollection containing the weight data
+	 * @throws IllegalArgumentException if there is no weight named {@code key}
+	 */
+	private PackedCollection lookup(String key) {
 		PackedCollection weight = weights.get(key);
 		if (weight != null) return weight;
 
@@ -451,7 +493,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 				if (encoding != null) memberEncodings.put(member, encoding);
 			}
 		});
-		return new StateDictionary(members, memberEncodings, false);
+		return new StateDictionary(members, memberEncodings, false, member -> recordRead(prefix + member));
 	}
 
 	/**
@@ -480,7 +522,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary overlay(StateDictionary replacements) {
 		for (String key : replacements.keySet()) {
-			TraversalPolicy shape = require(key).getShape();
+			TraversalPolicy shape = lookup(key).getShape();
 			TraversalPolicy replacement = replacements.get(key).getShape();
 			if (!replacement.equalsIgnoreAxis(shape)) {
 				throw new IllegalArgumentException("Cannot replace " + key + " of shape " + shape
@@ -493,7 +535,45 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, false);
+		return new StateDictionary(overlaid, encodings, false, this::recordRead);
+	}
+
+	/**
+	 * Records that the weight named {@code key} was read, in this dictionary and in every
+	 * dictionary it is a view of.
+	 *
+	 * @param key the weight's name in this dictionary
+	 */
+	private void recordRead(String key) {
+		readKeys.add(key);
+		if (sourceReads != null) sourceReads.accept(key);
+	}
+
+	/**
+	 * Returns the names of the weights no one has read from this dictionary, directly or through a
+	 * {@link #group} or {@link #overlay} of it, with {@link #get} or {@link #require}.
+	 *
+	 * @return the unread names, in alphabetical order
+	 */
+	public List<String> unreadKeys() {
+		return weights.keySet().stream().filter(key -> !readKeys.contains(key)).sorted()
+				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Checks that every weight of this dictionary was read, so that a model built from it can
+	 * reject a checkpoint holding a tensor its architecture does not use (a sign of a misread
+	 * configuration or of a checkpoint of another architecture).
+	 *
+	 * @param reader the name of what was built from the dictionary, for the failure message
+	 * @throws IllegalArgumentException naming the number of unread weights and the first of them
+	 */
+	public void requireAllRead(String reader) {
+		List<String> unread = unreadKeys();
+		if (!unread.isEmpty()) {
+			throw new IllegalArgumentException(unread.size() + " weights were not used by "
+					+ reader + ", such as " + unread.get(0));
+		}
 	}
 
 	/**
