@@ -180,6 +180,34 @@ public class QueueWaitStatsTest extends TestSuiteBase {
         }
     }
 
+    /**
+     * A job starting exactly at a window boundary is counted in the window that
+     * ends there and not in the one that starts there, whether its submission
+     * is recorded (a still-waiting wait up to the end) or not (an unknown wait).
+     */
+    @Test(timeout = 60000)
+    public void startAtBoundaryCountsInEndingWindowWithOrWithoutSubmission() throws Exception {
+        JobStatsStore store = newStore();
+        try {
+            submit(store, "known", "ws-1", T0.minus(hours(1)));
+            store.recordJobStarted("known", "ws-1", "known", T0);
+            store.recordJobStarted("nosub", "ws-1", "nosub", T0);
+            QueueWaitStats before = queueWait(store, T0.minus(hours(2)), T0, "ws-1");
+            QueueWaitStats after = queueWait(store, T0, TO, "ws-1");
+
+            assertEquals("known is still waiting at the end", 1, before.stillWaiting());
+            assertEquals(Long.valueOf(hours(1).toMillis()), before.maxMs());
+            assertEquals("nosub ends its wait at the end", 1, before.unknown());
+            assertEquals("partial:1/2", before.coverage());
+
+            assertEquals(0, after.count());
+            assertEquals(0, after.unknown());
+            assertEquals("full", after.coverage());
+        } finally {
+            store.close();
+        }
+    }
+
     /** A window ending in the future measures open waits up to now, not to the window end. */
     @Test(timeout = 60000)
     public void openWaitInFutureWindowIsMeasuredToNow() throws Exception {

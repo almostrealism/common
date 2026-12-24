@@ -50,8 +50,11 @@ import java.util.List;
  * started.</p>
  *
  * <p><b>Unknown waits.</b> A job that finished with no recorded start, and a
- * job that started in the window with no recorded submission, have no
- * measurable wait. They are counted in {@link #unknown()} and excluded from every
+ * job that started with no recorded submission, have no measurable wait. Such
+ * a wait ends at the finish or start, so it is counted when that instant falls
+ * after the window start and no later than the window end: the same boundary a
+ * known wait ending at its start obeys, which places a job starting exactly at
+ * a boundary in the window that ends there. They are counted in {@link #unknown()} and excluded from every
  * figure, and {@link #coverage()} says how many waits are known; an unknown
  * wait is never counted as zero. When the job-timing table cannot be read at
  * all, {@link #isAvailable()} is {@code false} and every figure is unknown.</p>
@@ -163,6 +166,7 @@ public class QueueWaitStats {
             return;
         }
         if (startedAt == null && completedAt != null && !"CANCELLED".equals(status)) {
+            // TODO(review): class javadoc's (from, to] rule for unknown waits omits this case.
             // Finished after the window end with no recorded start: whether it had started is unknown.
             unknown++;
             return;
