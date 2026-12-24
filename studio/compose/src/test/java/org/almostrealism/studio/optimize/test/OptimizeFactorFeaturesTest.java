@@ -210,6 +210,21 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 	}
 
 	/**
+	 * {@code durationAdjustment} must decode what {@code factorForRepeat} encodes: before the
+	 * speed-up offset the multiplier is the encoded number of beats, for rates other than one.
+	 */
+	@Test(timeout = 120000)
+	public void durationAdjustmentDecodesRepeatFactor() {
+		Producer<PackedCollection> interval = c(4.0);
+		Producer<PackedCollection> offset = c(10.0);
+
+		Assert.assertEquals(8.0, eval(durationAdjustment(factorForRepeat(c(8.0)),
+				interval, offset, c(0.0))), 1.0e-4);
+		Assert.assertEquals(0.25, eval(durationAdjustment(factorForRepeat(c(0.25)),
+				interval, offset, c(0.0))), 1.0e-6);
+	}
+
+	/**
 	 * {@code adjustment} holds the initial value before the offset, then follows the
 	 * polynomial curve, clamped to the supplied range. With unit polynomial parameters
 	 * the value one sample past the offset is {@code initial + 1}; ten samples past the

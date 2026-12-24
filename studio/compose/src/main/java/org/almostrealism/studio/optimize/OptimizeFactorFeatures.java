@@ -57,6 +57,16 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	int POLYCYCLIC_CHROMOSOME_SIZE = 6;
 
 	/**
+	 * Number of doublings of the repeat rate spanned by the unit range of a repeat factor:
+	 * {@link #factorForRepeat(Producer)} divides {@code log2(beats)} by it and
+	 * {@link #durationAdjustment(Producer, Producer, Producer, Producer)} multiplies by it.
+	 */
+	double REPEAT_FACTOR_OCTAVES = 16.0;
+
+	/** Repeat factor value that encodes a repeat rate of one beat. */
+	double REPEAT_FACTOR_CENTER = 0.5;
+
+	/**
 	 * Initializes adjustment envelope genes for the given number of channels on the
 	 * supplied chromosome. Each gene encodes a time-polynomial envelope with delay,
 	 * wavelength, exponent, scale, and offset parameters.
@@ -183,15 +193,15 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 
 	/**
 	 * Returns the unit-range gene factor values that encode each of the given numbers of beats
-	 * as a repeat rate, {@code log2(beats) / 16 + 0.5}.
+	 * as a repeat rate, {@code log2(beats) / REPEAT_FACTOR_OCTAVES + REPEAT_FACTOR_CENTER}.
 	 *
 	 * @param beats the repeat rates in beats
 	 * @return a producer of the encoded factor values, one per element of {@code beats}
 	 * @see #durationAdjustment(Producer, Producer, Producer, Producer) which decodes this factor
-	 *      as {@code 2^(16 * (rp - 0.5))}
+	 *      as {@code 2^(REPEAT_FACTOR_OCTAVES * (rp - REPEAT_FACTOR_CENTER))}
 	 */
 	default CollectionProducer factorForRepeat(Producer<PackedCollection> beats) {
-		return log(beats).divide(Math.log(2)).divide(16.0).add(0.5);
+		return log(beats).divide(Math.log(2) * REPEAT_FACTOR_OCTAVES).add(REPEAT_FACTOR_CENTER);
 	}
 
 	/**
@@ -460,7 +470,8 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 												  Producer<PackedCollection> speedUpDuration,
 												  Producer<PackedCollection> speedUpOffset,
 												  Producer<PackedCollection> time) {
-		CollectionProducer initial = pow(c(2.0), c(16).multiply(c(-0.5).add(rp)));
+		CollectionProducer initial = pow(c(2.0),
+				c(REPEAT_FACTOR_OCTAVES).multiply(c(-REPEAT_FACTOR_CENTER).add(rp)));
 
 		Producer<PackedCollection> speedUp = max(c(0.0), subtract(time, speedUpOffset));
 		speedUp = floor(divide(speedUp, speedUpDuration));
