@@ -684,7 +684,8 @@ public class StableAudio3 implements AudioDiffusionPipeline, CodeFeatures, Conso
 	 * @param startSeconds the start of the generated region, in seconds
 	 * @param endSeconds   the end of the generated region, in seconds
 	 * @return the producer of the mask, {@link #getLatentLength()} values
-	 * @throws IllegalArgumentException if the region is not finite, or its end is not after its start
+	 * @throws IllegalArgumentException if the region is not finite, starts before zero, or its end
+	 *                                  is not after its start
 	 */
 	public CollectionProducer keepMask(double seconds, double startSeconds, double endSeconds) {
 		if (!Double.isFinite(startSeconds) || !Double.isFinite(endSeconds) || startSeconds < 0.0 ||

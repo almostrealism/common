@@ -271,15 +271,18 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 	 * Conditions the prompt for the duration and generates from noise, as
 	 * {@link #generate(long, PackedCollection, PackedCollection)} does with that conditioning.
 	 *
+	 * <p>The decoding runs here, and the returned producer provides the decoded collection by
+	 * reference: evaluating it returns that collection rather than a copy, so the audio the caller
+	 * receives is the only allocation a generation hands out, as with the conditioning overload.</p>
+	 *
 	 * @param seed    random seed
 	 * @param prompt  token ids of the prompt; {@code null} is passed to the conditioner as no tokens
 	 * @param seconds the duration the conditioner encodes
-	 * @return the decoded audio, shape {@code [2, samples]}
+	 * @return the producer of the decoded audio, shape {@code [2, samples]}
 	 * @throws IllegalStateException if this generator was created without a conditioner
 	 */
 	@Override
 	public CollectionProducer generate(long seed, long[] prompt, double seconds) {
-		// TODO(review): check whether the caller's evaluate() of cp(decoded) copies, leaving decoded unreleased
 		AudioAttentionConditioner.ConditionerOutput condition = condition(prompt, seconds);
 		return cp(generate(seed, condition.getCrossAttentionInput(), condition.getGlobalCond()).getData());
 	}
@@ -287,14 +290,15 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 	/**
 	 * Conditions the prompt for the duration and generates from a start latent, as
 	 * {@link #generateFrom(PackedCollection, double, long, PackedCollection, PackedCollection)} does
-	 * with that conditioning.
+	 * with that conditioning. As with {@link #generate(long, long[], double)}, the returned producer
+	 * provides the decoded collection by reference rather than a copy of it.
 	 *
 	 * @param seed        random seed
 	 * @param prompt      token ids of the prompt; {@code null} is passed to the conditioner as no tokens
 	 * @param seconds     the duration the conditioner encodes
 	 * @param strength    how much to change (0 = keep original, 1 = full generation)
 	 * @param startLatent the latent to start from, of {@link #getLatentShape()}
-	 * @return the decoded audio, shape {@code [2, samples]}
+	 * @return the producer of the decoded audio, shape {@code [2, samples]}
 	 * @throws IllegalStateException if this generator was created without a conditioner
 	 */
 	@Override

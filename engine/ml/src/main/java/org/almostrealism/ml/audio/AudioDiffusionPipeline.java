@@ -32,7 +32,8 @@ import org.almostrealism.collect.PackedCollection;
  * pipeline rather than assumed by the caller.</p>
  *
  * <p>The producers returned by {@link #generate} and {@link #generateFrom} may read a buffer the
- * pipeline reuses, so each must be evaluated before the next generation.</p>
+ * pipeline reuses, so each must be evaluated before the next generation. The collection an
+ * evaluation returns belongs to the caller, which releases it when it no longer needs the audio.</p>
  *
  * @see StableAudio3
  * @see DiffusionSampler
