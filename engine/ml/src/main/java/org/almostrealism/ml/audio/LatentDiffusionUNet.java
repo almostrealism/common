@@ -265,7 +265,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 	/**
 	 * Assembles the network: the timestep input, whose embedding is captured for the residual blocks
-	 * to read, the context input, which every cross-attention branches, then the encoder half, the middle block, the decoder half and the output stage.
+	 * to read, the context input, which every cross-attention branches, then the encoder half, the
+	 * middle block, the decoder half and the output stage.
 	 *
 	 * @return the network
 	 */
