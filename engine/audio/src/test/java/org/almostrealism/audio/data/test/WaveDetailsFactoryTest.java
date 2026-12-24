@@ -18,6 +18,7 @@ package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.AnalysisKind;
 import org.almostrealism.audio.analysis.KeyEstimator;
+import org.almostrealism.audio.analysis.KeyProfile;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.TagModelVersion;
@@ -518,6 +519,37 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
 		Assert.assertEquals("A cleared tempo override was not re-estimated",
 				TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * The key estimator's version identifies its profile: the default Krumhansl&ndash;Kessler estimator
+	 * keeps the class-wide {@link KeyEstimator#VERSION}, so libraries already analysed with it are not
+	 * re-estimated, while an estimator built with another profile reports a different version. A
+	 * record estimated under one profile is therefore not current under the other, and switching the
+	 * factory's estimator to the other profile re-estimates its key under the new version.
+	 */
+	@Test(timeout = 120000)
+	public void switchingTheKeyProfileReEstimates() {
+		KeyEstimator standard = new KeyEstimator(SAMPLE_RATE);
+		KeyEstimator temperley = new KeyEstimator(SAMPLE_RATE, KeyProfile.TEMPERLEY);
+		Assert.assertEquals(KeyEstimator.VERSION, standard.getVersion());
+		Assert.assertNotEquals("Two key profiles reported one version", standard.getVersion(), temperley.getVersion());
+
+		WaveDetails details = triadDetails();
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(standard);
+		factory.forExisting(details);
+		Assert.assertEquals(standard.getVersion(), details.getKeyEstimatorVersion());
+		Assert.assertTrue(factory.isComplete(details));
+
+		factory.setKeyEstimator(temperley);
+		Assert.assertFalse("A key estimated under another profile was treated as current",
+				factory.isComplete(details));
+
+		factory.forExisting(details);
+		Assert.assertEquals("Switching the profile did not re-estimate the key",
+				temperley.getVersion(), details.getKeyEstimatorVersion());
+		Assert.assertTrue(factory.isComplete(details));
 	}
 
 	/**
