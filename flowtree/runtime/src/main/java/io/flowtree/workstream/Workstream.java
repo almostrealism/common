@@ -1455,7 +1455,7 @@ public class Workstream {
             json.append(",\"dormantForCompletionListeners\":true");
         }
         // kind is omitted when it is the default ("feature") so the common case adds no noise.
-        if (lifecycle.isLongLived()) {
+        if (isLongLived()) {
             json.append(",\"kind\":\"").append(JsonFieldExtractor.escapeJson(getKind())).append("\"");
         }
 

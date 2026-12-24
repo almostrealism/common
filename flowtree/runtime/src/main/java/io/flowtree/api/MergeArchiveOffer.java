@@ -54,7 +54,9 @@ import java.util.function.Supplier;
  *       dependent repository the branch is carried into: an open pull request
  *       is the strongest sign the work goes on, so the announcement names them
  *       instead of offering. When those pull requests cannot be checked (the
- *       lookup failed, timed out, or returned a state that cannot be read) the
+ *       lookup could not reach a repository, timed out, or returned a state
+ *       that cannot be read; a lookup that throws is a defect and leaves the
+ *       announcement without any offer) the
  *       offer is deferred too, since "unknown" must never read as "nothing
  *       open".</li>
  *   <li>{@link Disposition#OFFERED} otherwise, listing the open
