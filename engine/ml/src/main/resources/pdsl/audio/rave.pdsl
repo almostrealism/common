@@ -1,0 +1,176 @@
+/**
+ * RAVE realtime audio variational autoencoder (Caillon and Esling, 2021), first published
+ * configuration: the units its encoder and decoder are made of. RaveEncoder and RaveDecoder read
+ * each unit's weights from a checkpoint in the published naming (see RaveConfig.checkpointShapes),
+ * bind them and chain one layer below per unit, so the structure of every unit is here and the
+ * Java side only supplies widths, ratios and weights.
+ *
+ * Shapes, for `samples` samples of mono audio, `bands` bands, capacity C, ratios r_0 .. r_{n-1}
+ * and `latent` latent channels (frames = samples / (bands * r_0 * ... * r_{n-1})):
+ *
+ *   encoder                                              decoder
+ *   [batch, 1, samples]                                  [batch, latent, frames]
+ *   rave_multiband_analysis -> [batch, bands, T]         rave_projection           -> [batch, C 2^n, frames]
+ *   rave_projection         -> [batch, C, T]             per stage, deepest first:
+ *   rave_encoder_stage x n  -> length / r_i, width x 2     rave_upsample           -> length x r, width / 2
+ *   rave_encoder_output     -> [batch, 2 latent, frames]   rave_residual_layer x 3 (dilations 1, 3, 5)
+ *                                                        rave_synthesis(_with_noise) -> [batch, bands, T]
+ *                                                        rave_multiband_synthesis    -> [batch, 1, samples]
+ *
+ * The encoder output holds the posterior's mean (the first `latent` channels) and its scale.
+ */
+
+/**
+ * Analysis half of the multiband decomposition: [batch, 1, samples] -> [batch, bands, samples / bands].
+ */
+layer rave_multiband_analysis(bank: weight) {
+    multiband_analysis(bank)
+}
+
+/**
+ * Synthesis half of the multiband decomposition: [batch, bands, T] -> [batch, 1, T * bands].
+ */
+layer rave_multiband_synthesis(bank: weight) {
+    multiband_synthesis(bank)
+}
+
+/**
+ * Length-preserving convolution without bias: the encoder's input projection from the bands to
+ * the capacity, and the decoder's from the latent to its widest width.
+ *
+ *   conv1d(weight, stride 1, pad (kernel - 1) / 2)     [batch, out_channels, length]
+ */
+layer rave_projection(conv_weight: weight, kernel: int) {
+    conv1d(conv_weight, 1, (kernel - 1) / 2)
+}
+
+/**
+ * One encoder stage: [batch, channels, length] -> [batch, 2 channels, length / ratio].
+ *
+ *   batch_norm (running statistics)                     [batch, channels, length]
+ *   leaky_relu(0.2)                                     [batch, channels, length]
+ *   conv1d(weight, stride ratio, pad ratio)             [batch, 2 channels, length / ratio]  (kernel 2 ratio + 1)
+ */
+layer rave_encoder_stage(norm_weight: weight, norm_bias: weight, norm_mean: weight, norm_var: weight,
+                         epsilon: float, slope: float, conv_weight: weight, ratio: int) {
+    batch_norm(norm_weight, norm_bias, norm_mean, norm_var, epsilon)
+    leaky_relu(slope)
+    conv1d(conv_weight, ratio, ratio)
+}
+
+/**
+ * Output of the encoder: [batch, channels, frames] -> [batch, 2 latent, frames]. A grouped
+ * convolution in two groups: the mean reads the first half of the channels, the scale the second.
+ *
+ *   leaky_relu(0.2)                                         [batch, channels, frames]
+ *   conv1d(weight, stride 1, pad (kernel - 1) / 2,
+ *          dilation 1, groups 2)                            [batch, 2 latent, frames]
+ */
+layer rave_encoder_output(slope: float, conv_weight: weight, kernel: int) {
+    leaky_relu(slope)
+    conv1d(conv_weight, 1, (kernel - 1) / 2, 1, 2)
+}
+
+/**
+ * Upsampling unit of a decoder stage: [batch, channels, length] -> [batch, channels / 2, length * ratio].
+ * The transposed convolution's kernel spans two ratios and is padded by half a ratio on each
+ * side, so for an even ratio the length is multiplied exactly.
+ *
+ *   leaky_relu(0.2)                                     [batch, channels, length]
+ *   conv_transpose1d(weight, stride ratio,
+ *                    pad ratio / 2, output pad 0)        [batch, channels / 2, length * ratio]
+ */
+layer rave_upsample(slope: float, up_weight: weight, ratio: int) {
+    leaky_relu(slope)
+    conv_transpose1d(up_weight, ratio, ratio / 2, 0)
+}
+
+/**
+ * Residual layer of a decoder stage: [batch, channels, length] preserved. A dilated convolution
+ * and an undilated one, each after a leaky ReLU, added to the input.
+ *
+ *   accum (output = input + main_path(input))
+ *      leaky_relu(0.2)
+ *      conv1d(conv1, stride 1, pad dilation (kernel - 1) / 2, dilation)
+ *      leaky_relu(0.2)
+ *      conv1d(conv2, stride 1, pad (kernel - 1) / 2)
+ */
+layer rave_residual_layer(slope: float, conv1_weight: weight, conv2_weight: weight,
+                          kernel: int, dilation: int) {
+    accum {
+        leaky_relu(slope)
+        conv1d(conv1_weight, 1, dilation * (kernel - 1) / 2, dilation)
+        leaky_relu(slope)
+        conv1d(conv2_weight, 1, (kernel - 1) / 2)
+    }
+}
+
+/**
+ * Waveform and loudness branches of the decoder: [batch, channels, T] -> [batch, bands, T]. The
+ * waveform is a convolution to the bands followed by tanh; the loudness envelope is a convolution
+ * to one channel followed by the exponentiated sigmoid 2 sigmoid(x)^2.3 + 1e-7, and multiplies
+ * every band. The loudness weight is bound already repeated once per band, so the envelope arrives
+ * on every band and the product is element-wise.
+ *
+ *   product(
+ *     conv1d(wave_weight, pad 3); tanh_act()                       [batch, bands, T]
+ *     conv1d(loud_weight, pad 1); exp_sigmoid(2.3, 2, 1e-7)        [batch, bands, T]
+ *   )
+ */
+layer rave_synthesis(wave_weight: weight, wave_kernel: int, loud_weight: weight, loud_kernel: int) {
+    product(
+        { conv1d(wave_weight, 1, (wave_kernel - 1) / 2); tanh_act() },
+        { conv1d(loud_weight, 1, (loud_kernel - 1) / 2); exp_sigmoid(2.3, 2.0, 1e-7) }
+    )
+}
+
+/**
+ * The waveform and loudness branches of rave_synthesis plus the noise branch, built by
+ * rave_noise_synthesis and passed in as a block: [batch, channels, T] -> [batch, bands, T].
+ */
+layer rave_synthesis_with_noise(wave_weight: weight, wave_kernel: int, loud_weight: weight,
+                                loud_kernel: int, noise: block) {
+    accum_blocks(
+        rave_synthesis(wave_weight, wave_kernel, loud_weight, loud_kernel),
+        { noise }
+    )
+}
+
+/**
+ * Downsampling unit of the noise generator: [batch, channels, length] -> [batch, out, length / ratio].
+ *
+ *   conv1d(weight, stride ratio, pad (kernel - 1) / 2)     [batch, out, length / ratio]
+ *   leaky_relu(0.2)
+ */
+layer rave_noise_stage(conv_weight: weight, kernel: int, ratio: int, slope: float) {
+    conv1d(conv_weight, ratio, (kernel - 1) / 2)
+    leaky_relu(slope)
+}
+
+/**
+ * Filtered-noise branch, after the noise generator's hidden stages:
+ * [batch, channels, frames] -> [batch, bands, frames * frame_length]. A last strided convolution
+ * gives every band `noise_bands` filter magnitudes per frame; the offset bias of -5 and the
+ * exponentiated sigmoid make them positive. Each frame's magnitudes become a Hann-windowed
+ * zero-phase impulse response of `frame_length` samples (a dense map through `basis`), which
+ * shapes that frame of the uniform noise `noise`; the frames are then laid end to end.
+ *
+ *   conv1d(conv_weight, conv_bias, stride ratio, pad (kernel - 1) / 2)  [batch, bands * noise_bands, frames]
+ *   exp_sigmoid(2.3, 2, 1e-7)
+ *   permute(0, 2, 1); reshape                                           [batch, frames, bands, noise_bands]
+ *   dense(basis)                                                        [batch, frames, bands, frame_length]
+ *   frame_convolve(noise)                                               [batch, frames, bands, frame_length]
+ *   permute(0, 2, 1, 3); reshape                                        [batch, bands, frames * frame_length]
+ */
+layer rave_noise_synthesis(conv_weight: weight, conv_bias: weight, kernel: int, ratio: int,
+                           batch: int, frames: int, bands: int, noise_bands: int, frame_length: int,
+                           basis: weight, noise: signal) {
+    conv1d(conv_weight, conv_bias, ratio, (kernel - 1) / 2)
+    exp_sigmoid(2.3, 2.0, 1e-7)
+    permute(0, 2, 1)
+    reshape([batch, frames, bands, noise_bands])
+    dense(basis)
+    frame_convolve(noise)
+    permute(0, 2, 1, 3)
+    reshape([batch, bands, frames * frame_length])
+}

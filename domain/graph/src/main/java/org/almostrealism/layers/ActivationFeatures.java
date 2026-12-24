@@ -277,6 +277,69 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
+	 * Creates a leaky ReLU activation layer factory: {@code f(x) = x} for {@code x >= 0} and
+	 * {@code f(x) = slope * x} otherwise, PyTorch's {@code LeakyReLU(negative_slope)}.
+	 *
+	 * @param slope        the slope applied to negative inputs
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the activation layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> leakyRelu(double slope, ComputeRequirement... requirements) {
+		return shape -> leakyRelu(shape, slope, requirements);
+	}
+
+	/**
+	 * Creates a leaky ReLU layer for the given shape. The activation is written as the
+	 * composition {@code slope * x + (1 - slope) * relu(x)}, which equals {@code x} where
+	 * {@code x >= 0} and {@code slope * x} elsewhere, so it differentiates through
+	 * {@link #rectify} like the plain ReLU.
+	 *
+	 * @param shape        the input and output shape
+	 * @param slope        the slope applied to negative inputs
+	 * @param requirements optional compute requirements
+	 * @return the leaky ReLU {@link CellularLayer}
+	 */
+	default CellularLayer leakyRelu(TraversalPolicy shape, double slope, ComputeRequirement... requirements) {
+		return layer("leakyRelu", shape, shape, input -> {
+			CollectionProducer x = c(input).traverseEach();
+			return x.multiply(c(slope)).add(rectify(x).multiply(c(1.0 - slope)));
+		}, requirements);
+	}
+
+	/**
+	 * Creates a factory for the exponentiated sigmoid,
+	 * {@code f(x) = maxValue * sigmoid(x)^power + threshold}: a positive, bounded output used for
+	 * amplitudes and gains in differentiable signal processing. With {@code power = ln(10)},
+	 * {@code maxValue = 2} and {@code threshold = 1e-7} it is the {@code exp_sigmoid} of
+	 * differentiable digital signal processing (DDSP), the amplitude non-linearity of DDSP-style
+	 * harmonic and filtered-noise synthesizers.
+	 *
+	 * @param power        the exponent applied to the sigmoid
+	 * @param maxValue     the value the output approaches for large inputs, less the threshold
+	 * @param threshold    the floor added to every output
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the activation layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> expSigmoid(double power, double maxValue, double threshold,
+																ComputeRequirement... requirements) {
+		return shape -> layer("expSigmoid", shape, shape,
+				input -> pow(sigmoid(traverseEach(input)), c(power)).multiply(c(maxValue)).add(c(threshold)),
+				requirements);
+	}
+
+	/**
+	 * Returns the softplus of every element, {@code log(1 + exp(x))}, written in the overflow-free
+	 * form {@code max(x, 0) + log(1 + exp(-|x|))} so large inputs do not overflow the exponential.
+	 *
+	 * @param value the input
+	 * @return the element-wise softplus
+	 */
+	default CollectionProducer softplus(Producer<PackedCollection> value) {
+		CollectionProducer x = c(value);
+		return rectify(x).add(log(exp(x.abs().minus()).add(c(1.0))));
+	}
+
+	/**
 	 * Creates a SiLU (Sigmoid Linear Unit) activation layer factory.
 	 * SiLU is defined as: f(x) = x * sigmoid(x)
 	 *

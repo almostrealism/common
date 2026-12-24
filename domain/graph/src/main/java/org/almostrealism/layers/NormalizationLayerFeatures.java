@@ -18,6 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Factor;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -814,5 +815,87 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		}
 
 		return size;
+	}
+
+	/**
+	 * Creates an inference-mode batch normalization layer factory for a
+	 * {@code [batch, channels, ...]} input: PyTorch's {@code BatchNorm1d} (or {@code BatchNorm2d})
+	 * in evaluation mode, which normalizes every element of channel {@code c} with the running
+	 * statistics recorded during training,
+	 * {@code y = (x - runningMean[c]) / sqrt(runningVar[c] + epsilon) * weight[c] + bias[c]}.
+	 *
+	 * @param weight       per-channel scale, {@code [channels]}, or {@code null} for 1
+	 * @param bias         per-channel shift, {@code [channels]}, or {@code null} for 0
+	 * @param runningMean  per-channel running mean, {@code [channels]}
+	 * @param runningVar   per-channel running variance, {@code [channels]}
+	 * @param epsilon      the value added to the variance
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the layer for any {@code [batch, channels, ...]} input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> batchNorm(PackedCollection weight, PackedCollection bias,
+															  PackedCollection runningMean,
+															  PackedCollection runningVar, double epsilon,
+															  ComputeRequirement... requirements) {
+		return shape -> batchNorm(shape, weight, bias, runningMean, runningVar, epsilon, requirements);
+	}
+
+	/**
+	 * Creates an inference-mode batch normalization layer for a {@code [batch, channels, ...]}
+	 * input shape (see {@link #batchNorm(PackedCollection, PackedCollection, PackedCollection,
+	 * PackedCollection, double, ComputeRequirement...)}).
+	 *
+	 * <p>In evaluation mode batch normalization is a fixed per-channel affine map, so the layer
+	 * folds the four parameters once, when it is built, into one scale
+	 * {@code weight / sqrt(runningVar + epsilon)} and one shift {@code bias - runningMean * scale}
+	 * per channel, each computed on the device. The forward pass gathers the scale and shift of
+	 * every element's channel (axis 1) and applies {@code x * scale + shift}. The statistics and
+	 * the affine parameters are constants of the layer: they are not registered as weights and do
+	 * not train, which is what evaluation mode means.</p>
+	 *
+	 * @param shape        the {@code [batch, channels, ...]} input and output shape
+	 * @param weight       per-channel scale, {@code [channels]}, or {@code null} for 1
+	 * @param bias         per-channel shift, {@code [channels]}, or {@code null} for 0
+	 * @param runningMean  per-channel running mean, {@code [channels]}
+	 * @param runningVar   per-channel running variance, {@code [channels]}
+	 * @param epsilon      the value added to the variance
+	 * @param requirements optional compute requirements
+	 * @return the batch normalization layer
+	 * @throws IllegalArgumentException if a parameter does not hold one value per channel
+	 */
+	default CellularLayer batchNorm(TraversalPolicy shape, PackedCollection weight, PackedCollection bias,
+									PackedCollection runningMean, PackedCollection runningVar,
+									double epsilon, ComputeRequirement... requirements) {
+		if (shape.getDimensions() < 2) {
+			throw new IllegalArgumentException("batchNorm expects a [batch, channels, ...] shape, got " + shape);
+		}
+
+		int channels = shape.length(1);
+		for (PackedCollection p : new PackedCollection[] { weight, bias, runningMean, runningVar }) {
+			if (p != null && p.getShape().getTotalSize() != channels) {
+				throw new IllegalArgumentException("batchNorm parameter " + p.getShape()
+						+ " does not hold one value per channel of " + shape);
+			}
+		}
+
+		CollectionProducer scale = sqrt(cp(runningVar.flatten()).add(c(epsilon))).pow(c(-1.0));
+		if (weight != null) scale = scale.multiply(cp(weight.flatten()));
+		CollectionProducer shift = cp(runningMean.flatten()).multiply(scale).minus();
+		if (bias != null) shift = shift.add(cp(bias.flatten()));
+
+		PackedCollection scales = new PackedCollection(shape(channels));
+		PackedCollection shifts = new PackedCollection(shape(channels));
+		Process.optimized(a(cp(scales.each()), scale.each())).get().run();
+		Process.optimized(a(cp(shifts.each()), shift.each())).get().run();
+
+		int total = shape.getTotalSize();
+		int run = total / (shape.length(0) * channels);
+		return layer("batchNorm", shape, shape, input -> {
+			CollectionProducer channel = mod(floor(integers(0, total).divide(c((double) run))),
+					c((double) channels));
+			CollectionProducer x = c(input).reshape(shape(total));
+			return x.multiply(c(shape(total), cp(scales), channel))
+					.add(c(shape(total), cp(shifts), channel))
+					.reshape(shape).traverseEach();
+		}, requirements);
 	}
 }

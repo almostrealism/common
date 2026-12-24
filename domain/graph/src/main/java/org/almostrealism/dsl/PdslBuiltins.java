@@ -72,6 +72,11 @@ import java.util.function.Supplier;
  * needs no global, and an interpreter-owned instance can later be configured per interpreter
  * without changing any call site.</p>
  *
+ * <p>The built-ins of convolutional signal networks ({@code leaky_relu}, {@code exp_sigmoid},
+ * {@code batch_norm}, {@code multiband_analysis}, {@code multiband_synthesis} and
+ * {@code frame_convolve}) live in the collaborator {@link PdslSignalBuiltins}, which this library
+ * consults for every name it does not define, so both are one catalog.</p>
+ *
  * <p>The library holds no state: built-ins consume already-evaluated argument
  * values and return a {@link Block} or a block factory
  * ({@code Function<TraversalPolicy, Block>}) for the interpreter to attach. The only per-build
@@ -79,6 +84,9 @@ import java.util.function.Supplier;
  * to {@link #call(String, List, Set)} on every call.</p>
  */
 final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
+
+	/** The built-ins of convolutional signal networks, consulted for names this library lacks. */
+	private final PdslSignalBuiltins signalBuiltins = new PdslSignalBuiltins(this);
 
 	/**
 	 * Creates the library. {@link PdslInterpreter} constructs the instance it owns, and tests in
@@ -144,7 +152,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "range": return callRange(args);
 			case "zeros": return callZeros(args);
 			case "sinusoids": return callSinusoids(args);
-			default: return null;
+			default: return signalBuiltins.call(name, args);
 		}
 	}
 
@@ -657,23 +665,33 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * weight when it binds the argument, exactly as it resolves any other stored weight, so this
 	 * primitive is the plain convolution and carries no normalization decision.</p>
 	 *
-	 * @param args {@code (weight, bias, stride, padding)} or {@code (weight, stride, padding)}
-	 *             when the convolution has no bias
+	 * <p>A dilation and a group count may follow the padding: {@code dilation} spaces the kernel
+	 * taps, and {@code groups} splits the channels into groups that each see only their own input
+	 * channels, the weight then being {@code [out_channels, in_channels / groups, kernel]}. A call
+	 * carries a bias exactly when its second argument is not a number.</p>
+	 *
+	 * @param args {@code (weight, bias, stride, padding[, dilation[, groups]])}, or the same
+	 *             without the bias when the convolution has none
 	 * @return a factory that creates the convolution for a 3-D {@code [batch, channels, length]}
 	 *         input shape
 	 * @see org.almostrealism.layers.ConvolutionLayerFeatures#convolution1d
 	 */
 	private Function<TraversalPolicy, Block> callConv1d(List<Object> args) {
+		int settingCount = args.size() - (args.size() > 1 && args.get(1) instanceof Number ? 1 : 2);
+		String[] settingNames = Arrays.copyOf(new String[] { "stride", "padding", "dilation", "groups" },
+				Math.max(2, Math.min(4, settingCount)));
 		ConvolutionArguments conv = new ConvolutionArguments("conv1d", 1, args,
-				"[out_channels, in_channels, kernel]", "stride", "padding");
+				"[out_channels, in_channels / groups, kernel]", settingNames);
+		int dilation = settingNames.length > 2 ? conv.setting(2) : 1;
+		int groups = settingNames.length > 3 ? conv.setting(3) : 1;
 		int outChannels = conv.weightLength(0);
-		int inChannels = conv.weightLength(1);
+		int inChannels = conv.weightLength(1) * groups;
 		int kernelSize = conv.weightLength(2);
 		return inputShape -> {
 			conv.checkInput(inputShape, inChannels);
 			return convolution1d(inputShape.length(0), inChannels, outChannels,
 					inputShape.length(2), kernelSize, conv.setting(0), conv.setting(1),
-					conv.weights(), conv.bias());
+					dilation, groups, conv.weights(), conv.bias());
 		};
 	}
 

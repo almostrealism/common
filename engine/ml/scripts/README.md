@@ -242,6 +242,21 @@ python3 engine/ml/scripts/export_clap2_tokenizer.py export /path/to/hf/snapshot 
 `Clap2NativeTaggingTest` scores the probe set entirely natively, with the weights and dump above
 and the exported rank file through `AR_CLAP2_TOKENIZER`.
 
+## RAVE parity fixture
+
+`dump_rave_references.py` writes the fixture of `RaveParityTest`: the weights of a published RAVE
+`v1` model under their published names and the activations of one seeded run of the reference
+implementation (multiband analysis and synthesis, encoder output, the decoder's noise and output).
+It needs the reference implementation (`pip install acids-rave numpy protobuf`) and a training run;
+a published `.ts` model is turned into one with `rave uncompile`. The fixture goes to the
+git-ignored `engine/ml/target/test-classes/rave-v1-references` by default and is never committed.
+See [docs/rave.md](../docs/rave.md).
+
+```bash
+rave uncompile --model model.ts --out /path/to/run
+python dump_rave_references.py --run /path/to/run
+```
+
 ## Workflow for Comparison Tests
 
 1. **Extract weights and generate high-level references:**

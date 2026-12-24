@@ -291,6 +291,25 @@ reference script takes `--question` and several `--synthetic-wave`/`--wav` value
 prompts. `SampleQuestion` in `studio/compose` asks a question about one or two audio files from
 the command line.
 
+### 9. RAVE Realtime Audio Autoencoder
+
+`Rave` (`org.almostrealism.ml.rave`) is the RAVE variational autoencoder (Caillon and Esling,
+2021) in its first published configuration (`RaveConfig.v1()`): a 16-band pseudo-QMF filter
+bank, a convolutional encoder to a 128-channel posterior at 1/2048 of the sample rate, and a
+decoder whose waveform, loudness and filtered-noise branches synthesize the bands. Weights are read
+under their published names (`RaveConfig.checkpointShapes`), and every unit is a layer of
+`/pdsl/audio/rave.pdsl`.
+
+```java
+Rave rave = new Rave(RaveConfig.v1(), new StateDictionary(weightsDirectory));
+Block encoder = rave.encoder(1, samples);       // [1, 1, samples] -> [1, 256, frames]
+Block decoder = rave.decoder(1, frames, rave.uniformNoise(1, frames, new Random(0)));
+```
+
+This is offline inference; streaming, the later configuration and training are later stages. The
+architecture, the licences of the reference code and weights, and how to produce the parity
+fixture are in [docs/rave.md](docs/rave.md).
+
 ## Key Interfaces and Classes
 
 ### StateDictionary
