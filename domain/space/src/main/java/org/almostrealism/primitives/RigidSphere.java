@@ -21,7 +21,6 @@ import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.ParticleGroup;
 import org.almostrealism.algebra.Vector;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
@@ -38,8 +37,7 @@ import java.util.Arrays;
  * A sphere that participates in rigid-body simulation, provides particle-group vertices
  * for rendering, and optionally acts as a spherical area light.
  *
- * <p>The sphere owns its {@link State} and the directions of its particle-group vertices, and
- * {@link #destroy()} releases them.</p>
+ * <p>The sphere owns its {@link State}, and {@link #destroy()} releases it.</p>
  *
  * @author  Michael Murray
  */
@@ -55,8 +53,7 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 * The offsets of the particle-group vertices from the centre of a unit sphere, shaped
 	 * {@code (radialSample * radialSample, 3)}.
 	 */
-	@Owned
-	private PackedCollection unitVertices;
+	private final CollectionProducer unitVertices;
 
 	/**
 	 * Constructs a new Sphere object using (0.0, 0.0, 0.0) for all vector values
@@ -103,28 +100,18 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 * {@code i} and {@code j} below {@code radialSample}, with {@code theta = 2 pi i / radialSample}
 	 * and {@code phi = 2 pi j / radialSample}, row {@code i * radialSample + j} is
 	 * {@code (cos phi sin theta, sin phi sin theta, cos theta)}. The angles depend only on the
-	 * sample counts, so this is computed once, when the sphere is built.
+	 * sample counts, so the computation is built once, when the sphere is built.
 	 *
 	 * @param radialSample the number of samples along each angular axis
 	 * @return the unit directions, shaped {@code (radialSample * radialSample, 3)}
 	 */
-	private static PackedCollection unitVertices(int radialSample) {
-		double[] directions = new double[radialSample * radialSample * 3];
-
-		for (int i = 0; i < radialSample; i++) {
-			double theta = 2 * Math.PI * i / radialSample;
-
-			for (int j = 0; j < radialSample; j++) {
-				double phi = 2 * Math.PI * j / radialSample;
-				int k = 3 * (i * radialSample + j);
-				directions[k] = Math.cos(phi) * Math.sin(theta);
-				directions[k + 1] = Math.sin(phi) * Math.sin(theta);
-				directions[k + 2] = Math.cos(theta);
-			}
-		}
-
-		CollectionFeatures features = CollectionFeatures.getInstance();
-		return features.pack(features.shape(radialSample * radialSample, 3), directions);
+	private CollectionProducer unitVertices(int radialSample) {
+		int count = radialSample * radialSample;
+		double angle = 2 * Math.PI / radialSample;
+		CollectionProducer index = integers(0, count).reshape(count, 1);
+		CollectionProducer theta = floor(index.divide(radialSample)).multiply(angle);
+		CollectionProducer phi = index.mod(radialSample).multiply(angle);
+		return concat(1, cos(phi).multiply(sin(theta)), sin(phi).multiply(sin(theta)), cos(theta));
 	}
 	
 	/**
@@ -202,7 +189,7 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	@Override
 	public double[][] getParticleVertices() {
 		int count = unitVertices.getShape().length(0);
-		double[] positions = cp(unitVertices).multiply(getRadius())
+		double[] positions = unitVertices.multiply(getRadius())
 				.add(repeat(count, cp(state.getLocation())).reshape(count, 3))
 				.evaluate().toArray();
 

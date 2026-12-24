@@ -67,8 +67,8 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) {
 		CollectionProducer point = cp(x);
-		CollectionProducer y = along(point, upAxis());
-		CollectionProducer z = along(point, acrossAxis());
+		CollectionProducer y = dotProduct(point, upAxis());
+		CollectionProducer z = dotProduct(point, acrossAxis());
 		CollectionProducer inSlab = greaterThan(c(this.thick), abs(elevation(point)),
 				c(1.0), c(0.0), true);
 		CollectionProducer outsideHole = greaterThan(y.multiply(y).add(z.multiply(z)),

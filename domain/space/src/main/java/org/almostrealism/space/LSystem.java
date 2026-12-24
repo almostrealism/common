@@ -211,6 +211,12 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 		ArrayDeque<Producer<PackedCollection>> pstack = new ArrayDeque<>();
 		ArrayDeque<Producer<PackedCollection>> dstack = new ArrayDeque<>();
 
+		Map<String, TransformMatrix[]> turns = Map.of(
+				LSystem.FORWARD, turn(this.forward),
+				LSystem.BACKWARD, turn(this.backward),
+				LSystem.LEFT, turn(this.left),
+				LSystem.RIGHT, turn(this.right));
+
 		for (Object symbol : data) {
 			if (symbol.equals(LSystem.STEP)) {
 				p = add(p, dir);
@@ -219,14 +225,8 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 				s.add(next);
 				locations.add(reshape(shape(1, 3), p));
 				base = next;
-			} else if (symbol.equals(LSystem.FORWARD)) {
-				dir = rotate(this.forward, dir);
-			} else if (symbol.equals(LSystem.BACKWARD)) {
-				dir = rotate(this.backward, dir);
-			} else if (symbol.equals(LSystem.LEFT)) {
-				dir = rotate(this.left, dir);
-			} else if (symbol.equals(LSystem.RIGHT)) {
-				dir = rotate(this.right, dir);
+			} else if (turns.containsKey(symbol)) {
+				dir = rotate(turns.get(symbol), dir);
 			} else if (symbol.equals(LSystem.PUSH)) {
 				pstack.addFirst(p);
 				dstack.addFirst(dir);
@@ -251,23 +251,37 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	}
 
 	/**
-	 * Extends a direction graph by a turn: a rotation about the X axis by the X component of
-	 * {@code rotation}, then about the Y axis by its Y component, then about the Z axis by its
-	 * Z component, each applied as an offset transform.
+	 * Extends a direction graph by a turn, applying each of the given rotation matrices in order
+	 * as an offset transform.
 	 *
-	 * @param rotation  the rotation angles about each axis, in radians
+	 * @param matrices  the rotations of the turn, as {@link #turn(Vector)} builds them
 	 * @param direction the direction before the turn
 	 * @return the direction after the turn
 	 */
-	protected Producer<PackedCollection> rotate(Vector rotation, Producer<PackedCollection> direction) {
+	protected Producer<PackedCollection> rotate(TransformMatrix[] matrices, Producer<PackedCollection> direction) {
 		Producer<PackedCollection> result = direction;
-		result = TransformMatrix.createRotateXMatrix(rotation.getX())
-				.transform(result, TransformMatrix.TRANSFORM_AS_OFFSET);
-		result = TransformMatrix.createRotateYMatrix(rotation.getY())
-				.transform(result, TransformMatrix.TRANSFORM_AS_OFFSET);
-		result = TransformMatrix.createRotateZMatrix(rotation.getZ())
-				.transform(result, TransformMatrix.TRANSFORM_AS_OFFSET);
+		for (TransformMatrix matrix : matrices) {
+			result = matrix.transform(result, TransformMatrix.TRANSFORM_AS_OFFSET);
+		}
+
 		return result;
+	}
+
+	/**
+	 * Returns the rotations of a turn by the given angles: about the X axis by the X component,
+	 * then about the Y axis by the Y component, then about the Z axis by the Z component. The
+	 * matrices of a turn are built once per {@link #generate(Object[], Vector) interpretation},
+	 * so every occurrence of the same turning symbol reads the same three collections.
+	 *
+	 * @param rotation the rotation angles about each axis, in radians
+	 * @return the three rotation matrices
+	 */
+	protected TransformMatrix[] turn(Vector rotation) {
+		return new TransformMatrix[] {
+				TransformMatrix.createRotateXMatrix(rotation.getX()),
+				TransformMatrix.createRotateYMatrix(rotation.getY()),
+				TransformMatrix.createRotateZMatrix(rotation.getZ())
+		};
 	}
 	
 	/**

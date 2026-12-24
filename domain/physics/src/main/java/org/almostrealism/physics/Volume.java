@@ -52,7 +52,7 @@ import org.almostrealism.geometry.Curve;
  *
  * @author  Michael Murray
  */
-public interface Volume<T> extends Curve<T> {
+public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	/**
 	 * The distance {@link #intersect(Vector, Vector)} returns when the line does not meet the
 	 * volume ahead of its starting point.
@@ -117,8 +117,7 @@ public interface Volume<T> extends Curve<T> {
 	 *          position.
 	 */
 	default double intersect(Vector p, Vector d) {
-		CollectionFeatures features = CollectionFeatures.getInstance();
-		PackedCollection result = intersection(features.cp(p), features.cp(d)).get().evaluate();
+		PackedCollection result = intersection(cp(p), cp(d)).get().evaluate();
 		return result.toDouble(1) == 0.0 ? MISS : result.toDouble(0);
 	}
 
@@ -139,7 +138,6 @@ public interface Volume<T> extends Curve<T> {
 	 * @return  {x, y, z} - Position in spatial coordinates.
 	 */
 	default double[] getSpatialCoords(double[] uv) {
-		CollectionFeatures features = CollectionFeatures.getInstance();
-		return spatialCoordinates(features.cp(features.pack(uv))).get().evaluate().toArray();
+		return spatialCoordinates(c(uv)).get().evaluate().toArray();
 	}
 }

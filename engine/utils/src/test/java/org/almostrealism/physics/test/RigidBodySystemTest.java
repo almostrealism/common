@@ -219,7 +219,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 
 		Vector expected = reference.getState().getLocation();
 		assertVector(expected.getX(), expected.getY(), expected.getZ(), b.getState().getLocation());
-		assertEquals(2.0, system.getAverageLinearVelocity(), TOLERANCE);
+		assertEquals(2.0, system.meanSpeed().evaluate().toDouble(0), TOLERANCE);
 	}
 
 	/**

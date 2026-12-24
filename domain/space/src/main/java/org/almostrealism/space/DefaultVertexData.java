@@ -22,7 +22,6 @@ import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
-import org.almostrealism.graph.mesh.TriangleFeatures;
 
 /**
  * Default implementation of {@link Mesh.VertexData} that provides storage for
@@ -208,7 +207,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	 * {@inheritDoc}
 	 *
 	 * <p>The corners of every triangle are gathered from the vertex positions by the
-	 * connectivity in a single kernel (see {@link TriangleFeatures#corners(Producer, Producer)}).</p>
+	 * connectivity in a single kernel (see {@link org.almostrealism.collect.CollectionFeatures#rows rows}).</p>
 	 *
 	 * <p>Returns shape (N, 3, 3) where N is the triangle count - 3 vertices with 3 components each.
 	 *
@@ -221,8 +220,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 			throw new IllegalStateException("Vertex data has no triangles to gather corners for");
 		}
 
-		PackedCollection corners = TriangleFeatures.getInstance()
-				.corners(cp(vertices), cp(triangles)).evaluate();
+		PackedCollection corners = rows(shape(getTriangleCount(), 3, 3), cp(vertices), cp(triangles)).evaluate();
 		return Vector.table(3, getTriangleCount(), corners, 0);
 	}
 }

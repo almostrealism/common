@@ -59,7 +59,7 @@ import java.util.stream.IntStream;
  * @author  Michael Murray
  * @author  Dan Chivers
  */
-public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, ConsoleFeatures, Destroyable {
+public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, TriangleFeatures, ConsoleFeatures, Destroyable {
 	/**
 	 * When {@code true}, {@link #intersectAt(Producer)} routes the mesh intersection
 	 * through a {@link BoundingVolumeHierarchy} instead of the linear scan. Off by
@@ -604,8 +604,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	public MeshData getMeshData() {
 		MeshData tdata = new MeshData(tcache.length);
 		PackedCollection points = getMeshPointData();
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		tf.triangle(tf.c(tf.p(points))).get().into(tdata.traverse(1)).evaluate();
+		triangle(c(p(points))).get().into(tdata.traverse(1)).evaluate();
   		return tdata;
 	}
 
@@ -615,7 +614,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * <p>When a {@link VertexData} provider is configured the data comes from it; otherwise the
 	 * corners of every triangle are gathered from the packed vertex positions of this mesh by
 	 * the triangle connectivity in a single kernel
-	 * (see {@link TriangleFeatures#corners(Producer, Producer)}).</p>
+	 * (see {@link org.almostrealism.collect.CollectionFeatures#rows rows}).</p>
 	 *
 	 * @return packed collection of vertex positions organized by triangle, shaped
 	 *         {@code (N, 3, 3)} for {@code N} triangles
@@ -632,8 +631,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		}
 
 		int count = triangles.size();
-		PackedCollection corners = TriangleFeatures.getInstance()
-				.corners(cp(vertexBank), cp(triangleBank.range(shape(count, 3)))).evaluate();
+		PackedCollection corners = rows(shape(count, 3, 3), cp(vertexBank),
+				cp(triangleBank.range(shape(count, 3)))).evaluate();
 		return Vector.table(3, count, corners, 0);
 	}
 
@@ -846,8 +845,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public int downsample(double l, double p) {
 		if (this.ignore.length == 0) return 0;
 
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		double[] perimeters = tf.perimeter(cp(getMeshPointData())).evaluate().toArray();
+		double[] perimeters = perimeter(cp(getMeshPointData())).evaluate().toArray();
 
 		int total = 0;
 
@@ -897,10 +895,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		CollectionProducer corners = tf.points(vertex(p1), vertex(p2), vertex(p3));
+		CollectionProducer corners = points(vertex(p1), vertex(p2), vertex(p3));
 		CollectionProducer shift = cp(n).reshape(shape(1, 3));
-		PackedCollection offset = corners.add(tf.points(shift, shift, shift)).evaluate();
+		PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate();
 
 		int a = this.addVector(new Vector(offset, 0));
 		int b = this.addVector(new Vector(offset, 3));

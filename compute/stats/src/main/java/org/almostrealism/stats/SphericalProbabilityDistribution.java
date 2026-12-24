@@ -58,7 +58,7 @@ import org.almostrealism.collect.PackedCollection;
  *
  * @see BRDF
  */
-public interface SphericalProbabilityDistribution {
+public interface SphericalProbabilityDistribution extends CollectionFeatures {
 	/**
 	 * Returns the computation of a sample direction from this spherical distribution.
 	 *
@@ -83,7 +83,6 @@ public interface SphericalProbabilityDistribution {
 	 * @return a producer that generates a sampled outgoing direction
 	 */
 	default Producer<PackedCollection> getSample(double[] in, double[] orient) {
-		CollectionFeatures features = CollectionFeatures.getInstance();
-		return getSample(features.cp(features.pack(in)), features.cp(features.pack(orient)));
+		return getSample(c(in), c(orient));
 	}
 }

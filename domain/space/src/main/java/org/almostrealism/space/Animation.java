@@ -16,15 +16,16 @@
 
 package org.almostrealism.space;
 
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Gradient;
-import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.physics.RigidBody;
+import org.almostrealism.physics.RigidBodyFeatures;
 import org.almostrealism.physics.RigidBodySystem;
 import org.almostrealism.time.Temporal;
 
@@ -58,7 +59,7 @@ import java.util.function.Function;
  * @see Scene
  * @see RigidBody
  */
-public class Animation<T extends ShadableSurface> extends Scene<T> implements Runnable, VectorFeatures, ConsoleFeatures {
+public class Animation<T extends ShadableSurface> extends Scene<T> implements Runnable, RigidBodyFeatures, ConsoleFeatures {
 	/** Number of physics iterations to execute. */
 	private int itr;
 
@@ -262,10 +263,10 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		List<RigidBody> bodies = getRigidBodies();
 		if (bodies.isEmpty()) return 0.0;
 
-		Producer[] speeds = bodies.stream()
-				.map(body -> length(cp(body.getState().getLinearVelocity())))
+		Producer[] velocities = bodies.stream()
+				.map(body -> reshape(shape(1, 3), cp(body.getState().getLinearVelocity())))
 				.toArray(Producer[]::new);
-		return concat(0, speeds).sum().divide(bodies.size()).evaluate().toDouble(0);
+		return meanSpeed(concat(0, velocities)).evaluate().toDouble(0);
 	}
 
 	/**
@@ -361,6 +362,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 
 		List<RigidBody> bodies = getRigidBodies();
 		RigidBodySystem system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
+		Evaluable<PackedCollection> speed = system == null || this.vdt <= 0.0 ? null : system.meanSpeed().get();
 
 		for (int i = 0; i < this.itr; i++) {
 			try {
@@ -400,7 +402,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			}
 
 			if (this.vdt > 0.0) {
-				double a = system == null ? 0.0 : system.getAverageLinearVelocity();
+				double a = speed == null ? 0.0 : speed.evaluate().toDouble(0);
 
 				if (a == 0.0)
 					this.dt = this.vdt;

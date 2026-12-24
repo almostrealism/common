@@ -16,11 +16,13 @@
 
 package org.almostrealism.physics;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 
 /**
  * Producer graphs for rigid-body dynamics over a batch of bodies.
@@ -31,8 +33,9 @@ import org.almostrealism.collect.PackedCollection;
  * constant properties of the bodies are two further collections: the inverse inertia tensors,
  * shaped {@code (N, 3, 3)}, and the scalar properties, shaped {@code (N, 2)}, holding
  * {@link #INVERSE_MASS} and {@link #RESTITUTION}. Every method here builds a computation of the
- * next state from these collections; none of them evaluates anything, so a whole simulation step
- * compiles to kernels that run over all bodies at once.</p>
+ * next state from these collections, or the {@link #advance operations} that replace the state by
+ * it; none of them evaluates anything, so a whole simulation step compiles to kernels that run
+ * over all bodies at once.</p>
  *
  * <p>A contact between two bodies is a collection shaped {@code (7)}: the contact point, the unit
  * normal pointing from the first body toward the second, and a flag that is {@code 1} when the
@@ -118,6 +121,37 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		int n = shape(vectors).length(0);
 		CollectionProducer repeated = repeat(3, traverse(1, vectors)).reshape(n, 3, 3);
 		return multiply(c(matrices), repeated).sum(2).reshape(n, 3);
+	}
+
+	/**
+	 * Returns the mean linear speed of the bodies: the mean of the lengths of their linear
+	 * velocities.
+	 *
+	 * @param velocities the linear velocities of the bodies, shaped {@code (N, 3)}
+	 * @return the mean speed, shaped {@code (1)}
+	 */
+	default CollectionProducer meanSpeed(Producer<PackedCollection> velocities) {
+		int n = shape(velocities).length(0);
+		return length(traverse(1, velocities)).reshape(shape(n).traverse(0)).sum().divide(n);
+	}
+
+	/**
+	 * Builds the operations that replace the states of the bodies by the given computation of
+	 * their next states. A computation of the next states reads the states of other bodies (a
+	 * contact couples two of them), so it is assigned to a separate buffer and copied over the
+	 * states by a later operation, and the two operations are dispatched one after the other.
+	 *
+	 * @param states     the states of the bodies, shaped {@code (N, 8, 3)}
+	 * @param next       a buffer of the same shape as the states
+	 * @param nextStates the computation of the next states, shaped {@code (N, 8, 3)}
+	 * @return the operations
+	 */
+	default OperationList advance(Producer<PackedCollection> states, Producer<PackedCollection> next,
+								  Producer<PackedCollection> nextStates) {
+		OperationList op = new OperationList("Rigid Body Advance", false);
+		op.add(a(next, nextStates));
+		op.add(a(states, next));
+		return op;
 	}
 
 	/**
@@ -258,10 +292,6 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 	 * @param contacts        the contacts, shaped {@code (P, 7)}
 	 * @param first           the index of the first body of each contact, shaped {@code (P)}
 	 * @param second          the index of the second body of each contact, shaped {@code (P)}
-	 * @param firstIncidence  {@code (N, P)}: {@code 1} where body {@code i} is the first body of
-	 *                        contact {@code k}, otherwise {@code 0}
-	 * @param secondIncidence {@code (N, P)}: {@code 1} where body {@code i} is the second body of
-	 *                        contact {@code k}, otherwise {@code 0}
 	 * @param force           the new force on every body, shaped {@code (N, 3)}
 	 * @return the states after the response, shaped {@code (N, 8, 3)}
 	 */
@@ -271,21 +301,23 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 									   Producer<PackedCollection> contacts,
 									   Producer<PackedCollection> first,
 									   Producer<PackedCollection> second,
-									   Producer<PackedCollection> firstIncidence,
-									   Producer<PackedCollection> secondIncidence,
 									   Producer<PackedCollection> force) {
 		int pairs = shape(contacts).length(0);
+		int n = shape(states).length(0);
+		CollectionProducer firstIncidence = oneHotRows(n, first).transpose().reshape(n, pairs);
+		CollectionProducer secondIncidence = oneHotRows(n, second).transpose().reshape(n, pairs);
 
 		CollectionProducer point = subset(shape(pairs, 3), contacts, 0, 0);
 		CollectionProducer normal = subset(shape(pairs, 3), contacts, 0, 3);
 		CollectionProducer touching = subset(shape(pairs, 1), contacts, 0, 6);
 
-		CollectionProducer armA = point.subtract(bodyRows(stateRow(states, LOCATION), first));
-		CollectionProducer armB = point.subtract(bodyRows(stateRow(states, LOCATION), second));
-		CollectionProducer pointVelocityA = bodyRows(stateRow(states, LINEAR_VELOCITY), first)
-				.add(crossProduct(bodyRows(stateRow(states, ANGULAR_VELOCITY), first), armA));
-		CollectionProducer pointVelocityB = bodyRows(stateRow(states, LINEAR_VELOCITY), second)
-				.add(crossProduct(bodyRows(stateRow(states, ANGULAR_VELOCITY), second), armB));
+		TraversalPolicy vectors = shape(pairs, 3);
+		CollectionProducer armA = point.subtract(rows(vectors, stateRow(states, LOCATION), first));
+		CollectionProducer armB = point.subtract(rows(vectors, stateRow(states, LOCATION), second));
+		CollectionProducer pointVelocityA = rows(vectors, stateRow(states, LINEAR_VELOCITY), first)
+				.add(crossProduct(rows(vectors, stateRow(states, ANGULAR_VELOCITY), first), armA));
+		CollectionProducer pointVelocityB = rows(vectors, stateRow(states, LINEAR_VELOCITY), second)
+				.add(crossProduct(rows(vectors, stateRow(states, ANGULAR_VELOCITY), second), armB));
 		CollectionProducer closing = dotProduct(normal, pointVelocityA.subtract(pointVelocityB))
 				.reshape(pairs, 1);
 
@@ -312,7 +344,8 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 
 	/**
 	 * Sums the per-contact vectors that belong to each body: the product of the incidence matrix
-	 * of the bodies and contacts with the per-contact vectors.
+	 * of the bodies and contacts (the transposed {@link #oneHotRows one-hot rows} of the body of
+	 * each contact) with the per-contact vectors.
 	 *
 	 * @param incidence  {@code (N, P)}: {@code 1} where body {@code i} takes part in contact
 	 *                   {@code k}, otherwise {@code 0}
@@ -323,32 +356,6 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 										  Producer<PackedCollection> perContact) {
 		int n = shape(incidence).length(0);
 		return matmul(traverse(0, incidence), traverse(0, perContact)).reshape(n, 3);
-	}
-
-	/**
-	 * Returns the incidence of the bodies and the contacts: {@code 1} at {@code (i, k)} where body
-	 * {@code i} is the body of contact {@code k} given by {@code bodies}, otherwise {@code 0}. This
-	 * is the form {@link #respond} takes its incidences in.
-	 *
-	 * @param bodies the body of each contact, shaped {@code (P)}
-	 * @param n      the number of bodies
-	 * @return the incidence, shaped {@code (N, P)}
-	 */
-	default CollectionProducer incidence(Producer<PackedCollection> bodies, int n) {
-		int count = (int) shape(bodies).getTotalSizeLong();
-		CollectionProducer row = floor(integers(0, n * count).divide(count)).reshape(n, count);
-		return equals(repeat(n, bodies).reshape(n, count), row);
-	}
-
-	/**
-	 * Returns the rows of a per-body collection for the bodies selected by an index collection.
-	 *
-	 * @param rows    the per-body rows, shaped {@code (N, 3)}
-	 * @param indices the selected bodies, shaped {@code (P)}
-	 * @return the selected rows, shaped {@code (P, 3)}
-	 */
-	default CollectionProducer bodyRows(Producer<PackedCollection> rows, Producer<PackedCollection> indices) {
-		return rows(shape(shape(indices).getTotalSize(), 3), rows, indices);
 	}
 
 	/**
@@ -371,14 +378,5 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 				.reshape(pairs, 3, 3);
 		return dotProduct(normal, crossProduct(transformEach(tensors, crossProduct(arm, normal)), arm))
 				.reshape(pairs, 1);
-	}
-
-	/**
-	 * Returns a singleton instance of {@link RigidBodyFeatures}.
-	 *
-	 * @return a RigidBodyFeatures instance
-	 */
-	static RigidBodyFeatures getInstance() {
-		return new RigidBodyFeatures() { };
 	}
 }

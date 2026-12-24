@@ -19,10 +19,11 @@ package org.almostrealism.physics;
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
+import org.almostrealism.time.Temporal;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +31,7 @@ import java.util.function.Function;
 
 /**
  * A set of {@link RigidBody rigid bodies} whose states are advanced together, one simulation step
- * at a time, by computations compiled once when the system is built.
+ * at a time.
  *
  * <h2>State</h2>
  * <p>The states of the {@code N} bodies are moved into one bank shaped {@code (N, 8, 3)} (see
@@ -39,35 +40,43 @@ import java.util.function.Function;
  * {@code (N, 2)}. The time step is a collection of one value.</p>
  *
  * <h2>Step</h2>
- * <p>{@link #step(double)} evaluates two compiled computations, each over every body at once:</p>
+ * <p>{@link #tick()} describes one step as operations over every body at once:</p>
  * <ol>
  *   <li>the explicit Euler {@link RigidBodyFeatures#integrate integration} of every body;</li>
  *   <li>the force on every body, from the given force function, evaluated at the integrated
  *       locations, together with the {@link RigidBodyFeatures#respond impulse response} to every
- *       contact, computed from the integrated velocities.</li>
+ *       contact, computed from the integrated velocities;</li>
+ *   <li>the update listeners of every body.</li>
  * </ol>
- * <p>Each is evaluated into a separate buffer and copied into the bank, so that no element of the
- * state is read after it has been written. The contacts are
- * {@link RigidBody#contact(RigidBody) computed} for every pair of bodies that can touch, and the
- * response applies an impulse only where the computed contact flag is set and the bodies are
- * approaching, so no host code inspects a simulated value. The impulses of all contacts are
- * computed from the velocities before any of them is applied and summed per body.</p>
+ * <p>Each of the first two is assigned to a separate buffer and copied over the bank by a later
+ * operation ({@link RigidBodyFeatures#advance}), so that no element of the state is read after it
+ * has been written. The contacts are {@link RigidBody#contact(RigidBody) computed} for every pair
+ * of bodies that can touch, and the response applies an impulse only where the computed contact
+ * flag is set and the bodies are approaching. The impulses of all contacts are computed from the
+ * velocities before any of them is applied and summed per body.</p>
+ *
+ * <p>{@link #step(double)} is the step boundary: it sets the time step and runs the step, which is
+ * compiled once, when the bodies are bound, as the step of a
+ * {@link org.almostrealism.time.SimulationRunner} is.</p>
  *
  * <h2>Host decisions</h2>
  * <p>The host decides only the structure: which bodies take part, which pairs can touch (from the
  * declared contact radii), and the length of each time step. The geometry of each contact, such
- * as the radius of a sphere, is part of the compiled computation, so a change to it after the
- * system is built is not seen by the system.</p>
+ * as the radius of a sphere, is part of the compiled step, so a change to it after the bodies are
+ * bound is not seen by the step, and neither is an update listener added after it.</p>
  *
  * <h2>Memory</h2>
- * <p>The system owns its banks and {@link #destroy()} releases them. The states of its bodies are
- * views of those banks, so the bodies must not be used once the system is destroyed.</p>
+ * <p>The instance owns its banks and {@link #destroy()} releases them. The states of its bodies
+ * are views of those banks, so the bodies must not be used once it is destroyed.</p>
  *
  * @author Michael Murray
  */
-public class RigidBodySystem implements RigidBodyFeatures, Destroyable {
-	/** The bodies of the system, in bank order. */
+public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable {
+	/** The bodies, in bank order. */
 	private final List<RigidBody> bodies;
+
+	/** The force function the bodies were bound with. */
+	private final Function<RigidBody, Producer<PackedCollection>> force;
 
 	/** The states of the bodies, shaped {@code (N, 8, 3)}. */
 	@Owned
@@ -81,7 +90,7 @@ public class RigidBodySystem implements RigidBodyFeatures, Destroyable {
 	@Owned
 	private PackedCollection scalars;
 
-	/** The next states, written by a compiled computation before being copied into {@link #states}. */
+	/** The next states, assigned by each step before being copied into {@link #states}. */
 	@Owned
 	private PackedCollection next;
 
@@ -89,17 +98,14 @@ public class RigidBodySystem implements RigidBodyFeatures, Destroyable {
 	@Owned
 	private PackedCollection dt;
 
-	/** The compiled integration of every body. */
-	private final Evaluable<? extends PackedCollection> integration;
+	/** The pairs of bodies that can touch, as {@link #touchingPairs()} returns them. */
+	private final List<int[]> touching;
 
-	/** The compiled force and contact response of every body. */
-	private final Evaluable<? extends PackedCollection> response;
-
-	/** The compiled mean linear speed of the bodies. */
-	private final Evaluable<? extends PackedCollection> speed;
+	/** The compiled {@link #tick()}, run by {@link #step(double)}. */
+	private final Runnable compiledStep;
 
 	/**
-	 * Builds a system of the given bodies, moving their states into the banks of the system.
+	 * Builds a system of the given bodies, moving their states into its banks.
 	 *
 	 * @param bodies the bodies, at least one
 	 * @param force  the force on a body, as a computation shaped {@code (3)}; it is evaluated after
@@ -112,6 +118,7 @@ public class RigidBodySystem implements RigidBodyFeatures, Destroyable {
 		}
 
 		this.bodies = new ArrayList<>(bodies);
+		this.force = force;
 		int n = this.bodies.size();
 
 		this.states = new PackedCollection(shape(n, STATE_ROWS, 3));
@@ -125,92 +132,106 @@ public class RigidBodySystem implements RigidBodyFeatures, Destroyable {
 			this.bodies.get(i).updateModel();
 		}
 
-		this.integration = Process.optimized(integrate(cp(states), cp(inertias), cp(scalars), cp(dt))).get();
+		this.touching = touchingPairs();
+		this.compiledStep = Process.optimized(tick().flatten()).get();
+	}
 
-		CollectionProducer forces = concat(0, this.bodies.stream().map(force)
+	/**
+	 * Returns the operations of one step of every body, over the time step held in {@link #dt}
+	 * (see the class description).
+	 *
+	 * @return the step operations
+	 */
+	@Override
+	public OperationList tick() {
+		CollectionProducer forces = concat(0, bodies.stream().map(force)
 				.map(f -> reshape(shape(1, 3), f)).toArray(Producer[]::new));
-		this.response = Process.optimized(response(forces)).get();
-		this.speed = Process.optimized(length(stateRow(cp(states), LINEAR_VELOCITY))
-				.reshape(shape(n).traverse(0)).sum().divide(n)).get();
+
+		OperationList op = new OperationList("Rigid Body System Step", false);
+		op.add(advance(cp(states), cp(next), integrate(cp(states), cp(inertias), cp(scalars), cp(dt))));
+		op.add(advance(cp(states), cp(next), response(forces)));
+		bodies.forEach(body -> op.add(body.getState().updateListeners()));
+		return op;
+	}
+
+	/**
+	 * Returns the pairs {@code (j, k)}, {@code j < k}, of bodies that can touch: those for which
+	 * {@link RigidBody#contact(RigidBody)} gives a computation. Which pairs these are is decided
+	 * from the declared contact radii, never from simulated values.
+	 *
+	 * @return the indices of the two bodies of every pair that can touch, in order of {@code j}
+	 *         then {@code k}
+	 */
+	private List<int[]> touchingPairs() {
+		List<int[]> pairs = new ArrayList<>();
+
+		for (int j = 0; j < bodies.size(); j++) {
+			for (int k = j + 1; k < bodies.size(); k++) {
+				if (bodies.get(j).contact(bodies.get(k)) != null) pairs.add(new int[] { j, k });
+			}
+		}
+
+		return pairs;
+	}
+
+	/**
+	 * Returns the index of one body of every pair that can touch, as a constant: the structure
+	 * the host decides, which is part of the expression rather than an argument of the kernel.
+	 *
+	 * @param member {@code 0} for the first body of every pair, {@code 1} for the second
+	 * @return the indices, shaped {@code (P)}
+	 */
+	private CollectionProducer pairIndices(int member) {
+		return c(touching.stream().mapToDouble(pair -> pair[member]).toArray());
 	}
 
 	/**
 	 * Builds the computation of the states after the forces are replaced and every contact is
-	 * responded to. The pairs that can touch are the pairs {@code (j, k)}, {@code j < k}, for which
-	 * {@link RigidBody#contact(RigidBody)} gives a computation.
+	 * responded to.
 	 *
 	 * @param forces the force on every body, shaped {@code (N, 3)}
 	 * @return the computation of the next states
 	 */
 	private CollectionProducer response(CollectionProducer forces) {
 		int n = bodies.size();
-		List<Producer<PackedCollection>> contacts = new ArrayList<>();
-		List<int[]> pairs = new ArrayList<>();
 
-		for (int j = 0; j < n; j++) {
-			for (int k = j + 1; k < n; k++) {
-				CollectionProducer contact = bodies.get(j).contact(bodies.get(k));
-
-				if (contact != null) {
-					contacts.add(contact.reshape(1, CONTACT_SIZE));
-					pairs.add(new int[] { j, k });
-				}
-			}
-		}
-
-		if (contacts.isEmpty()) {
+		if (touching.isEmpty()) {
 			return applyImpulse(cp(states), cp(inertias), cp(scalars),
 					zeros(shape(n, 3)), zeros(shape(n, 3)), forces);
 		}
 
-		CollectionProducer first = concat(0, pairs.stream().map(pair -> c((double) pair[0]))
-				.toArray(Producer[]::new));
-		CollectionProducer second = concat(0, pairs.stream().map(pair -> c((double) pair[1]))
-				.toArray(Producer[]::new));
-
-		return respond(cp(states), cp(inertias), cp(scalars),
-				concat(0, contacts.toArray(new Producer[0])), first, second,
-				incidence(first, n), incidence(second, n),
-				forces);
+		Producer[] contacts = touching.stream()
+				.map(pair -> bodies.get(pair[0]).contact(bodies.get(pair[1])).reshape(1, CONTACT_SIZE))
+				.toArray(Producer[]::new);
+		return respond(cp(states), cp(inertias), cp(scalars), concat(0, contacts),
+				pairIndices(0), pairIndices(1), forces);
 	}
 
 	/**
-	 * Returns the bodies of this system, in bank order.
+	 * Returns the bodies, in bank order.
 	 *
 	 * @return the bodies
 	 */
 	public List<RigidBody> getBodies() { return bodies; }
 
 	/**
-	 * Advances every body by the given time step, then notifies the update listeners of every
-	 * body.
+	 * Advances every body by the given time step, then runs the update listeners of every body.
+	 * This is the step boundary.
 	 *
 	 * @param time the time step
 	 */
 	public void step(double time) {
 		dt.fill(time);
-		advance(integration);
-		advance(response);
-		bodies.forEach(body -> body.getState().notifyListeners());
+		compiledStep.run();
 	}
 
 	/**
-	 * Evaluates the given computation of the next states into a separate buffer and copies it into
-	 * the state bank.
+	 * Returns the computation of the mean linear speed of the bodies.
 	 *
-	 * @param nextStates the computation of the next states
+	 * @return the mean of the lengths of the linear velocities, shaped {@code (1)}
+	 * @see RigidBodyFeatures#meanSpeed(Producer)
 	 */
-	private void advance(Evaluable<? extends PackedCollection> nextStates) {
-		nextStates.into(next).evaluate();
-		states.setFrom(0, next);
-	}
-
-	/**
-	 * Returns the mean linear speed of the bodies.
-	 *
-	 * @return the mean of the lengths of the linear velocities
-	 */
-	public double getAverageLinearVelocity() {
-		return speed.evaluate().toDouble(0);
+	public CollectionProducer meanSpeed() {
+		return meanSpeed(stateRow(cp(states), LINEAR_VELOCITY));
 	}
 }
