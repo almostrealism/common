@@ -25,6 +25,7 @@ import io.flowtree.channel.ChannelRegistry;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.job.AbstractJobFactory;
+import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
 
 import java.io.IOException;
@@ -459,7 +460,7 @@ final class WorkstreamRegistrationHandler {
             Workstream match = workstreamById(bodyWorkstreamId);
             if (match != null) {
                 log.accept("Workstream resolved from request body: " + bodyWorkstreamId);
-                return Registration.alreadyRegistered(match);
+                return named(match, targetBranch, repoUrl);
             }
         }
 
@@ -476,7 +477,7 @@ final class WorkstreamRegistrationHandler {
 
         if (pathWorkstreamId != null) {
             Workstream match = workstreamById(pathWorkstreamId);
-            if (match != null) return Registration.alreadyRegistered(match);
+            if (match != null) return named(match, targetBranch, repoUrl);
         }
 
         // A branch another workstream carries as a dependent-repository branch
@@ -535,6 +536,26 @@ final class WorkstreamRegistrationHandler {
                 + ": " + created.workstream().getWorkstreamId());
         }
         return created;
+    }
+
+    /**
+     * Returns the resolution of a submission that names {@code workstream} by
+     * its identifier. Naming the owner of a companion branch resolves to it as
+     * the same {@link Registration#dependentRepoMatch} the branch alone finds
+     * ({@link #dependentMatch}): how the owner was found does not change that
+     * the submission is for a repository the owner carries as a dependent.
+     *
+     * @param workstream the workstream the submission names
+     * @param branch     the branch the submission names; {@code null} for the
+     *                   workstream's default branch
+     * @param repoUrl    the repository the submission names; may be {@code null}
+     * @return the resolution
+     */
+    private Registration named(Workstream workstream, String branch, String repoUrl) {
+        String carried = branch != null && !branch.isEmpty() ? branch : workstream.getDefaultBranch();
+        boolean dependent = !workstream.matchesRepo(repoUrl)
+                && notifiers.findAllCommittingToBranch(carried, repoUrl).contains(workstream);
+        return dependent ? Registration.dependentRepoMatch(workstream) : Registration.alreadyRegistered(workstream);
     }
 
     /**
@@ -1122,36 +1143,26 @@ final class WorkstreamRegistrationHandler {
     }
 
     /**
-     * What a lookup knows of an open pull request on a branch: one is
-     * {@link #OPEN}, there is {@link #NONE}, or the lookup could not tell
-     * ({@link #UNKNOWN}: GitHub was unreachable, or the repository has no
-     * GitHub slug).
-     */
-    enum PullRequestState { OPEN, NONE, UNKNOWN }
-
-    /**
-     * Whether the primary repository of {@code owner}, a workstream that carries
-     * {@code branch} of another repository as a dependent, has an open pull
-     * request on the branch — the pull request whose review loop covers the
-     * companion pull request in the dependent repository too.
+     * Returns the state of the pull request that the primary repository of
+     * {@code owner}, a workstream that carries {@code branch} of another
+     * repository as a dependent, has on the branch. While it is open, its review
+     * loop covers the companion pull request in the dependent repository too.
      *
-     * <p>Only a successful listing answers {@link PullRequestState#OPEN} or
-     * {@link PullRequestState#NONE}; a lookup that could not reach GitHub, or a
-     * repository URL with no GitHub slug, answers
-     * {@link PullRequestState#UNKNOWN}, which {@link CompanionDispatch} reports
-     * as such rather than as an open pull request.</p>
+     * <p>A lookup that could not reach GitHub, or a repository URL with no
+     * GitHub slug, answers {@link BranchPullRequestState#UNKNOWN}, which
+     * {@link CompanionDispatch} reports as such rather than as an open pull
+     * request.</p>
      *
      * @param owner  the workstream carrying the branch as a dependent repository
      * @param branch the shared branch
-     * @return what is known of an open pull request of the primary repository on the branch
+     * @return the state of the primary repository's pull request on the branch
      */
-    PullRequestState primaryPullRequestState(Workstream owner, String branch) {
+    BranchPullRequestState primaryPullRequestState(Workstream owner, String branch) {
         String primaryRepo = owner.getRepoUrl();
         String ownerRepo = primaryRepo == null || primaryRepo.isEmpty()
                 ? null : GitHubProxyHandler.extractOwnerRepo(primaryRepo);
-        List<PullRequest> prs = ownerRepo == null ? null : branchPullRequestLookup.apply(ownerRepo, branch);
-        if (prs == null) return PullRequestState.UNKNOWN;
-        return prs.stream().anyMatch(PullRequest::isOpen) ? PullRequestState.OPEN : PullRequestState.NONE;
+        return BranchPullRequestState.of(
+                ownerRepo == null ? null : branchPullRequestLookup.apply(ownerRepo, branch));
     }
 
     /**

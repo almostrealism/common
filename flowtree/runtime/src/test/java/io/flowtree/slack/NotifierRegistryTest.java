@@ -360,6 +360,10 @@ public class NotifierRegistryTest extends TestSuiteBase {
         assertTrue("an archived owner is reported", matches.contains(archived));
         assertTrue("a trunk is never reported",
                 registry.findAllCommittingToBranch("master", common).isEmpty());
+        assertTrue("a peer through a dependent checkout, never itself or an archived one",
+                List.of(tracking).equals(registry.findPeersOnBranch(dependent, "feature/shared", null)));
+        assertTrue("no peer without a shared repository",
+                registry.findPeersOnBranch(unrelated, "feature/shared", null).isEmpty());
     }
 
     /**

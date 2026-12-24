@@ -278,6 +278,87 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * Pinned-owner path: a submission for the companion repository that names
+     * the owner by {@code workstreamId}, as the re-run of a blocked companion
+     * job does, gets the same checkouts as one matched by branch.
+     *
+     * @throws IOException if the request fails
+     */
+    @Test(timeout = 15000)
+    public void submissionPinnedToTheOwnerWorksInTheCompanionCheckout() throws IOException {
+        JsonNode response = ok(submitCompanion(",\"workstreamId\":\"ws-owner\""));
+
+        assertTrue(response.toString(), response.get("companionDispatch").asBoolean());
+        CodingAgentJobFactory queued = (CodingAgentJobFactory) server.queued.get(0);
+        Assert.assertEquals(COMPANION_REPO, queued.getRepoUrl());
+        Assert.assertEquals(List.of(PRIMARY_REPO), queued.getDependentRepos());
+    }
+
+    /**
+     * Pinned-owner path while the owner works: naming the owner does not let a
+     * companion submission start beside the owner's running job.
+     *
+     * @throws IOException if the request fails
+     */
+    @Test(timeout = 15000)
+    public void submissionPinnedToTheOwnerIsHeldToOneJob() throws IOException {
+        inFlight.put("ws-owner", List.of("job-running"));
+
+        JsonNode response = ok(submitCompanion(",\"workstreamId\":\"ws-owner\""));
+
+        assertTrue(response.toString(), response.get("inFlight").asBoolean());
+        assertTrue(response.get("matchedAsDependentRepo").asBoolean());
+        assertTrue(server.queued.isEmpty());
+    }
+
+    /**
+     * Pinned-owner review: a clean review that names the owner, in the body or
+     * the submit path, is covered by the owner's open pull request exactly as
+     * one matched by branch. {@code gatesPassed} alone, which CI sends while a
+     * further job must succeed before the test run may start, says it is one.
+     *
+     * @throws IOException if a response cannot be read
+     */
+    @Test(timeout = 15000)
+    public void reviewPinnedToTheOwnerIsCoveredByItsOpenPullRequest() throws IOException {
+        NotifierRegistry registry = new NotifierRegistry(notifier, null);
+        List<PullRequest> open = List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}")));
+        String named = "{\"workstreamId\":\"ws-owner\",\"remediationPass\":true,\"gatesPassed\":true}";
+        String unnamed = "{\"remediationPass\":true,\"gatesPassed\":true}";
+        WorkstreamRegistrationHandler handler = handler(registry, open);
+
+        CompanionDispatch.Decision byBody = dispatch(registry, open).decide(named,
+                handler.resolveExisting(named, BRANCH, COMPANION_REPO, null), BRANCH, COMPANION_REPO, null);
+        CompanionDispatch.Decision byPath = dispatch(registry, open).decide(unnamed,
+                handler.resolveExisting(unnamed, null, COMPANION_REPO, "ws-owner"), null, COMPANION_REPO, "ws-owner");
+
+        for (CompanionDispatch.Decision decision : List.of(byBody, byPath)) {
+            assertNotNull("the owner's review loop covers it", decision.response());
+            JsonNode json = MAPPER.readTree(decision.response().getData());
+            assertTrue(json.toString(), json.get("skipped").asBoolean());
+            Assert.assertEquals("ws-owner", json.get("workstreamId").asText());
+        }
+    }
+
+    /**
+     * A submission that names the owner for the owner's own repository is an
+     * ordinary job: it is not a companion match, and it keeps the workstream's
+     * checkouts.
+     *
+     * @throws IOException if the request fails
+     */
+    @Test(timeout = 15000)
+    public void submissionForTheOwnersOwnRepositoryIsOrdinary() throws IOException {
+        JsonNode response = ok(openPost("/api/submit", "{\"prompt\":\"Fix it.\",\"workstreamId\":\"ws-owner\","
+                + "\"repoUrl\":\"" + PRIMARY_REPO + "\"}"));
+
+        assertFalse(response.toString(), response.has("companionDispatch"));
+        CodingAgentJobFactory queued = (CodingAgentJobFactory) server.queued.get(0);
+        Assert.assertEquals(PRIMARY_REPO, queued.getRepoUrl());
+        Assert.assertEquals(List.of(COMPANION_REPO), queued.getDependentRepos());
+    }
+
+    /**
      * Concurrency path: a companion submission that chooses to run beside the
      * branch's in-flight work ({@code concurrentOnBranch}) is dispatched on the
      * owner while the owner's job runs, as it would be on any branch.
@@ -305,7 +386,7 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     public void unknownPrimaryPullRequestIsReportedAsUnknown() throws IOException {
         NotifierRegistry registry = new NotifierRegistry(notifier, null);
         String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
-                + "\",\"settleWithoutReview\":true}";
+                + "\",\"remediationPass\":true,\"settleWithoutReview\":true}";
         WorkstreamRegistrationHandler.Registration resolution =
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
@@ -346,7 +427,7 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     public void companionReviewIsDispatchedOnlyWhenThePrimaryPullRequestIsNotOpen() {
         NotifierRegistry registry = new NotifierRegistry(notifier, null);
         String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
-                + "\",\"settleWithoutReview\":true}";
+                + "\",\"remediationPass\":true,\"settleWithoutReview\":true}";
         WorkstreamRegistrationHandler.Registration resolution =
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
@@ -363,12 +444,16 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
 
     /** A dispatcher over {@code registry} whose pull-request lookup always answers {@code prs}. */
     private static CompanionDispatch dispatch(NotifierRegistry registry, List<PullRequest> prs) {
-        WorkstreamRegistrationHandler handler = new WorkstreamRegistrationHandler(registry,
+        return new CompanionDispatch(registry, handler(registry, prs),
+                msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg),
+                msg -> { });
+    }
+
+    /** A registration handler over {@code registry} whose pull-request lookup always answers {@code prs}. */
+    private static WorkstreamRegistrationHandler handler(NotifierRegistry registry, List<PullRequest> prs) {
+        return new WorkstreamRegistrationHandler(registry,
                 Collections.emptyMap(), null, session -> "",
                 msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg),
                 msg -> { }, (ownerRepo, branch) -> prs);
-        return new CompanionDispatch(registry, handler,
-                msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg),
-                msg -> { });
     }
 }

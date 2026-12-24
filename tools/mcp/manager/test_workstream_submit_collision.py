@@ -586,13 +586,6 @@ def _per_workstream_jobs(active_by_ws):
     return _get
 
 
-def _job_reads(mock_get):
-    """Count the job reads (``/jobs/active`` and ``/jobs/pending``) made
-    through a patched ``_controller_get``; a workstream listing is not one."""
-    return sum(1 for call in mock_get.call_args_list
-               if call.args and "/jobs/" in call.args[0])
-
-
 class TestSubmitCollisionBranchOwner(unittest.TestCase):
     """An explicit workstream id combined with a ``target_branch`` that another
     workstream owns: the controller keeps the id but checks the job out on the
@@ -690,7 +683,7 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             target_branch="feature/x")
         self.assertTrue(result["ok"])
         mock_by_branch.assert_not_called()
-        self.assertEqual(2, _job_reads(mock_get))
+        self.assertEqual(2, mock_get.call_count)
 
     @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
     @patch.object(server, "_controller_get")
@@ -708,7 +701,7 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             prompt="Fix the bug", workstream_id="ws-x",
             target_branch="feature/new")
         self.assertTrue(result["ok"])
-        self.assertEqual(2, _job_reads(mock_get))
+        self.assertEqual(2, mock_get.call_count)
         mock_post.assert_called_once()
 
     @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
@@ -761,7 +754,7 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             target_branch="feature/x")
         self.assertTrue(result["ok"])
         mock_by_branch.assert_not_called()
-        self.assertEqual(2, _job_reads(mock_get))
+        self.assertEqual(2, mock_get.call_count)
         mock_post.assert_called_once()
 
     @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
@@ -812,7 +805,7 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             prompt="Fix the bug", workstream_id="ws-x")
         self.assertTrue(result["ok"])
         mock_by_branch.assert_not_called()
-        self.assertEqual(2, _job_reads(mock_get))
+        self.assertEqual(2, mock_get.call_count)
         mock_post.assert_called_once()
 
 
@@ -1016,129 +1009,6 @@ class TestSubmitCollisionRepoUrl(unittest.TestCase):
         self.assertFalse(workstream_submit_tools._is_workstream_repo(same, ""))
         self.assertFalse(workstream_submit_tools._is_workstream_repo(
             same, "not a url"))
-
-
-_DEPENDENT_OWNER = {
-    "workstreamId": "ws-dependent-owner",
-    "repoUrl": "git@github.com:org/downstream.git",
-    "dependentRepos": ["https://github.com/org/repo"],
-    "defaultBranch": "feature/x",
-    "baseBranch": "master",
-}
-
-
-def _listing_and_jobs(listing, active_by_ws):
-    """Build a ``_controller_get`` side effect answering the workstream
-    listing with ``listing`` and the job reads from ``active_by_ws``."""
-    jobs = _per_workstream_jobs(active_by_ws)
-
-    def _get(path, *args, **kwargs):
-        if path.startswith("/api/workstreams?"):
-            return listing
-        return jobs(path, *args, **kwargs)
-    return _get
-
-
-class TestSubmitCollisionBranchPeers(unittest.TestCase):
-    """Every live workstream that commits to the job's repository branch —
-    one tracking it, or one carrying it among its ``dependentRepos`` — blocks
-    the submission while it has work in flight."""
-
-    def setUp(self):
-        _grant_all_scopes()
-
-    def _submit(self, mock_find, mock_get, resolved, listing, active, **kwargs):
-        mock_find.return_value = dict(resolved)
-        mock_get.side_effect = _listing_and_jobs(listing, active)
-        return server.workstream_submit_task(
-            prompt="Review branch changes",
-            workstream_id=resolved["workstreamId"], **kwargs)
-
-    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
-    @patch.object(server, "_controller_get")
-    @patch.object(server, "_find_workstream")
-    @patch.object(server, "_controller_post")
-    def test_dependent_repo_owner_running_job_blocks_a_stray(
-            self, mock_post, mock_find, mock_get, mock_pr):
-        """The incident: a second workstream tracking the repository branch is
-        refused while the workstream carrying it as a dependent has a job
-        running there."""
-        result = self._submit(mock_find, mock_get, _WS,
-                              [dict(_WS), dict(_DEPENDENT_OWNER)],
-                              {"ws-dependent-owner": [
-                                  {"jobId": "job-owner-running", "state": "RUNNING",
-                                   "description": "owner work", "ageSeconds": 60}]})
-        self.assertFalse(result["ok"])
-        self.assertIn("job-owner-running", result["error"])
-        mock_get.assert_any_call("/api/workstreams/ws-dependent-owner/jobs/pending")
-        mock_post.assert_not_called()
-
-    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
-    @patch.object(server, "_controller_get")
-    @patch.object(server, "_find_workstream_by_branch", return_value=None)
-    @patch.object(server, "_find_workstream")
-    @patch.object(server, "_controller_post")
-    def test_tracking_workstream_running_job_blocks_the_dependent_owner(
-            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr):
-        """The other direction: the dependent-repo owner submitting work for
-        the repository is refused while a workstream tracking that branch has
-        a job pending."""
-        result = self._submit(mock_find, mock_get, _DEPENDENT_OWNER,
-                              [dict(_WS), dict(_DEPENDENT_OWNER)],
-                              {"ws-x": [{"jobId": "job-stray", "state": "SUBMITTED",
-                                         "description": "stray review", "ageSeconds": 5}]},
-                              repo_url="git@github.com:org/repo.git",
-                              target_branch="feature/x")
-        self.assertFalse(result["ok"])
-        self.assertIn("job-stray", result["error"])
-        mock_post.assert_not_called()
-
-    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
-    @patch.object(server, "_controller_get")
-    @patch.object(server, "_find_workstream")
-    @patch.object(server, "_controller_post")
-    def test_archived_trunk_and_unrelated_workstreams_are_not_read(
-            self, mock_post, mock_find, mock_get, mock_pr):
-        """An archived workstream takes no work, a trunk is no one's branch and
-        a workstream of an unrelated repository shares no checkout: none of
-        them is read, and the submission proceeds."""
-        archived = dict(_DEPENDENT_OWNER, workstreamId="ws-archived", archived=True)
-        trunk = dict(_WS, workstreamId="ws-trunk", baseBranch="feature/x")
-        unrelated = dict(_WS, workstreamId="ws-unrelated",
-                         repoUrl="git@github.com:org/unrelated.git")
-        mock_post.return_value = {"ok": True, "jobId": "job-new"}
-        running = [{"jobId": "job-elsewhere", "state": "RUNNING",
-                    "description": "elsewhere", "ageSeconds": 1}]
-        result = self._submit(mock_find, mock_get, _WS,
-                              [dict(_WS), archived, trunk, unrelated],
-                              {"ws-archived": running, "ws-trunk": running,
-                               "ws-unrelated": running})
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(2, _job_reads(mock_get))
-        mock_post.assert_called_once()
-
-    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
-    @patch.object(server, "_require_workstream_in_scope")
-    @patch.object(server, "_controller_get")
-    @patch.object(server, "_find_workstream")
-    @patch.object(server, "_controller_post")
-    def test_out_of_scope_peer_is_not_read(
-            self, mock_post, mock_find, mock_get, mock_scope, mock_pr):
-        """A peer outside the caller's scope is neither read nor named; the
-        controller decides that submission."""
-        def _scope(workstream_id):
-            if workstream_id == "ws-dependent-owner":
-                raise PermissionError("workstream not in scope")
-        mock_scope.side_effect = _scope
-        mock_post.return_value = {"ok": True, "jobId": "job-new"}
-        result = self._submit(mock_find, mock_get, _WS,
-                              [dict(_WS), dict(_DEPENDENT_OWNER)],
-                              {"ws-dependent-owner": [
-                                  {"jobId": "job-foreign", "state": "RUNNING",
-                                   "description": "foreign", "ageSeconds": 1}]})
-        self.assertTrue(result["ok"], result)
-        self.assertNotIn("job-foreign", str(result))
-        mock_post.assert_called_once()
 
 
 if __name__ == "__main__":

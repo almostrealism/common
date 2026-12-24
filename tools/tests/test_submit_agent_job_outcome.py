@@ -391,6 +391,22 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertIn("state=failure", calls)
         self.assertIn("j-running", calls)
 
+    def test_a_companion_skip_with_an_unknown_owner_marks_no_agent_sent(self):
+        """The controller could not look up the owner's pull request, so nothing
+        is known to cover this head: it is not marked a companion, which would
+        leave it waiting on a review nobody may be running."""
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"skipped":true,"matchedAsDependentRepo":true,'
+            '"workstreamId":"ws-owner","reason":"Whether workstream ws-owner has an open '
+            'pull request could not be determined","primaryPullRequestUnknown":true}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("submitted=false", self.outputs())
+        calls = self._status_calls()
+        self.assertNotIn("context=dependent-repo", calls)
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=failure", calls)
+        self.assertIn("could not be determined", calls)
+
     def test_a_companion_dispatch_is_a_created_job_naming_the_owner(self):
         """A companion submission the controller dispatched on the owning
         workstream is a created job like any other, and the log names the

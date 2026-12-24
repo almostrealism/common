@@ -158,7 +158,7 @@ final class RepositoryBinding implements ConsoleFeatures {
     /**
      * Configures a job factory to check out {@link #checkouts(String)}: the
      * primary checkout, when there is one, as the factory's repository and
-     * the rest as its dependent repositories.
+     * the rest as its dependent repositories, replacing any it already had.
      *
      * @param factory     the job factory to configure
      * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
@@ -167,7 +167,7 @@ final class RepositoryBinding implements ConsoleFeatures {
         List<String> checkouts = checkouts(primaryRepo);
         boolean hasPrimary = (primaryRepo != null && !primaryRepo.isEmpty()) || repoUrl != null;
         if (hasPrimary) factory.setRepoUrl(checkouts.remove(0));
-        if (!checkouts.isEmpty()) factory.setDependentRepos(checkouts);
+        factory.setDependentRepos(checkouts);
     }
 
     /**

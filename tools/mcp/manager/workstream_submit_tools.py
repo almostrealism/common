@@ -11,7 +11,6 @@ Split from ``workstream_tools`` for length; the conventions are the same.
 
 from typing import Optional
 
-import branch_peers
 import server
 import submit_preflight
 from server import mcp
@@ -1139,6 +1138,13 @@ def workstream_submit_task(
             "(workstream_withdraw_queued_job) or release it if held "
             "(workstream_release_held_job)",
         ]
+    elif result.get("ok") and result.get("skipped"):
+        # An accepted submission the controller dispatched no job for.
+        result["next_steps"] = [
+            "No job was started: " + (result.get("reason") or "the controller skipped it"),
+            "When work is in flight on the branch, wait for it to finish, or submit "
+            "again with queue_on_branch=true to run after it",
+        ]
     elif result.get("ok"):
         job_id = result.get("jobId", "")
         ws_id = result.get("workstreamId", workstream_id)
@@ -1520,9 +1526,6 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     When the submission names a workstream but a ``target_branch`` another
     workstream owns, that owner's jobs are read too (see
     :func:`_target_branch_owner_id`), because the job is checked out there.
-    So are the jobs of every other live workstream that commits to the same
-    repository branch — one tracking it, or one carrying it among its
-    ``dependentRepos`` (see :func:`branch_peers.committing_workstream_ids`).
 
     A workstream resolved from ``target_branch`` alone has not passed the
     caller's scope check, so one outside the caller's workspace scope is
@@ -1554,10 +1557,6 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
                                        branch)
     if owner_id:
         blocking_jobs = blocking_jobs + _collision_jobs(owner_id)
-    for peer_id in branch_peers.committing_workstream_ids(
-            resolved_ws_id, resolved_ws, repo_url, branch):
-        if peer_id != owner_id:
-            blocking_jobs = blocking_jobs + _collision_jobs(peer_id)
     labels, pr = _collision_pr_labels(resolved_ws, repo_url, branch)
     if not blocking_jobs and not labels:
         return None

@@ -111,8 +111,9 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
             RemediationBudgetGuard.Skip skip = guard.admit("ws", ci("c2", List.of(GATE))).skip();
             assertNotNull("the held gate is not dispatched again", skip);
             assertNotNull(skip.hold());
-            assertTrue(skip.responseFields(), skip.responseFields().contains("\"ownerAction\":true"));
-            assertTrue(skip.responseFields().contains("\"gate\":\"" + GATE + "\""));
+            String answer = skip.toSubmission().toJson();
+            assertTrue(answer, answer.contains("\"ownerAction\":true"));
+            assertTrue(answer.contains("\"gate\":\"" + GATE + "\""));
             Assert.assertEquals("a held head is not counted", 1, store.get("ws").getPassCount());
 
             changes.put("c1..c3", List.of("docs/README.md", "engine/ml/src/main/java/Other.java"));

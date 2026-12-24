@@ -624,6 +624,27 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Returns every live workstream other than {@code workstream} whose jobs
+     * commit to {@code branch} of any repository a job on {@code workstream}
+     * checks out ({@link Workstream#checkouts}), not only the one it works in.
+     *
+     * @param workstream the workstream a job runs on
+     * @param branch     the branch the job targets
+     * @param repoUrl    the job's primary checkout, or {@code null} for the workstream's own
+     * @return the other workstreams, each listed once (never {@code null})
+     */
+    public List<Workstream> findPeersOnBranch(Workstream workstream, String branch, String repoUrl) {
+        Map<String, Workstream> peers = new LinkedHashMap<>();
+        for (String repo : workstream.checkouts(repoUrl)) {
+            for (Workstream candidate : findAllCommittingToBranch(branch, repo)) {
+                if (!candidate.isArchived()) peers.put(candidate.getWorkstreamId(), candidate);
+            }
+        }
+        peers.remove(workstream.getWorkstreamId());
+        return new ArrayList<>(peers.values());
+    }
+
+    /**
      * Returns the first non-archived workstream that tracks {@code repoUrl}
      * and already names {@code planningDocument} as its planning document, or
      * {@code null} when none does.

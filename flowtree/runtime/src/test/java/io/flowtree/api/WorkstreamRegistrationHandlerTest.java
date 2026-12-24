@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
@@ -224,14 +225,14 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         Workstream owner = notifier.getWorkstreams().values().iterator().next();
         List<String[]> calls = new ArrayList<>();
 
-        Assert.assertEquals(WorkstreamRegistrationHandler.PullRequestState.OPEN, handler(notifier, (ownerRepo, branch) -> {
+        Assert.assertEquals(BranchPullRequestState.OPEN, handler(notifier, (ownerRepo, branch) -> {
             calls.add(new String[] { ownerRepo, branch });
             return prs("open");
         }).primaryPullRequestState(owner, BRANCH));
-        Assert.assertEquals(WorkstreamRegistrationHandler.PullRequestState.NONE, handler(notifier, (ownerRepo, branch) -> prs("closed"))
+        Assert.assertEquals(BranchPullRequestState.CLOSED, handler(notifier, (ownerRepo, branch) -> prs("closed"))
                 .primaryPullRequestState(owner, BRANCH));
         Assert.assertEquals("a failed lookup must be reported as unknown, not as no pull request",
-                WorkstreamRegistrationHandler.PullRequestState.UNKNOWN,
+                BranchPullRequestState.UNKNOWN,
                 handler(notifier, (ownerRepo, branch) -> null).primaryPullRequestState(owner, BRANCH));
         assertEquals(1, calls.size());
         assertEquals(DOWNSTREAM_OWNER_REPO, calls.get(0)[0]);

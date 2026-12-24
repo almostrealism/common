@@ -16,25 +16,31 @@
 
 package io.flowtree.submission;
 
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
-import org.almostrealism.io.JsonString;
+import io.flowtree.JsonFieldExtractor;
+
+import java.util.List;
 
 /**
  * A submission the controller accepted but did not dispatch, and the record of
  * it returned to the submitter: {@code ok: true} and {@code skipped: true} with
  * the {@code reason}, followed by whatever further members describe the skip
  * (the jobs in flight on the branch, the workstream that owns it, whether the
- * branch settled).
+ * review loop settled, the queue entry the work waits in).
  *
  * <p>This is the one rendering of the submit endpoint's skip answer, the
  * counterpart of {@link AcceptedSubmission}: every path that ends a submission
- * without a job builds one rather than concatenating its own.</p>
- *
- * @param reason  why nothing was dispatched
- * @param members further JSON members, each led by a comma, or {@code ""}
+ * without a job builds one. Members are given as values, never as rendered
+ * JSON, so no caller escapes or concatenates its own. Instances are immutable;
+ * each {@code with} method returns an extended copy.</p>
  */
-public record SkippedSubmission(String reason, String members) {
+public final class SkippedSubmission {
+
+    /** The answer: {@code ok}, {@code skipped}, {@code reason} and the further members. */
+    private final ObjectNode json;
 
     /**
      * Creates a skip with no members beyond the reason.
@@ -42,18 +48,72 @@ public record SkippedSubmission(String reason, String members) {
      * @param reason why nothing was dispatched
      */
     public SkippedSubmission(String reason) {
-        this(reason, "");
+        this(JsonFieldExtractor.MAPPER.createObjectNode()
+                .put("ok", true).put("skipped", true).put("reason", reason));
+    }
+
+    /**
+     * Creates a skip over an answer already built.
+     *
+     * @param json the answer, owned by the new instance
+     */
+    private SkippedSubmission(ObjectNode json) {
+        this.json = json;
+    }
+
+    /** Returns why nothing was dispatched. */
+    public String reason() {
+        return json.path("reason").asText();
     }
 
     /**
      * Returns this skip with one more member.
      *
-     * @param name      the member name
-     * @param jsonValue the member's value, already rendered as JSON
+     * @param name  the member name
+     * @param value the member's value
      * @return the extended skip
      */
-    public SkippedSubmission with(String name, String jsonValue) {
-        return new SkippedSubmission(reason, members + "," + new JsonString(name) + ":" + jsonValue);
+    public SkippedSubmission with(String name, boolean value) {
+        return new SkippedSubmission(json.deepCopy().put(name, value));
+    }
+
+    /**
+     * Returns this skip with one more member.
+     *
+     * @param name  the member name
+     * @param value the member's value
+     * @return the extended skip
+     */
+    public SkippedSubmission with(String name, String value) {
+        return new SkippedSubmission(json.deepCopy().put(name, value));
+    }
+
+    /**
+     * Returns this skip with one more member, an array of strings.
+     *
+     * @param name   the member name
+     * @param values the array's elements
+     * @return the extended skip
+     */
+    public SkippedSubmission with(String name, List<String> values) {
+        ObjectNode extended = json.deepCopy();
+        ArrayNode array = extended.putArray(name);
+        values.forEach(value -> array.add(value));
+        return new SkippedSubmission(extended);
+    }
+
+    /**
+     * Returns this skip with every member of {@code members} it does not have
+     * already, so a record describing what was skipped (a queue entry) cannot
+     * replace the skip's own {@code reason}.
+     *
+     * @param members the further members
+     * @return the extended skip
+     */
+    public SkippedSubmission withAll(ObjectNode members) {
+        ObjectNode extended = members.deepCopy();
+        extended.setAll(json);
+        return new SkippedSubmission(extended);
     }
 
     /**
@@ -62,7 +122,7 @@ public record SkippedSubmission(String reason, String members) {
      * @return a JSON object with {@code ok}, {@code skipped}, {@code reason} and the further members
      */
     public String toJson() {
-        return "{\"ok\":true,\"skipped\":true,\"reason\":" + new JsonString(reason) + members + "}";
+        return json.toString();
     }
 
     /**

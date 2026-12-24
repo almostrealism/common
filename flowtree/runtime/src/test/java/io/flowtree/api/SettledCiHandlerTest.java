@@ -487,11 +487,11 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         github.openPullRequests.add("almostrealism/common");
         Workstream owner = downstreamWorkstream();
 
-        String field = handler(null, github, null).onReviewWithheld(
+        String settledCi = handler(null, github, null).onReviewWithheld(
                 submission(DOWNSTREAM_REPO, SETTLES), owner,
                 new RemediationBudgetGuard.Skip("already ran on commit c1", true));
 
-        assertEquals(",\"settledCi\":\"STARTED\"", field);
+        assertEquals("STARTED", settledCi);
         assertEquals(List.of("almostrealism/downstream@" + BRANCH, "almostrealism/common@" + BRANCH),
                 github.deployed);
     }
@@ -507,11 +507,11 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         RecordingGitHub github = new RecordingGitHub();
         github.openPullRequests.add("almostrealism/common");
 
-        String field = handler(null, github, null).onReviewWithheld(
+        String settledCi = handler(null, github, null).onReviewWithheld(
                 submission(DOWNSTREAM_REPO, SETTLES_OLDER), downstreamWorkstream(),
                 new RemediationBudgetGuard.Skip("already ran on commit older0", true));
 
-        assertEquals(",\"settledCi\":\"SUPERSEDED\"", field);
+        assertEquals("SUPERSEDED", settledCi);
         assertTrue(github.deployed.isEmpty());
     }
 
@@ -537,11 +537,11 @@ public class SettledCiHandlerTest extends TestSuiteBase {
     public void aWithheldReviewWithoutATriggerCommitStartsNothing() {
         RecordingGitHub github = new RecordingGitHub();
 
-        String field = handler(null, github, null).onReviewWithheld(
+        String settledCi = handler(null, github, null).onReviewWithheld(
                 submission(COMMON_REPO, ",\"remediationPass\":true,\"settleWithoutReview\":true"),
                 workstream("deployment:test"), new RemediationBudgetGuard.Skip("already ran", true));
 
-        assertEquals(",\"settledCi\":\"" + SettledCiHandler.NOT_ATTEMPTED + "\"", field);
+        assertEquals(SettledCiHandler.NOT_ATTEMPTED, settledCi);
         assertTrue(github.deployed.isEmpty());
     }
 
@@ -555,9 +555,9 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         SettledCiHandler handler = handler(null, github, null);
         Workstream ws = workstream("deployment:test");
 
-        assertEquals("", handler.onReviewWithheld(submission(COMMON_REPO, SETTLES), ws,
+        assertNull(handler.onReviewWithheld(submission(COMMON_REPO, SETTLES), ws,
                 new RemediationBudgetGuard.Skip("Per-PR remediation cap of 10 passes reached", false)));
-        assertEquals("", handler.onReviewWithheld(submission(COMMON_REPO, ",\"remediationPass\":true"),
+        assertNull(handler.onReviewWithheld(submission(COMMON_REPO, ",\"remediationPass\":true"),
                 ws, new RemediationBudgetGuard.Skip("already ran on commit c1", true)));
         assertTrue(github.deployed.isEmpty());
     }

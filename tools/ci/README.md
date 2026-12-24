@@ -491,7 +491,10 @@ any other live workstream committing to the branch, has a job pending or
 running, the submission is skipped with `inFlight: true` and the job ids, and
 `submit-agent-job.sh` marks the commit as not sent. A submission resolved to a
 workstream that shares the branch with another live workstream is refused
-with a 400 naming both. One job per failing head commit holds as for any
+with a 400 naming both. When GitHub could not say whether the owner's pull
+request is open, a companion's review is skipped with
+`primaryPullRequestUnknown: true`; nothing is known to cover the commit, so it is
+marked as not sent rather than as a companion. One job per failing head commit holds as for any
 remediation pass: the controller's remediation budget is keyed by the owning
 workstream and the trigger commit.
 
@@ -606,8 +609,10 @@ submission for an older commit is answered `settledCi: SUPERSEDED`, and
 `submit-agent-job.sh` records nothing on that commit, since the newer head's own
 gates and review have not run. And a gate the submit step does not wait for —
 `deploy-rehearsal`, named as `SETTLE_AFTER_JOB` — is waited for only when no
-review is coming: the first submission carries no `settleWithoutReview`, and the
-script asks again with it only after that job succeeded. A rehearsal that failed
+review is coming: the first submission carries `gatesPassed` instead of
+`settleWithoutReview` (so the controller still knows it for the review of a clean
+commit, which on a companion pull request the owner's loop covers), and the
+script asks again with `settleWithoutReview` only after that job succeeded. A rehearsal that failed
 leaves the failing `remediation-submitted` status instead of `settled-ci`.
 
 **Every pass ends somewhere.** A review pass ends in a fix commit (a new

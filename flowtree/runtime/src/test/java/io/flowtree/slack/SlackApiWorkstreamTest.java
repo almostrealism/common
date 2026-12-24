@@ -759,7 +759,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
                     "{\"prompt\":\"Review the companion PR\","
                     + "\"targetBranch\":\"feature/shared\","
                     + "\"repoUrl\":\"git@github.com:almostrealism/common.git\","
-                    + "\"automated\":true,\"settleWithoutReview\":true,"
+                    + "\"automated\":true,\"remediationPass\":true,\"settleWithoutReview\":true,"
                     + "\"createWorkstreamIfMissing\":true}");
 
             assertTrue("the job must be skipped, not queued; response: " + response,

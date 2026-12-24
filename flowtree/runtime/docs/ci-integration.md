@@ -270,13 +270,20 @@ for the same pair still starts nothing. With automated jobs off the workstream i
 only resolved, never registered, and a branch that resolves as a dependent
 repository is answered `matchedAsDependentRepo` instead, since its owner's
 submission starts the runs of both. With automated jobs on, a submission for
-such a companion branch is decided by `CompanionDispatch`: a review whose gates
-passed is skipped as covered while the owner's primary pull request may be
-open; work in flight on the owner, or on any other live workstream committing
-to the branch, skips it (`inFlight`); a submission resolved to a workstream
-that shares the branch with another live workstream is refused as an ambiguous
-owner; and everything else is dispatched on the owning workstream with the
-companion repository as the job's primary checkout. Registration never creates
+such a companion branch, whether it was matched by the branch or names its owner,
+is decided by `CompanionDispatch`: a review whose gates passed
+(`SettledCiHandler.declaresGatesPassed`: a remediation pass that sets
+`settleWithoutReview`, or `gatesPassed` while a further job must succeed first)
+is skipped as covered while the owner's primary pull request may be
+open; a submission resolved, without naming it, to a workstream that shares the
+branch with another live workstream is refused as an ambiguous owner; and
+everything else is dispatched on the owning workstream. Every job's primary
+checkout is the repository its submission names, with the workstream's others
+beside it (`Workstream.configureCheckouts`). `BranchQueue` then holds the shared
+branch to one job at a time: work in flight on the owner, or on any other live
+workstream committing to the branch, skips the submission (`inFlight`) unless it
+asked to queue (`queueOnBranch`) or to run beside that work
+(`concurrentOnBranch`). Registration never creates
 a workstream for a companion branch: it answers with the one live owner, and
 refuses with a 400 when there are several or only archived ones. The per-PR cap and an unreadable remediation
 record stop the loop for a person and never settle it, and so does a repeat of a

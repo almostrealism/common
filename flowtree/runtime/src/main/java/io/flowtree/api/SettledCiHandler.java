@@ -93,6 +93,14 @@ final class SettledCiHandler implements ConsoleFeatures {
      */
     private static final String SETTLE_FIELD = "settleWithoutReview";
 
+    /**
+     * The submission field by which a remediation pass states that its validate
+     * run's gates passed without asking for the test run yet, because a further
+     * job of the run must succeed before {@value #SETTLE_FIELD} is sent. It
+     * starts nothing; see {@link #declaresGatesPassed}.
+     */
+    private static final String GATES_PASSED_FIELD = "gatesPassed";
+
     /** Resolves a workstream identifier to its workstream, or {@code null} when unknown. */
     private final Function<String, Workstream> workstreams;
     /** The GitHub operations the settled-CI trigger runs through. */
@@ -191,7 +199,8 @@ final class SettledCiHandler implements ConsoleFeatures {
                 json.append(",\"matchedAsDependentRepo\":true,\"workstreamId\":")
                         .append(new JsonString(resolved.workstream().getWorkstreamId()));
             } else {
-                json.append(startWithoutReview(resolved.workstream(), branch, body));
+                json.append(",\"settledCi\":")
+                        .append(new JsonString(startWithoutReview(resolved.workstream(), branch, body)));
             }
         }
         return json.append('}').toString();
@@ -211,12 +220,12 @@ final class SettledCiHandler implements ConsoleFeatures {
      * @param body       the submission body
      * @param workstream the workstream the pass was for
      * @param skip       the skip the remediation guard decided
-     * @return the {@code settledCi} response field, with its leading comma, or
-     *         an empty string when the skip does not settle the loop
+     * @return the outcome's name, reported as {@code settledCi}, or {@code null}
+     *         when the skip does not settle the loop
      */
     String onReviewWithheld(String body, Workstream workstream,
                             RemediationBudgetGuard.Skip skip) {
-        if (!skip.settled() || !settlesWithoutReview(body)) return "";
+        if (!skip.settled() || !settlesWithoutReview(body)) return null;
         return startWithoutReview(workstream, JsonFieldExtractor.extractString(body, "targetBranch"), body);
     }
 
@@ -233,8 +242,20 @@ final class SettledCiHandler implements ConsoleFeatures {
     }
 
     /**
-     * Starts the settled CI of {@code branch} because no review is coming, and
-     * renders the outcome as the {@code settledCi} response field.
+     * Whether a submission is a remediation pass whose gates passed: a review of
+     * a clean commit rather than a fix for a finding. A pass that asks for the
+     * test run ({@value #SETTLE_FIELD}) says so too.
+     *
+     * @param body the submission body
+     * @return {@code true} when the submission declares that its gates passed
+     */
+    static boolean declaresGatesPassed(String body) {
+        return settlesWithoutReview(body) || (JsonFieldExtractor.getBoolean(body, "remediationPass", false)
+                && JsonFieldExtractor.getBoolean(body, GATES_PASSED_FIELD, false));
+    }
+
+    /**
+     * Starts the settled CI of {@code branch} because no review is coming.
      *
      * <p>What settled is the review of the submission's {@code triggerCommit},
      * so the run starts only while that commit is still the branch head. A
@@ -246,7 +267,7 @@ final class SettledCiHandler implements ConsoleFeatures {
      * @param workstream the workstream whose settled CI to start
      * @param branch     the branch whose test run to start
      * @param body       the submission body, naming the trigger commit
-     * @return the field, with its leading comma
+     * @return the outcome's name, or {@link #NOT_ATTEMPTED}
      */
     private String startWithoutReview(Workstream workstream, String branch, String body) {
         String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
@@ -255,7 +276,7 @@ final class SettledCiHandler implements ConsoleFeatures {
         String name = outcome == null ? NOT_ATTEMPTED : outcome.name();
         log("No review is coming for workstream " + workstream.getWorkstreamId() + " branch "
                 + branch + "; settled CI: " + name);
-        return ",\"settledCi\":\"" + name + "\"";
+        return name;
     }
 
     /**

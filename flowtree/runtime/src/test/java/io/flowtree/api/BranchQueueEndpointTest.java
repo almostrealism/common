@@ -48,6 +48,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * End-to-end tests, over HTTP, of each branch's queue ({@link BranchQueue}):
@@ -68,6 +69,9 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
 
     /** The repository the workstream tracks. */
     private static final String REPO = "https://github.com/example-org/example-repo.git";
+
+    /** A repository the workstream lists as a dependent in the tests of shared dependent checkouts. */
+    private static final String DEPENDENT_REPO = "https://github.com/example-org/dependent-repo.git";
 
     /** The branch the workstream commits to. */
     private static final String BRANCH = "project/branch-queue";
@@ -437,6 +441,54 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A queued entry waits for a job of a workstream that shares the branch only
+     * through one of the job's dependent checkouts: when another job ends, the
+     * entry stays queued behind that job, and it starts once that job ends.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queuedEntryWaitsForAPeerOfADependentCheckout() throws IOException {
+        notifier.getWorkstreams().get(WORKSTREAM_ID).setDependentRepos(List.of(DEPENDENT_REPO));
+        Workstream peer = workstream("ws-branch-queue-peer", DEPENDENT_REPO);
+        notifier.registerWorkstream(peer);
+        stats.recordJobSubmitted("peer-job", peer.getWorkstreamId(), "peer work", "ci", Map.of(), Instant.now());
+        String queued = queueId(submit("queued", queue()));
+
+        endpoint.completeJob(WORKSTREAM_ID,
+                new JobCompletionEvent("unrelated-job", JobCompletionEvent.Status.SUCCESS, "done"));
+        Assert.assertTrue("nothing starts beside the peer's job", server.queued.isEmpty());
+        assertEntry(queued, "QUEUED", 1);
+        Assert.assertEquals("peer-job", field(entry(queued), "behindJobId"));
+
+        endpoint.completeJob(peer.getWorkstreamId(),
+                new JobCompletionEvent("peer-job", JobCompletionEvent.Status.SUCCESS, "done"));
+        Assert.assertEquals(List.of("queued"), prompts());
+    }
+
+    /**
+     * A companion submission that was queued starts, when its turn comes, with
+     * the checkouts it would have had at once: the companion repository as the
+     * primary checkout and the owner's own repository as a dependent one.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queuedCompanionSubmissionKeepsItsCheckoutsWhenReleased() throws IOException {
+        notifier.getWorkstreams().get(WORKSTREAM_ID).setDependentRepos(List.of(DEPENDENT_REPO));
+        String first = submit("first", "");
+        String companion = post("/api/submit", "{\"prompt\":\"companion\",\"targetBranch\":\"" + BRANCH
+                + "\",\"repoUrl\":\"" + DEPENDENT_REPO + "\"" + queue() + "}", 200);
+        assertEntry(queueId(companion), "QUEUED", 1);
+
+        finish(first, JobCompletionEvent.Status.SUCCESS);
+        Assert.assertEquals(List.of("first", "companion"), prompts());
+        CodingAgentJobFactory released = (CodingAgentJobFactory) server.queued.get(1);
+        Assert.assertEquals(DEPENDENT_REPO, released.getRepoUrl());
+        Assert.assertEquals(List.of(REPO), released.getDependentRepos());
+    }
+
+    /**
      * Registers a workstream that commits to the test branch and records a job
      * of it in flight, as work that started on the branch beside the queue.
      *
@@ -497,6 +549,36 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         String held = entry(queued);
         Assert.assertEquals("HELD", field(held, "state"));
         Assert.assertTrue(held, field(held, "reason").contains("lost-job"));
+        Assert.assertTrue("nothing started beside the lost job", server.queued.isEmpty());
+    }
+
+    /**
+     * A job only the workstream's notifier knows of (submitted by a Slack
+     * message, which writes no store row) is lost by the same rule: a queued
+     * job waits for it while it is recent, and is held and reported, naming it,
+     * once it has been pending past the lost threshold.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void lostJobOnlyTheNotifierReportsHoldsTheQueue() throws IOException {
+        Instant longAgo = Instant.now().minus(PendingJob.DEFAULT_LOST_THRESHOLD.plus(Duration.ofHours(1)));
+        AtomicReference<Instant> submitted = new AtomicReference<>(Instant.now());
+        notifier.onJobSubmitted(WORKSTREAM_ID,
+                new JobCompletionEvent("slack-job", JobCompletionEvent.Status.SUBMITTED, "from Slack") {
+                    @Override
+                    public Instant getEventTime() { return submitted.get(); }
+                });
+        String queued = queueId(submit("after-slack", queue()));
+        Assert.assertEquals("slack-job", field(entry(queued), "behindJobId"));
+        endpoint.completeJob(WORKSTREAM_ID, JobCompletionEvent.success("unrelated", "unrelated"));
+        assertEntry(queued, "QUEUED", 1);
+
+        submitted.set(longAgo);
+        endpoint.completeJob(WORKSTREAM_ID, JobCompletionEvent.success("unrelated-2", "unrelated"));
+        String held = entry(queued);
+        Assert.assertEquals("HELD", field(held, "state"));
+        Assert.assertTrue(held, field(held, "reason").contains("slack-job"));
         Assert.assertTrue("nothing started beside the lost job", server.queued.isEmpty());
     }
 

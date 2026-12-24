@@ -942,9 +942,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * <p>A branch that more than one workstream commits to — above all a companion branch, which a
      * workstream of another repository carries as a dependent repository — is decided by
      * {@link CompanionDispatch}: refused when its owner is ambiguous, skipped when the owner's own
-     * review loop covers it, and otherwise dispatched on the owning workstream with the submitting
-     * repository as the primary checkout; {@link BranchQueue#admit} then holds such a shared branch
-     * to one job in flight, as it orders any branch. A remediation pass
+     * review loop covers it, and otherwise dispatched on the owning workstream;
+     * {@link BranchQueue#admit} then holds such a shared branch to one job in flight, as it orders
+     * any branch. Every job works in the repository its submission names, with the workstream's
+     * others checked out beside it ({@link Workstream#configureCheckouts}). A remediation pass
      * that sets {@code settleWithoutReview} and is refused (automated jobs off) or skipped as a
      * repeat has the branch's test run started instead, reported as {@code settledCi} — see
      * {@link SettledCiHandler}.</p>
@@ -1100,9 +1101,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 remediationGuard.admit(workstreamId, RemediationSubmission.from(body, byPerson));
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
-            return new SkippedSubmission(remediationSkip.reason(), ",\"settled\":" + remediationSkip.settled()
-                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip)
-                + remediationSkip.responseFields()).toResponse();
+            SkippedSubmission skipped = remediationSkip.toSubmission();
+            String settledCi = settledCiHandler.onReviewWithheld(body, workstream, remediationSkip);
+            return (settledCi == null ? skipped : skipped.with("settledCi", settledCi)).toResponse();
         }
 
         String repoUrl = bodyRepoUrl;
@@ -1140,8 +1141,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         limits.getClamped().forEach((field, value) -> log("Clamped " + field + " to the workstream limit "
                 + value + " for workstream " + workstreamId));
         if (baseBranch != null) factory.setBaseBranch(baseBranch);
-        if (repoUrl != null) factory.setRepoUrl(repoUrl);
-        branchDecision.applyTo(factory);
+        workstream.configureCheckouts(factory, repoUrl);
 
         // Default workspace path from listener (global config)
         if (listener != null && listener.getDefaultWorkspacePath() != null) {

@@ -16,12 +16,12 @@
 
 package io.flowtree.controller;
 
-import io.flowtree.JsonFieldExtractor;
 import io.flowtree.github.PullRequestEscalation;
 import io.flowtree.github.ReviewActivity;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
+import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -665,7 +665,7 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * <p>A skip with a {@link #hold()} is an owner-action hold: the pass is not
      * sent because its gate waits on the repository owner. It never settles the
      * loop, and the submitter records it on the pull request as waiting on the
-     * owner ({@link #responseFields()}).</p>
+     * owner ({@link #toSubmission()}).</p>
      *
      * @param reason  the human-readable reason, reported to the submitter
      * @param settled whether the pass repeats a finished, clean one with nothing
@@ -697,15 +697,15 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         }
 
         /**
-         * Returns the fields this skip adds to the submit response, each with a
-         * leading comma: {@code ownerAction} and {@code gate} for an owner-action
-         * hold, nothing otherwise.
+         * Returns the submit endpoint's answer for this skip: its reason and
+         * whether it is {@code settled}, and for an owner-action hold also
+         * {@code ownerAction} and the {@code gate}.
          *
-         * @return the response fields, or an empty string
+         * @return the answer
          */
-        public String responseFields() {
-            if (hold == null) return "";
-            return ",\"ownerAction\":true,\"gate\":\"" + JsonFieldExtractor.escapeJson(hold.gate()) + "\"";
+        public SkippedSubmission toSubmission() {
+            SkippedSubmission answer = new SkippedSubmission(reason).with("settled", settled);
+            return hold == null ? answer : answer.with("ownerAction", true).with("gate", hold.gate());
         }
     }
 

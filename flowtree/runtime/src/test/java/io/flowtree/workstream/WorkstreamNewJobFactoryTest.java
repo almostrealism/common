@@ -97,6 +97,26 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 		assertFalse(factory.isUseTmux());
 	}
 
+	/**
+	 * Naming the repository a job works in makes the workstream's others its
+	 * dependent checkouts, and replaces the ones the factory had: a workstream
+	 * with nothing else to check out leaves none behind.
+	 */
+	@Test(timeout = 10000)
+	public void configureCheckoutsReplacesTheFactorysRepositories() {
+		CodingAgentJob.Factory factory = configuredWorkstream().newJobFactory("prompt");
+		configuredWorkstream().configureCheckouts(factory, "https://github.com/owner/dep.git");
+		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
+		assertEquals(List.of("https://github.com/owner/repo.git"), factory.getDependentRepos());
+
+		Workstream single = new Workstream("ws-single", "C", "#c");
+		single.setRepoUrl("https://github.com/owner/only.git");
+		single.configureCheckouts(factory, null);
+		assertEquals("https://github.com/owner/only.git", factory.getRepoUrl());
+		List<String> left = factory.getDependentRepos();
+		assertTrue("no stale dependent checkout: " + left, left == null || left.isEmpty());
+	}
+
 	/** A shell-job factory carries the repository, branch, and checkout location. */
 	@Test(timeout = 10000)
 	public void shellJobFactoryCarriesCheckoutDefaults() {
