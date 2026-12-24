@@ -29,9 +29,7 @@ import org.almostrealism.model.Model;
 
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * A T5Gemma text encoder: token ids become embeddings scaled by the square root of the hidden
@@ -75,9 +73,6 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	/** The weights, keyed as the extraction script writes them. */
 	private final StateDictionary weights;
 
-	/** Keys of {@link #weights} not yet consumed by the model build. */
-	private final Set<String> unusedWeights;
-
 	/** Token ids of the current prompt, shape {@code [batch, maxLength]}; a leaf of the graph. */
 	private final PackedCollection tokenIds;
 
@@ -111,7 +106,6 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public T5GemmaEncoder(T5GemmaConfig config, StateDictionary weights) {
 		this.config = config;
 		this.weights = weights;
-		this.unusedWeights = new HashSet<>(weights.keySet());
 		this.tokenIds = new PackedCollection(shape(BATCH, config.getMaxLength()));
 		this.tokenIds.clear();
 		this.attentionMask = new PackedCollection(shape(BATCH, config.getMaxLength()));
@@ -201,9 +195,6 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public Block block() {
 		if (encoder == null) {
 			encoder = buildEncoder();
-			if (!unusedWeights.isEmpty()) {
-				throw new IllegalStateException("Weights not consumed by the encoder: " + unusedWeights);
-			}
 		}
 
 		return encoder;
@@ -244,8 +235,9 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	/**
 	 * Reads every weight the architecture requires — the embedding table, the rotary frequencies,
 	 * each layer's eight tensors and the final norm — through {@link #weight(String, int...)}, which
-	 * rejects a missing or wrongly shaped weight and marks every present weight consumed, so that
-	 * {@link #block()} reports any weight this pass did not consume. The per-layer tensors are read by
+	 * rejects a missing or wrongly shaped weight, and then rejects, through
+	 * {@link StateDictionary#requireAllRead(String)}, any weight of the dictionary this pass did not
+	 * read. The per-layer tensors are read by
 	 * reusing the same {@link #selfAttentionArguments} and {@link #feedForwardArguments} enumerations
 	 * the sub-layer branches use; the argument maps they return are not needed here, only their
 	 * weight reads. The asset build that follows reads the same validated weights from the checkpoint.
@@ -261,6 +253,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 			feedForwardArguments(blockShape, prefix);
 		}
 		weight("encoder.norm.weight", hidden);
+		weights.requireAllRead("the encoder");
 	}
 
 	/**
@@ -396,7 +389,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	}
 
 	/**
-	 * Takes a weight of the given shape from the dictionary, marking it consumed. The weight must
+	 * Takes a weight of the given shape from the dictionary, which records it as read. The weight must
 	 * carry exactly the expected shape: the asset reads every weight from the checkpoint with the
 	 * shape the stored tensor carries, so a tensor whose rank or per-axis lengths differ from the
 	 * expected ones — even when its total element count matches — is rejected rather than silently
@@ -420,7 +413,6 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 					+ " but " + expected + " was expected");
 		}
 
-		unusedWeights.remove(key);
 		return value;
 	}
 

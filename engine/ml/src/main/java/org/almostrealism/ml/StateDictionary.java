@@ -528,7 +528,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary overlay(StateDictionary replacements) {
 		for (String key : replacements.keySet()) {
 			TraversalPolicy shape = lookup(key).getShape();
-			TraversalPolicy replacement = replacements.get(key).getShape();
+			TraversalPolicy replacement = replacements.lookup(key).getShape();
 			if (!replacement.equalsIgnoreAxis(shape)) {
 				throw new IllegalArgumentException("Cannot replace " + key + " of shape " + shape
 						+ " with a tensor of shape " + replacement);
@@ -555,8 +555,24 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
+	 * Records that a reader deliberately leaves the weights named {@code keys} unused, so that
+	 * {@link #requireAllRead} does not report them: a checkpoint may carry the weights of a feature
+	 * the reader's configuration disables (cross-attention without a context, say), and those
+	 * weights are accounted for even though nothing reads them. Like a read, the declaration
+	 * reaches every dictionary this one is a view of.
+	 *
+	 * @param keys the names of the weights, in this dictionary, that the reader does not use
+	 */
+	public void declareUnused(String... keys) {
+		for (String key : keys) {
+			recordRead(key);
+		}
+	}
+
+	/**
 	 * Returns the names of the weights no one has read from this dictionary, directly or through a
-	 * {@link #group} or {@link #overlay} of it, with {@link #get} or {@link #require}.
+	 * {@link #group} or {@link #overlay} of it, with {@link #get} or {@link #require}, and that no
+	 * reader {@link #declareUnused declared unused}.
 	 *
 	 * @return the unread names, in alphabetical order
 	 */

@@ -104,29 +104,6 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * Builds the Fourier feature projection as a {@link CollectionProducer}, the producer-level
-	 * counterpart of {@link #fourierFeatures(int, int, int, PackedCollection)}.
-	 * <p>
-	 * Projects {@code input} through {@code learnedWeights}, scales by {@code 2*pi}, and concatenates
-	 * the cosine components ({@code outFeatures / 2}) followed by the sine components
-	 * ({@code outFeatures / 2}) into a single {@code [batchSize, outFeatures]} producer. Returning a
-	 * producer (rather than a {@link Block}) lets callers compose the Fourier features directly into a
-	 * larger computation graph without an intervening host evaluation; this is the form reused by
-	 * {@link NumberConditioner}.
-	 * </p>
-	 *
-	 * @param batchSize      batch dimension
-	 * @param outFeatures    number of output features; must be even for sin/cos pairs
-	 * @param input          the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param learnedWeights the projection weight matrix of shape {@code [outFeatures/2, inFeatures]}
-	 * @return a producer of the Fourier feature projection
-	 */
-	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
-											   Producer<PackedCollection> input, PackedCollection learnedWeights) {
-		return fourierFeatures(batchSize, outFeatures, input, cp(learnedWeights), true);
-	}
-
-	/**
 	 * Builds a two-layer MLP timestep embedding that maps a scalar timestep
 	 * to a dense conditioning vector.
 	 * <p>

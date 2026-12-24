@@ -122,4 +122,37 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 			dictionary.requireAllRead("the chained views");
 		}
 	}
+
+	/**
+	 * A weight a reader declares unused, directly or through a group, is accounted for in every
+	 * dictionary of the chain, while a weight neither read nor declared is still reported.
+	 */
+	@Test(timeout = 60000)
+	public void declaredUnusedWeightsAreAccountedFor() {
+		try (StateDictionary dictionary = dictionary()) {
+			StateDictionary block = dictionary.group("block");
+			block.declareUnused("a.weight", "b.weight");
+			Assert.assertEquals(List.of(), block.unreadKeys());
+			Assert.assertEquals(List.of("head.weight"), dictionary.unreadKeys());
+
+			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+					() -> dictionary.requireAllRead("the test model"));
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("head.weight"));
+
+			dictionary.declareUnused("head.weight");
+			dictionary.requireAllRead("the test model");
+		}
+	}
+
+	/** Validating an overlay's replacements does not count them as read in the replacements. */
+	@Test(timeout = 60000)
+	public void overlayValidationReadsNoReplacement() {
+		Map<String, PackedCollection> replacement = new HashMap<>();
+		replacement.put("head.weight", new PackedCollection(shape(2)));
+		try (StateDictionary dictionary = dictionary();
+			 StateDictionary replacements = new StateDictionary(replacement)) {
+			dictionary.overlay(replacements);
+			Assert.assertEquals(List.of("head.weight"), replacements.unreadKeys());
+		}
+	}
 }
