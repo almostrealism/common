@@ -889,12 +889,16 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     @Test(timeout = 120000)
     public void staleBranchResetFreshWithNoChangePushesNothing()
             throws IOException, InterruptedException {
-        // A divergent branch exists on origin, and the base has advanced past it.
+        // A branch exists on origin, merged into the base, which has advanced past it.
         pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        git(depPublisher, "fetch", "-q", "origin");
+        git(depPublisher, "pull", "-q", "origin", "master");
+        git(depPublisher, "merge", "-q", "--no-ff", "origin/" + TARGET);
+        git(depPublisher, "push", "-q", "origin", "master");
         advanceDependentMaster("from-base.txt", "base advanced\n");
         String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
 
-        // Its pull request merged, so the setup resets the branch to origin/master.
+        // Its pull request merged, so the setup fast-forwards the branch to origin/master.
         GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.MERGED);
         setup.prepareDependentReposBranches();
         Assert.assertEquals("the stale branch must be reset fresh to origin/master",
