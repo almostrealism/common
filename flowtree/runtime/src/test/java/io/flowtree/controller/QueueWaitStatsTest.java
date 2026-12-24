@@ -208,6 +208,42 @@ public class QueueWaitStatsTest extends TestSuiteBase {
         }
     }
 
+    /**
+     * A job finishing after the window end with no recorded start is an unknown
+     * wait in every window from its submission to its finish, and in none
+     * after its finish; a job cancelled the same way is still waiting instead.
+     */
+    @Test(timeout = 60000)
+    public void unstartedFinishAfterWindowEndIsUnknownInEveryOverlappedWindow() throws Exception {
+        JobStatsStore store = newStore();
+        try {
+            submit(store, "done", "ws-1", T0.plus(hours(1)));
+            complete(store, "done", JobCompletionEvent.Status.SUCCESS, TO.plus(hours(1)));
+            submit(store, "atEnd", "ws-1", T0.plus(hours(2)));
+            complete(store, "atEnd", JobCompletionEvent.Status.FAILED, TO);
+            submit(store, "dropped", "ws-1", T0.plus(hours(3)));
+            complete(store, "dropped", JobCompletionEvent.Status.CANCELLED, TO.plus(hours(1)));
+
+            QueueWaitStats first = queueWait(store, T0, TO, "ws-1");
+            assertEquals("done, atEnd", 2, first.unknown());
+            assertEquals("dropped is still waiting at the end", 1, first.stillWaiting());
+            assertEquals(0, first.cancelledBeforeStart());
+            assertEquals(Long.valueOf(hours(3).toMillis()), first.maxMs());
+            assertEquals("partial:1/3", first.coverage());
+
+            QueueWaitStats second = queueWait(store, TO, TO.plus(hours(2)), "ws-1");
+            assertEquals("done only; atEnd finished at the window start", 1, second.unknown());
+            assertEquals(1, second.cancelledBeforeStart());
+            assertEquals(0, second.count());
+
+            QueueWaitStats third = queueWait(store, TO.plus(hours(2)), TO.plus(hours(4)), "ws-1");
+            assertEquals(0, third.unknown());
+            assertEquals(0, third.cancelledBeforeStart());
+        } finally {
+            store.close();
+        }
+    }
+
     /** A window ending in the future measures open waits up to now, not to the window end. */
     @Test(timeout = 60000)
     public void openWaitInFutureWindowIsMeasuredToNow() throws Exception {
