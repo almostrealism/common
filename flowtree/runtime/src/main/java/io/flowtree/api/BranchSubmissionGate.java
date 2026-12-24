@@ -154,7 +154,7 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     List<BlockingJob> jobsInFlight(String workstreamId, String repoUrl, String branch) {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
         Target target = workstream != null ? Target.of(workstream, repoUrl, branch)
-                : new Target(workstreamId, repoUrl == null ? List.of() : List.of(new RepositoryUrl(repoUrl)), branch);
+                : new Target(workstreamId, null, repoUrl, branch);
         return overlapping(target, workstream);
     }
 
@@ -212,15 +212,20 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     }
 
     /**
-     * What one job commits to: the workstream it runs on, the repositories it
-     * checks out (its own and the workstream's dependent repositories, which
-     * are checked out on the same branch) and the branch.
+     * What one job commits to: the workstream it runs on, the repository it
+     * names and the branch. The job also checks out the workstream's dependent
+     * repositories on the same branch ({@link Workstream#dependsOnRepo}), with
+     * the same commit lifecycle, so it commits to that branch of each of them
+     * too. That holds on a trunk branch as well: a trunk job pushes the trunk
+     * of every repository it checks out.
      *
      * @param workstreamId the workstream the job runs on
-     * @param repositories the repositories the job checks out
+     * @param workstream   that workstream, whose dependent repositories the job
+     *                     checks out; {@code null} when it is not registered
+     * @param repoUrl      the repository the job names; {@code null} when unknown
      * @param branch       the branch it commits to; {@code null} when unknown
      */
-    record Target(String workstreamId, List<RepositoryUrl> repositories, String branch) {
+    record Target(String workstreamId, Workstream workstream, String repoUrl, String branch) {
 
         /**
          * Describes a job on {@code workstream}, defaulting what the job does
@@ -232,13 +237,21 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
          * @return the target
          */
         static Target of(Workstream workstream, String repoUrl, String branch) {
-            List<RepositoryUrl> repositories = new ArrayList<>();
-            repositories.add(new RepositoryUrl(repoUrl != null ? repoUrl : workstream.getRepoUrl()));
-            if (workstream.getDependentRepos() != null) {
-                workstream.getDependentRepos().forEach(url -> repositories.add(new RepositoryUrl(url)));
-            }
-            return new Target(workstream.getWorkstreamId(), repositories,
+            return new Target(workstream.getWorkstreamId(), workstream,
+                    repoUrl != null ? repoUrl : workstream.getRepoUrl(),
                     branch != null && !branch.isEmpty() ? branch : workstream.getDefaultBranch());
+        }
+
+        /**
+         * Returns whether this job checks out {@code url}: it is the repository
+         * the job names, or one its workstream depends on.
+         *
+         * @param url the repository
+         * @return {@code true} when the job checks out that repository
+         */
+        boolean checksOut(String url) {
+            return new RepositoryUrl(repoUrl).isSameRepository(new RepositoryUrl(url))
+                    || (workstream != null && workstream.dependsOnRepo(url));
         }
 
         /**
@@ -252,12 +265,9 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
         boolean overlaps(Target other) {
             if (workstreamId.equals(other.workstreamId)) return true;
             if (branch == null || !branch.equals(other.branch)) return false;
-            for (RepositoryUrl mine : repositories) {
-                for (RepositoryUrl theirs : other.repositories) {
-                    if (mine.isSameRepository(theirs)) return true;
-                }
-            }
-            return false;
+            if (other.checksOut(repoUrl)) return true;
+            List<String> dependents = workstream == null ? null : workstream.getDependentRepos();
+            return dependents != null && dependents.stream().anyMatch(other::checksOut);
         }
 
         /**
@@ -266,7 +276,7 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
          * @return the opening of the message
          */
         String describe() {
-            String slug = repositories.get(0).getSlug();
+            String slug = new RepositoryUrl(repoUrl).getSlug();
             return "Submission refused: branch " + branch + (slug == null ? "" : " of " + slug)
                     + " (workstream " + workstreamId + ") is taken:";
         }

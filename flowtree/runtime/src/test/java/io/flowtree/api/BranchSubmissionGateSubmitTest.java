@@ -272,6 +272,26 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A trunk is a branch like any other: a job in flight on a trunk workstream
+     * whose dependent repository is checked out on that trunk blocks a
+     * submission to the dependent repository's trunk, since both jobs would
+     * push it.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void trunkJobBlocksTheTrunkOfItsDependentRepository() throws IOException {
+        register("ws-downstream-trunk", "https://github.com/example-org/downstream.git", "master", REPO);
+        register("ws-trunk", REPO, "master", null);
+        store.recordJobStarted("job-downstream-trunk", "ws-downstream-trunk", "trunk work", Instant.now());
+
+        JsonNode refused = submit(body("ws-trunk"));
+        Assert.assertEquals(refused.toString(), "collision", refused.path("refusal").asText());
+        assertTrue(refused.path("reason").asText().contains("job-downstream-trunk"));
+        assertTrue(server.queued.isEmpty());
+    }
+
+    /**
      * A second workstream registered on the same repository branch counts as
      * the same branch.
      *
