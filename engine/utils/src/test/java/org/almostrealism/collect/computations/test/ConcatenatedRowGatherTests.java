@@ -254,6 +254,40 @@ public class ConcatenatedRowGatherTests extends TestSuiteBase implements Allocat
 	}
 
 	/**
+	 * The selections of different groups map rows by different group positions, which their
+	 * compiled kernels bake in, so no two of them, and neither the choice nor any selection, share
+	 * a signature with each other or with the gather they replace; otherwise a kernel compiled
+	 * for one group could be reused for another and read the wrong rows.
+	 */
+	@Test(timeout = 120000)
+	public void selectionsAndChoiceHaveDistinctSignatures() {
+		List<PackedCollection> inputs = inputs(SIZE);
+		try (PackedCollection position = new PackedCollection(1)) {
+			CollectionRowGatherComputation many = (CollectionRowGatherComputation)
+					gather(concat(0, producers(inputs)), position, SIZE);
+			CollectionRowGatherComputation choice = many.grouped(ProcessContext.base(many), LIMIT);
+			Assert.assertTrue(choice.isChoice());
+
+			List<String> signatures = new ArrayList<>();
+			signatures.add(many.signature());
+			signatures.add(choice.signature());
+
+			CollectionConcatenateComputation selected = (CollectionConcatenateComputation) choice.getInputs().get(1);
+			List<?> selections = selected.getInputs().subList(1, selected.getInputs().size());
+			Assert.assertTrue(selections.size() > 1);
+			for (Object selection : selections) {
+				Assert.assertTrue(((CollectionRowGatherComputation) selection).isSelection());
+				signatures.add(((CollectionRowGatherComputation) selection).signature());
+			}
+
+			Assert.assertFalse(signatures.contains(null));
+			Assert.assertEquals(signatures.size(), Set.copyOf(signatures).size());
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
 	 * Optimizes the given gather for a context whose kernels declare at most {@link #LIMIT}
 	 * arguments.
 	 *
