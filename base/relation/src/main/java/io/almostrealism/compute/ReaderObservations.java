@@ -40,9 +40,13 @@ import java.util.Map;
  * @author Michael Murray
  */
 public class ReaderObservations implements AutoCloseable {
-	/** The reader counts of the pass these observations were made in. */
-	// TODO(review): a cached optimization keeps this whole pass's reader map alive; only isKnown() is needed
-	private final ProcessReaders readers;
+	/**
+	 * Whether the reader counts of the pass these observations were made in cover the
+	 * processes of a graph (see {@link ProcessReaders#isKnown()}). Only this is kept, not the
+	 * reader counts themselves, so that a cached optimization holding these observations does
+	 * not keep the whole graph of an earlier pass reachable.
+	 */
+	private final boolean known;
 
 	/** The answer observed for each process, keyed by identity. */
 	private final Map<Process<?, ?>, Boolean> answers;
@@ -53,7 +57,7 @@ public class ReaderObservations implements AutoCloseable {
 	 * @param readers the reader counts of the pass the observations are made in
 	 */
 	protected ReaderObservations(ProcessReaders readers) {
-		this.readers = readers;
+		this.known = readers.isKnown();
 		this.answers = new IdentityHashMap<>();
 	}
 
@@ -83,7 +87,7 @@ public class ReaderObservations implements AutoCloseable {
 	 */
 	public boolean agreeWith(ProcessReaders current) {
 		if (answers.isEmpty()) return true;
-		if (current.isKnown() != readers.isKnown()) return false;
+		if (current.isKnown() != known) return false;
 
 		for (Map.Entry<Process<?, ?>, Boolean> answer : answers.entrySet()) {
 			if (current.hasSingleReader(answer.getKey()) != answer.getValue()) return false;
@@ -98,7 +102,7 @@ public class ReaderObservations implements AutoCloseable {
 	 */
 	@Override
 	public void close() {
-		readers.closeObservations(this);
+		ProcessReaders.closeObservations(this);
 	}
 
 	/**

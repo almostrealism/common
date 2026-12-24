@@ -141,7 +141,7 @@ public class ProcessReaders {
 	 * @param closed the observations to close
 	 * @throws IllegalStateException if the observations are not the innermost open ones
 	 */
-	protected void closeObservations(ReaderObservations closed) {
+	protected static void closeObservations(ReaderObservations closed) {
 		Deque<ReaderObservations> open = observations.get();
 		if (open.peek() != closed) {
 			throw new IllegalStateException("Reader observations closed out of order");

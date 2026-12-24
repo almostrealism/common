@@ -255,7 +255,8 @@ public class NAryExpression<T> extends Expression<T> {
 	 * @return the operands in the order the expression combines them
 	 */
 	protected static <E extends Expression> List<E> combinationOrder(List<E> operands, boolean fp) {
-		// TODO(review): Sum.simplify and Sum.create still sort floating-point terms by depthOrder
+		// Sum.simplify and Sum.create do not use this yet (tracked follow-up:
+		// "Lift floating-point operand ordering from Sum to NAryExpression and apply it to Product")
 		if (fp) return operands;
 		return operands.stream().sorted(depthOrder()).collect(Collectors.toList());
 	}
