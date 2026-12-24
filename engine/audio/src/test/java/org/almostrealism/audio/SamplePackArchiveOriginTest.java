@@ -20,7 +20,6 @@ import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.io.archive.ArchiveLimits;
 import org.almostrealism.io.archive.ArchiveReport.Entry;
-import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -32,17 +31,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.almostrealism.audio.SamplePackArchiveTest.newArchive;
-import static org.almostrealism.audio.SamplePackArchiveTest.newRoot;
-import static org.almostrealism.audio.SamplePackArchiveTest.wavBytes;
-
 /**
  * Verifies that {@link SamplePackArchive#importInto(AudioLibrary, Path, SampleOrigin, ArchiveLimits)}
  * records the pack's origin on every imported and already-present sample, fills in the
  * pack name from the archive, records nothing without a source, and adds nothing when
  * the same pack is imported again.
  */
-public class SamplePackArchiveOriginTest extends TestSuiteBase {
+public class SamplePackArchiveOriginTest extends SamplePackArchiveTestBase {
 
 	/** Frames in each fixture WAV. */
 	private static final int FRAMES = 4410;

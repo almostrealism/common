@@ -17,32 +17,42 @@
 package io.flowtree.controller;
 
 import com.slack.api.bolt.App;
+import com.slack.api.bolt.AppConfig;
 import com.slack.api.bolt.socket_mode.SocketModeApp;
+import com.slack.api.methods.SlackApiException;
+import com.slack.api.methods.response.auth.AuthTestResponse;
 import io.flowtree.slack.SlackNotifier;
+
+import java.io.IOException;
 
 /**
  * Runtime state for a single Slack workspace connection of a
  * {@link FlowTreeController} (tokens, Bolt app, SocketModeApp, notifier). In
  * single-workspace mode only the controller's default connection is populated;
  * in multi-workspace mode the controller holds one per workspace.
+ *
+ * <p>The connection owns its Bolt app and Socket Mode lifecycle: the controller
+ * {@link #open opens} it and registers its event handlers on the app, asks it to
+ * {@link #identifyBot identify} its bot, {@link #startSocketMode starts} event
+ * delivery and finally {@link #close closes} it. Its tokens never leave it.</p>
  */
 public class WorkspaceConnection {
     /** Slack team ID (T...) identifying this workspace. */
-    public final String workspaceId;
+    private final String workspaceId;
     /** Bot User OAuth token for posting messages (xoxb-...). */
-    public final String botToken;
+    private final String botToken;
     /** App-level token for Socket Mode delivery (xapp-...). */
-    public final String appToken;
-    /** Bolt application instance for this workspace. */
-    public App app;
-    /** Socket Mode connection for this workspace. */
-    public SocketModeApp socketModeApp;
+    private final String appToken;
+    /** Bolt application instance for this workspace; {@code null} until opened. */
+    private App app;
+    /** Socket Mode connection for this workspace; {@code null} until started. */
+    private SocketModeApp socketModeApp;
     /** Bot's own Slack user ID; used to suppress echoed messages. */
     private String botUserId;
     /** Bot's own Slack bot ID ({@code B...}); used to suppress echoed messages. */
     private String botId;
     /** Notifier backed by this workspace's bot token. */
-    public final SlackNotifier notifier;
+    private final SlackNotifier notifier;
 
     /**
      * Creates a workspace connection with the given tokens.
@@ -56,6 +66,91 @@ public class WorkspaceConnection {
         this.botToken = botToken;
         this.appToken = appToken;
         this.notifier = new SlackNotifier(botToken);
+    }
+
+    /** Returns the label (Slack team ID or configured id) identifying this workspace. */
+    public String getWorkspaceId() {
+        return workspaceId;
+    }
+
+    /** Returns the notifier backed by this workspace's bot token. */
+    public SlackNotifier getNotifier() {
+        return notifier;
+    }
+
+    /** Returns the bot token this connection was created with; visible to tests of token loading. */
+    String getBotToken() {
+        return botToken;
+    }
+
+    /** Returns the app-level token this connection was created with; visible to tests of token loading. */
+    String getAppToken() {
+        return appToken;
+    }
+
+    /**
+     * Returns whether both the bot token and the app-level token are present,
+     * which a connection needs before it can be {@link #open opened}.
+     *
+     * @return {@code true} when both tokens are non-empty
+     */
+    public boolean hasTokens() {
+        return botToken != null && !botToken.isEmpty()
+                && appToken != null && !appToken.isEmpty();
+    }
+
+    /**
+     * Builds this workspace's Bolt app from its bot token. The caller registers
+     * its event handlers on the returned app before {@link #startSocketMode}.
+     *
+     * @return the new Bolt app, owned and later stopped by this connection
+     */
+    public App open() {
+        app = new App(AppConfig.builder().singleTeamBotToken(botToken).build());
+        return app;
+    }
+
+    /**
+     * Asks Slack ({@code auth.test}) who this connection's bot is and, when the
+     * call succeeds, {@link #identify records} the answer. Requires {@link #open}.
+     *
+     * @return the {@code auth.test} response, for the caller to report
+     * @throws IOException       when Slack cannot be reached
+     * @throws SlackApiException when Slack rejects the call
+     */
+    public AuthTestResponse identifyBot() throws IOException, SlackApiException {
+        AuthTestResponse authTest = app.client().authTest(r -> r.token(botToken));
+        if (authTest.isOk()) {
+            identify(authTest.getUserId(), authTest.getBotId());
+        }
+        return authTest;
+    }
+
+    /**
+     * Starts Socket Mode event delivery for the app built by {@link #open}.
+     *
+     * @throws Exception when the Socket Mode connection cannot be started
+     */
+    public void startSocketMode() throws Exception {
+        socketModeApp = new SocketModeApp(appToken, app);
+        socketModeApp.startAsync();
+    }
+
+    /**
+     * Stops Socket Mode delivery and the Bolt app, if they were started. A
+     * connection that was never opened is left as it is.
+     *
+     * @throws Exception when either fails to stop
+     */
+    public void close() throws Exception {
+        if (socketModeApp != null) {
+            socketModeApp.stop();
+            socketModeApp = null;
+        }
+        if (app != null) {
+            app.stop();
+            app = null;
+        }
     }
 
     /**
