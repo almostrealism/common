@@ -277,9 +277,10 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Creates a leaky ReLU layer factory: f(x) = x for positive x and slope * x otherwise.
+	 * Creates a leaky ReLU activation layer factory: {@code f(x) = x} for {@code x >= 0} and
+	 * {@code f(x) = slope * x} otherwise, PyTorch's {@code LeakyReLU(negative_slope)}.
 	 *
-	 * @param slope        the slope of the negative part
+	 * @param slope        the slope applied to negative inputs
 	 * @param requirements optional compute requirements
 	 * @return a function that creates the activation layer for any input shape
 	 */
@@ -341,6 +342,18 @@ public interface ActivationFeatures extends GeometryFeatures {
 		return layer("expSigmoid", shape, shape,
 				input -> pow(sigmoid(traverseEach(input)), c(exponent))
 						.multiply(c(maximum)).add(c(floor)).reshape(shape), requirements);
+	}
+
+	/**
+	 * Returns the softplus of every element, {@code log(1 + exp(x))}, written in the overflow-free
+	 * form {@code max(x, 0) + log(1 + exp(-|x|))} so large inputs do not overflow the exponential.
+	 *
+	 * @param value the input
+	 * @return the element-wise softplus
+	 */
+	default CollectionProducer softplus(Producer<PackedCollection> value) {
+		CollectionProducer x = c(value);
+		return rectify(x).add(log(exp(x.abs().minus()).add(c(1.0))));
 	}
 
 	/**

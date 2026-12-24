@@ -389,6 +389,109 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
+	 * Creates a 1D convolution block with dilation and channel groups: the computation of
+	 * PyTorch's {@code Conv1d(in, out, kernel, stride, padding, dilation, groups)}.
+	 *
+	 * <p>Kernel tap {@code k} of output position {@code o} reads input position
+	 * {@code o * stride + k * dilation - padding}, so a dilated kernel covers
+	 * {@code (kernelSize - 1) * dilation + 1} samples. The channels are split into {@code groups}
+	 * equal groups: output channel {@code oc} reads only the {@code inputChannels / groups} input
+	 * channels of its group {@code oc / (outputChannels / groups)}, and the weight holds one
+	 * {@code [inputChannels / groups, kernelSize]} filter per output channel. The output length is
+	 * {@code (seqLength + 2 * padding - (kernelSize - 1) * dilation - 1) / stride + 1}.</p>
+	 *
+	 * <p>With a dilation and a group count of 1 this is exactly
+	 * {@link #convolution1d(int, int, int, int, int, int, int, PackedCollection, PackedCollection,
+	 * ComputeRequirement...)}, to which it delegates. Otherwise every output element is a weighted
+	 * sum whose loop over the group's input channels is a native loop and whose kernel taps are
+	 * unrolled ({@link LoopedWeightedSumComputation}), read through index expressions that carry
+	 * the dilation and the group offset.</p>
+	 *
+	 * @param batchSize      batch size
+	 * @param inputChannels  number of input channels, a multiple of {@code groups}
+	 * @param outputChannels number of output channels, a multiple of {@code groups}
+	 * @param seqLength      input sequence length
+	 * @param kernelSize     number of kernel taps
+	 * @param stride         stride of the convolution
+	 * @param padding        zero-padding added to both sides of the input
+	 * @param dilation       spacing between kernel taps
+	 * @param groups         number of channel groups
+	 * @param weights        weight tensor with shape {@code [outputChannels, inputChannels / groups, kernelSize]}
+	 * @param bias           optional bias with shape {@code [outputChannels]}, may be null
+	 * @param requirements   optional compute requirements
+	 * @return block performing the dilated, grouped 1D convolution
+	 */
+	default Block convolution1d(int batchSize, int inputChannels, int outputChannels,
+								int seqLength, int kernelSize, int stride, int padding,
+								int dilation, int groups,
+								PackedCollection weights, PackedCollection bias,
+								ComputeRequirement... requirements) {
+		if (dilation == 1 && groups == 1) {
+			return convolution1d(batchSize, inputChannels, outputChannels, seqLength,
+					kernelSize, stride, padding, weights, bias, requirements);
+		}
+
+		if (dilation < 1 || groups < 1 || inputChannels % groups != 0 || outputChannels % groups != 0) {
+			throw new IllegalArgumentException("conv1d with " + inputChannels + " input and "
+					+ outputChannels + " output channels cannot use dilation " + dilation
+					+ " and " + groups + " groups");
+		}
+
+		int groupInputs = inputChannels / groups;
+		int groupOutputs = outputChannels / groups;
+		int paddedLength = seqLength + 2 * padding;
+		int span = (kernelSize - 1) * dilation + 1;
+		int outLength = (paddedLength - span) / stride + 1;
+
+		TraversalPolicy inputShape = shape(batchSize, inputChannels, seqLength);
+		TraversalPolicy outputShape = shape(batchSize, outputChannels, outLength);
+		TraversalPolicy filterShape = shape(outputChannels, groupInputs, kernelSize);
+
+		if (weights.getShape().getTotalSize() != filterShape.getTotalSize()) {
+			throw new IllegalArgumentException("Weight shape mismatch: expected " +
+					filterShape + " but got " + weights.getShape());
+		}
+		PackedCollection filters = weights.reshape(filterShape);
+
+		Factor<PackedCollection> operator = input -> {
+			CollectionProducer in = c(input);
+			if (padding > 0) {
+				in = pad(shape(batchSize, inputChannels, paddedLength), in, 0, 0, padding);
+			}
+
+			LoopedWeightedSumComputation.InputIndexer inputIndexer = (outputIdx, outerIdx, innerIdx) -> {
+				Expression<?> b = outputIdx.divide(outputChannels * outLength);
+				Expression<?> group = outputIdx.divide(outLength).imod(outputChannels).divide(groupOutputs);
+				Expression<?> position = outputIdx.imod(outLength).multiply(stride);
+				Expression<?> channel = group.multiply(groupInputs).add(outerIdx);
+				return b.multiply(inputChannels).add(channel).multiply(paddedLength)
+						.add(position).add(innerIdx.multiply(dilation));
+			};
+
+			LoopedWeightedSumComputation.WeightIndexer weightIndexer = (outputIdx, outerIdx, innerIdx) -> {
+				Expression<?> oc = outputIdx.divide(outLength).imod(outputChannels);
+				return oc.multiply(groupInputs).add(outerIdx).multiply(kernelSize).add(innerIdx);
+			};
+
+			CollectionProducer result = c(new LoopedWeightedSumComputation("conv1dDilated",
+					outputShape.traverseEach(), groupInputs, kernelSize,
+					shape(batchSize * inputChannels, paddedLength), filterShape,
+					inputIndexer, weightIndexer, in, cp(filters)))
+					.reshape(batchSize, outputChannels, outLength);
+
+			if (bias != null) {
+				result = result.add(cp(bias).repeat(batchSize).traverse(2).repeat(outLength));
+			}
+
+			return result.traverseEach();
+		};
+
+		return layer("conv1d", inputShape.traverseEach(), outputShape.traverseEach(),
+				operator, bias != null ? List.of(filters, bias) : List.of(filters),
+				new OperationList(), requirements);
+	}
+
+	/**
 	 * Creates a 1D transposed convolution (deconvolution) block for upsampling.
 	 *
 	 * <p>Transposed convolution is the gradient operation of a normal convolution,

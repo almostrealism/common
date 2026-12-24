@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.io.CSVReceptor;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.optimize.Dataset;
@@ -414,5 +415,27 @@ public interface ModelTestFeatures extends TestFeatures {
 		double secondHalfAvg = history.subList(midpoint, history.size()).stream()
 				.mapToDouble(Double::doubleValue).average().orElse(0);
 		return secondHalfAvg < firstHalfAvg;
+	}
+
+	/**
+	 * Runs one forward pass of a block at the top of a test: the block is compiled as an
+	 * inference {@link Model}, run on {@code input}, and the compiled graph is released before
+	 * returning. The output belongs to the compiled graph, so a copy is returned, which the caller
+	 * owns. The model itself is not destroyed, because destroying it would release the weights of
+	 * the block's layers, which the caller may still use.
+	 *
+	 * @param block the block to run
+	 * @param input the input, of the block's input shape
+	 * @return a copy of the block's output
+	 */
+	default PackedCollection forward(Block block, PackedCollection input) {
+		Model model = new Model(block.getInputShape());
+		model.add(block);
+		CompiledModel compiled = model.compile(false);
+		try {
+			return compiled.forward(input).clone();
+		} finally {
+			compiled.destroy();
+		}
 	}
 }

@@ -1,156 +1,153 @@
 #!/usr/bin/env python3
 """
-Write the weights and the reference activations that ``RaveAutoEncoderParityTest`` compares
-``org.almostrealism.ml.audio.RaveAutoEncoder`` with.
+Write the fixture of the RAVE parity test (``RaveParityTest``): the weights of a published RAVE
+``v1`` model under their published names, and the reference activations of one seeded run of the
+reference implementation. See ``engine/ml/docs/rave.md`` for the procedure.
 
-It runs on a host that has a published RAVE checkpoint and the reference implementation installed;
-nothing of either is part of this repository. The reference model encodes a seeded signal of eight
-latent frames and decodes the mean of the result. Written are the model's weights, under the names
-the checkpoint gives them, and:
+The weights are the checkpoint's ``state_dict`` exactly as the reference names them (the Java side
+holds the key mapping, ``RaveConfig.checkpointShapes``). Buffers that hold no parameter are written
+too and ignored on the Java side.
 
-``audio``                       the input, ``[1, 1, 16384]``
-``encoder.0`` ... ``encoder.6``  the output of every stage of the encoder, the last being the latent
-``latent``                      the latent, ``[1, 128, 8]``
-``excitation``                  the white noise the noise branch drew, ``[1, 16, 1024]``
-``decoder.0`` ... ``decoder.6``  the output of every stage of the decoder, the last being the audio
-``output``                      the decoded audio, ``[1, 1, 16384]``
+The references, written with ``safetensors_extractor.dump_reference_activations``:
 
-The layout of the checkpoint is not checked here. ``RaveConfig.weightShapes()`` states the name and
-shape of every weight, and ``RaveAutoEncoder`` rejects weights that differ from it.
+    rave_input        [1, 1, samples]       seeded uniform audio in [-0.5, 0.5)
+    rave_bands        [1, 16, samples/16]   pqmf(rave_input)
+    rave_resynthesis  [1, 1, samples]       pqmf.inverse(rave_bands)
+    rave_encoded      [1, 256, frames]      encoder(rave_bands), the raw posterior parameters
+    rave_noise        [1, nf, 16, 64]       the uniform noise the noise branch used
+    rave_decoded      [1, 1, samples]       pqmf.inverse(decoder(mean of rave_encoded))
+    rave_use_noise    [1]                   1 if the decoder added its noise branch, else 0
 
-Usage, with the reference implementation importable as ``rave``::
+The model runs without cached (streaming) convolutions, so every stage is the offline computation
+the Java implementation reproduces. The decoder's noise branch draws its noise with
+``torch.rand_like``; this script replaces that call during the decode so the noise is the seeded
+tensor it records as ``rave_noise``.
 
-    python dump_rave_references.py --checkpoint /path/to/model.ckpt
+Prerequisites (a host with the published weights and network access)::
 
-``--list-only`` prints the name and shape of every weight and writes nothing. ``--weights-out`` and
-``--references-out`` default to git-ignored directories under ``engine/ml/target`` where the test
-looks for them. Do not write either to a tracked path: the weights have a licence of their own and
-must not be committed.
+    pip install acids-rave numpy protobuf
+    ./generate_protobuf_python.sh          # collections_pb2.py, if not already present
+
+Usage, with a training run (a directory holding ``config.gin`` and a checkpoint)::
+
+    python dump_rave_references.py --run /path/to/run --out /path/to/fixture
+
+A published model is distributed as an exported TorchScript file. Turn it back into a run first
+with the reference implementation's own command, then dump from the run::
+
+    rave uncompile --model model.ts --out /path/to/run
+    python dump_rave_references.py --run /path/to/run --out /path/to/fixture
+
+``--out`` defaults to ``engine/ml/target/test-classes/rave-v1-references``, which the parity test
+searches and which is never committed. Point the test elsewhere with ``-DAR_RAVE_FIXTURE=...`` or
+the ``AR_RAVE_FIXTURE`` environment variable. Do not write the fixture into a tracked path.
 """
 
 import argparse
 import os
-import re
 import sys
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import safetensors_extractor as core
 
-SAMPLES = 16384
-
-TARGET = os.path.normpath(os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "target", "test-classes"))
-
-# The weights of the encoder, the decoder and the filter bank, with the pair of tensors newer PyTorch
-# versions write for a weight normalization under the names of the older ones.
-RULES = [
-    core.select(re.compile(r"^(encoder\.|decoder\.|pqmf\.hk$)")),
-    core.drop(re.compile(r"\.num_batches_tracked$")),
-    core.rename_regex(r"\.parametrizations\.weight\.original0$", ".weight_g"),
-    core.rename_regex(r"\.parametrizations\.weight\.original1$", ".weight_v"),
-]
+DEFAULT_OUT = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..", "target", "test-classes", "rave-v1-references"))
 
 
-def excitation_from_uniform(drawn, shape):
-    """Turn the noise branch's uniform draw into the excitation, ``shape = (batch, bands, samples)``.
-
-    The reference draws in ``[0, 1)``, one frame at a time, as ``[batch, frames, bands, taps]``, and
-    scales the draw to ``[-1, 1)``.
-    """
-    batch, bands, samples = shape
-    if drawn.ndim != 4 or drawn.shape[0] != batch or drawn.shape[2] != bands \
-            or drawn.shape[1] * drawn.shape[3] != samples:
-        raise ValueError("The noise drawn has shape %s, not [%d, frames, %d, taps] with %d samples "
-                         "per band" % (drawn.shape, batch, bands, samples))
-    return (2.0 * drawn - 1.0).transpose(0, 2, 1, 3).reshape(shape)
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run", required=True,
+                        help="training run or checkpoint loadable by rave.load_rave_checkpoint")
+    parser.add_argument("--out", default=DEFAULT_OUT, help="fixture directory")
+    parser.add_argument("--seed", type=int, default=1234, help="seed of the input and the noise")
+    parser.add_argument("--frames", type=int, default=8,
+                        help="latent frames of the input (2048 samples each for v1)")
+    return parser.parse_args()
 
 
-def reference_stages(model, seed):
-    """Run the reference model on a seeded signal and return the activations to compare."""
-    import torch
+def load_model(run):
+    """Loads the run without cached convolutions and checks that it is the v1 architecture."""
+    import cached_conv as cc
+    import rave
 
-    captured = {}
+    cc.use_cached_conv(False)
+    loaded = rave.load_rave_checkpoint(run)
+    model = loaded[0] if isinstance(loaded, tuple) else loaded
+    model.eval()
 
-    def capture(module, name):
-        def hook(_module, _inputs, output):
-            captured[name] = output
-        return module.register_forward_hook(hook)
-
-    # The encoder is a convolution, three layers for each stage, an activation and a convolution
-    stages = len(model.encoder.net) // 3 - 1
-    ends = {("encoder", 0): 0, ("encoder", stages + 1): 3 * stages + 2, ("decoder", 0): 0}
-    for i in range(stages):
-        ends[("encoder", i + 1)] = 3 * i + 3
-        ends[("decoder", i + 1)] = 2 * i + 2
-    hooks = [capture(getattr(model, half).net[index], "%s.%d" % (half, stage))
-             for (half, stage), index in ends.items()]
-
-    draws = []
-    uniform = torch.rand_like
-
-    def recording(*args, **kwargs):
-        drawn = uniform(*args, **kwargs)
-        draws.append(drawn)
-        return drawn
-
-    generator = torch.Generator().manual_seed(seed)
-    audio = 0.5 * torch.rand(1, 1, SAMPLES, generator=generator) - 0.25
-    torch.manual_seed(seed)
-
-    try:
-        with torch.no_grad():
-            model.encoder(model.pqmf(audio))
-            latent = captured["encoder.%d" % (stages + 1)].chunk(2, dim=1)[0]
-            torch.rand_like = recording
-            subbands = model.decoder(latent)
-            torch.rand_like = uniform
-            output = model.pqmf.inverse(subbands)
-    finally:
-        torch.rand_like = uniform
-        for hook in hooks:
-            hook.remove()
-
-    if len(draws) != 1:
-        raise RuntimeError("Expected the decoder to draw noise once with torch.rand_like, not %d times; "
-                           "without its excitation the output cannot be compared" % len(draws))
-
-    result = {name: value.cpu().float().numpy() for name, value in captured.items()}
-    result["audio"] = audio.numpy()
-    result["latent"] = result["encoder.%d" % (stages + 2)] = latent.cpu().float().numpy()
-    result["excitation"] = excitation_from_uniform(draws[0].cpu().float().numpy(), tuple(subbands.shape))
-    result["decoder.%d" % (stages + 1)] = subbands.cpu().float().numpy()
-    result["output"] = result["decoder.%d" % (stages + 2)] = output.cpu().float().numpy()
-    return result
+    encoder = type(model.encoder.encoder).__name__
+    decoder = type(model.decoder).__name__
+    if encoder != "Encoder" or decoder != "Generator":
+        raise SystemExit("the run is not the v1 architecture (encoder %s, decoder %s); "
+                         "RaveConfig.v1 describes Encoder and Generator" % (encoder, decoder))
+    if model.pqmf is None or model.pqmf.n_band != 16:
+        raise SystemExit("the run does not use a 16-band multiband decomposition")
+    return model
 
 
 def main():
-    """Write the weights of a checkpoint and the reference activations."""
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkpoint", required=True, help="training checkpoint of the published model")
-    parser.add_argument("--seed", type=int, default=1234)
-    parser.add_argument("--list-only", action="store_true", help="only print names and shapes")
-    parser.add_argument("--weights-out", default=os.path.join(TARGET, "rave-weights"))
-    parser.add_argument("--references-out", default=os.path.join(TARGET, "rave-references"))
-    args = parser.parse_args()
+    args = parse_args()
 
-    from rave import RAVE
-    model = RAVE.load_from_checkpoint(args.checkpoint, map_location="cpu", strict=False).eval()
-    weights = core.remap({key: value.cpu().float().numpy()
-                          for key, value in model.state_dict().items()}, RULES)
-    if args.list_only:
-        for name in sorted(weights):
-            print("%s %s" % (name, weights[name].shape))
-        return
+    import torch
+    import safetensors_extractor as core
 
-    stages = reference_stages(model, args.seed)
-    core.write_state_dictionary(weights, args.weights_out)
-    core.dump_reference_activations(stages, args.references_out)
-    print("Wrote weights to %s and references to %s" % (args.weights_out, args.references_out))
-    for name in sorted(stages):
-        print("  %-12s %s" % (name, stages[name].shape))
+    torch.manual_seed(args.seed)
+    model = load_model(args.run)
+
+    hop = 2048
+    samples = args.frames * hop
+    generator = torch.Generator().manual_seed(args.seed)
+    audio = torch.rand(1, 1, samples, generator=generator) - 0.5
+
+    decoder = model.decoder
+    use_noise = bool(decoder.use_noise) and bool(int(decoder.warmed_up))
+    recorded = {}
+
+    def seeded_rand_like(tensor, *rest, **kwargs):
+        noise = torch.rand(tensor.shape, generator=generator, dtype=tensor.dtype) * 2 - 1
+        recorded["rave_noise"] = noise
+        return (noise + 1) / 2
+
+    with torch.no_grad():
+        bands = model.pqmf(audio)
+        resynthesis = model.pqmf.inverse(bands)
+        encoded = model.encoder(bands)
+        mean = encoded[:, :encoded.shape[1] // 2]
+
+        original = torch.rand_like
+        torch.rand_like = seeded_rand_like
+        try:
+            decoded_bands = decoder(mean)
+        finally:
+            torch.rand_like = original
+        decoded = model.pqmf.inverse(decoded_bands)
+
+    stages = {
+        "rave_input": audio.numpy(),
+        "rave_bands": bands.numpy(),
+        "rave_resynthesis": resynthesis.numpy(),
+        "rave_encoded": encoded.numpy(),
+        "rave_decoded": decoded.numpy(),
+        "rave_use_noise": np.array([1.0 if use_noise else 0.0], dtype=np.float32),
+    }
+    if use_noise:
+        if "rave_noise" not in recorded:
+            raise SystemExit("the decoder did not draw noise through torch.rand_like")
+        stages["rave_noise"] = recorded["rave_noise"].numpy()
+
+    os.makedirs(args.out, exist_ok=True)
+    weights = {key: value.detach().cpu().numpy().astype(np.float32)
+               for key, value in model.state_dict().items()
+               if value.dtype.is_floating_point}
+    core.write_state_dictionary(weights, args.out, shard_prefix="weights")
+    core.dump_reference_activations(stages, args.out)
+
+    for name, value in stages.items():
+        print("%-18s %s" % (name, tuple(value.shape)))
+    print("fixture written to", args.out)
 
 
 if __name__ == "__main__":
