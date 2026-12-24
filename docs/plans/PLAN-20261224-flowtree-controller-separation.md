@@ -43,7 +43,8 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
    - A bare `NodeGroup` in a plain Java program, with no sockets and no configuration,
      ran its jobs.
 2. **No platform class references a controller type, calls a controller endpoint or uses
-   an HTTP client** (A2, method stated there).
+   an HTTP client to reach one** (A2, method stated there). Its only HTTP use is URL
+   resource loading and the AWS SDK.
 3. **Controller logic and controller-shaped data have nonetheless been built into platform
    packages:**
    - `JobCustody`, a controller class, lives in `io.flowtree.node`.
@@ -229,8 +230,11 @@ to that Server as a peer.
    `HttpClient` and `openConnection(`. The only matches are in controller packages
    (`channel`, `controller`, `github`, `tracker`), in job classes (`jobs/*`,
    `agents/OpencodeRunner`, `agents/OpenRouterPricing`) and nowhere else. No platform
-   class makes an HTTP call. `Server.java:244` and `:559` open `new URL(...).openStream()`
-   for distributed resources named by URI; neither is a controller endpoint.
+   class makes an HTTP call to a controller. `Server.java:244` and `:559` open `new URL(...).openStream()`
+   for distributed resources named by URI, as do `fs/DistributedResource` (its URL
+   fallback load), `node/Client.main` and `cli/FlowTreeCliServer.main` (their properties
+   files). The AWS SDK clients in
+   `Server` and `aws/*` also talk HTTP. None of these is a controller endpoint.
 3. **Endpoint paths and identifiers.** Searching the platform packages for `/api/`,
    `7780`, `workstream`, `JobStats` and `controller` (case-insensitive) found the
    javadoc and comment mentions listed under P1-P7 below, and no code.
@@ -766,7 +770,13 @@ where it runs:
    - a string constant containing `/api/`, `/workstreams/`, `:7780`, `claim` routes, or
      the names `AR_CONTROLLER_URL`, `AR_WORKSTREAM_ID`, `AR_WORKSTREAM_URL`;
    - use of `HttpURLConnection`, `java.net.http.*` or any HTTP client library outside an
-     explicit, reviewed allowlist (today only `Server`'s resource `URL.openStream`).
+     explicit, reviewed allowlist. In the platform packages that allowlist starts with
+     five `new URL(...).openStream()` resource loads (two in `Server`, one each in
+     `node/Client.main`, `cli/FlowTreeCliServer.main` and `fs/DistributedResource`) and
+     the AWS SDK clients (`Server`,
+     `aws/Encryptor`, `aws/KMSEngine`, `aws/CognitoLogin`). None of them names a
+     controller, and without them on the allowlist the check would fail on the step-0
+     tree.
      That includes the HTTP client the runtime receives through `ar-utils-http`
      (`org.almostrealism.event.DefaultHttpEventDelivery`, A1): the runtime keeps that
      dependency for `org.almostrealism.auth.Login`, so the reference check, not the
