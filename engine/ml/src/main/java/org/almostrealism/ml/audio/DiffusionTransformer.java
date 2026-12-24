@@ -27,7 +27,6 @@ import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
-import org.almostrealism.ml.AttentionVariant;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
@@ -138,7 +137,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	public static int batchSize = 1;
 
 	/** Width of the timestep Fourier feature vector consumed by the timestep-embedding MLP. */
-	private static final int TIMESTEP_FEATURE_DIM = 256;
+	static final int TIMESTEP_FEATURE_DIM = 256;
 
 	/** Key of the learned timestep Fourier frequency matrix ({@link TimestepEncoding#LEARNED}). */
 	private static final String TIMESTEP_FEATURES_KEY = "model.model.timestep_features.weight";
@@ -196,6 +195,12 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 	/** Family of every normalization layer in the transformer blocks. */
 	private final NormalizationType normalization;
+
+	/**
+	 * The configuration this model was built from; its attention variant selects the attention of the
+	 * transformer blocks and the widths of their attention projections.
+	 */
+	private final DiffusionTransformerConfig config;
 
 	/**
 	 * Per-position validity of the latent sequence, shape {@code [batch, audioSeqLen]} with one for
@@ -472,6 +477,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		this.localAddCondDim = config.getLocalAddCondDim();
 		this.timestepEncoding = config.getTimestepEncoding();
 		this.normalization = config.getNormalization();
+		this.config = config;
 		this.audioSeqLen = config.getAudioSeqLen();
 		this.condSeqLen = config.getCondSeqLen();
 		this.localAddCond = localAddCondDim > 0 ?
@@ -806,7 +812,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			// Create and track all weights for this transformer block
 			PackedCollection preNormWeight = normScale("model.model.transformer.layers." + i + ".pre_norm", dim);
 			PackedCollection preNormBias = normShift("model.model.transformer.layers." + i + ".pre_norm", dim);
-			PackedCollection qkv = createWeight("model.model.transformer.layers." + i + ".self_attn.to_qkv.weight", dim * 3, dim);
+			PackedCollection qkv = createWeight("model.model.transformer.layers." + i + ".self_attn.to_qkv.weight",
+					config.getSelfAttentionSections() * dim, dim);
 			PackedCollection wo = createWeight("model.model.transformer.layers." + i + ".self_attn.to_out.weight", dim, dim);
 			PackedCollection selfAttQNormWeight = qkNormScale("model.model.transformer.layers." + i + ".self_attn.q_norm", dimHead);
 			PackedCollection selfAttQNormBias = qkNormShift("model.model.transformer.layers." + i + ".self_attn.q_norm", dimHead);
@@ -827,8 +834,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			if (hasCrossAttention) {
 				crossAttPreNormWeight = normScale("model.model.transformer.layers." + i + ".cross_attend_norm", dim);
 				crossAttPreNormBias = normShift("model.model.transformer.layers." + i + ".cross_attend_norm", dim);
-				crossWq = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_q.weight", dim, dim);
-				crossKv = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_kv.weight", 2 * dim, dim);
+				crossWq = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_q.weight",
+						config.getCrossQuerySections() * dim, dim);
+				crossKv = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_kv.weight",
+						config.getCrossContextSections() * dim, dim);
 				crossWo = createWeight("model.model.transformer.layers." + i + ".cross_attn.to_out.weight", dim, dim);
 				crossAttQNormWeight = qkNormScale("model.model.transformer.layers." + i + ".cross_attn.q_norm", dimHead);
 				crossAttQNormBias = qkNormShift("model.model.transformer.layers." + i + ".cross_attn.q_norm", dimHead);
@@ -891,7 +900,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 					ffnPreNormWeight, ffnPreNormBias,
 					w1, w2, ffW1Bias, ffW2Bias,
 					attentionCapture, getProjectionFactory(),
-					AttentionVariant.STANDARD, null, modulation, localAddition,
+					config.getAttentionVariant(), null, modulation, localAddition,
 					normalization, attentionMask
 			));
 		}

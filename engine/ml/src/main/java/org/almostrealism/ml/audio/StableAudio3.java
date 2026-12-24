@@ -22,6 +22,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.layers.NormalizationType;
+import org.almostrealism.ml.AttentionVariant;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.Tokenizer;
 import org.almostrealism.ml.t5gemma.T5GemmaConfig;
@@ -54,8 +55,16 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	/** Sample rate of the released models. */
 	public static final int SAMPLE_RATE = 44100;
 
-	/** Longest clip of the released models, in samples. */
+	/** Longest clip of the released small model (120 seconds in whole latent frames), in samples. */
 	public static final int MAX_SAMPLES = 5292032;
+
+	/**
+	 * Longest clip of the released medium model, in samples: the 380 seconds the model table of the
+	 * published repository states, rounded up to whole frames of 4096 samples. This is not settled:
+	 * the same repository's model overview gives the medium model about 4.75 minutes, and the
+	 * sample size of the gated model configuration has not been checked against either.
+	 */
+	public static final int MEDIUM_MAX_SAMPLES = 16760832;
 
 	/** Seconds of latent generated beyond the requested duration by the released pipeline. */
 	public static final double HEADROOM_SECONDS = 6.0;
@@ -157,6 +166,30 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	public StableAudio3(DiffusionTransformerConfig config, StateDictionary transformerWeights,
 						AudioAttentionConditioner conditioner, SAMEAutoEncoder autoencoder,
 						double sampleRate, double maxSeconds, double headroomSeconds) {
+		this(config, transformerWeights, conditioner, autoencoder,
+				sampleRate, maxSeconds, headroomSeconds, MAX_SAMPLES);
+	}
+
+	/**
+	 * Creates a generator over the given components, compiled for clips of up to
+	 * {@code maxSeconds}, for models whose longest clip is {@code maxSamples} samples.
+	 *
+	 * @param config             the transformer architecture; its latent length is replaced by the
+	 *                           length derived from {@code maxSeconds}
+	 * @param transformerWeights the transformer weights, released by {@link #destroy()}
+	 * @param conditioner        the prompt and duration conditioner, released by {@link #destroy()}
+	 *                           (see the constructor without {@code maxSamples})
+	 * @param autoencoder        the latent autoencoder whose decoder is compiled here
+	 * @param sampleRate         the audio sample rate in Hz; must be finite and positive
+	 * @param maxSeconds         the longest duration to generate, in seconds; rejected when it spans
+	 *                           less than one sample, and when it needs, with the headroom, more
+	 *                           than {@code maxSamples} samples
+	 * @param headroomSeconds    seconds of latent generated beyond the requested duration
+	 * @param maxSamples         the longest clip the models produce, in samples
+	 */
+	public StableAudio3(DiffusionTransformerConfig config, StateDictionary transformerWeights,
+						AudioAttentionConditioner conditioner, SAMEAutoEncoder autoencoder,
+						double sampleRate, double maxSeconds, double headroomSeconds, int maxSamples) {
 		if (!Double.isFinite(maxSeconds) || !Double.isFinite(headroomSeconds) ||
 				maxSeconds <= 0.0 || headroomSeconds < 0.0) {
 			throw new IllegalArgumentException("maxSeconds must be positive and headroomSeconds non-negative");
@@ -177,10 +210,10 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 					" Hz spans less than one sample");
 		}
 
-		if (coveredSamples > MAX_SAMPLES) {
+		if (coveredSamples > maxSamples) {
 			throw new IllegalArgumentException("maxSeconds " + maxSeconds + " with " + headroomSeconds +
 					" seconds of headroom needs " + coveredSamples + " samples, beyond the " +
-					MAX_SAMPLES + " the decoder can produce");
+					maxSamples + " the decoder can produce");
 		}
 
 		this.conditioner = conditioner;
@@ -190,7 +223,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 		this.sampleRate = sampleRate;
 		this.maxSeconds = maxSeconds;
 		this.headroomSeconds = headroomSeconds;
-		this.samples = Math.min(MAX_SAMPLES,
+		this.samples = Math.min(maxSamples,
 				autoencoder.alignedAudioLength(seconds(maxSeconds + headroomSeconds)));
 		this.latentLen = autoencoder.latentLength(samples);
 
@@ -235,7 +268,30 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	}
 
 	/**
-	 * The released conditioner: the T5Gemma prompt encoder, the learned embedding substituted at
+	 * Creates the released medium model: the same conditioner as the small model, the medium
+	 * transformer ({@link #mediumTransformer}) and SAME-L ({@link SAMEAutoEncoder#large}), for clips of
+	 * up to {@link #MEDIUM_MAX_SAMPLES} samples.
+	 *
+	 * @param transformerWeights   the transformer weights, as extracted with the {@code dit} target
+	 * @param conditionerWeights   the conditioner weights, as extracted with the {@code conditioner} target
+	 * @param promptEncoderWeights the T5Gemma encoder weights
+	 * @param autoencoderWeights   the SAME-L weights, as extracted with the {@code ae} target
+	 * @param maxSeconds           the longest duration to generate, in seconds
+	 * @return the generator
+	 */
+	public static StableAudio3 medium(StateDictionary transformerWeights, StateDictionary conditionerWeights,
+									  StateDictionary promptEncoderWeights, StateDictionary autoencoderWeights,
+									  double maxSeconds) {
+		T5GemmaConfig config = T5GemmaConfig.baseUl2();
+
+		return new StableAudio3(mediumTransformer(config.getHiddenSize(), config.getMaxLength() + 1),
+				transformerWeights, smallConditioner(conditionerWeights, promptEncoderWeights),
+				SAMEAutoEncoder.large(autoencoderWeights),
+				SAMPLE_RATE, maxSeconds, HEADROOM_SECONDS, MEDIUM_MAX_SAMPLES);
+	}
+
+	/**
+	 * The released conditioner, which the small and the medium model share: the T5Gemma prompt encoder, the learned embedding substituted at
 	 * padded prompt positions, and the exponential Fourier duration embedder, which together produce
 	 * the cross-attention context and the global conditioning the transformer reads.
 	 *
@@ -271,7 +327,46 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 * @return the configuration
 	 */
 	public static DiffusionTransformerConfig smallTransformer(int condDim, int condSeqLen) {
-		return new DiffusionTransformerConfig(256, 1024, 20, 16, 1, condDim, condDim,
+		return releasedTransformer(1024, 20, 16, condDim, condSeqLen);
+	}
+
+	/**
+	 * The released medium transformer: the small transformer's structure (see
+	 * {@link #smallTransformer}) at width 1536 with 24 blocks of 24 heads, and with
+	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL differential} self- and
+	 * cross-attention. The latent length is a placeholder replaced at construction.
+	 *
+	 * <p>Source: the medium transformer definition published with the Stable Audio 3 release
+	 * (embedding 1536, depth 24, 24 heads of 64, feed-forward inner width 6144, 256 latent channels,
+	 * 64 memory tokens, 768-wide context and global conditioning, a 257-channel local additive
+	 * conditioning input, RMS norms, adaptive layer-norm conditioning, and differential attention
+	 * whose self-attention projects {@code q, k, v, q_diff, k_diff} and whose cross-attention
+	 * projects {@code q, q_diff} and {@code k, k_diff, v}).</p>
+	 *
+	 * @param condDim    width of the conditioner's context tokens and global conditioning
+	 * @param condSeqLen number of context tokens
+	 * @return the configuration
+	 */
+	public static DiffusionTransformerConfig mediumTransformer(int condDim, int condSeqLen) {
+		return releasedTransformer(1536, 24, 24, condDim, condSeqLen)
+				.withAttentionVariant(AttentionVariant.PAIRED_DIFFERENTIAL);
+	}
+
+	/**
+	 * The structure every released transformer shares, at the given size: 256 latent channels, no
+	 * patching, adaptive layer-norm conditioning, 64 memory tokens, a 257-channel local additive
+	 * conditioning input, deterministic timestep features, RMS normalization and a padding mask.
+	 *
+	 * @param embedDim   the transformer width
+	 * @param depth      the number of blocks
+	 * @param heads      the number of attention heads
+	 * @param condDim    width of the conditioner's context tokens and global conditioning
+	 * @param condSeqLen number of context tokens
+	 * @return the configuration, with standard attention
+	 */
+	private static DiffusionTransformerConfig releasedTransformer(int embedDim, int depth, int heads,
+																  int condDim, int condSeqLen) {
+		return new DiffusionTransformerConfig(256, embedDim, depth, heads, 1, condDim, condDim,
 				"rf_denoiser", 1, condSeqLen)
 				.withConditioningMode(ConditioningMode.ADALN)
 				.withMemoryTokens(64)

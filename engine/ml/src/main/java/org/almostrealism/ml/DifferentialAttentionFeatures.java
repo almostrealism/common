@@ -16,14 +16,21 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.Receptor;
+import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.SequentialBlock;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -47,6 +54,11 @@ import java.util.Map;
  * result is exactly the standard scaled-dot-product attention over {@code [Q1, K1, V]}. The structure
  * is defined by the layers of {@link #DIFFERENTIAL_ATTENTION_ASSET}; the methods here bind it.</p>
  *
+ * <p>{@link AttentionVariant#PAIRED_DIFFERENTIAL} is the same computation with the sections laid out
+ * as {@code [Q1, K1, V, Q2, K2]} and a lambda of one, and it makes the cross-attention differential as
+ * well ({@link #differentialCrossAttention}): two query sections attend over two key sections of the
+ * context and the second map's values are subtracted from the first's.</p>
+ *
  * <p>Like all {@code Features} interfaces, this is a mixin: a type that needs these
  * operations should <em>implement</em> this interface (the methods are stateless
  * {@code default} methods) rather than accept or hold a {@code Features} instance —
@@ -68,17 +80,31 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	String DIFFERENTIAL_ATTENTION_ASSET = "/pdsl/differential_attention.pdsl";
 
 	/**
+	 * Indices of the sections {@code Q1, K1, V, Q2, K2} within the fused projection of
+	 * {@link AttentionVariant#DIFFERENTIAL}, whose sections are laid out {@code [Q1, K1, K2, V, Q2]}.
+	 */
+	int[] DIFFERENTIAL_SECTIONS = {0, 1, 3, 4, 2};
+
+	/**
+	 * Indices of the sections {@code Q1, K1, V, Q2, K2} within the fused projection of
+	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL}, laid out {@code [Q1, K1, V, Q2, K2]} as the
+	 * reference's {@code to_qkv(x).chunk(5)} yields {@code q, k, v, q_diff, k_diff}.
+	 */
+	int[] PAIRED_DIFFERENTIAL_SECTIONS = {0, 1, 2, 3, 4};
+
+	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Routes {@link AttentionVariant#DIFFERENTIAL} to {@link #differentialSequenceAttention} and
+	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL} to {@link #pairedDifferentialAttention}, and
 	 * defers every other variant (including {@link AttentionVariant#STANDARD}) to the base
 	 * implementation, so the default path remains unchanged.</p>
 	 *
 	 * <p>The differential variant does not support causal masking, so requesting it with
 	 * {@code causal = true} is rejected rather than silently building non-causal attention.</p>
 	 *
-	 * @throws UnsupportedOperationException if {@code variant} is
-	 *         {@link AttentionVariant#DIFFERENTIAL} and {@code causal} is set
+	 * @throws UnsupportedOperationException if {@code variant} is a differential variant and
+	 *         {@code causal} is set
 	 */
 	@Override
 	default Block selfAttention(int batchSize, int seqLen, int dim, int heads, AttentionVariant variant,
@@ -88,12 +114,20 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 								Producer<PackedCollection> diffLambda, ProjectionFactory projectionFactory,
 								NormalizationType qkNorm, Producer<PackedCollection> paddingMask,
 								boolean causal) {
-		if (variant == AttentionVariant.DIFFERENTIAL) {
-			if (causal) {
-				throw new UnsupportedOperationException(
-						"Causal masking is not supported by differential attention");
-			}
+		if ((variant == AttentionVariant.DIFFERENTIAL || variant == AttentionVariant.PAIRED_DIFFERENTIAL)
+				&& causal) {
+			throw new UnsupportedOperationException(
+					"Causal masking is not supported by differential attention");
+		}
 
+		if (variant == AttentionVariant.PAIRED_DIFFERENTIAL) {
+			return pairedDifferentialAttention(batchSize, seqLen, dim, heads,
+					toQkvWeight, toOutWeight,
+					qNormWeight, qNormBias, kNormWeight, kNormBias,
+					invFreq, diffLambda, projectionFactory, qkNorm, paddingMask);
+		}
+
+		if (variant == AttentionVariant.DIFFERENTIAL) {
 			return differentialSequenceAttention(batchSize, seqLen, dim, heads,
 					toQkvWeight, toOutWeight,
 					qNormWeight, qNormBias, kNormWeight, kNormBias,
@@ -104,6 +138,199 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 				toQkvWeight, toOutWeight,
 				qNormWeight, qNormBias, kNormWeight, kNormBias,
 				invFreq, diffLambda, projectionFactory, qkNorm, paddingMask, causal);
+	}
+
+	/**
+	 * Builds the self-attention of {@link AttentionVariant#PAIRED_DIFFERENTIAL}: differential
+	 * self-attention over a fused projection laid out {@code [Q1, K1, V, Q2, K2]}
+	 * ({@link #PAIRED_DIFFERENTIAL_SECTIONS}), the second map subtracted with a lambda of one unless
+	 * {@code diffLambda} gives another. It is the {@code differential_attention_sections} layer of
+	 * {@link #DIFFERENTIAL_ATTENTION_ASSET} for the requested query/key normalization; the reference is
+	 * the {@code differential=True} attention of Stable Audio 3, whose output is
+	 * {@code sdpa(q, k, v) - sdpa(q_diff, k_diff, v)}.
+	 *
+	 * @param batchSize         batch dimension
+	 * @param seqLen            sequence length
+	 * @param dim               model dimension
+	 * @param heads             number of attention heads
+	 * @param toQkvWeight       fused {@code dim*5} projection weights ({@code [Q1, K1, V, Q2, K2]})
+	 * @param toOutWeight       output projection weights
+	 * @param qNormWeight       query normalization weights ({@code null} for no query/key normalization)
+	 * @param qNormBias         query normalization biases ({@code null} for none)
+	 * @param kNormWeight       key normalization weights ({@code null} exactly when {@code qNormWeight} is)
+	 * @param kNormBias         key normalization biases ({@code null} for none)
+	 * @param invFreq           RoPE inverse frequencies
+	 * @param diffLambda        per-head lambda (shape {@code [heads]}), or {@code null} for one
+	 * @param projectionFactory factory for creating projection layers
+	 * @param qkNorm            family of the query/key normalization
+	 * @param paddingMask       per-position validity, or {@code null} for no masking
+	 * @return the differential self-attention block
+	 */
+	default Block pairedDifferentialAttention(int batchSize, int seqLen, int dim, int heads,
+											  PackedCollection toQkvWeight, PackedCollection toOutWeight,
+											  PackedCollection qNormWeight, PackedCollection qNormBias,
+											  PackedCollection kNormWeight, PackedCollection kNormBias,
+											  PackedCollection invFreq,
+											  Producer<PackedCollection> diffLambda,
+											  ProjectionFactory projectionFactory,
+											  NormalizationType qkNorm,
+											  Producer<PackedCollection> paddingMask) {
+		Producer<PackedCollection> lambda = diffLambda != null ? diffLambda : unitLambda(batchSize, heads);
+		return differentialSequenceAttention(batchSize, seqLen, dim, heads, PAIRED_DIFFERENTIAL_SECTIONS,
+				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, lambda,
+				null, null, null, null, projectionFactory, qkNorm, paddingMask);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Routes {@link AttentionVariant#PAIRED_DIFFERENTIAL} to {@link #differentialCrossAttention}
+	 * with a lambda of one, and every other variant to the base implementation.</p>
+	 *
+	 * @throws UnsupportedOperationException if {@code variant} is
+	 *         {@link AttentionVariant#PAIRED_DIFFERENTIAL} and {@code attentionScores} is supplied, since
+	 *         its two attention maps have no single score tensor to capture
+	 */
+	@Override
+	default Block crossAttention(AttentionVariant variant, int batchSize, int querySeqLen, int contextSeqLen,
+								 int dim, int heads,
+								 PackedCollection toQWeight, PackedCollection toKvWeight,
+								 PackedCollection toOutWeight,
+								 PackedCollection qNormWeight, PackedCollection qNormBias,
+								 PackedCollection kNormWeight, PackedCollection kNormBias,
+								 Block contextInput, Receptor<PackedCollection> attentionScores,
+								 ProjectionFactory projectionFactory, NormalizationType normType) {
+		if (variant == AttentionVariant.PAIRED_DIFFERENTIAL) {
+			if (attentionScores != null) {
+				throw new UnsupportedOperationException(
+						"Differential cross-attention has two attention maps and captures neither");
+			}
+
+			return differentialCrossAttention(batchSize, querySeqLen, contextSeqLen, dim, heads,
+					toQWeight, toKvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias,
+					contextInput, unitLambda(batchSize, heads), projectionFactory, normType);
+		}
+
+		return AttentionFeatures.super.crossAttention(variant, batchSize, querySeqLen, contextSeqLen, dim, heads,
+				toQWeight, toKvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias,
+				contextInput, attentionScores, projectionFactory, normType);
+	}
+
+	/**
+	 * Builds differential cross-attention: the sequence attends over an external context through two
+	 * maps, {@code out = W_o · merge_heads(softmax(Q1 K1ᵀ/√d) V − λ ⊙ softmax(Q2 K2ᵀ/√d) V)}, with the
+	 * query projection laid out {@code [Q1, Q2]} and the context projection {@code [K1, K2, V]}, as the
+	 * reference's {@code to_q(x).chunk(2)} and {@code to_kv(context).chunk(3)} yield them. Neither the
+	 * queries nor the keys are rotated; both query sections share the query normalization and both key
+	 * sections the key normalization.
+	 *
+	 * <p>The context is projected on a {@link Block#branch() branch} of {@code contextInput}, and its key
+	 * sections (normalized, one row per head) and its value section are graph operands of the two maps'
+	 * products, so a backward pass reaches the context projection. Each operand feeds one product, so
+	 * the value section is repeated once in the same cell that lays the context out
+	 * ({@code [K1, K2, V, V]}) rather than read by both maps. The structure is the
+	 * {@code differential_cross_attention} layer of {@link #DIFFERENTIAL_ATTENTION_ASSET} for the
+	 * normalization family.</p>
+	 *
+	 * @param batchSize         batch dimension
+	 * @param querySeqLen       query sequence length
+	 * @param contextSeqLen     context sequence length
+	 * @param dim               model dimension
+	 * @param heads             number of attention heads
+	 * @param toQWeight         fused {@code dim*2} query projection weights ({@code [Q1, Q2]})
+	 * @param toKvWeight        fused {@code dim*3} context projection weights ({@code [K1, K2, V]})
+	 * @param toOutWeight       output projection weights
+	 * @param qNormWeight       query normalization weights
+	 * @param qNormBias         query normalization biases ({@code null} for none)
+	 * @param kNormWeight       key normalization weights
+	 * @param kNormBias         key normalization biases ({@code null} for none)
+	 * @param contextInput      context block to attend over, output {@code [batch, contextSeqLen, dim]}
+	 * @param lambda            per-head lambda, {@code heads} values
+	 * @param projectionFactory factory for creating projection layers
+	 * @param normType          family of the query/key normalization ({@link NormalizationType#RMS} or
+	 *                          {@link NormalizationType#LAYER})
+	 * @return the differential cross-attention block, {@code [batch, querySeqLen, dim]} to the same
+	 * @throws IllegalArgumentException if a normalization weight is missing or the lambda does not hold
+	 *                                  one value per head
+	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
+	 */
+	default Block differentialCrossAttention(int batchSize, int querySeqLen, int contextSeqLen,
+											 int dim, int heads,
+											 PackedCollection toQWeight, PackedCollection toKvWeight,
+											 PackedCollection toOutWeight,
+											 PackedCollection qNormWeight, PackedCollection qNormBias,
+											 PackedCollection kNormWeight, PackedCollection kNormBias,
+											 Block contextInput, Producer<PackedCollection> lambda,
+											 ProjectionFactory projectionFactory, NormalizationType normType) {
+		if (qNormWeight == null || kNormWeight == null) {
+			throw new IllegalArgumentException("Differential cross-attention requires query and key norms");
+		}
+		if (shape(lambda).getTotalSize() != heads) {
+			throw new IllegalArgumentException("Differential cross-attention requires one lambda per head ("
+					+ heads + "), got " + shape(lambda));
+		}
+		if (batchSize != 1) {
+			throw new UnsupportedOperationException("Batches of more than 1 are not currently supported");
+		}
+
+		int dimHead = dim / heads;
+		TraversalPolicy queryShape = shape(batchSize, querySeqLen, dim);
+		TraversalPolicy sectionsShape = shape(batchSize, contextSeqLen, 3, dim);
+		TraversalPolicy operandsShape = shape(batchSize, contextSeqLen, 4, dim);
+
+		SequentialBlock context = contextInput.branch();
+		context.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
+				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
+		context.reshape(batchSize, contextSeqLen, 3, dim);
+		context.add(layer("crossAttentionOperands", sectionsShape, operandsShape,
+				in -> concat(2, c(in), c(in).subset(shape(batchSize, contextSeqLen, 1, dim), 0, 0, 2, 0))));
+
+		List<Block> sections = context.split(shape(batchSize, contextSeqLen, 1, dim), -1);
+		List<Block> operands = new ArrayList<>();
+		for (int i = 0; i < sections.size(); i++) {
+			Block operand = sections.get(i)
+					.reshape(batchSize, contextSeqLen, heads, dimHead)
+					.permute(0, 2, 1, 3);
+			if (i < 2) {
+				operand = operand.andThen(norm(normType, kNormWeight, kNormBias, 1e-6));
+			}
+			operands.add(operand);
+		}
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", batchSize);
+		args.put("query_len", querySeqLen);
+		args.put("heads", heads);
+		args.put("head_dim", dimHead);
+		args.put("q_projection", projectionFactory.create(queryShape, toQWeight,
+				AdapterConfig.TargetLayer.CROSS_ATTENTION_Q));
+		args.put("out_projection", projectionFactory.create(queryShape, toOutWeight,
+				AdapterConfig.TargetLayer.CROSS_ATTENTION_OUT));
+		args.put("q_norm_weight", qNormWeight);
+		args.put("q_norm_bias", qNormBias);
+		args.put("k1", operands.get(0));
+		args.put("k2", operands.get(1));
+		args.put("v1", operands.get(2));
+		args.put("v2", operands.get(3));
+		args.put("key_mask", everyPositionValid(batchSize, contextSeqLen));
+		args.put("lambda", lambda);
+
+		String normalization = normType == NormalizationType.RMS ? "_qk_rmsnorm" : "_qk_layernorm";
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
+				"differential_cross_attention" + normalization, queryShape, args);
+	}
+
+	/**
+	 * A lambda of one for every head, {@code [batch, heads]}: the fixed weight with which
+	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL} subtracts its second attention map.
+	 *
+	 * @param batchSize the batch dimension
+	 * @param heads     the number of heads
+	 * @return the constant all-ones lambda
+	 */
+	default Producer<PackedCollection> unitLambda(int batchSize, int heads) {
+		return constant(shape(batchSize, heads), 1.0);
 	}
 
 	/**
@@ -225,8 +452,8 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 												ProjectionFactory projectionFactory,
 												NormalizationType qkNorm,
 												Producer<PackedCollection> paddingMask) {
-		return differentialSequenceAttention(batchSize, seqLen, dim, heads, toQkvWeight, toOutWeight,
-				qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, diffLambda,
+		return differentialSequenceAttention(batchSize, seqLen, dim, heads, DIFFERENTIAL_SECTIONS,
+				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, diffLambda,
 				null, null, null, null, projectionFactory, qkNorm, paddingMask);
 	}
 
@@ -285,16 +512,16 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 												Producer<PackedCollection> paddingMask) {
 		Producer<PackedCollection> diffLambda =
 				differentialLambda(lambdaQ1, lambdaK1, lambdaQ2, lambdaK2, lambdaInit);
-		return differentialSequenceAttention(batchSize, seqLen, dim, heads, toQkvWeight, toOutWeight,
-				qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, diffLambda,
+		return differentialSequenceAttention(batchSize, seqLen, dim, heads, DIFFERENTIAL_SECTIONS,
+				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq, diffLambda,
 				lambdaQ1, lambdaK1, lambdaQ2, lambdaK2, projectionFactory, qkNorm, paddingMask);
 	}
 
 	/**
 	 * The single build path both lambda forms route to: it binds every self-attention argument, the
 	 * forward lambda producer, and the four vectors the lambda is built from (any of which may be
-	 * {@code null}), and builds the {@code differential_attention} layer for the requested query/key
-	 * normalization. When the vectors are supplied they are bound as the weights of the lambda-scaling
+	 * {@code null}), and builds the {@code differential_attention_sections} layer for the requested
+	 * query/key normalization with the given section layout. When the vectors are supplied they are bound as the weights of the lambda-scaling
 	 * stage, so the stage differentiates the lambda with respect to them; when they are {@code null}
 	 * the stage scales by the lambda without registering a weight, which is how a caller applies a
 	 * fixed, untrained lambda. The forward pass is the same either way.
@@ -303,7 +530,8 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * @param seqLen            sequence length
 	 * @param dim               model dimension
 	 * @param heads             number of attention heads
-	 * @param toQkvWeight       fused {@code dim*5} projection weights ({@code [Q1, K1, K2, V, Q2]})
+	 * @param sections          indices of {@code Q1, K1, V, Q2, K2} among the five projected sections
+	 * @param toQkvWeight       fused {@code dim*5} projection weights, laid out as {@code sections} says
 	 * @param toOutWeight       output projection weights
 	 * @param qNormWeight       query normalization weights ({@code null} for no query/key normalization)
 	 * @param qNormBias         query normalization biases ({@code null} for none)
@@ -324,7 +552,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 *                                  {@code kNormWeight} is supplied
 	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
-	private Block differentialSequenceAttention(int batchSize, int seqLen, int dim, int heads,
+	private Block differentialSequenceAttention(int batchSize, int seqLen, int dim, int heads, int[] sections,
 												PackedCollection toQkvWeight, PackedCollection toOutWeight,
 												PackedCollection qNormWeight, PackedCollection qNormBias,
 												PackedCollection kNormWeight, PackedCollection kNormBias,
@@ -346,6 +574,11 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		Map<String, Object> args = sequenceAttentionArguments(batchSize, seqLen, dim, heads,
 				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias,
 				invFreq, projectionFactory, paddingMask, null);
+		args.put("q1", sections[0]);
+		args.put("k1", sections[1]);
+		args.put("value", sections[2]);
+		args.put("q2", sections[3]);
+		args.put("k2", sections[4]);
 		args.put("lambda", diffLambda);
 		args.put("lambda_q1", lambdaQ1);
 		args.put("lambda_k1", lambdaK1);
@@ -354,7 +587,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 
 		PdslLoader loader = new PdslLoader();
 		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
-				"differential_attention" + queryKeyNormalization(qNormWeight, qkNorm),
+				"differential_attention_sections" + queryKeyNormalization(qNormWeight, qkNorm),
 				shape(batchSize, seqLen, dim), args);
 	}
 

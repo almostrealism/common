@@ -36,8 +36,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract_sa3_weights as sa3
 
 DIT_REPO = "stabilityai/stable-audio-3-small-music"
-SAFETENSORS_URL = (
-    "https://huggingface.co/%s/resolve/main/model.safetensors" % DIT_REPO)
+MEDIUM_REPO = "stabilityai/stable-audio-3-medium"
+SAFETENSORS_URL = "https://huggingface.co/%s/resolve/main/model.safetensors"
 TIMEOUT = 30
 
 
@@ -72,30 +72,40 @@ def _range(url, token, start, end):
         return resp.read()
 
 
-def _fetch_safetensors_keys(url, token):
-    """Return the set of tensor keys from a remote safetensors header."""
+def _fetch_safetensors_header(url, token):
+    """Return the tensor entries ({name: {dtype, shape, ...}}) of a remote safetensors header."""
     size_bytes = _range(url, token, 0, 7)
     header_len = struct.unpack("<Q", size_bytes)[0]
     header_json = _range(url, token, 8, 8 + header_len - 1)
     header = json.loads(header_json.decode("utf-8"))
-    return {k for k in header.keys() if k != "__metadata__"}
+    return {k: v for k, v in header.items() if k != "__metadata__"}
 
 
-@pytest.fixture(scope="module")
-def released_keys():
+def _released_header(repo):
+    """The released checkpoint header of ``repo``, or a skip when it cannot be read."""
     token = _find_token()
     if not token:
         pytest.skip("No Hugging Face token available; skipping real-key validation.")
     try:
-        keys = _fetch_safetensors_keys(SAFETENSORS_URL, token)
+        header = _fetch_safetensors_header(SAFETENSORS_URL % repo, token)
     except urllib.error.HTTPError as exc:
         pytest.skip("Hugging Face returned HTTP %s for %s; skipping."
-                    % (exc.code, DIT_REPO))
+                    % (exc.code, repo))
     except (urllib.error.URLError, OSError, ValueError) as exc:
         pytest.skip("Could not read released key map (%s); skipping." % exc)
-    if not keys:
+    if not header:
         pytest.skip("Released key map was empty; skipping.")
-    return keys
+    return header
+
+
+@pytest.fixture(scope="module")
+def released_keys():
+    return set(_released_header(DIT_REPO))
+
+
+@pytest.fixture(scope="module")
+def released_medium_header():
+    return _released_header(MEDIUM_REPO)
 
 
 def test_dit_expected_keys_present(released_keys):
@@ -130,6 +140,19 @@ def test_dit_select_rule_matches_real_namespace(released_keys):
     assert embedded_ae, "no pretransform.model.* (embedded AE) keys found"
     # The DiT selection must exclude the embedded AE and conditioner keys.
     assert selected.isdisjoint(embedded_ae)
+
+
+def test_medium_published_shapes_match_the_released_checkpoint(released_medium_header):
+    """Every medium DiT and SAME-L tensor the manifest lists exists at its published shape."""
+    expected = dict(sa3.medium_dit_shapes())
+    expected.update(sa3.same_l_shapes())
+    header = released_medium_header
+    missing = sorted(k for k in expected if k not in header)
+    wrong = sorted("%s: expected %s, released %s" % (k, tuple(v), tuple(header[k]["shape"]))
+                   for k, v in expected.items()
+                   if k in header and tuple(header[k]["shape"]) != tuple(v))
+    assert not missing, "medium manifest keys absent from the release: %s" % missing[:20]
+    assert not wrong, "medium manifest shapes differ from the release: %s" % wrong[:20]
 
 
 if __name__ == "__main__":

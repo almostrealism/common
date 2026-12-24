@@ -98,14 +98,14 @@ public class DiffusionTransformerWeightFixture implements CodeFeatures {
 		for (int i = 0; i < config.getDepth(); i++) {
 			String p = "model.model.transformer.layers." + i;
 			blockNorm(w, p + ".pre_norm", dim, rms);
-			put(w, p + ".self_attn.to_qkv.weight", dim * 3, dim);
+			put(w, p + ".self_attn.to_qkv.weight", config.getSelfAttentionSections() * dim, dim);
 			put(w, p + ".self_attn.to_out.weight", dim, dim);
 			queryKeyNorm(w, p + ".self_attn.q_norm", dimHead, rms);
 			queryKeyNorm(w, p + ".self_attn.k_norm", dimHead, rms);
 			if (crossAttention) {
 				blockNorm(w, p + ".cross_attend_norm", dim, rms);
-				put(w, p + ".cross_attn.to_q.weight", dim, dim);
-				put(w, p + ".cross_attn.to_kv.weight", 2 * dim, dim);
+				put(w, p + ".cross_attn.to_q.weight", config.getCrossQuerySections() * dim, dim);
+				put(w, p + ".cross_attn.to_kv.weight", config.getCrossContextSections() * dim, dim);
 				put(w, p + ".cross_attn.to_out.weight", dim, dim);
 				queryKeyNorm(w, p + ".cross_attn.q_norm", dimHead, rms);
 				queryKeyNorm(w, p + ".cross_attn.k_norm", dimHead, rms);

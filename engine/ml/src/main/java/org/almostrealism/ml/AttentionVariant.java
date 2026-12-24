@@ -39,7 +39,17 @@ public enum AttentionVariant {
 	/**
 	 * Differential attention: a doubled query/key projection (width {@code dim * 5}) producing
 	 * two softmax attention maps whose difference, scaled by a learned per-head lambda, forms
-	 * the attention weights.
+	 * the attention weights. Cross-attention stays standard.
 	 */
-	DIFFERENTIAL
+	DIFFERENTIAL,
+
+	/**
+	 * Differential attention in both the self- and the cross-attention, each with its own pair of
+	 * query and key sections and a lambda of one, as the Stable Audio 3 Medium diffusion transformer
+	 * uses it: {@code out = softmax(Q1 K1ᵀ/√d) V − softmax(Q2 K2ᵀ/√d) V}. The self-attention projection
+	 * (width {@code dim * 5}) holds the sections {@code [Q1, K1, V, Q2, K2]}; the cross-attention query
+	 * projection (width {@code dim * 2}) holds {@code [Q1, Q2]} and its context projection (width
+	 * {@code dim * 3}) holds {@code [K1, K2, V]}.
+	 */
+	PAIRED_DIFFERENTIAL
 }

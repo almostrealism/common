@@ -70,6 +70,10 @@ python extract_sa3_weights.py model.safetensors out_dir --target ae
 python extract_sa3_weights.py same.safetensors out_dir --target ae --ae-mode standalone
 # Conditioner tensors (padding embedding + duration projection):
 python extract_sa3_weights.py model.safetensors out_dir --target conditioner
+# The medium model (stabilityai/stable-audio-3-medium, embedding SAME-L) has the same key
+# names; --variant medium also checks every published DiT / SAME-L shape before writing:
+python extract_sa3_weights.py model.safetensors out_dir --target dit --variant medium
+python extract_sa3_weights.py model.safetensors out_dir --target ae --variant medium
 ```
 
 ### Tests
@@ -77,6 +81,9 @@ python extract_sa3_weights.py model.safetensors out_dir --target conditioner
 ```bash
 # Core + SA3 config tests (synthetic only; no torch, no weights):
 python -m pytest test_safetensors_extractor.py -v
+# The medium manifest: parameter counts against the published figures, shape checking,
+# and the remap to the names the Java model reads (synthetic only; needs numpy):
+python -m pytest test_sa3_medium_shapes.py -v
 # Best-effort validation of the SA3 remap config against the REAL released key
 # set (fetches only the safetensors header, never the weights). Skips cleanly
 # when no Hugging Face token / network is available:
@@ -187,6 +194,48 @@ python engine/ml/scripts/dump_same_references.py \
 searches. Never write the dumps to a tracked path such as `src/test/resources`: they are
 regenerable and must not be committed. The model load dominates the cost of a rerun (a few
 seconds), so regenerating many times is cheap once the environment and cache exist.
+
+## Stable Audio 3 Medium parity fixtures
+
+`StableAudio3MediumParityTest` compares the medium transformer and SAME-L against outputs of the
+published implementation. It skips, naming what is missing, until four directories exist. None is
+bundled; produce them on a host with access to the gated `stabilityai/stable-audio-3-medium`
+release (and, for the transformer dump, a CUDA GPU: the reference source runs the medium model's
+attention through Flash Attention 2). With the environment and source clone of the previous
+section, plus `transformers` and `sentencepiece` for the conditioner:
+
+```bash
+python -c "from huggingface_hub import hf_hub_download as d; \
+  d('stabilityai/stable-audio-3-medium','model_config.json'); \
+  d('stabilityai/stable-audio-3-medium','model.safetensors')"
+
+# Weights (shape-checked against the published layout):
+python engine/ml/scripts/extract_sa3_weights.py <hf-cache>/model.safetensors /data/sa3-medium-dit \
+  --target dit --variant medium
+python engine/ml/scripts/extract_sa3_weights.py <hf-cache>/model.safetensors /data/same-l \
+  --target ae --variant medium
+
+# Transformer reference: one forward pass on a seeded latent of 64 frames
+# (writes engine/ml/target/test-classes/sa3-medium-dit-references):
+python engine/ml/scripts/dump_sa3_dit_reference.py --variant medium \
+  --sa3-src /tmp/sa3-src --checkpoint <hf-cache>/model.safetensors \
+  --config <hf-cache>/model_config.json --t5-dir /path/to/t5gemma-b-b-ul2
+
+# SAME-L reference: an encode and decode of 24576 seeded samples
+# (writes engine/ml/target/test-classes/same-l-references). The SAME-L model_config.json
+# comes from its standalone release; the weights may be the medium checkpoint's:
+python engine/ml/scripts/dump_same_references.py --variant large \
+  --sa3-src /tmp/sa3-src --config /path/to/SAME-L/model_config.json \
+  --weights <hf-cache>/model.safetensors --weights-prefix pretransform.model. \
+  --seed 1234 --samples 24576
+```
+
+Then run the test with `AR_SA3_MEDIUM_DIT_WEIGHTS=/data/sa3-medium-dit` and
+`AR_SAME_L_WEIGHTS=/data/same-l` (the reference directories are found in `target/test-classes`,
+or name them with `AR_SA3_MEDIUM_DIT_REFERENCES` and `AR_SAME_L_REFERENCES`), and
+`AR_HARDWARE_MEMORY_SCALE=8`. The `--variant large` dump fails, rather than warns, when the
+weights and the model disagree on any tensor, so a wrong `--weights-prefix` cannot produce a
+silently meaningless fixture.
 
 ## CLAP2 audio-text weights and reference dumps
 

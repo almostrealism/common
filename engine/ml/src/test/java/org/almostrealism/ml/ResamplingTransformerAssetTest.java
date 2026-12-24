@@ -209,6 +209,92 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	}
 
 	/**
+	 * A sliding-window configuration (the attention of the SAME-L autoencoder at small dimensions):
+	 * one segment of three positions on either side, so each position attends to the positions at
+	 * most three from it, and a sinusoidal gate on the last layer only.
+	 *
+	 * @return the configuration
+	 */
+	private ResamplingConfig slidingConfig() {
+		return ResamplingConfig.sliding(8, 24, 3, 8, 2, 2, true, true, 2.0, 1, 1, 2);
+	}
+
+	/**
+	 * The sliding-window layers compute the layer the reference defines with each position restricted
+	 * to its window: over twelve positions (four segments) with a window of three, both the SwiGLU
+	 * layer and the sinusoidal layer match the double-precision host reference, which masks every key
+	 * farther than the window from its query and gates the sinusoidal feed-forward by
+	 * {@code sin(pi * gate)}.
+	 */
+	@Test(timeout = 300000)
+	public void windowedLayersMatchHostReference() {
+		ResamplingConfig config = slidingConfig();
+		assertEquals("window positions", 3, config.getWindowPositions());
+		StateDictionary weights = seededWeights(config, WEIGHT_SEED, WEIGHT_SCALE);
+		String key = layerKey(PREFIX, 0);
+		int length = 12;
+		PackedCollection input = seeded(shape(1, length, config.getDim()), INPUT_SEED);
+
+		double[] windowed = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER_WINDOWED,
+				1, length, config, weights, key), input));
+		assertClose("windowed layer vs host reference",
+				hostLayer(config, weights, key, 1, values(input), 3, false), windowed, HOST_TOLERANCE);
+
+		double[] sine = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER_WINDOWED_SINE,
+				1, length, config, weights, key), input));
+		assertClose("sinusoidal windowed layer vs host reference",
+				hostLayer(config, weights, key, 1, values(input), 3, true), sine, HOST_TOLERANCE);
+		double change = 0.0;
+		for (int i = 0; i < sine.length; i++) {
+			change = Math.max(change, Math.abs(sine[i] - windowed[i]));
+		}
+		assertTrue("the sinusoidal gate must change the layer", change > 1e-3);
+	}
+
+	/**
+	 * A window that reaches every position leaves nothing out: over four positions, every pair of
+	 * which is within the window of three, the sliding-window layer equals the unwindowed layer over
+	 * one chunk of the same four positions.
+	 */
+	@Test(timeout = 300000)
+	public void windowSpanningTheSequenceIsOrdinaryAttention() {
+		ResamplingConfig config = slidingConfig();
+		StateDictionary weights = seededWeights(config, WEIGHT_SEED, WEIGHT_SCALE);
+		String key = layerKey(PREFIX, 0);
+		int length = 4;
+		PackedCollection input = seeded(shape(1, length, config.getDim()), INPUT_SEED);
+
+		double[] windowed = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER_WINDOWED,
+				1, length, config, weights, key), input));
+		double[] whole = values(evalBlock(resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER,
+				1, length, config, weights, key), input));
+		assertClose("window spanning the sequence vs unwindowed layer", whole, windowed, PARITY_TOLERANCE);
+	}
+
+	/**
+	 * The sliding-window configuration of SAME-L: no chunk alignment beyond whole segments, a window
+	 * of one latent frame measured in positions of the segmented sequence ({@code 1 * (16 + 1)}), and
+	 * with {@code sinusoidal_blocks = 8} the sinusoidal gate on decoder layers 5 to 11, which the
+	 * reference selects with {@code (depth - i) < sinusoidal_blocks}.
+	 */
+	@Test(timeout = 60000)
+	public void slidingConfigurationFollowsTheReference() {
+		ResamplingConfig decoder = ResamplingConfig.sliding(1536, 512, 24, 64, 16, 12,
+				false, true, 3.0, 1, 1, 8);
+		ResamplingConfig encoder = ResamplingConfig.sliding(512, 1536, 24, 64, 16, 12,
+				true, true, 3.0, 1, 1, 0);
+		assertEquals("window in positions", 17, decoder.getWindowPositions());
+		assertEquals("feed-forward inner width", 4608, decoder.getInnerFfDim());
+		for (int i = 0; i < 12; i++) {
+			assertEquals("decoder layer " + i + " sinusoidal", i >= 5, decoder.isSinusoidal(i));
+			assertFalse("encoder layer " + i + " sinusoidal", encoder.isSinusoidal(i));
+		}
+		assertEquals("encoder pads to whole segments", 32, encoder.getPaddedInputLength(17));
+		assertEquals("decoder needs no padding", 7, decoder.getPaddedInputLength(7));
+		assertEquals("decoder output", 7 * 16, decoder.getOutputLength(7));
+	}
+
+	/**
 	 * The backward pass delivers to every section of the fused projection, to the output projection,
 	 * to the two projections of the feed-forward and to the input the gradients the forward pass
 	 * implies, compared section by section against central finite differences of
@@ -492,12 +578,33 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	 */
 	private double[] hostLayer(ResamplingConfig config, StateDictionary weights, String key,
 							   int chunks, double[] x) {
+		return hostLayer(config, weights, key, chunks, x, -1, false);
+	}
+
+	/**
+	 * The layer on the host as {@link #hostLayer(ResamplingConfig, StateDictionary, String, int, double[])}
+	 * computes it, optionally restricting each position to the keys at most {@code window} positions
+	 * from it and gating the feed-forward with {@code sin(pi * gate)} instead of {@code silu(gate)}:
+	 * the layers of a sliding-window block. The sequence length is the input's length per chunk.
+	 *
+	 * @param config     the resampling configuration
+	 * @param weights    the block's weights
+	 * @param key        the layer's weight key prefix
+	 * @param chunks     the number of attention chunks (the batch, for a sliding window)
+	 * @param x          the {@code [chunks, length, dim]} input, flattened
+	 * @param window     the keys each position may attend on either side, or {@code -1} for all
+	 * @param sinusoidal whether the feed-forward gate is {@code sin(pi * gate)}
+	 * @return the layer's output, flattened
+	 */
+	private double[] hostLayer(ResamplingConfig config, StateDictionary weights, String key,
+							   int chunks, double[] x, int window, boolean sinusoidal) {
 		int dim = config.getDim();
+		int length = x.length / (chunks * dim);
 		double[] normed = hostDynamicTanh(x, weights, key + ".pre_norm", dim);
 		double[] qkv = hostLinear(normed, values(weights, key + ".self_attn.to_qkv.weight"), null, dim);
-		double[] first = hostAttentionMap(config, weights, key, chunks, qkv, 0, 1, 2);
-		double[] second = hostAttentionMap(config, weights, key, chunks, qkv, 3, 4, 2);
-		double[] attended = hostAdd(x, hostLinear(hostMergeDifference(config, chunks, first, second),
+		double[] first = hostAttentionMap(config, weights, key, chunks, length, window, qkv, 0, 1, 2);
+		double[] second = hostAttentionMap(config, weights, key, chunks, length, window, qkv, 3, 4, 2);
+		double[] attended = hostAdd(x, hostLinear(hostMergeDifference(config, chunks, length, first, second),
 				values(weights, key + ".self_attn.to_out.weight"), null, dim));
 
 		int inner = config.getInnerFfDim();
@@ -508,7 +615,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 			for (int i = 0; i < inner; i++) {
 				double linear = projected[row * 2 * inner + i];
 				double gate = projected[row * 2 * inner + inner + i];
-				gated[row * inner + i] = linear * gate / (1.0 + Math.exp(-gate));
+				gated[row * inner + i] = linear * (sinusoidal ? Math.sin(Math.PI * gate) : gate / (1.0 + Math.exp(-gate)));
 			}
 		}
 		return hostAdd(attended, hostLinear(gated, values(weights, key + ".ff.ff.2.weight"),
@@ -572,6 +679,8 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	 * @param weights  the block's weights
 	 * @param key      the layer's weight key prefix
 	 * @param chunks   the number of attention chunks
+	 * @param length   the positions per chunk
+	 * @param window   the keys each position may attend on either side, or {@code -1} for all
 	 * @param qkv      the fused projection, {@code [chunks, chunk_len, 5, dim]}, flattened
 	 * @param query    the section holding the queries
 	 * @param keys     the section holding the keys
@@ -579,15 +688,14 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	 * @return the attended rows, {@code [chunks, heads, chunk_len, head_dim]}, flattened
 	 */
 	private double[] hostAttentionMap(ResamplingConfig config, StateDictionary weights, String key,
-									  int chunks, double[] qkv, int query, int keys, int value) {
+									  int chunks, int length, int window, double[] qkv, int query, int keys, int value) {
 		int headDim = config.getDimHead();
-		int length = config.getEffectiveChunkSize();
 		double[] invFreq = values(weights, key + ".rope.inv_freq");
-		double[] q = hostRotate(hostDynamicTanh(hostHeadRows(config, chunks, qkv, query), weights,
+		double[] q = hostRotate(hostDynamicTanh(hostHeadRows(config, chunks, length, qkv, query), weights,
 				key + ".self_attn.q_norm", headDim), invFreq, headDim, length);
-		double[] k = hostRotate(hostDynamicTanh(hostHeadRows(config, chunks, qkv, keys), weights,
+		double[] k = hostRotate(hostDynamicTanh(hostHeadRows(config, chunks, length, qkv, keys), weights,
 				key + ".self_attn.k_norm", headDim), invFreq, headDim, length);
-		double[] v = hostHeadRows(config, chunks, qkv, value);
+		double[] v = hostHeadRows(config, chunks, length, qkv, value);
 
 		double[] out = new double[q.length];
 		double scale = 1.0 / Math.sqrt(headDim);
@@ -600,7 +708,8 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 					for (int d = 0; d < headDim; d++) {
 						score += q[(group * length + i) * headDim + d] * k[(group * length + j) * headDim + d];
 					}
-					attention[j] = score * scale;
+					attention[j] = window >= 0 && Math.abs(i - j) > window
+							? Double.NEGATIVE_INFINITY : score * scale;
 					max = Math.max(max, attention[j]);
 				}
 				double total = 0.0;
@@ -625,15 +734,15 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	 *
 	 * @param config  the resampling configuration
 	 * @param chunks  the number of attention chunks
+	 * @param length  the positions per chunk
 	 * @param qkv     the fused projection, {@code [chunks, chunk_len, 5, dim]}, flattened
 	 * @param section the section
 	 * @return the section's rows, {@code [chunks, heads, chunk_len, head_dim]}, flattened
 	 */
-	private double[] hostHeadRows(ResamplingConfig config, int chunks, double[] qkv, int section) {
+	private double[] hostHeadRows(ResamplingConfig config, int chunks, int length, double[] qkv, int section) {
 		int heads = config.getHeads();
 		int headDim = config.getDimHead();
 		int dim = config.getDim();
-		int length = config.getEffectiveChunkSize();
 		double[] rows = new double[chunks * heads * length * headDim];
 		for (int c = 0; c < chunks; c++) {
 			for (int p = 0; p < length; p++) {
@@ -681,15 +790,15 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	 *
 	 * @param config the resampling configuration
 	 * @param chunks the number of attention chunks
+	 * @param length the positions per chunk
 	 * @param first  the first map, {@code [chunks, heads, chunk_len, head_dim]}, flattened
 	 * @param second the second map, the same shape
 	 * @return {@code first - second} laid out {@code [chunks, chunk_len, dim]}, flattened
 	 */
-	private double[] hostMergeDifference(ResamplingConfig config, int chunks,
+	private double[] hostMergeDifference(ResamplingConfig config, int chunks, int length,
 												double[] first, double[] second) {
 		int heads = config.getHeads();
 		int headDim = config.getDimHead();
-		int length = config.getEffectiveChunkSize();
 		double[] merged = new double[first.length];
 		for (int c = 0; c < chunks; c++) {
 			for (int h = 0; h < heads; h++) {

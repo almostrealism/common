@@ -17,6 +17,11 @@
 package org.almostrealism.ml.audio;
 
 import org.almostrealism.layers.NormalizationType;
+import org.almostrealism.ml.AdaptiveLayerNormFeatures;
+import org.almostrealism.ml.AttentionVariant;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * The complete architectural configuration of a {@link DiffusionTransformer}: the tensor
@@ -77,6 +82,9 @@ public final class DiffusionTransformerConfig {
 	/** Whether self-attention takes a per-position padding mask. */
 	private final boolean maskPadding;
 
+	/** The attention of the transformer blocks, which also fixes the widths of their projections. */
+	private final AttentionVariant attentionVariant;
+
 	/**
 	 * Creates a configuration with the default features: prepended conditioning, no memory tokens,
 	 * no local additive conditioning and learned timestep features.
@@ -97,7 +105,8 @@ public final class DiffusionTransformerConfig {
 									  String diffusionObjective, int audioSeqLen, int condSeqLen) {
 		this(ioChannels, embedDim, depth, numHeads, patchSize, condTokenDim, globalCondDim,
 				diffusionObjective, audioSeqLen, condSeqLen,
-				ConditioningMode.PREPEND, 0, 0, TimestepEncoding.LEARNED, NormalizationType.LAYER, false);
+				ConditioningMode.PREPEND, 0, 0, TimestepEncoding.LEARNED, NormalizationType.LAYER, false,
+				AttentionVariant.STANDARD);
 	}
 
 	/**
@@ -119,13 +128,15 @@ public final class DiffusionTransformerConfig {
 	 * @param timestepEncoding   how the timestep becomes Fourier features
 	 * @param normalization      family of the transformer blocks' normalization layers
 	 * @param maskPadding        whether self-attention takes a per-position padding mask
+	 * @param attentionVariant   the attention of the transformer blocks
 	 */
 	private DiffusionTransformerConfig(int ioChannels, int embedDim, int depth, int numHeads,
 									   int patchSize, int condTokenDim, int globalCondDim,
 									   String diffusionObjective, int audioSeqLen, int condSeqLen,
 									   ConditioningMode conditioningMode, int numMemoryTokens,
 									   int localAddCondDim, TimestepEncoding timestepEncoding,
-									   NormalizationType normalization, boolean maskPadding) {
+									   NormalizationType normalization, boolean maskPadding,
+									   AttentionVariant attentionVariant) {
 		if (ioChannels <= 0 || embedDim <= 0 || depth <= 0 || numHeads <= 0 || patchSize <= 0) {
 			throw new IllegalArgumentException("ioChannels, embedDim, depth, numHeads and patchSize must be positive");
 		}
@@ -145,6 +156,11 @@ public final class DiffusionTransformerConfig {
 		if (audioSeqLen % patchSize != 0) {
 			throw new IllegalArgumentException("audioSeqLen " + audioSeqLen
 					+ " is not a whole number of patches of " + patchSize);
+		}
+
+		if (attentionVariant == AttentionVariant.DIFFERENTIAL) {
+			throw new IllegalArgumentException("The diffusion transformer reads no learned differential lambda; "
+					+ "use " + AttentionVariant.PAIRED_DIFFERENTIAL + " or " + AttentionVariant.STANDARD);
 		}
 
 		if (patchSize > 1 && (localAddCondDim > 0 || maskPadding)) {
@@ -168,6 +184,7 @@ public final class DiffusionTransformerConfig {
 		this.timestepEncoding = timestepEncoding == null ? TimestepEncoding.LEARNED : timestepEncoding;
 		this.normalization = normalization == null ? NormalizationType.LAYER : normalization;
 		this.maskPadding = maskPadding;
+		this.attentionVariant = attentionVariant == null ? AttentionVariant.STANDARD : attentionVariant;
 	}
 
 	/**
@@ -179,7 +196,7 @@ public final class DiffusionTransformerConfig {
 	public DiffusionTransformerConfig withConditioningMode(ConditioningMode mode) {
 		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
 				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
-				mode, numMemoryTokens, localAddCondDim, timestepEncoding, normalization, maskPadding);
+				mode, numMemoryTokens, localAddCondDim, timestepEncoding, normalization, maskPadding, attentionVariant);
 	}
 
 	/**
@@ -191,7 +208,7 @@ public final class DiffusionTransformerConfig {
 	public DiffusionTransformerConfig withMemoryTokens(int count) {
 		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
 				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
-				conditioningMode, count, localAddCondDim, timestepEncoding, normalization, maskPadding);
+				conditioningMode, count, localAddCondDim, timestepEncoding, normalization, maskPadding, attentionVariant);
 	}
 
 	/**
@@ -203,7 +220,7 @@ public final class DiffusionTransformerConfig {
 	public DiffusionTransformerConfig withLocalAddCondDim(int dim) {
 		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
 				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
-				conditioningMode, numMemoryTokens, dim, timestepEncoding, normalization, maskPadding);
+				conditioningMode, numMemoryTokens, dim, timestepEncoding, normalization, maskPadding, attentionVariant);
 	}
 
 	/**
@@ -215,7 +232,7 @@ public final class DiffusionTransformerConfig {
 	public DiffusionTransformerConfig withTimestepEncoding(TimestepEncoding features) {
 		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
 				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
-				conditioningMode, numMemoryTokens, localAddCondDim, features, normalization, maskPadding);
+				conditioningMode, numMemoryTokens, localAddCondDim, features, normalization, maskPadding, attentionVariant);
 	}
 
 	/**
@@ -229,7 +246,7 @@ public final class DiffusionTransformerConfig {
 	public DiffusionTransformerConfig withNormalization(NormalizationType type) {
 		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
 				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
-				conditioningMode, numMemoryTokens, localAddCondDim, timestepEncoding, type, maskPadding);
+				conditioningMode, numMemoryTokens, localAddCondDim, timestepEncoding, type, maskPadding, attentionVariant);
 	}
 
 	/**
@@ -242,7 +259,28 @@ public final class DiffusionTransformerConfig {
 	public DiffusionTransformerConfig withPaddingMask(boolean enabled) {
 		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
 				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
-				conditioningMode, numMemoryTokens, localAddCondDim, timestepEncoding, normalization, enabled);
+				conditioningMode, numMemoryTokens, localAddCondDim, timestepEncoding, normalization, enabled, attentionVariant);
+	}
+
+	/**
+	 * Returns a copy whose transformer blocks use the given attention. The variant fixes the widths
+	 * of the attention projections the checkpoint must carry: for
+	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL} a self-attention {@code to_qkv} of
+	 * {@code 5 * embedDim}, a cross-attention {@code to_q} of {@code 2 * embedDim} and a
+	 * cross-attention {@code to_kv} of {@code 3 * embedDim}.
+	 *
+	 * <p>{@link AttentionVariant#DIFFERENTIAL} is rejected: its lambda is learned from weights the
+	 * transformer does not read.</p>
+	 *
+	 * @param variant the attention of the transformer blocks
+	 * @return the modified configuration
+	 * @throws IllegalArgumentException if {@code variant} is {@link AttentionVariant#DIFFERENTIAL}
+	 */
+	public DiffusionTransformerConfig withAttentionVariant(AttentionVariant variant) {
+		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
+				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
+				conditioningMode, numMemoryTokens, localAddCondDim, timestepEncoding, normalization, maskPadding,
+				variant);
 	}
 
 	/**
@@ -255,7 +293,7 @@ public final class DiffusionTransformerConfig {
 	public DiffusionTransformerConfig withSequenceLengths(int audioSeqLen, int condSeqLen) {
 		return new DiffusionTransformerConfig(ioChannels, embedDim, depth, numHeads, patchSize,
 				condTokenDim, globalCondDim, diffusionObjective, audioSeqLen, condSeqLen,
-				conditioningMode, numMemoryTokens, localAddCondDim, timestepEncoding, normalization, maskPadding);
+				conditioningMode, numMemoryTokens, localAddCondDim, timestepEncoding, normalization, maskPadding, attentionVariant);
 	}
 
 	/**
@@ -369,4 +407,162 @@ public final class DiffusionTransformerConfig {
 	 * @return true when the padding mask input is present
 	 */
 	public boolean isPaddingMasked() { return maskPadding; }
+
+	/**
+	 * Returns the attention of the transformer blocks.
+	 *
+	 * @return the attention variant
+	 */
+	public AttentionVariant getAttentionVariant() { return attentionVariant; }
+
+	/**
+	 * Width of the self-attention fused projection, as a multiple of {@code embedDim}: three sections
+	 * ({@code Q, K, V}) for standard attention and five for the differential variants.
+	 *
+	 * @return the number of {@code embedDim}-wide sections of {@code to_qkv}
+	 */
+	public int getSelfAttentionSections() {
+		return attentionVariant == AttentionVariant.STANDARD ? 3 : 5;
+	}
+
+	/**
+	 * Width of the cross-attention query projection, as a multiple of {@code embedDim}: two query
+	 * sections for {@link AttentionVariant#PAIRED_DIFFERENTIAL}, one otherwise.
+	 *
+	 * @return the number of {@code embedDim}-wide sections of the cross-attention {@code to_q}
+	 */
+	public int getCrossQuerySections() {
+		return attentionVariant == AttentionVariant.PAIRED_DIFFERENTIAL ? 2 : 1;
+	}
+
+	/**
+	 * Width of the cross-attention context projection, as a multiple of {@code embedDim}: keys and
+	 * values, plus a second key section for {@link AttentionVariant#PAIRED_DIFFERENTIAL}.
+	 *
+	 * @return the number of {@code embedDim}-wide sections of the cross-attention {@code to_kv}
+	 */
+	public int getCrossContextSections() {
+		return attentionVariant == AttentionVariant.PAIRED_DIFFERENTIAL ? 3 : 2;
+	}
+
+	/**
+	 * The parameters a {@link DiffusionTransformer} with this configuration reads from a checkpoint,
+	 * mapped from the checkpoint's own key to the tensor shape it must have: the conditioning
+	 * projections, the input and output stages, the rotary frequencies, the memory tokens, the
+	 * adaLN embedder and, per block, the norms, the attention projections (whose widths the
+	 * {@link #getAttentionVariant() attention variant} fixes), the query/key norms, the feed-forward,
+	 * the modulation parameter and the local conditioning embedding. Keys the configuration does
+	 * not use are absent. The map is insertion-ordered as listed here.
+	 *
+	 * <p>The released checkpoints use these names under {@code model.model.} unchanged, so this map is
+	 * also the checkpoint key mapping: a state dictionary holding exactly these keys at these shapes is
+	 * what the transformer consumes, every key of it.</p>
+	 *
+	 * @return weight key to shape, for every parameter the transformer consumes
+	 */
+	public Map<String, int[]> weightShapes() {
+		int dim = embedDim;
+		int dimHead = embedDim / numHeads;
+		boolean crossAttention = condTokenDim > 0 && condSeqLen > 0;
+		int modulation = AdaptiveLayerNormFeatures.MODULATION_COMPONENTS * dim;
+		String root = "model.model.";
+		String transformer = root + "transformer.";
+
+		Map<String, int[]> shapes = new LinkedHashMap<>();
+		shapes.put(root + "to_timestep_embed.0.weight", new int[] {dim, DiffusionTransformer.TIMESTEP_FEATURE_DIM});
+		shapes.put(root + "to_timestep_embed.0.bias", new int[] {dim});
+		shapes.put(root + "to_timestep_embed.2.weight", new int[] {dim, dim});
+		shapes.put(root + "to_timestep_embed.2.bias", new int[] {dim});
+		if (timestepEncoding == TimestepEncoding.LEARNED) {
+			shapes.put(root + "timestep_features.weight", new int[] {DiffusionTransformer.TIMESTEP_FEATURE_DIM / 2, 1});
+		}
+		if (crossAttention) {
+			shapes.put(root + "to_cond_embed.0.weight", new int[] {dim, condTokenDim});
+			shapes.put(root + "to_cond_embed.2.weight", new int[] {dim, dim});
+		}
+		if (globalCondDim > 0) {
+			shapes.put(root + "to_global_embed.0.weight", new int[] {dim, globalCondDim});
+			shapes.put(root + "to_global_embed.2.weight", new int[] {dim, dim});
+		}
+		shapes.put(root + "preprocess_conv.weight", new int[] {ioChannels, ioChannels, 1});
+		shapes.put(transformer + "project_in.weight", new int[] {dim, ioChannels * patchSize});
+		if (numMemoryTokens > 0) {
+			shapes.put(transformer + "memory_tokens", new int[] {numMemoryTokens, dim});
+		}
+		shapes.put(transformer + "rotary_pos_emb.inv_freq", new int[] {dimHead / 4});
+		if (conditioningMode == ConditioningMode.ADALN) {
+			shapes.put(transformer + "global_cond_embedder.0.weight", new int[] {dim, dim});
+			shapes.put(transformer + "global_cond_embedder.0.bias", new int[] {dim});
+			shapes.put(transformer + "global_cond_embedder.2.weight", new int[] {modulation, dim});
+			shapes.put(transformer + "global_cond_embedder.2.bias", new int[] {modulation});
+		}
+
+		for (int i = 0; i < depth; i++) {
+			String layer = transformer + "layers." + i + ".";
+			putNorm(shapes, layer + "pre_norm");
+			shapes.put(layer + "self_attn.to_qkv.weight", new int[] {getSelfAttentionSections() * dim, dim});
+			shapes.put(layer + "self_attn.to_out.weight", new int[] {dim, dim});
+			putQueryKeyNorms(shapes, layer + "self_attn.");
+			if (crossAttention) {
+				putNorm(shapes, layer + "cross_attend_norm");
+				shapes.put(layer + "cross_attn.to_q.weight", new int[] {getCrossQuerySections() * dim, dim});
+				shapes.put(layer + "cross_attn.to_kv.weight", new int[] {getCrossContextSections() * dim, dim});
+				shapes.put(layer + "cross_attn.to_out.weight", new int[] {dim, dim});
+				putQueryKeyNorms(shapes, layer + "cross_attn.");
+			}
+			putNorm(shapes, layer + "ff_norm");
+			shapes.put(layer + "ff.ff.0.proj.weight", new int[] {8 * dim, dim});
+			shapes.put(layer + "ff.ff.0.proj.bias", new int[] {8 * dim});
+			shapes.put(layer + "ff.ff.2.weight", new int[] {dim, 4 * dim});
+			shapes.put(layer + "ff.ff.2.bias", new int[] {dim});
+			if (conditioningMode == ConditioningMode.ADALN) {
+				shapes.put(layer + "to_scale_shift_gate", new int[] {modulation});
+			}
+			if (localAddCondDim > 0) {
+				shapes.put(layer + "to_local_embed.0.weight", new int[] {dim, localAddCondDim});
+				shapes.put(layer + "to_local_embed.0.bias", new int[] {dim});
+				shapes.put(layer + "to_local_embed.2.weight", new int[] {dim, dim});
+				shapes.put(layer + "to_local_embed.2.bias", new int[] {dim});
+			}
+		}
+
+		shapes.put(transformer + "project_out.weight", new int[] {ioChannels * patchSize, dim});
+		shapes.put(root + "postprocess_conv.weight", new int[] {ioChannels, ioChannels, 1});
+		return shapes;
+	}
+
+	/**
+	 * Adds the parameters of one of this configuration's block normalizations to a shape map: its
+	 * scale ({@code gamma}) over {@code embedDim} features and, for layer normalization, its shift
+	 * ({@code beta}).
+	 *
+	 * @param shapes the map to add to
+	 * @param prefix the key prefix of the normalization module
+	 */
+	private void putNorm(Map<String, int[]> shapes, String prefix) {
+		shapes.put(prefix + ".gamma", new int[] {embedDim});
+		if (normalization != NormalizationType.RMS) {
+			shapes.put(prefix + ".beta", new int[] {embedDim});
+		}
+	}
+
+	/**
+	 * Adds the query and key normalization parameters of one of this configuration's attention
+	 * modules to a shape map, over the per-head width: the RMS normalization module stores only
+	 * {@code gamma}, the layer normalization module {@code weight} and {@code bias}.
+	 *
+	 * @param shapes the map to add to
+	 * @param prefix the key prefix of the attention module, ending in a dot
+	 */
+	private void putQueryKeyNorms(Map<String, int[]> shapes, String prefix) {
+		int dimHead = embedDim / numHeads;
+		for (String norm : new String[] {"q_norm", "k_norm"}) {
+			if (normalization == NormalizationType.RMS) {
+				shapes.put(prefix + norm + ".gamma", new int[] {dimHead});
+			} else {
+				shapes.put(prefix + norm + ".weight", new int[] {dimHead});
+				shapes.put(prefix + norm + ".bias", new int[] {dimHead});
+			}
+		}
+	}
 }

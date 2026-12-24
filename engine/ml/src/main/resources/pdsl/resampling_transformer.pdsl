@@ -93,3 +93,81 @@ layer resampling_transformer_layer(chunks: int, chunk_len: int, heads: int, head
                          chunks, chunk_len, inner_dim)
     }
 }
+
+/**
+ * One transformer layer of a learned-resampling block whose attention is a sliding window over the
+ * whole segmented sequence rather than a fold into independent chunks (the resampling transformer of
+ * the SAME-L autoencoder), with the gate of its feed-forward bound by the caller.
+ * [chunks, chunk_len, dim] -> same, where chunks is the batch and chunk_len the whole segmented
+ * sequence.
+ *
+ * As resampling_transformer_layer, with two differences:
+ *
+ *   attention_map_qk_dyt_windowed   each position attends only to the positions at most `window`
+ *                                   before or after it (window is the reference's sliding window
+ *                                   in latents times the segment length stride + 1), rotated by its
+ *                                   position in the whole sequence
+ *   glu_feed_forward(gate)          the gate half is activated by gate_activation: silu() for the
+ *                                   SwiGLU of most layers, sine_gate() for the sinusoidal layers
+ *
+ * resampling_transformer_layer_windowed and resampling_transformer_layer_windowed_sine below bind
+ * those two gates; a caller selects one by name.
+ */
+layer resampling_transformer_layer_windowed_gated(chunks: int, chunk_len: int, heads: int, head_dim: int,
+                                                  inner_dim: int, weights: checkpoint,
+                                                  ff_in: checkpoint, ff_out: checkpoint,
+                                                  every_position: weight, window: int,
+                                                  gate_activation: activation) {
+    // Residual differential self-attention within each position's window.
+    accum {
+        let self_attn = weights.self_attn
+        dynamic_tanh(weights.pre_norm.alpha, weights.pre_norm.gamma, weights.pre_norm.beta)
+        dense(self_attn.to_qkv.weight)
+        reshape([chunks, chunk_len, 5, heads * head_dim])
+        accum_blocks(
+            {
+                attention_map_qk_dyt_windowed(chunks, chunk_len, heads, head_dim, 0, 1, 2,
+                                              self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
+                                              self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
+                                              weights.rope.inv_freq, every_position, every_position, window)
+            },
+            {
+                attention_map_qk_dyt_windowed(chunks, chunk_len, heads, head_dim, 3, 4, 2,
+                                              self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
+                                              self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
+                                              weights.rope.inv_freq, every_position, every_position, window)
+                scale(-1)
+            }
+        )
+        merge_heads(chunks, chunk_len, heads, head_dim)
+        dense(self_attn.to_out.weight)
+    }
+
+    // Residual gated feed-forward.
+    accum {
+        dynamic_tanh(weights.ff_norm.alpha, weights.ff_norm.gamma, weights.ff_norm.beta)
+        glu_feed_forward(dense(ff_in.weight, ff_in.bias), dense(ff_out.weight, ff_out.bias), gate_activation,
+                         chunks, chunk_len, inner_dim)
+    }
+}
+
+/** A sliding-window resampling transformer layer with the SwiGLU feed-forward: the gated layer with silu(). */
+layer resampling_transformer_layer_windowed(chunks: int, chunk_len: int, heads: int, head_dim: int,
+                                            inner_dim: int, weights: checkpoint,
+                                            ff_in: checkpoint, ff_out: checkpoint,
+                                            every_position: weight, window: int) {
+    resampling_transformer_layer_windowed_gated(chunks, chunk_len, heads, head_dim, inner_dim, weights,
+                                                ff_in, ff_out, every_position, window, silu())
+}
+
+/**
+ * A sliding-window resampling transformer layer with the sinusoidal feed-forward, value ⊙ sin(pi · gate):
+ * the gated layer with sine_gate().
+ */
+layer resampling_transformer_layer_windowed_sine(chunks: int, chunk_len: int, heads: int, head_dim: int,
+                                                 inner_dim: int, weights: checkpoint,
+                                                 ff_in: checkpoint, ff_out: checkpoint,
+                                                 every_position: weight, window: int) {
+    resampling_transformer_layer_windowed_gated(chunks, chunk_len, heads, head_dim, inner_dim, weights,
+                                                ff_in, ff_out, every_position, window, sine_gate())
+}

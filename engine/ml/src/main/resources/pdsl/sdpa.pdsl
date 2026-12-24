@@ -24,6 +24,9 @@
  *   plain logits      sdpa_scores               sdpa_scores_causal
  *   soft-capped       sdpa_scores_softcapped    sdpa_scores_softcapped_causal
  *
+ * A fifth form, sdpa_scores_windowed, restricts every query to a sliding window of keys around its
+ * own position (the attention of the SAME-L autoencoder's resampling transformer).
+ *
  * Shapes (batch is 1): the query input is [batch, heads, queries, dim_head]; the keys k and values v
  * are [batch, heads, keys, dim_head]; the scores are [batch, heads, queries, keys]; the context
  * output is [batch, heads, queries, dim_head].
@@ -117,6 +120,26 @@ layer sdpa_scores_softcapped_causal(k: weight, key_mask: weight, dim_head: int, 
     scale(softcap)
     key_mask(key_mask)
     sequence_causal_mask()
+    softmax()
+}
+
+/**
+ * The sliding-window score half: as `sdpa_scores`, with every key outside the query's window masked
+ * out of the softmax, so query i attends only to keys i - left to i + right. This is the exact
+ * sliding-window attention of flash attention's window_size = (left, right), computed over the
+ * whole sequence; the scores it masks still occupy [batch, heads, queries, keys].
+ *
+ *   scaled_dot_product(k, true)        Q Kᵀ                            [batch, heads, queries, keys]
+ *   scale(1 / sqrt(dim_head))          / sqrt(d_k)                     [batch, heads, queries, keys]
+ *   key_mask(key_mask)                 -bias on invalid key columns    [batch, heads, queries, keys]
+ *   sequence_window_mask(left, right)  -bias on every key outside the window
+ *   softmax()                          normalize over the key axis     [batch, heads, queries, keys]
+ */
+layer sdpa_scores_windowed(k: weight, key_mask: weight, dim_head: int, left: int, right: int) {
+    scaled_dot_product(k, true)
+    scale(1 / sqrt(dim_head))
+    key_mask(key_mask)
+    sequence_window_mask(left, right)
     softmax()
 }
 

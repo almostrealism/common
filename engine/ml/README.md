@@ -946,6 +946,53 @@ Other Stable Audio 3 building blocks:
   The fold and unfold are the `patch_encode` and `patch_decode` layers of the PDSL asset
   `pdsl/audio/patch_transform.pdsl`.
 
+### Stable Audio 3 Medium
+
+`StableAudio3.medium(...)` builds the released medium model from the same classes as the small
+one, configured differently. The sizes come from the published reference ports of the release
+(`dit_mlx_medium.py`, `same_l_encoder.py`, `same_l_decoder.py`) and its model card:
+
+| Part | Small | Medium |
+|---|---|---|
+| Transformer (`StableAudio3.smallTransformer` / `mediumTransformer`) | width 1024, 20 blocks, 16 heads | width 1536, 24 blocks, 24 heads of 64 |
+| Attention | standard | `AttentionVariant.PAIRED_DIFFERENTIAL`, self and cross |
+| Autoencoder (`SAMEAutoEncoder.small` / `large`) | SAME-S: width 768, 6 layers, chunked attention with midpoint shift | SAME-L: width 1536, 12 layers, sliding window of one latent frame, sine-gated decoder layers 5 to 11 |
+| Conditioner | `smallConditioner` | the same |
+
+What the medium model adds is general, not medium-specific:
+
+- `AttentionVariant.PAIRED_DIFFERENTIAL` — the published differential attention: the
+  self-attention projection is `[q, k, v, q_diff, k_diff]` and its output is
+  `softmax(q kᵀ) v − softmax(q_diff k_diffᵀ) v` with a weight of one; the cross-attention query
+  projection is `[q, q_diff]`, its context projection `[k, k_diff, v]`, and its output is the same
+  difference. The sections and the difference are the PDSL layers
+  `differential_attention_sections*` and `differential_cross_attention*` of
+  `pdsl/differential_attention.pdsl`. The older `DIFFERENTIAL` variant (learned weight, standard
+  cross-attention) is unchanged.
+- `ResamplingConfig.sliding(...)` — a resampling block whose attention sees `window · (stride + 1)`
+  positions on either side, expressed as a band mask on the logits
+  (`sequence_window_mask` / `sdpa_scores_windowed`), and whose last `sinusoidalBlocks − 1`
+  layers gate their feed-forward with `sin(πx)` (`sine_gate` in `pdsl/feed_forward.pdsl`).
+- `DiffusionTransformerConfig.weightShapes()` and `SAMEAutoEncoder.weightShapes()` — every tensor
+  the model reads, under the checkpoint's own name. `StableAudio3MediumCheckpointTest` checks them
+  against the published names and shapes; `extract_sa3_weights.py --variant medium` checks a real
+  checkpoint against the same manifest before writing it.
+
+`StableAudio3MediumMeasurementTest` (depth 10, `AR_LONG_TESTS=enabled`,
+`AR_HARDWARE_MEMORY_SCALE=8`) builds each stage at the released sizes on synthetic weights for a
+five-second clip and logs build-and-compile time, kernel count and peak memory. On an Apple
+Silicon Metal host it compiled every stage in under 2.5 seconds with 49 to 78 kernels. The medium
+transformer step peaked at 7.1 GB of tracked device memory (2.8 GB for the small one), mostly its
+5.8 GB of weights. The SAME-L decode peaked at 21.7 GB (0.9 GB for SAME-S). Its sliding window
+is a dense band mask over the whole segment, and a blocked form is tracked as a separate task.
+
+Unsettled, and stated as such where used: the longest clip (the release's model table says 380
+seconds, its model overview about 4.75 minutes; `MEDIUM_MAX_SAMPLES` uses 380 seconds), and the
+published SAME-L parameter count (1.7B in the model overview; the published decoder port states
+426M, which this structure reproduces exactly). `StableAudio3MediumParityTest` needs reference
+fixtures produced as described in `scripts/README.md`; it has not yet been run against the
+released weights.
+
 ## Integration with Other Modules
 
 ### Graph Module

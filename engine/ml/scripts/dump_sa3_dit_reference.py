@@ -47,6 +47,11 @@ Usage::
         --config /path/to/stable-audio-3-small-music/model_config.json \
         --t5-dir /path/to/t5gemma-b-b-ul2
 
+The medium model (``--variant medium``, with the medium checkpoint and config) is
+dumped the same way into ``sa3-medium-dit-references`` beside it; the reference
+source runs the medium model's attention through Flash Attention 2, so that dump
+needs a CUDA host.
+
 ``--out`` defaults to the git-ignored build-output directory
 ``engine/ml/target/test-classes/sa3-dit-references``, matching
 ``dump_t5gemma_reference.py``'s and ``dump_same_references.py``'s ``DEFAULT_OUT``
@@ -74,6 +79,13 @@ import safetensors_extractor as core
 DEFAULT_OUT = os.path.normpath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..", "target", "test-classes", "sa3-dit-references"))
+
+# The medium model's dumps go beside the small model's, so both fixtures can be present at once;
+# StableAudio3MediumParityTest reads this directory.
+MEDIUM_OUT = os.path.join(os.path.dirname(DEFAULT_OUT), "sa3-medium-dit-references")
+
+# The transformer width each released variant's model_config.json must declare.
+VARIANT_EMBED_DIM = {"small": 1024, "medium": 1536}
 
 PROMPT = "a warm analog synth pad with slow filter sweeps"
 SECONDS_TOTAL = 10.0
@@ -217,13 +229,17 @@ def main():
         description="Dump a real Stable Audio 3 DiT reference activation for a Block D parity test")
     parser.add_argument("--sa3-src", required=True, help="Path to the stable-audio-3 source clone")
     parser.add_argument("--checkpoint", required=True,
-                        help="Path to the released small-music model.safetensors")
+                        help="Path to the released small-music or medium model.safetensors")
     parser.add_argument("--config", required=True,
-                        help="Path to the released small-music model_config.json")
+                        help="Path to the released small-music or medium model_config.json")
     parser.add_argument("--t5-dir", required=True,
                         help="Local directory holding the t5gemma-b-b-ul2 snapshot "
                              "(config.json, tokenizer files, model.safetensors)")
-    parser.add_argument("--out", default=DEFAULT_OUT,
+    parser.add_argument("--variant", choices=sorted(VARIANT_EMBED_DIM), default="small",
+                        help="Released model the checkpoint holds: small-music or medium "
+                             "(stabilityai/stable-audio-3-medium); selects the default --out "
+                             "and is checked against the config's embed_dim")
+    parser.add_argument("--out", default=None,
                         help="Output directory for the reference dumps. Defaults to the "
                              "git-ignored build-output path %(default)s. Do NOT point this "
                              "at a tracked source path -- these dumps are regenerable "
@@ -233,8 +249,15 @@ def main():
                         help="Latent sequence length (the DiT's temporal axis)")
     args = parser.parse_args()
 
+    if args.out is None:
+        args.out = MEDIUM_OUT if args.variant == "medium" else DEFAULT_OUT
+
     config = load_local_prompt_config(args.config, args.t5_dir)
     io_channels = config["model"]["diffusion"]["config"]["io_channels"]
+    embed_dim = config["model"]["diffusion"]["config"].get("embed_dim")
+    if embed_dim != VARIANT_EMBED_DIM[args.variant]:
+        raise SystemExit("--variant %s expects embed_dim %d but %s declares %s"
+                         % (args.variant, VARIANT_EMBED_DIM[args.variant], args.config, embed_dim))
 
     model = build_model(args.sa3_src, config, args.checkpoint)
     stages, conditioner_tensors = dit_reference_stages(model, io_channels, args.latent_len, args.seed)

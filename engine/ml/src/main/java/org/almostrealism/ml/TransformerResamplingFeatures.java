@@ -108,6 +108,18 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	String RESAMPLING_TRANSFORMER_LAYER = "resampling_transformer_layer";
 
 	/**
+	 * Name of the {@link #RESAMPLING_TRANSFORMER_ASSET} layer for a
+	 * {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} stack with the SwiGLU feed-forward.
+	 */
+	String RESAMPLING_TRANSFORMER_LAYER_WINDOWED = "resampling_transformer_layer_windowed";
+
+	/**
+	 * Name of the {@link #RESAMPLING_TRANSFORMER_ASSET} layer for a sliding-window stack whose
+	 * feed-forward is gated by {@code sin(pi x)} (see {@link ResamplingConfig#isSinusoidal(int)}).
+	 */
+	String RESAMPLING_TRANSFORMER_LAYER_WINDOWED_SINE = "resampling_transformer_layer_windowed_sine";
+
+	/**
 	 * Builds the complete learned-resampling block as a {@link Block}: a {@link SequentialBlock} of
 	 * materializing layers (channel mapping, segmentation, the windowed transformer stack, and
 	 * extraction), assembled in encoder or decoder order per {@link ResamplingConfig#isEncoder()}.
@@ -341,6 +353,11 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * chunks {@code [numChunks, effChunk, dim]}; the reshapes between segmented and chunked space are
 	 * metadata-only {@link #reshape(TraversalPolicy, TraversalPolicy) reshape blocks}.
 	 *
+	 * <p>With {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention there is no
+	 * chunk fold: each batch entry's whole segmented sequence is one attention batch element and every
+	 * layer restricts each position to its {@link ResamplingConfig#getWindowPositions() window}; the
+	 * layers {@link ResamplingConfig#isSinusoidal(int)} selects use the sinusoidal feed-forward.</p>
+	 *
 	 * <p>When {@link ResamplingConfig#isChunkMidpointShift()} is set, the first half of the layers run
 	 * on the standard contiguous chunks and the second half run on chunks shifted by half the effective
 	 * chunk size (the sequence is symmetrically padded by a half-chunk of repeated edge content, then
@@ -359,6 +376,15 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		int depth = config.getDepth();
 		int effChunk = config.getEffectiveChunkSize();
 		int segLen = block.getOutputShape().length(1);
+
+		if (config.getWindow() == ResamplingConfig.AttentionWindow.SLIDING) {
+			for (int i = 0; i < depth; i++) {
+				String layer = config.isSinusoidal(i)
+						? RESAMPLING_TRANSFORMER_LAYER_WINDOWED_SINE : RESAMPLING_TRANSFORMER_LAYER_WINDOWED;
+				block.add(resamplingLayerBlock(layer, batchSize, segLen, config, weights, layerKey(keyPrefix, i)));
+			}
+			return;
+		}
 
 		TraversalPolicy segmentedShape = shape(batchSize, segLen, dim);
 		int numChunks = (batchSize * segLen) / effChunk;
@@ -427,21 +453,47 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 */
 	default Block resamplingLayerBlock(int numChunks, ResamplingConfig config,
 									   StateDictionary weights, String key) {
-		int effChunk = config.getEffectiveChunkSize();
+		return resamplingLayerBlock(RESAMPLING_TRANSFORMER_LAYER, numChunks, config.getEffectiveChunkSize(),
+				config, weights, key);
+	}
+
+	/**
+	 * Builds one transformer layer of the resampling stack from the named layer of
+	 * {@link #RESAMPLING_TRANSFORMER_ASSET}, binding the attention geometry and the layer's weights as
+	 * {@link #resamplingLayerBlock(int, ResamplingConfig, StateDictionary, String)} describes, and for
+	 * a {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} configuration also the window
+	 * of each position in positions of the segmented sequence.
+	 *
+	 * @param layer     the asset layer to build ({@link #RESAMPLING_TRANSFORMER_LAYER},
+	 *                  {@link #RESAMPLING_TRANSFORMER_LAYER_WINDOWED} or
+	 *                  {@link #RESAMPLING_TRANSFORMER_LAYER_WINDOWED_SINE})
+	 * @param numChunks the attention batch: the chunk count, or the batch size for a sliding window
+	 * @param chunkLen  the attention sequence length: the effective chunk size, or the whole segmented
+	 *                  sequence for a sliding window
+	 * @param config    the resampling configuration
+	 * @param weights   the loaded weights
+	 * @param key       the weight key prefix for this layer
+	 * @return the transformer-layer block; input and output shape {@code [numChunks, chunkLen, dim]}
+	 */
+	default Block resamplingLayerBlock(String layer, int numChunks, int chunkLen, ResamplingConfig config,
+									   StateDictionary weights, String key) {
 		Map<String, Object> args = new HashMap<>();
 		args.put("chunks", numChunks);
-		args.put("chunk_len", effChunk);
+		args.put("chunk_len", chunkLen);
 		args.put("heads", config.getHeads());
 		args.put("head_dim", config.getDimHead());
 		args.put("inner_dim", config.getInnerFfDim());
 		args.put("weights", weights.group(key));
 		args.put("ff_in", weights.group(key + ".ff.ff.0.proj"));
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
-		args.put("every_position", everyPositionValid(numChunks, effChunk));
+		args.put("every_position", everyPositionValid(numChunks, chunkLen));
+		if (config.getWindow() == ResamplingConfig.AttentionWindow.SLIDING) {
+			args.put("window", config.getWindowPositions());
+		}
 
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(RESAMPLING_TRANSFORMER_ASSET), RESAMPLING_TRANSFORMER_LAYER,
-				shape(numChunks, effChunk, config.getDim()), args);
+		return loader.buildLayer(loader.parseResource(RESAMPLING_TRANSFORMER_ASSET), layer,
+				shape(numChunks, chunkLen, config.getDim()), args);
 	}
 
 	/**

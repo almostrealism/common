@@ -514,6 +514,53 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	}
 
 	/**
+	 * Creates the cross-attention sub-block for the requested {@link AttentionVariant}: the
+	 * cross-attention counterpart of {@link AttentionFeatures#selfAttention}, which the shared
+	 * transformer-block builder calls so that a variant can change both attentions of a block without
+	 * forking it. {@link AttentionVariant#STANDARD} and {@link AttentionVariant#DIFFERENTIAL} (whose
+	 * cross-attention is standard) build {@link #sequenceCrossAttention}; a variant with a cross-attention
+	 * of its own is supplied by the sub-interface that implements it, which overrides this method.
+	 *
+	 * @param variant           the attention variant ({@code null} is treated as {@link AttentionVariant#STANDARD})
+	 * @param batchSize         batch dimension
+	 * @param querySeqLen       query sequence length
+	 * @param contextSeqLen     context sequence length
+	 * @param dim               model dimension
+	 * @param heads             number of attention heads
+	 * @param toQWeight         query projection weights (width defined by the variant)
+	 * @param toKvWeight        fused context projection weights (width defined by the variant)
+	 * @param toOutWeight       output projection weights
+	 * @param qNormWeight       query normalization weights
+	 * @param qNormBias         query normalization biases ({@code null} for none)
+	 * @param kNormWeight       key normalization weights
+	 * @param kNormBias         key normalization biases ({@code null} for none)
+	 * @param contextInput      context block to attend over
+	 * @param attentionScores   optional receptor to capture attention weights (standard attention only)
+	 * @param projectionFactory factory for creating projection layers
+	 * @param normType          family of the query/key normalization
+	 * @return the cross-attention block
+	 * @throws UnsupportedOperationException if the variant's cross-attention is not available here
+	 */
+	default Block crossAttention(AttentionVariant variant, int batchSize, int querySeqLen, int contextSeqLen,
+								 int dim, int heads,
+								 PackedCollection toQWeight, PackedCollection toKvWeight,
+								 PackedCollection toOutWeight,
+								 PackedCollection qNormWeight, PackedCollection qNormBias,
+								 PackedCollection kNormWeight, PackedCollection kNormBias,
+								 Block contextInput, Receptor<PackedCollection> attentionScores,
+								 ProjectionFactory projectionFactory, NormalizationType normType) {
+		if (variant == AttentionVariant.PAIRED_DIFFERENTIAL) {
+			throw new UnsupportedOperationException("The cross-attention of " + variant
+					+ " is not available here; implement DifferentialAttentionFeatures to use it");
+		}
+
+		return sequenceCrossAttention(batchSize, querySeqLen, contextSeqLen, dim, heads,
+				toQWeight, toKvWeight, toOutWeight,
+				qNormWeight, qNormBias, kNormWeight, kNormBias,
+				contextInput, attentionScores, projectionFactory, normType);
+	}
+
+	/**
 	 * Builds a scaled dot-product attention block using the same sequence length for queries and context.
 	 *
 	 * @param batchSize Batch dimension
@@ -763,5 +810,43 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
 				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
 		return greaterThan(keyIndex, queryIndex, c(-MASKED_LOGIT_PENALTY), c(0.0));
+	}
+
+	/**
+	 * Builds the additive sliding-window (band) mask for attention logits of the given shape: zero
+	 * where the key index {@code j} lies within the window of the query index {@code i}, that is
+	 * {@code i - left <= j <= i + right}, and {@link #MASKED_LOGIT_PENALTY -MASKED_LOGIT_PENALTY}
+	 * everywhere else, so each query attends only to the keys of its window. This is the mask of
+	 * sliding-window attention with a window of {@code (left, right)} positions, as flash
+	 * attention's {@code window_size} names it; {@code left = 0} and an unbounded {@code right} would
+	 * be the transpose of {@link #causalLogitMask}. It is computed by comparing two index producers
+	 * broadcast over the query and key axes, is the same for every batch and head, and is the mask
+	 * the PDSL {@code sequence_window_mask(left, right)} stage adds to the scores of the windowed
+	 * attention layers of {@link #SDPA_ASSET}.
+	 *
+	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
+	 * @param left        how many keys before the query's own position are attended
+	 * @param right       how many keys after the query's own position are attended
+	 * @return a producer of the mask with shape {@code scoresShape}
+	 * @throws IllegalArgumentException if {@code left} or {@code right} is negative
+	 */
+	default CollectionProducer windowLogitMask(TraversalPolicy scoresShape, int left, int right) {
+		if (left < 0 || right < 0) {
+			throw new IllegalArgumentException("A window extends a non-negative number of positions, not ("
+					+ left + ", " + right + ")");
+		}
+
+		int queryAxis = scoresShape.getDimensions() - 2;
+		int keyAxis = scoresShape.getDimensions() - 1;
+		int batch = scoresShape.length(0);
+		CollectionProducer queryIndex = broadcast(scoresShape, queryAxis,
+				integers(0, scoresShape.length(queryAxis)).repeat(0, batch));
+		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
+				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
+		CollectionProducer afterWindow = greaterThan(keyIndex, queryIndex.add(c(right)),
+				c(-MASKED_LOGIT_PENALTY), c(0.0));
+		CollectionProducer beforeWindow = greaterThan(queryIndex, keyIndex.add(c(left)),
+				c(-MASKED_LOGIT_PENALTY), c(0.0));
+		return afterWindow.add(beforeWindow);
 	}
 }

@@ -62,6 +62,7 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 		interpreter.registerPrimitive("causal_mask", this::causalMask);
 		interpreter.registerPrimitive("weighted_values", this::weightedValues);
 		interpreter.registerPrimitive("sequence_causal_mask", this::sequenceCausalMask);
+		interpreter.registerPrimitive("sequence_window_mask", this::sequenceWindowMask);
 		interpreter.registerPrimitive("key_mask", this::keyMask);
 		interpreter.registerPrimitive("rope_rotation", this::ropeRotation);
 		interpreter.registerPrimitive("sequence_rope", this::sequenceRope);
@@ -162,6 +163,35 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 			}
 			return layer("causalMask", scoresShape, scoresShape,
 					logits -> add(c(logits), causalLogitMask(scoresShape)));
+		};
+	}
+
+	/**
+	 * {@code sequence_window_mask(left, right)}: the sliding-window mask of parallel (full-sequence)
+	 * attention. On a {@code [batch, heads, queries, keys]} score tensor, every key outside the
+	 * query's window (key {@code j < i - left} or {@code j > i + right} for query {@code i}) receives
+	 * a large negative bias so its softmax weight underflows to zero, and every key inside it is left
+	 * unchanged, so each position attends only to its neighbours. Applied to a whole sequence it is
+	 * the exact form of sliding-window attention; its memory grows with the square of the sequence,
+	 * like every full-sequence score tensor.
+	 *
+	 * @param args two arguments: the number of positions before and after the query that are attended
+	 * @param ctx  the call context
+	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]}
+	 *         score shape
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#windowLogitMask
+	 */
+	private Function<TraversalPolicy, Block> sequenceWindowMask(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("sequence_window_mask", args, 2, "left, right");
+		int left = toInt(args.get(0));
+		int right = toInt(args.get(1));
+		return scoresShape -> {
+			if (scoresShape.getDimensions() != 4) {
+				throw new PdslParseException("sequence_window_mask() expects a [batch, heads, queries, keys]"
+						+ " score shape, got " + scoresShape);
+			}
+			return layer("windowMask", scoresShape, scoresShape,
+					logits -> add(c(logits), windowLogitMask(scoresShape, left, right)));
 		};
 	}
 

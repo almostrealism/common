@@ -27,6 +27,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.WeightGroup;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -89,6 +90,9 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	/** Weight key prefix of the decoder's latent projection. */
 	private static final String DECODER_PROJECTION = "decoder.layers.1";
 
+	/** Latent channel count of {@link #large SAME-L}. */
+	public static final int LARGE_LATENT_DIM = 256;
+
 	/** Weight key prefix of the decoder's learned-resampling block. */
 	private static final String DECODER_RESAMPLING = "decoder.layers.3";
 
@@ -144,12 +148,92 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 */
 	public static SAMEAutoEncoder small(StateDictionary weights) {
 		int latentDim = 256;
-		ResamplingConfig encoder = new ResamplingConfig(512, 768, 12, 64, 16, 32, 6,
-				true, true, true, 3.0, 1, ResamplingConfig.AttentionWindow.CHUNKED);
-		ResamplingConfig decoder = new ResamplingConfig(768, 512, 12, 64, 16, 32, 6,
-				false, true, true, 3.0, 3, ResamplingConfig.AttentionWindow.CHUNKED);
 		return new SAMEAutoEncoder(weights, new PatchedPretransform(2, 256),
-				encoder, decoder, latentDim, new SoftNormBottleneck(weights, latentDim));
+				smallEncoderConfig(), smallDecoderConfig(), latentDim, new SoftNormBottleneck(weights, latentDim));
+	}
+
+	/**
+	 * The encoder resampling block of {@link #small SAME-S}: 512 to 768 channels, stride 16, depth 6,
+	 * 12 heads of 64, chunked attention of chunk size 32 with midpoint shift and a {@code 1x1} mapping.
+	 *
+	 * @return the configuration
+	 */
+	public static ResamplingConfig smallEncoderConfig() {
+		return new ResamplingConfig(512, 768, 12, 64, 16, 32, 6,
+				true, true, true, 3.0, 1, ResamplingConfig.AttentionWindow.CHUNKED);
+	}
+
+	/**
+	 * The decoder resampling block of {@link #small SAME-S}: 768 to 512 channels, stride 16, depth 6,
+	 * 12 heads of 64, chunked attention of chunk size 32 with midpoint shift and a 3-tap mapping.
+	 *
+	 * @return the configuration
+	 */
+	public static ResamplingConfig smallDecoderConfig() {
+		return new ResamplingConfig(768, 512, 12, 64, 16, 32, 6,
+				false, true, true, 3.0, 3, ResamplingConfig.AttentionWindow.CHUNKED);
+	}
+
+	/**
+	 * Creates the large released configuration (SAME-L, the autoencoder of Stable Audio 3 Medium):
+	 * stereo audio folded by 256, one 512 to 1536 channel resampling block of stride 16 and depth 12
+	 * with 24 heads of 64 on each side, {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window}
+	 * attention of one latent frame on either side (17 positions), a 3-times GLU feed-forward whose
+	 * decoder layers 5 to 11 are gated by {@code sin(pi x)}, {@code 1x1} channel mappings in both
+	 * directions, a 256-channel latent and a {@link SoftNormBottleneck} read from the weights.
+	 *
+	 * <p>Sources: the published SAME-L encoder and decoder definitions of the Stable Audio 3 release
+	 * (width 1536, 24 heads of 64, 12 blocks, feed-forward inner width 4608, DynamicTanh norms,
+	 * differential attention over {@code q, k, v, q_diff, k_diff}, a sliding window of one latent,
+	 * {@code sinusoidal_blocks = 8} on the decoder and none on the encoder, a single broadcast
+	 * {@code new_tokens}, {@code 1x1} weight-normalized mappings), whose checkpoint keys follow the
+	 * same layout as the small configuration.</p>
+	 *
+	 * @param weights loaded weights under the reference key layout
+	 * @return the autoencoder
+	 */
+	public static SAMEAutoEncoder large(StateDictionary weights) {
+		return new SAMEAutoEncoder(weights, new PatchedPretransform(2, 256),
+				largeEncoderConfig(), largeDecoderConfig(), LARGE_LATENT_DIM,
+				new SoftNormBottleneck(weights, LARGE_LATENT_DIM));
+	}
+
+	/**
+	 * The encoder resampling block of {@link #large SAME-L}: 512 to 1536 channels, stride 16, depth 12,
+	 * 24 heads of 64, a sliding window of one latent frame and no sinusoidal gating.
+	 *
+	 * @return the configuration
+	 */
+	public static ResamplingConfig largeEncoderConfig() {
+		return ResamplingConfig.sliding(512, 1536, 24, 64, 16, 12, true, true, 3.0, 1, 1, 0);
+	}
+
+	/**
+	 * The decoder resampling block of {@link #large SAME-L}: 1536 to 512 channels, stride 16, depth 12,
+	 * 24 heads of 64, a sliding window of one latent frame and eight sinusoidal blocks.
+	 *
+	 * @return the configuration
+	 */
+	public static ResamplingConfig largeDecoderConfig() {
+		return ResamplingConfig.sliding(1536, 512, 24, 64, 16, 12, false, true, 3.0, 1, 1, 8);
+	}
+
+	/**
+	 * The parameters this autoencoder's own stages read from a checkpoint, mapped from the key to the
+	 * tensor shape: both resampling blocks and the latent projections with their biases. The
+	 * {@link Bottleneck} is given to the autoencoder already built, so its parameters are its own and
+	 * are not listed. The structure alone determines the map.
+	 *
+	 * @return weight key to shape, insertion-ordered
+	 */
+	public Map<String, int[]> weightShapes() {
+		Map<String, int[]> shapes = new LinkedHashMap<>(encoderConfig.weightShapes(ENCODER_RESAMPLING));
+		shapes.put(ENCODER_PROJECTION + ".weight", new int[] {latentDim, encoderConfig.getOutChannels()});
+		shapes.put(ENCODER_PROJECTION + ".bias", new int[] {latentDim});
+		shapes.put(DECODER_PROJECTION + ".weight", new int[] {decoderConfig.getInChannels(), latentDim});
+		shapes.put(DECODER_PROJECTION + ".bias", new int[] {decoderConfig.getInChannels()});
+		shapes.putAll(decoderConfig.weightShapes(DECODER_RESAMPLING));
+		return shapes;
 	}
 
 	/**

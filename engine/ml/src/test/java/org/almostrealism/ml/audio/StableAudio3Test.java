@@ -19,6 +19,7 @@ package org.almostrealism.ml.audio;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.NormalizationType;
+import org.almostrealism.ml.AttentionVariant;
 import org.almostrealism.ml.DiffusionTransformerWeightFixture;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.TransformerResamplingShapeTest;
@@ -247,6 +248,38 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 			for (int i = 0; i < audio.getShape().getTotalSize(); i++) {
 				assertTrue(Math.abs(audio.toDouble(i)) <= 1.0);
 			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * A generator of the medium model's structure — the transformer with
+	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL paired differential} self- and cross-attention and
+	 * an autoencoder of the SAME-L structure (sliding-window attention, a sine-gated decoder layer) —
+	 * produces a clip of the requested length that is finite, within the clamp and not silent, through
+	 * the same conditioner, sampler and padding mask as the small structure.
+	 */
+	@Test(timeout = 240000)
+	public void mediumStructureGeneratesRequestedDuration() {
+		SAMEAutoEncoderFixture slidingAutoencoders = new SAMEAutoEncoderFixture(true);
+		SAMEAutoEncoder autoencoder = slidingAutoencoders.autoencoder(slidingAutoencoders.weights(DECODER_GAIN));
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder, AttentionVariant.PAIRED_DIFFERENTIAL)
+				.setSteps(2).setVerbose(false);
+		try {
+			assertEquals(7, model.validFrames(0.15));
+
+			PackedCollection audio = model.generate(7, new long[]{5, 7, 9}, 0.15).evaluate();
+			assertEquals(SAMEAutoEncoderFixture.CHANNELS, audio.getShape().length(0));
+			assertEquals(15, audio.getShape().length(1));
+			assertFinite(audio);
+
+			double peak = 0.0;
+			for (int i = 0; i < audio.getShape().getTotalSize(); i++) {
+				peak = Math.max(peak, Math.abs(audio.toDouble(i)));
+			}
+			assertTrue("audio must stay within the clamp", peak <= 1.0);
+			assertTrue("audio must not be silent", peak > 0.0);
 		} finally {
 			model.destroy();
 		}
@@ -582,6 +615,21 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 	 * @return the model
 	 */
 	private StableAudio3 smallModel(double maxSeconds, double sampleRate, SAMEAutoEncoder autoencoder) {
+		return smallModel(maxSeconds, sampleRate, autoencoder, AttentionVariant.STANDARD);
+	}
+
+	/**
+	 * The small pipeline over the given autoencoder, with the transformer's attention of the given
+	 * variant.
+	 *
+	 * @param maxSeconds  the longest duration the model is compiled for
+	 * @param sampleRate  the audio sample rate the model is compiled for
+	 * @param autoencoder the autoencoder whose decoder the model compiles
+	 * @param variant     the attention variant of the transformer
+	 * @return the model
+	 */
+	private StableAudio3 smallModel(double maxSeconds, double sampleRate, SAMEAutoEncoder autoencoder,
+									AttentionVariant variant) {
 		T5GemmaWeightFixture prompts = new T5GemmaWeightFixture();
 		T5GemmaConfig encoderConfig = prompts.smallConfig(PROMPT_LENGTH);
 		Random random = new Random(21);
@@ -598,7 +646,8 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 				.withLocalAddCondDim(SAMEAutoEncoderFixture.LATENT + 1)
 				.withTimestepEncoding(TimestepEncoding.EXPO)
 				.withNormalization(NormalizationType.RMS)
-				.withPaddingMask(true);
+				.withPaddingMask(true)
+				.withAttentionVariant(variant);
 		StateDictionary transformerWeights = new StateDictionary(new DiffusionTransformerWeightFixture().weights(config));
 
 		return new StableAudio3(config, transformerWeights, conditioner, autoencoder,
