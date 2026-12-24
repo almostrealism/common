@@ -90,6 +90,12 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
     private String blockedDetail;
     /** Whether a {@link Status#BLOCKED} claim was corroborated by the harness. */
     private boolean blockedVerified;
+    /** Whether a {@link Status#BLOCKED} event carries an owner-action verdict; see {@link BlockReport}. */
+    private boolean blockedOwnerAction;
+    /** The CI gate an owner-action verdict names, or {@code null}. */
+    private String blockedGate;
+    /** The repository paths an owner-action verdict concerns; never {@code null}. */
+    private List<String> blockedPaths = List.of();
 
     /**
      * {@code true} when the post-completion command exhausted its per-job pass
@@ -206,6 +212,11 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         event.blockedCategory = report.getCategory();
         event.blockedDetail = report.getDetail();
         event.blockedVerified = report.isVerified();
+        if (report.isOwnerAction()) {
+            event.blockedOwnerAction = true;
+            event.blockedGate = report.getGate();
+            event.blockedPaths = report.getPaths();
+        }
         event.setErrorMessage(report.describe());
         return event;
     }
@@ -480,6 +491,21 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         return blockedVerified;
     }
 
+    @Override
+    public boolean isBlockedOwnerAction() {
+        return blockedOwnerAction;
+    }
+
+    @Override
+    public String getBlockedGate() {
+        return blockedGate;
+    }
+
+    @Override
+    public List<String> getBlockedPaths() {
+        return blockedPaths;
+    }
+
     /**
      * Sets the per-runner cost breakdown for this job.
      *
@@ -748,6 +774,11 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         this.blockedCategory = JsonFieldExtractor.extractString(body, "blockedCategory");
         this.blockedDetail = JsonFieldExtractor.extractString(body, "blockedDetail");
         this.blockedVerified = JsonFieldExtractor.extractBoolean(body, "blockedVerified");
+        this.blockedOwnerAction = JsonFieldExtractor.extractBoolean(body, "blockedOwnerAction");
+        if (blockedOwnerAction) {
+            this.blockedGate = JsonFieldExtractor.extractString(body, "blockedGate");
+            this.blockedPaths = List.copyOf(JsonFieldExtractor.extractStringArray(body, "blockedPaths"));
+        }
     }
 
     /**
