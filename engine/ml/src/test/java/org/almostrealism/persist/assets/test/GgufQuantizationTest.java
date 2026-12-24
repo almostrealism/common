@@ -33,6 +33,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -378,6 +379,98 @@ public class GgufQuantizationTest extends TestSuiteBase {
 		} finally {
 			plain.destroy();
 			quantised.destroy();
+		}
+	}
+
+	/**
+	 * A group of a GGUF dictionary carries the quantised tensors under its name, renamed without
+	 * that name, alongside the unquantised ones; tensors outside the name are left out. The group
+	 * is a view, so destroying it does not release the quantised tensor the root dictionary holds.
+	 */
+	@Test(timeout = 120000)
+	public void groupCarriesQuantisedWeights() throws IOException {
+		ByteBuffer codes = GgufTestFile.le(34).put(GgufTestFile.f16(0.25f));
+		for (int i = 0; i < 32; i++) codes.put((byte) (i - 16));
+		ByteBuffer floats = GgufTestFile.le(16);
+		for (int i = 0; i < 4; i++) floats.putFloat(i + 0.5f);
+
+		StateDictionary weights = new StateDictionary(new GgufTestFile()
+				.string("general.architecture", "llama")
+				.tensor("blk.0.w", new long[] { 32 }, GgmlType.Q8_0.getCode(), codes.array())
+				.tensor("blk.0.n", new long[] { 4 }, GgmlType.F32.getCode(), floats.array())
+				.tensor("out", new long[] { 4 }, GgmlType.F32.getCode(), floats.array())
+				.writeDirectory("model.gguf").toString());
+		try {
+			Assert.assertEquals(List.of("blk", "out"), weights.members());
+			BlockQuantizedTensor original = weights.getQuantized("blk.0.w");
+
+			StateDictionary group = weights.group("blk.0");
+			Assert.assertEquals(List.of("n", "w"), new ArrayList<>(group.keySet()));
+			Assert.assertEquals(2, group.size());
+			Assert.assertTrue(group.containsKey("w"));
+			Assert.assertFalse(group.containsKey("out"));
+			Assert.assertSame(original, group.getQuantized("w"));
+			Assert.assertEquals(new TraversalPolicy(32), group.shapeOf("w"));
+			Assert.assertSame(weights.getMetadata(), group.getMetadata());
+			Assert.assertThrows(IllegalStateException.class, () -> group.get("w"));
+
+			double[] x = group.producer("w").evaluate().toArray();
+			for (int i = 0; i < 32; i++) {
+				Assert.assertEquals("element " + i, 0.25 * (i - 16), x[i], 0.0);
+			}
+			Assert.assertArrayEquals(new double[] { 0.5, 1.5, 2.5, 3.5 }, group.get("n").toArray(), 0.0);
+
+			group.destroy();
+			Assert.assertNotNull("destroying a group released the root's tensor", original.getPlanes());
+			Assert.assertSame(original, weights.getQuantized("blk.0.w"));
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
+	 * Overlaying replaces a weight whichever form either side holds it in: a collection over a
+	 * quantised tensor leaves only the collection under the name, a quantised tensor over a
+	 * collection leaves only the quantised tensor, and a replacement of another size is refused.
+	 */
+	@Test(timeout = 120000)
+	public void overlayReplacesAcrossForms() throws IOException {
+		ByteBuffer data = GgufTestFile.le(34).put(GgufTestFile.f16(0.5f));
+		for (int i = 0; i < 32; i++) data.put((byte) i);
+
+		StateDictionary quantised = load(GgmlType.Q8_0, new long[] { 32 }, data.array());
+		PackedCollection values = new PackedCollection(32);
+		values.fill(2.0);
+		Map<String, PackedCollection> plainWeights = new HashMap<>();
+		plainWeights.put("w", values);
+		StateDictionary plain = new StateDictionary(plainWeights);
+		Map<String, PackedCollection> shortWeights = new HashMap<>();
+		shortWeights.put("w", new PackedCollection(16));
+		StateDictionary mismatched = new StateDictionary(shortWeights);
+		try {
+			StateDictionary collectionOver = quantised.overlay(plain);
+			Assert.assertSame(values, collectionOver.get("w"));
+			Assert.assertNull(collectionOver.getQuantized("w"));
+			Assert.assertEquals(1, collectionOver.size());
+			Assert.assertEquals(Set.of("w"), collectionOver.getAllWeights().keySet());
+
+			StateDictionary quantisedOver = plain.overlay(quantised);
+			Assert.assertSame(quantised.getQuantized("w"), quantisedOver.getQuantized("w"));
+			Assert.assertEquals(1, quantisedOver.size());
+			Assert.assertThrows(IllegalStateException.class, () -> quantisedOver.get("w"));
+			double[] x = quantisedOver.producer("w").evaluate().toArray();
+			for (int i = 0; i < 32; i++) {
+				Assert.assertEquals("element " + i, 0.5 * i, x[i], 0.0);
+			}
+
+			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+					() -> quantised.overlay(mismatched));
+			Assert.assertTrue(e.getMessage(), e.getMessage().startsWith("Cannot replace w of shape"));
+			Assert.assertNotNull(quantised.getQuantized("w"));
+		} finally {
+			quantised.destroy();
+			plain.destroy();
+			mismatched.destroy();
 		}
 	}
 
