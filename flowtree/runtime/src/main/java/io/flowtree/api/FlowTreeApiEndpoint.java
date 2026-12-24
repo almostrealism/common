@@ -54,12 +54,12 @@ import java.util.regex.Pattern;
 import io.flowtree.controller.FlowTreeController;
 import io.flowtree.controller.JobLifecycleRecorder;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
 import io.flowtree.github.RunnerMonitor;
 import io.flowtree.tracker.TaskCloseOutReconciler;
 import io.flowtree.tracker.TrackerService;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
+import io.flowtree.controller.RemediationSubmission;
 import io.flowtree.controller.RemediationEscalation;
 import io.flowtree.controller.RemediationOutcomeReporter;
 import io.flowtree.controller.RemediationStateStore;
@@ -649,9 +649,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public void setRemediationStore(RemediationStateStore store) {
         RemediationEscalation escalation =
                 new RemediationEscalation(githubProxyHandler::escalationFor);
-        this.remediationGuard = RemediationBudgetGuard.forChannel(store, notifiers, escalation);
+        this.remediationGuard = RemediationBudgetGuard.forChannel(store, notifiers, escalation,
+                githubProxyHandler::changedFiles);
         this.jobLifecycleRecorder = new JobLifecycleRecorder(statsQueryHandler.store(), store,
-                new RemediationOutcomeReporter(githubProxyHandler, notifiers::workstreamFor));
+                new RemediationOutcomeReporter(githubProxyHandler, notifiers::workstreamFor), remediationGuard);
     }
 
     /**
@@ -1070,15 +1071,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         // Remediation passes are gated per PR, after the no-server/no-agents
         // rejections above: the gate counts the pass and records it as dispatched,
         // so a pass recorded but never queued would make a retry look like a repeat.
-        boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
-        String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
-        RemediationBudgetGuard.Admission admission = remediationGuard.admit(workstreamId, remediationPass,
-                triggerCommit, JsonFieldExtractor.extractString(body, "description"), byPerson);
+        RemediationBudgetGuard.Admission admission =
+                remediationGuard.admit(workstreamId, RemediationSubmission.from(body, byPerson));
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
             return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
                 + "\"settled\":" + remediationSkip.settled() + ",\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
-                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip) + "}");
+                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip)
+                + remediationSkip.responseFields() + "}");
         }
 
         String repoUrl = bodyRepoUrl;
@@ -1268,7 +1268,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * every submit-time guard — the test-execution limits, the git-identity and
      * no-agents checks, and the stale-submission guard — except the per-PR
      * remediation cap: being a person's act, it resets that count instead
-     * ({@link RemediationBudgetGuard#admit(String, boolean, String, String, boolean)}).
+     * ({@link RemediationBudgetGuard#admit(String, RemediationSubmission)}), and releases
+     * any owner-action hold on the pull request.
      * Only this in-process path carries that exemption; a body that claims a
      * Slack {@code submittedBy} over HTTP gets none. A guard that skips the job
      * answers {@code skipped: true} with its {@code reason}.
@@ -1301,7 +1302,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
     /**
      * Returns the head commit of the open pull request on a branch, looked up
-     * through the controller's GitHub proxy.
+     * through the controller's GitHub proxy
+     * ({@link GitHubProxyHandler#openPullRequestHead}).
      *
      * @param repoUrl the repository URL
      * @param branch  the branch (the pull request head)
@@ -1310,11 +1312,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     @Override
     public String pullRequestHead(String repoUrl, String branch) {
-        if (repoUrl == null || branch == null || branch.isEmpty()) return null;
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
-        if (ownerRepo == null) return null;
-        PullRequest pr = githubProxyHandler.findOpenPullRequest(ownerRepo, branch);
-        return pr == null ? null : pr.headSha();
+        return githubProxyHandler.openPullRequestHead(repoUrl, branch);
     }
 
     /**

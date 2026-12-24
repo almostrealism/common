@@ -568,6 +568,7 @@ def tracker_create_task(
     source: str = "",
     blocked_by: str = "",
     allow_merged_branch: bool = False,
+    not_duplicate_of: str = "",
 ) -> dict:
     """Create a new tracker task.
 
@@ -599,6 +600,14 @@ def tracker_create_task(
     merged pull request is refused too: the next close-out would close it at
     once.
 
+    A task an agent files is first compared with the open tasks of the same
+    project. When some have closely matching titles, the task is not created:
+    the reply lists them in ``possible_duplicates`` (``same_workstream`` marks
+    those filed from your own workstream) and their ids in
+    ``not_duplicate_of``. If one already covers the work, add what you found to
+    it with tracker_add_artifact. If the new task is distinct from all of them,
+    repeat the call with ``not_duplicate_of`` set to those ids.
+
     Args:
         title: Short, descriptive task title.
         description: Longer description, in Markdown: what the work is, why it
@@ -627,10 +636,14 @@ def tracker_create_task(
             workstream even though its branch already has a merged pull
             request, accepting that the next close-out closes the task.
             Defaults to False, which refuses that link.
+        not_duplicate_of: Comma-separated ids of the open tasks you checked
+            and found to be different work, as a previous call listed them.
 
     Returns:
-        dict with ok=True and the created ``task`` (its id is ``task.id``),
-        or ok=False with an ``error`` saying what to do instead.
+        dict with ok=True and the created ``task`` (its id is ``task.id``) and,
+        when it resembles open tasks you confirmed distinct, ``similar_tasks``;
+        or ok=False with an ``error`` saying what to do instead, and
+        ``possible_duplicates`` when similar open tasks held it up.
     """
     server._require_scope("write")
     caller_ws, caller_job = _caller_job()
@@ -670,6 +683,8 @@ def tracker_create_task(
                    "description": description or None}
         if release_id:
             payload["release_id"] = release_id
+        if not_duplicate_of:
+            payload["not_duplicate_of"] = _id_list(not_duplicate_of)
         return server._tracker_post("/v1/follow-up-tasks", payload)
 
     if caller_ws and source.strip() == _PERSON_SOURCE:
@@ -694,6 +709,8 @@ def tracker_create_task(
         payload["source"] = _job_provenance(caller_ws, caller_job)
     if blocked_by:
         payload["blocked_by"] = _id_list(blocked_by)
+    if not_duplicate_of:
+        payload["not_duplicate_of"] = _id_list(not_duplicate_of)
     return server._tracker_post("/v1/tasks", payload)
 
 
