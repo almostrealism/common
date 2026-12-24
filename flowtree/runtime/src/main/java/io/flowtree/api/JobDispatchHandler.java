@@ -332,12 +332,8 @@ final class JobDispatchHandler implements ConsoleFeatures {
 		JobStatsStore jobs = store.get();
 		List<PendingJob> waiting = jobs == null ? List.of() : jobs.getPendingJobs(null);
 		for (PendingJob job : waiting) {
-			ObjectNode entry = pending.addObject();
-			entry.put("jobId", job.jobId());
-			entry.put("workstreamId", job.workstreamId());
-			if (job.submittedAt() != null) entry.put("submittedAt", job.submittedAt().toString());
-			entry.put("ageSeconds", job.age(now).getSeconds());
-			if (job.requiredLabels() != null) entry.put("requiredLabels", job.requiredLabels());
+			ObjectNode entry = job.toJsonNode(now, null);
+			pending.add(entry);
 			if (deferred != null && deferred.test(job.jobId())) {
 				entry.put("place", "DEFERRED");
 				entry.put("reason", "it is waiting out its requested submission delay");

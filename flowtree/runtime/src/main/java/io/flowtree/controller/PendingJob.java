@@ -16,6 +16,7 @@
 
 package io.flowtree.controller;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.JsonFieldExtractor;
 
 import java.time.Duration;
@@ -135,25 +136,29 @@ public record PendingJob(String jobId, String workstreamId, Instant submittedAt,
      * @return a JSON object carrying the identifiers, submission time, and state
      */
     public String toJson(Instant now, Duration lostThreshold) {
-        StringBuilder json = new StringBuilder("{");
-        json.append("\"jobId\":\"").append(JsonFieldExtractor.escapeJson(jobId)).append("\"");
-        json.append(",\"workstreamId\":\"").append(JsonFieldExtractor.escapeJson(workstreamId)).append("\"");
-        if (submittedAt != null) {
-            json.append(",\"submittedAt\":\"").append(submittedAt).append("\"");
-        }
-        json.append(",\"ageSeconds\":").append(age(now).getSeconds());
-        if (submittedBy != null && !submittedBy.isEmpty()) {
-            json.append(",\"submittedBy\":\"").append(JsonFieldExtractor.escapeJson(submittedBy)).append("\"");
-        }
-        if (requiredLabels != null && !requiredLabels.isEmpty()) {
-            json.append(",\"requiredLabels\":\"").append(JsonFieldExtractor.escapeJson(requiredLabels)).append("\"");
-        }
-        if (lostThreshold != null) {
-            json.append(",\"state\":\"").append(derivedState(lostThreshold, now)).append("\"");
-        }
-        if (description != null) {
-            json.append(",\"description\":\"").append(JsonFieldExtractor.escapeJson(description)).append("\"");
-        }
-        return json.append("}").toString();
+        return toJsonNode(now, lostThreshold).toString();
+    }
+
+    /**
+     * Renders this job as a JSON object node, the document {@link #toJson} serializes, so a
+     * caller that adds its own fields to the job's entry (the controller's dispatch view) starts
+     * from the same rendering as the pending/lost listing.
+     *
+     * @param now           the reference instant for the derived age and state
+     * @param lostThreshold the lost threshold used to derive the state, or
+     *                      {@code null} to omit the state label
+     * @return a JSON object carrying the identifiers, submission time, and state
+     */
+    public ObjectNode toJsonNode(Instant now, Duration lostThreshold) {
+        ObjectNode json = JsonFieldExtractor.MAPPER.createObjectNode();
+        json.put("jobId", jobId);
+        json.put("workstreamId", workstreamId);
+        if (submittedAt != null) json.put("submittedAt", submittedAt.toString());
+        json.put("ageSeconds", age(now).getSeconds());
+        if (submittedBy != null && !submittedBy.isEmpty()) json.put("submittedBy", submittedBy);
+        if (requiredLabels != null && !requiredLabels.isEmpty()) json.put("requiredLabels", requiredLabels);
+        if (lostThreshold != null) json.put("state", derivedState(lostThreshold, now));
+        if (description != null) json.put("description", description);
+        return json;
     }
 }

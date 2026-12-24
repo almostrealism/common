@@ -85,7 +85,7 @@ public class JobCustodyTest extends TestSuiteBase {
 	 * @return the status
 	 */
 	public static NodeStatusReport linuxWorker(boolean free, Set<String> jobs) {
-		return new NodeStatusReport(!free, LINUX, free ? 1 : 0, 1, jobs);
+		return new NodeStatusReport(!free, LINUX, free ? 1 : 0, 1, jobs, null);
 	}
 
 	/**
@@ -152,7 +152,7 @@ public class JobCustodyTest extends TestSuiteBase {
 		NodeGroup group = newGroup();
 		try {
 			connectPeer(group, 1001, new NodeStatusReport(true, Map.of("platform", "macos"),
-					0, 1, Set.of()));
+					0, 1, Set.of(), null));
 			group.addJob(new LabeledTestJob("job-linux", LINUX));
 
 			JobCustody custody = JobCustody.of(group, "job-linux", LINUX, Instant.now());

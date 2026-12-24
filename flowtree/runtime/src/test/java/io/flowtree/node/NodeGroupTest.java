@@ -117,6 +117,36 @@ public class NodeGroupTest extends OfflineNodeTestBase {
 		}
 	}
 
+	/**
+	 * Withdrawing a task removes it from the group's own queue and from the relay node's queue
+	 * through each node's {@link Node#withdraw(String)}, and reports whether any queue held it:
+	 * a task no queue holds, a task already withdrawn, and a {@code null} id all report
+	 * {@code false} and leave every other job queued.
+	 */
+	@Test(timeout = 20000)
+	public void withdrawReportsWhetherAnyQueueHeldTheTask() {
+		NodeGroup group = new NodeGroup(groupProperties(1), null);
+		try {
+			group.addJob(new LabeledTestJob("withdrawn-queued"));
+			group.getRelayNode().addJob(new LabeledTestJob("withdrawn-relayed"));
+			group.getRelayNode().addJob(new LabeledTestJob("kept-relayed"));
+
+			Assert.assertTrue("the group's queue held it", group.withdraw("withdrawn-queued"));
+			Assert.assertTrue("the relay node's queue held it", group.withdraw("withdrawn-relayed"));
+			Assert.assertFalse("nothing holds it any more", group.withdraw("withdrawn-relayed"));
+			Assert.assertFalse("no queue ever held it", group.withdraw("never-queued"));
+			Assert.assertFalse("a null id matches nothing", group.withdraw(null));
+			Assert.assertFalse("the relay node no longer holds it",
+					group.getRelayNode().withdraw("withdrawn-relayed"));
+
+			Assert.assertFalse(group.holdsJob("withdrawn-queued"));
+			Assert.assertFalse(group.holdsJob("withdrawn-relayed"));
+			Assert.assertTrue("an unrelated job stays queued", group.holdsJob("kept-relayed"));
+		} finally {
+			group.stop();
+		}
+	}
+
 	/** The relay node advertises only its role and may never execute a job. */
 	@Test(timeout = 20000)
 	public void relayNodeCarriesRelayRole() {

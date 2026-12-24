@@ -435,8 +435,13 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * controller always knows which workers have a free slot and which jobs each holds. Called
 	 * every {@link #STATUS_INTERVAL_MILLIS} by the run loop and whenever one of the group's nodes
 	 * starts or finishes a job, so a slot that frees up is offered work at once.
+	 *
+	 * <p>Not synchronized on the group: it is called from a worker thread as its job starts, and
+	 * a write to a slow peer must not hold the group's monitor, which {@link #addServer},
+	 * {@link #removeServer} and the dispatch paths need. {@link #getServers()} is a snapshot, and
+	 * each {@link NodeProxy#writeObject} serializes the writes to its own stream.</p>
 	 */
-	public synchronized void publishStatus() {
+	public void publishStatus() {
 		this.statusPublishedAt = System.currentTimeMillis();
 		for (NodeProxy server : getServers()) {
 			if (server == null || !server.isConnected()) continue;

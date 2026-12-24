@@ -17,6 +17,7 @@
 package io.flowtree.controller;
 
 import io.flowtree.job.StartVerdict;
+import io.flowtree.jobs.JobCompletionEvent.Status;
 import io.flowtree.jobs.StartClaim;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -25,6 +26,9 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.Set;
 
 /**
  * The controller's decisions about a job that has not finished: whether a worker may start it,
@@ -43,10 +47,10 @@ import java.time.Instant;
 class JobStartDecisions implements ConsoleFeatures {
 
 	/** The statuses of a job that has been accepted and has not ended. */
-	static final String IN_FLIGHT = "('SUBMITTED', 'STARTED')";
+	static final Set<Status> IN_FLIGHT = Collections.unmodifiableSet(EnumSet.of(Status.SUBMITTED, Status.STARTED));
 
 	/** The status of a job that has been accepted and has not started. */
-	static final String PENDING = "('SUBMITTED')";
+	static final Set<Status> PENDING = Collections.unmodifiableSet(EnumSet.of(Status.SUBMITTED));
 
 	/** The connection to the backing database, owned by {@link JobStatsStore}. */
 	private final Connection connection;
@@ -67,17 +71,21 @@ class JobStartDecisions implements ConsoleFeatures {
 	 * @param jobId     the job identifier
 	 * @param at        the instant recorded as the completion time
 	 * @param reason    recorded as the job's error message
-	 * @param statuses  {@link #IN_FLIGHT} or {@link #PENDING}
+	 * @param statuses  the statuses from which the job may be cancelled, such as {@link #IN_FLIGHT}
+	 *                  or {@link #PENDING}
 	 * @return {@code true} when the job was moved
 	 */
-	boolean cancelIf(String jobId, Instant at, String reason, String statuses) {
-		if (jobId == null || at == null) return false;
+	boolean cancelIf(String jobId, Instant at, String reason, Set<Status> statuses) {
+		if (jobId == null || at == null || statuses.isEmpty()) return false;
 		String sql = "UPDATE job_timing SET status = 'CANCELLED', completed_at = ?, error_message = ? "
-			+ "WHERE job_id = ? AND completed_at IS NULL AND status IN " + statuses;
+			+ "WHERE job_id = ? AND completed_at IS NULL AND status IN ("
+			+ String.join(", ", Collections.nCopies(statuses.size(), "?")) + ")";
 		try (PreparedStatement ps = connection.prepareStatement(sql)) {
 			ps.setTimestamp(1, Timestamp.from(at));
 			ps.setString(2, JobStatsStore.truncate(reason, 2000));
 			ps.setString(3, jobId);
+			int index = 4;
+			for (Status status : statuses) ps.setString(index++, status.name());
 			return ps.executeUpdate() > 0;
 		} catch (SQLException e) {
 			warn("Failed to cancel job: " + e.getMessage());

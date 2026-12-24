@@ -126,22 +126,7 @@ public final class NodeStatusReport {
 	 *                is copied defensively and may be empty to mean "known to have no labels".
 	 */
 	public NodeStatusReport(Boolean busy, Map<String, String> labels) {
-		this(busy, labels, null, null, null);
-	}
-
-	/**
-	 * Constructs a full report.
-	 *
-	 * @param busy        the busy flag, or {@code null} when unknown
-	 * @param labels      the reported labels, or {@code null} when unknown
-	 * @param freeSlots   execution slots not running a job, or {@code null} when unknown
-	 * @param totalSlots  all execution slots, or {@code null} when unknown
-	 * @param heldJobs    task ids of every job the peer holds, queued or running, or
-	 *                    {@code null} when unknown; copied defensively
-	 */
-	public NodeStatusReport(Boolean busy, Map<String, String> labels, Integer freeSlots,
-							Integer totalSlots, Collection<String> heldJobs) {
-		this(busy, labels, freeSlots, totalSlots, heldJobs, null);
+		this(busy, labels, null, null, null, null);
 	}
 
 	/**
@@ -151,7 +136,8 @@ public final class NodeStatusReport {
 	 * @param labels        the reported labels, or {@code null} when unknown
 	 * @param freeSlots     execution slots not running a job, or {@code null} when unknown
 	 * @param totalSlots    all execution slots, or {@code null} when unknown
-	 * @param heldJobs      task ids of every job the peer holds, or {@code null} when unknown
+	 * @param heldJobs      task ids of every job the peer holds, queued or running, or
+	 *                      {@code null} when unknown; copied defensively
 	 * @param claimsStarts  {@code true} when the peer claims each start from the controller,
 	 *                      {@code null} when it did not say
 	 */

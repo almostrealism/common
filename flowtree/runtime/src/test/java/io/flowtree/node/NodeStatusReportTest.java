@@ -377,7 +377,7 @@ public class NodeStatusReportTest extends TestSuiteBase {
 		Map<String, String> labels = new LinkedHashMap<>();
 		labels.put("platform", "linux");
 		NodeStatusReport report = new NodeStatusReport(true, labels, 1, 3,
-				List.of("job-a", "job-b"));
+				List.of("job-a", "job-b"), null);
 
 		String fields = report.encode();
 		Assert.assertEquals("busy:true;labels:platform=linux;slots:1/3;jobs:job-a,job-b", fields);
@@ -405,7 +405,7 @@ public class NodeStatusReportTest extends TestSuiteBase {
 				NodeStatusReport.parse("busy:false").heldJobs());
 
 		String unencodable = new NodeStatusReport(false, null, 1, 1,
-				List.of("ok", "bad,id")).encode();
+				List.of("ok", "bad,id"), null).encode();
 		Assert.assertFalse("an unencodable id withholds the list", unencodable.contains("jobs:"));
 
 		NodeStatusReport garbled = NodeStatusReport.parse("busy:true;slots:x/2");
@@ -422,11 +422,11 @@ public class NodeStatusReportTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void startableSlotsPrefersFreeSlotsOverBusyFlag() {
 		Assert.assertEquals(Integer.valueOf(2),
-				new NodeStatusReport(true, null, 2, 4, List.of()).startableSlots());
+				new NodeStatusReport(true, null, 2, 4, List.of(), null).startableSlots());
 		Assert.assertEquals(Integer.valueOf(0),
-				new NodeStatusReport(false, null, 0, 4, List.of()).startableSlots());
+				new NodeStatusReport(false, null, 0, 4, List.of(), null).startableSlots());
 		Assert.assertEquals(Boolean.FALSE,
-				new NodeStatusReport(false, null, 0, 4, List.of()).hasFreeSlot());
+				new NodeStatusReport(false, null, 0, 4, List.of(), null).hasFreeSlot());
 
 		Assert.assertEquals("an idle peer without slots can start one job",
 				Integer.valueOf(1), NodeStatusReport.parse("busy:false").startableSlots());
@@ -440,7 +440,7 @@ public class NodeStatusReportTest extends TestSuiteBase {
 	/** The JSON rendering carries the slots and held jobs, as null when unknown. */
 	@Test(timeout = 10000)
 	public void toJsonRendersSlotsAndHeldJobs() {
-		ObjectNode known = new NodeStatusReport(false, null, 0, 2, List.of("j1")).toJson();
+		ObjectNode known = new NodeStatusReport(false, null, 0, 2, List.of("j1"), null).toJson();
 		Assert.assertEquals(0, known.get("freeSlots").asInt());
 		Assert.assertEquals(2, known.get("slots").asInt());
 		Assert.assertEquals("j1", known.get("heldJobs").get(0).asText());
