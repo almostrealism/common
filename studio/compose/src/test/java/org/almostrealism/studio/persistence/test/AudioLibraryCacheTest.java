@@ -683,8 +683,8 @@ public class AudioLibraryCacheTest extends TestSuiteBase {
 		Assert.assertFalse("not stale under its own model",
 				library.isPrototypeIndexStale());
 
-		PrototypeIndexData roundTrip = AudioLibraryPersistence.decodePrototypeIndex(
-				AudioLibraryPersistence.encodePrototypeIndex(index));
+		PrototypeIndexData roundTrip = ProtobufWaveDetailsStore.decodePrototypeIndex(
+				ProtobufWaveDetailsStore.encodePrototypeIndex(index));
 		Assert.assertEquals("the model identifier survives persistence",
 				"model-a", roundTrip.modelIdentifier());
 		library.setPrototypeIndex(roundTrip);

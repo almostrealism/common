@@ -77,7 +77,7 @@ public abstract class BatchedSssTestBase extends TestSuiteBase
 
 	/**
 	 * The eight per-note layer envelope parameters for the given layer, in the order
-	 * {@code buildLayerEnvelopeCurve} declares them.
+	 * {@link BatchedEnvelopeCurveFactory#layer} declares them.
 	 *
 	 * @param layer the layer index
 	 * @return the parameter collections
@@ -91,7 +91,7 @@ public abstract class BatchedSssTestBase extends TestSuiteBase
 
 	/**
 	 * The five per-note ADSR parameters driving the filter cutoff envelope, in the
-	 * order {@code buildVolumeEnvelopeCurve} declares them.
+	 * order {@link BatchedEnvelopeCurveFactory#volume} declares them.
 	 *
 	 * @return the parameter collections
 	 */
@@ -103,7 +103,7 @@ public abstract class BatchedSssTestBase extends TestSuiteBase
 
 	/**
 	 * The five per-note ADSR parameters driving the volume envelope, in the order
-	 * {@code buildVolumeEnvelopeCurve} declares them.
+	 * {@link BatchedEnvelopeCurveFactory#volume} declares them.
 	 *
 	 * @return the parameter collections
 	 */

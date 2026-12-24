@@ -69,6 +69,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 	public void testFromScalarsMatchesMaterialized() {
 		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
 				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+		BatchedEnvelopeCurveFactory curves = new BatchedEnvelopeCurveFactory(N, TARGET_LENGTH, SAMPLE_RATE);
 		Random rng = new Random(23L);
 
 		PackedCollection[] sources = new PackedCollection[LAYERS];
@@ -82,21 +83,21 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 			sources[l] = batch;
 			ratios[l] = perNote(1.0 + 0.1 * l, 0.05);
 			layerEnvParams[l] = layerEnvelopeParameters(l);
-			layerCurves[l] = renderer.buildLayerEnvelopeCurve(
+			layerCurves[l] = curves.layer(
 					layerEnvParams[l][0], layerEnvParams[l][1], layerEnvParams[l][2], layerEnvParams[l][3],
-					layerEnvParams[l][4], layerEnvParams[l][5], layerEnvParams[l][6], layerEnvParams[l][7])
+					layerEnvParams[l][4], layerEnvParams[l][5], layerEnvParams[l][6], layerEnvParams[l][7], null)
 					.get().evaluate();
 		}
 
 		PackedCollection[] filterAdsr = filterAdsr();
 		PackedCollection[] volumeAdsr = volumeAdsr();
 
-		PackedCollection filterCutoffs = renderer.buildVolumeEnvelopeCurve(
-				filterAdsr[0], filterAdsr[1], filterAdsr[2], filterAdsr[3], filterAdsr[4])
+		PackedCollection filterCutoffs = curves.volume(
+				filterAdsr[0], filterAdsr[1], filterAdsr[2], filterAdsr[3], filterAdsr[4], null)
 				.multiply(c(MultiOrderFilterEnvelopeProcessor.filterPeak))
 				.get().evaluate();
-		PackedCollection volumeEnvelopes = renderer.buildVolumeEnvelopeCurve(
-				volumeAdsr[0], volumeAdsr[1], volumeAdsr[2], volumeAdsr[3], volumeAdsr[4])
+		PackedCollection volumeEnvelopes = curves.volume(
+				volumeAdsr[0], volumeAdsr[1], volumeAdsr[2], volumeAdsr[3], volumeAdsr[4], null)
 				.get().evaluate();
 
 		PackedCollection destOffsets = destinationOffsets();
@@ -323,7 +324,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 
 	/**
 	 * The volume-style ADSR gain documented on
-	 * {@link BatchedPatternRenderer#buildVolumeEnvelopeCurve}, in double precision.
+	 * {@link BatchedEnvelopeCurveFactory#volume}, in double precision.
 	 *
 	 * @param time   note-elapsed time in seconds
 	 * @param params (attack, decay, sustain, release, duration), each per note
@@ -345,7 +346,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 
 	/**
 	 * The three-segment layer gain documented on
-	 * {@link BatchedPatternRenderer#buildLayerEnvelopeCurve}, in double precision.
+	 * {@link BatchedEnvelopeCurveFactory#layer}, in double precision.
 	 *
 	 * @param time   note-elapsed time in seconds
 	 * @param params (mainDuration, f0, f1, f2, v0, v1, v2, v3), each per note

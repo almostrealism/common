@@ -198,7 +198,7 @@ public class WaveDetailsOutputLine implements OutputLine, CodeFeatures, ConsoleF
 			details.setSilent(silence[batch]);
 
 			// TODO  Do not store audio for silent batches?
-			data.add(AudioLibraryPersistence.encode(details, true));
+			data.add(ProtobufWaveDetailsStore.encode(details, true));
 		}
 
 		executor.submit(() -> data.forEach(consumer));

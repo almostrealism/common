@@ -26,8 +26,8 @@ import org.junit.Test;
 
 /**
  * Verifies the per-note sampling-offset overloads of
- * {@link BatchedPatternRenderer#buildVolumeEnvelopeCurve} and
- * {@link BatchedPatternRenderer#buildLayerEnvelopeCurve}: rendering a note over a
+ * {@link BatchedEnvelopeCurveFactory#volume} and
+ * {@link BatchedEnvelopeCurveFactory#layer}: rendering a note over a
  * single {@code 2W}-frame window must be reproduced exactly by two {@code W}-frame
  * renders at sampling offsets {@code 0} and {@code W} (the property that lets a
  * note's render be split seamlessly across consecutive a2 windows — the basis for
@@ -60,14 +60,14 @@ public class BatchedSamplingOffsetTest extends TestSuiteBase implements Temporal
 		PackedCollection release = pack(0.004);
 		PackedCollection duration = pack(0.015);
 
-		BatchedPatternRenderer full = new BatchedPatternRenderer(1, 4096, 2 * WINDOW, SAMPLE_RATE, 2);
-		BatchedPatternRenderer win = new BatchedPatternRenderer(1, 4096, WINDOW, SAMPLE_RATE, 2);
+		BatchedEnvelopeCurveFactory full = new BatchedEnvelopeCurveFactory(1, 2 * WINDOW, SAMPLE_RATE);
+		BatchedEnvelopeCurveFactory win = new BatchedEnvelopeCurveFactory(1, WINDOW, SAMPLE_RATE);
 
-		PackedCollection reference = full.buildVolumeEnvelopeCurve(
-				attack, decay, sustain, release, duration).get().evaluate();
-		PackedCollection window0 = win.buildVolumeEnvelopeCurve(
+		PackedCollection reference = full.volume(
+				attack, decay, sustain, release, duration, null).get().evaluate();
+		PackedCollection window0 = win.volume(
 				attack, decay, sustain, release, duration, pack(0)).get().evaluate();
-		PackedCollection window1 = win.buildVolumeEnvelopeCurve(
+		PackedCollection window1 = win.volume(
 				attack, decay, sustain, release, duration, pack(WINDOW)).get().evaluate();
 
 		assertSplitMatches("volume envelope", reference, window0, window1);
@@ -90,14 +90,14 @@ public class BatchedSamplingOffsetTest extends TestSuiteBase implements Temporal
 		PackedCollection v2 = pack(0.5);
 		PackedCollection v3 = pack(0.0);
 
-		BatchedPatternRenderer full = new BatchedPatternRenderer(1, 4096, 2 * WINDOW, SAMPLE_RATE, 2);
-		BatchedPatternRenderer win = new BatchedPatternRenderer(1, 4096, WINDOW, SAMPLE_RATE, 2);
+		BatchedEnvelopeCurveFactory full = new BatchedEnvelopeCurveFactory(1, 2 * WINDOW, SAMPLE_RATE);
+		BatchedEnvelopeCurveFactory win = new BatchedEnvelopeCurveFactory(1, WINDOW, SAMPLE_RATE);
 
-		PackedCollection reference = full.buildLayerEnvelopeCurve(
-				md, f0, f1, f2, v0, v1, v2, v3).get().evaluate();
-		PackedCollection window0 = win.buildLayerEnvelopeCurve(
+		PackedCollection reference = full.layer(
+				md, f0, f1, f2, v0, v1, v2, v3, null).get().evaluate();
+		PackedCollection window0 = win.layer(
 				md, f0, f1, f2, v0, v1, v2, v3, pack(0)).get().evaluate();
-		PackedCollection window1 = win.buildLayerEnvelopeCurve(
+		PackedCollection window1 = win.layer(
 				md, f0, f1, f2, v0, v1, v2, v3, pack(WINDOW)).get().evaluate();
 
 		assertSplitMatches("layer envelope", reference, window0, window1);

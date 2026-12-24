@@ -56,6 +56,7 @@ public class BatchedSssPlaybackTest extends BatchedSssTestBase {
 	public void testFullSssPlaybackChain() {
 		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
 				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+		BatchedEnvelopeCurveFactory curves = new BatchedEnvelopeCurveFactory(N, TARGET_LENGTH, SAMPLE_RATE);
 		Random rng = new Random(11L);
 
 		// ── Per-layer sources, ratios, and per-layer envelope curves. ──
@@ -75,21 +76,21 @@ public class BatchedSssPlaybackTest extends BatchedSssTestBase {
 
 			sources[l] = batch;
 			PackedCollection[] env = layerEnvelopeParameters(l);
-			layerCurves[l] = renderer.buildLayerEnvelopeCurve(
-					env[0], env[1], env[2], env[3], env[4], env[5], env[6], env[7])
+			layerCurves[l] = curves.layer(
+					env[0], env[1], env[2], env[3], env[4], env[5], env[6], env[7], null)
 					.get().evaluate();
 		}
 
 		// ── Filter cutoff curve = ADSR shape scaled to filterPeak (Hz). ──
 		PackedCollection[] filterAdsr = filterAdsr();
-		PackedCollection filterCutoffs = renderer.buildVolumeEnvelopeCurve(
-				filterAdsr[0], filterAdsr[1], filterAdsr[2], filterAdsr[3], filterAdsr[4])
+		PackedCollection filterCutoffs = curves.volume(
+				filterAdsr[0], filterAdsr[1], filterAdsr[2], filterAdsr[3], filterAdsr[4], null)
 				.multiply(c(MultiOrderFilterEnvelopeProcessor.filterPeak))
 				.get().evaluate();
 		// ── Volume envelope. ──
 		PackedCollection[] volumeAdsr = volumeAdsr();
-		PackedCollection volumeEnvelopes = renderer.buildVolumeEnvelopeCurve(
-				volumeAdsr[0], volumeAdsr[1], volumeAdsr[2], volumeAdsr[3], volumeAdsr[4])
+		PackedCollection volumeEnvelopes = curves.volume(
+				volumeAdsr[0], volumeAdsr[1], volumeAdsr[2], volumeAdsr[3], volumeAdsr[4], null)
 				.get().evaluate();
 
 		// ── Per-note destination offsets (one starts mid-window). ──

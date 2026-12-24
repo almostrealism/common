@@ -602,7 +602,12 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 		int layers = BatchedNoteInputs.LAYERS;
 		int startFrame = windowStart;
 		int targetLength = windowWidth;
-		int required = requiredSourceLength(notes, count, layers, startFrame, targetLength);
+		// The source row length is the most raw frames any note reads this window (see
+		// RenderedNoteAudio.sourceReadLength), at least one past the window width.
+		int required = targetLength + 1;
+		for (RenderedNoteAudio note : notes) {
+			required = Math.max(required, note.sourceReadLength(startFrame, targetLength));
+		}
 		int sourceLength = sourceBucketFor(required);
 		boundSourceFrames.addAndGet((long) bucketN * sourceLength * layers);
 		requiredSourceFrames.addAndGet((long) count * required * layers);
@@ -658,7 +663,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			for (int row = 0; row < count; row++) {
 				BatchedNoteInputs in = notes.get(row).getBatchedInputs();
 				int noteStart = notes.get(row).getOffset();
-				int samplingOffset = Math.max(0, startFrame - noteStart);
+				int samplingOffset = notes.get(row).samplingOffset(startFrame);
 
 				for (int l = 0; l < layers; l++) {
 					int sourceStart = in.sourceStart(l, samplingOffset);
@@ -745,7 +750,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			for (int row = 0; row < count; row++) {
 				BatchedNoteInputs in = notes.get(row).getBatchedInputs();
 				int noteStart = notes.get(row).getOffset();
-				int samplingOffset = Math.max(0, startFrame - noteStart);
+				int samplingOffset = notes.get(row).samplingOffset(startFrame);
 
 				for (int l = 0; l < layers; l++) {
 					int sourceStart = in.sourceStart(l, samplingOffset);
@@ -778,40 +783,6 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 					destination, destBaseOffset, targetLength);
 			evalNanos.addAndGet(System.nanoTime() - evalStart);
 		});
-	}
-
-	/**
-	 * Computes the per-note source-row length one dispatch needs: the most raw-source
-	 * frames any note's resample reads this window. The kernel reads raw
-	 * source position {@code (samplingOffset + sampleIdx) * ratio}, and each row holds the
-	 * note's source only from {@link BatchedNoteInputs#sourceStart(int, int)} up to
-	 * {@link BatchedNoteInputs#sourceEnd(int, int, int)}, so the length follows from the
-	 * window width and the ratio, not from how far into the note the window lies. A row
-	 * that held the source from frame 0 grew with every window of a long note, and each
-	 * new length was another renderer shape with its own buffers and compiled kernels.
-	 * Reads past a note's actual raw length land in the cleared (zero) tail of the row.
-	 * The dispatch rounds the result up by {@link #sourceBucketFor(int)} so kernels are shared
-	 * across similar windows.
-	 *
-	 * @param notes        the notes being dispatched
-	 * @param count        the number of real (non-padded) notes
-	 * @param layers       the source layers per note
-	 * @param startFrame   the window's absolute start frame
-	 * @param targetLength the per-note row length (window width)
-	 * @return the most raw frames any note of the dispatch reads, before rounding
-	 */
-	private static int requiredSourceLength(List<RenderedNoteAudio> notes, int count, int layers,
-											int startFrame, int targetLength) {
-		int required = targetLength + 1;
-		for (int row = 0; row < count; row++) {
-			int samplingOffset = Math.max(0, startFrame - notes.get(row).getOffset());
-			BatchedNoteInputs in = notes.get(row).getBatchedInputs();
-			for (int l = 0; l < layers; l++) {
-				int read = in.sourceEnd(l, samplingOffset, targetLength) - in.sourceStart(l, samplingOffset);
-				required = Math.max(required, read);
-			}
-		}
-		return required;
 	}
 
 

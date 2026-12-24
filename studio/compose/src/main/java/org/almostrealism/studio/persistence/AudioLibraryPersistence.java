@@ -17,23 +17,11 @@
 package org.almostrealism.studio.persistence;
 
 import com.google.protobuf.MessageLite;
-import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
-import org.almostrealism.audio.data.InstrumentClassification;
-import org.almostrealism.audio.data.OverridableValue;
-import org.almostrealism.audio.data.SampleOrigin;
-import org.almostrealism.audio.data.Tempo;
-import org.almostrealism.audio.data.ValueOption;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
-import org.almostrealism.audio.data.TagModelVersion;
-import org.almostrealism.audio.data.WaveFeatures;
-import org.almostrealism.audio.data.WaveTags;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
-import org.almostrealism.audio.tone.MusicalKey;
-import org.almostrealism.audio.tone.PitchSystem;
-import org.almostrealism.audio.tone.ScaleShape;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.persist.assets.CollectionEncoder;
@@ -141,9 +129,6 @@ public class AudioLibraryPersistence {
 	/** Rate window in milliseconds for loadSingleDetail call tracking. */
 	static final long SINGLE_DETAIL_RATE_WINDOW_MS = 60_000;
 
-	/** The none choice of a user slot; carries nothing. */
-	private static final Audio.NoValue NO_VALUE = Audio.NoValue.getDefaultInstance();
-
 	/**
 	 * Timestamps of recent {@link #loadSingleDetail} calls, used to detect
 	 * runaway loops that should be using a {@link org.almostrealism.audio.data.WaveDetailsStore} instead.
@@ -188,7 +173,7 @@ public class AudioLibraryPersistence {
 		}
 
 		try (FileOutputStream out = new FileOutputStream(f)) {
-			encode(details, false).writeTo(out);
+			ProtobufWaveDetailsStore.encode(details, false).writeTo(out);
 		}
 	}
 
@@ -211,7 +196,7 @@ public class AudioLibraryPersistence {
 		WaveDetails details;
 
 		try (FileInputStream in = new FileInputStream(source)) {
-			details = decode(Audio.WaveDetailData.newBuilder().mergeFrom(in).build());
+			details = ProtobufWaveDetailsStore.decode(Audio.WaveDetailData.newBuilder().mergeFrom(in).build());
 		}
 
 		details.releaseData();
@@ -274,7 +259,7 @@ public class AudioLibraryPersistence {
 		List<WaveDetails> details = library.allDetails().toList();
 		PrototypeIndexData prototypeIndex = library.getPrototypeIndex();
 		Consumer<Audio.AudioLibraryData.Builder> lastBatch = data -> {
-			if (prototypeIndex != null) data.setPrototypeIndex(encodePrototypeIndex(prototypeIndex));
+			if (prototypeIndex != null) data.setPrototypeIndex(ProtobufWaveDetailsStore.encodePrototypeIndex(prototypeIndex));
 		};
 
 		if (details.isEmpty() && prototypeIndex != null) {
@@ -284,7 +269,7 @@ public class AudioLibraryPersistence {
 			return;
 		}
 
-		writeBatches("entries", details.stream().map(d -> encode(d, includeAudio)).iterator(),
+		writeBatches("entries", details.stream().map(d -> ProtobufWaveDetailsStore.encode(d, includeAudio)).iterator(),
 				(data, d) -> data.putInfo(d.getIdentifier(), d), lastBatch, out);
 	}
 
@@ -442,7 +427,7 @@ public class AudioLibraryPersistence {
 			Audio.AudioLibraryData data = Audio.AudioLibraryData.newBuilder().mergeFrom(input).build();
 
 			for (Audio.WaveDetailData d : data.getInfoMap().values()) {
-				WaveDetails details = decode(d, includeSimilarities);
+				WaveDetails details = ProtobufWaveDetailsStore.decode(d, includeSimilarities);
 
 				if (details.getIdentifier() == null) {
 					Console.root().features(AudioLibraryPersistence.class)
@@ -454,7 +439,7 @@ public class AudioLibraryPersistence {
 			}
 
 			if (data.hasPrototypeIndex()) {
-				library.setPrototypeIndex(decodePrototypeIndex(data.getPrototypeIndex()));
+				library.setPrototypeIndex(ProtobufWaveDetailsStore.decodePrototypeIndex(data.getPrototypeIndex()));
 			}
 
 			input = in.get();
@@ -716,7 +701,7 @@ public class AudioLibraryPersistence {
 				Audio.AudioLibraryData data = Audio.AudioLibraryData.newBuilder().mergeFrom(input).build();
 				Audio.WaveDetailData d = data.getInfoMap().get(identifier);
 				if (d != null) {
-					return decode(d);
+					return ProtobufWaveDetailsStore.decode(d);
 				}
 			} finally {
 				input.close();
@@ -775,423 +760,6 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
-	 * Encodes a {@link WaveDetails} to its protobuf representation, optionally embedding raw audio.
-	 *
-	 * @param details      the wave details to encode
-	 * @param includeAudio if {@code true}, raw PCM audio is embedded using FP32 precision
-	 * @return the serialized protobuf message
-	 */
-	public static Audio.WaveDetailData encode(WaveDetails details, boolean includeAudio) {
-		return encode(details, includeAudio ? Precision.FP32 : null);
-	}
-
-	/**
-	 * Encodes a {@link WaveDetails} into a protobuf {@link Audio.WaveDetailData},
-	 * including raw audio data only when {@code audioPrecision} is non-null.
-	 *
-	 * @param details        the wave details to encode
-	 * @param audioPrecision the numeric precision for audio data, or {@code null} to omit audio
-	 * @return the protobuf-encoded wave detail data
-	 */
-	public static Audio.WaveDetailData encode(WaveDetails details, Precision audioPrecision) {
-		Audio.WaveDetailData.Builder data = Audio.WaveDetailData.newBuilder()
-				.setSampleRate(details.getSampleRate())
-				.setChannelCount(details.getChannelCount())
-				.setFrameCount(details.getFrameCount())
-				.setSilent(details.isSilent())
-				.setPersistent(details.isPersistent())
-				.setFreqSampleRate(details.getFreqSampleRate())
-				.setFreqBinCount(details.getFreqBinCount())
-				.setFreqChannelCount(details.getFreqChannelCount())
-				.setFreqFrameCount(details.getFreqFrameCount())
-				.setFreqLayoutVersion(details.getFreqLayoutVersion())
-				.setFreqData(CollectionEncoder.encode(details.getFreqData(), Precision.FP32))
-				.setFeatureSampleRate(details.getLegacyFeatureSampleRate())
-				.setFeatureBinCount(details.getLegacyFeatureBinCount())
-				.setFeatureChannelCount(details.getLegacyFeatureChannelCount())
-				.setFeatureFrameCount(details.getLegacyFeatureFrameCount())
-				.setFeatureData(CollectionEncoder.encode(details.getLegacyFeatureData(), Precision.FP32))
-				.putAllSimilarities(details.getLegacySimilarities());
-		for (String modelId : details.getFeatureModelIdentifiers()) {
-			data.addFeatureSets(encodeFeatureSet(details.getFeatures(modelId)));
-		}
-		for (TagModelVersion key : details.getTagModelVersions()) {
-			data.addTagSets(encodeTagSet(details.getTags(key)));
-		}
-		if (details.getIdentifier() != null) data.setIdentifier(details.getIdentifier());
-		if (details.getRank() != null) data.setRank(details.getRank());
-		if (!details.getInstrumentValue().isEmpty()) data.setInstrument(encodeInstrument(details.getInstrumentValue()));
-		if (hasEstimate(details.getKeyValue(), details.getKeyCorrectionRevision())) {
-			data.setKey(encodeKey(details.getKeyValue(), details.getKeyCorrectionRevision()));
-		}
-		if (hasEstimate(details.getTempoValue(), details.getTempoCorrectionRevision())) {
-			data.setTempo(encodeTempo(details.getTempoValue(), details.getTempoCorrectionRevision()));
-		}
-		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
-		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
-		data.setHistory(details.getHistory());
-		for (SampleOrigin origin : details.getOrigins().all()) {
-			data.addOrigins(encodeOrigin(origin));
-		}
-		if (audioPrecision != null) {
-			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
-		}
-
-		return data.build();
-	}
-
-	/**
-	 * Encodes a single {@link WaveFeatures} into a protobuf {@link Audio.FeatureSet}.
-	 *
-	 * @param features the feature set to encode
-	 * @return the encoded FeatureSet
-	 */
-	private static Audio.FeatureSet encodeFeatureSet(WaveFeatures features) {
-		return Audio.FeatureSet.newBuilder()
-				.setModelIdentifier(features.getModelIdentifier())
-				.setFeatureSampleRate(features.getFeatureSampleRate())
-				.setFeatureChannelCount(features.getFeatureChannelCount())
-				.setFeatureBinCount(features.getFeatureBinCount())
-				.setFeatureFrameCount(features.getFeatureFrameCount())
-				.setFeatureData(CollectionEncoder.encode(features.getFeatureData(), Precision.FP32))
-				.putAllSimilarities(features.getSimilarities())
-				.build();
-	}
-
-	/**
-	 * Encodes a single {@link WaveTags} into a protobuf {@link Audio.TagSet}.
-	 *
-	 * @param tags the tag set to encode
-	 * @return the encoded TagSet
-	 */
-	private static Audio.TagSet encodeTagSet(WaveTags tags) {
-		return Audio.TagSet.newBuilder()
-				.setModelIdentifier(tags.getModelIdentifier())
-				.setVocabularyVersion(tags.getVocabularyVersion())
-				.putAllTags(tags.getTags())
-				.build();
-	}
-
-	/**
-	 * Decodes a protobuf {@link Audio.TagSet} into a {@link WaveTags}.
-	 *
-	 * @param tagSet the protobuf tag set to decode
-	 * @return the decoded tag set
-	 */
-	private static WaveTags decodeTagSet(Audio.TagSet tagSet) {
-		return new WaveTags(new TagModelVersion(tagSet.getModelIdentifier(),
-				tagSet.getVocabularyVersion()), tagSet.getTagsMap());
-	}
-
-	/**
-	 * Decodes a protobuf {@link Audio.WaveDetailData} into a {@link WaveDetails},
-	 * including all similarity data.
-	 *
-	 * @param data the protobuf data to decode
-	 * @return the decoded {@link WaveDetails}
-	 */
-	public static WaveDetails decode(Audio.WaveDetailData data) {
-		return decode(data, true);
-	}
-
-	/**
-	 * Decodes a protobuf {@link Audio.WaveDetailData} into a {@link WaveDetails}.
-	 *
-	 * @param data                the protobuf data to decode
-	 * @param includeSimilarities whether to populate the similarity map; when false,
-	 *                            the map is left empty to avoid N² memory growth
-	 * @return the decoded WaveDetails
-	 */
-	public static WaveDetails decode(Audio.WaveDetailData data, boolean includeSimilarities) {
-		WaveDetails details = new WaveDetails(data.getIdentifier().isBlank() ? null : data.getIdentifier());
-		details.setSampleRate(data.getSampleRate());
-		details.setChannelCount(data.getChannelCount());
-		details.setFrameCount(data.getFrameCount());
-		details.setSilent(data.getSilent());
-		details.setPersistent(data.getPersistent());
-		details.setFreqSampleRate(data.getFreqSampleRate());
-		details.setFreqBinCount(data.getFreqBinCount());
-		details.setFreqChannelCount(data.getFreqChannelCount());
-		details.setFreqFrameCount(data.getFreqFrameCount());
-		details.setFreqLayoutVersion(data.getFreqLayoutVersion());
-		details.setFreqData(CollectionEncoder.decode(data.getFreqData()));
-		details.setFeatureSampleRate(data.getFeatureSampleRate());
-		details.setFeatureBinCount(data.getFeatureBinCount());
-		details.setFeatureChannelCount(data.getFeatureChannelCount());
-		details.setFeatureFrameCount(data.getFeatureFrameCount());
-		if (data.hasFeatureData()) details.setFeatureData(CollectionEncoder.decode(data.getFeatureData()));
-		if (includeSimilarities) details.getLegacySimilarities().putAll(data.getSimilaritiesMap());
-		for (Audio.FeatureSet featureSet : data.getFeatureSetsList()) {
-			details.putFeatures(decodeFeatureSet(featureSet, includeSimilarities));
-		}
-		for (Audio.TagSet tagSet : data.getTagSetsList()) {
-			details.putTags(decodeTagSet(tagSet));
-		}
-		if (data.hasRank()) details.setRank(data.getRank());
-		if (data.hasInstrument()) {
-			Audio.InstrumentEstimate instrument = data.getInstrument();
-			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
-			details.setInstrumentCorrection(correction(
-					instrument.hasUser() ? decodeInstrument(instrument.getUser()) : null, instrument.hasNone()));
-		}
-		if (data.hasKey()) {
-			Audio.KeyEstimate key = data.getKey();
-			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
-			details.setKeyCorrection(correction(key.hasUser() ? decodeKey(key.getUser()) : null, key.hasNone()));
-			// After the correction, whose setter advances the revision
-			details.setKeyCorrectionRevision(key.getCorrectionRevision());
-		}
-		if (data.hasTempo()) {
-			Audio.TempoEstimate tempo = data.getTempo();
-			if (tempo.hasComputed() && !tempo.getComputed().hasNone()) {
-				details.setComputedTempo(decodeTempo(tempo.getComputed()));
-			}
-			boolean userTempo = tempo.hasUser() && !tempo.getUser().hasNone();
-			details.setTempoCorrection(correction(userTempo ? decodeTempo(tempo.getUser()) : null,
-					tempo.hasUser() && tempo.getUser().hasNone()));
-			// After the correction, whose setter advances the revision
-			details.setTempoCorrectionRevision(tempo.getCorrectionRevision());
-		}
-		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
-		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
-		details.setHistory(data.getHistory());
-		for (Audio.SampleOrigin origin : data.getOriginsList()) {
-			details.getOrigins().add(decodeOrigin(origin));
-		}
-		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
-		return details;
-	}
-
-	/**
-	 * Encodes the populated slots of an instrument/type classification.
-	 *
-	 * @param value the computed and user slots; at least one is populated
-	 * @return the encoded estimate, carrying only the populated slots; a none
-	 *         correction is the {@code none} choice of the {@code correction} oneof
-	 */
-	private static Audio.InstrumentEstimate encodeInstrument(OverridableValue<InstrumentClassification> value) {
-		Audio.InstrumentEstimate.Builder out = Audio.InstrumentEstimate.newBuilder();
-		if (value.computed() != null) out.setComputed(encodeInstrument(value.computed()));
-		if (value.override() != null) out.setUser(encodeInstrument(value.override()));
-		if (value.isOverrideNone()) out.setNone(NO_VALUE);
-		return out.build();
-	}
-
-	/**
-	 * Encodes one instrument/type label, omitting the unset confidence and classifier.
-	 *
-	 * @param classification the classification to encode
-	 * @return the encoded classification
-	 */
-	private static Audio.InstrumentClassification encodeInstrument(InstrumentClassification classification) {
-		Audio.InstrumentClassification.Builder out = Audio.InstrumentClassification.newBuilder()
-				.setLabel(classification.label());
-		if (classification.confidence() != null) out.setConfidence(classification.confidence());
-		if (classification.classifierIdentifier() != null) {
-			out.setClassifierIdentifier(classification.classifierIdentifier());
-		}
-		return out.build();
-	}
-
-	/**
-	 * Decodes one instrument/type label; absent optional fields decode to {@code null}.
-	 *
-	 * @param data the protobuf classification
-	 * @return the decoded classification
-	 */
-	private static InstrumentClassification decodeInstrument(Audio.InstrumentClassification data) {
-		return new InstrumentClassification(data.getLabel(),
-				data.hasConfidence() ? data.getConfidence() : null,
-				data.hasClassifierIdentifier() ? data.getClassifierIdentifier() : null);
-	}
-
-	/**
-	 * Encodes the populated slots of a musical key and its correction revision.
-	 *
-	 * @param value    the computed and user slots
-	 * @param revision the {@link WaveDetails#getKeyCorrectionRevision() correction revision}
-	 * @return the encoded estimate, carrying only the populated slots; a none
-	 *         correction is the {@code none} choice of the {@code correction} oneof
-	 */
-	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value, int revision) {
-		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder().setCorrectionRevision(revision);
-		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
-		if (value.override() != null) out.setUser(encodeKey(value.override()));
-		if (value.isOverrideNone()) out.setNone(NO_VALUE);
-		return out.build();
-	}
-
-	/**
-	 * Encodes one musical key: its pitch system (as the stable proto number), its
-	 * tonic pitch class, its scale shape (interval pattern plus advisory name) and
-	 * confidence. The pitch-class-to-frequency mapping is not written — it is
-	 * reconstructed on demand from the system's {@code KeyboardTuning}.
-	 *
-	 * @param key the key to encode
-	 * @return the encoded key
-	 */
-	private static Audio.MusicalKey encodeKey(MusicalKey key) {
-		Audio.MusicalKey.Builder out = Audio.MusicalKey.newBuilder()
-				.setSystemValue(key.system().protoNumber())
-				.setTonic(key.tonicClass());
-
-		ScaleShape shape = key.scaleShape();
-		if (shape != null) {
-			Audio.ScaleReference.Builder scale = Audio.ScaleReference.newBuilder();
-			for (int interval : shape.intervals()) scale.addIntervals(interval);
-			if (shape.name() != null) scale.setName(shape.name());
-			out.setScale(scale);
-		}
-
-		if (key.confidence() != null) out.setConfidence(key.confidence());
-		return out.build();
-	}
-
-	/**
-	 * Decodes one musical key, resolving the pitch system through the
-	 * {@link PitchSystem} registry. A key whose system is unspecified or unknown
-	 * to this build, or whose tonic falls outside that system's period, decodes to
-	 * {@code null} ("no key") rather than to a guessed value. This is a deliberate
-	 * semantic change from the narrow representation, which decoded such data to a
-	 * non-null key carrying {@code UNKNOWN} sentinels; the general model has no
-	 * sentinel, so an unreadable key is modelled as the absence of a key.
-	 *
-	 * @param data the protobuf key
-	 * @return the decoded key, or {@code null} when no key can be read
-	 */
-	private static MusicalKey decodeKey(Audio.MusicalKey data) {
-		PitchSystem<?> system = PitchSystem.forNumber(data.getSystemValue());
-		if (system == null) return null;
-
-		int tonic = data.getTonic();
-		if (tonic < 0 || tonic >= system.period()) return null;
-
-		ScaleShape shape = null;
-		if (data.hasScale()) {
-			Audio.ScaleReference scale = data.getScale();
-			int[] intervals = new int[scale.getIntervalsCount()];
-			for (int i = 0; i < intervals.length; i++) intervals[i] = scale.getIntervals(i);
-			shape = new ScaleShape(intervals, scale.hasName() ? scale.getName() : null);
-		}
-
-		return new MusicalKey(system, tonic, shape, data.hasConfidence() ? data.getConfidence() : null);
-	}
-
-	/**
-	 * Encodes the populated slots of a tempo and its correction revision.
-	 *
-	 * @param value    the computed and user slots
-	 * @param revision the {@link WaveDetails#getTempoCorrectionRevision() correction revision}
-	 * @return the encoded estimate, carrying only the populated slots; a none
-	 *         correction is a user {@code TempoValue} whose measure is {@code none}
-	 */
-	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value, int revision) {
-		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder().setCorrectionRevision(revision);
-		if (value.computed() != null) out.setComputed(encodeTempo(value.computed()));
-		if (value.override() != null) out.setUser(encodeTempo(value.override()));
-		if (value.isOverrideNone()) out.setUser(Audio.TempoValue.newBuilder().setNone(NO_VALUE));
-		return out.build();
-	}
-
-	/**
-	 * Encodes one tempo, omitting an unset confidence.
-	 *
-	 * @param tempo the tempo to encode
-	 * @return the encoded tempo
-	 */
-	private static Audio.TempoValue encodeTempo(Tempo tempo) {
-		Audio.TempoValue.Builder out = Audio.TempoValue.newBuilder().setBpm(tempo.bpm());
-		if (tempo.confidence() != null) out.setConfidence(tempo.confidence());
-		return out.build();
-	}
-
-	/**
-	 * Decodes one tempo; an absent confidence decodes to {@code null}.
-	 *
-	 * @param data the protobuf tempo
-	 * @return the decoded tempo
-	 */
-	private static Tempo decodeTempo(Audio.TempoValue data) {
-		return new Tempo(data.getBpm(), data.hasConfidence() ? data.getConfidence() : null);
-	}
-
-	/**
-	 * Returns whether an attribute's estimate message is written: when it holds a computed value
-	 * or a correction, or when its correction has changed at least once, so a removed correction
-	 * keeps its revision even with nothing else to write.
-	 *
-	 * @param value    the computed and user slots
-	 * @param revision the attribute's correction revision
-	 * @return whether the estimate is written
-	 */
-	private static boolean hasEstimate(OverridableValue<?> value, int revision) {
-		return !value.isEmpty() || revision != 0;
-	}
-
-	/**
-	 * Decodes the user slot of an instrument, key or tempo estimate: the decoded value, or none
-	 * when the slot says the person stated there is no value, or no correction at all.
-	 *
-	 * @param value the decoded user value, or {@code null} when there is none (or it could not
-	 *              be read, which is no correction rather than a guess)
-	 * @param none  whether the user slot holds none
-	 * @param <T>   the type of the attribute's value
-	 * @return the correction, or {@code null} when there is none
-	 */
-	private static <T> ValueOption<T> correction(T value, boolean none) {
-		if (value != null) return ValueOption.of(value);
-		return none ? ValueOption.none() : null;
-	}
-
-	/**
-	 * Encodes an origin verbatim, omitting only the components that are {@code null}.
-	 *
-	 * @param origin the origin to encode
-	 * @return the encoded origin
-	 */
-	static Audio.SampleOrigin encodeOrigin(SampleOrigin origin) {
-		Audio.SampleOrigin.Builder out = Audio.SampleOrigin.newBuilder();
-		if (origin.sourceName() != null) out.setSourceName(origin.sourceName());
-		if (origin.packName() != null) out.setPackName(origin.packName());
-		if (origin.sourceUrl() != null) out.setSourceUrl(origin.sourceUrl());
-		return out.build();
-	}
-
-	/**
-	 * Decodes an origin verbatim; absent components decode to {@code null}.
-	 *
-	 * @param data the protobuf origin
-	 * @return the decoded origin
-	 */
-	static SampleOrigin decodeOrigin(Audio.SampleOrigin data) {
-		return new SampleOrigin(
-				data.hasSourceName() ? data.getSourceName() : null,
-				data.hasPackName() ? data.getPackName() : null,
-				data.hasSourceUrl() ? data.getSourceUrl() : null);
-	}
-
-	/**
-	 * Decodes a protobuf {@link Audio.FeatureSet} into a {@link WaveFeatures}.
-	 *
-	 * @param featureSet          the protobuf feature set to decode
-	 * @param includeSimilarities whether to populate the similarity map
-	 * @return the decoded feature set
-	 */
-	private static WaveFeatures decodeFeatureSet(Audio.FeatureSet featureSet, boolean includeSimilarities) {
-		PackedCollection featureData = featureSet.hasFeatureData()
-				? CollectionEncoder.decode(featureSet.getFeatureData()) : null;
-		WaveFeatures features = new WaveFeatures(
-				featureSet.getModelIdentifier(),
-				featureSet.getFeatureSampleRate(),
-				featureSet.getFeatureChannelCount(),
-				featureSet.getFeatureBinCount(),
-				featureSet.getFeatureFrameCount(),
-				featureData);
-		if (includeSimilarities) features.getSimilarities().putAll(featureSet.getSimilaritiesMap());
-		return features;
-	}
-
-	/**
 	 * Writes a serialized {@link Audio.AudioLibraryData} to the next output stream
 	 * provided by the given supplier and closes the stream.
 	 */
@@ -1204,45 +772,6 @@ public class AudioLibraryPersistence {
 		} finally {
 			o.close();
 		}
-	}
-
-	/**
-	 * Encodes a {@link PrototypeIndexData} to its protobuf representation.
-	 */
-	public static Audio.PrototypeIndex encodePrototypeIndex(PrototypeIndexData index) {
-		Audio.PrototypeIndex.Builder builder = Audio.PrototypeIndex.newBuilder()
-				.setComputedAt(index.computedAt());
-
-		if (index.modelIdentifier() != null) builder.setModelIdentifier(index.modelIdentifier());
-		if (index.sampledIdentifierCount() > 0) builder.setSampledIdentifierCount(index.sampledIdentifierCount());
-
-		for (PrototypeIndexData.Community community : index.communities()) {
-			builder.addCommunities(Audio.PrototypeCommunity.newBuilder()
-					.setPrototypeIdentifier(community.prototypeIdentifier())
-					.setCentrality(community.centrality())
-					.addAllMemberIdentifiers(community.memberIdentifiers())
-					.build());
-		}
-
-		return builder.build();
-	}
-
-	/**
-	 * Decodes a protobuf {@code PrototypeIndex} to its in-memory representation.
-	 */
-	public static PrototypeIndexData decodePrototypeIndex(Audio.PrototypeIndex proto) {
-		List<PrototypeIndexData.Community> communities = proto.getCommunitiesList().stream()
-				.map(c -> new PrototypeIndexData.Community(
-						c.getPrototypeIdentifier(),
-						c.getCentrality(),
-						c.getMemberIdentifiersList()))
-				.toList();
-
-		String modelIdentifier = proto.getModelIdentifier().isBlank() ? null : proto.getModelIdentifier();
-		int sampledIdentifierCount = proto.hasSampledIdentifierCount()
-				? (int) proto.getSampledIdentifierCount() : 0;
-		return new PrototypeIndexData(proto.getComputedAt(), modelIdentifier,
-				sampledIdentifierCount, communities);
 	}
 
 	/**

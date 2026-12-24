@@ -21,6 +21,7 @@ import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.studio.discovery.PrototypeDiscovery;
 import org.almostrealism.studio.persistence.AudioLibraryPersistence;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.studio.persistence.LibraryDestination;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
@@ -187,7 +188,7 @@ public class PrototypeDiscoveryRunTest extends TestSuiteBase {
 		String prefix = new File(tempDir, "nofeatures").getAbsolutePath();
 		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
 		for (String id : List.of("empty-1", "empty-2")) {
-			data.putInfo(id, AudioLibraryPersistence.encode(withoutFeatures(id), false));
+			data.putInfo(id, ProtobufWaveDetailsStore.encode(withoutFeatures(id), false));
 		}
 		new LibraryDestination(prefix).save(data.build());
 
@@ -197,7 +198,7 @@ public class PrototypeDiscoveryRunTest extends TestSuiteBase {
 				2, persisted.get(0).getInfoCount());
 		for (Audio.WaveDetailData record : persisted.get(0).getInfoMap().values()) {
 			Assert.assertNull("persisted records should decode without feature data",
-					AudioLibraryPersistence.decode(record).getFeatureData());
+					ProtobufWaveDetailsStore.decode(record).getFeatureData());
 		}
 
 		new PrototypeDiscovery(prefix, null, 5, false).run();

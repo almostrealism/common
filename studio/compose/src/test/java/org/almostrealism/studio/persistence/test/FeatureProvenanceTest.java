@@ -23,7 +23,7 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.persist.assets.CollectionEncoder;
-import org.almostrealism.studio.persistence.AudioLibraryPersistence;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.studio.persistence.test.support.LogSpectrumFeatureProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
@@ -128,8 +128,8 @@ public class FeatureProvenanceTest extends TestSuiteBase {
 				legacy, details.getLegacyFeatureData());
 		Assert.assertEquals(5.0, details.getLegacyFeatureSampleRate(), 0);
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(
-				AudioLibraryPersistence.encode(details, false));
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(
+				ProtobufWaveDetailsStore.encode(details, false));
 
 		assertValuesEqual("legacy slot survives round-trip",
 				legacy, decoded.getLegacyFeatureData());
@@ -332,7 +332,7 @@ public class FeatureProvenanceTest extends TestSuiteBase {
 		details.putFeatures(featureSet("current-model", 2, 3,
 				pack(1, 2, 3, 4, 5, 6).reshape(shape(2, 3))));
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, false);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, false);
 
 		Assert.assertEquals("keyed feature sets are written additively",
 				1, encoded.getFeatureSetsCount());
@@ -355,7 +355,7 @@ public class FeatureProvenanceTest extends TestSuiteBase {
 		assertValuesEqual("old reader recovers the legacy features",
 				legacy, oldReader.getLegacyFeatureData());
 
-		Audio.WaveDetailData reEncoded = AudioLibraryPersistence.encode(oldReader, false);
+		Audio.WaveDetailData reEncoded = ProtobufWaveDetailsStore.encode(oldReader, false);
 		Assert.assertEquals("old-release rebuild drops the keyed feature sets",
 				0, reEncoded.getFeatureSetsCount());
 		Assert.assertEquals("old-release rebuild preserves legacy feature metadata",

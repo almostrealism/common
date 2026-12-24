@@ -21,7 +21,6 @@ import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.studio.persistence.AudioLibraryPersistence;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.studio.persistence.test.support.LogSpectrumFeatureProvider;
 import org.almostrealism.studio.persistence.test.support.SineWaveFiles;
@@ -225,8 +224,8 @@ public class FrequencyLayoutUpgradeTest extends TestSuiteBase {
 		details.setFreqChannelCount(2);
 		details.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(
-				AudioLibraryPersistence.encode(details, true), false);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(
+				ProtobufWaveDetailsStore.encode(details, true), false);
 		Assert.assertEquals(WaveDetails.FREQUENCY_LAYOUT_VERSION, decoded.getFreqLayoutVersion());
 		Assert.assertTrue(decoded.isFrequencyLayoutCurrent());
 	}

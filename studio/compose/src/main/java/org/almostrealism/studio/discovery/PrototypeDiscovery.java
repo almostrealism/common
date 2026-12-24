@@ -23,6 +23,7 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.studio.persistence.AudioLibraryPersistence;
 import org.almostrealism.studio.persistence.LibraryDestination;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.audio.similarity.AudioSimilarityGraph;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.audio.similarity.SimilarityNode;
@@ -176,7 +177,7 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 			List<Audio.AudioLibraryData> libraryDataList = destination.load();
 			for (Audio.AudioLibraryData libraryData : libraryDataList) {
 				for (Map.Entry<String, Audio.WaveDetailData> entry : libraryData.getInfoMap().entrySet()) {
-					WaveDetails details = AudioLibraryPersistence.decode(entry.getValue());
+					WaveDetails details = ProtobufWaveDetailsStore.decode(entry.getValue());
 					if (hasFeatures(details)) {
 						allDetails.add(details);
 					}

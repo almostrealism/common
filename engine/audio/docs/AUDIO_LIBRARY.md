@@ -447,8 +447,8 @@ message FeatureSet {
 
 `feature_sets` (field 21) is additive. The legacy fields 11 and 12–16 are left
 exactly where they are and are preserved verbatim on every round-trip;
-`AudioLibraryPersistence.encode`/`decode` is the single serialization point (also
-used by `ProtobufWaveDetailsStore`), encoding each `WaveFeatures` into a
+`ProtobufWaveDetailsStore.encode`/`decode` is the single serialization point (also
+used by the legacy `AudioLibraryPersistence` batch files), encoding each `WaveFeatures` into a
 `FeatureSet` while writing the legacy fields from the legacy slot unchanged.
 
 A previous release reads only fields 11 and 12–16; proto3 forward compatibility
@@ -470,7 +470,7 @@ harder consequence, however. The computed slots are recomputable, but a **user
 correction** and the **origins** are not: if an earlier release re-saves a record (for
 example after its own background analysis touches it), it drops those fields for good.
 This loss on a downgrade-and-resave is accepted; within a release that knows the fields,
-every write goes through `AudioLibraryPersistence.encode`, so nothing is lost.
+every write goes through `ProtobufWaveDetailsStore.encode`, so nothing is lost.
 `AudioLayerGroupPersistence.extractChannels` copies the message with `toBuilder()` and so
 carries the fields into a channel-subset copy unchanged.
 

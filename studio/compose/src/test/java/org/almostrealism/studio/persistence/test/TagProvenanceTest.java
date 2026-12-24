@@ -25,7 +25,6 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.data.WaveTags;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.studio.persistence.AudioLibraryPersistence;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.studio.persistence.test.support.LogSpectrumFeatureProvider;
 import org.almostrealism.util.TestSuiteBase;
@@ -185,7 +184,7 @@ public class TagProvenanceTest extends TestSuiteBase {
 
 	/**
 	 * Round-trip: tag sets under several keys survive
-	 * {@link AudioLibraryPersistence#encode} and {@link AudioLibraryPersistence#decode},
+	 * {@link ProtobufWaveDetailsStore#encode} and {@link ProtobufWaveDetailsStore#decode},
 	 * and a {@link ProtobufWaveDetailsStore} put/get across a store reopen,
 	 * without disturbing the feature sets beside them.
 	 */
@@ -193,19 +192,19 @@ public class TagProvenanceTest extends TestSuiteBase {
 	public void tagsSurviveRoundTrip() {
 		WaveDetails details = taggedItem("round-0");
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, false);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, false);
 		Assert.assertEquals("every tag set is written", 3, encoded.getTagSetsCount());
 		Assert.assertEquals("feature sets are unaffected", 1, encoded.getFeatureSetsCount());
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
 		assertSameTags("encode/decode", details, decoded);
 		Assert.assertNotNull("feature set survives beside tags", decoded.getFeatures(FEATURE_MODEL));
 
 		WaveDetails untagged = new WaveDetails("plain", SAMPLE_RATE);
 		untagged.setFreqData(new PackedCollection(1));
-		Audio.WaveDetailData plain = AudioLibraryPersistence.encode(untagged, false);
+		Audio.WaveDetailData plain = ProtobufWaveDetailsStore.encode(untagged, false);
 		Assert.assertEquals("an untagged item writes no tag sets", 0, plain.getTagSetsCount());
-		Assert.assertTrue(AudioLibraryPersistence.decode(plain).getTagModelVersions().isEmpty());
+		Assert.assertTrue(ProtobufWaveDetailsStore.decode(plain).getTagModelVersions().isEmpty());
 
 		File storeDir = tempDir.resolve("store-round").toFile();
 		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir);
@@ -239,7 +238,7 @@ public class TagProvenanceTest extends TestSuiteBase {
 		details.putTags(new WaveTags(legacy, Map.of("kick", 0.5)));
 
 		WaveDetails decoded =
-				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, false));
+				ProtobufWaveDetailsStore.decode(ProtobufWaveDetailsStore.encode(details, false));
 		Assert.assertEquals("the exact provenance survives decode",
 				Set.of(legacy), decoded.getTagModelVersions());
 		Assert.assertEquals(Map.of("kick", 0.5), decoded.getTags(legacy).getTags());

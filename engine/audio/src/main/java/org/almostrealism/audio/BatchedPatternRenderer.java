@@ -28,7 +28,6 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.StagedCollectionEvaluable;
-import org.almostrealism.collect.computations.AggregatedProducerComputation;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.time.TemporalFeatures;
 
@@ -67,6 +66,10 @@ import java.util.List;
  * via {@code cp()} so the compiled kernel can be reused across ticks with
  * different data via {@code setMem}.</p>
  *
+ * <p>This class owns the dispatches, their bound buffers and the window they write. The
+ * producers for each chain stage come from a {@link BatchedSignalChainFactory} of the same shape,
+ * and the envelope curves from its {@link BatchedEnvelopeCurveFactory}.</p>
+ *
  * <p>Resample algorithm is identical to
  * {@code PatternRenderingFloorBenchmark.buildResampleProducer} and
  * {@code buildBatchedResampleVolume}, lifted verbatim into production code.</p>
@@ -84,17 +87,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	/** Target samples per note (after resampling). */
 	private final int targetLength;
 
-	/** Audio sample rate in Hz. */
-	private final int sampleRate;
-
-	/** FIR filter order used by the filter envelope kernel. */
-	private final int filterOrder;
-
-	/** Half the filter order; used for per-row padding in the filter kernel. */
-	private final int padHalf;
-
-	/** Generates the batched ADSR envelope curves this renderer's chains apply. */
-	private final BatchedEnvelopeCurveFactory envelopeCurves;
+	/**
+	 * Builds the signal-chain stages (resample, layer merge, filter and volume envelopes,
+	 * accumulation) and, through it, the envelope curves this renderer's dispatches apply.
+	 */
+	private final BatchedSignalChainFactory chain;
 
 	/**
 	 * Constructs a renderer for batches of {@code n} notes.
@@ -110,10 +107,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		this.n = n;
 		this.sourceLength = sourceLength;
 		this.targetLength = targetLength;
-		this.sampleRate = sampleRate;
-		this.filterOrder = filterOrder;
-		this.padHalf = filterOrder / 2;
-		this.envelopeCurves = new BatchedEnvelopeCurveFactory(n, targetLength, sampleRate);
+		this.chain = new BatchedSignalChainFactory(n, sourceLength, targetLength, sampleRate, filterOrder);
 	}
 
 	/**
@@ -474,24 +468,24 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssDestOffsets = sssScalars.traverse(1).get(sssDestOffsetColumn());
 			sssSamplingOffsets = sssScalars.traverse(1).get(sssSamplingOffsetColumn());
 
-			int paddedTotal = n * (targetLength + 2 * padHalf);
+			int paddedTotal = n * chain.getPaddedRowLength();
 			sssPaddedAudio = new PackedCollection(paddedTotal);
 			sssPaddedCutoff = new PackedCollection(paddedTotal);
 			PackedCollection output = new PackedCollection(targetLength);
 			sssOutput = output;
 
-			CollectionProducer merged2D = mergedSss(sssSources.getLayers(), sssRatios,
-					envelopeCurves.layerEnvelopeCurves(sssLayerEnv, sssSamplingOffsets),
+			CollectionProducer merged2D = chain.merged(sssSources.getLayers(), sssRatios,
+					chain.getEnvelopeCurves().layerEnvelopeCurves(sssLayerEnv, sssSamplingOffsets),
 					sssSamplingOffsets, sssSourceOffsets);
-			CollectionProducer voiced2D = filterVolumePadded(cp(sssPaddedAudio), cp(sssPaddedCutoff),
-					envelopeCurves.volumeEnvelopeCurve(sssVolumeAdsr, sssSamplingOffsets));
-			CollectionProducer placed = scatterAddFlat(voiced2D.reshape(shape(n * targetLength)),
+			CollectionProducer voiced2D = chain.filterVolumePadded(cp(sssPaddedAudio), cp(sssPaddedCutoff),
+					chain.getEnvelopeCurves().volumeEnvelopeCurve(sssVolumeAdsr, sssSamplingOffsets));
+			CollectionProducer placed = chain.scatterAdd(voiced2D.reshape(shape(n * targetLength)),
 					sssDestOffsets, n, targetLength, targetLength);
 
 			OperationList stages = new OperationList("sssDispatch");
-			stages.add(a(traverseEach(cp(sssPaddedAudio)), padFlat(merged2D)));
+			stages.add(a(traverseEach(cp(sssPaddedAudio)), chain.padFlat(merged2D)));
 			stages.add(a(traverseEach(cp(sssPaddedCutoff)),
-					padFlat(envelopeCurves.filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
+					chain.padFlat(chain.getEnvelopeCurves().filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
 			stages.add(a(traverseEach(cp(output)), placed));
 
 			sssStages = stages.get();
@@ -832,17 +826,17 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		int totalSamples = n * targetLength;
 		CollectionProducer merged = null;
 		for (int i = 0; i < sources.length; i++) {
-			CollectionProducer layer = resampleFlat(sources[i], ratios[i], samplingOffsets,
+			CollectionProducer layer = chain.resample(sources[i], ratios[i], samplingOffsets,
 					sourceOffsets == null ? null : sourceOffsets[i]);
 			merged = (merged == null) ? layer : merged.add(layer);
 		}
 		CollectionProducer voiced = merged;
 		if (volumeAdsr != null) {
-			CollectionProducer volumeEnv2D = buildVolumeEnvelopeCurve(
-					volumeAdsr[0], volumeAdsr[1], volumeAdsr[2], volumeAdsr[3], volumeAdsr[4], samplingOffsets);
+			CollectionProducer volumeEnv2D =
+					chain.getEnvelopeCurves().volumeEnvelopeCurve(volumeAdsr, samplingOffsets);
 			voiced = merged.multiply(volumeEnv2D.reshape(shape(totalSamples)));
 		}
-		return scatterAddFlat(voiced.reshape(shape(n * targetLength)), destOffsets, n, targetLength, windowWidth);
+		return chain.scatterAdd(voiced.reshape(shape(n * targetLength)), destOffsets, n, targetLength, windowWidth);
 	}
 
 	/**
@@ -876,12 +870,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 */
 	public CollectionProducer buildResampleProducer(PackedCollection source,
 												   Producer<PackedCollection> ratio) {
-		CollectionProducer srcPos = integers(0, targetLength).multiply(ratio);
-		CollectionProducer fPos = floor(srcPos);
-		CollectionProducer frac = srcPos.subtract(fPos);
-		CollectionProducer s0 = c(shape(targetLength), cp(source), fPos);
-		CollectionProducer s1 = c(shape(targetLength), cp(source), fPos.add(c(1.0)));
-		return s0.add(frac.multiply(s1.subtract(s0)));
+		// TODO(review): public forwarder to BatchedSignalChainFactory.resample; retire like the envelope forwarders
+		return chain.resample(source, ratio);
 	}
 
 	/**
@@ -922,9 +912,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 												 PackedCollection filterCutoffs,
 												 PackedCollection volumeEnvelopes) {
 		CollectionProducer resampled2D =
-				resampleFlat(batchedSource, ratios, null, null).reshape(shape(n, targetLength));
-		CollectionProducer voiced2D = filterVolume2D(resampled2D, cp(filterCutoffs), cp(volumeEnvelopes));
-		return reduceAligned(voiced2D);
+				chain.resample(batchedSource, ratios, null, null).reshape(shape(n, targetLength));
+		CollectionProducer voiced2D = chain.filterVolume(resampled2D, cp(filterCutoffs), cp(volumeEnvelopes));
+		return chain.reduceAligned(voiced2D);
 	}
 
 	/**
@@ -954,7 +944,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 												   PackedCollection[] layerEnvelopes,
 												   PackedCollection filterCutoffs,
 												   PackedCollection volumeEnvelopes) {
-		return reduceAligned(voicedSss(sources, ratios, wrapCurves(layerEnvelopes),
+		return chain.reduceAligned(chain.voiced(sources, ratios, wrapCurves(layerEnvelopes),
 				cp(filterCutoffs), cp(volumeEnvelopes), null, null));
 	}
 
@@ -985,73 +975,10 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 														 PackedCollection volumeEnvelopes,
 														 PackedCollection destOffsets,
 														 int windowWidth) {
-		CollectionProducer voiced2D = voicedSss(sources, ratios, wrapCurves(layerEnvelopes),
+		CollectionProducer voiced2D = chain.voiced(sources, ratios, wrapCurves(layerEnvelopes),
 				cp(filterCutoffs), cp(volumeEnvelopes), null, null);
-		return scatterAddFlat(voiced2D.reshape(shape(n * targetLength)),
+		return chain.scatterAdd(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
-	}
-
-	/**
-	 * Shared SSS front + envelope stages: resamples each source layer by its
-	 * per-note ratio, multiplies by its per-layer envelope, sums the layers, and
-	 * applies the filter and volume envelopes. Used by both
-	 * {@link #buildBatchedSssChain} (aligned reduce) and
-	 * {@link #buildBatchedSssChainPlaced} (scatter placement).
-	 *
-	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
-	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
-	 * @param layerEnvelopes  per-layer per-note per-sample envelopes, each shape {@code [n, targetLength]}
-	 * @param filterCutoffs   post-merge per-note cutoff envelopes, shape {@code [n, targetLength]}
-	 * @param volumeEnvelopes post-merge per-note volume envelopes, shape {@code [n, targetLength]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @param sourceOffsets   per-layer per-note raw frame at the start of each source row, each
-	 *                        shape {@code [n]}, or {@code null} when every row starts at frame 0
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 * @throws IllegalArgumentException if {@code sources} is empty
-	 */
-	private CollectionProducer voicedSss(PackedCollection[] sources,
-										 PackedCollection[] ratios,
-										 CollectionProducer[] layerEnvelopes,
-										 CollectionProducer filterCutoffs,
-										 CollectionProducer volumeEnvelopes,
-										 PackedCollection samplingOffsets,
-										 PackedCollection[] sourceOffsets) {
-		return filterVolume2D(mergedSss(sources, ratios, layerEnvelopes, samplingOffsets, sourceOffsets),
-				filterCutoffs, volumeEnvelopes);
-	}
-
-	/**
-	 * SSS front stage: resamples each source layer by its per-note ratio, multiplies it by its
-	 * per-layer envelope and sums the layers.
-	 *
-	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
-	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
-	 * @param layerEnvelopes  per-layer per-note per-sample envelopes, each shape {@code [n, targetLength]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @param sourceOffsets   per-layer per-note raw frame at the start of each source row, each
-	 *                        shape {@code [n]}, or {@code null} when every row starts at frame 0
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 * @throws IllegalArgumentException if {@code sources} is empty
-	 */
-	private CollectionProducer mergedSss(PackedCollection[] sources,
-										 PackedCollection[] ratios,
-										 CollectionProducer[] layerEnvelopes,
-										 PackedCollection samplingOffsets,
-										 PackedCollection[] sourceOffsets) {
-		if (sources.length == 0) {
-			throw new IllegalArgumentException("At least one source layer is required");
-		}
-
-		int totalSamples = n * targetLength;
-		CollectionProducer merged = null;
-		for (int i = 0; i < sources.length; i++) {
-			CollectionProducer layer = resampleFlat(sources[i], ratios[i], samplingOffsets,
-					sourceOffsets == null ? null : sourceOffsets[i])
-					.multiply(layerEnvelopes[i].reshape(shape(totalSamples)));
-			merged = (merged == null) ? layer : merged.add(layer);
-		}
-
-		return merged.reshape(shape(n, targetLength));
 	}
 
 	/** Wraps each materialized envelope curve as a {@link CollectionProducer} via {@code cp}. */
@@ -1078,7 +1005,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 *
 	 * @param sources        per-layer flattened sources, each shape {@code [n, sourceLength]}
 	 * @param ratios         per-layer per-note pitch ratios, each shape {@code [n]}
-	 * @param layerEnvParams per-layer ADSR scalars for {@link #buildLayerEnvelopeCurve},
+	 * @param layerEnvParams per-layer ADSR scalars for {@link BatchedEnvelopeCurveFactory#layer},
 	 *                       {@code [layer][8]} = (mainDuration, f0, f1, f2, v0, v1, v2, v3), each {@code [n]}
 	 * @param filterAdsr     filter-envelope scalars {@code [5]} = (attack, decay, sustain, release, duration), each {@code [n]}
 	 * @param volumeAdsr     volume-envelope scalars {@code [5]} = (attack, decay, sustain, release, duration), each {@code [n]}
@@ -1109,7 +1036,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 *
 	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
 	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
-	 * @param layerEnvParams  per-layer ADSR scalars for {@link #buildLayerEnvelopeCurve}, {@code [layer][8]}
+	 * @param layerEnvParams  per-layer ADSR scalars for {@link BatchedEnvelopeCurveFactory#layer}, {@code [layer][8]}
 	 * @param filterAdsr      filter-envelope scalars {@code [5]}, each {@code [n]}
 	 * @param volumeAdsr      volume-envelope scalars {@code [5]}, each {@code [n]}
 	 * @param destOffsets     per-note destination offsets in frames, shape {@code [n]}
@@ -1139,7 +1066,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 *
 	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
 	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
-	 * @param layerEnvParams  per-layer ADSR scalars for {@link #buildLayerEnvelopeCurve}, {@code [layer][8]}
+	 * @param layerEnvParams  per-layer ADSR scalars for {@link BatchedEnvelopeCurveFactory#layer}, {@code [layer][8]}
 	 * @param filterAdsr      filter-envelope scalars {@code [5]}, each {@code [n]}
 	 * @param volumeAdsr      volume-envelope scalars {@code [5]}, each {@code [n]}
 	 * @param destOffsets     per-note destination offsets in frames, shape {@code [n]}
@@ -1158,258 +1085,12 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 																	PackedCollection samplingOffsets,
 																	PackedCollection[] sourceOffsets,
 																	int windowWidth) {
-		CollectionProducer voiced2D = voicedSss(sources, ratios,
-				envelopeCurves.layerEnvelopeCurves(layerEnvParams, samplingOffsets),
-				envelopeCurves.filterCutoffCurve(filterAdsr, samplingOffsets),
-				envelopeCurves.volumeEnvelopeCurve(volumeAdsr, samplingOffsets), samplingOffsets, sourceOffsets);
-		return scatterAddFlat(voiced2D.reshape(shape(n * targetLength)),
+		CollectionProducer voiced2D = chain.voiced(sources, ratios,
+				chain.getEnvelopeCurves().layerEnvelopeCurves(layerEnvParams, samplingOffsets),
+				chain.getEnvelopeCurves().filterCutoffCurve(filterAdsr, samplingOffsets),
+				chain.getEnvelopeCurves().volumeEnvelopeCurve(volumeAdsr, samplingOffsets), samplingOffsets, sourceOffsets);
+		return chain.scatterAdd(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
-	}
-
-	/**
-	 * Generates the batched ADSR volume-envelope gain curves for all {@code n}
-	 * notes from per-note scalar parameters, reproducing the shape of
-	 * {@code EnvelopeFeatures.envelope(duration, attack, decay, sustain, release)}
-	 * (used by {@code AudioProcessingUtils.getVolumeEnv}) so the curves are
-	 * generated inside the batched kernel rather than materialized per note.
-	 *
-	 * <p>Attack is clamped to 75% and decay to 25% of the duration. For each note
-	 * the gain at sample {@code i} (time {@code t = i / sampleRate}) is the
-	 * piecewise-linear ADSR, selected with strict {@code >} comparisons to match
-	 * {@code EnvelopeSection}:</p>
-	 * <ul>
-	 *   <li>{@code t <= a}: {@code min(t/a, 1)}</li>
-	 *   <li>{@code a < t <= a+d}: {@code max(0, (1 - p) + sustain*p)}, {@code p = (t-a)/d}</li>
-	 *   <li>{@code a+d < t <= duration}: {@code sustain}</li>
-	 *   <li>{@code t > duration}: {@code max(0, sustain*(1 - (t-duration)/release))}</li>
-	 * </ul>
-	 *
-	 * @param attack   per-note attack times in seconds, shape {@code [n]}
-	 * @param decay    per-note decay times in seconds, shape {@code [n]}
-	 * @param sustain  per-note sustain levels, shape {@code [n]}
-	 * @param release  per-note release times in seconds, shape {@code [n]}
-	 * @param duration per-note durations in seconds, shape {@code [n]}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	public CollectionProducer buildVolumeEnvelopeCurve(PackedCollection attack,
-													   PackedCollection decay,
-													   PackedCollection sustain,
-													   PackedCollection release,
-													   PackedCollection duration) {
-		return buildVolumeEnvelopeCurve(attack, decay, sustain, release, duration, null);
-	}
-
-	/**
-	 * Offset-aware form of
-	 * {@link #buildVolumeEnvelopeCurve(PackedCollection, PackedCollection, PackedCollection, PackedCollection, PackedCollection)}:
-	 * evaluates each note's gain at note-elapsed time {@code (samplingOffset + i) / sampleRate}
-	 * rather than {@code i / sampleRate}, so a note that began in an earlier window
-	 * continues its ADSR from the correct point. With {@code samplingOffsets}
-	 * {@code null} the behavior is identical to the sample-0 form.
-	 *
-	 * @param attack          per-note attack times in seconds, shape {@code [n]}
-	 * @param decay           per-note decay times in seconds, shape {@code [n]}
-	 * @param sustain         per-note sustain levels, shape {@code [n]}
-	 * @param release         per-note release times in seconds, shape {@code [n]}
-	 * @param duration        per-note durations in seconds, shape {@code [n]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	public CollectionProducer buildVolumeEnvelopeCurve(PackedCollection attack,
-													   PackedCollection decay,
-													   PackedCollection sustain,
-													   PackedCollection release,
-													   PackedCollection duration,
-													   PackedCollection samplingOffsets) {
-		return envelopeCurves.volume(attack, decay, sustain, release, duration, samplingOffsets);
-	}
-
-	/**
-	 * Generates the batched per-layer envelope gain curves for all {@code n}
-	 * notes, reproducing {@code AudioProcessingUtils.getLayerEnv} (used by
-	 * {@code ParameterizedLayerEnvelope}). The curve is a three-segment
-	 * piecewise-linear envelope through the points {@code (0, v0)},
-	 * {@code (d0, v1)}, {@code (d1, v2)}, {@code (d2, v3)}, where
-	 * {@code dk = mainDuration * fk}, selected with strict {@code >} comparisons:
-	 * {@code t>d1 ? seg2 : t>d0 ? seg1 : seg0}.
-	 *
-	 * @param mainDuration per-note base duration in seconds, shape {@code [n]}
-	 * @param f0 per-note segment-0 end fraction of {@code mainDuration}, shape {@code [n]}
-	 * @param f1 per-note segment-1 end fraction of {@code mainDuration}, shape {@code [n]}
-	 * @param f2 per-note segment-2 end fraction of {@code mainDuration}, shape {@code [n]}
-	 * @param v0 per-note level at time 0, shape {@code [n]}
-	 * @param v1 per-note level at {@code d0}, shape {@code [n]}
-	 * @param v2 per-note level at {@code d1}, shape {@code [n]}
-	 * @param v3 per-note level at {@code d2}, shape {@code [n]}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	public CollectionProducer buildLayerEnvelopeCurve(PackedCollection mainDuration,
-													  PackedCollection f0, PackedCollection f1, PackedCollection f2,
-													  PackedCollection v0, PackedCollection v1,
-													  PackedCollection v2, PackedCollection v3) {
-		return buildLayerEnvelopeCurve(mainDuration, f0, f1, f2, v0, v1, v2, v3, null);
-	}
-
-	/**
-	 * Offset-aware form of
-	 * {@link #buildLayerEnvelopeCurve(PackedCollection, PackedCollection, PackedCollection, PackedCollection, PackedCollection, PackedCollection, PackedCollection, PackedCollection)}:
-	 * evaluates each note's layer envelope at note-elapsed time
-	 * {@code (samplingOffset + i) / sampleRate} so a note continuing from an earlier
-	 * window resumes at the correct point. With {@code samplingOffsets} {@code null}
-	 * the behavior is identical to the sample-0 form.
-	 *
-	 * @param mainDuration    per-note base duration in seconds, shape {@code [n]}
-	 * @param f0 per-note segment-0 end fraction of {@code mainDuration}, shape {@code [n]}
-	 * @param f1 per-note segment-1 end fraction of {@code mainDuration}, shape {@code [n]}
-	 * @param f2 per-note segment-2 end fraction of {@code mainDuration}, shape {@code [n]}
-	 * @param v0 per-note level at time 0, shape {@code [n]}
-	 * @param v1 per-note level at {@code d0}, shape {@code [n]}
-	 * @param v2 per-note level at {@code d1}, shape {@code [n]}
-	 * @param v3 per-note level at {@code d2}, shape {@code [n]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	public CollectionProducer buildLayerEnvelopeCurve(PackedCollection mainDuration,
-													  PackedCollection f0, PackedCollection f1, PackedCollection f2,
-													  PackedCollection v0, PackedCollection v1,
-													  PackedCollection v2, PackedCollection v3,
-													  PackedCollection samplingOffsets) {
-		return envelopeCurves.layer(mainDuration, f0, f1, f2, v0, v1, v2, v3, samplingOffsets);
-	}
-
-	/**
-	 * Kernel 1 — batched linear resample for one source layer. Maps each flat
-	 * output index to {@code (noteIdx, sampleIdx)} and gathers from the note's
-	 * source row with linear interpolation, using the per-note {@code ratios}.
-	 *
-	 * @param source          flattened source audio, shape {@code [n, sourceLength]}
-	 * @param ratios          per-note pitch ratios, shape {@code [n]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or
-	 *                        {@code null} to read every note from sample 0
-	 * @param sourceOffsets   per-note raw-source frame held at the start of each note's source
-	 *                        row, shape {@code [n]}, or {@code null} when every row starts at the
-	 *                        note's first raw frame (see {@link #getSssSourceOffsets()})
-	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * targetLength]}
-	 */
-	private CollectionProducer resampleFlat(PackedCollection source, PackedCollection ratios,
-											PackedCollection samplingOffsets, PackedCollection sourceOffsets) {
-		int totalSamples = n * targetLength;
-
-		CollectionProducer outIdx = integers(0, totalSamples);
-		// noteIdx = floor(outIdx / targetLength)
-		CollectionProducer noteIdx = floor(outIdx.multiply(c(1.0 / targetLength)));
-		// sampleIdx = outIdx - noteIdx * targetLength, shifted by the note's sampling offset
-		CollectionProducer sampleIdx = envelopeCurves.effectiveSampleIdx(
-				outIdx.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, totalSamples);
-		// Per-row ratio: ratios[noteIdx]
-		CollectionProducer perNoteRatio = c(shape(totalSamples), cp(ratios), noteIdx);
-		CollectionProducer srcPos = sampleIdx.multiply(perNoteRatio);
-		CollectionProducer fPos = floor(srcPos);
-		CollectionProducer frac = srcPos.subtract(fPos);
-		// Absolute indices within the flat [N * sourceLength] buffer; a row may begin past raw frame 0
-		CollectionProducer sourceBaseIdx = noteIdx.multiply(c((double) sourceLength));
-		if (sourceOffsets != null) {
-			sourceBaseIdx = sourceBaseIdx.subtract(c(shape(totalSamples), cp(sourceOffsets), noteIdx));
-		}
-		CollectionProducer srcIdx0 = sourceBaseIdx.add(fPos);
-		CollectionProducer srcIdx1 = sourceBaseIdx.add(fPos.add(c(1.0)));
-		CollectionProducer flatSource = cp(source).reshape(shape(n * sourceLength));
-		CollectionProducer batchedS0 = c(shape(totalSamples), flatSource, srcIdx0);
-		CollectionProducer batchedS1 = c(shape(totalSamples), flatSource, srcIdx1);
-		return batchedS0.add(frac.multiply(batchedS1.subtract(batchedS0)));
-	}
-
-	/**
-	 * Kernels 2 + 3 — padded-row FIR filter envelope followed by element-wise
-	 * volume envelope, applied to an already-merged {@code [n, targetLength]}
-	 * audio signal. Each row is padded by {@code filterOrder/2} zeros on each
-	 * side so FIR boundary reads at row transitions land in padding rather than
-	 * adjacent-note audio; the pad zones are trimmed afterward.
-	 *
-	 * @param audio2D         merged per-note audio, shape {@code [n, targetLength]}
-	 * @param filterCutoffs2D per-note per-sample cutoff envelopes (producer), shape {@code [n, targetLength]}
-	 * @param volumeEnv2D     per-note per-sample volume gain envelopes (producer), shape {@code [n, targetLength]}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	private CollectionProducer filterVolume2D(CollectionProducer audio2D,
-											  CollectionProducer filterCutoffs2D,
-											  CollectionProducer volumeEnv2D) {
-		return filterVolumePadded(padFlat(audio2D), padFlat(filterCutoffs2D), volumeEnv2D);
-	}
-
-	/**
-	 * Pads each {@code [targetLength]} row of a {@code [n, targetLength]} producer by
-	 * {@code filterOrder/2} zeros on each side and flattens the result, the layout the
-	 * per-sample FIR of {@link #filterVolumePadded} reads.
-	 *
-	 * @param rows2D per-note rows, shape {@code [n, targetLength]}
-	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * (targetLength + filterOrder)]}
-	 */
-	private CollectionProducer padFlat(CollectionProducer rows2D) {
-		return pad(rows2D, 0, padHalf).reshape(shape(n * (targetLength + 2 * padHalf)));
-	}
-
-	/**
-	 * Kernels 2 + 3 over already padded, flattened inputs (see {@link #padFlat}): the per-sample
-	 * FIR low-pass of {@code flatPaddedAudio} with the cutoff {@code flatPaddedCutoff}, trimmed
-	 * of its pad zones, then multiplied by the volume envelope.
-	 *
-	 * @param flatPaddedAudio  padded merged audio, flat shape {@code [n * (targetLength + filterOrder)]}
-	 * @param flatPaddedCutoff padded per-sample cutoff in Hz, same shape as {@code flatPaddedAudio}
-	 * @param volumeEnv2D      per-note per-sample volume gain envelopes, shape {@code [n, targetLength]}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	private CollectionProducer filterVolumePadded(CollectionProducer flatPaddedAudio,
-												  CollectionProducer flatPaddedCutoff,
-												  CollectionProducer volumeEnv2D) {
-		int totalSamples = n * targetLength;
-		int paddedNoteSize = targetLength + 2 * padHalf;
-
-		CollectionProducer filtered =
-				c(lowPass(traverseEach(flatPaddedAudio), flatPaddedCutoff, sampleRate, filterOrder));
-		CollectionProducer filtered2D = filtered.reshape(shape(n, paddedNoteSize));
-		CollectionProducer trimmed = subset(shape(n, targetLength), filtered2D, 0, padHalf);
-
-		CollectionProducer flatTrimmed = trimmed.reshape(shape(totalSamples));
-		CollectionProducer flatVolumeEnv = volumeEnv2D.reshape(shape(totalSamples));
-		CollectionProducer voiced = flatTrimmed.multiply(flatVolumeEnv);
-		return voiced.reshape(shape(n, targetLength));
-	}
-
-	/**
-	 * Kernel 4 — aligned accumulate-reduce: sum across the note axis,
-	 * {@code [n, targetLength] → [targetLength]}, by permuting to
-	 * {@code [targetLength, n]} and reducing the note axis. This is the
-	 * placement-free reduction; {@link #buildScatterAdd} is its offset-aware
-	 * generalization.
-	 *
-	 * @param voiced2D per-note voiced audio, shape {@code [n, targetLength]}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [targetLength]}
-	 */
-	private CollectionProducer reduceAligned(CollectionProducer voiced2D) {
-		return sumNoteAxis(permute(voiced2D, 1, 0), targetLength);
-	}
-
-	/**
-	 * Sums the note axis of a permuted {@code [width, n]} producer without the
-	 * aggregation gather-collapse probe. Batched pattern windows sum genuinely
-	 * overlapping per-note rows — more than one note can contribute to any output
-	 * frame — so the {@code uniqueNonZeroOffset} analysis triggered by
-	 * {@link AggregatedProducerComputation#withReplaceLoop(boolean) replaceLoop}
-	 * can never identify a unique contributor here. On these deep fused chains
-	 * that always-failing analysis dominated first-compile wall time (14-29&nbsp;s
-	 * per kernel shape), so it is disabled before compilation.
-	 *
-	 * @param permuted the {@code [width, n]} producer whose second axis is summed
-	 * @param width    the output width in frames
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [width]}
-	 */
-	private CollectionProducer sumNoteAxis(CollectionProducer permuted, int width) {
-		CollectionProducer summed = permuted.traverse(1).sum();
-		if (summed instanceof AggregatedProducerComputation aggregation) {
-			summed = aggregation.withReplaceLoop(false);
-		}
-		return summed.reshape(shape(width));
 	}
 
 	/**
@@ -1449,56 +1130,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	public CollectionProducer buildScatterAdd(PackedCollection rows,
 											  PackedCollection destOffsets,
 											  int noteCount, int rowLength, int windowWidth) {
-		return scatterAddFlat(cp(rows).reshape(shape(noteCount * rowLength)),
+		return chain.scatterAdd(cp(rows).reshape(shape(noteCount * rowLength)),
 				destOffsets, noteCount, rowLength, windowWidth);
-	}
-
-	/**
-	 * Core of {@link #buildScatterAdd} operating on an uncompiled {@code flatRows}
-	 * producer (flat shape {@code [noteCount * rowLength]}) rather than a
-	 * materialized buffer, so it can be fused directly onto an upstream chain
-	 * (e.g. {@link #buildBatchedSssChainPlaced}) and compiled as a single kernel.
-	 *
-	 * @param flatRows    per-note rows, flat shape {@code [noteCount * rowLength]}
-	 * @param destOffsets per-note destination offsets in frames, shape {@code [noteCount]}
-	 * @param noteCount   number of notes (rows)
-	 * @param rowLength   samples per note row
-	 * @param windowWidth width of the output window in frames
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [windowWidth]}
-	 */
-	private CollectionProducer scatterAddFlat(CollectionProducer flatRows,
-											  PackedCollection destOffsets,
-											  int noteCount, int rowLength, int windowWidth) {
-		int total = noteCount * windowWidth;
-
-		// Flat intermediate index t in [0, noteCount * windowWidth), laid out
-		// [noteCount, windowWidth]; the final reduction sums the note axis.
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) windowWidth)));
-		CollectionProducer f = t.subtract(noteIdx.multiply(c((double) windowWidth)));
-
-		// Per-row destination offset, gathered by note index.
-		CollectionProducer destOff = c(shape(total), cp(destOffsets), noteIdx);
-		// Position within the note's row that maps to output frame f.
-		CollectionProducer localIdx = f.subtract(destOff);
-
-		// Validity mask: 1 where 0 <= localIdx < rowLength, else 0.
-		CollectionProducer geLow = localIdx.greaterThan(c(0.0), c(1.0), c(0.0), true);
-		CollectionProducer ltHigh = localIdx.lessThan(c((double) rowLength), c(1.0), c(0.0));
-		CollectionProducer mask = geLow.multiply(ltHigh);
-
-		// Clamp the row position into range so the gather index is always valid;
-		// the mask zeroes any out-of-range contribution.
-		CollectionProducer clampedLocal = bound(localIdx, 0.0, (double) (rowLength - 1));
-		CollectionProducer flatRowIdx =
-				noteIdx.multiply(c((double) rowLength)).add(clampedLocal);
-
-		CollectionProducer gathered = c(shape(total), flatRows, flatRowIdx);
-		CollectionProducer contribution = gathered.multiply(mask);
-
-		// Sum the note axis: [noteCount, windowWidth] → [windowWidth, noteCount]
-		// → reduce → [windowWidth].
-		CollectionProducer rows2D = contribution.reshape(shape(noteCount, windowWidth));
-		return sumNoteAxis(permute(rows2D, 1, 0), windowWidth);
 	}
 }

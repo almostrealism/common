@@ -30,7 +30,6 @@ import org.almostrealism.audio.tone.WesternChromaticSystem;
 import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.studio.persistence.AudioLayerGroupPersistence;
-import org.almostrealism.studio.persistence.AudioLibraryPersistence;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -47,7 +46,7 @@ import java.util.Map;
 /**
  * Verifies that the instrument/type, key, tempo, user-override and origin
  * metadata of {@link WaveDetails} round-trip through
- * {@link AudioLibraryPersistence#encode}/{@link AudioLibraryPersistence#decode},
+ * {@link ProtobufWaveDetailsStore#encode}/{@link ProtobufWaveDetailsStore#decode},
  * persist through {@link ProtobufWaveDetailsStore} and {@link AudioLibrary},
  * survive a channel-subset copy, and that records written before these fields
  * existed load unchanged. The key is the general {@link MusicalKey}: a pitch
@@ -158,7 +157,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	/** Every new field, in both slots, survives an encode/decode round-trip. */
 	@Test(timeout = 10000)
 	public void populatedRoundTripsThroughProto() {
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(populatedDetails("id"), null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(populatedDetails("id"), null);
 		Assert.assertTrue(encoded.hasKey());
 
 		Audio.MusicalKey computed = encoded.getKey().getComputed();
@@ -175,7 +174,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertFalse(encoded.getInstrument().getUser().hasClassifierIdentifier());
 		Assert.assertEquals(1, encoded.getOriginsCount());
 
-		assertPopulated(AudioLibraryPersistence.decode(encoded));
+		assertPopulated(ProtobufWaveDetailsStore.decode(encoded));
 	}
 
 	/**
@@ -190,20 +189,20 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setTempoEstimatorVersion("tempo1");
 		details.setKeyEstimatorVersion("key1");
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertEquals("key1", encoded.getKeyEstimatorVersion());
 		Assert.assertEquals("tempo1", encoded.getTempoEstimatorVersion());
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
 		Assert.assertEquals("key1", decoded.getKeyEstimatorVersion());
 		Assert.assertEquals("tempo1", decoded.getTempoEstimatorVersion());
 		Assert.assertEquals(COMPUTED_TEMPO, decoded.getComputedTempo());
 		Assert.assertNull("a stored key version with no computed key is analysed-none",
 				decoded.getComputedKey());
 
-		Audio.WaveDetailData old = AudioLibraryPersistence.encode(completeDetails("old"), null).toBuilder()
+		Audio.WaveDetailData old = ProtobufWaveDetailsStore.encode(completeDetails("old"), null).toBuilder()
 				.clearKeyEstimatorVersion().clearTempoEstimatorVersion().build();
-		WaveDetails loadedOld = AudioLibraryPersistence.decode(old);
+		WaveDetails loadedOld = ProtobufWaveDetailsStore.decode(old);
 		Assert.assertEquals("", loadedOld.getKeyEstimatorVersion());
 		Assert.assertEquals("", loadedOld.getTempoEstimatorVersion());
 	}
@@ -215,14 +214,14 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setComputedTempo(COMPUTED_TEMPO);
 		details.setKeyOverride(USER_KEY);
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertTrue(encoded.getTempo().hasComputed());
 		Assert.assertFalse(encoded.getTempo().hasUser());
 		Assert.assertFalse(encoded.getKey().hasComputed());
 		Assert.assertTrue(encoded.getKey().hasUser());
 		Assert.assertFalse(encoded.hasInstrument());
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
 		Assert.assertEquals(COMPUTED_TEMPO, decoded.getTempo());
 		Assert.assertFalse(decoded.isTempoUserSet());
 		Assert.assertNull(decoded.getComputedKey());
@@ -233,13 +232,13 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	/** A record with none of the new fields encodes without them and decodes with them absent. */
 	@Test(timeout = 10000)
 	public void absentRoundTripsThroughProto() {
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(completeDetails("id"), null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(completeDetails("id"), null);
 		Assert.assertFalse(encoded.hasInstrument());
 		Assert.assertFalse(encoded.hasKey());
 		Assert.assertFalse(encoded.hasTempo());
 		Assert.assertEquals(0, encoded.getOriginsCount());
 
-		assertAbsent(AudioLibraryPersistence.decode(encoded));
+		assertAbsent(ProtobufWaveDetailsStore.decode(encoded));
 	}
 
 	/**
@@ -249,7 +248,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void unspecifiedSystemDecodesToNoKey() {
-		Audio.WaveDetailData data = AudioLibraryPersistence.encode(completeDetails("id"), null).toBuilder()
+		Audio.WaveDetailData data = ProtobufWaveDetailsStore.encode(completeDetails("id"), null).toBuilder()
 				.setKey(Audio.KeyEstimate.newBuilder()
 						.setComputed(Audio.MusicalKey.newBuilder()
 								.setSystem(Audio.PitchSystem.PITCH_SYSTEM_UNSPECIFIED)
@@ -257,7 +256,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 								.setConfidence(0.1)))
 				.build();
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(data);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(data);
 		Assert.assertNull("an unspecified system is no key", decoded.getComputedKey());
 		Assert.assertTrue(decoded.getKeyValue().isEmpty());
 	}
@@ -272,13 +271,13 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 				MusicalKey key = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, tonicClass, shape);
 				details.setKeyOverride(key);
 
-				Audio.MusicalKey encoded = AudioLibraryPersistence.encode(details, null).getKey().getUser();
+				Audio.MusicalKey encoded = ProtobufWaveDetailsStore.encode(details, null).getKey().getUser();
 				Assert.assertEquals(Audio.PitchSystem.WESTERN_CHROMATIC, encoded.getSystem());
 				Assert.assertEquals(tonicClass, encoded.getTonic());
 				Assert.assertEquals(shape.name(), encoded.getScale().getName());
 
-				MusicalKey decoded = AudioLibraryPersistence.decode(
-						AudioLibraryPersistence.encode(details, null)).getKey();
+				MusicalKey decoded = ProtobufWaveDetailsStore.decode(
+						ProtobufWaveDetailsStore.encode(details, null)).getKey();
 				Assert.assertEquals(key, decoded);
 				Assert.assertEquals(tonicClass, decoded.tonicClass());
 				Assert.assertEquals(shape, decoded.scaleShape());
@@ -302,7 +301,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 						.setModelIdentifier("tagger").setVocabularyVersion("v1").putTags("drum", 1.0))
 				.build();
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(older);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(older);
 		assertAbsent(decoded);
 		Assert.assertEquals(2.5, decoded.getRank(), 0.0);
 		Assert.assertEquals(10, decoded.getFrameCount());
@@ -316,7 +315,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		TagModelVersion version = new TagModelVersion("tagger", "v1");
 		details.putTags(new WaveTags(version, Map.of("drum", 0.5)));
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null));
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(ProtobufWaveDetailsStore.encode(details, null));
 		Assert.assertEquals(4.0, decoded.getRank(), 0.0);
 		Assert.assertEquals(0.5, decoded.getTags(version).getTags().get("drum"), 0.0);
 		Assert.assertEquals(44100, decoded.getSampleRate());
@@ -362,7 +361,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	public void channelSubsetCopyPreservesMetadata() {
 		WaveDetails details = populatedDetails("stereo");
 		details.setChannelCount(2);
-		Audio.WaveDetailData source = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData source = ProtobufWaveDetailsStore.encode(details, null);
 
 		Audio.WaveDetailData copy = AudioLayerGroupPersistence.extractChannels(source, List.of(1));
 		Assert.assertEquals(1, copy.getChannelCount());
@@ -370,7 +369,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(source.getKey(), copy.getKey());
 		Assert.assertEquals(source.getTempo(), copy.getTempo());
 		Assert.assertEquals(source.getOriginsList(), copy.getOriginsList());
-		assertPopulated(AudioLibraryPersistence.decode(copy));
+		assertPopulated(ProtobufWaveDetailsStore.decode(copy));
 	}
 
 	/**
@@ -382,18 +381,18 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		WaveDetails details = completeDetails("id");
 		details.getOrigins().set(new SampleOrigin("", null, ORIGIN.sourceUrl()));
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertTrue(encoded.getOrigins(0).hasSourceName());
 		Assert.assertFalse(encoded.getOrigins(0).hasPackName());
 
-		SampleOrigin decoded = AudioLibraryPersistence.decode(encoded).getOrigins().first();
+		SampleOrigin decoded = ProtobufWaveDetailsStore.decode(encoded).getOrigins().first();
 		Assert.assertEquals("", decoded.sourceName());
 		Assert.assertNull(decoded.packName());
 		Assert.assertEquals(ORIGIN.sourceUrl(), decoded.sourceUrl());
 
 		details.getOrigins().set(ORIGIN);
 		Assert.assertEquals(ORIGIN,
-				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null)).getOrigins().first());
+				ProtobufWaveDetailsStore.decode(ProtobufWaveDetailsStore.encode(details, null)).getOrigins().first());
 	}
 
 	/**
@@ -409,7 +408,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setTempoOverrideNone();
 		details.setInstrumentOverrideNone();
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null));
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(ProtobufWaveDetailsStore.encode(details, null));
 
 		Assert.assertTrue(decoded.isKeyOverrideNone());
 		Assert.assertTrue(decoded.isKeyUserSet());
@@ -456,7 +455,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 						.setComputed(Audio.TempoValue.newBuilder().setBpm(120.0).setConfidence(0.8)))
 				.build();
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(older);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(older);
 		Assert.assertFalse(decoded.isTempoUserSet());
 		Assert.assertFalse(decoded.isTempoOverrideNone());
 		Assert.assertEquals(120.0, decoded.getTempo().bpm(), 0.0);
@@ -475,7 +474,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setTempoOverrideNone();
 		details.setInstrumentOverrideNone();
 
-		Audio.WaveDetailData data = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData data = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.NONE, data.getKey().getCorrectionCase());
 		Assert.assertEquals(Audio.InstrumentEstimate.CorrectionCase.NONE, data.getInstrument().getCorrectionCase());
 		Assert.assertTrue(data.getTempo().hasUser());
@@ -485,7 +484,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setKeyOverride(USER_KEY);
 		details.setTempoOverride(USER_TEMPO);
 		details.setInstrumentOverride(USER_INSTRUMENT);
-		data = AudioLibraryPersistence.encode(details, null);
+		data = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.USER, data.getKey().getCorrectionCase());
 		Assert.assertEquals(Audio.InstrumentEstimate.CorrectionCase.USER, data.getInstrument().getCorrectionCase());
 		Assert.assertEquals(Audio.TempoValue.MeasureCase.BPM, data.getTempo().getUser().getMeasureCase());
@@ -510,7 +509,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setTempoOverride(null);
 		details.setInstrumentOverride(null);
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null));
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(ProtobufWaveDetailsStore.encode(details, null));
 		Assert.assertFalse(decoded.isKeyUserSet());
 		Assert.assertFalse(decoded.isTempoUserSet());
 		Assert.assertFalse(decoded.isInstrumentUserSet());
@@ -534,7 +533,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setKeyOverride(null);
 		details.setTempoOverride(USER_TEMPO);
 
-		Audio.WaveDetailData data = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData data = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertTrue(data.hasKey());
 		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.CORRECTION_NOT_SET, data.getKey().getCorrectionCase());
 		Assert.assertFalse(data.getKey().hasComputed());
@@ -542,7 +541,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(1, data.getTempo().getCorrectionRevision());
 		Assert.assertFalse(data.hasInstrument());
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(data);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(data);
 		Assert.assertFalse(decoded.isKeyUserSet());
 		Assert.assertNull(decoded.getKey());
 		Assert.assertEquals(2, decoded.getKeyCorrectionRevision());
@@ -550,10 +549,10 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(1, decoded.getTempoCorrectionRevision());
 
 		WaveDetails untouched = completeDetails("untouched");
-		Audio.WaveDetailData empty = AudioLibraryPersistence.encode(untouched, null);
+		Audio.WaveDetailData empty = ProtobufWaveDetailsStore.encode(untouched, null);
 		Assert.assertFalse(empty.hasKey());
 		Assert.assertFalse(empty.hasTempo());
-		Assert.assertEquals(0, AudioLibraryPersistence.decode(empty).getKeyCorrectionRevision());
+		Assert.assertEquals(0, ProtobufWaveDetailsStore.decode(empty).getKeyCorrectionRevision());
 	}
 
 	/**
@@ -570,11 +569,11 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 			WaveDetails details = completeDetails("id" + count);
 			all.subList(0, count).forEach(details.getOrigins()::add);
 
-			Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+			Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 			Assert.assertEquals(ORIGIN.packName(), encoded.getOrigins(0).getPackName());
 			Assert.assertEquals(count, encoded.getOriginsCount());
 
-			WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+			WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
 			Assert.assertEquals(all.subList(0, count), decoded.getOrigins().all());
 		}
 	}
@@ -582,12 +581,12 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	/** A record carrying a single origin reads back as exactly that one origin. */
 	@Test(timeout = 10000)
 	public void singleOriginRecordReadsAsOneOrigin() {
-		Audio.WaveDetailData single = AudioLibraryPersistence.encode(completeDetails("single"), null)
+		Audio.WaveDetailData single = ProtobufWaveDetailsStore.encode(completeDetails("single"), null)
 				.toBuilder()
 				.addOrigins(Audio.SampleOrigin.newBuilder().setSourceName("s").setPackName("p"))
 				.build();
 		Assert.assertEquals(List.of(new SampleOrigin("s", "p", null)),
-				AudioLibraryPersistence.decode(single).getOrigins().all());
+				ProtobufWaveDetailsStore.decode(single).getOrigins().all());
 	}
 
 	/**

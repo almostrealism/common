@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.protobuf.Collections;
 import org.almostrealism.studio.persistence.AudioLibraryPersistence;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
@@ -147,7 +148,7 @@ public class WaveDetailsSidecarTest extends TestSuiteBase {
 				detailsWithAudio("sized-details"), tempDir.getPath());
 
 		long written = new File(tempDir, "sized-details.bin").length();
-		int withAudio = AudioLibraryPersistence
+		int withAudio = ProtobufWaveDetailsStore
 				.encode(detailsWithAudio("sized-details"), true)
 				.getSerializedSize();
 
@@ -165,7 +166,7 @@ public class WaveDetailsSidecarTest extends TestSuiteBase {
 	public void loadingAFileThatStillCarriesAudioDoesNotRetainIt() throws IOException {
 		File f = new File(tempDir, "legacy-details.bin");
 		try (FileOutputStream out = new FileOutputStream(f)) {
-			AudioLibraryPersistence.encode(detailsWithAudio("legacy-details"), true)
+			ProtobufWaveDetailsStore.encode(detailsWithAudio("legacy-details"), true)
 					.writeTo(out);
 		}
 

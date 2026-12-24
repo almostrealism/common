@@ -20,7 +20,7 @@ import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.studio.persistence.AudioLibraryPersistence;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
@@ -90,11 +90,11 @@ public class WaveDetailsRankTest extends TestSuiteBase {
 		WaveDetails details = completeDetails("id-proto");
 		details.setRank(3.5);
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertTrue("encoded data should carry the rank", encoded.hasRank());
 		Assert.assertEquals(3.5, encoded.getRank(), 0.0);
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
 		Assert.assertTrue(decoded.hasRank());
 		Assert.assertEquals(3.5, decoded.getRank(), 0.0);
 	}
@@ -104,10 +104,10 @@ public class WaveDetailsRankTest extends TestSuiteBase {
 	public void absentRankRoundTripsThroughProto() {
 		WaveDetails details = completeDetails("id-proto-absent");
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertFalse("absent rank should not be encoded", encoded.hasRank());
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
 		Assert.assertFalse(decoded.hasRank());
 		Assert.assertNull(decoded.getRank());
 	}

@@ -166,7 +166,7 @@ public class LegacyLibraryMigrator implements ConsoleFeatures {
 				for (Audio.WaveDetailData detailData : data.getInfoMap().values()) {
 					WaveDetails details;
 					try {
-						details = AudioLibraryPersistence.decode(detailData, false);
+						details = ProtobufWaveDetailsStore.decode(detailData, false);
 					} catch (Exception e) {
 						failed++;
 						continue;

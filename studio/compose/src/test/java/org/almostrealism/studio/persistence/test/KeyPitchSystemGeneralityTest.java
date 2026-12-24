@@ -28,7 +28,7 @@ import org.almostrealism.audio.tone.PitchSystem;
 import org.almostrealism.audio.tone.Scale;
 import org.almostrealism.audio.tone.ScaleShape;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.studio.persistence.AudioLibraryPersistence;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.time.Frequency;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -179,14 +179,14 @@ public class KeyPitchSystemGeneralityTest extends TestSuiteBase {
 		WaveDetails details = completeDetails("qt");
 		details.setComputedKey(key);
 
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Audio.MusicalKey proto = encoded.getKey().getComputed();
 		Assert.assertEquals(QUARTER_TONE_NUMBER, proto.getSystemValue());
 		Assert.assertEquals(17, proto.getTonic());
 		Assert.assertEquals(List.of(4, 4, 2, 4, 4, 4, 2), proto.getScale().getIntervalsList());
 		Assert.assertEquals("quarter-major", proto.getScale().getName());
 
-		MusicalKey decoded = AudioLibraryPersistence.decode(encoded).getComputedKey();
+		MusicalKey decoded = ProtobufWaveDetailsStore.decode(encoded).getComputedKey();
 		Assert.assertEquals(key, decoded);
 		Assert.assertSame(QuarterToneSystem.INSTANCE, decoded.system());
 		Assert.assertEquals(17, decoded.tonicClass());

@@ -186,6 +186,25 @@ public class BatchedNoteInputs {
 	}
 
 	/**
+	 * Returns the most raw-source frames a batched resample reads from any one layer when it
+	 * renders {@code targetLength} frames of this note from within-note frame
+	 * {@code samplingOffset}: the largest {@link #sourceEnd(int, int, int)} minus
+	 * {@link #sourceStart(int, int)} over the layers. The length follows from the window width
+	 * and each layer's ratio, not from how far into the note the window lies.
+	 *
+	 * @param samplingOffset the within-note frame the window begins at
+	 * @param targetLength   the frames the window renders
+	 * @return the most raw frames any layer reads, before any rounding
+	 */
+	public int sourceReadLength(int samplingOffset, int targetLength) {
+		int length = 0;
+		for (int l = 0; l < LAYERS; l++) {
+			length = Math.max(length, sourceEnd(l, samplingOffset, targetLength) - sourceStart(l, samplingOffset));
+		}
+		return length;
+	}
+
+	/**
 	 * Writes up to {@code length} raw frames of layer {@code l}'s source, beginning at raw frame
 	 * {@code sourceStart}, into {@code destination} at {@code destinationOffset}: the window of the
 	 * source a batched resample reads (see {@link #sourceStart(int, int)}). Frames past the end
