@@ -57,7 +57,7 @@ import org.almostrealism.collect.PackedCollection;
  *
  * @see BRDF
  */
-public interface SphericalProbabilityDistribution extends CollectionFeatures {
+public interface SphericalProbabilityDistribution {
 	/**
 	 * Returns the computation of a sample direction from this spherical distribution.
 	 *
