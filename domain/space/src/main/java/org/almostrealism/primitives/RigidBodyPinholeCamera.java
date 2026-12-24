@@ -16,11 +16,11 @@
 
 package org.almostrealism.primitives;
 
-import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.physics.RigidBody;
 import org.almostrealism.projection.PinholeCamera;
 import org.almostrealism.time.Temporal;
@@ -65,42 +65,48 @@ public class RigidBodyPinholeCamera implements Temporal, VectorFeatures {
 	}
 	
 	/**
-	 * Applies a linear impulse in the camera's current viewing direction (forward).
+	 * Returns the operations that apply a linear impulse in the camera's current viewing
+	 * direction (forward), for the caller to compose with the simulation and run.
 	 *
 	 * @param d the magnitude of the impulse
+	 * @return the operations of the impulse
 	 */
-	public void forward(double d) {
-		push(normalize(cp(model.getRotation())).multiply(d));
+	public OperationList forward(double d) {
+		return push(normalize(cp(model.getRotation())).multiply(d));
 	}
-	
+
 	/**
-	 * Applies a linear impulse opposite to the camera's current viewing direction (backward).
+	 * Returns the operations that apply a linear impulse opposite to the camera's current viewing
+	 * direction (backward).
 	 *
 	 * @param d the magnitude of the impulse
+	 * @return the operations of the impulse
 	 */
-	public void backward(double d) { forward(-d); }
+	public OperationList backward(double d) { return forward(-d); }
 
 	/** Rotates the camera to the left (not yet implemented). */
 	public void turnLeft() { }
-	
+
 	/** Rotates the camera to the right (not yet implemented). */
 	public void turnRight() { }
-	
-	/**
-	 * Applies a vertical (Y-axis) linear impulse to make the body jump.
-	 *
-	 * @param d the magnitude of the upward impulse
-	 */
-	public void jump(double d) { push(vector(0.0, d, 0.0)); }
 
 	/**
-	 * Applies a linear impulse to the body at once. The controls of the camera respond to host
-	 * input, between the steps of the simulation, so this is where the
-	 * {@link RigidBody.State#impulse impulse} is optimized and run.
+	 * Returns the operations that apply a vertical (Y-axis) linear impulse to make the body jump.
+	 *
+	 * @param d the magnitude of the upward impulse
+	 * @return the operations of the impulse
+	 */
+	public OperationList jump(double d) { return push(vector(0.0, d, 0.0)); }
+
+	/**
+	 * Returns the {@link RigidBody.State#impulse impulse} of the given linear impulse and no
+	 * angular impulse. The caller decides when it runs, for example between the steps of the
+	 * simulation, and it is optimized with whatever the caller composes it with.
 	 *
 	 * @param impulse the impulse, shaped {@code (3)}
+	 * @return the operations of the impulse
 	 */
-	private void push(Producer<PackedCollection> impulse) {
-		Process.optimized(model.impulse(impulse, zeros(shape(3))).flatten()).get().run();
+	private OperationList push(Producer<PackedCollection> impulse) {
+		return model.impulse(impulse, zeros(shape(3)));
 	}
 }

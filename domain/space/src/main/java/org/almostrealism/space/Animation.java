@@ -267,9 +267,9 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * Non-{@link RigidBody} surfaces are excluded from both the sum and the divisor, so the result is
 	 * the mean speed of the rigid bodies alone and is unaffected by any static geometry sharing the scene.
 	 *
-	 * <p>The computation reads the velocity vectors the bodies hold when it is built; a body's
-	 * vectors are replaced when its state moves into a {@link RigidBodySystem}, so build it again
-	 * after that.</p>
+	 * <p>The bodies are bound into the {@link RigidBodySystem} of this animation, the same one
+	 * {@link #run()} steps, and the computation is that system's
+	 * {@link RigidBodySystem#meanSpeed() mean speed}, which reads its single states bank.</p>
 	 *
 	 * @return the mean linear velocity magnitude of the rigid bodies, or 0.0 if the scene contains
 	 *         none, shaped {@code (1)}
@@ -278,10 +278,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		List<RigidBody> bodies = getRigidBodies();
 		if (bodies.isEmpty()) return c(0.0);
 
-		CollectionProducer velocities = concat(0, bodies.stream()
-				.map(body -> cp(body.getState().getLinearVelocity()).reshape(1, 3))
-				.toArray(Producer[]::new));
-		return meanSpeed(velocities);
+		return rigidBodySystem(bodies).meanSpeed();
 	}
 
 	/**
@@ -379,7 +376,6 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		String name = instance;
 
 		RigidBodySystem system = rigidBodySystem(getRigidBodies());
-		// TODO(review): system.meanSpeed() reads one bank; this concat takes one argument per body
 		Evaluable<? extends PackedCollection> speed = system == null || this.vdt <= 0.0
 				? null : Process.optimized(getAverageLinearVelocity()).get();
 		SimulationRunner runner = new SimulationRunner(

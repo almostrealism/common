@@ -139,16 +139,26 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	}
 
 	/**
-	 * A point is inside when it is no further from the middle of the slab than its
-	 * half-thickness along the normal, half the height along the up axis and half the width
-	 * along the across axis.
+	 * Returns whether the given point is within the slab, no further from its middle than the
+	 * half-thickness along the normal, however far it is along the surface.
+	 *
+	 * @param x the point, relative to the centre of the plane, shaped {@code (3)}
+	 * @return {@code 1} within the slab and {@code 0} outside it, shaped {@code (1)}
+	 */
+	public CollectionProducer slab(Producer<PackedCollection> x) {
+		return lessThanOrEqual(abs(elevation(x)), c(this.thick));
+	}
+
+	/**
+	 * A point is inside when it is {@link #slab(Producer) within the slab} and no further than
+	 * half the height along the up axis and half the width along the across axis.
 	 *
 	 * @param x the point, relative to the centre of the plane
 	 * @return {@code 1} inside and {@code 0} outside
 	 */
 	@Override
 	public CollectionProducer containment(Producer<PackedCollection> x) {
-		return lessThanOrEqual(abs(elevation(x)), c(this.thick))
+		return slab(x)
 				.multiply(lessThanOrEqual(abs(dotProduct(x, up)), c(this.h / 2.0)))
 				.multiply(lessThanOrEqual(abs(dotProduct(x, getAcross())), c(this.w / 2.0)));
 	}

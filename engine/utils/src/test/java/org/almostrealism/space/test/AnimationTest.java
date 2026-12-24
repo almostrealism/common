@@ -185,6 +185,30 @@ public class AnimationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * With several bodies the velocity time step follows the mean of their speeds, read from the
+	 * states the run binds into one system: speeds 6 and 2 average to 4, so with a value of 2 the
+	 * steps last 0.25 and then 0.5, and the bodies move by {@code 6 * 0.75 = 4.5} and
+	 * {@code 2 * 0.75 = 1.5}.
+	 */
+	@Test(timeout = 120000)
+	public void velocityTimeStepFollowsMeanSpeedOfAllBodies() throws IOException {
+		RigidSphere fast = rigidSphere(6.0);
+		RigidSphere slow = rigidSphere(2.0);
+
+		TickAnimation anim = tickAnimation(0.25, 2);
+		anim.setVDT(2.0);
+		anim.add(fast);
+		anim.add(new Sphere());
+		anim.add(slow);
+		anim.run();
+
+		assertVector(4.5, 0.0, 0.0, fast.getState().getLocation());
+		assertVector(1.5, 0.0, 0.0, slow.getState().getLocation());
+		Assert.assertEquals(0.75, anim.getTime(), 1e-6);
+		Assert.assertEquals(0.5, anim.getTickDuration(), 1e-6);
+	}
+
+	/**
 	 * Returns an animation that writes its state into a new temporary directory.
 	 *
 	 * @param tickDuration the duration of each physics tick in seconds

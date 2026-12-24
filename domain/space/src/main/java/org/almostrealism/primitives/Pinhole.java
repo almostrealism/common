@@ -57,7 +57,9 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	/**
 	 * Returns {@code true} (absorbs) if the photon is within the plane slab but
 	 * outside the pinhole radius; returns {@code false} (passes through) if the
-	 * photon is inside the hole.
+	 * photon is inside the hole. Unlike {@link #containment(Producer)}, which is limited to the
+	 * active region, the absorbing wall has no extent along the surface: a photon anywhere in the
+	 * {@link #slab(Producer) slab} that misses the hole is absorbed.
 	 *
 	 * @param x      the position of the photon
 	 * @param p      the direction of the photon
@@ -67,8 +69,7 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) {
 		CollectionProducer point = cp(x);
-		return lessThanOrEqual(abs(elevation(point)), c(this.thick))
-				.multiply(outsideHole(point)).evaluate().toDouble(0) != 0.0;
+		return slab(point).multiply(outsideHole(point)).evaluate().toDouble(0) != 0.0;
 	}
 
 	/**
