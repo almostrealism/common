@@ -252,7 +252,8 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 * per-sample FIR of {@link #filterVolumePadded} reads.
 	 *
 	 * @param rows2D per-note rows, shape {@code [n, targetLength]}
-	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * (targetLength + filterOrder)]}
+	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * paddedRowLength]}
+	 *         (see {@link #getPaddedRowLength()})
 	 */
 	public CollectionProducer padFlat(CollectionProducer rows2D) {
 		return pad(rows2D, 0, padHalf).reshape(shape(n * getPaddedRowLength()));
@@ -263,7 +264,8 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 * the per-sample FIR low-pass of {@code flatPaddedAudio} with the cutoff
 	 * {@code flatPaddedCutoff}, trimmed of its pad zones, then multiplied by the volume envelope.
 	 *
-	 * @param flatPaddedAudio  padded merged audio, flat shape {@code [n * (targetLength + filterOrder)]}
+	 * @param flatPaddedAudio  padded merged audio, flat shape {@code [n * paddedRowLength]}
+	 *                         (see {@link #getPaddedRowLength()})
 	 * @param flatPaddedCutoff padded per-sample cutoff in Hz, same shape as {@code flatPaddedAudio}
 	 * @param volumeEnv2D      per-note per-sample volume gain envelopes, shape {@code [n, targetLength]}
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}

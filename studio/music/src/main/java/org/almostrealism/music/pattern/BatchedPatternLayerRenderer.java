@@ -577,8 +577,9 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * <p>A note beginning in this window is placed at its in-window offset and read from
 	 * sample 0; a note continuing from an earlier window is placed at offset 0 and read (and
 	 * enveloped) from its within-note position, so output frame k maps to absolute frame
-	 * {@code startFrame + k} either way. The per-note source row is sized to hold the frames
-	 * this window reads: {@code samplingOffset + targetLength}.</p>
+	 * {@code startFrame + k} either way. The per-note source row is sized to hold the raw frames
+	 * this window reads, the largest {@link RenderedNoteAudio#sourceReadLength(int, int)} over the
+	 * notes, which follows the window width and each layer's ratio rather than the sampling offset.</p>
 	 *
 	 * <p>Compilation happens once per shape: the renderer holds the compiled kernel and its
 	 * bound input buffers, so each tick writes the gathered data into those buffers and re-runs
