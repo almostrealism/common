@@ -35,19 +35,24 @@ import org.almostrealism.time.Frequency;
 public final class FixturePitchSystem implements PitchSystem<FixturePitchSystem.StubPosition> {
 
 	/**
-	 * A minimal position for the fixture; only {@link #position()} and
-	 * {@link #next()} are meaningful.
+	 * A minimal position for the fixture; only {@link #position()},
+	 * {@link #next()} and {@link #system()} are meaningful.
 	 */
 	public static final class StubPosition implements KeyPosition<StubPosition> {
+		/** The fixture system this position belongs to. */
+		private final FixturePitchSystem owner;
+
 		/** The zero-based absolute position. */
 		private final int position;
 
 		/**
-		 * Creates a position at the given absolute coordinate.
+		 * Creates a position at the given absolute coordinate of a fixture system.
 		 *
+		 * @param owner    the fixture system the position belongs to
 		 * @param position the absolute position
 		 */
-		StubPosition(int position) {
+		StubPosition(FixturePitchSystem owner, int position) {
+			this.owner = owner;
 			this.position = position;
 		}
 
@@ -58,7 +63,12 @@ public final class FixturePitchSystem implements PitchSystem<FixturePitchSystem.
 
 		@Override
 		public StubPosition next() {
-			return new StubPosition(position + 1);
+			return new StubPosition(owner, position + 1);
+		}
+
+		@Override
+		public PitchSystem<StubPosition> system() {
+			return owner;
 		}
 	}
 
@@ -94,7 +104,7 @@ public final class FixturePitchSystem implements PitchSystem<FixturePitchSystem.
 		return new Scale<>() {
 			@Override
 			public StubPosition valueAt(int position) {
-				return new StubPosition(position);
+				return new StubPosition(FixturePitchSystem.this, position);
 			}
 
 			@Override
@@ -126,11 +136,11 @@ public final class FixturePitchSystem implements PitchSystem<FixturePitchSystem.
 
 	@Override
 	public StubPosition keyPosition(int absolutePosition) {
-		return new StubPosition(absolutePosition);
+		return new StubPosition(this, absolutePosition);
 	}
 
 	@Override
 	public StubPosition tonic(int pitchClass, int octave) {
-		return new StubPosition(octave * period() + pitchClass);
+		return new StubPosition(this, octave * period() + pitchClass);
 	}
 }

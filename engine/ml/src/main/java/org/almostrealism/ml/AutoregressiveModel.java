@@ -670,8 +670,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * seed. The greedy case (temperature {@code 0}) instead selects the argmax on the device via
 	 * {@code indexOfMax}, avoiding a full {@code vocabSize} read-back per step.</p>
 	 *
-	 * <p>The returned model owns the input buffer, temperature and the greedy argmax operation
-	 * created here, so {@link #destroy()} releases them; {@code model}, {@code position} and the
+	 * <p>The returned model owns the input buffer, temperature, the greedy argmax operation and
+	 * the single-element collection that operation writes the selected token into, which is
+	 * reused for every step rather than allocated per token, so {@link #destroy()} releases
+	 * them; {@code model}, {@code position} and the
 	 * embeddings returned by {@code tokenEmbed} remain the caller's.</p>
 	 *
 	 * @param model      the compiled transformer model
@@ -688,10 +690,12 @@ public class AutoregressiveModel<T> implements Destroyable {
 		PackedCollection temperature = new PackedCollection(1);
 
 		Evaluable<PackedCollection> indexOfMax = Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
+		PackedCollection selected = new PackedCollection(1);
+		Evaluable<PackedCollection> selectInto = indexOfMax.into(selected);
 
 		// Greedy selection reads the argmax back from the device; kept a factory-local lambda so
 		// that device read stays at the `of` pipeline boundary rather than in the sample override.
-		ToIntFunction<PackedCollection> greedy = logits -> (int) indexOfMax.evaluate(logits).toDouble(0);
+		ToIntFunction<PackedCollection> greedy = logits -> (int) selectInto.evaluate(logits).toDouble(0);
 
 		return new AutoregressiveModel<>(position, temperature) {
 			@Override
@@ -718,6 +722,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 				Try.runAll(List.<Runnable>of(
 						super::destroy,
 						() -> Destroyable.destroy(indexOfMax),
+						selected::destroy,
 						in::destroy,
 						temperature::destroy));
 			}

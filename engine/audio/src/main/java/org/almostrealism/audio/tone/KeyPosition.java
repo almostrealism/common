@@ -64,9 +64,22 @@ public interface KeyPosition<T extends KeyPosition<T>> {
 	T next();
 
 	/**
+	 * Returns the pitch system this position belongs to: the system whose
+	 * {@link PitchSystem#keyPosition(int) keyPosition(position())} is this position. A position
+	 * knows its own system, so code that persists or renders a position of any registered
+	 * system reads the system from the position rather than switching on its concrete type.
+	 *
+	 * @return the pitch system of this position
+	 * @throws UnsupportedOperationException for the {@link #none() none} position, which
+	 *                                       belongs to no system
+	 */
+	PitchSystem<T> system();
+
+	/**
 	 * Returns a sentinel KeyPosition representing no note or an invalid position.
 	 *
-	 * @return a KeyPosition whose position() returns -1 and whose next() returns itself
+	 * @return a KeyPosition whose position() returns -1, whose next() returns itself, and
+	 *         whose system() is unsupported, since no pitch system contains it
 	 */
 	static KeyPosition<?> none() {
 		return new KeyPosition() {
@@ -76,6 +89,11 @@ public interface KeyPosition<T extends KeyPosition<T>> {
 			@Override
 			public KeyPosition<?> next() {
 				return this;
+			}
+
+			@Override
+			public PitchSystem system() {
+				throw new UnsupportedOperationException("The none position belongs to no pitch system");
 			}
 		};
 	}
