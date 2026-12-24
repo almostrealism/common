@@ -147,19 +147,20 @@ public interface Job extends Runnable, KeyValueStore {
 	}
 
 	/**
-	 * Returns the controller URL this job reports its status to, of the form
-	 * {@code http://host:port/api/workstreams/{workstreamId}/jobs/{jobId}}, or
-	 * {@code null} when the job was not submitted through a controller.
+	 * Asks whoever dispatched this job whether this copy of it may start on
+	 * {@code worker}. A worker calls it just before running the job, so a job that
+	 * was offered to more than one worker starts on exactly one of them.
 	 *
-	 * <p>A Node uses it to ask the controller that accepted the job for permission
-	 * to start it, so a job that was offered to more than one worker starts on
-	 * exactly one of them. A job without a controller (the default) is started
-	 * without asking.</p>
+	 * <p>The default grants the start: a job that no dispatcher can offer twice
+	 * needs no permission. A job submitted through a controller overrides it to ask
+	 * that controller.</p>
 	 *
-	 * @return the status URL, or {@code null} when the job has no controller
+	 * @param worker a description of the worker about to start the job, recorded
+	 *               by the dispatcher as the job's worker
+	 * @return whether the job may start, must be dropped, or must be asked about again
 	 */
-	default String getWorkstreamUrl() {
-		return null;
+	default StartVerdict claimStart(String worker) {
+		return StartVerdict.GRANTED;
 	}
 
 	/**

@@ -20,9 +20,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.JobStatsStore;
-import io.flowtree.job.Job;
+import io.flowtree.job.StartVerdict;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.node.StartClaim;
+import io.flowtree.jobs.ShellCommandJob;
+import io.flowtree.jobs.StartClaim;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.junit.After;
@@ -36,7 +37,6 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
 import java.time.Instant;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * HTTP-level tests for the controller's dispatch routes ({@link JobDispatchHandler}) on a live
@@ -99,10 +99,33 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 	public void jobHeldByTwoWorkersStartsOnce() throws IOException {
 		String jobId = submit();
 
-		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(jobId), "worker-b").request());
-		Assert.assertEquals(StartClaim.Verdict.REFUSED, new StartClaim(job(jobId), "worker-a").request());
+		Assert.assertEquals(StartVerdict.GRANTED, claim(jobId, "worker-b").request());
+		Assert.assertEquals(StartVerdict.REFUSED, claim(jobId, "worker-a").request());
 		Assert.assertEquals(1, stats.getActiveJobs(WORKSTREAM_ID).size());
 		Assert.assertEquals("worker-b", stats.getActiveJobs(WORKSTREAM_ID).get(0).node());
+	}
+
+	/**
+	 * A job submitted through a controller claims its own start from the controller its
+	 * workstream URL names ({@link io.flowtree.jobs.GitManagedJob#claimStart(String)}): the
+	 * first worker is granted and a second is refused, while a job with no workstream URL starts
+	 * without asking.
+	 *
+	 * @throws IOException if the submission fails
+	 */
+	@Test(timeout = 30000)
+	public void controllerJobClaimsItsOwnStart() throws IOException {
+		String jobId = submit();
+		ShellCommandJob job = new ShellCommandJob(jobId, "true");
+		job.setWorkstreamUrl("http://localhost:" + port + "/api/workstreams/" + WORKSTREAM_ID + "/jobs/" + jobId);
+
+		Assert.assertEquals(StartVerdict.GRANTED, job.claimStart("worker-a"));
+		Assert.assertEquals(StartVerdict.REFUSED, job.claimStart("worker-b"));
+		Assert.assertEquals("worker-a", stats.getActiveJobs(WORKSTREAM_ID).get(0).node());
+
+		Assert.assertEquals("a job with no workstream URL has no controller to ask",
+				StartVerdict.GRANTED, new ShellCommandJob("unsubmitted", "true").claimStart("worker-b"));
+		Assert.assertEquals(1, stats.getActiveJobs(WORKSTREAM_ID).size());
 	}
 
 	/**
@@ -116,9 +139,9 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 	public void repeatedClaimBySameWorkerIsGranted() throws IOException {
 		String jobId = submit();
 
-		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(jobId), "host/7/Node 0").request());
-		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(jobId), "host/7/Node 0").request());
-		Assert.assertEquals(StartClaim.Verdict.REFUSED, new StartClaim(job(jobId), "host/8/Node 0").request());
+		Assert.assertEquals(StartVerdict.GRANTED, claim(jobId, "host/7/Node 0").request());
+		Assert.assertEquals(StartVerdict.GRANTED, claim(jobId, "host/7/Node 0").request());
+		Assert.assertEquals(StartVerdict.REFUSED, claim(jobId, "host/8/Node 0").request());
 		Assert.assertEquals(1, stats.getActiveJobs(WORKSTREAM_ID).size());
 		Assert.assertEquals("host/7/Node 0", stats.getActiveJobs(WORKSTREAM_ID).get(0).node());
 	}
@@ -133,9 +156,9 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 				() -> null, (ws, event) -> { }, id -> false, session -> "");
 		Instant now = Instant.now();
 
-		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", "worker-a", now).getStatus());
-		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", "worker-a", now).getStatus());
-		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-2", null, now).getStatus());
+		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", WORKSTREAM_ID, "worker-a", now).getStatus());
+		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", WORKSTREAM_ID, "worker-a", now).getStatus());
+		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-2", WORKSTREAM_ID, null, now).getStatus());
 
 		Assert.assertEquals("a controller without a store re-dispatches nothing", 0, handler.recover());
 		Assert.assertFalse("a controller without a store offers nothing again", handler.reoffer("job-1"));
@@ -157,11 +180,11 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 		Assert.assertEquals(JobCompletionEvent.Status.CANCELLED, withdrawn.getStatus());
 		Assert.assertTrue(withdrawn.getErrorMessage(), withdrawn.getErrorMessage().contains("orchestrator"));
 		Assert.assertTrue(withdrawn.getErrorMessage(), withdrawn.getErrorMessage().contains("superseded"));
-		Assert.assertEquals(StartClaim.Verdict.REFUSED, new StartClaim(job(waiting), "worker-a").request());
+		Assert.assertEquals(StartVerdict.REFUSED, claim(waiting, "worker-a").request());
 		Assert.assertFalse("a withdrawn job is not offered again", endpoint.reofferPendingJob(waiting));
 
 		String started = submit();
-		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(started), "worker-a").request());
+		Assert.assertEquals(StartVerdict.GRANTED, claim(started, "worker-a").request());
 		conn = openPost(StartClaim.JOBS_PATH + started + "/withdraw", "{\"requestedBy\":\"orchestrator\"}");
 		Assert.assertEquals(409, conn.getResponseCode());
 		Assert.assertTrue(readErrorBody(conn).contains("\"status\":\"STARTED\""));
@@ -219,18 +242,18 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 		};
 		older.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
 		try {
-			Job job = job("job-1", "http://localhost:" + older.getListeningPort() + "/api/workstreams/ws/jobs/job-1");
-			Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job, "worker-a").request());
+			String url = "http://localhost:" + older.getListeningPort() + "/api/workstreams/ws/jobs/job-1";
+			Assert.assertEquals(StartVerdict.GRANTED, new StartClaim(url, "job-1", "worker-a").request());
 		} finally {
 			older.stop();
 		}
 		stats.close();
 		Assert.assertEquals("a controller whose store is unavailable is asked again",
-				StartClaim.Verdict.RETRY, new StartClaim(job("job-2"), "worker-a").request());
+				StartVerdict.RETRY, claim("job-2", "worker-a").request());
 		endpoint.stop();
-		Assert.assertEquals(StartClaim.Verdict.RETRY, new StartClaim(job("job-3"), "worker-a").request());
+		Assert.assertEquals(StartVerdict.RETRY, claim("job-3", "worker-a").request());
 		Assert.assertEquals("a job with no controller starts without asking",
-				StartClaim.Verdict.GRANTED, new StartClaim(job("job-4", null), "worker-a").request());
+				StartVerdict.GRANTED, new StartClaim(null, "job-4", "worker-a").request());
 	}
 
 	/**
@@ -249,44 +272,15 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 	}
 
 	/**
-	 * Returns a job whose status URL points at the endpoint under test.
+	 * Returns the claim, by {@code worker}, of the job {@code jobId} whose status URL points at the
+	 * endpoint under test.
 	 *
-	 * @param jobId the job id
-	 * @return the job
+	 * @param jobId   the job id
+	 * @param worker  the worker making the claim
+	 * @return the claim
 	 */
-	private Job job(String jobId) {
-		return job(jobId, "http://localhost:" + port + "/api/workstreams/" + WORKSTREAM_ID + "/jobs/" + jobId);
-	}
-
-	/**
-	 * Returns a job with the given id and status URL.
-	 *
-	 * @param jobId          the job id
-	 * @param workstreamUrl  the status URL, or {@code null} for a job with no controller
-	 * @return the job
-	 */
-	private static Job job(String jobId, String workstreamUrl) {
-		return new Job() {
-			@Override
-			public String getTaskId() { return jobId; }
-
-			@Override
-			public String getTaskString() { return jobId; }
-
-			@Override
-			public String getWorkstreamUrl() { return workstreamUrl; }
-
-			@Override
-			public CompletableFuture<Void> getCompletableFuture() { return new CompletableFuture<>(); }
-
-			@Override
-			public void set(String key, String value) { }
-
-			@Override
-			public String encode() { return jobId; }
-
-			@Override
-			public void run() { }
-		};
+	private StartClaim claim(String jobId, String worker) {
+		return new StartClaim("http://localhost:" + port + "/api/workstreams/" + WORKSTREAM_ID + "/jobs/" + jobId,
+				jobId, worker);
 	}
 }

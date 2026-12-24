@@ -18,6 +18,8 @@ package io.flowtree.node;
 
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.job.Job;
+import io.flowtree.job.StartVerdict;
+import io.flowtree.jobs.StartClaim;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
@@ -35,9 +37,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Exercises {@link Node#claimStart(Job)} against a stub controller, covering what the worker
- * does with each {@link StartClaim.Verdict}.
+ * does with each {@link StartVerdict}.
  *
- * <p>The case that matters most is {@link StartClaim.Verdict#RETRY}: the controller may already
+ * <p>The case that matters most is {@link StartVerdict#RETRY}: the controller may already
  * have granted the claim when its answer was lost, and it grants a repeated claim only to the
  * worker it granted. A job put back in the queue while the worker waits to ask again could be
  * relayed to a peer, whose claim would be refused, leaving the job started with nothing running
@@ -87,7 +89,7 @@ public class NodeStartClaimTest extends TestSuiteBase {
 		Assert.assertFalse("a job whose claim is being retried is not queued for relay",
 				node.hasJob("job-retry"));
 
-		claimant.join(StartClaim.RETRY_INTERVAL_MILLIS + 20000);
+		claimant.join(Node.START_CLAIM_RETRY_MILLIS + 20000);
 		Assert.assertFalse("the claim finished", claimant.isAlive());
 		Assert.assertTrue("the job starts once the retried claim is granted", result.get());
 		Assert.assertEquals("asked once, then once more after the retry interval", 2, requests.get());
@@ -207,7 +209,7 @@ public class NodeStartClaimTest extends TestSuiteBase {
 			Assert.assertEquals("the claimed job counts toward the worker's load", 1, worker.getLoad());
 			Assert.assertEquals("a worker retrying a claim is not a free slot", 0, group.getFreeSlotCount());
 
-			job.getCompletableFuture().get(StartClaim.RETRY_INTERVAL_MILLIS + 20000, TimeUnit.MILLISECONDS);
+			job.getCompletableFuture().get(Node.START_CLAIM_RETRY_MILLIS + 20000, TimeUnit.MILLISECONDS);
 			Assert.assertEquals("asked once, then once more after the retry interval", 2, requests.get());
 			awaitIdle(worker);
 			Assert.assertEquals("a worker whose job finished holds nothing", 0, worker.getLoad());
@@ -303,7 +305,9 @@ public class NodeStartClaimTest extends TestSuiteBase {
 				+ "/api/workstreams/ws/jobs/" + taskId;
 		return new LabeledTestJob(taskId) {
 			@Override
-			public String getWorkstreamUrl() { return url; }
+			public StartVerdict claimStart(String worker) {
+				return new StartClaim(url, getTaskId(), worker).request();
+			}
 		};
 	}
 

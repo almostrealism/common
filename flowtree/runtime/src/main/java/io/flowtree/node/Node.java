@@ -20,6 +20,7 @@ import io.flowtree.Server;
 import io.flowtree.fs.OutputServer;
 import io.flowtree.job.Job;
 import io.flowtree.job.JobFactory;
+import io.flowtree.job.StartVerdict;
 import io.flowtree.msg.Connection;
 import io.flowtree.msg.Message;
 import io.flowtree.msg.NodeProxy;
@@ -97,6 +98,9 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 
 	/** Longest an idle worker thread waits for a new job before re-checking failed jobs. */
 	private static final long IDLE_POLL_MILLIS = 5000;
+
+	/** How long a worker waits before claiming a job's start again after {@link StartVerdict#RETRY}. */
+	public static final long START_CLAIM_RETRY_MILLIS = 15000;
 
 	/** Formatter for decimal values (three decimal places) used in status output. */
 	protected NumberFormat dFormat = new DecimalFormat("#.000");
@@ -459,10 +463,10 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	}
 
 	/**
-	 * Asks the controller that accepted {@code j} for permission to start it here
-	 * ({@link StartClaim}). A refused job has started elsewhere or was withdrawn, and is dropped.
-	 * A job whose claim could not be made is asked about again every
-	 * {@link StartClaim#RETRY_INTERVAL_MILLIS}, so it is neither started without permission nor
+	 * Asks whoever dispatched {@code j} for permission to start it here
+	 * ({@link Job#claimStart(String)}). A refused job has started elsewhere or was withdrawn, and
+	 * is dropped. A job whose claim could not be made is asked about again every
+	 * {@link #START_CLAIM_RETRY_MILLIS}, so it is neither started without permission nor
 	 * lost.
 	 *
 	 * <p>The controller grants a repeated claim by the worker it already granted, so a claim whose
@@ -480,11 +484,10 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 */
 	boolean claimStart(Job j) {
 		String worker = HostFingerprint.node() + "/" + ProcessHandle.current().pid() + "/" + getName();
-		StartClaim claim = new StartClaim(j, worker);
-		StartClaim.Verdict verdict;
-		while ((verdict = claim.request()) == StartClaim.Verdict.RETRY) {
+		StartVerdict verdict;
+		while ((verdict = j.claimStart(worker)) == StartVerdict.RETRY) {
 			try {
-				Thread.sleep(StartClaim.RETRY_INTERVAL_MILLIS);
+				Thread.sleep(START_CLAIM_RETRY_MILLIS);
 			} catch (InterruptedException ie) {
 				Thread.currentThread().interrupt();
 				requeueJobAtHead(j);
@@ -492,7 +495,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			}
 		}
 
-		if (verdict == StartClaim.Verdict.REFUSED) {
+		if (verdict == StartVerdict.REFUSED) {
 			displayMessage("Dropping job " + j.getTaskId() + ": it started elsewhere or was withdrawn");
 			return false;
 		}

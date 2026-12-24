@@ -35,7 +35,6 @@ import io.flowtree.msg.NodeProxy;
 import io.flowtree.node.Client;
 import io.flowtree.node.Node;
 import io.flowtree.node.NodeGroup;
-import io.flowtree.node.NodeStatusReport;
 import io.flowtree.www.TomcatNode;
 import org.almostrealism.auth.Login;
 import org.almostrealism.color.RGB;
@@ -1008,18 +1007,6 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 		return this.group.getPeerActivityRatio();
 	}
 	
-	/**
-	 * Constructs a {@link Message} of type {@link Message#ServerStatus} containing
-	 * the current average job time and activity rating of this server's node group,
-	 * and its {@link NodeStatusReport routing status}: labels, busy flag, free and
-	 * total execution slots, and the task ids of every job it holds.
-	 *
-	 * @return  A {@link Message} encoding the server status.
-	 * @throws IOException  If an IO error occurs while building the message.
-	 */
-	public Message getStatusMessage() throws IOException {
-		return this.group.getStatusMessage();
-	}
 
 	/**
 	 * Sets the maximum number of resources to retain in the in-memory cache.

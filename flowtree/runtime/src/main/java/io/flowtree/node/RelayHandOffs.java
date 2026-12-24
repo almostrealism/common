@@ -157,21 +157,15 @@ public final class RelayHandOffs {
 	}
 
 	/**
-	 * Returns how many of {@code peer}'s execution slots are free for another job: the free slots
-	 * of its latest report, less the hand-offs that report does not yet reflect
+	 * Returns how many of {@code peer}'s execution slots are free for another job: the
+	 * {@linkplain NodeStatusReport#startableSlots() startable slots} of its latest report, less the hand-offs that report does not yet reflect
 	 * ({@link #countAwaitingReport}).
 	 *
 	 * @param peer  the peer
 	 * @return  the free slots, or {@code null} when the peer's report does not say
 	 */
 	public Integer freeSlotsOf(NodeProxy peer) {
-		NodeStatusReport status = peer.getStatus();
-		Integer free = status.freeSlots();
-		if (free == null) {
-			Boolean idle = status.hasFreeSlot();
-			if (idle == null) return null;
-			free = idle ? 1 : 0;
-		}
-		return free - countAwaitingReport(peer);
+		Integer free = peer.getStatus().startableSlots();
+		return free == null ? null : free - countAwaitingReport(peer);
 	}
 }

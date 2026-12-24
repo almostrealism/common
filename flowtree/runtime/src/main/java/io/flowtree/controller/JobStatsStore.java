@@ -16,11 +16,11 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.job.StartVerdict;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.node.StartClaim;
 import org.almostrealism.io.Truncation;
 
 import java.sql.PreparedStatement;
@@ -253,8 +253,8 @@ public class JobStatsStore extends ControllerDatabase {
      * own. When no row exists yet (a controller restart, or a started event that
      * arrives with no prior submission record) a fresh {@code STARTED} row is
      * inserted. A second {@code STARTED} for an already-started job never moves
-     * {@code started_at}; it only fills in the workstream and description of a row
-     * a {@linkplain #claimStart start claim} inserted without them.</p>
+     * {@code started_at} or its node; it only fills in a description the row lacks,
+     * as one a {@linkplain #claimStart start claim} inserted does.</p>
      *
      * <p>This remains the path that carries worker node identity for a job that
      * does post a {@code status=STARTED} event. It is no longer the only way a
@@ -280,11 +280,16 @@ public class JobStatsStore extends ControllerDatabase {
 
         // COALESCE preserves a node a prior heartbeat recorded: a STARTED status
         // event carries no node, so vals.nd is null unless a caller supplies one.
-        String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?)) "
+        String sql = "MERGE INTO job_timing USING (VALUES(CAST(? AS VARCHAR(255)), "
+            + "CAST(? AS VARCHAR(255)), CAST(? AS VARCHAR(32)), CAST(? AS TIMESTAMP), "
+            + "CAST(? AS VARCHAR(1000)), CAST(? AS VARCHAR(64)), CAST(? AS VARCHAR(255)))) "
             + "AS vals(jid, wid, sts, sta, dsc, tr, nd) ON job_timing.job_id = vals.jid "
-            + "WHEN MATCHED AND job_timing.status = 'SUBMITTED' THEN "
-            + "UPDATE SET status = vals.sts, started_at = vals.sta, "
-            + "node = COALESCE(vals.nd, job_timing.node) "
+            + "WHEN MATCHED AND (job_timing.status = 'SUBMITTED' OR job_timing.status = 'STARTED') THEN "
+            + "UPDATE SET started_at = CASE WHEN job_timing.status = 'SUBMITTED' "
+            + "THEN vals.sta ELSE job_timing.started_at END, "
+            + "node = CASE WHEN job_timing.status = 'SUBMITTED' "
+            + "THEN COALESCE(vals.nd, job_timing.node) ELSE job_timing.node END, "
+            + "status = vals.sts, description = COALESCE(job_timing.description, vals.dsc) "
             + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, "
             + "description, trigger_reason, node) "
             + "VALUES (vals.jid, vals.wid, vals.sts, vals.sta, vals.dsc, vals.tr, vals.nd)";
@@ -300,9 +305,6 @@ public class JobStatsStore extends ControllerDatabase {
             ps.executeUpdate();
         } catch (SQLException e) {
             warn("Failed to record job started: " + e.getMessage());
-        }
-        if (workstreamId != null && startDecisions != null) {
-            startDecisions.completeClaimedRow(jobId, workstreamId, description);
         }
     }
 
@@ -1001,22 +1003,25 @@ public class JobStatsStore extends ControllerDatabase {
      * Grants the first worker's claim to start a job and refuses every other
      * worker's: moves a {@code SUBMITTED} row to {@code STARTED}, recording the
      * worker, in one conditional merge. A job with no row is granted once, by
-     * inserting it as {@code STARTED}. A repeated claim by the worker already
+     * inserting it as {@code STARTED} in {@code workstreamId}; with no workstream
+     * named, such a claim is refused. A repeated claim by the worker already
      * granted (whose answer was lost) is granted again. A job that started on
      * another worker, ended or was {@linkplain #withdrawIfPending withdrawn} is
      * refused. The decision lives in the database, so it holds across a
      * controller restart.
      *
-     * @param jobId      the job identifier
-     * @param worker     the claiming worker, recorded as the job's node
-     * @param claimedAt  the start time recorded for the job
-     * @return {@link StartClaim.Verdict#GRANTED} when this worker may start the
-     *         job, {@link StartClaim.Verdict#REFUSED} when it must not, and
-     *         {@link StartClaim.Verdict#RETRY} when the store cannot decide
+     * @param jobId         the job identifier
+     * @param workstreamId  the job's workstream, recorded when the job has no row
+     * @param worker        the claiming worker, recorded as the job's node
+     * @param claimedAt     the start time recorded for the job
+     * @return {@link StartVerdict#GRANTED} when this worker may start the
+     *         job, {@link StartVerdict#REFUSED} when it must not, and
+     *         {@link StartVerdict#RETRY} when the store cannot decide
      */
-    public synchronized StartClaim.Verdict claimStart(String jobId, String worker, Instant claimedAt) {
-        if (startDecisions == null || jobId == null || claimedAt == null) return StartClaim.Verdict.RETRY;
-        return startDecisions.claimStart(jobId, worker, claimedAt);
+    public synchronized StartVerdict claimStart(String jobId, String workstreamId, String worker,
+                                                Instant claimedAt) {
+        if (startDecisions == null || jobId == null || claimedAt == null) return StartVerdict.RETRY;
+        return startDecisions.claimStart(jobId, workstreamId, worker, claimedAt);
     }
 
     /**

@@ -16,7 +16,8 @@
 
 package io.flowtree.controller;
 
-import io.flowtree.node.StartClaim;
+import io.flowtree.job.StartVerdict;
+import io.flowtree.jobs.StartClaim;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.sql.Connection;
@@ -96,51 +97,35 @@ class JobStartDecisions implements ConsoleFeatures {
 	 * it {@code STARTED} with nothing running it. A claim naming any other worker, or no worker,
 	 * is still refused once the job has started.</p>
 	 *
-	 * @param jobId      the job identifier
-	 * @param worker     the claiming worker, recorded as the job's node
-	 * @param claimedAt  the start time recorded for the job
+	 * <p>A job with no row is recorded as started in the workstream the claim names. A claim for
+	 * such a job that names no workstream is refused: the controller could not record whose job
+	 * it starts, and a worker's own claim always names one ({@link StartClaim}).</p>
+	 *
+	 * @param jobId         the job identifier
+	 * @param workstreamId  the job's workstream, recorded when the job has no row
+	 * @param worker        the claiming worker, recorded as the job's node
+	 * @param claimedAt     the start time recorded for the job
 	 * @return the verdict
 	 */
-	StartClaim.Verdict claimStart(String jobId, String worker, Instant claimedAt) {
-		String sql = "MERGE INTO job_timing USING (VALUES(CAST(? AS VARCHAR(255)), CAST(? AS TIMESTAMP), "
-			+ "CAST(? AS VARCHAR(255)))) AS vals(jid, sta, nd) "
+	StartVerdict claimStart(String jobId, String workstreamId, String worker, Instant claimedAt) {
+		String sql = "MERGE INTO job_timing USING (VALUES(CAST(? AS VARCHAR(255)), CAST(? AS VARCHAR(255)), "
+			+ "CAST(? AS TIMESTAMP), CAST(? AS VARCHAR(255)))) AS vals(jid, wid, sta, nd) "
 			+ "ON job_timing.job_id = vals.jid "
 			+ "WHEN MATCHED AND job_timing.completed_at IS NULL AND (job_timing.status = 'SUBMITTED' "
 			+ "OR (job_timing.status = 'STARTED' AND job_timing.node = vals.nd)) "
 			+ "THEN UPDATE SET started_at = CASE WHEN job_timing.status = 'SUBMITTED' "
 			+ "THEN vals.sta ELSE job_timing.started_at END, status = 'STARTED', node = vals.nd "
-			+ "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, "
-			+ "trigger_reason, node) VALUES (vals.jid, 'unknown', 'STARTED', vals.sta, 'manual', vals.nd)";
+			+ "WHEN NOT MATCHED AND vals.wid IS NOT NULL THEN INSERT (job_id, workstream_id, status, "
+			+ "started_at, trigger_reason, node) VALUES (vals.jid, vals.wid, 'STARTED', vals.sta, 'manual', vals.nd)";
 		try (PreparedStatement ps = connection.prepareStatement(sql)) {
 			ps.setString(1, jobId);
-			ps.setTimestamp(2, Timestamp.from(claimedAt));
-			ps.setString(3, JobStatsStore.truncate(worker, 255));
-			return ps.executeUpdate() > 0 ? StartClaim.Verdict.GRANTED : StartClaim.Verdict.REFUSED;
+			ps.setString(2, JobStatsStore.truncate(workstreamId, 255));
+			ps.setTimestamp(3, Timestamp.from(claimedAt));
+			ps.setString(4, JobStatsStore.truncate(worker, 255));
+			return ps.executeUpdate() > 0 ? StartVerdict.GRANTED : StartVerdict.REFUSED;
 		} catch (SQLException e) {
 			warn("Failed to claim the start of job " + jobId + ": " + e.getMessage());
-			return StartClaim.Verdict.RETRY;
-		}
-	}
-
-	/**
-	 * Fills in the workstream and description of a row {@link #claimStart} inserted without
-	 * them, because the controller had no record of the job when it was claimed. Called when the
-	 * worker's started event, which carries both, arrives.
-	 *
-	 * @param jobId         the job identifier
-	 * @param workstreamId  the workstream the job belongs to
-	 * @param description   human-readable description, or {@code null}
-	 */
-	void completeClaimedRow(String jobId, String workstreamId, String description) {
-		String sql = "UPDATE job_timing SET workstream_id = ?, description = COALESCE(description, ?) "
-			+ "WHERE job_id = ? AND workstream_id = 'unknown' AND completed_at IS NULL";
-		try (PreparedStatement ps = connection.prepareStatement(sql)) {
-			ps.setString(1, workstreamId);
-			ps.setString(2, JobStatsStore.truncate(description, 1000));
-			ps.setString(3, jobId);
-			ps.executeUpdate();
-		} catch (SQLException e) {
-			warn("Failed to complete the record of claimed job " + jobId + ": " + e.getMessage());
+			return StartVerdict.RETRY;
 		}
 	}
 }

@@ -80,7 +80,7 @@ import org.almostrealism.io.ConsoleFeatures;
  * <p>Starting a second coding-agent session on the branch of a job a worker is
  * already running is worse than a job that merely runs late, so a job is offered
  * again only when that cannot happen: when every worker that may hold a copy
- * claims each start from the controller ({@link io.flowtree.node.StartClaim}), which
+ * claims each start from the controller ({@link io.flowtree.jobs.StartClaim}), which
  * grants the first claim for a job and refuses the rest. With a re-offer action
  * configured ({@link #setReoffer}), each scan offers again every job that
  * {@linkplain JobCustody#isReofferable() can be offered again} — nothing holds it,

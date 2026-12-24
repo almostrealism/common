@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.TransientGitException;
 import io.flowtree.job.Job;
+import io.flowtree.job.StartVerdict;
 import io.flowtree.node.AutomaticLabel;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.HostFingerprint;
@@ -1127,9 +1128,22 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      * POST to the URL itself sends status events, appending
      * {@code /messages} sends messages.
      */
-    @Override
     public String getWorkstreamUrl() {
         return workstreamUrl;
+    }
+
+    /**
+     * Asks the controller this job reports to whether it may start on {@code worker}
+     * ({@link StartClaim}), so a job offered to more than one worker starts on exactly
+     * one of them. A job with no workstream URL has no controller and is granted the
+     * start without asking.
+     *
+     * @param worker a description of the worker about to start the job
+     * @return the controller's verdict
+     */
+    @Override
+    public StartVerdict claimStart(String worker) {
+        return new StartClaim(getWorkstreamUrl(), getTaskId(), worker).request();
     }
 
     /**

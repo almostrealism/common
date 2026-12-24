@@ -415,7 +415,7 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * Returns this group's {@link Message#ServerStatus} message: its average job time and activity
 	 * rating, and its {@link NodeStatusReport routing status} — labels, busy flag, free and total
 	 * execution slots, the task ids of every job it holds, and that it claims each start
-	 * ({@link StartClaim}).
+	 * ({@link Job#claimStart(String)}).
 	 *
 	 * @return  the status message
 	 * @throws IOException  if the message cannot be built
@@ -607,15 +607,15 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	public Node getLeastConnectedNode() { return this.metrics.getLeastConnectedNode(); }
 
 	/**
-	 * Returns the {@link Node} with the lowest activity rating.
+	 * Returns the least loaded {@link Node} ({@link Node#getLoad()}).
 	 *
-	 * @return  The {@link Node} with the lowest activity rating.
+	 * @return  The least loaded {@link Node}, or {@code null} when the group has none.
 	 */
 	public Node getLeastActiveNode() { return this.metrics.getLeastActiveNode(); }
 
 	/**
-	 * Finds the least active child Node whose labels satisfy the
-	 * job's required labels. Returns null if no child qualifies.
+	 * Finds the least loaded child Node ({@link Node#getLoad()}) whose labels
+	 * satisfy the job's required labels. Returns null if no child qualifies.
 	 *
 	 * @param j the job to match
 	 * @return a suitable Node, or null
@@ -907,7 +907,7 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * Removes the job {@code taskId} from every queue of this group — its accepted factories, its
 	 * own queue, its relay node and its worker nodes — without sending anything to its peers. A
 	 * copy a peer already holds is left to be refused when that peer claims its start
-	 * ({@link StartClaim}).
+	 * ({@link Job#claimStart(String)}).
 	 *
 	 * @param taskId  the job's task id
 	 * @return  whether any queue held it

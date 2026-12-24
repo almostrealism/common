@@ -85,7 +85,8 @@ public final class NodeStatusReport {
 
 	/**
 	 * Status-payload key saying the peer asks the controller before it starts a job
-	 * ({@link StartClaim}), so a job offered to it as well as to another worker starts once.
+	 * ({@link io.flowtree.job.Job#claimStart(String)}), so a job offered to it as well as to
+	 * another worker starts once.
 	 */
 	public static final String CLAIMS_KEY = "claims";
 
@@ -230,8 +231,19 @@ public final class NodeStatusReport {
 	 *          the peer reported neither.
 	 */
 	public Boolean hasFreeSlot() {
-		if (freeSlots != null) return freeSlots > 0;
-		return busy == null ? null : !busy;
+		Integer free = startableSlots();
+		return free == null ? null : free > 0;
+	}
+
+	/**
+	 * Returns how many jobs the peer can start now: its free slot count when it reported one,
+	 * otherwise one when its busy flag says it is idle and none when it says it is busy.
+	 *
+	 * @return  the number of jobs the peer can start, or {@code null} when it reported neither
+	 */
+	public Integer startableSlots() {
+		if (freeSlots != null) return freeSlots;
+		return busy == null ? null : busy ? 0 : 1;
 	}
 
 	/**

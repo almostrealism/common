@@ -26,11 +26,12 @@ import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.job.JobFactory;
+import io.flowtree.job.StartVerdict;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.jobs.StartClaim;
 import io.flowtree.msg.NodeProxy;
 import io.flowtree.node.JobCustody;
 import io.flowtree.node.NodeGroup;
-import io.flowtree.node.StartClaim;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.time.Instant;
@@ -47,7 +48,8 @@ import java.util.function.Supplier;
  * worker runs a job that has been accepted but has not started.
  *
  * <ul>
- *   <li>{@code POST /api/jobs/{jobId}/claim} with {@code {"worker":"..."}} — a
+ *   <li>{@code POST /api/jobs/{jobId}/claim} with {@code {"workstreamId":"...",
+ *       "worker":"..."}} — a
  *       worker asks to start a job it holds. The first claim moves the job from
  *       {@code SUBMITTED} to {@code STARTED} and is answered {@code 200}; a
  *       repeated claim by that same worker (whose answer was lost) is answered
@@ -143,8 +145,10 @@ final class JobDispatchHandler implements ConsoleFeatures {
 		}
 		if (!NanoHTTPD.Method.POST.equals(method) || !uri.startsWith(StartClaim.JOBS_PATH)) return null;
 		if (uri.endsWith(StartClaim.ROUTE_SUFFIX)) {
-			String worker = JsonFieldExtractor.extractString(bodies.read(session), "worker");
-			return claim(jobId(uri, StartClaim.ROUTE_SUFFIX), worker, Instant.now());
+			String body = bodies.read(session);
+			return claim(jobId(uri, StartClaim.ROUTE_SUFFIX),
+					JsonFieldExtractor.extractString(body, "workstreamId"),
+					JsonFieldExtractor.extractString(body, "worker"), Instant.now());
 		}
 		if (uri.endsWith(WITHDRAW_SUFFIX)) {
 			String body = bodies.read(session);
@@ -165,26 +169,27 @@ final class JobDispatchHandler implements ConsoleFeatures {
 	 * the way a controller from before start claims does, which a worker also
 	 * reads as permission to start.</p>
 	 *
-	 * @param jobId  the job
-	 * @param worker the claiming worker, for the record
-	 * @param now    when the claim is made
+	 * @param jobId        the job
+	 * @param workstreamId the job's workstream, recorded when the store has no row for the job
+	 * @param worker       the claiming worker, for the record
+	 * @param now          when the claim is made
 	 * @return {@code 200}, {@code 409} or {@code 503}
 	 */
-	Response claim(String jobId, String worker, Instant now) {
+	Response claim(String jobId, String workstreamId, String worker, Instant now) {
 		JobStatsStore jobs = store.get();
-		StartClaim.Verdict verdict = jobs == null ? StartClaim.Verdict.GRANTED
-				: jobs.claimStart(jobId, worker, now);
+		StartVerdict verdict = jobs == null ? StartVerdict.GRANTED
+				: jobs.claimStart(jobId, workstreamId, worker, now);
 
 		ObjectNode body = JsonFieldExtractor.MAPPER.createObjectNode();
-		body.put("ok", verdict == StartClaim.Verdict.GRANTED);
+		body.put("ok", verdict == StartVerdict.GRANTED);
 		body.put("jobId", jobId);
 		body.put("verdict", verdict.name());
-		if (verdict == StartClaim.Verdict.REFUSED) {
+		if (verdict == StartVerdict.REFUSED) {
 			log("Refused a start claim (jobId=" + jobId + " worker=" + worker
 					+ "): the job was already started, withdrawn or ended");
 			return json(Response.Status.CONFLICT, body);
 		}
-		if (verdict == StartClaim.Verdict.RETRY) return json(Response.Status.SERVICE_UNAVAILABLE, body);
+		if (verdict == StartVerdict.RETRY) return json(Response.Status.SERVICE_UNAVAILABLE, body);
 		log("Granted the start of job " + jobId + " to " + worker);
 		return json(Response.Status.OK, body);
 	}

@@ -16,8 +16,8 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.job.StartVerdict;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.node.StartClaim;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -44,6 +44,9 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 
 	/** The instant the test jobs are submitted at. */
 	private static final Instant SUBMITTED_AT = Instant.parse("2026-12-23T06:00:00Z");
+
+	/** The workstream the test jobs belong to, which each worker's claim names. */
+	private static final String WORKSTREAM = "ws-1";
 
 	/**
 	 * Creates and initialises a store at {@code dir/stats}.
@@ -72,10 +75,10 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 		try {
 			store.recordJobSubmitted("job-1", "ws-1", "work", null, null, SUBMITTED_AT);
 
-			Assert.assertEquals(StartClaim.Verdict.GRANTED,
-					store.claimStart("job-1", "worker-b", SUBMITTED_AT.plusSeconds(600)));
-			Assert.assertEquals(StartClaim.Verdict.REFUSED,
-					store.claimStart("job-1", "worker-a", SUBMITTED_AT.plusSeconds(4000)));
+			Assert.assertEquals(StartVerdict.GRANTED,
+					store.claimStart("job-1", WORKSTREAM, "worker-b", SUBMITTED_AT.plusSeconds(600)));
+			Assert.assertEquals(StartVerdict.REFUSED,
+					store.claimStart("job-1", WORKSTREAM, "worker-a", SUBMITTED_AT.plusSeconds(4000)));
 
 			List<ActiveJob> active = store.getActiveJobs("ws-1");
 			Assert.assertEquals(1, active.size());
@@ -103,12 +106,12 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 			store.recordJobSubmitted("job-1", "ws-1", "work", null, null, SUBMITTED_AT);
 			Instant granted = SUBMITTED_AT.plusSeconds(60);
 
-			Assert.assertEquals(StartClaim.Verdict.GRANTED, store.claimStart("job-1", "host/42/Node 0", granted));
-			Assert.assertEquals(StartClaim.Verdict.GRANTED,
-					store.claimStart("job-1", "host/42/Node 0", granted.plusSeconds(15)));
-			Assert.assertEquals(StartClaim.Verdict.REFUSED,
-					store.claimStart("job-1", "host/43/Node 0", granted.plusSeconds(30)));
-			Assert.assertEquals(StartClaim.Verdict.REFUSED, store.claimStart("job-1", null, granted.plusSeconds(45)));
+			Assert.assertEquals(StartVerdict.GRANTED, store.claimStart("job-1", WORKSTREAM, "host/42/Node 0", granted));
+			Assert.assertEquals(StartVerdict.GRANTED,
+					store.claimStart("job-1", WORKSTREAM, "host/42/Node 0", granted.plusSeconds(15)));
+			Assert.assertEquals(StartVerdict.REFUSED,
+					store.claimStart("job-1", WORKSTREAM, "host/43/Node 0", granted.plusSeconds(30)));
+			Assert.assertEquals(StartVerdict.REFUSED, store.claimStart("job-1", WORKSTREAM, null, granted.plusSeconds(45)));
 
 			List<ActiveJob> active = store.getActiveJobs("ws-1");
 			Assert.assertEquals(1, active.size());
@@ -116,8 +119,8 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 			Assert.assertEquals(granted, active.get(0).startedAt());
 
 			Assert.assertTrue(store.cancelIfInFlight("job-1", granted.plusSeconds(90), "stopped"));
-			Assert.assertEquals(StartClaim.Verdict.REFUSED,
-					store.claimStart("job-1", "host/42/Node 0", granted.plusSeconds(120)));
+			Assert.assertEquals(StartVerdict.REFUSED,
+					store.claimStart("job-1", WORKSTREAM, "host/42/Node 0", granted.plusSeconds(120)));
 		} finally {
 			store.close();
 		}
@@ -136,8 +139,8 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 		JobStatsStore store = open(dir);
 		try {
 			store.recordJobSubmitted("job-1", "ws-1", "work", null, null, SUBMITTED_AT);
-			Assert.assertEquals(StartClaim.Verdict.GRANTED, store.claimStart("job-1", null, SUBMITTED_AT.plusSeconds(60)));
-			Assert.assertEquals(StartClaim.Verdict.REFUSED, store.claimStart("job-1", null, SUBMITTED_AT.plusSeconds(75)));
+			Assert.assertEquals(StartVerdict.GRANTED, store.claimStart("job-1", WORKSTREAM, null, SUBMITTED_AT.plusSeconds(60)));
+			Assert.assertEquals(StartVerdict.REFUSED, store.claimStart("job-1", WORKSTREAM, null, SUBMITTED_AT.plusSeconds(75)));
 		} finally {
 			store.close();
 		}
@@ -156,16 +159,16 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 		ExecutorService pool = Executors.newFixedThreadPool(8);
 		try {
 			store.recordJobSubmitted("job-1", "ws-1", "work", null, null, SUBMITTED_AT);
-			List<Callable<StartClaim.Verdict>> claims = new ArrayList<>();
+			List<Callable<StartVerdict>> claims = new ArrayList<>();
 			for (int i = 0; i < 16; i++) {
 				String worker = "worker-" + i;
-				claims.add(() -> store.claimStart("job-1", worker, Instant.now()));
+				claims.add(() -> store.claimStart("job-1", WORKSTREAM, worker, Instant.now()));
 			}
 
 			int granted = 0;
-			for (Future<StartClaim.Verdict> verdict : pool.invokeAll(claims)) {
-				if (verdict.get() == StartClaim.Verdict.GRANTED) granted++;
-				else Assert.assertEquals(StartClaim.Verdict.REFUSED, verdict.get());
+			for (Future<StartVerdict> verdict : pool.invokeAll(claims)) {
+				if (verdict.get() == StartVerdict.GRANTED) granted++;
+				else Assert.assertEquals(StartVerdict.REFUSED, verdict.get());
 			}
 			Assert.assertEquals(1, granted);
 		} finally {
@@ -189,12 +192,12 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 			store.recordJobSubmitted("started", "ws-1", "work", null, null, SUBMITTED_AT);
 
 			Assert.assertTrue(store.withdrawIfPending("withdrawn", SUBMITTED_AT.plusSeconds(60), "not needed"));
-			Assert.assertEquals(StartClaim.Verdict.REFUSED,
-					store.claimStart("withdrawn", "worker-a", SUBMITTED_AT.plusSeconds(120)));
+			Assert.assertEquals(StartVerdict.REFUSED,
+					store.claimStart("withdrawn", WORKSTREAM, "worker-a", SUBMITTED_AT.plusSeconds(120)));
 			Assert.assertEquals(JobCompletionEvent.Status.CANCELLED, store.getJob("withdrawn").getStatus());
 
-			Assert.assertEquals(StartClaim.Verdict.GRANTED,
-					store.claimStart("started", "worker-a", SUBMITTED_AT.plusSeconds(60)));
+			Assert.assertEquals(StartVerdict.GRANTED,
+					store.claimStart("started", WORKSTREAM, "worker-a", SUBMITTED_AT.plusSeconds(60)));
 			Assert.assertFalse("a started job is not withdrawn",
 					store.withdrawIfPending("started", SUBMITTED_AT.plusSeconds(120), "too late"));
 			Assert.assertEquals(1, store.getActiveJobs("ws-1").size());
@@ -218,24 +221,25 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 		JobStatsStore before = open(dir);
 		before.recordJobSubmitted("claimed", "ws-1", "work", null, null, SUBMITTED_AT);
 		before.recordJobSubmitted("waiting", "ws-1", "work", null, null, SUBMITTED_AT);
-		Assert.assertEquals(StartClaim.Verdict.GRANTED,
-				before.claimStart("claimed", "worker-a", SUBMITTED_AT.plusSeconds(60)));
+		Assert.assertEquals(StartVerdict.GRANTED,
+				before.claimStart("claimed", WORKSTREAM, "worker-a", SUBMITTED_AT.plusSeconds(60)));
 		before.close();
 
 		JobStatsStore after = open(dir);
 		try {
-			Assert.assertEquals(StartClaim.Verdict.REFUSED,
-					after.claimStart("claimed", "worker-b", SUBMITTED_AT.plusSeconds(3600)));
-			Assert.assertEquals(StartClaim.Verdict.GRANTED,
-					after.claimStart("waiting", "worker-b", SUBMITTED_AT.plusSeconds(3600)));
+			Assert.assertEquals(StartVerdict.REFUSED,
+					after.claimStart("claimed", WORKSTREAM, "worker-b", SUBMITTED_AT.plusSeconds(3600)));
+			Assert.assertEquals(StartVerdict.GRANTED,
+					after.claimStart("waiting", WORKSTREAM, "worker-b", SUBMITTED_AT.plusSeconds(3600)));
 		} finally {
 			after.close();
 		}
 	}
 
 	/**
-	 * A job the store has no row for is granted once, and the worker's later started event fills
-	 * in the workstream and description the claim could not know, without moving the start.
+	 * A job the store has no row for is granted once and recorded as started in the workstream
+	 * the claim names, and the worker's later started event fills in its description without
+	 * moving the start or its worker.
 	 *
 	 * @throws Exception if the temporary directory cannot be created
 	 */
@@ -246,14 +250,37 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 		JobStatsStore store = open(dir);
 		try {
 			Instant claimedAt = SUBMITTED_AT.plusSeconds(30);
-			Assert.assertEquals(StartClaim.Verdict.GRANTED, store.claimStart("job-x", "worker-a", claimedAt));
-			Assert.assertEquals(StartClaim.Verdict.REFUSED, store.claimStart("job-x", "worker-b", claimedAt));
+			Assert.assertEquals(StartVerdict.GRANTED, store.claimStart("job-x", "ws-9", "worker-a", claimedAt));
+			Assert.assertEquals(StartVerdict.REFUSED, store.claimStart("job-x", "ws-9", "worker-b", claimedAt));
+			Assert.assertEquals("the claim records the job in its own workstream",
+					1, store.getActiveJobs("ws-9").size());
 
-			store.recordJobStarted("job-x", "ws-9", "late work", null, claimedAt.plusSeconds(5));
+			store.recordJobStarted("job-x", "ws-9", "late work", "worker-c", claimedAt.plusSeconds(5));
 			List<ActiveJob> active = store.getActiveJobs("ws-9");
 			Assert.assertEquals(1, active.size());
 			Assert.assertEquals(claimedAt, active.get(0).startedAt());
 			Assert.assertEquals("worker-a", active.get(0).node());
+			Assert.assertEquals("late work", active.get(0).description());
+		} finally {
+			store.close();
+		}
+	}
+
+	/**
+	 * A claim that names no workstream, for a job the store has no row for, is refused and
+	 * records nothing: the controller cannot say whose job it would be starting.
+	 *
+	 * @throws Exception if the temporary directory cannot be created
+	 */
+	@Test(timeout = 30000)
+	public void claimWithoutRowOrWorkstreamIsRefused() throws Exception {
+		File dir = Files.createTempDirectory("start-claim-nows").toFile();
+		dir.deleteOnExit();
+		JobStatsStore store = open(dir);
+		try {
+			Assert.assertEquals(StartVerdict.REFUSED,
+					store.claimStart("job-y", null, "worker-a", SUBMITTED_AT.plusSeconds(30)));
+			Assert.assertNull(store.getJob("job-y"));
 		} finally {
 			store.close();
 		}

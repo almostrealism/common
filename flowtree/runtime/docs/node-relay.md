@@ -277,12 +277,16 @@ slot, without the job starting, for `LostJobRecovery.FREE_WORKER_BOUND`
 
 ### Start claims
 
-Just before a worker Node runs a job, it posts
-`POST /api/jobs/{jobId}/claim` to the controller that accepted the job
-(`StartClaim`). The controller moves the job from `SUBMITTED` to `STARTED` in
+Just before a worker Node runs a job, it asks the job for permission to start
+(`Job.claimStart(worker)`). A job no dispatcher can offer twice grants itself
+the start; a job submitted through a controller (`GitManagedJob`) posts
+`POST /api/jobs/{jobId}/claim` to the controller found from its workstream URL
+(`StartClaim`). The generic `Job` carries no controller URL. The controller moves the job from `SUBMITTED` to `STARTED` in
 one conditional write (`JobStatsStore.claimStart`), so it grants the first
 claim and answers `409` to a claim by any other worker, and to a job that was
-withdrawn or has ended; the worker then drops its copy. A repeated claim by the
+withdrawn or has ended; the worker then drops its copy. The claim names the
+job's workstream, read from the same URL, so a job the controller has no record
+of is recorded as started in its own workstream. A repeated claim by the
 worker already granted — its first answer was lost, so it asked again — is
 granted again without moving the recorded start, so the job is not left
 `STARTED` with nothing running it. The worker names itself by its host identity
