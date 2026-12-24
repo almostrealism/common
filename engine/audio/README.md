@@ -199,7 +199,7 @@ double duration = data.getDuration();
 // Get sample data
 PackedCollection samples = data.getCollection();
 
-// Mix down to one channel at a model's rate, low-passed first when the rate is lower
+// Mix down to one channel at a model's rate, with the band-limited resample a pitch-shift uses
 WaveData mono = data.mono(16000);
 
 // The same, converting only as much of the beginning as the first 480000 frames need

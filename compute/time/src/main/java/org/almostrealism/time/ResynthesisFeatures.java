@@ -348,7 +348,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int chainOffset = (PHASE_VOCODER_CONTEXT - 1) * fftSize;
 		double ratio = (double) synthesisHop / analysisHop;
 
-		CollectionProducer framePhase = polarComponent(polarFrames, 1).multiply(c(1.0 / (2.0 * Math.PI)));
+		CollectionProducer framePhase = polarPhase(polarFrames).reshape(shape(shape.length(0) * fftSize))
+				.multiply(c(1.0 / (2.0 * Math.PI)));
 		CollectionProducer position = integers(0, chainSize);
 		CollectionProducer chainFrame = floor(position.divide(c((double) fftSize)));
 		CollectionProducer binIndex = position.subtract(chainFrame.multiply(c((double) fftSize)));
@@ -403,7 +404,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int blockFrames = shape.length(0) - PHASE_VOCODER_CONTEXT;
 		int size = blockFrames * fftSize;
 
-		CollectionProducer magnitudes = polarComponent(polarFrames, 0);
+		CollectionProducer magnitudes = polarMagnitude(polarFrames).reshape(shape(shape.length(0) * fftSize));
 		CollectionProducer frameIndex = floor(integers(0, size).divide(c((double) fftSize)));
 		CollectionProducer valid = frameValidity(frameIndex, firstFrame, frameCount, size);
 		CollectionProducer magnitude = c(shape(size), magnitudes,
@@ -468,8 +469,10 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 			throw new IllegalArgumentException("Phase-lock radius " + radius + " must be in [1, " + fftSize + "]");
 		}
 
-		CollectionProducer magnitude = polarComponent(polarFrames, 0).subset(shape(size), offset);
-		CollectionProducer analysis = polarComponent(polarFrames, 1).multiply(c(1.0 / (2.0 * Math.PI)));
+		CollectionProducer magnitude = polarMagnitude(polarFrames).reshape(shape(shape.length(0) * fftSize))
+				.subset(shape(size), offset);
+		CollectionProducer analysis = polarPhase(polarFrames).reshape(shape(shape.length(0) * fftSize))
+				.multiply(c(1.0 / (2.0 * Math.PI)));
 
 		// per bin of the target frames: its weight as a peak (zero if it is not one) and its phase advance
 		// magnitudes are never negative, so zeroing the centre of each window leaves the largest neighbour
@@ -622,20 +625,6 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	}
 
 	/**
-	 * Selects one component of spectra in {@linkplain SpectralFeatures#polar polar form}: the
-	 * magnitudes ({@code component} 0) or the phases ({@code component} 1).
-	 *
-	 * @param polarFrames the spectra in polar form, shaped {@code [numFrames, fftSize, 2]}
-	 * @param component   0 for the magnitude, 1 for the phase
-	 * @return the component of every bin, flattened to {@code [numFrames * fftSize]}
-	 */
-	private CollectionProducer polarComponent(Producer<PackedCollection> polarFrames, int component) {
-		TraversalPolicy shape = shape(polarFrames);
-		return subset(shape(shape.length(0), shape.length(1), 1), polarFrames, 0, 0, component)
-				.reshape(shape(shape.getTotalSize() / 2));
-	}
-
-	/**
 	 * Checks that {@code frames} holds spectra shaped {@code [numFrames, fftSize, 2]}.
 	 *
 	 * @param operation the name of the operation, for the error message
@@ -717,7 +706,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int blockFrames = numFrames - PHASE_VOCODER_CONTEXT;
 		int chain = blockFrames + 1;
 		int transitions = numFrames - 1;
-		CollectionProducer magnitudes = polarComponent(polarFrames, 0).reshape(shape(numFrames, fftSize));
+		CollectionProducer magnitudes = polarMagnitude(polarFrames);
 		CollectionProducer current = magnitudes.subset(shape(transitions, fftSize), 1, 0);
 		CollectionProducer rise = current.subtract(magnitudes.subset(shape(transitions, fftSize), 0, 0));
 

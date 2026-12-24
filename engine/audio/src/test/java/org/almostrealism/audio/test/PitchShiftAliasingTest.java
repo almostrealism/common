@@ -16,11 +16,13 @@
 
 package org.almostrealism.audio.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.TimeStretchFeatures;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.TemporalFeatures;
+import org.almostrealism.time.computations.SincResampleComputation;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -156,6 +158,51 @@ public class PitchShiftAliasingTest extends TestSuiteBase implements TimeStretch
 					() -> bandLimitedResample(cp(source), SAMPLE_RATE, -1, LENGTH));
 			Assert.assertThrows(IllegalArgumentException.class,
 					() -> bandLimitedResample(cp(source), SAMPLE_RATE, SAMPLE_RATE, 0));
+		}
+	}
+
+	/**
+	 * The resampling computation rejects steps that are not positive and a tap count that is not a
+	 * positive even number, whatever the rates its caller derived them from.
+	 */
+	@Test(timeout = 60000)
+	public void resampleComputationRejectsInvalidConfiguration() {
+		try (PackedCollection source = tone(1000.0)) {
+			TraversalPolicy shape = shape(16).traverseEach();
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> new SincResampleComputation(shape, 0, 1, 1.0, 64, cp(source)));
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> new SincResampleComputation(shape, 1, -2, 1.0, 64, cp(source)));
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> new SincResampleComputation(shape, 1, 2, 1.0, 63, cp(source)));
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> new SincResampleComputation(shape, 1, 2, 1.0, 0, cp(source)));
+		}
+	}
+
+	/**
+	 * A consumer that embeds the resampling, rather than reading the result of its own kernel, sees
+	 * the same samples: the sum over the taps written out by {@code getValueAt} matches the loop the
+	 * isolated kernel runs, edges included.
+	 */
+	@Test(timeout = 300000)
+	public void embeddedResampleMatchesKernel() {
+		int length = 512;
+		int toRate = SAMPLE_RATE * 2;
+		int outLength = WaveData.resampledFrameCount(length, SAMPLE_RATE, toRate);
+		try (PackedCollection source = sin(integers(0, length)
+				.multiply(2.0 * Math.PI * 1000.0 / SAMPLE_RATE)).evaluate();
+			 PackedCollection kernel = bandLimitedResample(cp(source), SAMPLE_RATE, toRate, outLength).evaluate();
+			 PackedCollection embedded = bandLimitedResample(cp(source), SAMPLE_RATE, toRate, outLength)
+					 .add(c(1.0)).get().evaluate()) {
+			double largest = 0.0;
+			for (int i = 0; i < outLength; i++) {
+				largest = Math.max(largest, Math.abs(embedded.toDouble(i) - 1.0 - kernel.toDouble(i)));
+			}
+			log("embeddedResampleMaxError=" + largest);
+			assertTrue("max error " + largest, largest < 1e-4);
+			double rms = level(kernel.toArray(0, outLength), EDGE, outLength - EDGE);
+			assertTrue("tone level " + rms, rms > 0.5);
 		}
 	}
 

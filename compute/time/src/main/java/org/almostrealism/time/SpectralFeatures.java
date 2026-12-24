@@ -264,6 +264,28 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	}
 
 	/**
+	 * Extracts the magnitudes of data in {@linkplain #polar polar form}, read from the pairs the same
+	 * way {@link #realPart} reads complex data.
+	 *
+	 * @param polar data shaped {@code [..., 2]} holding [magnitude, phase] pairs
+	 * @return the magnitudes, with the last dimension removed (shape {@code [1]} for a single value)
+	 */
+	default CollectionProducer polarMagnitude(Producer<PackedCollection> polar) {
+		return complexComponent(polar, 0);
+	}
+
+	/**
+	 * Extracts the phases of data in {@linkplain #polar polar form}, read from the pairs the same
+	 * way {@link #imaginaryPart} reads complex data.
+	 *
+	 * @param polar data shaped {@code [..., 2]} holding [magnitude, phase] pairs
+	 * @return the phases, with the last dimension removed (shape {@code [1]} for a single value)
+	 */
+	default CollectionProducer polarPhase(Producer<PackedCollection> polar) {
+		return complexComponent(polar, 1);
+	}
+
+	/**
 	 * Averages a power spectrum over shells of constant {@code |k|}. Bin {@code b} holds the mean
 	 * power of the cells whose wavenumber magnitude is nearest to {@code b * dk}, where {@code dk} is
 	 * the {@link SpectralGrid#getRadialBinWidth() radial bin width}; cells beyond the last bin (the corners of the
@@ -610,7 +632,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * subset of the {@code [count, 2]} view of the data.
 	 *
 	 * @param complex   complex data shaped {@code [..., 2]}
-	 * @param component 0 for the real part, 1 for the imaginary part
+	 * @param component 0 for the first value of each pair (the real part, or in polar form the
+	 *                  magnitude), 1 for the second (the imaginary part, or the phase)
 	 * @return the component, shaped like {@code complex} without its last dimension
 	 *         ({@code [1]} for a single value)
 	 * @throws IllegalArgumentException if the last dimension of {@code complex} is not 2
