@@ -116,6 +116,35 @@ public class NormalizationPerFeatureParametersTest extends TestSuiteBase impleme
 	}
 
 	/**
+	 * The computation form of LayerNorm, whose weight and bias are producers, matches the host
+	 * arithmetic: with a weight computed in the graph (a zero-centred scale stored as an offset from
+	 * one, passed as {@code weights + 1}), with no bias, and with neither weight nor bias.
+	 */
+	@Test(timeout = 120000)
+	public void layerNormComputationAppliesProducedParameters() {
+		PackedCollection offsets = PackedCollection.of(0.0, 1.0, 2.0, 3.0);
+		PackedCollection weights = PackedCollection.of(1.0, 2.0, 3.0, 4.0);
+		PackedCollection unit = PackedCollection.of(1.0, 1.0, 1.0, 1.0);
+		PackedCollection biases = PackedCollection.of(0.5, -0.5, 1.5, -1.5);
+		for (TraversalPolicy shape : shapes) {
+			PackedCollection input = wave(shape, 0.31);
+
+			PackedCollection shifted = layerNorm(cp(input), cp(offsets).add(1.0), cp(biases), EPSILON).evaluate();
+			Assert.assertTrue("shape of " + shape, shape.equalsIgnoreAxis(shifted.getShape()));
+			assertClose("zero-centred LayerNorm of " + shape,
+					hostNormalize(input, true, weights, biases), shifted.doubleStream().toArray());
+
+			PackedCollection scaled = layerNorm(cp(input), cp(weights), null, EPSILON).evaluate();
+			assertClose("unbiased LayerNorm of " + shape,
+					hostNormalize(input, true, weights, null), scaled.doubleStream().toArray());
+
+			PackedCollection plain = layerNorm(cp(input), null, null, EPSILON).evaluate();
+			assertClose("parameterless LayerNorm of " + shape,
+					hostNormalize(input, true, unit, null), plain.doubleStream().toArray());
+		}
+	}
+
+	/**
 	 * The backward pass delivers to LayerNorm's scale the gradient of each feature, summed over the
 	 * runs: {@code dL/dweights[c] = sum over runs r of normalized[r, c] * G[r, c]} for an output
 	 * gradient {@code G}, so a scale trains feature by feature whatever the number of runs.
