@@ -270,7 +270,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		}
 
 		nextTokens.clear();
-		// TODO(review): one host-issued copy per token; consider a single device gather by token index.
+		// Each next token is copied on the device from its offset in tokenIds, one copy per position.
 		for (int r = 0; r + 1 < tokens.length; r++) {
 			nextTokens.setFrom(r, tokenIds(), tokens[r + 1], 1);
 		}
