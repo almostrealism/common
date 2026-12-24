@@ -252,6 +252,7 @@ def collision_refusal(descriptor: dict) -> dict:
             f"agent-dispatched label(s): {', '.join(labels)}. This means CI "
             "already sent an agent to work this branch.")
     lines.append("")
+    # TODO(review): a label-only collision (no jobs) still recommends queue_on_branch, which queued_label_refusal refuses.
     lines.append(
         "To run the new work after the in-flight work, resubmit with "
         "queue_on_branch=true: the controller queues it behind that work and "
