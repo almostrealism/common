@@ -130,6 +130,52 @@ public class BatchedNoteInputsResampleTest extends TestSuiteBase implements Audi
 	}
 
 	/**
+	 * The source read length of a gathered note is the widest raw-frame span any layer's
+	 * resample reads for the window, computed independently here from each layer's ratio,
+	 * and a {@link RenderedNoteAudio} carrying those inputs reports the same length at the
+	 * sampling offset its window implies. The span follows the window width and ratio, so a
+	 * window deep into the note reads no more than one at its start (within rounding).
+	 */
+	@Test(timeout = 120000)
+	@TestDepth(2)
+	public void sourceReadLengthIsTheWidestLayerSpan() {
+		NoteAudioProvider[] providers = {
+				provider("rs_rl_a.wav", 261.6), provider("rs_rl_b.wav", 196.0),
+				provider("rs_rl_c.wav", 329.6) };
+		BatchedNoteInputs in = melodicInputs(providers, WesternChromatic.C1);
+		Assert.assertNotNull("gather should succeed for the melodic-SSS note", in);
+
+		int width = 1024;
+		int[] offsets = { 0, 1, 100, 5000, 40000 };
+		for (int offset : offsets) {
+			int expected = 0;
+			for (int l = 0; l < LAYERS; l++) {
+				double ratio = in.getScalar(BatchedNoteInputs.ratioIndex(l));
+				int start = Math.max(0, (int) Math.floor(offset * ratio) - 1);
+				int end = (int) Math.ceil((offset + width) * ratio) + 2;
+				expected = Math.max(expected, end - start);
+			}
+			Assert.assertEquals("read length at offset " + offset,
+					expected, in.sourceReadLength(offset, width));
+		}
+
+		double maxRatio = 0;
+		for (int l = 0; l < LAYERS; l++) {
+			maxRatio = Math.max(maxRatio, in.getScalar(BatchedNoteInputs.ratioIndex(l)));
+		}
+		int bound = (int) Math.ceil(width * maxRatio) + 5;
+		Assert.assertTrue("a deep window reads a width-bounded span",
+				in.sourceReadLength(40000, width) <= bound);
+
+		RenderedNoteAudio note = new RenderedNoteAudio(2000, 48000);
+		note.setBatchedInputs(in);
+		Assert.assertEquals("a window before the note reads from its start",
+				in.sourceReadLength(0, width), note.sourceReadLength(0, width));
+		Assert.assertEquals("a window inside the note reads from its within-note offset",
+				in.sourceReadLength(5000, width), note.sourceReadLength(7000, width));
+	}
+
+	/**
 	 * Builds the production melodic three-layer SSS note from the given layer providers
 	 * and gathers it into a {@link BatchedNoteInputs} for {@code target}.
 	 *

@@ -647,4 +647,65 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		Assert.assertNotEquals(new WaveData(first, TEST_SAMPLE_RATE).signature(),
 				new WaveData(second, TEST_SAMPLE_RATE).signature());
 	}
+
+	/**
+	 * Peak normalization rescales every channel by one factor taken from the peak over all
+	 * channels, in place: the loudest sample (here negative, on the second channel) reaches
+	 * the target magnitude and the first channel keeps its ratio to it.
+	 */
+	@Test(timeout = 30000)
+	public void normalizePeakScalesAllChannelsByTheSharedPeak() {
+		double[] expected = { 0.5, -1.0, 1.5, 0.25, 0.0, -2.0, 1.0, 0.5 };
+		PackedCollection samples = pack(0.5, -1.0, 1.5, 0.25, 0.0, -2.0, 1.0, 0.5).reshape(shape(2, 4));
+		WaveData data = new WaveData(samples, TEST_SAMPLE_RATE);
+
+		data.normalizePeak(1.0, 0.95);
+
+		double scale = 0.95 / 2.0;
+		Assert.assertSame("normalization writes into the existing buffer", samples, data.getData());
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertEquals("sample " + i, expected[i] * scale, samples.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * Audio whose peak does not exceed the threshold is left exactly as it was, including
+	 * audio whose peak equals the threshold, and silent audio under a zero threshold (no
+	 * division by a zero peak reaches the samples).
+	 */
+	@Test(timeout = 30000)
+	public void normalizePeakLeavesAudioAtOrBelowThresholdUnchanged() {
+		double[] quietExpected = { 0.25, -0.625, 0.375, -0.125 };
+		PackedCollection quiet = pack(0.25, -0.625, 0.375, -0.125);
+		new WaveData(quiet, TEST_SAMPLE_RATE).normalizePeak(1.0, 0.95);
+		for (int i = 0; i < quietExpected.length; i++) {
+			Assert.assertEquals("quiet sample " + i, quietExpected[i], quiet.toDouble(i), 1e-9);
+		}
+
+		PackedCollection atThreshold = pack(0.5, -1.0, 0.25);
+		new WaveData(atThreshold, TEST_SAMPLE_RATE).normalizePeak(1.0, 0.95);
+		Assert.assertEquals(-1.0, atThreshold.toDouble(1), 1e-9);
+		Assert.assertEquals(0.5, atThreshold.toDouble(0), 1e-9);
+
+		PackedCollection silent = new PackedCollection(5);
+		new WaveData(silent, TEST_SAMPLE_RATE).normalizePeak(0.0, 1.0);
+		for (int i = 0; i < 5; i++) {
+			Assert.assertEquals("silent sample " + i, 0.0, silent.toDouble(i), 0.0);
+		}
+	}
+
+	/**
+	 * A zero threshold normalizes any audible signal up to the target, so a quiet signal is
+	 * amplified rather than only limited.
+	 */
+	@Test(timeout = 30000)
+	public void normalizePeakAmplifiesQuietAudioUnderZeroThreshold() {
+		PackedCollection quiet = pack(0.1, -0.25, 0.05, 0.2);
+		new WaveData(quiet, TEST_SAMPLE_RATE).normalizePeak(0.0, 1.0);
+
+		double[] expected = { 0.4, -1.0, 0.2, 0.8 };
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertEquals("sample " + i, expected[i], quiet.toDouble(i), 1e-6);
+		}
+	}
 }

@@ -146,6 +146,39 @@ public class RenderedNoteAudioTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A window starting at or before the note reads it from within-note frame 0; a window
+	 * starting after the note began reads it from how far into the note the window lies.
+	 */
+	@Test(timeout = 10000)
+	public void samplingOffsetIsTheWindowsPositionWithinTheNote() {
+		RenderedNoteAudio note = new RenderedNoteAudio(1000, 4096);
+		Assert.assertEquals("window starting before the note", 0, note.samplingOffset(0));
+		Assert.assertEquals("window one frame before the note", 0, note.samplingOffset(999));
+		Assert.assertEquals("window starting with the note", 0, note.samplingOffset(1000));
+		Assert.assertEquals("window one frame into the note", 1, note.samplingOffset(1001));
+		Assert.assertEquals("window far into the note", 7192, note.samplingOffset(8192));
+
+		note.setOffset(8192);
+		Assert.assertEquals("the offset follows a moved note", 0, note.samplingOffset(8192));
+		Assert.assertEquals(8192, note.samplingOffset(16384));
+	}
+
+	/**
+	 * Only a note gathered for the batched path has a source read length; asking a note
+	 * without batched inputs is a caller error rather than a silent zero.
+	 */
+	@Test(timeout = 10000)
+	public void sourceReadLengthRequiresBatchedInputs() {
+		RenderedNoteAudio note = new RenderedNoteAudio(0, 512);
+		try {
+			note.sourceReadLength(0, 256);
+			Assert.fail("a note without batched inputs has no source read length");
+		} catch (NullPointerException expected) {
+			Assert.assertNull(note.getBatchedInputs());
+		}
+	}
+
+	/**
 	 * A rendered note owns the single-element offset argument used to pass its start
 	 * frame to producers; teardown destroys it and clears the reference, and a
 	 * repeated teardown (or a note with no offset argument) is a harmless no-op.
