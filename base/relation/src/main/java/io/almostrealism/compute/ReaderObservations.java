@@ -16,6 +16,8 @@
 
 package io.almostrealism.compute;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.Map;
 
@@ -40,6 +42,10 @@ import java.util.Map;
  * @author Michael Murray
  */
 public class ReaderObservations implements AutoCloseable {
+	/** The observations open on each thread, the innermost first. */
+	private static final ThreadLocal<Deque<ReaderObservations>> open =
+			ThreadLocal.withInitial(ArrayDeque::new);
+
 	/**
 	 * Whether the reader counts of the pass these observations were made in cover the
 	 * processes of a graph (see {@link ProcessReaders#isKnown()}). Only this is kept, not the
@@ -99,18 +105,41 @@ public class ReaderObservations implements AutoCloseable {
 	/**
 	 * Stops recording, and adds what was observed to the observations that enclose these,
 	 * if any.
+	 *
+	 * @throws IllegalStateException if these are not the innermost observations open on
+	 *                               this thread
 	 */
 	@Override
 	public void close() {
-		ProcessReaders.closeObservations(this);
+		Deque<ReaderObservations> current = open.get();
+		if (current.peek() != this) {
+			throw new IllegalStateException("Reader observations closed out of order");
+		}
+
+		current.pop();
+		if (!current.isEmpty()) current.peek().answers.putAll(answers);
 	}
 
 	/**
-	 * Adds every answer of these observations to the given observations.
+	 * Opens new observations of the given reader counts on this thread, nested inside any
+	 * already open, which record every answer given until they are {@link #close() closed}.
 	 *
-	 * @param enclosing the observations to add these answers to
+	 * @param readers the reader counts of the pass the observations are made in
+	 * @return the open observations
 	 */
-	protected void appendTo(ReaderObservations enclosing) {
-		enclosing.answers.putAll(answers);
+	protected static ReaderObservations open(ProcessReaders readers) {
+		ReaderObservations opened = new ReaderObservations(readers);
+		open.get().push(opened);
+		return opened;
+	}
+
+	/**
+	 * Returns the innermost observations open on this thread, which record the answers
+	 * given now.
+	 *
+	 * @return the innermost open observations, or {@code null} if none are open
+	 */
+	protected static ReaderObservations innermost() {
+		return open.get().peek();
 	}
 }

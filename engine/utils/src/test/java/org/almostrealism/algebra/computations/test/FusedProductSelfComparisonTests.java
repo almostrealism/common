@@ -108,4 +108,20 @@ public class FusedProductSelfComparisonTests extends TestSuiteBase {
 				.multiply(repeat(MEMBERS, cp(d).traverse(1)).reshape(shape(ROWS, MEMBERS)));
 		assertDiagonalFalse("a*exp(e)*b*d", values);
 	}
+
+	/**
+	 * A product with a nested two-factor product as one factor, which is merged into the
+	 * outer product, and the same nested product inside an exponential as another.
+	 */
+	@Test(timeout = 120000)
+	public void nestedProductFactors() {
+		PackedCollection a = new PackedCollection(shape(ROWS, MEMBERS)).randFill();
+		PackedCollection b = new PackedCollection(shape(MEMBERS)).randFill();
+		PackedCollection d = new PackedCollection(shape(ROWS, 1)).randFill();
+
+		CollectionProducer bd = repeat(ROWS, cp(b)).reshape(shape(ROWS, MEMBERS))
+				.multiply(repeat(MEMBERS, cp(d).traverse(1)).reshape(shape(ROWS, MEMBERS)));
+		CollectionProducer values = cp(a).multiply(bd.exp()).multiply(bd);
+		assertDiagonalFalse("a*exp(b*d)*(b*d)", values);
+	}
 }
