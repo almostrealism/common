@@ -143,12 +143,12 @@ NanoHTTPD, HSQLDB, the AWS SDK, Tomcat and Jetty are also used by platform or jo
 | `io.flowtree.fs`, `behavior`, `scheduler`, `www`, `aws` | resources, behaviours, node kinds, legacy AWS login | Platform |
 | `io.flowtree.airflow` | `AirflowJob`, `AirflowJobFactory` | Job (default factory of `ServerLauncher`) |
 | `io.flowtree.cli`, `ui`, `test` | CLI, Swing UI, `SubmitJobMain` | Client tools over the platform |
-| `io.flowtree.controller` | 33 classes: `FlowTreeController`, `JobStatsStore`, `LostJobRecovery`, `StuckJobScanner`, remediation, statistics, … | Controller |
-| `io.flowtree.api` | 42 classes: `FlowTreeApiEndpoint` and every handler | Controller |
-| `io.flowtree.slack`, `workstream`, `channel`, `submission`, `tracker` | 15 / 17 / 9 / 6 / 3 classes | Controller |
-| `io.flowtree.github` | 25 classes | Controller. Exception: `PullRequest` and `ReviewThread` are data records that worker jobs also read. |
+| `io.flowtree.controller` | 32 classes: `FlowTreeController`, `JobStatsStore`, `LostJobRecovery`, `StuckJobScanner`, remediation, statistics, … | Controller |
+| `io.flowtree.api` | 41 classes: `FlowTreeApiEndpoint` and every handler | Controller |
+| `io.flowtree.slack`, `workstream`, `channel`, `submission`, `tracker` | 14 / 16 / 8 / 5 / 2 classes | Controller |
+| `io.flowtree.github` | 24 classes | Controller. Exception: `PullRequest` and `ReviewThread` are data records that worker jobs also read. |
 | `io.flowtree.git` | `CommitTrailer`, `MergeSides` | Job |
-| `io.flowtree.jobs` | 111 classes | Mostly job (`CodingAgentJob`, `GitManagedJob`, enforcement rules, prompt builders, codecs) |
+| `io.flowtree.jobs` | 110 classes | Mostly job (`CodingAgentJob`, `GitManagedJob`, enforcement rules, prompt builders, codecs) |
 | `io.flowtree.jobs` | `CompletionListenerFanout`, `JobCompletionListener`, `JobAlertNotifier`, `BlockReportRegistry`, `CiPromptScript`, `PostCompletionCommandValidator`, `PromptTestInstructionLinter` | **Controller** classes in the job package. For example, `CompletionListenerFanout` imports `FlowTreeApiEndpoint`, `SecretsRequestHandler`, `JobStatsStore`, `NotifierRegistry`, `SlackListener`, `SlackNotifier`, `Workstream`, `WorkspaceEntry` and `WorkstreamConfig`. |
 | `io.flowtree.jobs` | `CodingAgentJobWorker`, `ContainerWorkerResult` | **Platform** worker-process protocol placed in the job package. `CodingAgentJobWorker` decodes any `Job` and runs it. It references `GitManagedJob.WORKING_DIRECTORY_PROPERTY`, and `ContainerWorkerResult` references `CodingAgentJobOutput`. |
 
@@ -163,6 +163,23 @@ NanoHTTPD, HSQLDB, the AWS SDK, Tomcat and Jetty are also used by platform or jo
     when none is configured (`:77`). The A1 table classes `airflow` as job code, so this
     is a platform-to-job edge too, and B1 step 3 must cut it (A2's search treated
     `airflow` as a platform package and so did not report it).
+- **Client tools → job classes.** The client tools that B1 keeps in the runtime
+  (`cli`, `ui`, `test`) also import job code, and so do the two `io.flowtree` client
+  classes B1 step 3 moves to the agents module:
+  - `cli/FlowTreeCliCommands.java:32` and `cli/FlowTreeCliServer.java:26` import
+    `io.flowtree.python.JythonJob` (the CLI's Jython interpreter, `enableJython`);
+  - `test/SubmitJobMain.java:20` imports `jobs.ExternalProcessJob`;
+  - `CodingAgentClient.java:19` imports `jobs.CodingAgentJob` and `Manager.java:19`
+    imports `jobs.ExternalProcessJob`.
+  The CLI edge is the only reason the runtime needs `ar-flowtree-python` in its main
+  code, so B1 step 3 cannot drop that dependency without deciding what happens to it.
+- **Javadoc-only links from platform classes to job and controller classes:**
+  `node/ColimaNode.java:25` (`{@link io.flowtree.jobs.CodingAgentJobWorker}`),
+  `fs/OutputServer.java:78` (`{@link io.flowtree.jobs.CodingAgentJobOutput}`),
+  `io/flowtree/package-info.java:42` (describes `io.flowtree.jobs` as built-in) and
+  `node/JobCustody.java:53` (`@see io.flowtree.controller.LostJobRecovery`). They do not
+  affect compilation, but once the target classes leave the module the links no longer
+  resolve, and the javadoc build reports them.
 - **Job → controller packages**, which block a controller module that the jobs do not
   depend on:
   - `jobs/BranchPullRequests` and `jobs/PullRequestDetector` use `github.PullRequest`,
@@ -196,7 +213,11 @@ to that Server as a peer.
    now listed in A1.)
    I also ran the simple-name resolution of A1, which catches same-package and
    fully-qualified references.
-   Result: only the job edges listed in A1.
+   Result: no controller edges; only job edges. The audit as first written reported
+   only the `node` edges. A later review found the client-tool edges now listed in A1
+   (`test/SubmitJobMain` → `jobs.ExternalProcessJob`, and `cli` → `python.JythonJob`,
+   which this search could not find because `io.flowtree.python` was not in its package
+   list).
 2. **HTTP calls.** I searched all six modules for `HttpURLConnection`, `java.net.http`,
    `HttpClient` and `openConnection(`. The only matches are in controller packages
    (`channel`, `controller`, `github`, `tracker`), in job classes (`jobs/*`,
@@ -509,9 +530,9 @@ controller's, solved by the claim inside `CodingAgentJob` (A5).
 
 | Module | Path | Contents | Depends on |
 |---|---|---|---|
-| `ar-flowtree-runtime` (platform) | `flowtree/runtime` | `io.flowtree` (`Server*`), `msg`, `node` (minus `JobCustody`), `fs`, `behavior`, `scheduler`, `www`, `aws`, the platform worker-process protocol (today's `CodingAgentJobWorker`/`ContainerWorkerResult`, generalised, moved to `io.flowtree.node`), and `cli`/`ui`/`test` client tools over the platform | `ar-flowtreeapi`, `ar-flowtree-base`, `ar-graphpersist`, `ar-utils-http`, third-party (no Slack SDK, no YAML) |
+| `ar-flowtree-runtime` (platform) | `flowtree/runtime` | `io.flowtree` (`Server*`), `msg`, `node` (minus `JobCustody`), `fs`, `behavior`, `scheduler`, `www`, `aws`, the platform worker-process protocol (today's `CodingAgentJobWorker`/`ContainerWorkerResult`, generalised, moved to `io.flowtree.node`), and `cli`/`ui`/`test` client tools over the platform, once their job imports are resolved (B1 step 3) | `ar-flowtreeapi`, `ar-flowtree-base`, `ar-graphpersist`, `ar-utils-http`, third-party (no Slack SDK, no YAML) |
 | `ar-flowtree-agents` (jobs) | `flowtree/agents` (existing) | What it holds today (`AgentRunner` and related classes), plus `io.flowtree.jobs` (coding-agent jobs, enforcement rules, codecs, events), `io.flowtree.git`, the job-visible records now in `github`/`workstream` (`PullRequest`, `ReviewThread`, the mailbox message record), `CodingAgentClient`, `Manager`, `airflow`. `ar-flowtree-python` stays a separate job module. | `ar-flowtree-runtime`, `ar-flowtree-base`, `ar-flowtreeapi` |
-| **`ar-flowtree-controller` (new)** | `flowtree/controller` | `io.flowtree.controller`, `api`, `slack`, `workstream`, `channel`, `submission`, `tracker`, `github`, `JobCustody`, and the 7 controller classes now in `io.flowtree.jobs`. Also the controller's deploy assets (`flowtree/runtime/controller/` Dockerfile and compose, `bin/start-controller.sh`). | `ar-flowtree-runtime`, `ar-flowtree-agents` (it builds coding-agent job factories), Slack SDK, `jackson-dataformat-yaml` |
+| **`ar-flowtree-controller` (new)** | `flowtree/controller` | `io.flowtree.controller`, `api`, `slack`, `workstream`, `channel`, `submission`, `tracker`, `github`, `JobCustody`, and the 7 controller classes now in `io.flowtree.jobs`. Also the controller's deploy assets (`flowtree/runtime/controller/` Dockerfile, compose and `grafana/`, `flowtree/runtime/bin/start-controller.sh`). | `ar-flowtree-runtime`, `ar-flowtree-agents` (it builds coding-agent job factories), Slack SDK, `jackson-dataformat-yaml` |
 
 Dependency direction afterwards: `runtime ← agents ← controller`, with `runtime ← controller`
 directly as well. The runtime depends on neither. A deployment with no controller (an
@@ -583,6 +604,17 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
    - `ar-flowtree-agents` gains `ar-flowtree-runtime`; `ar-flowtree-runtime` drops
      `ar-flowtree-agents`. `ServerLauncher`'s default factory (`AirflowJobFactory`)
      becomes a launch argument, or moves with it.
+   - `ar-flowtree-runtime` also drops `ar-flowtree-python`, which step 0's allowlist
+     schedules for this step. Its only main-code user is the CLI's Jython interpreter
+     (`cli/FlowTreeCliCommands`, `cli/FlowTreeCliServer` → `JythonJob`, A1), so this step
+     must either move the Jython CLI feature out with the job modules, make the CLI load
+     it by name when present, or keep the `runtime → python` edge and say so in the
+     barrier (B5 question 11).
+   - `test/SubmitJobMain` imports `jobs.ExternalProcessJob` (A1), so it moves to the
+     agents module with the jobs, or stops naming a job class.
+   - The javadoc links of A1 from platform classes to job and controller classes are
+     rewritten in platform terms in the same pull request (they would otherwise stop
+     resolving).
    - Job tests move with the jobs.
    - The fleet's host-Server launch scripts put the agents artifact on the class path.
 4. **Platform clean-up from B2** (items M1-M7), then the platform fixes of A6.
@@ -633,7 +665,7 @@ where it runs:
    (`PlatformIndependenceTest`, extending `TestSuiteBase`, in a package of its own so it
    runs in the module's CI shard). It walks every compiled runtime class with the JDK's
    `javap` and every runtime main source file, and fails on any of:
-   - a reference to a class in `io.flowtree.{controller,api,slack,workstream,channel,submission,tracker,github,jobs,git,airflow}`
+   - a reference to a class in `io.flowtree.{controller,api,slack,workstream,channel,submission,tracker,github,jobs,git,airflow,python}`
      (at step 0 checked only for the platform packages and with the edge allowlist of
      B1 step 0; widened to the whole module after step 3);
    - a string constant containing `/api/`, `/workstreams/`, `:7780`, `claim` routes, or
@@ -681,8 +713,8 @@ where it runs:
    - `flowtree/runtime/docs/architecture.md:39-43, 194, 336-345`: a job "begins its life
      on the controller node";
    - `docs/modules/flowtree.html:62, 74, 129, 171, 228`;
-   - `flowtree/runtime/conf/agent.properties:2`, `bin/start-agent.sh:5-10` and
-     `agent/linux/run.sh:14-19`: the root peer described as "the controller" (fleet
+   - `flowtree/runtime/conf/agent.properties:2`, `flowtree/runtime/bin/start-agent.sh:5-10`
+     and `flowtree/runtime/agent/linux/run.sh:14-19`: the root peer described as "the controller" (fleet
      scripts may say that the fleet points it at the controller, but not that a Server
      needs one);
    - the platform javadoc in P6/P7.
@@ -764,6 +796,11 @@ where it runs:
 10. Step 0 allowlists (B1) make the barriers green from the start, but they also mean
     the barriers protect only against *new* edges until step 3. Is that acceptable as
     the halt's protection, or should the halt stay in force until step 3 lands?
+11. The FlowTree CLI (`cli/FlowTreeCliServer`, `cli/FlowTreeCliCommands`) embeds a Jython
+    interpreter through `ar-flowtree-python`'s `JythonJob` (A1). Should Python scripting
+    remain a CLI feature of the platform (keeping a `runtime → python` edge, which the
+    step-0 allowlist would then keep permanently), become an optional feature loaded by
+    name when the python module is present, or leave the CLI?
 
 ---
 
