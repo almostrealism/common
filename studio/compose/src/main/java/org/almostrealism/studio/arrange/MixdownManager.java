@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.arrange;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
@@ -966,13 +967,20 @@ public class MixdownManager implements Setup, Destroyable, CellFeatures, Optimiz
 	 * Destroys the assembled cell graphs and the pan collection tracked as dependencies, then
 	 * releases the {@link Owned} adjustment scale collections. The cells read the scales, so
 	 * they are destroyed first. The dependency list is emptied rather than discarded.
+	 *
+	 * <p>Each release is independent, so they are aggregated with
+	 * {@link Try#runAll(Iterable, Runnable...)}: a dependency that fails to destroy does not
+	 * skip the remaining dependencies or the owned scales, and the first failure is rethrown
+	 * once everything has been attempted.</p>
 	 */
 	@Override
 	public void destroy() {
-		// TODO(review): a failure destroying dependencies skips the owned-scale release; consider Try.runAll as in PatternSystemManager
-		Destroyable.destroy(dependencies);
-		dependencies.clear();
-		Destroyable.super.destroy();
+		List<Runnable> releases = new ArrayList<>();
+		for (Destroyable dependency : dependencies) {
+			releases.add(dependency::destroy);
+		}
+
+		Try.runAll(releases, dependencies::clear, Destroyable.super::destroy);
 	}
 
 	/**
