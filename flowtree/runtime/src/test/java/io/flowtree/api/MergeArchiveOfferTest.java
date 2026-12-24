@@ -897,11 +897,12 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
     }
 
     /**
-     * A pull-request lookup that throws still announces the merge, and the
-     * offer is deferred rather than made as though nothing were open.
+     * A pull-request lookup that throws is a defect, since the lister reports
+     * an unreachable repository with {@code null}: it is not presented as a
+     * deferred offer, and the merge is still announced, without any offer.
      */
     @Test(timeout = 30000)
-    public void throwingPullRequestLookupDefersOffer() {
+    public void throwingPullRequestLookupAnnouncesMergeWithoutOffer() {
         handler.setPullRequests((ownerRepo, branch) -> {
             throw new IllegalStateException("listing failed");
         });
@@ -909,8 +910,9 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         Delivery delivery = deliverClosed("d-lookup-throws", true);
 
         assertEquals(Outcome.POSTED, delivery.outcome());
-        assertEquals(Disposition.DEFERRED, delivery.archiveOffer().disposition());
-        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, delivery.archiveOffer().reason());
+        assertNull(delivery.archiveOffer());
+        assertEquals(1, posted.size());
+        assertFalse(posted.get(0), posted.get(0).contains("archive"));
         assertTrue(trackerQueries.isEmpty());
         assertFalse(workstream.isArchived());
     }

@@ -16,7 +16,6 @@
 
 package io.flowtree.api;
 
-import io.flowtree.git.RepositoryUrl;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
@@ -1122,9 +1121,7 @@ final class WorkstreamRegistrationHandler {
      *         a workstream for the submitting repository instead
      */
     private boolean dependentMatchStillCovers(Workstream candidate, String branch) {
-        String primaryRepo = candidate.getRepoUrl();
-        if (primaryRepo == null || primaryRepo.isEmpty()) return true;
-        String ownerRepo = new RepositoryUrl(primaryRepo).getGitHubSlug();
+        String ownerRepo = candidate.getGitHubSlug();
         if (ownerRepo == null) return true;
         List<PullRequest> prs = branchPullRequestLookup.apply(ownerRepo, branch);
         if (prs == null) return true;

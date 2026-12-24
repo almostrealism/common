@@ -419,15 +419,17 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
     /**
      * Lists the pull requests other than {@code merged} still open on
      * {@code workstream}'s branch, in its own and its dependent repositories,
-     * waiting at most {@link #PULL_REQUEST_LOOKUP_MILLIS}. A lookup that fails
-     * with an exception leaves the offer deferred, since the offer is only an
-     * addition to the announcement; an {@link Error} is a defect, not a failed
-     * lookup, and is rethrown.
+     * waiting at most {@link #PULL_REQUEST_LOOKUP_MILLIS}. The lister reports a
+     * repository GitHub could not be asked about by returning {@code null}, so
+     * an exception it throws is a defect rather than a failed lookup: it is
+     * rethrown, never read as a deferred offer, and {@link #archiveOfferFor}
+     * then announces the merge without an offer, as for any other failure to
+     * decide one.
      *
      * @param workstream the merged workstream
      * @param merged     the pull request that merged, or {@code null}
      * @return the open pull requests, or {@code null} when no lookup is
-     *         configured, or the lookup failed, could not read a repository or
+     *         configured, or the lookup could not read a repository or
      *         did not answer in time
      */
     private List<PullRequest> openPullRequests(Workstream workstream, PullRequest merged) {
@@ -452,8 +454,8 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
             return null;
         } catch (ExecutionException e) {
             if (e.getCause() instanceof Error error) throw error;
-            warn("Could not check the open pull requests of workstreamId=" + id, e.getCause());
-            return null;
+            if (e.getCause() instanceof RuntimeException defect) throw defect;
+            throw new IllegalStateException("Pull-request lookup failed for workstreamId=" + id, e.getCause());
         } catch (InterruptedException e) {
             lookup.cancel(true);
             Thread.currentThread().interrupt();
