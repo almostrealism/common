@@ -345,7 +345,9 @@ Jetty dependency leaves the runtime together with `airflow` at B1 step 3.
   - those two records reach further into the controller themselves:
     `PullRequest.slackLink()` uses `slack.SlackText`, and `ReviewThread.toFinding()` returns
     `github.PullRequestEscalation.Finding`;
-  - `jobs/ConversationCatchUp` uses `workstream.WorkstreamMailbox`;
+  - `jobs/ConversationCatchUp` uses `workstream.WorkstreamMailbox` (its nested `Message`
+    record in code, and the enclosing class in two javadoc links through the same
+    import; B1 moves (d) and (e));
   - `jobs/CodingAgentJobFactory.java:27` imports `workstream.Workstream`, for javadoc only;
   - fully qualified javadoc links, with no import, from `McpConfigBuilder`,
     `CodingAgentJobFactory` and `CodingAgentJob` to `workstream.Workstream`, and from
@@ -848,7 +850,10 @@ branch the owner wants for it.
     `ConversationCatchUp` reads it through `WorkstreamMailbox.Message.fromJson`. It is
     extracted into a top-level record rather than moved with its enclosing class. Its
     `provenance` component has the type `WorkstreamMailbox.Provenance`, another nested
-    record, which is extracted with it.
+    record, which is extracted with it. `jobs/ConversationCatchUpTest` names
+    `WorkstreamMailbox.Message` through its own import of `workstream.WorkstreamMailbox`,
+    so it switches to the extracted record in the same pull request; otherwise it is a
+    job-side test that cannot compile in the runtime after step 2.
   - **Two methods stay on the controller side.** Moved as they are, `PullRequest` and
     `ReviewThread` would take controller references into the job package, so the
     job-to-controller allowlist below would not be empty and step 2 would be a dependency
@@ -866,6 +871,15 @@ branch the owner wants for it.
     `jobs/CodingAgentJobFactory.java:27`. The import is what resolves the short
     `{@link Workstream#newJobFactory(String, String)}` at `:908`, so that link is reworded
     in the same edit.
+  - Remove the import of `workstream.WorkstreamMailbox` in `jobs/ConversationCatchUp.java:21`.
+    Today it serves both code and javadoc. Once (d) makes `Message` a top-level job-side
+    record, the code (`missedMessages()` and `render()`) names that record instead, and the
+    import is left resolving only the class javadoc's `{@link WorkstreamMailbox}` (`:41`)
+    and `@see WorkstreamMailbox` (`:54`). The check below sees imports even though it
+    strips comments, so a kept import would make its allowlist non-empty, and step 2 would
+    break it. Reword both links in terms of the workstream conversation the class reads
+    over HTTP (it already reads it through the job's workstream URL, not through the
+    class), and drop the `@see`.
   - Four job classes that stay in `io.flowtree.jobs` also carry fully qualified links to
     controller classes, which no import shows:
     - `jobs/McpConfigBuilder.java:76,202,271,401,563` (`workstream.Workstream`'s
@@ -883,7 +897,6 @@ branch the owner wants for it.
   - The other fully qualified links in `io.flowtree.jobs` to controller packages are in
     `CompletionListenerFanout` (`workstream.ListenerCycleChecker`,
     `api.FlowTreeApiEndpoint`), which move (b) takes to the controller, so they stay valid.
-<!-- TODO(review): ConversationCatchUp also links to WorkstreamMailbox itself; reword both links and drop its import. -->
 - **(f)** Reword the javadoc links from platform classes to classes that moved:
   `node/ColimaNode.java:25`, the `@see`/`{@link}` tags in `WorkerProcessNode` and
   `DockerNode`, and the links to `JobCustody` in `NodeGroup` and `RelayHandOffs` (move (a)).
@@ -897,7 +910,8 @@ copy of the runtime's sources, adjusting only packages and imports, and compiled
   a package-private member.
 - With the eight controller packages then removed, the only main-code errors left are the
   ones (d) and (e) name (`slackLink`, `toFinding`, `WorkstreamMailbox.Message`, the
-  `Workstream` import) and links in javadoc.
+  `Workstream` import) and links in javadoc. The `WorkstreamMailbox` import in
+  `ConversationCatchUp` is among those errors; (e) removes it.
 - With the job packages removed as well, and `ar-flowtree-agents` off the class path, the
   only main-code errors left are `ServerLauncher`'s default factory, the working-directory
   constant and the legacy result decoder, which (c) and step 3 handle, and links in javadoc.
