@@ -29,6 +29,7 @@ import io.flowtree.workstream.MailboxRegistry;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamMailbox;
 import io.flowtree.slack.SlackNotifier;
+import io.flowtree.slack.SlackText;
 import io.flowtree.slack.NotifierRegistry;
 import org.almostrealism.io.JsonString;
 
@@ -157,7 +158,7 @@ public final class MessageEndpointHandler implements ConsoleFeatures {
         WorkstreamMailbox.Message delivered = dedupe.message();
 
         log("Message [" + workstreamId + (jobId != null ? "/" + jobId : "") + "]: "
-                + SlackNotifier.truncate(text, 80));
+                + new SlackText(text).truncated(80));
 
         String phase = JsonFieldExtractor.extractString(body, "phase");
         if (jobId != null && phase != null && !phase.isEmpty() && phaseRecorder != null) {

@@ -147,8 +147,24 @@ public class CollectionDataReference {
 	 *         nowhere or the data holds no values
 	 */
 	public static CollectionDataReference within(EncodedMessage message, int... path) {
+		return within(CollectionEncoder.UNNAMED, message, path);
+	}
+
+	/**
+	 * Locates the collection data of the named tensor within a message, as
+	 * {@link #within(EncodedMessage, int...)} does, naming the tensor if its stored shape is
+	 * corrupt.
+	 *
+	 * @param tensor  the name of the tensor, used to report a corrupt shape
+	 * @param message the containing message
+	 * @param path    field numbers to descend, outermost first
+	 * @return a reference to the values, or {@code null} if the path leads
+	 *         nowhere or the data holds no values
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
+	 */
+	public static CollectionDataReference within(String tensor, EncodedMessage message, int... path) {
 		EncodedMessage data = message.descend(path);
-		return data == null ? null : of(data);
+		return data == null ? null : of(tensor, data);
 	}
 
 	/**
@@ -166,12 +182,26 @@ public class CollectionDataReference {
 	 *
 	 * @param data the collection data message
 	 * @return a reference to its values, or {@code null} if it holds none
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
 	 */
 	public static CollectionDataReference of(EncodedMessage data) {
+		return of(CollectionEncoder.UNNAMED, data);
+	}
+
+	/**
+	 * Locates the values of the named tensor's collection data, as {@link #of(EncodedMessage)}
+	 * does, naming the tensor if its stored shape is corrupt.
+	 *
+	 * @param tensor the name of the tensor, used to report a corrupt shape
+	 * @param data   the collection data message
+	 * @return a reference to its values, or {@code null} if it holds none
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
+	 */
+	public static CollectionDataReference of(String tensor, EncodedMessage data) {
 		EncodedMessage policy = data.field(TRAVERSAL_POLICY_FIELD);
 		if (policy == null) return null;
 
-		TraversalPolicy shape = CollectionEncoder.decode(
+		TraversalPolicy shape = CollectionEncoder.decode(tensor,
 				policy.parse(Collections.TraversalPolicyData.parser()));
 		if (shape == null || shape.getTotalSizeLong() == 0) return null;
 

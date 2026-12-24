@@ -28,6 +28,7 @@ import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.KernelMemoryGuard;
 import org.almostrealism.hardware.jvm.JVMMemoryProvider;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.io.TimingMetric;
 
 import java.lang.ref.Reference;
@@ -193,6 +194,43 @@ public class NativeExecution extends HardwareOperator {
 	public static TimingMetric dimMaskMetric = Hardware.console.timing("dimMask");
 
 	/**
+	 * The most dispatches with a dependency that may be pending at once: accepted, but not yet
+	 * finished. A dispatch with a dependency returns as soon as it is registered on that
+	 * dependency, so a caller chaining submissions (as {@code SimulationRunner.run} does) can issue
+	 * any number of them ahead of the work that is actually running, and each one holds the memory
+	 * prepared for it (the temporary destinations of arguments evaluated ahead of dispatch, sized
+	 * like the operation's output) until it runs. Without a bound, a chain of thousands of steps
+	 * holds thousands of such buffers and exhausts native memory, although only the first of them
+	 * can run. Once this many are pending, a further dependent dispatch waits on its submitting
+	 * thread until one of them finishes (see {@link #awaitPendingCapacity()}). This is the bound
+	 * the receiver applies at the resource that runs out; callers still chain without waiting (see
+	 * {@code docs/internals/asynchronous-submission.md}). Zero or less removes the bound. Read on
+	 * every dependent dispatch. Controlled by {@code AR_HARDWARE_NATIVE_PENDING}.
+	 */
+	public static int maxPending = SystemUtils.getInt("AR_HARDWARE_NATIVE_PENDING").orElse(64);
+
+	/**
+	 * How long, in milliseconds, a dispatch waiting for room under {@link #maxPending} waits
+	 * without any pending dispatch finishing before it proceeds anyway, with a warning. A pending
+	 * dispatch finishes once its dependency settles, which never needs the submitting thread, so
+	 * this is a backstop against a dependency that nothing will settle rather than part of the
+	 * bound. Controlled by {@code AR_HARDWARE_NATIVE_PENDING_TIMEOUT}.
+	 */
+	public static long pendingTimeoutMillis = SystemUtils.getInt("AR_HARDWARE_NATIVE_PENDING_TIMEOUT").orElse(60000);
+
+	/** Guards {@link #pending} and is notified whenever a pending dispatch finishes. */
+	private static final Object pendingLock = new Object();
+
+	/** The number of dispatches with a dependency that have been accepted and not yet finished. */
+	private static int pending;
+
+	/**
+	 * True on a thread that is coordinating or running a native dispatch. Such a thread may be
+	 * the one that settles the dependency of a pending dispatch, so it never waits for room.
+	 */
+	private static final ThreadLocal<Boolean> dispatching = ThreadLocal.withInitial(() -> false);
+
+	/**
 	 * Shared thread pool for the parallel worker tasks of every dispatch (see {@link #coordinate}).
 	 * <p>
 	 * It keeps {@link KernelPreferences#getCpuParallelism()} warm threads &mdash; the number of
@@ -248,6 +286,20 @@ public class NativeExecution extends HardwareOperator {
 	 */
 	public static int getActiveWorkerCount() {
 		return executor.getActiveCount();
+	}
+
+	/**
+	 * The number of dispatches with a dependency that have been accepted and have not yet
+	 * finished, which {@link #maxPending} bounds for submitting threads. A dispatch is counted
+	 * until its coordination has released its memory, just after its completion is released, so
+	 * the count may briefly include a dispatch whose completion has already been waited for.
+	 *
+	 * @return the number of pending dependent dispatches
+	 */
+	public static int getPendingCount() {
+		synchronized (pendingLock) {
+			return pending;
+		}
 	}
 
 	/**
@@ -379,7 +431,9 @@ public class NativeExecution extends HardwareOperator {
 		DefaultLatchSemaphore latch = new DefaultLatchSemaphore(dependsOn, p);
 
 		if (enableExecutor) {
-			Runnable coordination = () -> coordinate(data, args, dependsOn, guard, latch, p);
+			boolean counted = dependsOn != null;
+			if (counted) awaitPendingCapacity();
+			Runnable coordination = () -> coordinate(data, args, dependsOn, guard, latch, p, counted);
 
 			if (dependsOn == null) {
 				dispatchExecutor.submit(coordination);
@@ -439,10 +493,14 @@ public class NativeExecution extends HardwareOperator {
 	 * @param guard     the memory guard held for the duration of the dispatch
 	 * @param latch     the dispatch's completion latch
 	 * @param p         the number of parallel worker tasks
+	 * @param counted   whether the dispatch was counted as pending by {@link #awaitPendingCapacity()}
 	 */
 	private void coordinate(MemoryData[] data, Object[] args, Semaphore dependsOn,
-							KernelMemoryGuard.Reservation guard, DefaultLatchSemaphore latch, int p) {
+							KernelMemoryGuard.Reservation guard, DefaultLatchSemaphore latch, int p,
+							boolean counted) {
 		AtomicInteger submitted = new AtomicInteger();
+		boolean wasDispatching = dispatching.get();
+		dispatching.set(true);
 
 		try {
 			if (dependsOn != null) dependsOn.waitFor();
@@ -482,10 +540,59 @@ public class NativeExecution extends HardwareOperator {
 
 			latch.awaitCountDown();
 			guard.release();
+			dispatching.set(wasDispatching);
+			if (counted) releasePending();
 		}
 
 		Reference.reachabilityFence(data);
 		Reference.reachabilityFence(args);
+	}
+
+	/**
+	 * Counts one more dependent dispatch as pending, first waiting on the calling thread while
+	 * {@link #maxPending} are already pending. A thread that is itself coordinating or running a
+	 * native dispatch never waits, since the dependency a pending dispatch waits for may be settled
+	 * on that very thread. A wait in which no pending dispatch finishes for
+	 * {@link #pendingTimeoutMillis} ends with a warning instead of continuing indefinitely, and an
+	 * interrupt ends the wait with the thread's interrupt status restored; either way the dispatch
+	 * is still counted and issued.
+	 */
+	private void awaitPendingCapacity() {
+		synchronized (pendingLock) {
+			if (maxPending > 0 && !dispatching.get()) {
+				long deadline = System.currentTimeMillis() + pendingTimeoutMillis;
+				int seen = pending;
+
+				while (pending >= maxPending) {
+					if (pending < seen) deadline = System.currentTimeMillis() + pendingTimeoutMillis;
+					seen = pending;
+
+					long remaining = deadline - System.currentTimeMillis();
+					if (remaining <= 0) {
+						warn(pending + " native dispatches pending and none finished in "
+								+ pendingTimeoutMillis + "ms; issuing " + getName() + " beyond the bound");
+						break;
+					}
+
+					try {
+						pendingLock.wait(remaining);
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						break;
+					}
+				}
+			}
+
+			pending++;
+		}
+	}
+
+	/** Counts one dependent dispatch as finished and wakes any dispatch waiting for room. */
+	private static void releasePending() {
+		synchronized (pendingLock) {
+			pending--;
+			pendingLock.notifyAll();
+		}
 	}
 
 	/**
@@ -499,6 +606,8 @@ public class NativeExecution extends HardwareOperator {
 	 */
 	private Runnable work(MemoryData[] data, DefaultLatchSemaphore latch, int id) {
 		return () -> {
+			dispatching.set(true);
+
 			try {
 				inst.apply(getGlobalWorkOffset() + id, getGlobalWorkSize(), data);
 			} catch (Exception | Error e) {

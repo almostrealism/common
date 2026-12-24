@@ -31,8 +31,11 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -209,6 +212,42 @@ public class TrackerService {
     }
 
     /**
+     * What became of a branch, as a close-out reports it: the outcome and, for
+     * a merge, when the work merged. The merge time lets the tracker leave open
+     * a task someone reopened after that merge.
+     *
+     * @param outcome  what became of the branch's pull requests
+     * @param mergedAt the latest merge time among them, or {@code null} when
+     *                 none merged or no merge time could be read
+     */
+    public record BranchOutcome(CloseOutOutcome outcome, Instant mergedAt) {
+
+        /**
+         * Returns what a branch's pull requests mean for the tasks linked to it,
+         * as {@link CloseOutOutcome#of} decides, with the latest merge time on
+         * the branch.
+         *
+         * @param prs the branch's pull requests, or {@code null} when they could not be listed
+         * @return the branch's outcome, or {@code null} when none is known yet
+         */
+        public static BranchOutcome of(List<PullRequest> prs) {
+            CloseOutOutcome outcome = CloseOutOutcome.of(prs);
+            if (outcome == null) return null;
+            return new BranchOutcome(outcome, prs.stream().map(PullRequest::mergedAt)
+                    .filter(Objects::nonNull).max(Comparator.naturalOrder()).orElse(null));
+        }
+
+        /**
+         * Reports whether the branch's work merged.
+         *
+         * @return {@code true} for a {@link CloseOutOutcome#MERGED} outcome
+         */
+        public boolean isMerged() {
+            return outcome == CloseOutOutcome.MERGED;
+        }
+    }
+
+    /**
      * Sends {@code GET} for a path, with its query string already encoded.
      *
      * @param pathAndQuery the path below the base URL, e.g. {@code /v1/claimable?project=...}
@@ -265,17 +304,20 @@ public class TrackerService {
     /**
      * Applies a branch's outcome to the claimed tasks linked to a workstream.
      * The tracker changes only tasks still open and ready, so repeating a
-     * close-out changes nothing.
+     * close-out changes nothing. With the merge time, a merge leaves open a
+     * task that was closed before and changed after that merge: someone
+     * reopened it knowing the branch had merged.
      *
      * @param workstreamId the workstream whose branch reached the outcome
-     * @param outcome      what became of the branch's pull request
+     * @param branch       what became of the branch, with its merge time when known
      * @return the ids of the tasks changed
      * @throws IOException when the tracker cannot be reached or refuses
      */
-    public List<String> closeOut(String workstreamId, CloseOutOutcome outcome) throws IOException {
+    public List<String> closeOut(String workstreamId, BranchOutcome branch) throws IOException {
         ObjectNode body = MAPPER.createObjectNode();
         body.put("workstream_id", workstreamId);
-        body.put("outcome", outcome.wireName());
+        body.put("outcome", branch.outcome().wireName());
+        if (branch.mergedAt() != null) body.put("merged_at", branch.mergedAt().toString());
         return post("/v1/close-out", body).strings("task_ids");
     }
 
