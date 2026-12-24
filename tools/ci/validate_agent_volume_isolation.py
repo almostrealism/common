@@ -32,7 +32,8 @@ The agent ``docker-compose.yml`` therefore only builds that image. This script
 parses it and fails (exit 1) when any of the following is true:
 
 1. **A Server-in-a-container service.** An agent service declares
-   ``volumes``, a ``restart`` policy, a ``command`` or an ``entrypoint``. An
+   ``volumes``, ``volumes_from``, a ``restart`` policy, a ``command`` or an
+   ``entrypoint``, directly or through ``extends``. An
    image-build service needs none of them; a long-running agent service is
    the retired layout, in which a container ran a Server and isolation
    depended on per-service compose mounts.
@@ -225,6 +226,7 @@ def resolve_env(value: str) -> str:
         op, arg = match.group("op"), match.group("arg")
         env = os.environ.get(name)
         is_set = env is not None and (env != "" or not (op or "").startswith(":"))
+        # TODO(review): ${VAR-default} ignores a set VAR; decide whether a deploy-time value must be assumed unknown.
         if op is not None and op.endswith("-"):
             return arg
         if op is not None and op.endswith("+"):
@@ -283,8 +285,9 @@ def effective_services(compose: dict) -> Dict[str, Tuple[dict, List[str]]]:
     """Return ``{service_name: (spec, problems)}`` with each service's
     ``extends`` chain applied, as compose applies it.
 
-    A base service's keys are inherited unless the service sets them, its
-    ``volumes`` are merged by target and its ``volumes_from`` are added. An
+    A base service's keys are inherited unless the service sets them (a
+    mapping both set is merged key by key), its ``volumes`` are merged by
+    target and its ``volumes_from`` are added. An
     ``extends`` that names another file, or a service this file does not
     define, cannot be followed; it is recorded in ``problems``, because the
     mounts it would add cannot be verified.
@@ -320,7 +323,7 @@ def effective_services(compose: dict) -> Dict[str, Tuple[dict, List[str]]]:
             elif key == "volumes_from":
                 merged[key] = list(merged.get(key) or []) + list(value or [])
             else:
-                merged[key] = value
+                merged[key] = _merge_mapping(merged.get(key), value)
         resolved[name] = (merged, problems)
         return resolved[name]
 
@@ -328,6 +331,19 @@ def effective_services(compose: dict) -> Dict[str, Tuple[dict, List[str]]]:
         if isinstance(services[name], dict):
             resolve(name, ())
     return resolved
+
+
+def _merge_mapping(base, own):
+    """The value of a key a service sets over the one it extends: two mappings
+    are merged key by key, as compose merges them, so a base ``deploy`` or
+    ``build`` setting the service does not override is kept; any other value
+    replaces the base's."""
+    if not isinstance(base, dict) or not isinstance(own, dict):
+        return own
+    merged = dict(base)
+    for key, value in own.items():
+        merged[key] = _merge_mapping(base.get(key), value)
+    return merged
 
 
 def _merge_by_target(base: list, own: list) -> list:

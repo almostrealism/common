@@ -653,6 +653,29 @@ def test_replicas_of_one_agent_share_its_writable_mounts():
     assert v.find_violations(single) == []
 
 
+def test_extends_merges_mappings_rather_than_replacing_them():
+    compose = {"services": {
+        "base": {"volumes": ["/data/agent-1:/agent-transcripts"],
+                 "deploy": {"replicas": 3}},
+        "agent-1": {"extends": "base", "deploy": {"resources": {"limits": {"cpus": "1"}}}},
+    }}
+    spec = v.effective_services(compose)["agent-1"][0]
+    assert spec["deploy"] == {"replicas": 3, "resources": {"limits": {"cpus": "1"}}}
+    assert any("replica" in m for m in v.find_violations(compose))
+    overridden = {"services": {
+        "base": {"volumes": ["/data/agent-1:/agent-transcripts"],
+                 "deploy": {"replicas": 3}},
+        "agent-1": {"extends": "base", "deploy": {"replicas": 1}},
+    }}
+    assert v.effective_services(overridden)["agent-1"][0]["deploy"] == {"replicas": 1}
+    assert not any("replica" in m for m in v.find_violations(overridden))
+    replaced = {"services": {
+        "base": {"command": ["a", "b"]},
+        "agent-1": {"extends": "base", "command": ["c"]},
+    }}
+    assert v.effective_services(replaced)["agent-1"][0]["command"] == ["c"]
+
+
 def test_case_and_normalization_variants_name_the_same_directory():
     for writer, reader in (("/Data", "/data/sub"), ("/srv/CAFÉ", "/srv/café"),
                            ("./Data", "./data")):
