@@ -16,16 +16,19 @@
 
 package org.almostrealism.space;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Gradient;
-import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.physics.RigidBody;
+import org.almostrealism.physics.RigidBodyFeatures;
 import org.almostrealism.physics.RigidBodySystem;
+import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.time.Temporal;
 
 import java.io.FileInputStream;
@@ -58,7 +61,7 @@ import java.util.function.Function;
  * @see Scene
  * @see RigidBody
  */
-public class Animation<T extends ShadableSurface> extends Scene<T> implements Runnable, VectorFeatures, ConsoleFeatures {
+public class Animation<T extends ShadableSurface> extends Scene<T> implements Runnable, RigidBodyFeatures, ConsoleFeatures {
 	/** Number of physics iterations to execute. */
 	private int itr;
 
@@ -261,11 +264,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	public double getAverageLinearVelocity() {
 		List<RigidBody> bodies = getRigidBodies();
 		if (bodies.isEmpty()) return 0.0;
-
-		Producer[] speeds = bodies.stream()
-				.map(body -> length(cp(body.getState().getLinearVelocity())))
-				.toArray(Producer[]::new);
-		return concat(0, speeds).sum().divide(bodies.size()).evaluate().toDouble(0);
+		return meanLinearSpeed(bodies).evaluate().toDouble(0);
 	}
 
 	/**
@@ -340,7 +339,12 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 */
 	public void setListener(Temporal l) { this.listener = l; }
 
-	/** Runs the animation. */
+	/**
+	 * Runs the animation. This is the host boundary of the simulation: the rigid bodies of the
+	 * scene form a {@link RigidBodySystem} whose steps a {@link SimulationRunner} dispatches, one at
+	 * a time because each frame and each change of the time step is decided here. With a velocity
+	 * time step, the mean speed of the bodies is read after every step to choose the next one.
+	 */
 	@Override
 	public void run() {
 		log("Starting simulation (" + this.itr + "): dt = " + this.dt + "  fdt = " + this.fdt);
@@ -361,6 +365,9 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 
 		List<RigidBody> bodies = getRigidBodies();
 		RigidBodySystem system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
+		SimulationRunner runner = system == null ? null : new SimulationRunner(system, this.dt);
+		Evaluable<? extends PackedCollection> speed = system == null || this.vdt <= 0.0
+				? null : Process.optimized(meanLinearSpeed(bodies)).get();
 
 		for (int i = 0; i < this.itr; i++) {
 			try {
@@ -369,7 +376,10 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 				warn(ie.getMessage(), ie);
 			}
 
-			if (system != null) system.step(dt);
+			if (runner != null) {
+				system.setTimeStep(this.dt);
+				runner.run(1);
+			}
 
 			this.totalTime = this.totalTime + this.dt;
 
@@ -400,7 +410,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			}
 
 			if (this.vdt > 0.0) {
-				double a = system == null ? 0.0 : system.getAverageLinearVelocity();
+				double a = speed == null ? 0.0 : speed.evaluate().toDouble(0);
 
 				if (a == 0.0)
 					this.dt = this.vdt;
@@ -411,6 +421,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			}
 		}
 
+		if (runner != null) runner.destroy();
 		this.writeEncodeScript(instance);
 	}
 

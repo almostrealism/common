@@ -35,7 +35,7 @@ import org.almostrealism.geometry.Ray;
  *
  * @author Michael Murray
  */
-public interface DistanceEstimator {
+public interface DistanceEstimator extends CollectionFeatures {
 	/**
 	 * Returns a computation of the estimated distance along the given ray to the nearest
 	 * potential surface intersection.
@@ -56,6 +56,6 @@ public interface DistanceEstimator {
 	 * @return an estimated distance value (may be an underestimate; negative values indicate no intersection)
 	 */
 	default double estimateDistance(Ray r) {
-		return estimateDistance(CollectionFeatures.getInstance().cp(r)).evaluate().toDouble();
+		return estimateDistance(cp(r)).evaluate().toDouble();
 	}
 }

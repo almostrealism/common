@@ -61,7 +61,7 @@ import org.almostrealism.graph.mesh.TriangleFeatures;
  * @see Mesh
  * @see Mesh.VertexData
  */
-public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
+public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, CodeFeatures {
 	/** Packed collection of 3D vertex positions (shape: {@code vertexCount × 3}). */
 	private final PackedCollection vertices;
 
@@ -221,8 +221,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 			throw new IllegalStateException("Vertex data has no triangles to gather corners for");
 		}
 
-		PackedCollection corners = TriangleFeatures.getInstance()
-				.corners(cp(vertices), cp(triangles)).evaluate();
+		PackedCollection corners = corners(cp(vertices), cp(triangles)).evaluate();
 		return Vector.table(3, getTriangleCount(), corners, 0);
 	}
 }

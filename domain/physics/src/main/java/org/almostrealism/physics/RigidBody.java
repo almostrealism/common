@@ -16,10 +16,8 @@
 
 package org.almostrealism.physics;
 
-import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CollectionProducer;
@@ -27,11 +25,13 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.Camera;
 import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.geometry.TransformMatrixFeatures;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.time.Temporal;
 
 import java.awt.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * A simulated rigid body: an object with a {@link State} (location, rotation, linear and angular
@@ -46,7 +46,7 @@ import java.util.List;
  * @see RigidBodySystem
  * @author  Michael Murray
  */
-public interface RigidBody {
+public interface RigidBody extends RigidBodyFeatures {
 	/**
 	 * Returns the distance from the collision surface of this body to the given point. For a
 	 * closed surface the distance is negative inside it.
@@ -110,12 +110,11 @@ public interface RigidBody {
 	 * @return the contact computation, shaped {@code (7)}
 	 */
 	default CollectionProducer contactWithBall(Vector centre, double radius, double orientation) {
-		RigidBodyFeatures f = RigidBodyFeatures.getInstance();
-		CollectionProducer point = f.cp(centre);
+		CollectionProducer point = cp(centre);
 		CollectionProducer normal = surfaceNormal(point);
 		CollectionProducer distance = surfaceDistance(point);
-		CollectionProducer touching = f.greaterThan(f.c(radius), distance, f.c(1.0), f.c(0.0), true);
-		return f.concat(f.shape(RigidBodyFeatures.CONTACT_SIZE),
+		CollectionProducer touching = greaterThan(c(radius), distance, c(1.0), c(0.0), true);
+		return concat(shape(CONTACT_SIZE),
 				point.subtract(normal.multiply(distance)), normal.multiply(orientation), touching);
 	}
 
@@ -133,7 +132,7 @@ public interface RigidBody {
 		if (contact == null) return new Vector[0];
 
 		PackedCollection result = contact.evaluate();
-		if (result.toDouble(RigidBodyFeatures.CONTACT_SIZE - 1) == 0.0) return new Vector[0];
+		if (result.toDouble(CONTACT_SIZE - 1) == 0.0) return new Vector[0];
 		return new Vector[] { new Vector(result, 0), new Vector(result, 3) };
 	}
 
@@ -166,11 +165,12 @@ public interface RigidBody {
 	 * Physics state for one simulated rigid body.
 	 *
 	 * <p>The vectors of the state are rows of one collection shaped {@code (8, 3)}, laid out as
-	 * {@link RigidBodyFeatures} describes, and the inverse inertia tensor and the inverse mass and
+	 * {@link RigidBodyFeatures} describes, and the inverse inertia tensor and the mass and
 	 * coefficient of restitution are two further collections; the public vector fields are views
 	 * of those rows. Every change to the state is a computation over these collections
 	 * ({@link RigidBodyFeatures}), so the state of many bodies can be held in one bank and
-	 * advanced by one kernel ({@link RigidBodySystem}). Setters copy the given values into the
+	 * advanced by one kernel ({@link RigidBodySystem}). As a {@link Temporal}, the state
+	 * describes its own step, {@link #tick()}, for the caller's simulation loop. Setters copy the given values into the
 	 * views; the views must not be reassigned. When the state moves into a bank its views are
 	 * replaced, so callers keep the {@link RigidBody} or the {@link State}, not the vectors.</p>
 	 *
@@ -178,11 +178,11 @@ public interface RigidBody {
 	 * its values until it moves into a bank, which it destroys when it moves. A bank is owned by
 	 * whoever allocated it (such as a {@link RigidBodySystem}), never by the state.</p>
 	 */
-	class State implements RigidBodyFeatures, TransformMatrixFeatures, Destroyable {
+	class State implements RigidBodyFeatures, TransformMatrixFeatures, Temporal, Destroyable {
 		/** {@code true} once {@link #init} has been called; prevents double-initialization. */
 		private boolean inited = false;
 
-		/** Listeners notified each time {@link #update(double)} advances the state. */
+		/** Listeners notified each time a {@link #tick() step} advances the state. */
 		protected ArrayList<Temporal> listeners;
 
 		/** The rows of the state, shaped {@code (8, 3)}. */
@@ -191,7 +191,7 @@ public interface RigidBody {
 		/** The inverse of the upper 3x3 block of the inertia tensor, shaped {@code (3, 3)}. */
 		private PackedCollection inverseInertia;
 
-		/** The inverse mass and the coefficient of restitution, shaped {@code (2)}. */
+		/** The mass and the coefficient of restitution, shaped {@code (2)}. */
 		private PackedCollection properties;
 
 		/**
@@ -201,26 +201,13 @@ public interface RigidBody {
 		@Owned
 		private List<PackedCollection> ownBanks;
 
-		/** The time step of {@link #update(double)}, shaped {@code (1)}. */
+		/** The time step of {@link #tick()}, shaped {@code (1)}. */
 		@Owned
 		private PackedCollection step;
 
-		/** The next state, written by the compiled update before it is copied into {@link #data}. */
+		/** The next state, assigned by each change before it is copied into {@link #data}. */
 		@Owned
 		private PackedCollection next;
-
-		/** The compiled {@link #update(double)} step, built on first use for the current memory. */
-		private Evaluable<? extends PackedCollection> integration;
-
-		/**
-		 * The linear impulse followed by the angular impulse applied by {@link #applyImpulses()},
-		 * shaped {@code (6)}.
-		 */
-		@Owned
-		private PackedCollection impulses;
-
-		/** The compiled response to {@link #impulses}, built on first use for the current memory. */
-		private Evaluable<? extends PackedCollection> impulseResponse;
 
 		/** Coefficient of restitution (bounciness) for collision response. */
 		private double e;
@@ -259,7 +246,6 @@ public interface RigidBody {
 		public State() {
 			this.step = new PackedCollection(1);
 			this.next = new PackedCollection(shape(1, STATE_ROWS, 3));
-			this.impulses = new PackedCollection(shape(6));
 			List<PackedCollection> banks = List.of(new PackedCollection(shape(1, STATE_ROWS, 3)),
 					new PackedCollection(shape(1, 3, 3)), new PackedCollection(shape(1, PROPERTY_COUNT)));
 			bind(banks.get(0), banks.get(1), banks.get(2), 0);
@@ -325,8 +311,6 @@ public interface RigidBody {
 			this.data = nextData;
 			this.inverseInertia = nextInertia;
 			this.properties = nextProperties;
-			this.integration = null;
-			this.impulseResponse = null;
 
 			this.x = new Vector(states, index * stateSize + LOCATION * 3);
 			this.r = new Vector(states, index * stateSize + ROTATION * 3);
@@ -344,36 +328,65 @@ public interface RigidBody {
 		}
 
 		/**
-		 * Advances this state by the given time step, as {@link #integrate} describes, and
-		 * notifies the update listeners.
+		 * Advances this state by the given time step, as {@link #tick()} describes. This runs one
+		 * step on its own; a simulation of many steps gives {@link #tick()} to its runner instead.
 		 *
 		 * @param time  Time increment
 		 */
 		public void update(double time) {
-			if (integration == null) {
-				integration = Process.optimized(integrate(cp(data), cp(inverseInertia),
-						cp(properties), cp(step))).get();
-			}
-
-			step.fill(time);
-			advance(integration);
-			notifyListeners();
-		}
-
-		/** Runs every update listener of this state. */
-		public void notifyListeners() {
-			for (Temporal listener : listeners) listener.tick().get().run();
+			setTimeStep(time);
+			tick().get().run();
 		}
 
 		/**
-		 * Evaluates the given computation of the next state into a separate buffer and copies it
-		 * into the state, so that no element of the state is read after it has been written.
+		 * Sets the time step that the next {@link #tick() step} advances this state by.
 		 *
-		 * @param nextState the computation of the next state, shaped {@code (1, 8, 3)}
+		 * @param time the time step
 		 */
-		private void advance(Evaluable<? extends PackedCollection> nextState) {
-			nextState.into(next).evaluate();
-			data.setFrom(0, next);
+		public void setTimeStep(double time) {
+			step.fill(time);
+		}
+
+		/**
+		 * Returns one step of this state: the explicit Euler {@link #integrate integration} over the
+		 * {@link #setTimeStep(double) time step}, followed by the update listeners.
+		 *
+		 * @return the operations of one step
+		 */
+		@Override
+		public Supplier<Runnable> tick() {
+			OperationList op = advance("Rigid Body Integration",
+					integrate(cp(data), cp(inverseInertia), cp(properties), cp(step)));
+			op.add(notification());
+			return op;
+		}
+
+		/**
+		 * Returns the ticks of every update listener of this state, which a step that advances the
+		 * state runs after it.
+		 *
+		 * @return the listener ticks, empty when there are none
+		 */
+		public OperationList notification() {
+			OperationList op = new OperationList("Rigid Body Listeners", false);
+			if (listeners != null) listeners.forEach(listener -> op.add(listener.tick()));
+			return op;
+		}
+
+		/**
+		 * Returns the operations that replace this state by the given computation of the next
+		 * state: an assignment to a separate collection and a copy of it back over the state, so
+		 * that no element of the state is read after it has been written.
+		 *
+		 * @param name      the name of the change
+		 * @param nextState the computation of the next state, shaped {@code (1, 8, 3)}
+		 * @return the operations of the change
+		 */
+		private OperationList advance(String name, Producer<PackedCollection> nextState) {
+			OperationList op = new OperationList(name, false);
+			op.add(a(name, cp(next), nextState));
+			op.add(a(name, cp(data), cp(next)));
+			return op;
 		}
 
 		/**
@@ -392,7 +405,7 @@ public interface RigidBody {
 		 * @param impulse  the impulse vector to add to linear momentum
 		 * @see #linearImpulse(Producer)
 		 */
-		public void linearImpulse(Vector impulse) { impulse(impulse, new Vector()); }
+		public void linearImpulse(Vector impulse) { linearImpulse(cp(impulse)); }
 
 		/**
 		 * Applies an angular impulse to the body: the angular momentum grows by the impulse and
@@ -400,44 +413,18 @@ public interface RigidBody {
 		 *
 		 * @param impulse  the angular impulse vector to add to angular momentum
 		 */
-		public void angularImpulse(Vector impulse) { impulse(new Vector(), impulse); }
+		public void angularImpulse(Vector impulse) { impulse(zeros(shape(3)), cp(impulse)); }
 
 		/**
-		 * Applies a linear and an angular impulse, given as values, to the body. The values are
-		 * copied into the impulse buffer of this state, so no computation of them is compiled.
-		 *
-		 * @param linear  the impulse to add to linear momentum
-		 * @param angular the impulse to add to angular momentum
-		 * @see #impulse(Producer, Producer)
-		 */
-		public void impulse(Vector linear, Vector angular) {
-			impulses.setFrom(0, linear);
-			impulses.setFrom(3, angular);
-			applyImpulses();
-		}
-
-		/**
-		 * Applies a linear and an angular impulse to the body in one computation. The impulses are
-		 * evaluated into a buffer of this state, and the response to them is compiled once for the
-		 * current memory of the state and reused by every later impulse.
+		 * Applies a linear and an angular impulse to the body in one computation, as
+		 * {@link #applyImpulse} describes.
 		 *
 		 * @param linear  the impulse to add to linear momentum, shaped {@code (3)}
 		 * @param angular the impulse to add to angular momentum, shaped {@code (3)}
 		 */
 		public void impulse(Producer<PackedCollection> linear, Producer<PackedCollection> angular) {
-			concat(shape(6), linear, angular).into(impulses).evaluate();
-			applyImpulses();
-		}
-
-		/** Adds the impulses held in {@link #impulses} to the momenta and refreshes the velocities. */
-		private void applyImpulses() {
-			if (impulseResponse == null) {
-				impulseResponse = Process.optimized(applyImpulse(cp(data), cp(inverseInertia),
-						cp(properties), cp(impulses.range(shape(1, 3), 0)),
-						cp(impulses.range(shape(1, 3), 3)))).get();
-			}
-
-			advance(impulseResponse);
+			advance("Rigid Body Impulse", applyImpulse(cp(data), cp(inverseInertia), cp(properties),
+					reshape(shape(1, 3), linear), reshape(shape(1, 3), angular))).get().run();
 		}
 
 		/**
@@ -461,9 +448,9 @@ public interface RigidBody {
 			refreshAngularMomentum();
 		}
 
-		/** Writes the inverse mass and the coefficient of restitution into the scalar properties. */
+		/** Writes the mass and the coefficient of restitution into the scalar properties. */
 		private void writeProperties() {
-			this.properties.fill(1.0 / this.mass, this.e);
+			this.properties.fill(this.mass, this.e);
 		}
 
 		/** Recomputes the angular momentum as the inertia tensor applied to the angular velocity. */

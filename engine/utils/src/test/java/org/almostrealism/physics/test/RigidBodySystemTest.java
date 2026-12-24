@@ -22,6 +22,7 @@ import org.almostrealism.physics.RigidBody;
 import org.almostrealism.physics.RigidBodySystem;
 import org.almostrealism.primitives.RigidPlane;
 import org.almostrealism.primitives.RigidSphere;
+import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -61,6 +62,21 @@ public class RigidBodySystemTest extends TestSuiteBase {
 	 */
 	private RigidSphere sphere(Vector location, Vector velocity, double mass, double e) {
 		return new RigidSphere(location, ZERO, velocity, ZERO, ZERO, ZERO, mass, e, 1.0, 4);
+	}
+
+	/**
+	 * Runs the given number of steps of the given system, each of the given length, with a
+	 * {@link SimulationRunner}.
+	 *
+	 * @param system the system
+	 * @param dt     the length of each step
+	 * @param steps  the number of steps
+	 */
+	private void run(RigidBodySystem system, double dt, int steps) {
+		system.setTimeStep(dt);
+		SimulationRunner runner = new SimulationRunner(system, dt);
+		runner.run(steps);
+		runner.destroy();
 	}
 
 	/**
@@ -191,7 +207,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		s.getState().linearImpulse(new Vector(0.0, 0.0, 2.0));
 		assertVector(1.0, 2.0, 1.0, s.getState().getLinearVelocity());
 
-		system.step(0.5);
+		run(system, 0.5, 1);
 		assertVector(0.5, 1.0, 0.5, s.getState().getLocation());
 		assertVector(1.0, 2.0, 1.0, s.getState().getLinearVelocity());
 	}
@@ -208,7 +224,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		RigidSphere reference = sphere(new Vector(10.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0), 2.0, 1.0);
 
 		RigidBodySystem system = new RigidBodySystem(List.of(a, b, c), body -> zeros(shape(3)));
-		system.step(0.25);
+		run(system, 0.25, 1);
 		reference.getState().update(0.25);
 
 		assertVector(0.25, 0.0, 0.0, a.getState().getLocation());
@@ -219,7 +235,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 
 		Vector expected = reference.getState().getLocation();
 		assertVector(expected.getX(), expected.getY(), expected.getZ(), b.getState().getLocation());
-		assertEquals(2.0, system.getAverageLinearVelocity(), TOLERANCE);
+		assertEquals(2.0, system.meanLinearSpeed(system.getBodies()).evaluate().toDouble(0), TOLERANCE);
 	}
 
 	/**
@@ -233,7 +249,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		RigidSphere a = sphere(new Vector(0.0, 0.0, 0.0), new Vector(1.0, 0.0, 0.0), 1.0, 1.0);
 		RigidSphere b = sphere(new Vector(1.9, 0.0, 0.0), new Vector(-1.0, 0.0, 0.0), 1.0, 1.0);
 
-		new RigidBodySystem(List.of(a, b), body -> zeros(shape(3))).step(0.0);
+		run(new RigidBodySystem(List.of(a, b), body -> zeros(shape(3))), 0.0, 1);
 
 		assertVector(-1.0, 0.0, 0.0, a.getState().getLinearVelocity());
 		assertVector(1.0, 0.0, 0.0, b.getState().getLinearVelocity());
@@ -250,7 +266,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		RigidSphere a = sphere(new Vector(0.0, 0.0, 0.0), new Vector(1.0, 0.0, 0.0), 1.0, 0.5);
 		RigidSphere b = sphere(new Vector(1.9, 0.0, 0.0), new Vector(-1.0, 0.0, 0.0), 1.0, 0.5);
 
-		new RigidBodySystem(List.of(a, b), body -> zeros(shape(3))).step(0.0);
+		run(new RigidBodySystem(List.of(a, b), body -> zeros(shape(3))), 0.0, 1);
 
 		assertVector(-0.5, 0.0, 0.0, a.getState().getLinearVelocity());
 		assertVector(0.5, 0.0, 0.0, b.getState().getLinearVelocity());
@@ -262,7 +278,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		RigidSphere a = sphere(new Vector(0.0, 0.0, 0.0), new Vector(-1.0, 0.0, 0.0), 1.0, 1.0);
 		RigidSphere b = sphere(new Vector(1.9, 0.0, 0.0), new Vector(1.0, 0.0, 0.0), 1.0, 1.0);
 
-		new RigidBodySystem(List.of(a, b), body -> zeros(shape(3))).step(0.0);
+		run(new RigidBodySystem(List.of(a, b), body -> zeros(shape(3))), 0.0, 1);
 
 		assertVector(-1.0, 0.0, 0.0, a.getState().getLinearVelocity());
 		assertVector(1.0, 0.0, 0.0, b.getState().getLinearVelocity());
@@ -284,7 +300,7 @@ public class RigidBodySystemTest extends TestSuiteBase {
 			RigidSphere ball = sphere(new Vector(0.0, 0.5, 0.0), new Vector(0.0, -1.0, 0.0), 1.0, 1.0);
 
 			List<RigidBody> bodies = planeFirst ? List.of(plane, ball) : List.of(ball, plane);
-			new RigidBodySystem(bodies, body -> zeros(shape(3))).step(0.0);
+			run(new RigidBodySystem(bodies, body -> zeros(shape(3))), 0.0, 1);
 
 			assertVector(0.0, expected, 0.0, ball.getState().getLinearVelocity());
 			assertEquals(-(1.0 + expected), plane.getState().getLinearMomentum().getY(), TOLERANCE);
@@ -302,11 +318,11 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		RigidBodySystem system = new RigidBodySystem(List.of(s),
 				body -> vector(0.0, -10.0, 0.0));
 
-		system.step(0.5);
+		run(system, 0.5, 1);
 		assertVector(0.0, 0.0, 0.0, s.getState().getLinearVelocity());
 		assertVector(0.0, -10.0, 0.0, s.getState().getForce());
 
-		system.step(0.5);
+		run(system, 0.5, 1);
 		assertVector(0.0, -5.0, 0.0, s.getState().getLinearVelocity());
 		assertVector(0.0, 0.0, 0.0, s.getState().getLocation());
 	}

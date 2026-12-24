@@ -132,7 +132,7 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 */
 	public double[] getAcross() {
 		if (this.across == null)
-			this.across = crossProduct(upAxis(), normal).evaluate().toArray();
+			this.across = acrossAxis().evaluate().toArray();
 
 		return this.across;
 	}
@@ -145,12 +145,12 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	protected CollectionProducer upAxis() { return vector(up[0], up[1], up[2]); }
 
 	/**
-	 * Returns the across axis as a constant vector.
+	 * Returns the computation of the across axis, {@code up} cross {@code normal}.
 	 *
 	 * @return the across axis, shaped {@code (3)}
 	 * @see #getAcross()
 	 */
-	protected CollectionProducer acrossAxis() { return vector(getAcross()); }
+	protected CollectionProducer acrossAxis() { return crossProduct(upAxis(), normal); }
 
 	/**
 	 * Returns the component of the given point along the given axis. The products of the

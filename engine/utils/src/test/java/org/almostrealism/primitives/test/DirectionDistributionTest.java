@@ -48,7 +48,7 @@ public class DirectionDistributionTest extends TestSuiteBase {
 	 * @return the sampled direction
 	 */
 	private Vector sample(SphericalProbabilityDistribution d, Vector in) {
-		return new Vector(d.getSample(in.toArray(), NORMAL.toArray()).get().evaluate(), 0);
+		return new Vector(d.getSample(cp(in), cp(NORMAL)).get().evaluate(), 0);
 	}
 
 	/**
