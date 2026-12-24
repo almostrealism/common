@@ -277,6 +277,59 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
+	 * Creates a leaky ReLU activation layer factory: {@code x} for non-negative inputs and
+	 * {@code slope * x} for negative ones.
+	 *
+	 * @param slope        the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @param requirements optional compute requirements
+	 * @return function that creates a leaky ReLU layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> leakyRelu(double slope, ComputeRequirement... requirements) {
+		return shape -> leakyRelu(shape, slope, requirements);
+	}
+
+	/**
+	 * Creates a leaky ReLU layer for the given shape.
+	 *
+	 * @param shape        the input/output shape
+	 * @param slope        the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @param requirements optional compute requirements
+	 * @return the leaky ReLU {@link CellularLayer}
+	 */
+	default CellularLayer leakyRelu(TraversalPolicy shape, double slope, ComputeRequirement... requirements) {
+		return layer("leakyRelu", shape, shape, input -> leakyRelu(traverseEach(input), slope), requirements);
+	}
+
+	/**
+	 * The gated tanh activation of a channel-split input: the input's {@code axis} is divided
+	 * into two equal halves {@code a} and {@code b}, and the result is
+	 * {@code tanh(a) * sigmoid(b)}, with the halved axis. This is the gate of gated
+	 * convolutional stacks (dilated residual networks for audio and the coupling networks of
+	 * normalising flows), where a convolution produces both halves at once.
+	 *
+	 * @param input the input, whose {@code axis} has an even length
+	 * @param axis  the axis to split
+	 * @return the gated activation, shaped like {@code input} with {@code axis} halved
+	 * @throws IllegalArgumentException if the axis length is odd
+	 */
+	default CollectionProducer gatedTanh(Producer<PackedCollection> input, int axis) {
+		TraversalPolicy shape = shape(input);
+		int length = shape.length(axis);
+		if (length % 2 != 0) {
+			throw new IllegalArgumentException("gatedTanh requires an even length on axis " + axis + ", not " + shape);
+		}
+
+		TraversalPolicy half = shape.replaceDimension(axis, length / 2);
+		int[] secondPosition = new int[shape.getDimensions()];
+		secondPosition[axis] = length / 2;
+
+		CollectionProducer in = c(input);
+		CollectionProducer filter = in.subset(half, new int[shape.getDimensions()]);
+		CollectionProducer gate = in.subset(half, secondPosition);
+		return tanh(filter).multiply(sigmoid(gate));
+	}
+
+	/**
 	 * Creates a SiLU (Sigmoid Linear Unit) activation layer factory.
 	 * SiLU is defined as: f(x) = x * sigmoid(x)
 	 *

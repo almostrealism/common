@@ -300,6 +300,10 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * Auxiliary inputs are used for architectures like attention mechanisms
 	 * that require multiple separate input streams.
 	 *
+	 * <p>A compiled forward pass runs the auxiliary inputs in reverse order of addition, and all
+	 * of them before the main chain, so the main chain may read what any auxiliary input writes,
+	 * and an auxiliary input may read what an input added after it writes.</p>
+	 *
 	 * @param b the auxiliary input block
 	 * @return this model for method chaining
 	 */

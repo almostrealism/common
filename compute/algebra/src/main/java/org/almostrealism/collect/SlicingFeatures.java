@@ -22,6 +22,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.computations.CollectionPermute;
+import org.almostrealism.collect.computations.IndexProjectionProducerComputation;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.collect.computations.PackedCollectionPad;
 import org.almostrealism.collect.computations.PackedCollectionRepeat;
@@ -657,6 +658,38 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 		return shape.getOrder().transpose(shape.length(0), shape.length(1))
 				.map(order -> (CollectionProducer) reshape(
 						new TraversalPolicy(order, shape.length(1), shape.length(0)), collection));
+	}
+
+	/**
+	 * Reverses the order of a collection's elements along one axis: output position {@code i}
+	 * of that axis reads input position {@code length - 1 - i}, and every other axis is
+	 * unchanged. The reversal is an index projection, so no data is copied on the host and the
+	 * result composes with other computations (reversing the channel axis is the permutation
+	 * step between the coupling layers of a normalising flow).
+	 *
+	 * @param axis       the axis to reverse
+	 * @param collection the collection to reverse
+	 * @return a computation producing the reversed collection, with the input's shape
+	 * @throws IllegalArgumentException if {@code axis} is not an axis of the collection
+	 */
+	// TODO(review): AudioProcessingUtils.getReverse() in engine/audio implements the same reversal; consider converging on this method
+	default CollectionProducer reverse(int axis, Producer<?> collection) {
+		TraversalPolicy shape = shape(collection);
+		if (axis < 0 || axis >= shape.getDimensions()) {
+			throw new IllegalArgumentException("Cannot reverse axis " + axis + " of " + shape);
+		}
+
+		int stride = 1;
+		for (int d = axis + 1; d < shape.getDimensions(); d++) {
+			stride *= shape.length(d);
+		}
+
+		int axisStride = stride;
+		int length = shape.length(axis);
+		return new IndexProjectionProducerComputation("reverse", shape.traverseEach(),
+				idx -> idx.add(idx.divide(axisStride).imod(length).multiply(-2 * axisStride))
+						.add((length - 1) * axisStride),
+				collection);
 	}
 
 	/**

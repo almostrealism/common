@@ -21,6 +21,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.LoopedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
@@ -229,6 +230,136 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
+	 * Creates a dilated 1D convolution block: {@link #convolution1d(Producer, PackedCollection,
+	 * PackedCollection, int, int, int)} as a layer that owns its weights. A dilation of one is
+	 * the ordinary convolution and is delegated to the existing
+	 * {@link #convolution1d(int, int, int, int, int, int, int, PackedCollection, PackedCollection,
+	 * ComputeRequirement...)} block.
+	 *
+	 * @param batchSize      Batch size
+	 * @param inputChannels  Number of input channels
+	 * @param outputChannels Number of output channels
+	 * @param seqLength      Input sequence length
+	 * @param kernelSize     Size of the convolution kernel
+	 * @param stride         Stride of the convolution
+	 * @param padding        Zero-padding added to both sides of the input
+	 * @param dilation       Spacing between the kernel taps
+	 * @param weights        Weight tensor with shape [outputChannels, inputChannels, kernelSize]
+	 * @param bias           Optional bias tensor with shape [outputChannels], may be null
+	 * @param requirements   Optional compute requirements
+	 * @return Block performing the dilated 1D convolution
+	 */
+	default Block convolution1d(int batchSize, int inputChannels, int outputChannels,
+								int seqLength, int kernelSize, int stride, int padding, int dilation,
+								PackedCollection weights, PackedCollection bias,
+								ComputeRequirement... requirements) {
+		if (dilation == 1) {
+			return convolution1d(batchSize, inputChannels, outputChannels, seqLength,
+					kernelSize, stride, padding, weights, bias, requirements);
+		}
+
+		PackedCollection filters = weights.reshape(shape(outputChannels, inputChannels, kernelSize));
+		int outLength = convolution1dOutputLength(seqLength, kernelSize, stride, padding, dilation);
+		return layer("conv1dDilated", shape(batchSize, inputChannels, seqLength).traverseEach(),
+				shape(batchSize, outputChannels, outLength).traverseEach(),
+				input -> convolution1d(input, filters, bias, stride, padding, dilation),
+				bias != null ? List.of(filters, bias) : List.of(filters),
+				new OperationList(), requirements);
+	}
+
+	/**
+	 * The output length of a 1D convolution:
+	 * {@code (seqLength + 2 * padding - dilation * (kernelSize - 1) - 1) / stride + 1}.
+	 *
+	 * @param seqLength  Input sequence length
+	 * @param kernelSize Size of the convolution kernel
+	 * @param stride     Stride of the convolution
+	 * @param padding    Zero-padding added to both sides of the input
+	 * @param dilation   Spacing between the kernel taps
+	 * @return the number of output positions
+	 */
+	default int convolution1dOutputLength(int seqLength, int kernelSize, int stride, int padding, int dilation) {
+		return (seqLength + 2 * padding - dilation * (kernelSize - 1) - 1) / stride + 1;
+	}
+
+	/**
+	 * A 1D convolution of a {@code [batch, inputChannels, seqLength]} input with arbitrary
+	 * stride, zero-padding and dilation, as a computation rather than a layer, so it can be
+	 * composed with other producers (gated stacks, coupling networks, conditioning inputs).
+	 * Output position {@code t} of output channel {@code o} is
+	 * {@code bias[o] + sum_{c,k} weights[o, c, k] * padded[c, t * stride + k * dilation]}.
+	 *
+	 * <p>The sum is a {@link LoopedWeightedSumComputation}: the input channels are a native loop
+	 * and the kernel taps are unrolled, and the computation is always its own kernel, so a
+	 * convolution whose input is another convolution's output reads that output from a buffer
+	 * rather than recomputing it per element.</p>
+	 *
+	 * @param input    the input, shaped {@code [batch, inputChannels, seqLength]}
+	 * @param weights  the filters, shaped {@code [outputChannels, inputChannels, kernelSize]}
+	 * @param bias     the per-output-channel bias, shaped {@code [outputChannels]}, or null
+	 * @param stride   the stride
+	 * @param padding  zero-padding added to both ends of the input
+	 * @param dilation spacing between kernel taps
+	 * @return the convolution, shaped {@code [batch, outputChannels, outLength]}
+	 * @throws IllegalArgumentException if the shapes do not describe a convolution
+	 */
+	default CollectionProducer convolution1d(Producer<PackedCollection> input,
+											 PackedCollection weights, PackedCollection bias,
+											 int stride, int padding, int dilation) {
+		TraversalPolicy inputShape = shape(input);
+		TraversalPolicy filterShape = weights.getShape();
+		if (inputShape.getDimensions() != 3 || filterShape.getDimensions() != 3
+				|| filterShape.length(1) != inputShape.length(1)) {
+			throw new IllegalArgumentException("convolution1d requires an input [batch, channels, length] and filters"
+					+ " [out, channels, kernel], not " + inputShape + " and " + filterShape);
+		}
+
+		int batchSize = inputShape.length(0);
+		int inputChannels = inputShape.length(1);
+		int seqLength = inputShape.length(2);
+		int outputChannels = filterShape.length(0);
+		int kernelSize = filterShape.length(2);
+		int paddedLength = seqLength + 2 * padding;
+		int outLength = convolution1dOutputLength(seqLength, kernelSize, stride, padding, dilation);
+		if (outLength < 1) {
+			throw new IllegalArgumentException("convolution1d of length " + seqLength
+					+ " with kernel " + kernelSize + " and dilation " + dilation + " has no output");
+		}
+
+		CollectionProducer in = c(input).reshape(batchSize, inputChannels, seqLength);
+		if (padding > 0) {
+			in = pad(shape(batchSize, inputChannels, paddedLength), in, 0, 0, padding);
+		}
+
+		LoopedWeightedSumComputation.InputIndexer inputIndexer = (outputIdx, channelIdx, tapIdx) -> {
+			Expression<?> b = outputIdx.divide(outputChannels * outLength);
+			Expression<?> t = outputIdx.imod(outLength);
+			return b.multiply(inputChannels).add(channelIdx).multiply(paddedLength)
+					.add(t.multiply(stride)).add(tapIdx.multiply(dilation));
+		};
+
+		LoopedWeightedSumComputation.WeightIndexer weightIndexer = (outputIdx, channelIdx, tapIdx) -> {
+			Expression<?> o = outputIdx.divide(outLength).imod(outputChannels);
+			return o.multiply(inputChannels * kernelSize).add(channelIdx.multiply(kernelSize)).add(tapIdx);
+		};
+
+		CollectionProducer result = c(new LoopedWeightedSumComputation("convolution1dLooped",
+				shape(batchSize, outputChannels, outLength).traverseEach(),
+				inputChannels, kernelSize,
+				shape(batchSize * inputChannels, paddedLength), filterShape,
+				inputIndexer, weightIndexer,
+				in.reshape(batchSize * inputChannels, paddedLength), cp(weights)))
+				.reshape(batchSize, outputChannels, outLength);
+
+		if (bias != null) {
+			result = result.add(cp(bias.reshape(outputChannels)).repeat(batchSize)
+					.traverse(2).repeat(outLength));
+		}
+
+		return result.traverseEach();
+	}
+
+	/**
 	 * Creates a 1D transposed convolution (deconvolution) block for upsampling.
 	 *
 	 * <p>Transposed convolution is the gradient operation of a normal convolution,
@@ -298,79 +429,90 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		}
 		PackedCollection filters = weights.reshape(filterShape);
 
-		Factor<PackedCollection> operator = input -> {
-			CollectionProducer in = c(input);
-
-			int expandedLength = (seqLength - 1) * stride + 1;
-			int leftPadding = kernelSize - 1 - padding;
-			int paddedExpandedLength = outLength + kernelSize - 1;
-
-			TraversalPolicy upsampleCellShape = shape(batchSize * inputChannels, seqLength, stride);
-			CollectionProducer upsampled = pad(upsampleCellShape,
-					in.reshape(batchSize * inputChannels, seqLength, 1),
-					0, 0, 0);
-
-			CollectionProducer upsampledFlat = upsampled.reshape(batchSize * inputChannels, seqLength * stride);
-
-			if (seqLength * stride > expandedLength) {
-				upsampledFlat = upsampledFlat.subset(shape(batchSize * inputChannels, expandedLength), 0, 0);
-			}
-
-			if (paddedExpandedLength > expandedLength) {
-				upsampledFlat = pad(shape(batchSize * inputChannels, paddedExpandedLength),
-						upsampledFlat, 0, leftPadding);
-			}
-
-			CollectionProducer result;
-
-			{
-				TraversalPolicy loopedOutputShape = shape(batchSize, outputChannels, outLength).traverseEach();
-				TraversalPolicy loopedInputShape = shape(batchSize * inputChannels, paddedExpandedLength);
-
-				final int ocLen = outLength;
-				final int icChannels = inputChannels;
-				final int ocChannels = outputChannels;
-				final int kSize = kernelSize;
-				final int paddedLen = paddedExpandedLength;
-
-				LoopedWeightedSumComputation.InputIndexer inputIndexer = (outputIdx, outerIdx, innerIdx) -> {
-					Expression<?> b = outputIdx.divide(ocChannels * ocLen);
-					Expression<?> o = outputIdx.imod(ocLen);
-					return b.multiply(icChannels).add(outerIdx).multiply(paddedLen).add(o).add(innerIdx);
-				};
-
-				LoopedWeightedSumComputation.WeightIndexer weightIndexer = (outputIdx, outerIdx, innerIdx) -> {
-					Expression<?> oc = outputIdx.divide(ocLen).imod(ocChannels);
-					Expression<?> flippedK = innerIdx.multiply(-1).add(kSize - 1);
-					return outerIdx.multiply(ocChannels * kSize).add(oc.multiply(kSize)).add(flippedK);
-				};
-
-				LoopedWeightedSumComputation computation = new LoopedWeightedSumComputation(
-						"convTranspose1dLooped",
-						loopedOutputShape,
-						inputChannels,
-						kernelSize,
-						loopedInputShape,
-						filterShape,
-						inputIndexer,
-						weightIndexer,
-						upsampledFlat,
-						cp(filters));
-
-				result = c(computation).reshape(batchSize, outputChannels, outLength);
-			}
-
-			if (bias != null) {
-				result = result.reshape(batchSize, outputChannels, outLength)
-						.add(cp(bias).repeat(batchSize).traverse(2).repeat(outLength));
-			}
-
-			return result.traverseEach();
-		};
+		Factor<PackedCollection> operator = input ->
+				convTranspose1d(input, filters, bias, stride, padding, outputPadding);
 
 		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
 					operator, bias != null ? List.of(filters, bias) : List.of(filters),
 					new OperationList(), requirements);
+	}
+
+	/**
+	 * Transposed 1D convolution of a {@code [batch, inputChannels, seqLength]} signal, as a
+	 * computation: the input is zero-stuffed by {@code stride}, padded by
+	 * {@code kernelSize - 1 - padding} on the left, and correlated with the flipped kernel.
+	 * The output length is {@code (seqLength - 1) * stride - 2 * padding + kernelSize + outputPadding}.
+	 *
+	 * @param input         the signal, {@code [batch, inputChannels, seqLength]}
+	 * @param weights       the kernel, {@code [inputChannels, outputChannels, kernelSize]}
+	 * @param bias          the bias, {@code [outputChannels]}, or null
+	 * @param stride        the stride (upsampling factor)
+	 * @param padding       the padding removed from each end of the output
+	 * @param outputPadding the extra length added to the end of the output
+	 * @return the output, {@code [batch, outputChannels, outLength]}
+	 */
+	default CollectionProducer convTranspose1d(Producer<PackedCollection> input, PackedCollection weights,
+											   PackedCollection bias, int stride, int padding, int outputPadding) {
+		TraversalPolicy inShape = shape(input);
+		int batchSize = inShape.length(0);
+		int inputChannels = inShape.length(1);
+		int seqLength = inShape.length(2);
+		TraversalPolicy filterShape = weights.getShape();
+		if (filterShape.getDimensions() != 3 || filterShape.length(0) != inputChannels) {
+			throw new IllegalArgumentException("Weight shape " + filterShape +
+					" is not [" + inputChannels + ", outputChannels, kernelSize]");
+		}
+
+		int outputChannels = filterShape.length(1);
+		int kernelSize = filterShape.length(2);
+		int outLength = (seqLength - 1) * stride - 2 * padding + kernelSize + outputPadding;
+
+		CollectionProducer in = c(input);
+		int expandedLength = (seqLength - 1) * stride + 1;
+		int leftPadding = kernelSize - 1 - padding;
+		int paddedExpandedLength = outLength + kernelSize - 1;
+
+		TraversalPolicy upsampleCellShape = shape(batchSize * inputChannels, seqLength, stride);
+		CollectionProducer upsampled = pad(upsampleCellShape,
+				in.reshape(batchSize * inputChannels, seqLength, 1),
+				0, 0, 0);
+
+		CollectionProducer upsampledFlat = upsampled.reshape(batchSize * inputChannels, seqLength * stride);
+
+		if (seqLength * stride > expandedLength) {
+			upsampledFlat = upsampledFlat.subset(shape(batchSize * inputChannels, expandedLength), 0, 0);
+		}
+
+		if (paddedExpandedLength > expandedLength) {
+			upsampledFlat = pad(shape(batchSize * inputChannels, paddedExpandedLength),
+					upsampledFlat, 0, leftPadding);
+		}
+
+		TraversalPolicy loopedOutputShape = shape(batchSize, outputChannels, outLength).traverseEach();
+		TraversalPolicy loopedInputShape = shape(batchSize * inputChannels, paddedExpandedLength);
+
+		LoopedWeightedSumComputation.InputIndexer inputIndexer = (outputIdx, outerIdx, innerIdx) -> {
+			Expression<?> b = outputIdx.divide(outputChannels * outLength);
+			Expression<?> o = outputIdx.imod(outLength);
+			return b.multiply(inputChannels).add(outerIdx).multiply(paddedExpandedLength).add(o).add(innerIdx);
+		};
+
+		LoopedWeightedSumComputation.WeightIndexer weightIndexer = (outputIdx, outerIdx, innerIdx) -> {
+			Expression<?> oc = outputIdx.divide(outLength).imod(outputChannels);
+			Expression<?> flippedK = innerIdx.multiply(-1).add(kernelSize - 1);
+			return outerIdx.multiply(outputChannels * kernelSize).add(oc.multiply(kernelSize)).add(flippedK);
+		};
+
+		LoopedWeightedSumComputation computation = new LoopedWeightedSumComputation(
+				"convTranspose1dLooped", loopedOutputShape, inputChannels, kernelSize,
+				loopedInputShape, filterShape, inputIndexer, weightIndexer, upsampledFlat, cp(weights));
+
+		CollectionProducer result = c(computation).reshape(batchSize, outputChannels, outLength);
+		if (bias != null) {
+			result = result.add(cp(bias.reshape(outputChannels)).repeat(batchSize).traverse(2).repeat(outLength));
+		}
+
+		return result.traverseEach();
 	}
 
 	/**
