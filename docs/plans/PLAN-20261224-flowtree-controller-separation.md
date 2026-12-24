@@ -83,9 +83,14 @@ a worker. Under the rule, a job may talk to the controller and the platform may 
 
 # PART A — THE AUDIT
 
-All line numbers refer to `origin/master` at the merge of pull request #1491, which is
-also the base of this branch. All paths are under `flowtree/runtime/src/main/java/io/flowtree/`
-unless stated otherwise.
+All line numbers refer to `origin/master` at the merge of pull request #1491 (commit
+`7a31d22205`), the commit this audit was run on. Nothing under `flowtree/` changed between
+that commit and the later `origin/master` this branch was merged with, so the numbers
+still hold there; they will drift as soon as FlowTree code changes again. They are kept
+because this is a dated audit snapshot. `docs/CLAUDE.md` forbids line citations in
+durable documentation, so none of them may be copied into the documents B3 item 4
+rewrites; name the class and method there instead. All paths are under
+`flowtree/runtime/src/main/java/io/flowtree/` unless stated otherwise.
 
 ## A1. The map of the code
 
@@ -105,7 +110,7 @@ Method:
 |---|---|---|
 | `ar-flowtreeapi` | `flowtree/api` | Platform: `Job`, `JobFactory`, codecs, `Output`. No controller concept on master; the base `Job` interface is clean. |
 | `ar-flowtree-base` | `flowtree/base` | Shared helpers (`JsonFieldExtractor`, `GitOperations`, `HostFingerprint`), job helpers (`ManagedDirectory`, `TestHidingAudit`), private-link detectors used by jobs and controller. |
-| `ar-flowtree-agents` | `flowtree/agents` | Job: `AgentRunner`, `ClaudeCodeRunner`, `OpencodeRunner`, inactivity watchdog, `HarnessHeartbeatSender` (posts to the controller; job-side, allowed). |
+| `ar-flowtree-agents` | `flowtree/agents` | Job: `AgentRunner`, `ClaudeCodeRunner`, `OpencodeRunner`, inactivity watchdog, `HarnessHeartbeatSender` (posts to the controller; job-side, allowed). Its classes already live in `io.flowtree.jobs` and `io.flowtree.jobs.agent`, so `io.flowtree.jobs` is today a package split across this module and `ar-flowtree-runtime`. |
 | `ar-flowtree-python` | `flowtree/python` | Job: `JythonJob`. |
 | `ar-graphpersist` | `flowtree/graphpersist` | Platform persistence (`DatabaseConnection`, `Query`, resources). |
 | `ar-flowtree-runtime` | `flowtree/runtime` | **Platform, controller and jobs together in one module** (below). |
@@ -154,6 +159,10 @@ NanoHTTPD, HSQLDB, the AWS SDK, Tomcat and Jetty are also used by platform or jo
   - `node/WorkerProcessNode.java:20-21` imports `jobs.CodingAgentJobWorker` and
     `jobs.ContainerWorkerResult`; the latter is used at `:260, :366, :373, :378, :380, :442`.
   - `node/DockerNode.java:20` imports `jobs.CodingAgentJobWorker`, used at `:165` and `:186`.
+  - `ServerLauncher.java:19` imports `airflow.AirflowJobFactory`, its default factory
+    when none is configured (`:77`). The A1 table classes `airflow` as job code, so this
+    is a platform-to-job edge too, and B1 step 3 must cut it (A2's search treated
+    `airflow` as a platform package and so did not report it).
 - **Job → controller packages**, which block a controller module that the jobs do not
   depend on:
   - `jobs/BranchPullRequests` and `jobs/PullRequestDetector` use `github.PullRequest`,
@@ -181,7 +190,10 @@ to that Server as a peer.
 1. **Type references.** I searched every import in the platform packages for
    `io.flowtree.{controller,api,slack,workstream,submission,tracker,github,channel,jobs}`.
    The platform packages are `io.flowtree` (Server*), `node`, `msg`, `behavior`, `fs`,
-   `www`, `scheduler`, `ui`, `cli`, `aws`, `airflow` and `test`.
+   `www`, `scheduler`, `ui`, `cli`, `aws`, `airflow` and `test`. (This search counted
+   `airflow` as platform, while A1 classes it as job code; under A1's classification the
+   `ServerLauncher` → `AirflowJobFactory` reference is a further platform-to-job edge,
+   now listed in A1.)
    I also ran the simple-name resolution of A1, which catches same-package and
    fully-qualified references.
    Result: only the job edges listed in A1.
@@ -228,7 +240,7 @@ What I could not determine:
 - Classes loaded only by name (`Class.forName`, codec class names in wire data) could
   hide further edges; the A1 graph covers only compiled references.
 - I searched the deployment scripts textually (`conf/agent.properties:2`,
-  `bin/start-agent.sh:5-10,29`, `agent/linux/run.sh:14-19,61,110`,
+  `bin/start-agent.sh:5-10,28`, `agent/linux/run.sh:14-19,61,110`,
   `agent/entrypoint.sh:15-16`). They configure the fleet's host Servers to connect to the
   controller; they are fleet deployment, not platform code, and I did not run them.
 
@@ -405,7 +417,7 @@ may use the platform (it embeds a Server); the platform may not use the controll
 | Behaviour | Where it lives now | Who should own it |
 |---|---|---|
 | Accepting a submission and queueing it | Controller: `FlowTreeApiEndpoint`, `DelayedJobQueue.java:77,84` → `server.addTask` on its embedded Server; `SlackListener.java:730` | Controller (unchanged). The platform API `Server.addTask` is general. |
-| Recording that a job **started** | Job: `GitManagedJob.run` starts `HarnessHeartbeatSender` (`GitManagedJob.java:450-456`), which posts to `/api/jobs/{id}/heartbeat`; the controller promotes SUBMITTED to STARTED on the first heartbeat (`controller/JobStatsStore.java:690-695`) | `GitManagedJob` (existing). Already compliant. |
+| Recording that a job **started** | Job: `GitManagedJob.run` starts `HarnessHeartbeatSender` (`GitManagedJob.java:450-456`), which posts to `/api/jobs/{id}/heartbeat`; the controller promotes SUBMITTED to STARTED on the first heartbeat (`JobStatsStore.recordHeartbeat` → `promoteToStarted`, `controller/JobStatsStore.java:702-707, 648`) | `GitManagedJob` (existing). Already compliant. |
 | Reporting **completion and cost** | Job: `GitManagedJob.fireJobCompleted` → `postStatusEvent` (`GitManagedJob.java:585-598, 1314-1323`), with the event built by `CodingAgentJob.createEvent` (`CodingAgentJob.java:1433`) | `GitManagedJob`/`CodingAgentJob` (existing). Already compliant. |
 | **Exactly one start** of a job that may have been offered twice | On master, no one: the platform never duplicates a job, because relay moves custody and does not copy it. Only a controller re-submission can create a second copy, and on master the controller does not re-submit; it escalates (`LostJobRecovery`, javadoc "Why it escalates rather than re-dispatches"). #1466 puts the claim in `Node`. | **`CodingAgentJob` (new step at the start of `run()`), not the Node.** A job that the controller may re-offer asks the controller, as its first act on the worker, whether it is still the live attempt. If refused, it ends as a no-op. If the controller is unreachable, what to do is the job's policy (proceed, or fail fast and be re-offered), not a platform wait. The platform still sees an ordinary job that ran briefly. |
 | **Custody**: where a job is | `node/JobCustody` (controller logic, platform package), reading the controller's embedded `NodeGroup` in process, the `RelayHandOffs` ledger and peers' `NodeStatusReport` held ids | `JobCustody` moves to the controller module. The platform keeps only general introspection that any consumer could use: which jobs a group holds, its free slots, the hand-off ledger. Whether peers should advertise held task ids at all is B5 question 2. |
@@ -513,10 +525,31 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
 
 ### Order of moves, each step building and testing green
 
-0. **Barriers first, as a ratchet** (B3 items 1 and 2). Every later step then only
-   removes entries from an allowlist and can never add one, and nothing new lands while
-   the work proceeds.
-   <!-- TODO(review): at step 0 the runtime still depends on ar-flowtree-agents and contains io.flowtree.jobs/controller packages, so B3 items 1-2 need a stated initial allowlist or a platform-package scope to be green here. -->
+0. **Barriers first, as a ratchet** (B3 items 1 and 2). At step 0 the runtime still
+   depends on `ar-flowtree-agents` and `ar-flowtree-python`, and still contains the
+   controller and job packages, so each barrier starts with an explicit allowlist that
+   records exactly today's state and is green on the step-0 tree:
+   - **Item 1 (dependency ban), initial allowlist:** `ar-flowtree-agents` and
+     `ar-flowtree-python` (both declared in `flowtree/runtime/pom.xml` today), the Slack
+     SDK, `bolt-socket-mode` and `jackson-dataformat-yaml`. `ar-flowtree-controller` is
+     banned from the start, since it does not exist yet. The allowlisted artifacts leave
+     the allowlist at the step that removes them from the runtime: Slack, Bolt and YAML
+     at step 2, agents and python at step 3.
+   - **Item 2 (reference ban), initial scope:** the *source* classes checked are the
+     platform packages only: `io.flowtree` (`Server*` classes), `msg`, `node`, `fs`,
+     `behavior`, `scheduler`, `www` and `aws`. The initial allowlist of *edges* is the
+     platform-to-job edges of A1/P3 (`WorkerProcessNode` and `DockerNode` →
+     `CodingAgentJobWorker`, `ContainerWorkerResult`; `ServerLauncher` →
+     `airflow.AirflowJobFactory`) and `node.JobCustody` as a source class. Those entries
+     leave at steps 1c, 3 and 1a respectively. The client-tool packages (`cli`,
+     `ui`, `test`, plus `CodingAgentClient` and `Manager` in `io.flowtree`) are out of
+     scope until step 3 moves or cleans them. After step 3 the scope widens to every
+     class in the module, with no allowlist left.
+   - The allowlists live in the barrier itself (the enforcer configuration and a
+     constant in the test). A step may delete entries but never add one; a pull request
+     that adds an entry is the review signal B3 item 5 names.
+   With that, every later step only removes entries, and nothing new lands while the
+   work proceeds.
 1. **Package moves inside `ar-flowtree-runtime`; no module change.** Each is a pure
    move-and-update-imports step.
    - (a) `node.JobCustody` → `io.flowtree.controller`.
@@ -593,12 +626,16 @@ where it runs:
    that fails `mvn validate` if the runtime's dependency tree contains
    `ar-flowtree-controller`, `ar-flowtree-agents`, `ar-flowtree-python`, the Slack SDK,
    `bolt-socket-mode` or `jackson-dataformat-yaml`. It runs in every build: locally, in
-   the CI build job and in the agent build validator.
+   the CI build job and in the agent build validator. Until B1 steps 2 and 3 remove them,
+   the artifacts the runtime still declares are on the initial allowlist given in B1
+   step 0.
 2. **Reference ban at build time.** A test in `ar-flowtree-runtime`
    (`PlatformIndependenceTest`, extending `TestSuiteBase`, in a package of its own so it
    runs in the module's CI shard). It walks every compiled runtime class with the JDK's
    `javap` and every runtime main source file, and fails on any of:
-   - a reference to a class in `io.flowtree.{controller,api,slack,workstream,channel,submission,tracker,github,jobs}`;
+   - a reference to a class in `io.flowtree.{controller,api,slack,workstream,channel,submission,tracker,github,jobs,git,airflow}`
+     (at step 0 checked only for the platform packages and with the edge allowlist of
+     B1 step 0; widened to the whole module after step 3);
    - a string constant containing `/api/`, `/workstreams/`, `:7780`, `claim` routes, or
      the names `AR_CONTROLLER_URL`, `AR_WORKSTREAM_ID`, `AR_WORKSTREAM_URL`;
    - use of `HttpURLConnection`, `java.net.http.*` or any HTTP client library outside an
@@ -664,7 +701,10 @@ where it runs:
    B3 item 2 tokens. It is a backstop, quicker than CI, and tells the agent why.
 7. **Ownership.** A `CODEOWNERS` entry making the owner a required reviewer for
    `flowtree/runtime/src/main/java/io/flowtree/{node,msg}/**`, `Server*.java` and
-   `flowtree/api/**`.
+   `flowtree/api/**`. The repository has no `CODEOWNERS` file today (none at the root,
+   in `.github/` or in `docs/`), so this creates one. It is only a barrier if branch
+   protection on `master` requires code-owner review, which is a repository setting the
+   owner changes, not a file.
 8. **Memory and planning.** The owner's rule is already a `decisions` memory on master. A
    short note in the FlowTree module documentation should say where controller
    functionality belongs (controller module, or a `Job`), so that a session looking for
@@ -708,7 +748,22 @@ where it runs:
    reference test and Checkstyle `ImportControl` proposed in B3?
 8. `WorkerProcessNode`/`DockerNode`/`AccountNode` exist for the fleet's isolation needs.
    Are they platform features (generalised as in M4/M5), or fleet-specific Node kinds
-   that should move out of the runtime with the jobs?
+   that should move out of the runtime with the jobs? They are the subject of
+   [PLAN-20261126-flowtree-host-nodes.md](PLAN-20261126-flowtree-host-nodes.md), which is
+   still `in-progress` and introduced the forwarded-environment list M4 replaces (it
+   calls it `DockerNode.FORWARDED_ENV`; on master the list is
+   `WorkerProcessNode.FORWARDED_ENV`). M4 and M5 change what that plan built, so its
+   remaining stages and this plan's B1 step 1c and M4 need ordering: finish or close
+   the host-nodes plan first, or fold its remaining work into this one.
+9. B1 step 3 moves `io.flowtree.jobs` into `ar-flowtree-agents`, where part of that
+   package already lives (A1). That ends today's split package, but it also makes
+   `ar-flowtree-agents` large and gives it a dependency on the whole runtime. Is the
+   agents module meant to stay a small runner library that other consumers could use
+   without the platform? If so, question 1's separate `ar-flowtree-jobs` is the better
+   home, and the agents module keeps no runtime dependency.
+10. Step 0 allowlists (B1) make the barriers green from the start, but they also mean
+    the barriers protect only against *new* edges until step 3. Is that acceptable as
+    the halt's protection, or should the halt stay in force until step 3 lands?
 
 ---
 
