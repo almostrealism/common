@@ -630,7 +630,7 @@ public class WavFile implements AutoCloseable {
 				break;
 			} else {
 				// If an unknown chunk ID is found, just skip over the chunk data
-				wavFile.iStream.skip(numChunkBytes);
+				skipFully(wavFile.iStream, numChunkBytes);
 			}
 		}
 
