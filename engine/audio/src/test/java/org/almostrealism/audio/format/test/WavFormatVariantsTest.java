@@ -25,6 +25,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -421,6 +422,52 @@ public class WavFormatVariantsTest extends TestSuiteBase {
 		byte[] tiny = Arrays.copyOf(basicFormat(PCM, 1, 16), 10);
 		File tinyFmt = write(dir, "fmt-tiny.wav", riff(tiny, integers(SAMPLES_16, 2, 0)));
 		assertRejected(tinyFmt, "format chunk", null);
+	}
+
+	/**
+	 * A format chunk declaring more bytes than the file holds fails at that chunk,
+	 * rather than being skipped past the end of the file and reported later as a
+	 * missing chunk.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void oversizedFormatChunkFails() throws IOException {
+		Path dir = Files.createTempDirectory("wav-fmt-oversized");
+
+		byte[] bytes = riff(basicFormat(PCM, 1, 16), integers(SAMPLES_16, 2, 0));
+		putLe(bytes, 12 + 4, 0x10000, 4);
+		assertRejected(write(dir, "fmt-long.wav", bytes), "exceeds", null);
+	}
+
+	/**
+	 * Writing refuses a layout the basic format chunk cannot declare or the writer
+	 * cannot quantise into: valid bits outside 2 to 64, a channel count outside 1 to
+	 * 65535, and a frame wider than the 2-byte block align.
+	 */
+	@Test(timeout = 60000)
+	public void unwritableFormatFails() {
+		assertUnwritable(1, 65, "valid bits");
+		assertUnwritable(1, 1, "valid bits");
+		assertUnwritable(0, 16, "channels");
+		assertUnwritable(65535, 16, "block align");
+	}
+
+	/**
+	 * Asserts that creating a writer for the given layout fails with a message
+	 * containing {@code expected}.
+	 *
+	 * @param channels  the channel count
+	 * @param validBits the valid bits per sample
+	 * @param expected  text the exception message must contain
+	 */
+	private static void assertUnwritable(int channels, int validBits, String expected) {
+		try (WavFile w = WavFile.newWavFile(new ByteArrayOutputStream(), channels, 1, validBits, RATE)) {
+			Assert.fail(channels + " channels of " + validBits + " bits: expected an IOException");
+		} catch (IOException e) {
+			Assert.assertTrue("message \"" + e.getMessage() + "\" lacks \"" + expected + "\"",
+					String.valueOf(e.getMessage()).contains(expected));
+		}
 	}
 
 	/**

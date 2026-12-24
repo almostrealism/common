@@ -53,6 +53,10 @@ final class WavFormat {
 	private static final int EXTENSIBLE_SIZE = 40;
 	/** Size in bytes of the extension an extensible header declares after its fixed fields. */
 	private static final int EXTENSION_SIZE = 22;
+	/** The largest value of the 2-byte channel count and block align fields. */
+	private static final int MAX_UNSIGNED_SHORT = 0xFFFF;
+	/** The largest value of the 4-byte sample rate field. */
+	private static final long MAX_UNSIGNED_INT = 0xFFFFFFFFL;
 	/** Bytes 2 to 15 of every standard {@code KSDATAFORMAT_SUBTYPE} GUID; bytes 0 and 1 hold the format code. */
 	private static final byte[] GUID_SUFFIX = {0x00, 0x00, 0x00, 0x00, 0x10, 0x00, (byte) 0x80, 0x00,
 			0x00, (byte) 0xAA, 0x00, 0x38, (byte) 0x9B, 0x71};
@@ -74,13 +78,27 @@ final class WavFormat {
 
 	/**
 	 * Creates the layout of plain integer PCM samples stored in the fewest whole bytes
-	 * that hold them, which is the layout {@link WavFile} writes.
+	 * that hold them, which is the layout {@link WavFile} writes. The values must fit the
+	 * fields of a basic {@code fmt } chunk: 1 to 65535 channels, a sample rate that fits
+	 * an unsigned 32-bit field, 2 to 64 valid bits (the width a sample is quantised into),
+	 * and a frame of at most 65535 bytes.
 	 *
 	 * @param channels   the number of channels
 	 * @param sampleRate the sample rate in Hz
 	 * @param validBits  the number of significant bits in each sample
+	 * @throws IOException if any value cannot be written as a format chunk
 	 */
-	WavFormat(int channels, long sampleRate, int validBits) {
+	WavFormat(int channels, long sampleRate, int validBits) throws IOException {
+		if (channels < 1 || channels > MAX_UNSIGNED_SHORT)
+			throw new IOException("Illegal number of channels, valid range 1 to " + MAX_UNSIGNED_SHORT);
+		if (validBits < 2 || validBits > 64)
+			throw new IOException("Illegal number of valid bits, valid range 2 to 64");
+		if (sampleRate < 0 || sampleRate > MAX_UNSIGNED_INT)
+			throw new IOException("Sample rate must be between 0 and " + MAX_UNSIGNED_INT);
+		if ((long) channels * ((validBits + 7) / 8) > MAX_UNSIGNED_SHORT)
+			throw new IOException("A frame of " + channels + " channels of " + validBits
+					+ " bits exceeds the " + MAX_UNSIGNED_SHORT + " bytes a block align can declare");
+
 		this.channels = channels;
 		this.sampleRate = sampleRate;
 		this.validBits = validBits;

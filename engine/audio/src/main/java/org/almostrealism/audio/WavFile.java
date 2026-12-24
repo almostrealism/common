@@ -398,13 +398,7 @@ public class WavFile implements AutoCloseable {
 		wavFile.format = new WavFormat(numChannels, sampleRate, validBits);
 		wavFile.numFrames = numFrames;
 
-		// Sanity check arguments
-		if (numChannels < 1 || numChannels > 65535)
-			throw new IOException("Illegal number of channels, valid range 1 to 65536");
 		if (numFrames < 0) throw new IOException("Number of frames must be positive");
-		if (validBits < 2 || validBits > 65535)
-			throw new IOException("Illegal number of valid bits, valid range 2 to 65536");
-		if (sampleRate < 0) throw new IOException("Sample rate must be positive");
 
 		// Output stream for writing data
 		wavFile.oStream = stream;
@@ -593,6 +587,12 @@ public class WavFile implements AutoCloseable {
 			long chunkID = getLE(wavFile.buffer, 0, 4);
 			chunkSize = getLE(wavFile.buffer, 4, 4);
 
+			long remaining = file.length() - wavFile.iStream.getChannel().position();
+			if (chunkSize > remaining) {
+				throw new IOException("Chunk size (" + chunkSize + ") exceeds the "
+						+ remaining + " bytes left before the end of file");
+			}
+
 			// Word align the chunk size
 			// chunkSize specifies the number of bytes holding data. However,
 			// the data should be word aligned (2 bytes) so we need to calculate
@@ -620,12 +620,6 @@ public class WavFile implements AutoCloseable {
 				// block align (bytes per frame)
 				if (chunkSize % wavFile.format.getBlockAlign() != 0)
 					throw new IOException("Data Chunk size is not multiple of Block Align");
-
-				long remaining = file.length() - wavFile.iStream.getChannel().position();
-				if (chunkSize > remaining) {
-					throw new IOException("Data chunk size (" + chunkSize + ") exceeds the "
-							+ remaining + " bytes left in the file");
-				}
 
 				// Calculate the number of frames
 				wavFile.numFrames = chunkSize / wavFile.format.getBlockAlign();
