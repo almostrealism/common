@@ -138,11 +138,14 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * otherwise {@code imod}, which the framework relies on to keep indices in
 	 * {@code [0, divisor)}, can fold a negative dividend to a negative result.</p>
 	 *
+	 * <p>A backend that executes the expression tree directly, rather than rendering it, uses
+	 * this method for the same reason: to compute the value the generated code computes.</p>
+	 *
 	 * @param dividend the left operand value
 	 * @param divisor  the right operand value (must be non-zero)
 	 * @return the modulo result matching the generated code
 	 */
-	private long intMod(long dividend, long divisor) {
+	public long intMod(long dividend, long divisor) {
 		return foldIntMod(dividend, divisor, dividendPossiblyNegative());
 	}
 

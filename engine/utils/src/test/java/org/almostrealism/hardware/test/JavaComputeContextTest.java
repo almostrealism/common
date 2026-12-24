@@ -19,6 +19,8 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.InstructionSet;
 import io.almostrealism.code.Precision;
+import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.scope.ArrayVariable;
@@ -190,6 +192,45 @@ public class JavaComputeContextTest extends TestSuiteBase {
 		});
 
 		assertValues(new double[] { 3, 2 }, result);
+	}
+
+	/**
+	 * An integer modulus computes what the generated code computes, which depends on whether
+	 * the dividend may be negative. The size of a 5-element argument {@code x} is never
+	 * negative, so {@code size % -3} is C's truncated remainder 2, where the floor modulus would
+	 * give -1; the negated size may be negative, so {@code -size % 3} is the floor modulus 1,
+	 * where C's {@code %} alone would give -2.
+	 */
+	@Test(timeout = 60000)
+	public void integerModulusFollowsTheGeneratedCode() {
+		double[] result = java(() -> {
+			ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", e(2));
+			ArrayVariable<Double> x = new ArrayVariable<>(Double.class, "x", e(5));
+
+			Expression<?> truncated = Mod.of(x.length(), e(-3), false);
+			Expression<?> floored = Mod.of(x.length().minus(), e(3), false);
+			Assert.assertTrue(truncated instanceof Mod);
+			Assert.assertTrue(floored instanceof Mod);
+			Assert.assertFalse(truncated.getChildren().get(0).isPossiblyNegative());
+			Assert.assertTrue(floored.getChildren().get(0).isPossiblyNegative());
+
+			Scope<Void> scope = new Scope<>("integerModulus");
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(0)), truncated.toDouble()));
+			scope.getStatements().add(new ExpressionAssignment<>(out.reference(e(1)), floored.toDouble()));
+
+			PackedCollection destination = new PackedCollection(2);
+			PackedCollection input = pack(1, 2, 3, 4, 5);
+			Object[] values = scope.getArgumentVariables().stream()
+					.map(a -> a.getName().equals("out") ? destination : input)
+					.toArray();
+			Assert.assertEquals(2, values.length);
+
+			InstructionSet instructions = Hardware.getLocalHardware().getComputeContext().deliver(scope);
+			instructions.get(scope.getName(), values.length).accept(values, null).waitFor();
+			return destination.toArray();
+		});
+
+		assertValues(new double[] { 2, 1 }, result);
 	}
 
 	/**

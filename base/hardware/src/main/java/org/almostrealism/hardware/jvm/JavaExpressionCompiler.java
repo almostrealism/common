@@ -83,10 +83,11 @@ import java.util.function.ToLongFunction;
  *
  * <p>Arithmetic follows the promotion rules of C, pairwise and left to right: two integral
  * operands give an integral result, anything else a floating point one. Integers are 64-bit.
- * Integer division truncates, and an integer modulus is the floor modulus that index arithmetic
- * relies on. Floating point results are rounded to the {@link Precision} of the function, so
- * that single precision is reproduced exactly for the arithmetic operations; the standard math
- * functions are computed in double precision and then rounded.</p>
+ * Integer division truncates, and an integer modulus is the one {@link Mod#intMod} defines: the
+ * floor modulus that index arithmetic relies on when the dividend may be negative. Floating
+ * point results are rounded to the {@link Precision} of the function, so that single precision
+ * is reproduced exactly for the arithmetic operations; the standard math functions are computed
+ * in double precision and then rounded.</p>
  *
  * <p>Names are resolved in nested blocks, as in the generated code: a declaration is visible
  * from the statement after it to the end of the block it appears in. An expression that refers
@@ -339,7 +340,7 @@ final class JavaExpressionCompiler {
 		if (e instanceof Difference) return fold(e, (a, b) -> a - b, (a, b) -> a - b);
 		if (e instanceof Product) return fold(e, (a, b) -> a * b, (a, b) -> a * b);
 		if (e instanceof Quotient) return fold(e, (a, b) -> a / b, (a, b) -> a / b);
-		if (e instanceof Mod) return modulus(e);
+		if (e instanceof Mod) return modulus((Mod<?>) e);
 		if (e instanceof Minus) return compile(e.getChildren().get(0)).negate();
 		if (e instanceof Negation) return compile(e.getChildren().get(0)).not();
 		if (e instanceof Cast) return cast((Cast<?>) e);
@@ -541,12 +542,14 @@ final class JavaExpressionCompiler {
 
 	/**
 	 * Builds a modulus: {@code fmod} when either operand, or the node itself, is floating point,
-	 * and otherwise the floor modulus.
+	 * and otherwise the integer modulus the generated code computes, which {@link Mod#intMod}
+	 * defines: the floor modulus when the dividend may be negative, and the truncated remainder
+	 * of C's {@code %} when it cannot be.
 	 *
 	 * @param e a {@link Mod}
 	 * @return the result
 	 */
-	private JavaValue modulus(Expression<?> e) {
+	private JavaValue modulus(Mod<?> e) {
 		JavaValue left = compile(e.getChildren().get(0));
 		JavaValue right = compile(e.getChildren().get(1));
 
@@ -556,7 +559,7 @@ final class JavaExpressionCompiler {
 			return JavaValue.fp(f -> round(a.fp(f) % b.fp(f)));
 		}
 
-		return JavaValue.integer(f -> Math.floorMod(left.integer(f), right.integer(f)));
+		return JavaValue.integer(f -> e.intMod(left.integer(f), right.integer(f)));
 	}
 
 	/**
