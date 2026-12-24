@@ -46,6 +46,8 @@ import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -136,6 +138,12 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 	/** Compiled scaled-add operation used for accumulating aggregated FFT results. */
 	private static final Evaluable<PackedCollection> scaledAdd;
+
+	/**
+	 * Compiled mixdowns of {@link #monoPadded(int, int)}, one per channel count and padded length,
+	 * keyed by {@code channels:length}.
+	 */
+	private static final Map<String, Evaluable<PackedCollection>> MIXDOWNS = new ConcurrentHashMap<>();
 
 	static {
 		fft = Ops.op(o ->
@@ -245,8 +253,45 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			return cp(getChannelData(0));
 		}
 
-		CollectionProducer samples = cp(getData()).reshape(shape(channels, frames));
-		return samples.transpose().sum(1).reshape(shape(frames)).divide(c(channels));
+		return cp(getData()).reshape(shape(channels, frames)).transpose().mean(1).reshape(shape(frames));
+	}
+
+	/**
+	 * Returns the first {@code frames} frames of this audio {@link #mono() mixed down to one channel},
+	 * in a new collection of {@code length} values whose entries after those frames are zero. Only
+	 * {@code length} and the channel count shape the computation, never the length of this audio, so
+	 * a caller that always asks for the same {@code length} &mdash; a fixed-size analysis buffer
+	 * &mdash; mixes audio of every length with one compiled kernel per channel count. Single-channel
+	 * audio is copied without a mixdown.
+	 *
+	 * @param frames the number of frames to mix down, at most the frame count of this audio and at
+	 *               most {@code length}
+	 * @param length the length of the returned collection
+	 * @return a new collection of shape {@code [length]} that the caller owns
+	 * @throws IllegalArgumentException if {@code frames} is negative or exceeds either bound
+	 */
+	public PackedCollection monoPadded(int frames, int length) {
+		if (frames < 0 || frames > getFrameCount() || frames > length) {
+			throw new IllegalArgumentException("Cannot mix down " + frames + " frames of "
+					+ getFrameCount() + " into " + length + " values");
+		}
+
+		int channels = getChannelCount();
+		if (channels <= 1) {
+			PackedCollection mono = new PackedCollection(shape(length));
+			mono.setFrom(0, getChannelData(0), 0, frames);
+			return mono;
+		}
+
+		try (PackedCollection staged = new PackedCollection(shape(channels, length))) {
+			for (int channel = 0; channel < channels; channel++) {
+				staged.setFrom(channel * length, getChannelData(channel), 0, frames);
+			}
+
+			Evaluable<PackedCollection> mixdown = MIXDOWNS.computeIfAbsent(channels + ":" + length,
+					key -> c(v(shape(channels, length), 0)).transpose().mean(1).reshape(shape(length)).get());
+			return mixdown.evaluate(staged);
+		}
 	}
 
 	/** Returns the sample rate of this audio data in Hz. */

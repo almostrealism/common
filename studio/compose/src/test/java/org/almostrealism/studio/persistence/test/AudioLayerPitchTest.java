@@ -25,6 +25,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -133,6 +134,19 @@ public class AudioLayerPitchTest {
 		} catch (IllegalArgumentException expected) {
 			/* The contract: a null position is a caller error, not a no-op. */
 		}
+	}
+
+	/** The none position names no pitch, so writing it is a caller error too. */
+	@Test(timeout = 30000)
+	public void toKeyPositionDataRejectsTheNonePosition() {
+		IllegalArgumentException rejection = null;
+		try {
+			AudioLayerPitch.toKeyPositionData(KeyPosition.none());
+		} catch (IllegalArgumentException e) {
+			rejection = e;
+		}
+
+		assertNotNull("Expected IllegalArgumentException for the none KeyPosition", rejection);
 	}
 
 	/** fromKeyPositionData reports null for null, unspecified, or out-of-range input. */
