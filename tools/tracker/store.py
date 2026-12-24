@@ -9,22 +9,32 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from typing import Optional
 
 from migrate import run_migrations
-
-
-def _now() -> str:
-    """Return the current UTC time as an ISO 8601 string."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+from task_title import TaskTitle
+from task_rules import (  # noqa: F401 -- re-exported for the API and tests
+    _AWAITING_CLOSE_OUT,
+    _CLAIMABLE,
+    CLOSE_OUT_OUTCOMES,
+    PreconditionFailed,
+    ReadySlotTaken,
+    _canonical_timestamp,
+    _holds_ready_slot,
+    _now,
+    is_timestamp,
+)
 
 
 # Task columns, in the order every query returns them. The headline projection
 # omits only the description, for callers scanning large backlogs.
+# first_closed_at is read-only: only TrackerStore._record_first_closures sets it,
+# and bulk import keeps an exported value in the INSERT of a task it creates.
+# revision is read-only too: every UPDATE of a task row increments it.
 _TASK_HEADLINE_COLUMNS = (
     "id", "title", "status", "priority", "stage", "source", "project_id",
-    "release_id", "workstream_id", "created_at", "updated_at",
+    "release_id", "workstream_id", "created_at", "updated_at", "first_closed_at",
+    "revision",
 )
 _TASK_FULL_COLUMNS = (
     _TASK_HEADLINE_COLUMNS[:2] + ("description",) + _TASK_HEADLINE_COLUMNS[2:]
@@ -65,32 +75,6 @@ _ARTIFACT_COLUMNS = (
 ARTIFACT_TYPES = ("comment", "reference", "memory")
 
 
-# The one definition of a task an agent may claim: open, marked ready, not yet
-# linked to a workstream, and not waiting on any task that is still open. Both
-# counting and claiming use it, so the question "is there work?" and the act of
-# taking it can never disagree.
-_CLAIMABLE = (
-    "tasks.status = 'open' AND tasks.stage = 'ready' "
-    "AND tasks.workstream_id IS NULL "
-    "AND NOT EXISTS (SELECT 1 FROM task_blockers b "
-    "JOIN tasks blocker ON blocker.id = b.blocker_id "
-    "WHERE b.task_id = tasks.id AND blocker.status != 'closed')"
-)
-
-# The one definition of a task whose branch's outcome decides what becomes of
-# it: a claimed task still in the ready queue. A task a person left in backlog
-# is never closed or declined on their behalf, even when it is linked to a
-# workstream, so listing the work to reconcile and applying an outcome use the
-# same condition.
-_AWAITING_CLOSE_OUT = (
-    "tasks.status = 'open' AND tasks.stage = 'ready' "
-    "AND tasks.workstream_id IS NOT NULL"
-)
-
-# Branch outcomes a close-out applies: a merged pull request finishes the
-# task; one closed without merging declines it.
-CLOSE_OUT_OUTCOMES = ("merged", "closed")
-
 # Source prefix of a task an agent derived from a goal document
 # ("goals:<document>"); any other task was written by a person.
 GOAL_SOURCE_PREFIX = "goals:"
@@ -109,6 +93,15 @@ FOLLOW_UP_SOURCE_PREFIX = "follow-up:"
 MAX_FOLLOW_UP_TASKS_PER_JOB = 20
 
 
+def follow_up_workstream(source: object) -> Optional[str]:
+    """Return the workstream a follow-up *source* names as its filer
+    (``follow-up:<workstream>/<job>``), or None for any other source."""
+    if not isinstance(source, str) or not source.startswith(FOLLOW_UP_SOURCE_PREFIX):
+        return None
+    workstream = source[len(FOLLOW_UP_SOURCE_PREFIX):].split("/", 1)[0].strip()
+    return workstream or None
+
+
 def _normalized_source(source: object) -> object:
     """Strip surrounding whitespace from a task ``source`` before it is stored.
 
@@ -122,6 +115,18 @@ def _normalized_source(source: object) -> object:
     returned unchanged for the database's own NOT NULL/type handling to catch.
     """
     return source.strip() if isinstance(source, str) else source
+
+
+def _normalized_workstream_id(workstream_id: object) -> object:
+    """Return *workstream_id* as it is stored: an empty string, the natural
+    way for a caller to unlink a task, becomes ``None``.
+
+    Storing ``''`` would link the task to a workstream named ``''``, which then
+    holds a ready slot, appears among the workstreams awaiting close-out and,
+    with two such rows, breaks the ready-slot unique index. Create, update and
+    bulk import all store the value this returns.
+    """
+    return None if workstream_id == "" else workstream_id
 
 
 # A release name is a prefix followed by a two- or three-part version, such as
@@ -438,10 +443,17 @@ class TrackerStore:
         can be claimed. A follow-up task (``follow-up:`` source) given a
         project but no release goes into the release
         :meth:`_follow_up_release_locked` chooses.
+
+        Raises:
+            ReadySlotTaken: the task would be open, ready and linked to a
+                workstream that already holds such a task.
         """
         task_id = task_id or str(uuid.uuid4())
         now = created_at or _now()
         with self._write():
+            workstream_id = _normalized_workstream_id(workstream_id)
+            if _holds_ready_slot(status, stage, workstream_id):
+                self._require_ready_slot_free(workstream_id, task_id)
             if not release_id and project_id:
                 release_id = self._follow_up_release_locked(project_id, source)
             self._conn.execute(
@@ -452,8 +464,9 @@ class TrackerStore:
                 (task_id, title, description, status, int(priority), stage,
                  _normalized_source(source),
                  project_id or None, release_id or None,
-                 workstream_id or None, now, now),
+                 workstream_id, now, now),
             )
+            self._record_first_closures([task_id])
             if blocked_by:
                 self._set_blockers(task_id, blocked_by)
         return self.get_task(task_id)
@@ -466,6 +479,40 @@ class TrackerStore:
                 (task_id,),
             ).fetchone()
             return self._with_blockers([dict(row)])[0] if row else None
+
+    def find_task_ids_by_prefix(self, prefix: str, limit: int = 10) -> list:
+        """Return the ids of tasks whose id starts with *prefix*.
+
+        Lets a caller holding only the short id a listing displays reach the
+        task without inventing the rest of the id. ``%`` and ``_`` are not
+        accepted in a prefix, so it cannot act as a wildcard.
+
+        Args:
+            prefix: The leading characters of a task id.
+            limit: The most ids to return.
+
+        Returns:
+            The matching ids in id order; empty for an unusable prefix.
+        """
+        if not prefix or "%" in prefix or "_" in prefix:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM tasks WHERE id LIKE ? ORDER BY id LIMIT ?",
+                (prefix.lower() + "%", limit),
+            ).fetchall()
+            return [row["id"] for row in rows]
+
+    def _require_ready_slot_free(self, workstream_id: str, task_id: str) -> None:
+        """Raise :class:`ReadySlotTaken` when a task other than *task_id* holds
+        the ready slot of *workstream_id*. The caller holds the store lock."""
+        holder = self._conn.execute(
+            f"SELECT id, title FROM tasks WHERE workstream_id = ? AND {_AWAITING_CLOSE_OUT} "
+            "AND id != ? ORDER BY id LIMIT 1",
+            (workstream_id, task_id),
+        ).fetchone()
+        if holder:
+            raise ReadySlotTaken(workstream_id, holder["id"], holder["title"])
 
     def _set_blockers(self, task_id: str, blocker_ids: list) -> None:
         """Replace the set of tasks blocking *task_id*. The caller commits or
@@ -595,6 +642,8 @@ class TrackerStore:
         stage: object = UNSET,
         source: object = UNSET,
         blocked_by: object = UNSET,
+        expected_status: object = UNSET,
+        expected_revision: object = UNSET,
     ) -> Optional[dict]:
         """Update a task's fields.
 
@@ -603,10 +652,31 @@ class TrackerStore:
         cannot be cleared — it always has an integer value in [-2, 2].
         ``blocked_by`` replaces the whole set of blocking task ids.
 
+        ``expected_status`` and ``expected_revision`` make the update
+        conditional: it is applied only when the stored task still has that
+        status and that ``revision`` (see ``migrate._SCHEMA_V9``). Both
+        conditions are in the WHERE clause of the UPDATE, so they are checked
+        and the write applied in one atomic statement. An automated writer
+        passes what it read, so a reopen or edit that lands after its read is
+        never overwritten. Without them the update is unconditional, as before.
+        Every update increments the task's ``revision``.
+
         Returns:
             The updated task, or None when the task does not exist.
+
+        Raises:
+            ReadySlotTaken: after the update the task would be open, ready and
+                linked to a workstream whose ready slot another task holds —
+                whether by linking it, moving it to ``ready`` or reopening it.
+            PreconditionFailed: the task no longer has the expected status or
+                revision; nothing was written.
         """
-        updates = ["updated_at = ?"]
+        expected = {field: value for field, value in
+                    (("status", expected_status), ("revision", expected_revision))
+                    if not isinstance(value, _Unset)}
+        if not isinstance(workstream_id, _Unset):
+            workstream_id = _normalized_workstream_id(workstream_id)
+        updates = ["updated_at = ?", "revision = revision + 1"]
         params: list = [_now()]
 
         for field, val in [
@@ -630,12 +700,31 @@ class TrackerStore:
                     params.append(val)
 
         params.append(task_id)
+        conditions = "".join(f" AND {field} IS ?" for field in expected)
+        params.extend(expected.values())
         with self._write():
+            current = self._conn.execute(
+                "SELECT status, stage, workstream_id, revision FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if current is None:
+                return None
+            if any(current[field] != value for field, value in expected.items()):
+                raise PreconditionFailed(self.get_task(task_id), expected)
+            after = {key: current[key] if isinstance(value, _Unset) else value
+                     for key, value in (("status", status), ("stage", stage),
+                                        ("workstream_id", workstream_id))}
+            if _holds_ready_slot(after["status"], after["stage"], after["workstream_id"]):
+                self._require_ready_slot_free(after["workstream_id"], task_id)
             cursor = self._conn.execute(
-                f"UPDATE tasks SET {', '.join(updates)} WHERE id = ?", params
+                f"UPDATE tasks SET {', '.join(updates)} WHERE id = ?{conditions}", params
             )
             if cursor.rowcount == 0:
+                task = self.get_task(task_id)
+                if task is not None and expected:
+                    raise PreconditionFailed(task, expected)
                 return None
+            self._record_first_closures([task_id])
             if not isinstance(blocked_by, _Unset):
                 self._set_blockers(task_id, blocked_by or [])
         return self.get_task(task_id)
@@ -740,10 +829,10 @@ class TrackerStore:
         into *project_id* goes into when its filer names none, or None.
 
         The current release is the release of the task the filing workstream
-        has claimed and is still working on in that project (one matching
-        ``_AWAITING_CLOSE_OUT``; the most recently updated, when it holds
-        several). A closed task, or a backlog task a person linked to the
-        workstream, does not set the current release. The follow-up goes into
+        has claimed and is still working on in that project (the one matching
+        ``_AWAITING_CLOSE_OUT``; see :class:`ReadySlotTaken`). A closed task,
+        or a backlog task a person linked to the workstream, does not set the
+        current release. The follow-up goes into
         the first release of the same project named by
         :func:`next_release_names` of the current release, and into the
         current release itself when none of those exists. A source that is not
@@ -859,8 +948,13 @@ class TrackerStore:
 
         Returns:
             The claimed task, or None when nothing is claimable.
+
+        Raises:
+            ReadySlotTaken: *workstream_id* already holds an open, ready task,
+                so it may not take a second one.
         """
         with self._lock:
+            self._require_ready_slot_free(workstream_id, "")
             row = self._conn.execute(
                 f"SELECT tasks.id FROM tasks WHERE tasks.release_id = ? AND {_CLAIMABLE} "
                 f"ORDER BY {_CLAIM_ORDER} LIMIT 1",
@@ -869,7 +963,7 @@ class TrackerStore:
             if not row:
                 return None
             cursor = self._conn.execute(
-                "UPDATE tasks SET workstream_id = ?, updated_at = ? "
+                "UPDATE tasks SET workstream_id = ?, updated_at = ?, revision = revision + 1 "
                 "WHERE id = ? AND workstream_id IS NULL",
                 (workstream_id, _now(), row["id"]),
             )
@@ -891,7 +985,8 @@ class TrackerStore:
             ).fetchall()
         return [r["workstream_id"] for r in rows]
 
-    def close_out(self, workstream_id: str, outcome: str) -> list:
+    def close_out(self, workstream_id: str, outcome: str,
+                  merged_at: Optional[str] = None) -> list:
         """Apply a branch's outcome to the claimed tasks linked to it.
 
         ``merged`` closes each task. ``closed`` (the pull request was closed
@@ -900,9 +995,20 @@ class TrackerStore:
         which point it is claimable again rather than still held by the
         abandoned branch.
 
-        Only tasks matching ``_AWAITING_CLOSE_OUT`` change, in one conditional
-        update, so a task a person moved or closed in the meantime is left as
-        they left it, and applying the same outcome twice changes nothing.
+        Only tasks matching ``_AWAITING_CLOSE_OUT`` change, and that condition
+        is repeated in the UPDATE itself, so a task a person moved or closed in
+        the meantime is left as they left it, and applying the same outcome
+        twice changes nothing.
+
+        ``merged_at``, the time the branch's pull request merged, guards a
+        reopen. A task that has been closed before (``first_closed_at`` is set)
+        and was changed after the merge was reopened by someone who saw that
+        merge, so the merge no longer decides it and it is left open. A task
+        last changed before the merge is closed as usual, even one that was
+        closed and reopened earlier and has now been delivered again.
+        ``updated_at`` has one-second resolution, so a change in the same
+        second as the merge counts as after it: leaving such a task open is
+        recoverable, while closing a reopen again is what this guard prevents.
 
         Returns:
             The ids of the tasks changed.
@@ -911,20 +1017,44 @@ class TrackerStore:
             raise ValueError(f"outcome must be one of: {list(CLOSE_OUT_OUTCOMES)}")
         change = ("status = 'closed'" if outcome == "merged"
                   else "stage = 'declined', workstream_id = NULL")
+        condition = f"workstream_id = ? AND {_AWAITING_CLOSE_OUT}"
+        params: list = [workstream_id]
+        if outcome == "merged" and merged_at:
+            condition += " AND NOT (first_closed_at IS NOT NULL AND updated_at >= ?)"
+            params.append(_canonical_timestamp(merged_at))
         with self._write():
             rows = self._conn.execute(
-                f"SELECT id FROM tasks WHERE workstream_id = ? AND {_AWAITING_CLOSE_OUT} "
-                "ORDER BY id",
-                (workstream_id,),
+                f"SELECT id FROM tasks WHERE {condition} ORDER BY id", params
             ).fetchall()
             ids = [r["id"] for r in rows]
             if ids:
                 marks = ", ".join("?" for _ in ids)
                 self._conn.execute(
-                    f"UPDATE tasks SET {change}, updated_at = ? WHERE id IN ({marks})",
-                    [_now()] + ids,
+                    f"UPDATE tasks SET {change}, updated_at = ?, revision = revision + 1 "
+                    f"WHERE id IN ({marks}) AND {condition}",
+                    [_now()] + ids + params,
                 )
+                self._record_first_closures(ids)
         return ids
+
+    def _record_first_closures(self, task_ids: list) -> None:
+        """Stamp ``first_closed_at`` on each of *task_ids* that is closed and
+        has never been closed before, with its ``updated_at``.
+
+        Every write that can close a task calls this inside its own write
+        transaction, after the write itself, so the closure is recorded
+        atomically with it. A separate statement rather than a trigger, for
+        the reason ``migrate._SCHEMA_V8`` gives. The stamp is never changed
+        afterwards; see that migration's immutability trigger.
+        """
+        if not task_ids:
+            return
+        marks = ", ".join("?" for _ in task_ids)
+        self._conn.execute(
+            "UPDATE tasks SET first_closed_at = updated_at "
+            f"WHERE status = 'closed' AND first_closed_at IS NULL AND id IN ({marks})",
+            list(task_ids),
+        )
 
     def delete_task(self, task_id: str) -> bool:
         """Delete a task. Returns True if a row was deleted.
@@ -1014,6 +1144,38 @@ class TrackerStore:
     # ------------------------------------------------------------------
     # Full-text search
     # ------------------------------------------------------------------
+
+    def similar_open_tasks(self, project_id: str, title: str, source: str,
+                           limit: int = 5) -> list:
+        """Return the open tasks of *project_id* whose titles closely match *title*.
+
+        The comparison is :meth:`TaskTitle.resembles`, run over every open
+        task of the project: cheap and deterministic, so the same request is
+        answered with the same tasks. Each match carries ``id``, ``title``,
+        ``source``, ``created_at``, its ``similarity`` (0 to 1) and
+        ``same_workstream``: whether it was filed from, or is linked to, the
+        workstream that *source* names as the new task's filer.
+
+        Returns:
+            at most *limit* matches, the closest first
+        """
+        wanted = TaskTitle(title)
+        filer = follow_up_workstream(source)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, title, source, workstream_id, created_at FROM tasks "
+                "WHERE project_id = ? AND status = 'open'", (project_id,)).fetchall()
+        matches = []
+        for row in rows:
+            score = wanted.similarity(TaskTitle(row[1]))
+            if score < TaskTitle.THRESHOLD:
+                continue
+            origin = follow_up_workstream(row[2]) or row[3]
+            matches.append({"id": row[0], "title": row[1], "source": row[2],
+                            "created_at": row[4], "similarity": round(score, 2),
+                            "same_workstream": filer is not None and origin == filer})
+        matches.sort(key=lambda m: (-m["similarity"], m["created_at"], m["id"]))
+        return matches[:limit]
 
     def search_tasks(
         self,
@@ -1192,10 +1354,16 @@ class TrackerStore:
         Existing records (matched by ID) are updated; new records are inserted.
         Tasks carry ``stage``, ``source`` and ``blocked_by`` like any other
         task; an absent field keeps an existing task's value, or takes the
-        column default for a new one.
+        column default for a new one. A task the import creates keeps the
+        ``first_closed_at`` of its exported record, so a closed-then-reopened
+        task keeps its closure record through an export and an import into
+        another tracker; a task already stored keeps its own record, which an
+        import never adds, replaces or clears.
 
         The import is all-or-nothing: it runs as one transaction under the
-        store lock, and a record the import rejects, or one the database
+        store lock, and a record the import rejects (including a task that
+        would take a workstream's ready slot another task, imported earlier or
+        already stored, holds; see :class:`ReadySlotTaken`), or one the database
         refuses (an unknown foreign key, a value outside a CHECK constraint),
         rolls back everything written before it.
 
@@ -1279,14 +1447,26 @@ class TrackerStore:
                 return {
                     "error": f"tasks[{idx}].priority must be an integer in [-2, 2]"
                 }
+            first_closed_at = t.get("first_closed_at")
+            if first_closed_at not in (None, "") and not is_timestamp(first_closed_at):
+                return {"error": f"tasks[{idx}].first_closed_at must be an ISO 8601 timestamp"}
             now = _now()
             existing = self.get_task(t["id"])
+            base = existing or {"status": "open", "stage": "backlog", "workstream_id": None}
+            if "workstream_id" in t:
+                t = {**t, "workstream_id": _normalized_workstream_id(t["workstream_id"])}
+            after = {key: t.get(key, base[key]) for key in ("status", "stage", "workstream_id")}
+            if _holds_ready_slot(after["status"], after["stage"], after["workstream_id"]):
+                try:
+                    self._require_ready_slot_free(after["workstream_id"], t["id"])
+                except ReadySlotTaken as refusal:
+                    return {"error": f"tasks[{idx}]: {refusal}"}
             if existing:
                 self._conn.execute(
                     "UPDATE tasks SET title = ?, description = ?, status = ?, "
                     "priority = ?, stage = ?, source = ?, project_id = ?, "
-                    "release_id = ?, workstream_id = ?, updated_at = ? "
-                    "WHERE id = ?",
+                    "release_id = ?, workstream_id = ?, updated_at = ?, "
+                    "revision = revision + 1 WHERE id = ?",
                     (t.get("title", existing["title"]),
                      t.get("description", existing["description"]),
                      t.get("status", existing["status"]),
@@ -1303,17 +1483,20 @@ class TrackerStore:
                 self._conn.execute(
                     "INSERT INTO tasks "
                     "(id, title, description, status, priority, stage, source, "
-                    " project_id, release_id, workstream_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " project_id, release_id, workstream_id, created_at, updated_at, "
+                    " first_closed_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (t["id"], t.get("title", ""), t.get("description"),
                      t.get("status", "open"), priority,
                      t.get("stage", "backlog"),
                      _normalized_source(t.get("source", "person")),
                      t.get("project_id"), t.get("release_id"),
                      t.get("workstream_id"),
-                     t.get("created_at") or now, t.get("updated_at") or now),
+                     t.get("created_at") or now, t.get("updated_at") or now,
+                     first_closed_at or None),
                 )
                 created["tasks"] += 1
+            self._record_first_closures([t["id"]])
 
         # Blockers are linked once every task exists, so a task may be blocked
         # by one that appears later in the same import. As with update_task, a

@@ -51,8 +51,13 @@ public class ScopeSettings {
 	/**
 	 * When {@code true}, instruction-set sub-expressions are eligible for reuse across
 	 * compilation units. Controlled by {@code AR_INSTRUCTION_SET_REUSE}.
+	 *
+	 * <p>This is fixed for the lifetime of the JVM: whether an operation shares a compiled
+	 * instruction set is decided when it is compiled, and a setting that changed afterwards would
+	 * leave operations compiled under both regimes side by side. A test that needs a fresh
+	 * compilation clears the shared instruction cache instead.</p>
 	 */
-	public static boolean enableInstructionSetReuse =
+	public static final boolean enableInstructionSetReuse =
 			SystemUtils.isEnabled("AR_INSTRUCTION_SET_REUSE").orElse(true);
 
 	/** When {@code true}, masking is applied to instance-level reference expressions. */
@@ -137,6 +142,53 @@ public class ScopeSettings {
 	public static int preferredStatements = 1 << 8;
 
 	/**
+	 * The number of consecutive elements one kernel thread writes that are always written by a
+	 * statement each, whatever the size of their values. More elements than this are also unrolled
+	 * as long as the values they repeat stay within {@link #maxUnrolledNodes}.
+	 *
+	 * @see #isUnrolled(int, Expression)
+	 */
+	public static int maxUnrolledStatements = 16;
+
+	/**
+	 * The largest total size, in {@link Expression#countNodes() expression nodes}, of the values
+	 * of more than {@link #maxUnrolledStatements} consecutive elements that one kernel thread
+	 * writes as separate statements, one per element.
+	 *
+	 * <p>Measured on Metal, with the products of a delay network's feedback matrix written by the
+	 * single thread of a compiled loop: 32 rows totalling about 5,400 nodes ran 11% faster unrolled
+	 * than looped, while 64 rows totalling about 21,000 nodes ran 3.8 times faster looped, and 128
+	 * rows totalling about 83,000 nodes about 13 times faster. Unrolling too much costs far more
+	 * than looping too soon, so the limit sits towards the lower end of that range.</p>
+	 *
+	 * @see #isUnrolled(int, Expression)
+	 */
+	public static int maxUnrolledNodes = 1 << 13;
+
+	/**
+	 * Returns whether the given number of consecutive elements that one kernel thread writes,
+	 * each with a value about the size of {@code value}, are written by a statement each rather
+	 * than by a single statement inside a {@link Repeated loop} over the elements.
+	 *
+	 * <p>Unrolling lets each statement's index fold to a constant, which a device runs fastest
+	 * while the unrolled code is small. But every statement repeats the whole value expression,
+	 * so unrolling many elements of a large value produces a kernel that compiles slowly and runs
+	 * slowly on a device whose instruction cache cannot hold it: the 128 rows of a product of a
+	 * 128 x 128 matrix and a vector, written by the single thread of a compiled loop, become 128
+	 * statements of 128 terms each. A computation covers several elements in each thread when it
+	 * is embedded in a kernel with fewer threads than it has elements, or when it is given a
+	 * memory length greater than one.</p>
+	 *
+	 * @param count the number of elements each kernel thread writes
+	 * @param value the value of one of the elements
+	 * @return true if each element is written by a statement of its own
+	 */
+	public static boolean isUnrolled(int count, Expression<?> value) {
+		return count <= maxUnrolledStatements
+				|| (long) count * value.countNodes() <= maxUnrolledNodes;
+	}
+
+	/**
 	 * Maximum number of nested conditions for any {@link Expression}
 	 * in a {@link Scope}.
 	 */
@@ -210,25 +262,6 @@ public class ScopeSettings {
 	 */
 	public static boolean enableBoundsMemoization =
 			SystemUtils.isEnabled("AR_EXPRESSION_BOUNDS_MEMOIZATION").orElse(true);
-
-	/**
-	 * When {@code true}, parent {@link Expression} constructors canonicalise
-	 * their children array via {@link LeafInternTable#canonicalize(Expression[])}.
-	 * Each freshly-allocated leaf whose value has already been seen collapses
-	 * onto a shared canonical instance, reducing long-lived retention of
-	 * duplicate immutable leaves.
-	 *
-	 * <p>Off by default while the leaf-interning prototype is evaluated.</p>
-	 */
-	public static boolean enableLeafInterning = false;
-
-	/**
-	 * Maximum number of canonical entries the {@link LeafInternTable} will
-	 * hold. When the table is full, lookups still return existing canonicals
-	 * but new entries are not added — the table degrades gracefully rather
-	 * than growing without bound or evicting hot entries.
-	 */
-	public static int maxLeafInternTableSize = 4096;
 
 	/**
 	 * When {@code true}, expression tree warnings (oversized trees, excessive nodes)

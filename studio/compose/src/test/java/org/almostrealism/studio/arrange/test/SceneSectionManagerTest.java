@@ -17,7 +17,9 @@
 package org.almostrealism.studio.arrange.test;
 
 import org.almostrealism.audio.line.OutputLine;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.heredity.Chromosome;
 import org.almostrealism.heredity.ProjectedChromosome;
 import org.almostrealism.heredity.ProjectedGenome;
 import org.almostrealism.music.arrange.ChannelSection;
@@ -31,6 +33,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Pins the section-registration bookkeeping of {@link SceneSectionManager}: wet-channel
@@ -162,5 +165,94 @@ public class SceneSectionManagerTest extends TestSuiteBase {
 		}
 		Assert.assertNotNull("the remaining section is not destroyed",
 				first.getChannelSection(new ChannelInfo(0)));
+	}
+
+	/**
+	 * {@link SceneSectionManager#resizeSection(int, int)} changes the section's length in place,
+	 * moves only the later sections by the change (keeping the gap between them), leaves the
+	 * earlier section untouched, and keeps every section reading the very same gene chromosomes
+	 * with no gene added to any chromosome. One setup entry per section remains.
+	 */
+	@Test(timeout = 120000)
+	public void resizeSectionKeepsGenesAndMovesLaterSections() {
+		ProjectedGenome genome = new ProjectedGenome(512);
+		List<ProjectedChromosome> chromosomes = new ArrayList<>();
+		for (int i = 0; i < 3; i++) chromosomes.add(genome.addChromosome());
+		SceneSectionManager manager = new SceneSectionManager(chromosomes, CHANNELS,
+				() -> Frequency.forBPM(120.0), () -> 2.0, OutputLine.sampleRate);
+
+		SceneSection first = manager.addSection(0, 4);
+		manager.addSection(4, 8);
+		manager.addSection(14, 4);
+
+		List<List<Chromosome<PackedCollection>>> genesBefore = genes(manager);
+		List<Integer> geneCounts = chromosomes.stream().map(ProjectedChromosome::length).toList();
+
+		manager.resizeSection(1, 3);
+		Assert.assertEquals(List.of(0, 4, 9), positions(manager));
+		Assert.assertEquals(List.of(4, 3, 4), lengths(manager));
+		Assert.assertSame("the earlier section is untouched", first, manager.getSections().get(0));
+
+		manager.resizeSection(1, 10);
+		Assert.assertEquals(List.of(0, 4, 16), positions(manager));
+		Assert.assertEquals(List.of(4, 10, 4), lengths(manager));
+
+		List<List<Chromosome<PackedCollection>>> genesAfter = genes(manager);
+		for (int i = 0; i < genesBefore.size(); i++) {
+			for (int g = 0; g < genesBefore.get(i).size(); g++) {
+				Assert.assertSame("section " + i + " genes " + g,
+						genesBefore.get(i).get(g), genesAfter.get(i).get(g));
+			}
+		}
+		Assert.assertEquals("no chromosome gains or loses a gene", geneCounts,
+				chromosomes.stream().map(ProjectedChromosome::length).toList());
+		Assert.assertEquals("one setup entry per section", 3, ((OperationList) manager.setup()).size());
+		Assert.assertEquals("the resized section's channel section has its new length",
+				10, manager.getChannelSections(new ChannelInfo(0)).get(1).getLength());
+	}
+
+	/**
+	 * A resize {@link SceneSectionManager} cannot make (no such section, a length under one
+	 * measure, or a later section pushed before measure zero) throws and changes nothing.
+	 */
+	@Test(timeout = 120000)
+	public void refusedResizeChangesNothing() {
+		SceneSectionManager manager = manager(2);
+		manager.addSection(0, 8);
+		manager.addSection(2, 4);   // overlaps, so shortening the first would push it before zero
+
+		assertRefused(() -> manager.resizeSection(2, 4));
+		assertRefused(() -> manager.resizeSection(-1, 4));
+		assertRefused(() -> manager.resizeSection(0, 0));
+		assertRefused(() -> manager.resizeSection(0, 5));
+
+		Assert.assertEquals(List.of(0, 2), positions(manager));
+		Assert.assertEquals(List.of(8, 4), lengths(manager));
+	}
+
+	/** Asserts that the given resize is refused with an {@link IllegalArgumentException}. */
+	private static void assertRefused(Runnable resize) {
+		try {
+			resize.run();
+			Assert.fail("the resize must be refused");
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
+	}
+
+	/** Returns the gene chromosomes of every section, in order. */
+	private static List<List<Chromosome<PackedCollection>>> genes(SceneSectionManager manager) {
+		return IntStream.range(0, manager.getSections().size())
+				.mapToObj(manager::getGenes).toList();
+	}
+
+	/** Returns the starting measure of every section, in order. */
+	private static List<Integer> positions(SceneSectionManager manager) {
+		return manager.getSections().stream().map(SceneSection::getPosition).toList();
+	}
+
+	/** Returns the length of every section, in order. */
+	private static List<Integer> lengths(SceneSectionManager manager) {
+		return manager.getSections().stream().map(SceneSection::getLength).toList();
 	}
 }

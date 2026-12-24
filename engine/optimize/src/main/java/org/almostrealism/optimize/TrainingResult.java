@@ -52,8 +52,11 @@ public class TrainingResult {
 	/** Whether training was halted early by the early-stopping criterion. */
 	private final boolean earlyStopped;
 
+	/** Whether training was halted because the loss diverged, which is an early stop. */
+	private final boolean diverged;
+
 	/**
-	 * Creates a training result.
+	 * Creates a training result for a run that did not diverge.
 	 *
 	 * @param trainLossHistory Training loss per epoch
 	 * @param validationLossHistory Validation loss per epoch (may be empty)
@@ -70,6 +73,35 @@ public class TrainingResult {
 						  double bestValidationLoss,
 						  Duration trainingTime,
 						  boolean earlyStopped) {
+		this(trainLossHistory, validationLossHistory, totalSteps, bestEpoch,
+				bestValidationLoss, trainingTime, earlyStopped, false);
+	}
+
+	/**
+	 * Creates a training result.
+	 *
+	 * @param trainLossHistory Training loss per epoch
+	 * @param validationLossHistory Validation loss per epoch (may be empty)
+	 * @param totalSteps Total number of training steps
+	 * @param bestEpoch Epoch with best validation loss
+	 * @param bestValidationLoss Best validation loss achieved
+	 * @param trainingTime Total training duration
+	 * @param earlyStopped Whether training stopped early
+	 * @param diverged Whether training stopped because the loss diverged
+	 * @throws IllegalArgumentException if {@code diverged} is set without {@code earlyStopped}
+	 */
+	public TrainingResult(List<Double> trainLossHistory,
+						  List<Double> validationLossHistory,
+						  int totalSteps,
+						  int bestEpoch,
+						  double bestValidationLoss,
+						  Duration trainingTime,
+						  boolean earlyStopped,
+						  boolean diverged) {
+		if (diverged && !earlyStopped) {
+			throw new IllegalArgumentException("A diverged run is an early stop");
+		}
+
 		this.trainLossHistory = Collections.unmodifiableList(trainLossHistory);
 		this.validationLossHistory = Collections.unmodifiableList(validationLossHistory);
 		this.totalSteps = totalSteps;
@@ -77,6 +109,7 @@ public class TrainingResult {
 		this.bestValidationLoss = bestValidationLoss;
 		this.trainingTime = trainingTime;
 		this.earlyStopped = earlyStopped;
+		this.diverged = diverged;
 	}
 
 	/**
@@ -95,7 +128,9 @@ public class TrainingResult {
 	}
 
 	/**
-	 * Returns the total number of training steps (batches processed).
+	 * Returns the number of training steps taken in this training run (this call to
+	 * {@link ModelOptimizer#optimize(int)}), one per dataset entry, so one per batch when the
+	 * dataset is batched.
 	 */
 	public int getTotalSteps() {
 		return totalSteps;
@@ -130,6 +165,15 @@ public class TrainingResult {
 	}
 
 	/**
+	 * Returns whether training stopped because the epoch-average loss diverged (see
+	 * {@link ModelOptimizer#setDivergenceThreshold(double)}). A diverged run is also
+	 * {@link #isEarlyStopped() early stopped}, but it has not {@link #converged() converged}.
+	 */
+	public boolean isDiverged() {
+		return diverged;
+	}
+
+	/**
 	 * Returns the final training loss (last epoch).
 	 */
 	public double getFinalTrainLoss() {
@@ -151,12 +195,30 @@ public class TrainingResult {
 	}
 
 	/**
+	 * Returns whether training produced a usable loss record: at least one epoch
+	 * completed, and every recorded training and validation loss is finite.  A run
+	 * that diverged to {@code NaN} or infinity, or that completed no epoch, is not.
+	 *
+	 * @return {@code true} if at least one epoch completed and every recorded loss is finite
+	 */
+	public boolean isFinite() {
+		if (trainLossHistory.isEmpty()) return false;
+		return trainLossHistory.stream().allMatch(Double::isFinite)
+				&& validationLossHistory.stream().allMatch(Double::isFinite);
+	}
+
+	/**
 	 * Returns whether training converged based on validation loss improvement.
 	 * Returns true if:
-	 * - Early stopping was triggered (validation loss stopped improving)
+	 * - Early stopping was triggered for any reason other than divergence
 	 * - Training completed all epochs with validation loss decreasing
+	 * A run that {@link #isDiverged() diverged} has not converged.
 	 */
 	public boolean converged() {
+		if (diverged) {
+			return false;
+		}
+
 		if (earlyStopped) {
 			return true;
 		}

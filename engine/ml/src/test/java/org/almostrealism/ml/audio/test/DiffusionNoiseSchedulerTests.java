@@ -19,6 +19,7 @@ package org.almostrealism.ml.audio.test;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Random;
@@ -62,6 +63,29 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 					scheduler.addNoise(one, zero, t).get().evaluate().toDouble(0));
 			assertEquals(Math.sqrt(1.0 - expected[t]),
 					scheduler.addNoise(zero, one, t).get().evaluate().toDouble(0));
+		}
+	}
+
+	/**
+	 * Tests the DDIM timestep subsequence: evenly spaced from the last (highest-noise)
+	 * training timestep down to zero. A single inference step samples at the
+	 * highest-noise timestep, and a step count below one is rejected.
+	 */
+	@Test(timeout = 120000)
+	public void ddimTimesteps() {
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000, new Random(1));
+
+		Assert.assertArrayEquals(new int[] { 999 }, scheduler.getDDIMTimesteps(1));
+		Assert.assertArrayEquals(new int[] { 999, 0 }, scheduler.getDDIMTimesteps(2));
+		Assert.assertArrayEquals(new int[] { 999, 749, 500, 250, 0 }, scheduler.getDDIMTimesteps(5));
+
+		for (int invalid : new int[] { 0, -3 }) {
+			try {
+				scheduler.getDDIMTimesteps(invalid);
+				Assert.fail("getDDIMTimesteps(" + invalid + ") must be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertNotNull(expected.getMessage());
+			}
 		}
 	}
 }

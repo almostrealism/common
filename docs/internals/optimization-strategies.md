@@ -64,6 +64,11 @@ ParallelismTargetOptimization.enableContextualCount = false;
 4. If enableNarrowMax AND max child > targetCount (131K) AND context >= minCount (256):
    → SKIP ISOLATION (context has sufficient parallelism)
 
+4a. If the parent is an aggregation over more than fusionMinAggregationCount (16) elements
+    and ParallelismSettings.isFusionFavored(parallelism, serialWork) holds for the fused kernel
+    (not applied while explicit isolation targets are configured):
+   → SKIP ISOLATION (a separate kernel would cost more than the small fused work)
+
 5. Calculate scores:
    currentScore = sum(parallelismValue(child) - memoryCost(child))
    isolatedScore = calculated from isolated configuration

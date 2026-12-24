@@ -517,27 +517,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
 
             // Handle git operations if a target branch is specified.
             if (targetBranch != null && !targetBranch.isEmpty()) {
-                // Detect and handle git tampering.  If the agent switched branches,
-                // created commits, or otherwise mutated the repo, revert to the
-                // pre-work state and allow the subclass to retry the session.
-                tampering.detect();
-
-                if (tampering.isDetected()) {
-                    tampering.revert();
-
-                    // Give the subclass a chance to restart.  onGitTampering() may
-                    // call doWork() again (with an amended prompt) and will return
-                    // true if it wants us to re-evaluate.
-                    if (onGitTampering()) {
-                        tampering.reset();
-                        tampering.detect();
-                        if (tampering.isDetected()) {
-                            tampering.revert();
-                            warn("Git tampering persisted after restart -- "
-                                + "all agent changes destroyed");
-                        }
-                    }
-                }
+                tampering.detectAndRevert(this::onGitTampering);
 
                 // Fail the job if binary litter (*.bin) was left in the working
                 // tree, even if it was never staged. Other components stage and
@@ -550,15 +530,11 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
                     log("This job does not commit; skipping git operations");
                 } else {
                     if (!validateChanges()) {
-                        throw new IllegalStateException(
-                            "Job failed: change validation rejected this job's work, so nothing"
-                                + " was committed or pushed. The changes are still in the working"
-                                + " tree on the agent host. See the validation diagnostics above"
-                                + " for what rejected them.");
+                        throw new IllegalStateException(workOutcome.describeValidationFailure());
                     }
 
                     commitHandler = new GitCommitHandler(this);
-                    commitHandler.handle(repoSetup.hasMergeConflicts());
+                    commitHandler.handle(repoSetup);
                     commitHandler.handleDependentRepos(repoSetup);
                 }
             }
@@ -617,7 +593,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         } else {
             event.withGitInfo(targetBranch, null, new ArrayList<>(), new ArrayList<>(), false);
         }
-        workOutcome.rescue().describe(event);
+        workOutcome.describe(event);
         populateEventDetails(event);
         postStatusEvent(event);
     }
@@ -659,6 +635,9 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // Default implementation does nothing
         // Subclasses like CodingAgentJob override to add prompt, sessionId, etc.
     }
+
+    /** Whether the harness's clean base-branch merge is published when nothing else is committed. */
+    protected boolean publishesBaseSync() { return false; }
 
     /**
      * Returns {@code true} if the agent created git commits since {@code doWork()} started.
@@ -714,25 +693,17 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
-     * Returns whether merge conflicts were detected when synchronizing
-     * with the base branch during repository preparation.
+     * Summarizes the base-branch merge conflicts the repository setup left in
+     * progress while synchronizing the primary and dependent repositories, or
+     * {@code null} before any repository has been prepared. Subclasses use it,
+     * for example to add conflict-resolution instructions to a coding agent's
+     * prompt (see {@link InstructionPromptBuilder#setMergeConflicts(MergeConflictSummary)});
+     * the summary is a public value readable from any package.
      *
-     * <p>Subclasses can use this to modify their behavior, for example
-     * by adding conflict resolution instructions to a coding agent's prompt.</p>
+     * @return the recorded conflicts, or {@code null} when no repository was prepared
      */
-    protected boolean hasMergeConflicts() {
-        return repoSetup != null && repoSetup.hasMergeConflicts();
-    }
-
-    /**
-     * Returns the list of files with merge conflicts, detected during
-     * base branch synchronization.
-     *
-     * @return list of conflicted file paths, empty if no conflicts
-     */
-    protected List<String> getMergeConflictFiles() {
-        if (repoSetup == null) return new ArrayList<>();
-        return repoSetup.getConflictFiles();
+    protected MergeConflictSummary getMergeConflicts() {
+        return repoSetup != null ? repoSetup.mergeConflictSummary() : null;
     }
 
     /**
@@ -973,6 +944,20 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     public List<String> getDependentRepoPaths() {
         return repoSetup != null ? repoSetup.getDependentRepoPaths() : new ArrayList<>();
+    }
+
+    /**
+     * Returns the clone URL the dependent repository checked out at
+     * {@code path} was prepared from: one of {@link #getDependentRepos()},
+     * recorded by the harness rather than read from the checkout's
+     * {@code origin} remote, which the agent can change.
+     *
+     * @param path a path returned by {@link #getDependentRepoPaths()}
+     * @return the configured clone URL, or {@code null} when no dependent
+     *         repository was prepared at {@code path}
+     */
+    String getDependentRepoUrl(String path) {
+        return repoSetup != null ? repoSetup.getDependentRepoUrl(path) : null;
     }
 
     /**
@@ -1218,6 +1203,19 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     FileStager.GitOperations asGitOperations() {
         return new GitManagedJobOperations(this);
+    }
+
+    /**
+     * Returns a {@link FileStager.GitOperations} adapter bound to a specific
+     * repository directory under this job's identity — the primary working
+     * directory or a dependent checkout — so a dependent repository's base-branch
+     * merge is staged through the same guardrails as the primary repository's.
+     *
+     * @param workingDirectory the repository directory to bind to
+     * @return the adapter
+     */
+    FileStager.GitOperations asGitOperations(String workingDirectory) {
+        return new GitManagedJobOperations(this, workingDirectory);
     }
 
     /**

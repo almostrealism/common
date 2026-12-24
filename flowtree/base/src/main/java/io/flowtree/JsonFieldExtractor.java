@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -249,6 +250,19 @@ public final class JsonFieldExtractor {
 
 		String rest = json.substring(colonPos + 1).trim();
 		return rest.startsWith("true");
+	}
+
+	/**
+	 * Passes a boolean field to {@code action} when the field is present, and does nothing
+	 * otherwise. This is how a request applies an optional override: presence decides, so an
+	 * explicit {@code false} is applied while an absent field leaves the default untouched.
+	 *
+	 * @param json   the JSON string
+	 * @param field  the field name
+	 * @param action receives the field's value when it is present
+	 */
+	public static void ifBooleanPresent(String json, String field, Consumer<Boolean> action) {
+		if (hasField(json, field)) action.accept(extractBoolean(json, field));
 	}
 
 	/**
@@ -850,19 +864,27 @@ public final class JsonFieldExtractor {
 	 * short at the {@code E}. Exponent characters are accepted only after the
 	 * number has started.</p>
 	 *
+	 * <p>Only the field's own value is read: the number must start at the
+	 * beginning of {@code rest}, or just inside the opening quote of a numeric
+	 * string, and the scan ends at the first character that cannot continue it.
+	 * A value that is not a number ({@code null}, a boolean, a non-numeric
+	 * string) yields an empty string, so the caller returns its "not found"
+	 * default instead of a number read from a later field.</p>
+	 *
 	 * @param rest         the string to extract from (already trimmed after the colon)
 	 * @param allowDecimal whether to include decimal point and exponent characters
-	 * @return the extracted numeric string
+	 * @return the extracted numeric string, empty when the value is not a number
 	 */
 	private static String extractNumericString(String rest, boolean allowDecimal) {
 		StringBuilder numStr = new StringBuilder();
-		for (int i = 0; i < rest.length(); i++) {
+		int start = rest.startsWith("\"") ? 1 : 0;
+		for (int i = start; i < rest.length(); i++) {
 			char c = rest.charAt(i);
 			boolean exponent = allowDecimal && numStr.length() > 0
 					&& (c == 'e' || c == 'E' || c == '+');
 			if (c == '-' || (c >= '0' && c <= '9') || (allowDecimal && c == '.') || exponent) {
 				numStr.append(c);
-			} else if (numStr.length() > 0) {
+			} else {
 				break;
 			}
 		}

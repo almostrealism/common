@@ -16,7 +16,7 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
@@ -200,8 +200,9 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 	 * <p>The reference is not trusted to describe this experiment. Before any run, its driven
 	 * sets must be the ones this class defines: no type for the baseline, {@link #SUGAR_GRNS}
 	 * for the GRN run, and for the control exactly the types {@link #matchedControl} draws. They
-	 * must also be the driven sets the committed circuit records, whose matrix checksum and
-	 * full-matrix MN9 rates must be this reference's, the latter reached by the platform too.</p>
+	 * must also be the driven sets the committed circuit records, whose matrix checksum, digests
+	 * of every matrix input file (weights, type order and annotations) and full-matrix MN9 rates
+	 * must be this reference's, the latter reached by the platform too.</p>
 	 *
 	 * <p>The reference lives outside the repository, in the directory named by
 	 * {@value #RATES_PROPERTY} (by default {@value #DEFAULT_RATES_DIRECTORY}); a missing reference
@@ -218,33 +219,37 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 		int steps = STEPS;
 		File directory = requireResourceIn(RATES_PROPERTY, DEFAULT_RATES_DIRECTORY, RATES_MANIFEST,
 				ComputeRequirement.GPU, ComputeRequirement.CPU);
-		JsonObject manifest = NeuronConnectomeChecks.json(directory, RATES_MANIFEST).getAsJsonObject();
-		JsonObject driven = manifest.getAsJsonObject("driven");
-		JsonObject circuit = NeuronConnectomeChecks.json(sugarCircuit(), SUGAR_CIRCUIT_REFERENCE_FILE).getAsJsonObject();
-		JsonObject circuitFull = circuit.getAsJsonObject("full_matrix");
+		JsonNode manifest = NeuronConnectomeChecks.json(directory, RATES_MANIFEST);
+		JsonNode driven = manifest.get("driven");
+		JsonNode circuit = NeuronConnectomeChecks.json(sugarCircuit(), SUGAR_CIRCUIT_REFERENCE_FILE);
+		JsonNode circuitFull = circuit.get("full_matrix");
 
 		try (CellTypeConnectome connectome = loadConnectome();
 			 RatePopulation population = population(connectome);
 			 StateDictionary reference = new StateDictionary(directory.getPath())) {
 			int mn9 = connectome.indexOf(MN9);
-			assertConstants(manifest.getAsJsonObject("constants"));
+			assertConstants(manifest.get("constants"));
 			assertDrivenSets(connectome, driven);
 			assertEquals(names(connectome, matchedControl(connectome, indices(connectome, SUGAR_GRNS))),
-					names(driven.getAsJsonArray("control")));
-			assertEquals(driven, circuit.getAsJsonObject("driven"));
-			assertEquals(manifest.get("matrix_sha256").getAsString(), circuitFull.get("matrix_sha256").getAsString());
+					names(driven.get("control")));
+			assertEquals(driven, circuit.get("driven"));
+			assertEquals(manifest.get("matrix_sha256").asText(), circuitFull.get("matrix_sha256").asText());
+			assertTrue("The reference manifest records no matrix_inputs", manifest.has("matrix_inputs"));
+			assertTrue("The committed circuit records no full_matrix.matrix_inputs; regenerate it with "
+					+ "male_cns_cell_types.py circuit", circuitFull.has("matrix_inputs"));
+			assertEquals(manifest.get("matrix_inputs"), circuitFull.get("matrix_inputs"));
 
 			SimulationRunner runner = new SimulationRunner(population, DT);
 			for (String run : List.of("baseline", "grn", "control")) {
 				double[] expected = reference.require(run + "_final").toArray();
 				double[] actual = responseRates(runner, population,
-						indices(connectome, names(driven.getAsJsonArray(run))), steps);
+						indices(connectome, names(driven.get(run))), steps);
 				double difference = maxDifference(expected, actual);
 				log("backend=" + backend() + " run=" + run + " mn9Expected=" + expected[mn9]
 						+ " mn9Actual=" + actual[mn9] + " maxDifference=" + difference);
 				assertEquals(run, expected[mn9], actual[mn9], RATE_ALLOWANCE);
 				assertTrue(run + " differs by " + difference, difference <= RATE_ALLOWANCE);
-				assertEquals(run, circuitFull.getAsJsonObject("mn9_final").get(run).getAsDouble(),
+				assertEquals(run, circuitFull.get("mn9_final").get(run).asDouble(),
 						actual[mn9], RATE_ALLOWANCE);
 			}
 

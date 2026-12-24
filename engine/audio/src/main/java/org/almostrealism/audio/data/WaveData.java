@@ -23,13 +23,9 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
-import io.almostrealism.code.MemoryProvider;
-import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.mem.Bytes;
-import org.almostrealism.hardware.mem.DirectMemory;
-import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.audio.SamplingFeatures;
 import org.almostrealism.audio.WavFile;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.audio.sources.BufferDetails;
@@ -38,12 +34,20 @@ import org.almostrealism.graph.TimeCell;
 import org.almostrealism.graph.temporal.WaveCell;
 import org.almostrealism.graph.temporal.WaveCellData;
 import org.almostrealism.io.Console;
+import org.almostrealism.time.TemporalFeatures;
+
+import io.almostrealism.uml.Signature;
+import org.apache.commons.codec.digest.DigestUtils;
 
 import java.io.File;
-import java.nio.ByteBuffer;
 import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -98,7 +102,7 @@ import java.util.function.Supplier;
  * @see org.almostrealism.audio.WavFile
  * @see org.almostrealism.graph.temporal.WaveCell
  */
-public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatures {
+public class WaveData implements Destroyable, Signature, SamplingFeatures, CollectionFeatures, TemporalFeatures {
 	/** When true, uses GPU-accelerated FFT (256 bins); when false, uses CPU FFT (1024 bins). */
 	public static final boolean enableGpu = false;
 
@@ -120,6 +124,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/** When true, emits warnings for unusual conditions such as null wave data. */
 	public static boolean enableWarnings = false;
 
+	/** Number of samples read from the host at a time by {@link #signature()}. */
+	private static final int DIGEST_BLOCK = 1 << 16;
+
 	/** Compiled magnitude computation applied to FFT output to obtain real-valued spectrum. */
 	private static final Evaluable<PackedCollection> magnitude;
 
@@ -131,6 +138,12 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 	/** Compiled scaled-add operation used for accumulating aggregated FFT results. */
 	private static final Evaluable<PackedCollection> scaledAdd;
+
+	/**
+	 * Compiled mixdowns of {@link #monoPadded(int, int)}, one per channel count and padded length,
+	 * keyed by {@code channels:length}.
+	 */
+	private static final Map<String, Evaluable<PackedCollection>> MIXDOWNS = new ConcurrentHashMap<>();
 
 	static {
 		fft = Ops.op(o ->
@@ -153,6 +166,31 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				.get();
 		// mfcc = new FeatureComputer(getDefaultFeatureSettings());
 	}
+
+	/**
+	 * Cutoff of the low-pass {@link #mono(int)} applies before lowering the sample rate, as a
+	 * fraction of the new Nyquist frequency: below one, so the filter's transition band ends near
+	 * the frequencies the new rate can represent.
+	 */
+	public static final double ANTI_ALIASING_CUTOFF = 0.9;
+
+	/** Order of the windowed-sinc low-pass {@link #mono(int)} applies before lowering the sample rate. */
+	public static final int ANTI_ALIASING_ORDER = 128;
+
+	/**
+	 * The integers below this bound are all exactly representable in single precision
+	 * (2<sup>24</sup>); {@link #resample(int, int)} keeps every intermediate of its position
+	 * tables below it so they are exact on any backend.
+	 */
+	private static final int EXACT_INTEGER_LIMIT = 1 << 24;
+
+	/**
+	 * The largest rate period {@link #resample(int, int)} supports: the target rate divided by
+	 * the greatest common divisor of the two rates. Up to this bound the position tables split
+	 * each residue into at most five digits of a base of at least 16, so the digit products and
+	 * the sum of their remainders all stay below {@link #EXACT_INTEGER_LIMIT}.
+	 */
+	public static final int MAX_RESAMPLE_PERIOD = 1 << 20;
 
 	/** The underlying audio sample data stored as a PackedCollection. */
 	private PackedCollection collection;
@@ -222,8 +260,45 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 			return cp(getChannelData(0));
 		}
 
-		CollectionProducer samples = cp(getData()).reshape(shape(channels, frames));
-		return samples.transpose().sum(1).reshape(shape(frames)).divide(c(channels));
+		return cp(getData()).reshape(shape(channels, frames)).transpose().mean(1).reshape(shape(frames));
+	}
+
+	/**
+	 * Returns the first {@code frames} frames of this audio {@link #mono() mixed down to one channel},
+	 * in a new collection of {@code length} values whose entries after those frames are zero. Only
+	 * {@code length} and the channel count shape the computation, never the length of this audio, so
+	 * a caller that always asks for the same {@code length} &mdash; a fixed-size analysis buffer
+	 * &mdash; mixes audio of every length with one compiled kernel per channel count. Single-channel
+	 * audio is copied without a mixdown.
+	 *
+	 * @param frames the number of frames to mix down, at most the frame count of this audio and at
+	 *               most {@code length}
+	 * @param length the length of the returned collection
+	 * @return a new collection of shape {@code [length]} that the caller owns
+	 * @throws IllegalArgumentException if {@code frames} is negative or exceeds either bound
+	 */
+	public PackedCollection monoPadded(int frames, int length) {
+		if (frames < 0 || frames > getFrameCount() || frames > length) {
+			throw new IllegalArgumentException("Cannot mix down " + frames + " frames of "
+					+ getFrameCount() + " into " + length + " values");
+		}
+
+		int channels = getChannelCount();
+		if (channels <= 1) {
+			PackedCollection mono = new PackedCollection(shape(length));
+			mono.setFrom(0, getChannelData(0), 0, frames);
+			return mono;
+		}
+
+		try (PackedCollection staged = new PackedCollection(shape(channels, length))) {
+			for (int channel = 0; channel < channels; channel++) {
+				staged.setFrom(channel * length, getChannelData(channel), 0, frames);
+			}
+
+			Evaluable<PackedCollection> mixdown = MIXDOWNS.computeIfAbsent(channels + ":" + length,
+					key -> c(v(shape(channels, length), 0)).transpose().mean(1).reshape(shape(length)).get());
+			return mixdown.evaluate(staged);
+		}
 	}
 
 	/** Returns the sample rate of this audio data in Hz. */
@@ -271,6 +346,38 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		}
 
 		return getData().getShape().length(1);
+	}
+
+	/**
+	 * Returns the {@link Signature} of this audio as it sounds: a SHA-256 digest of
+	 * its channel count, frame count, sample rate and every sample value. Two
+	 * {@link WaveData} that hold the same audio have the same signature however
+	 * they were loaded, so two files that decode to the same audio match even when
+	 * their bytes differ (other metadata chunks, a different container), which the
+	 * content identifier of a file, a hash of its bytes, cannot tell. The samples
+	 * are read from the host in blocks, so the signature never holds a second copy
+	 * of the whole recording.
+	 *
+	 * @return the SHA-256 digest of the decoded audio, as lower-case hexadecimal
+	 */
+	@Override
+	public String signature() {
+		MessageDigest digest = DigestUtils.getSha256Digest();
+		int total = getData().getMemLength();
+		digest.update(ByteBuffer.allocate(3 * Integer.BYTES)
+				.putInt(getChannelCount()).putInt(getFrameCount()).putInt(getSampleRate()).array());
+
+		ByteBuffer block = ByteBuffer.allocate(DIGEST_BLOCK * Double.BYTES);
+		for (int offset = 0; offset < total; offset += DIGEST_BLOCK) {
+			block.clear();
+			for (double sample : getData().toArray(offset, Math.min(DIGEST_BLOCK, total - offset))) {
+				block.putDouble(sample);
+			}
+
+			digest.update(block.array(), 0, block.position());
+		}
+
+		return Signature.hex(digest.digest());
 	}
 
 	/**
@@ -326,9 +433,51 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns a copy of the first {@code frames} frames of every channel, in the same layout as
+	 * this audio. Unlike {@link #range(int, int, int)}, which is a view of one channel, the result
+	 * holds its own memory and keeps all of the channels, so the caller owns and releases it.
+	 * It is the truncating case of {@link #withFrameCount(int)}.
+	 *
+	 * @param frames the number of frames to keep
+	 * @return a new {@link WaveData} of {@code frames} frames at this audio's sample rate
+	 * @throws IllegalArgumentException if {@code frames} is not positive or exceeds the
+	 *                                  {@link #getFrameCount() frame count}
+	 */
+	public WaveData leading(int frames) {
+		if (frames <= 0 || frames > getFrameCount()) {
+			throw new IllegalArgumentException("Cannot keep " + frames + " of " + getFrameCount() + " frames");
+		}
+
+		return withFrameCount(frames);
+	}
+
+	/**
+	 * Returns a copy of this audio with exactly {@code frames} frames per channel: each channel
+	 * is truncated or zero-padded by {@link #conform(int, int)}, and the result keeps this
+	 * audio's sample rate, channel count and rank (mono stays {@code [frames]}). This is the one
+	 * length-fitting path that {@link #leading(int)} and {@link #padTo(int)} share; the result
+	 * holds its own memory, which the caller owns and releases.
+	 *
+	 * @param frames the number of frames the result has
+	 * @return a new {@link WaveData} of {@code frames} frames
+	 * @throws IllegalArgumentException if {@code frames} is not positive
+	 */
+	public WaveData withFrameCount(int frames) {
+		if (frames <= 0) {
+			throw new IllegalArgumentException("Cannot fit audio to " + frames + " frames");
+		}
+
+		PackedCollection fitted = conform(getChannelCount(), frames);
+		if (getData().getShape().getDimensions() == 1) fitted = fitted.reshape(frames);
+		return new WaveData(fitted, sampleRate);
+	}
+
+	/**
 	 * Returns the number of frames {@link #resample(int, int)} produces for a source of
 	 * {@code frames} frames converted from {@code fromRate} to {@code toRate}: the frame
-	 * count scaled by the rate ratio and rounded, never below one. This lets a caller
+	 * count scaled by the rate ratio and rounded half up, never below one. The count is
+	 * computed in integer arithmetic, so it is exact for every pair of rates rather than
+	 * subject to the rounding of a double-precision product. This lets a caller
 	 * size or reject a resampled clip (for example against a model's minimum analysis
 	 * window) without performing the resample itself.
 	 *
@@ -336,14 +485,22 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @param fromRate the source sample rate in Hz
 	 * @param toRate   the target sample rate in Hz
 	 * @return the resampled frame count, at least one
-	 * @throws IllegalArgumentException if either sample rate is not positive
+	 * @throws IllegalArgumentException if either sample rate is not positive, or if the
+	 *                                  resampled count exceeds {@link Integer#MAX_VALUE}
 	 */
 	public static int resampledFrameCount(int frames, int fromRate, int toRate) {
 		if (fromRate <= 0 || toRate <= 0) {
 			throw new IllegalArgumentException("Sample rates must be positive");
 		}
 		if (fromRate == toRate) return Math.max(1, frames);
-		return Math.max(1, (int) Math.round(frames * (double) toRate / fromRate));
+
+		long count = Math.floorDiv(2L * frames * toRate + fromRate, 2L * fromRate);
+		if (count > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Resampling " + frames + " frames from " + fromRate
+					+ " to " + toRate + " Hz produces " + count + " frames, above " + Integer.MAX_VALUE);
+		}
+
+		return Math.max(1, (int) count);
 	}
 
 	/**
@@ -361,16 +518,42 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * <p>The interpolation is expressed as a producer computation so it runs through
 	 * the framework's compiled, device-resident path rather than copying the samples to
 	 * a host {@code double[]} and looping in Java. Output frame {@code i} reads source
-	 * position {@code i*step}; the floor of that position is the left neighbour and
-	 * {@code position-floor} its fraction, each clamped to the last source frame so the
-	 * final frames do not read past the end. {@code frames} is always at least one: a
+	 * position {@code i * getSampleRate() / sampleRate}; the floor of that position is the left neighbour and
+	 * {@code position-floor} its fraction, each neighbour clamped to the last source frame
+	 * so the final frames do not read past the end. The position is never formed as a
+	 * single-precision product: with the rates reduced to {@code advance/period} by their
+	 * greatest common divisor, frame {@code n*period + r} sits {@code r*advance/period}
+	 * frames after source frame {@code n*advance}, so the floor is a sum of integers and the
+	 * fraction a ratio of integers within one period. Both are therefore exact up to the one
+	 * rounding of that ratio, and every
+	 * output frame is the same however the computation is split into kernels. The period
+	 * origin {@code n*advance} and the floor added to it are source frame indices, so on a
+	 * single-precision backend they are exact only while the source is shorter than
+	 * 2<sup>24</sup> frames; beyond that the neighbours read can be off by the spacing of
+	 * single-precision values at that magnitude. The per-period floor and fraction tables are part of the
+	 * same computation, derived from {@code integers(0, period)} with
+	 * {@code advance = whole*period + step}: residue {@code r} lies
+	 * {@code r*whole + (r*step - m)/period} frames after its period's origin with fraction
+	 * {@code m/period}, where {@code m = r*step mod period}. {@code r*step} itself can exceed
+	 * 2<sup>24</sup> for coprime rates (44101 to 16000), so it is never formed: {@code r} is
+	 * split into digits of a base {@code B} with {@code B*period} at most 2<sup>24</sup>, and
+	 * digit {@code d} of weight {@code B^k} contributes {@code d*(B^k*step mod period)}, whose
+	 * remainder and quotient by {@code period} are exact, plus {@code d*floor(B^k*step/period)}
+	 * frames; the digit remainders are summed and reduced once more. Every intermediate is
+	 * therefore an integer below 2<sup>24</sup>, exact in single precision for any rate pair
+	 * whose period is at most {@link #MAX_RESAMPLE_PERIOD}, and each fraction is the single
+	 * rounded product of {@code m} and {@code 1/period}. {@code frames} is always at least one: a
 	 * {@link WaveData} wraps a {@link PackedCollection}, which rejects a zero-size buffer,
 	 * so an empty channel can neither reach this code nor be returned from it.</p>
 	 *
 	 * @param channel    channel index
 	 * @param sampleRate the desired sample rate in Hz
 	 * @return mono audio for the channel at {@code sampleRate}
-	 * @throws IllegalArgumentException if either sample rate is not positive
+	 * @throws IllegalArgumentException if either sample rate is not positive, if the target
+	 *                                  rate divided by the greatest common divisor of the two
+	 *                                  rates exceeds {@link #MAX_RESAMPLE_PERIOD}, or if the
+	 *                                  resampled frame count, or that count rounded up to whole
+	 *                                  periods, exceeds {@link Integer#MAX_VALUE}
 	 */
 	public WaveData resample(int channel, int sampleRate) {
 		if (this.sampleRate <= 0 || sampleRate <= 0) {
@@ -382,12 +565,58 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 		int frames = getFrameCount();
 		int length = resampledFrameCount(frames, this.sampleRate, sampleRate);
-		double step = (double) this.sampleRate / sampleRate;
+		int divisor = BigInteger.valueOf(this.sampleRate).gcd(BigInteger.valueOf(sampleRate)).intValue();
+		int advance = this.sampleRate / divisor;
+		int period = sampleRate / divisor;
+		if (period > MAX_RESAMPLE_PERIOD) {
+			throw new IllegalArgumentException("Resampling " + this.sampleRate + " to " + sampleRate
+					+ " Hz needs a period of " + period + " frames, above " + MAX_RESAMPLE_PERIOD);
+		}
+
+		long paddedLength = ((long) length + period - 1) / period * period;
+		if (paddedLength > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Resampling to " + length + " frames needs a position table of "
+					+ paddedLength + " entries, above " + Integer.MAX_VALUE);
+		}
+
+		int periods = (int) (paddedLength / period);
+
+		int whole = advance / period;
+		int step = advance % period;
+
+		int base = EXACT_INTEGER_LIMIT / period;
+		CollectionProducer residues = integers(0, period);
+		CollectionProducer quotients = residues.multiply(c(whole));
+		CollectionProducer remainderSum = null;
+		CollectionProducer remaining = residues;
+		long scale = 1;
+		boolean lastDigit;
+		do {
+			long shifted = scale * step;
+			lastDigit = scale * base >= period;
+			CollectionProducer digit = lastDigit ? remaining : mod(remaining, c(base));
+			CollectionProducer part = digit.multiply(c(shifted % period));
+			CollectionProducer partRemainder = mod(part, c(period));
+			quotients = quotients.add(digit.multiply(c(shifted / period)))
+					.add(exactQuotient(part.subtract(partRemainder), period));
+			remainderSum = remainderSum == null ? partRemainder : remainderSum.add(partRemainder);
+			if (!lastDigit) remaining = exactQuotient(remaining.subtract(digit), base);
+			scale *= base;
+		} while (!lastDigit);
+
+		CollectionProducer remainders = mod(remainderSum, c(period));
+		CollectionProducer offsetTable = quotients.add(exactQuotient(remainderSum.subtract(remainders), period));
+		CollectionProducer fractionTable = remainders.multiply(c(1.0 / period));
+
+		CollectionProducer origins = repeat(period, traverse(1,
+				integers(0, periods).multiply(c(advance)).reshape(periods, 1)));
+		CollectionProducer offsets = repeat(periods, traverse(0, offsetTable));
+		CollectionProducer fractions = repeat(periods, traverse(0, fractionTable));
 
 		Producer<PackedCollection> samples = cp(source);
-		CollectionProducer positions = integers(0, length).multiply(c(step));
-		CollectionProducer floors = floor(positions);
-		CollectionProducer fraction = subtract(positions, floors);
+		CollectionProducer floors = subset(shape(length),
+				add(origins.reshape(periods * period), offsets.reshape(periods * period)), 0);
+		CollectionProducer fraction = subset(shape(length), fractions.reshape(periods * period), 0);
 		Producer<PackedCollection> last = c((double) (frames - 1));
 		Producer<PackedCollection> left = min(floors, last);
 		Producer<PackedCollection> right = min(add(floors, c(1.0)), last);
@@ -398,6 +627,92 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				multiply(fraction, subtract(rightValues, leftValues))).evaluate();
 
 		return new WaveData(result, sampleRate);
+	}
+
+	/**
+	 * Divides values known to be exact multiples of {@code divisor}, rounding the quotient to
+	 * the nearest integer so an inexactly rounded division cannot fall just below it and floor
+	 * to the integer beneath.
+	 *
+	 * @param multiples values that are each an integer multiple of {@code divisor}
+	 * @param divisor   the positive divisor
+	 * @return the integer quotients
+	 */
+	private CollectionProducer exactQuotient(CollectionProducer multiples, int divisor) {
+		return floor(multiples.divide(c(divisor)).add(c(0.5)));
+	}
+
+	/**
+	 * Returns this audio mixed down to one channel at the given sample rate, as a model whose
+	 * front end expects mono audio at a fixed rate is fed. When the rate is lower than this
+	 * audio's, the mixdown is first low-passed at {@link #ANTI_ALIASING_CUTOFF} of the new Nyquist
+	 * frequency with a windowed-sinc filter of order {@link #ANTI_ALIASING_ORDER}, so the content
+	 * the new rate cannot represent is attenuated rather than folded into the band below it, as
+	 * {@link #resample(int, int)} alone would leave it.
+	 *
+	 * <p>Mono audio already at the given rate is returned itself; any other result is a new
+	 * {@link WaveData} the caller owns, so a caller releases the result only when it is not this
+	 * audio.</p>
+	 *
+	 * @param sampleRate the desired sample rate in Hz
+	 * @return mono audio at {@code sampleRate}
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public WaveData mono(int sampleRate) {
+		if (sampleRate <= 0 || getSampleRate() <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+
+		boolean filter = sampleRate < getSampleRate();
+		if (getChannelCount() == 1 && sampleRate == getSampleRate()) {
+			return this;
+		} else if (getChannelCount() == 1 && !filter) {
+			return resample(0, sampleRate);
+		}
+
+		CollectionProducer signal = filter ? c(lowPass(mono(), c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
+				getSampleRate(), ANTI_ALIASING_ORDER)) : mono();
+		WaveData mixdown = new WaveData(signal.evaluate(), getSampleRate());
+		if (sampleRate == getSampleRate()) return mixdown;
+
+		try (mixdown) {
+			return mixdown.resample(0, sampleRate);
+		}
+	}
+
+	/**
+	 * Returns at most the first {@code maxFrames} frames of {@link #mono(int) this audio mixed
+	 * down to one channel at the given sample rate}, without converting the rest of it: only the
+	 * source frames those output frames are computed from, plus {@link #ANTI_ALIASING_ORDER}
+	 * frames for the filter and the interpolation, are mixed down and resampled. The frames kept
+	 * are therefore the same as the beginning of {@link #mono(int)}, while the cost of a long
+	 * recording is bounded by {@code maxFrames} rather than by its length.
+	 *
+	 * <p>Mono audio already at the given rate and no longer than {@code maxFrames} is returned
+	 * itself; any other result is a new {@link WaveData} the caller owns.</p>
+	 *
+	 * @param sampleRate the desired sample rate in Hz
+	 * @param maxFrames  the most frames to return
+	 * @return mono audio at {@code sampleRate} of at most {@code maxFrames} frames
+	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
+	 */
+	public WaveData mono(int sampleRate, int maxFrames) {
+		if (sampleRate <= 0 || getSampleRate() <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		} else if (maxFrames <= 0) {
+			throw new IllegalArgumentException("Cannot keep " + maxFrames + " frames");
+		}
+
+		long needed = sampleRate == getSampleRate() ? maxFrames
+				: (long) Math.ceil(maxFrames * (double) getSampleRate() / sampleRate) + ANTI_ALIASING_ORDER;
+		WaveData source = needed < getFrameCount() ? leading((int) needed) : this;
+		WaveData converted = source.mono(sampleRate);
+		if (source != this && converted != source) source.destroy();
+		if (converted.getFrameCount() <= maxFrames) return converted;
+
+		WaveData result = converted.leading(maxFrames);
+		if (converted != this) converted.destroy();
+		return result;
 	}
 
 	/**
@@ -438,20 +753,15 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * window} can be analysed with what it has rather than starving the provider.
 	 *
 	 * <p>The padded data preserves this audio's rank: mono stays shape {@code [frames]} and
-	 * multi-channel stays {@code [channels, frames]}. Padding reuses {@link #conform(int, int)}
-	 * (which keeps every channel and zero-fills the tail, since {@code frames} exceeds the
-	 * current count), so the two share one zero-padding implementation.</p>
+	 * multi-channel stays {@code [channels, frames]}. Padding is the extending case of
+	 * {@link #withFrameCount(int)}, so truncation and padding share one implementation.</p>
 	 *
 	 * @param frames the minimum frame count the result must have
 	 * @return this audio when already at least {@code frames} long, otherwise a padded copy
 	 */
 	public WaveData padTo(int frames) {
 		if (frames <= getFrameCount()) return this;
-
-		int channels = getChannelCount();
-		PackedCollection padded = conform(channels, frames);
-		if (channels == 1) padded = padded.reshape(frames);
-		return new WaveData(padded, sampleRate);
+		return withFrameCount(frames);
 	}
 
 	/**
@@ -517,7 +827,8 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/**
 	 * Return the fourier transform of this {@link WaveData}.
 	 *
-	 * @param channel  Audio channel to apply the transform to.
+	 * @param channel  Audio channel to apply the transform to, or -1 to transform the
+	 *                 {@link #mono() mono mixdown} of all channels.
 	 * @param pooling If true, the fourier transform will be pooled to reduce its size
 	 *                by {@value FFT_POOL} in each dimension.
 	 * @return The fourier transform of this {@link WaveData} over time in the
@@ -528,7 +839,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
-	 * Return the aggregated fourier transform of this {@link WaveData}.
+	 * Return the aggregated fourier transform of this {@link WaveData}: the mean over time
+	 * of the spectrum of its {@link #mono() mono mixdown}, so every channel contributes.
+	 * Single-channel audio is transformed directly.
 	 *
 	 * @param includeAll  If true, all {@value WaveData#FFT_BINS} bins of transform data
 	 *                    will be included in the result.  If false, only the first half
@@ -543,13 +856,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/**
 	 * Core FFT implementation shared by all public FFT methods.
 	 *
-	 * @param channel    channel index, or -1 to aggregate all channels
+	 * <p>Each transform frame, and each batch of the pooled spectrum, is copied into a
+	 * scratch buffer reused across frames and batches. A copy that does not fill the
+	 * buffer (the final frame of a clip shorter than one frame, or the final pooling
+	 * batch) clears it first, so the result depends only on this audio and never on
+	 * an earlier frame or batch left in the unfilled part.</p>
+	 *
+	 * @param channel    channel index, or -1 to transform the {@link #mono() mono mixdown}
+	 *                   of all channels
 	 * @param pooling    if true, applies 2D max pooling to reduce resolution
 	 * @param sum        if true, aggregates time slices into a single spectrum
 	 * @param includeAll if true, returns all FFT_BINS; otherwise returns only the first half
 	 * @return PackedCollection containing the FFT result in the appropriate shape
 	 */
 	protected PackedCollection fft(int channel, boolean pooling, boolean sum, boolean includeAll) {
+		if (channel == -1 && getChannelCount() > 1) {
+			WaveData mixdown = new WaveData(mono().evaluate(), getSampleRate());
+
+			try {
+				return mixdown.fft(0, pooling, sum, includeAll);
+			} finally {
+				mixdown.destroy();
+			}
+		} else if (channel == -1) {
+			channel = 0;
+		}
+
 		PackedCollection inRoot = new PackedCollection(FFT_BINS * FFT_BINS);
 		PackedCollection outRoot = new PackedCollection(POOL_BATCH_OUT * POOL_BATCH_OUT);
 
@@ -580,8 +912,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				PackedCollection frameOut = outRoot.range(shape(FFT_BINS, 2));
 
 				for (int i = 0; i < count; i++) {
-					frameIn.setFrom(0, getChannelData(channel), i * FFT_BINS,
-							Math.min(FFT_BINS, getFrameCount()- i * FFT_BINS));
+					int length = Math.min(FFT_BINS, getFrameCount() - i * FFT_BINS);
+					if (length < FFT_BINS) frameIn.clear();
+					frameIn.setFrom(0, getChannelData(channel), i * FFT_BINS, length);
 					fft.into(frameOut).evaluate(frameIn);
 
 					// TODO This may not work correctly when finalBins != FFT_BINS / 2
@@ -619,6 +952,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 				for (int i = 0; i < pcount; i++) {
 					int remaining = out.getMemLength() - i * window;
+					if (remaining < window) poolIn.clear();
 					poolIn.setFrom(0, out, i * window, Math.min(window, remaining));
 
 					pool2d.into(poolOut.traverseEach()).evaluate(poolIn.traverseEach());
@@ -852,39 +1186,20 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	public static void init() { }
 
 	/**
-	 * Loads a WAV file from disk and returns its data as a WaveData instance.
+	 * Loads an audio file from disk and returns its data as a WaveData instance.
 	 *
-	 * @param f WAV file to load
+	 * <p>The file's extension selects the decoder (see {@link AudioFileType}): WAV,
+	 * AIFF/AIFF-C, FLAC and MP3 are read. Every format produces the same
+	 * representation — a {@code [channels, frames]} collection of samples
+	 * normalised to {@code [-1.0, 1.0]} at the file's native sample rate and native
+	 * channel count — so nothing downstream observes which format a file was.</p>
+	 *
+	 * @param f audio file to load
 	 * @return WaveData containing the decoded audio data and sample rate
-	 * @throws IOException if the file cannot be read or is not a valid WAV file
+	 * @throws IOException if the file cannot be read, has an unsupported
+	 *                     extension, or is not valid for the format its extension names
 	 */
 	public static WaveData load(File f) throws IOException {
-		try (WavFile w = WavFile.openWavFile(f)) {
-			int channelCount = w.getNumChannels();
-			int frames = Math.toIntExact(w.getNumFrames());
-			int total = channelCount * frames;
-
-			// The standard ByteBuffer ingest sequence: decoded samples land in a
-			// native buffer staging allocation, and the framework moves them to a
-			// device only when a kernel first requires them
-			MemoryProvider<? extends RAM> provider =
-					Hardware.getLocalHardware().getNativeBufferMemoryProvider();
-			RAM mem = provider.allocate(total);
-
-			ByteBuffer staging = ((DirectMemory) mem).asByteBuffer();
-			int count = Math.toIntExact(w.getFramesRemaining());
-
-			if (provider.getNumberSize() == 4) {
-				w.readFrames(staging.asFloatBuffer(), frames, count);
-			} else {
-				w.readFrames(staging.asDoubleBuffer(), frames, count);
-			}
-
-			TraversalPolicy shape = new TraversalPolicy(channelCount, frames);
-			PackedCollection in = new PackedCollection(shape, shape.getTraversalAxis(),
-					Bytes.of(mem, total), 0);
-
-			return new WaveData(in, (int) w.getSampleRate());
-		}
+		return AudioFileType.decode(f);
 	}
 }

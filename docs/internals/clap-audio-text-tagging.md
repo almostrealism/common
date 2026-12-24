@@ -86,7 +86,7 @@ to the clip scores exactly `1.0` and that each score equals the host-computed co
 `Clap2AudioEncoder` turns a mono 32 kHz waveform into one embedding. Its front end is native:
 
 - **Log-mel front end.** `patches(...)` computes the clip's log-mel spectrogram
-  (`TemporalFeatures.logMelSpectrogram`: a centered, reflect-padded STFT with a periodic Hann
+  (`SpectrogramFeatures.logMelSpectrogram`: a centered, reflect-padded STFT with a periodic Hann
   window, a 1024-sample FFT, a 320-sample hop, and 128 mel bands over 50 Hz–16 kHz).
 - **Patch layout.** The spectrogram's frames are completed to a whole number of patches with the
   clip's own quietest value (the reference's `floor` padding), and cut into `16 × 16` patches
@@ -277,6 +277,12 @@ PackedCollection other    = model.score(high, tags).evaluate();
 > clip buffer, which the next `score` (or `encodeClip`) overwrites. Evaluate it — or clone what you
 > keep — before calling again.
 
+For scoring many clips against one vocabulary, `Clap2.scores(waveform, vocabulary)` returns the
+scores already computed, through a comparison compiled once per vocabulary (for the first clip
+only). The returned collection is a buffer the model owns: the next `scores` call for the same
+vocabulary overwrites it, the caller must not destroy it, and it is released together with the
+vocabulary's cached embeddings (§4.2) or by `destroy()`.
+
 The scores are **raw cosines**, deliberately: the model's distribution over the tags is the softmax
 of `logits`, and a consumer that owns a library usually **centers** each tag's score by its mean
 over the library before thresholding, as the model card advises. Per-tag centering and thresholds
@@ -339,7 +345,7 @@ The full feasibility, memory, cost and licence study is in
 
 | File | Contents |
 |---|---|
-| `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2.java` | The model: towers, similarity/logits, `embed`, `score`, the LRU cache |
+| `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2.java` | The model: towers, similarity/logits, `embed`, `score`, `scores`, the LRU cache |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2AudioEncoder.java` | Audio tower: log-mel front end, patch/angle layout, `encode`, `encodeClip` windowing |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2TextEncoder.java` | Text tower: tokenized caption to embedding, masked padding |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2Tokenizer.java` | Native `r50k_base` tiktoken BPE caption tokenizer |

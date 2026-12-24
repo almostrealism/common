@@ -247,6 +247,115 @@ CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id);
 """
 
 
+# v7: at most one open, ready task linked to each workstream.
+#
+# Close-out (store._AWAITING_CLOSE_OUT) closes every open, ready task linked to a
+# workstream when that workstream's pull request merges, so a second such task
+# would be closed as done without being built. The store refuses every write
+# that would create one (store.ReadySlotTaken); this partial unique index is the
+# backstop for a race or a code path that bypasses that check. Its WHERE clause
+# is the _AWAITING_CLOSE_OUT condition. Existing violations are reported by
+# ready_slot_violations before the index is created, and fail the migration
+# rather than being fixed automatically: which task keeps the slot is a decision
+# for a person.
+_SCHEMA_V7 = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_one_ready_per_workstream
+    ON tasks(workstream_id)
+    WHERE status = 'open' AND stage = 'ready' AND workstream_id IS NOT NULL;
+"""
+
+
+# v8: a permanent record that a task has been closed.
+#
+# first_closed_at - when the task was first closed, or NULL if it never has
+#           been. Every store write that can close a task sets it in the same
+#           transaction (store.TrackerStore._record_first_closures): creating a
+#           closed task, an update, a bulk import and close-out. It is not set
+#           by a trigger, because a trigger that writes back to tasks would run
+#           ahead of the tasks_fts triggers and corrupt that index. Once set it
+#           cannot be changed or cleared: no task endpoint writes it, bulk
+#           import only keeps an exported value in the INSERT of a task the
+#           import creates, and the trigger below refuses any other update of
+#           it. An update may only stamp a NULL with the closed task's own
+#           updated_at, so a direct write cannot seed a fabricated closure on
+#           a task that was never closed. Reopening a task
+#           leaves it set, so an open task with this column set was reopened,
+#           and no caller can delete that evidence the way it can edit a
+#           description or delete an artifact. A closed task that existed
+#           before v8 is backfilled with its updated_at, the best closure time
+#           the schema kept; an open task closed and reopened before v8 left no
+#           trace and stays NULL. A later migration that rebuilds the tasks
+#           table (as v4 did) must recreate the trigger.
+_SCHEMA_V8 = """
+ALTER TABLE tasks ADD COLUMN first_closed_at TEXT;
+
+UPDATE tasks SET first_closed_at = updated_at WHERE status = 'closed';
+
+CREATE TRIGGER IF NOT EXISTS tasks_first_closed_immutable
+BEFORE UPDATE OF first_closed_at ON tasks
+WHEN new.first_closed_at IS NOT old.first_closed_at
+    AND (old.first_closed_at IS NOT NULL
+         OR new.status IS NOT 'closed'
+         OR new.first_closed_at IS NOT new.updated_at) BEGIN
+    SELECT RAISE(ABORT, 'first_closed_at is set only by closing a task, and never changed');
+END;
+"""
+
+
+# v9: a revision number on each task, for conditional updates.
+#
+# revision - how many times the task has been updated, starting at 0. Every
+#           store statement that updates a task row increments it in the same
+#           statement (store.TrackerStore), so two reads that return the same
+#           revision saw the same task, even when both writes fell in the same
+#           second of updated_at. A writer that read a task passes the revision
+#           it read as the precondition of its update, and the store applies
+#           the update only while the row still has it. Adding the column with
+#           a constant default leaves every existing row as it is; their
+#           revision reads as 0.
+_SCHEMA_V9 = """
+ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+"""
+
+
+class ReadySlotViolations(RuntimeError):
+    """Raised when the v7 migration finds workstreams that already hold more
+    than one open, ready linked task. The schema is left at v6 until a person
+    resolves each one.
+
+    Attributes:
+        violations: ``{workstream_id: [task ids]}`` for every such workstream.
+    """
+
+    def __init__(self, violations: dict) -> None:
+        self.violations = violations
+        lines = [f"  workstream {ws}: tasks {', '.join(ids)}"
+                 for ws, ids in violations.items()]
+        super().__init__(
+            "Cannot add the one-ready-task-per-workstream constraint: these workstreams "
+            "hold more than one open, ready linked task. For each, keep one task in "
+            "'ready' and move the others to 'backlog' or unlink them, then restart "
+            "the tracker.\n" + "\n".join(lines))
+
+
+def ready_slot_violations(conn: sqlite3.Connection) -> dict:
+    """Return ``{workstream_id: [task ids]}`` for every workstream linked to
+    more than one open, ready task, ids in ascending order. Empty when the data
+    satisfies the v7 constraint."""
+    rows = conn.execute(
+        "SELECT workstream_id, id FROM tasks "
+        "WHERE status = 'open' AND stage = 'ready' AND workstream_id IS NOT NULL "
+        "AND workstream_id IN (SELECT workstream_id FROM tasks "
+        "  WHERE status = 'open' AND stage = 'ready' AND workstream_id IS NOT NULL "
+        "  GROUP BY workstream_id HAVING COUNT(*) > 1) "
+        "ORDER BY workstream_id, id"
+    ).fetchall()
+    violations: dict = {}
+    for workstream_id, task_id in rows:
+        violations.setdefault(workstream_id, []).append(task_id)
+    return violations
+
+
 def run_migrations(conn: sqlite3.Connection) -> None:
     """Apply all pending schema migrations to the database connection.
 
@@ -295,6 +404,21 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     if version < 6:
         _apply(conn, _SCHEMA_V6 + "UPDATE schema_version SET version = 6;")
         version = 6
+
+    if version < 7:
+        violations = ready_slot_violations(conn)
+        if violations:
+            raise ReadySlotViolations(violations)
+        _apply(conn, _SCHEMA_V7 + "UPDATE schema_version SET version = 7;")
+        version = 7
+
+    if version < 8:
+        _apply(conn, _SCHEMA_V8 + "UPDATE schema_version SET version = 8;")
+        version = 8
+
+    if version < 9:
+        _apply(conn, _SCHEMA_V9 + "UPDATE schema_version SET version = 9;")
+        version = 9
 
 
 def _apply(conn: sqlite3.Connection, script: str) -> None:

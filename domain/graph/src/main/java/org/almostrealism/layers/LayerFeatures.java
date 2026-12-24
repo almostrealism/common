@@ -459,12 +459,14 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
-	 * Creates an operation that copies data from one producer to another with strict shape validation.
+	 * Creates an operation that copies data from one producer to another with total-size validation.
 	 *
-	 * <p>This method enforces that the input and output shapes match exactly (ignoring traversal axis).
-	 * If shapes do not match, an {@link IllegalArgumentException} is thrown immediately rather than
-	 * allowing silent reshaping. This strict enforcement ensures shape bugs are caught at layer
-	 * creation time rather than causing subtle numerical errors at runtime.</p>
+	 * <p>When the input and output shapes match exactly (ignoring traversal axis), the assignment is
+	 * emitted directly. When they differ but describe the same total number of elements, the source is
+	 * reshaped into the destination layout before the assignment, so an equal-size copy between
+	 * compatible layouts is permitted. Only a genuine total-size mismatch — where the element counts
+	 * differ — throws an {@link IllegalArgumentException} immediately, ensuring real shape bugs are
+	 * caught at layer creation time rather than causing subtle numerical errors at runtime.</p>
 	 *
 	 * @param name Operation name for error messages
 	 * @param in The source producer
@@ -472,7 +474,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param copy If true and count is 1, uses memory copy; otherwise uses assignment
 	 * @param requirements Optional compute requirements for the operation
 	 * @return A supplier that produces the copy operation
-	 * @throws IllegalArgumentException if shapes do not match
+	 * @throws IllegalArgumentException if the input and output total sizes differ
 	 * @see #isShapeCompatible(TraversalPolicy, TraversalPolicy)
 	 */
 	default Supplier<Runnable> into(String name,
@@ -483,12 +485,14 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
-	 * Creates an operation that copies data from one producer to another with strict shape validation.
+	 * Creates an operation that copies data from one producer to another with total-size validation.
 	 *
-	 * <p>This method enforces that the input and output shapes match exactly (ignoring traversal axis).
-	 * If shapes do not match, an {@link IllegalArgumentException} is thrown immediately rather than
-	 * allowing silent reshaping. This strict enforcement ensures shape bugs are caught at layer
-	 * creation time rather than causing subtle numerical errors at runtime.</p>
+	 * <p>When the input and output shapes match exactly (ignoring traversal axis), the assignment is
+	 * emitted directly. When they differ but describe the same total number of elements, the source is
+	 * reshaped into the destination layout before the assignment, so an equal-size copy between
+	 * compatible layouts is permitted. Only a genuine total-size mismatch — where the element counts
+	 * differ — throws an {@link IllegalArgumentException} immediately, ensuring real shape bugs are
+	 * caught at layer creation time rather than causing subtle numerical errors at runtime.</p>
 	 *
 	 * @param name Operation name for error messages
 	 * @param in The source producer
@@ -496,7 +500,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param copy If true and count is 1, uses memory copy; otherwise uses assignment
 	 * @param requirements Optional list of compute requirements for the operation
 	 * @return A supplier that produces the copy operation
-	 * @throws IllegalArgumentException if shapes do not match
+	 * @throws IllegalArgumentException if the input and output total sizes differ
 	 * @see #isShapeCompatible(TraversalPolicy, TraversalPolicy)
 	 */
 	default Supplier<Runnable> into(String name,
@@ -509,16 +513,22 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		OperationList op = new OperationList(name);
 		op.setComputeRequirements(requirements);
 
-		if (!copy || shape.getCountLong() > 1) {
-			int axis = shape.alignCount(Countable.countLong(in)).getTraversalAxis();
+		if (shape.getTotalSizeLong() != outShape.getTotalSizeLong()) {
+			// Fail fast on a genuine total-size mismatch, regardless of copy mode
+			throw new IllegalArgumentException(
+					"Size mismatch in '" + name + "': " +
+							shape + " (" + shape.getTotalSizeLong() + " elements) does not match " +
+							outShape + " (" + outShape.getTotalSizeLong() + " elements)");
+		}
 
+		if (!copy || shape.getCountLong() > 1) {
 			if (shape.equalsIgnoreAxis(outShape)) {
+				int axis = shape.alignCount(Countable.countLong(in)).getTraversalAxis();
 				op.add(a(name, traverse(axis, out), traverse(axis, in)));
 			} else {
-				// Fail fast on shape mismatch
-				throw new IllegalArgumentException(
-						"Shape mismatch in '" + name + "': " +
-								shape + " does not match " + outShape);
+				Producer<PackedCollection> reshaped = reshape(outShape, in);
+				int axis = outShape.alignCount(Countable.countLong(reshaped)).getTraversalAxis();
+				op.add(a(name, traverse(axis, out), traverse(axis, reshaped)));
 			}
 		} else {
 			if (!DefaultCellularLayer.enableMemoryDataCopy)
@@ -976,6 +986,96 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
+	 * Creates a dense layer factory whose weight matrix is the value of a producer, with no
+	 * bias: the layer computes {@code weights @ input} with whatever matrix the producer yields
+	 * when the layer runs. The matrix is an operand, not a parameter of the layer, so it is not
+	 * registered as a weight and receives no gradient; the input's gradient passes as for any
+	 * dense layer.
+	 *
+	 * @param weights      the producer of the weight matrix, of shape {@code [nodes, size]}
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the dense layer for any input shape
+	 * @throws IllegalArgumentException if the weight matrix is not 2-D or its size does not match
+	 *                                  the input
+	 */
+	default Function<TraversalPolicy, CellularLayer> dense(Producer<PackedCollection> weights,
+														   ComputeRequirement... requirements) {
+		TraversalPolicy weightShape = shape(weights);
+		if (weightShape.getDimensions() != 2) {
+			throw new IllegalArgumentException("A dense weight must be [nodes, size], not " + weightShape);
+		}
+
+		return inputShape -> {
+			TraversalPolicy outputShape = inputShape
+					.replaceDimension(inputShape.getDimensions() - 1, weightShape.length(0));
+			return layer("dense " + weightShape.length(1), inputShape.traverseEach(),
+					outputShape.traverseEach(),
+					denseOperator(inputShape, weightShape, weights, null),
+					List.of(), requirements);
+		};
+	}
+
+	/**
+	 * Creates a layer factory that adds a tensor to its input, the tensor's shape matching the
+	 * input's trailing axes and repeated across the leading ones: a {@code [13, 1280]} table of
+	 * position embeddings added to every chunk of a {@code [chunks, 13, 1280]} input, for example.
+	 * The tensor is an operand, not a parameter of the layer, so it receives no gradient; the
+	 * input's gradient passes through unchanged.
+	 *
+	 * @param addend       the tensor to add
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the layer for any input whose trailing axes are the
+	 *         tensor's shape
+	 * @throws IllegalArgumentException when the layer is created, if the input's trailing axes
+	 *                                  do not match the tensor's shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> addBroadcast(Producer<PackedCollection> addend,
+																  ComputeRequirement... requirements) {
+		TraversalPolicy addendShape = shape(addend);
+		return inputShape -> {
+			int leading = inputShape.getDimensions() - addendShape.getDimensions();
+			if (leading < 0 || !inputShape.subset(leading).equalsIgnoreAxis(addendShape)) {
+				throw new IllegalArgumentException("Cannot add " + addendShape + " to every "
+						+ "trailing block of " + inputShape);
+			}
+
+			int repetitions = inputShape.getTotalSize() / addendShape.getTotalSize();
+			return layer("addBroadcast", inputShape, inputShape, input -> c(input).reshape(inputShape)
+					.add(c(addend).reshape(shape(addendShape.getTotalSize())).traverse(0)
+							.repeat(repetitions).reshape(inputShape)), requirements);
+		};
+	}
+
+	/**
+	 * Returns the sinusoidal position table of the Transformer and of Whisper-style audio
+	 * encoders: row {@code p} holds {@code sin(p * w_i)} in its first {@code channels / 2} entries
+	 * and {@code cos(p * w_i)} in the rest, for {@code w_i = 10000^(-i / (channels / 2 - 1))}.
+	 * Each cosine is computed as the sine a quarter turn ahead, so the table is one element-wise
+	 * expression over its indices.
+	 *
+	 * @param length   the number of positions
+	 * @param channels the width of each position's embedding, even and at least four
+	 * @return the producer of the {@code [length, channels]} table
+	 * @throws IllegalArgumentException if {@code channels} is odd or smaller than four
+	 */
+	default CollectionProducer sinusoidalPositions(int length, int channels) {
+		if (channels % 2 != 0 || channels < 4) {
+			throw new IllegalArgumentException("A sinusoidal position table needs an even width of "
+					+ "at least four, not " + channels);
+		}
+
+		int half = channels / 2;
+		CollectionProducer index = integers(0, length * channels);
+		CollectionProducer position = floor(index.divide(c((double) channels)));
+		CollectionProducer channel = index.mod((double) channels);
+		CollectionProducer frequency = channel.mod((double) half)
+				.multiply(c(-Math.log(10000.0) / (half - 1))).exp();
+		CollectionProducer quarterTurns = floor(channel.divide(c((double) half)));
+		return sin(position.multiply(frequency).add(quarterTurns.multiply(c(Math.PI / 2))))
+				.reshape(shape(length, channels));
+	}
+
+	/**
 	 * Creates a dense layer, optionally allocating a bias collection.
 	 *
 	 * @param inputShape   the expected input shape
@@ -1040,12 +1140,13 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * to every row of the last axis of the input and reshaped to the input shape with its
 	 * last dimension replaced by the number of nodes. The bias is repeated for every row
 	 * explicitly, so it is added per node even when there are as many rows as nodes (an
-	 * implicit broadcast would then pair bias entries with rows). When the matrix multiply
-	 * takes its vector path (at most 1000 nodes), every computation the operator is built
-	 * from has an {@link org.almostrealism.calculus.ReduceAxis#OUT output-reduced} delta, so
-	 * the backward pass forms the weight and input gradients without materializing the
-	 * operator's Jacobian. A wider layer is lowered to a weighted sum, which has no reduced
-	 * delta yet, so its gradients still contract the full Jacobian.
+	 * implicit broadcast would then pair bias entries with rows). Every computation the
+	 * operator is built from has an {@link org.almostrealism.calculus.ReduceAxis#OUT
+	 * output-reduced} delta, so the backward pass forms the weight and input gradients without
+	 * materializing the operator's Jacobian. This holds on both lowerings of the matrix
+	 * multiply: the multiply and sum of its vector path (at most 1000 nodes) and the weighted
+	 * sum a wider layer is lowered to, whose reduced delta is the transposed weighted sum of
+	 * the upstream gradient with the other operand.
 	 *
 	 * <p>A scalar feature (a weight of size one) projects as an outer product. Written as
 	 * {@code matmul(weights, input)}, a {@code [rows, 1]} column input is indistinguishable from a
@@ -1063,7 +1164,28 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default Factor<PackedCollection> denseOperator(TraversalPolicy inputShape,
 												   PackedCollection weights,
 												   PackedCollection biases) {
-		TraversalPolicy weightShape = weights.getShape();
+		return denseOperator(inputShape, weights.getShape(), p(weights), biases);
+	}
+
+	/**
+	 * Builds the forward operator of a dense layer whose weight matrix is the value of a
+	 * producer rather than a stored collection: {@code weights @ input + bias}, with the
+	 * same shapes, flattening and bias handling as
+	 * {@link #denseOperator(TraversalPolicy, PackedCollection, PackedCollection)}. The
+	 * matrix may be computed when the operator runs, for example gathered from a stacked
+	 * tensor by an index the same forward pass chose.
+	 *
+	 * @param inputShape  the expected input shape, whose last dimension is the input size
+	 * @param weightShape the shape of the weight matrix, {@code [nodes, size]}
+	 * @param weights     the producer of the weight matrix
+	 * @param biases      the bias vector of shape {@code [nodes]}, or {@code null} for no bias
+	 * @return the dense operator
+	 * @throws IllegalArgumentException if the weight matrix is not 2-D or the size does not match the input
+	 */
+	default Factor<PackedCollection> denseOperator(TraversalPolicy inputShape,
+												   TraversalPolicy weightShape,
+												   Producer<PackedCollection> weights,
+												   PackedCollection biases) {
 		if (weightShape.getDimensions() != 2) {
 			throw new IllegalArgumentException();
 		}
@@ -1086,8 +1208,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			// A size-one feature projects as the outer product input @ weightsᵀ (see javadoc).
 			// The weight is a [nodes, 1] column, so reshaping it to [1, nodes] is its transpose.
 			CollectionProducer result = size == 1
-					? matmul(reshape(shape(rows, 1), input), reshape(shape(1, nodes), p(weights)))
-					: matmul(p(weights), reshape(flat, input));
+					? matmul(reshape(shape(rows, 1), input), reshape(shape(1, nodes), weights))
+					: matmul(weights, reshape(flat, input));
 			if (biases != null) {
 				// The bias is viewed as one [nodes] item, so it repeats whole whatever traversal it carries.
 				result = result.add(repeat(rows, reshape(shape(nodes), p(biases))).reshape(result.getShape()));

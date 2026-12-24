@@ -220,6 +220,13 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 }
 ```
 
+**Failure reporting in `iterate()`:** every genome is evaluated, even after one fails, and each is
+disabled as it finishes. If any evaluation failed, `iterate()` then throws a
+`PopulationEvaluationException` carrying `getFailedCount()`, `getEvaluatedCount()` and the first
+failure as its cause, and the population is left unsorted. An `Error` (such as `OutOfMemoryError`)
+cancels the remaining evaluations and is rethrown as-is; an interrupt while waiting cancels them
+and throws `CancellationException` with the interrupt flag restored.
+
 ### ModelOptimizer
 
 ```java

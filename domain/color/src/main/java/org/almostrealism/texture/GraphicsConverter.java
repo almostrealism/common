@@ -177,7 +177,8 @@ public class GraphicsConverter {
 	 *
 	 * <p>The array begins with the width encoded as 4 big-endian bytes (indices 0–3) and the
 	 * height as 4 big-endian bytes (indices 4–7). Each subsequent byte encodes one pixel with
-	 * 2 bits per channel (R, G, B) packed into 6 bits.</p>
+	 * 2 bits per channel (R, G, B) packed into 6 bits as {@code 00rrggbb}, where each field
+	 * holds the two most significant bits of the corresponding 8-bit channel.</p>
 	 *
 	 * @param im the rendered image to extract pixels from
 	 * @return an array of length {@code 8 + width * height} with header and pixel data
@@ -204,15 +205,11 @@ public class GraphicsConverter {
 		for(int j = 0; j < h; j++) {
 			for(int i = 0; i < w; i++) {
 				int c = bim.getRGB(i, j);
-				int r = (c >> 16) & 255;
-				int g = (c >> 8) & 255;
-				int b = c & 255;
-				
-				r = r / 4;
-				g = g / 4;
-				b = b / 4;
-				
-				c = (r << 4) + (g << 2) + b;
+				int r = ((c >> 16) & 255) >> 6;
+				int g = ((c >> 8) & 255) >> 6;
+				int b = (c & 255) >> 6;
+
+				c = (r << 4) | (g << 2) | b;
 				
 				rgb[index++] = (byte) c;
 			}
@@ -542,7 +539,7 @@ public class GraphicsConverter {
 			}
 
 			if (notify != null) {
-				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(j + 1, image[0].length, data, 0, image.length));
+				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(image.length, j + 1, data, 0, image.length));
 				notify.get().evaluate(img);
 			}
 		}
@@ -592,7 +589,7 @@ public class GraphicsConverter {
 			}
 
 			if (notify != null) {
-				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(j + 1, image[0].length, data, 0, image.length));
+				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(image.length, j + 1, data, 0, image.length));
 				notify.get().evaluate(img);
 			}
 		}

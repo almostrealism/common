@@ -12,6 +12,7 @@ import hashlib
 import time
 from urllib.parse import quote
 
+import channel_tools
 import server
 from server import mcp
 
@@ -73,6 +74,7 @@ def send_message(
     job_id: str = "",
     activity: str = "",
     message_id: str = "",
+    channel: str = "",
 ) -> dict:
     """Send a message for archival, notification, and delivery to peers.
 
@@ -129,11 +131,22 @@ def send_message(
             correction-session agents do not need to pass it explicitly.
         message_id: Identity of this message, used to recognise a retry.
             Defaults to a digest of the sender, activity and text.
+        channel: A FlowTree memory channel (not a Slack channel) of your
+            workspace to post to instead of your workstream. Every
+            workstream subscribed to the channel receives the message in
+            its own conversation; the sender's workstream is recorded as
+            its origin. An unknown, well-formed name creates the channel
+            (``channel_created`` in the answer catches a typo); an archived
+            channel refuses the message. Sends are rate-limited per
+            workstream; a limited send answers ``ok=false`` with
+            ``retry_after_seconds``.
+            Defaults to empty (post to the workstream).
 
     Returns:
         Dictionary with ok=true on success or ok=false with error details.
         A recognised retry carries ``duplicate=true`` and the ``seq`` of
-        the message it repeated.
+        the message it repeated. A channel post also reports ``fanout``,
+        the number of subscribing workstreams it was delivered to.
     """
     server._require_scope("write")
 
@@ -220,6 +233,10 @@ def send_message(
                 " carries no workstream binding)",
             ],
         }
+
+    if channel:
+        return _send_channel_message(text, channel, effective_ws, effective_job,
+                                     effective_activity, message_id)
 
     if not effective_job and not workstream_id and not job_id:
         # The caller asked for automatic job-thread routing (passed
@@ -343,6 +360,49 @@ def send_message(
     return server._controller_post(path, body)
 
 
+def _send_channel_message(text: str, channel: str, workstream_id: str, job_id: str,
+                          activity: str, message_id: str) -> dict:
+    """Post ``send_message`` text to a FlowTree memory channel.
+
+    The channel's workspace is the sender's own (see
+    :func:`channel_tools.resolve_workspace`); the sending workstream and job
+    travel with the message as its origin so the controller can exclude the
+    sender from the fan-out. The write is first recorded with the channel
+    registry, exactly as ``memory_store`` does, so the first message to an
+    unknown, well-formed channel creates it (``channel_created`` in the
+    answer) and an archived channel is refused before anything is sent.
+    """
+    workspace, name, err = channel_tools.resolve_channel(channel, workstream_id)
+    if err:
+        return err
+    err = (server._check_length(activity, "activity", server.MAX_SHORT_STRING_LEN)
+           or server._check_length(text, "text", server.MAX_CONTENT_LEN))
+    if err:
+        return err
+    server._require_workstream_in_scope(workstream_id)
+    server._audit("send_message", workstream_id=workstream_id, job_id=job_id,
+                  channel=name, activity=activity, text=text[:80])
+    registry, err = channel_tools.require_writable_channel(
+        "message", "messages", workspace, name, workstream_id)
+    if err:
+        return err
+    sender = _sender_identity(job_id)
+    body: dict = {
+        "text": text,
+        "sender": sender,
+        "messageId": message_id or _derived_message_id(sender, activity, text),
+        "workstreamId": workstream_id,
+    }
+    if job_id:
+        body["jobId"] = job_id
+    if activity:
+        body["activity"] = activity
+    result = channel_tools.post_channel_message(workspace, name, body)
+    if isinstance(result, dict):
+        result["channel_created"] = bool(registry.get("created"))
+    return result
+
+
 # The fixed set of block categories, mirroring io.flowtree.jobs.BlockReport.
 BLOCK_CATEGORIES = (
     "guardrail",
@@ -359,6 +419,10 @@ def job_report_blocked(
     detail: str = "",
     job_id: str = "",
     workstream_id: str = "",
+    rerun_required_labels: str = "",
+    owner_action: bool = False,
+    gate: str = "",
+    paths: list[str] | None = None,
 ) -> dict:
     """Report that this job cannot proceed, ending it with a structured BLOCKED status.
 
@@ -371,6 +435,32 @@ def job_report_blocked(
     permission denials actually recorded in the session; a claim it cannot
     corroborate is kept but marked unverified. Report a block only when it is
     real — it is not an escape hatch from difficult but doable work.
+
+    When the missing resource exists on another kind of Node (a GPU, a macOS
+    toolchain, a library only some hosts carry), name that Node's labels in
+    ``rerun_required_labels``. Once this job ends ``BLOCKED`` the controller
+    submits the job's original request again as a new job that runs only on
+    Nodes with exactly those labels, keeping its prompt and per-job settings,
+    and posts the new job's id to the workstream. Push anything worth keeping
+    before you exit: the new job starts from the branch. The re-run passes
+    every submit-time check again, never inherits an operator grant, and
+    happens at most once: a job that is itself a re-run cannot ask for another.
+    Only the job your token is bound to can be re-run this way, and never an
+    automated review or fix pass on a pull request, whose next dispatch the
+    per-PR remediation guard decides. Name labels a
+    Node is known to carry, such as ``platform:macos``: a re-run whose labels
+    no connected Node carries waits until one connects.
+
+    When only the repository owner can clear the block — a protected-file or
+    test-integrity gate that needs an owner override, a path the job harness
+    will not stage, a build file agents may not edit — say so in the structured
+    fields: ``owner_action=True``, the failing ``gate`` (the CI job name, such
+    as ``test-integrity-check``) and the repository ``paths`` the verdict
+    concerns. On an automated review or fix pass the controller then holds that
+    gate's remediation on the pull request: later commits do not dispatch
+    another agent to rediscover the same verdict unless they change one of
+    those paths or the owner acts, and the pull request is labelled as waiting
+    on the owner. Nothing you report here clears the gate; only the owner can.
 
     Args:
         category: Why the job is blocked. One of: ``guardrail`` (a guardrail or
@@ -386,10 +476,31 @@ def job_report_blocked(
             job bound to the in-flight request's token.
         workstream_id: The owning workstream. Defaults to empty, resolving from
             the token like ``job_id``.
+        rerun_required_labels: Node labels the work should continue on, as
+            comma-separated ``key:value`` pairs (``platform:macos``) or a JSON
+            object. Only accepted with ``category="missing_resource"``.
+            Defaults to empty: the job ends ``BLOCKED`` and nothing is re-run.
+        owner_action: Whether only the repository owner can clear the block.
+            Requires ``gate`` and ``paths``; not accepted with
+            ``category="already_done"``. Defaults to false: the report carries
+            no owner-action verdict and behaves exactly as before.
+        gate: The CI gate (job name) the owner must clear, exactly as the CI
+            failure list in your prompt names it, such as
+            ``test-integrity-check``; the controller matches it against the
+            gates a later run reports failing. Only accepted with
+            ``owner_action``.
+        paths: The repository-relative files or directories the verdict
+            concerns (the protected files changed, the path that cannot be
+            staged). A later commit touching one of them lets the controller
+            dispatch the gate's remediation again. Only accepted with
+            ``owner_action``.
 
     Returns:
-        dict with ok=True on success, or ok=False with error details (including
-        an unknown category or a context with no resolvable job).
+        dict with ok=True on success (with ``rerunRequested`` and the labels
+        when a re-run was requested), or ok=False with error details (an
+        unknown category, a context with no resolvable job, or a re-run the
+        controller cannot promise, in which case nothing was recorded and the
+        block can be reported again without ``rerun_required_labels``).
     """
     server._require_scope("write")
 
@@ -400,17 +511,39 @@ def job_report_blocked(
             "next_steps": [f"Use one of: {', '.join(BLOCK_CATEGORIES)}"],
         }
 
+    rerun_labels = {}
+    if rerun_required_labels.strip():
+        if category != "missing_resource":
+            return {
+                "ok": False,
+                "error": ("rerun_required_labels is only accepted with category"
+                          f" 'missing_resource', not {category!r}"),
+                "next_steps": ["Report the block without rerun_required_labels"],
+            }
+        rerun_labels = server._parse_required_labels(rerun_required_labels)
+        if not rerun_labels:
+            return {
+                "ok": False,
+                "error": ("rerun_required_labels names no labels: use key:value"
+                          f" pairs such as platform:macos, got {rerun_required_labels!r}"),
+            }
+
+    verdict = _owner_action_verdict(category, owner_action, gate, paths)
+    if "error" in verdict:
+        return {"ok": False, **verdict}
+
     per_req_ws, per_req_job, _label, _reason = (
         server._decode_current_request_token_full())
     effective_ws = (workstream_id or per_req_ws
                     or server._request_workstream_id.get(None)
                     or getattr(server._thread_local, "workstream_id", None) or "")
-    effective_job = (job_id or per_req_job
-                     or server._request_job_id.get(None)
-                     or getattr(server._thread_local, "job_id", None) or "")
+    token_job = (per_req_job or server._request_job_id.get(None)
+                 or getattr(server._thread_local, "job_id", None) or "")
+    effective_job = job_id or token_job
 
     server._audit("job_report_blocked", workstream_id=effective_ws,
-                  job_id=effective_job, category=category, detail=detail[:200])
+                  job_id=effective_job, category=category, detail=detail[:200],
+                  rerun_required_labels=rerun_labels)
 
     if not effective_ws or not effective_job:
         return {
@@ -421,6 +554,13 @@ def job_report_blocked(
                 " whose token resolves to a job",
             ],
         }
+    if rerun_labels and token_job and effective_job != token_job:
+        return {
+            "ok": False,
+            "error": ("rerun_required_labels can only be named for the job your"
+                      f" token is bound to ({token_job}), not {effective_job}"),
+            "next_steps": ["Report the block without rerun_required_labels"],
+        }
 
     err = server._check_length(detail, "detail", server.MAX_CONTENT_LEN)
     if err:
@@ -429,7 +569,42 @@ def job_report_blocked(
 
     path = (f"/api/workstreams/{quote(effective_ws, safe='')}"
             f"/jobs/{quote(effective_job, safe='')}/blocked")
-    return server._controller_post(path, {"category": category, "detail": detail})
+    body = {"category": category, "detail": detail}
+    if rerun_labels:
+        body["rerunRequiredLabels"] = rerun_labels
+    body.update(verdict)
+    return server._controller_post(path, body)
+
+
+def _owner_action_verdict(category: str, owner_action: bool, gate: str,
+                          paths: list[str] | None) -> dict:
+    """Validate the structured owner-action fields of a block report.
+
+    Args:
+        category: The block category.
+        owner_action: Whether only the repository owner can clear the block.
+        gate: The CI gate the owner must clear.
+        paths: The repository paths the verdict concerns.
+
+    Returns:
+        The request fields to add (``ownerAction``, ``gate``, ``paths``), an
+        empty dict when no verdict was given, or a dict with ``error`` and
+        ``next_steps`` when the fields are inconsistent.
+    """
+    gate = (gate or "").strip()
+    named = [p.strip() for p in (paths or []) if isinstance(p, str) and p.strip()]
+    if not owner_action:
+        if gate or named:
+            return {"error": "gate and paths are only accepted with owner_action=True",
+                    "next_steps": ["Set owner_action=True, or report without gate and paths"]}
+        return {}
+    if category == "already_done":
+        return {"error": "owner_action is not accepted with category 'already_done'",
+                "next_steps": ["Report already_done without owner_action"]}
+    if not gate or not named:
+        return {"error": "owner_action=True needs the gate and at least one path",
+                "next_steps": ["Name the CI gate and the paths the verdict concerns"]}
+    return {"ownerAction": True, "gate": gate, "paths": named}
 
 
 def _derived_message_id(sender: str, activity: str, text: str) -> str:
@@ -571,6 +746,7 @@ def await_message(
     since: int = -1,
     timeout_seconds: int = DEFAULT_AWAIT_SECONDS,
     include_own: bool = False,
+    channel: str = "",
 ) -> dict:
     """Wait for a message from another agent working this workstream.
 
@@ -624,6 +800,11 @@ def await_message(
             the response says so.
         include_own: When true, messages you sent are returned as well.
             Defaults to false, so you do not hear your own echo.
+        channel: A FlowTree memory channel (not a Slack channel) of your
+            workspace to wait on instead of the workstream's conversation.
+            Channel messages also reach every subscribing workstream's own
+            conversation, so this is only needed to read a channel you do
+            not subscribe to. Defaults to empty.
 
     Returns:
         Dictionary with ``ok``, ``messages`` (oldest first, each with
@@ -640,10 +821,12 @@ def await_message(
     clamped = int(timeout_seconds) > MAX_AWAIT_SECONDS
     exclude = "" if include_own else _sender_identity(effective_job)
 
-    server._audit("await_message", workstream_id=effective_ws,
-                  job_id=effective_job, since=since, timeout_seconds=budget)
+    base, err = _mailbox_path(effective_ws, channel)
+    if err:
+        return err
+    server._audit("await_message", workstream_id=effective_ws, job_id=effective_job,
+                  channel=channel, since=since, timeout_seconds=budget)
 
-    base = f"/api/workstreams/{quote(effective_ws, safe='')}/mailbox"
     if exclude:
         base += f"?exclude={quote(exclude, safe='')}&"
     else:
@@ -704,6 +887,7 @@ def mailbox_peek(
     workstream_id: str = "",
     since: int = -1,
     limit: int = DEFAULT_PEEK_LIMIT,
+    channel: str = "",
 ) -> dict:
     """Show a workstream's conversation without waiting and without taking part in it.
 
@@ -728,6 +912,9 @@ def mailbox_peek(
             ``seq`` shows the first ``limit`` messages after it.
         limit: Most messages to return. Defaults to ``DEFAULT_PEEK_LIMIT``
             (20) and is capped at ``MAX_PEEK_LIMIT`` (200).
+        channel: A FlowTree memory channel (not a Slack channel) of your
+            workspace to show instead of the workstream's conversation.
+            Defaults to empty.
 
     Returns:
         Dictionary with ``ok``, ``messages`` (oldest first, each with
@@ -753,10 +940,12 @@ def mailbox_peek(
         return unresolved
 
     count = min(max(int(limit), 1), MAX_PEEK_LIMIT)
-    server._audit("mailbox_peek", workstream_id=effective_ws,
-                  job_id=effective_job, since=since, limit=count)
+    mailbox, err = _mailbox_path(effective_ws, channel)
+    if err:
+        return err
+    server._audit("mailbox_peek", workstream_id=effective_ws, job_id=effective_job,
+                  channel=channel, since=since, limit=count)
 
-    mailbox = f"/api/workstreams/{quote(effective_ws, safe='')}/mailbox"
     if int(since) < 0:
         # One more than is shown: older messages are held back exactly when
         # the controller still retains that extra one.
@@ -783,6 +972,26 @@ def mailbox_peek(
         "latest_seq": result["head"],
         "truncated": truncated,
     }
+
+
+def _mailbox_path(workstream_id: str, channel: str) -> tuple:
+    """The controller path of the conversation a reader asked for.
+
+    Args:
+        workstream_id: The resolved workstream of the reader.
+        channel: A FlowTree memory channel name, or empty for the
+            workstream's own conversation.
+
+    Returns:
+        ``(path, error_dict_or_None)``. A channel is looked up in the
+        reader's own workspace.
+    """
+    if not channel:
+        return f"/api/workstreams/{quote(workstream_id, safe='')}/mailbox", None
+    workspace, name, err = channel_tools.resolve_channel(channel, workstream_id)
+    if err:
+        return "", err
+    return channel_tools.channel_path(workspace, name, "mailbox"), None
 
 
 def _mailbox_read(path: str) -> dict:

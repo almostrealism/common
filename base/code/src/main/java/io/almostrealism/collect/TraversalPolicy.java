@@ -582,23 +582,28 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	 * Returns a copy of this policy with the traversal rate for one axis multiplied by the
 	 * given numerator and denominator.
 	 *
-	 * @param axis        the dimension axis to modify
+	 * <p>{@code axis} is an output axis, like the axis of {@link #replaceDimension(int, long)}.
+	 * Rates belong to input axes, so the rate is applied to the input axis that this output
+	 * axis reads; for a permuted policy that is a different axis number.</p>
+	 *
+	 * @param axis        the output dimension axis to modify
 	 * @param numerator   the additional rate numerator to multiply in
 	 * @param denominator the additional rate denominator to multiply in
 	 * @return a new policy with the updated rate
 	 * @throws IllegalArgumentException if the axis is out of bounds
 	 */
 	public TraversalPolicy withRate(int axis, int numerator, long denominator) {
-		if (axis >= dims.length) {
+		if (axis < 0 || axis >= dims.length) {
 			throw new IllegalArgumentException();
 		}
 
+		int inputAxis = dimsOrder[axis];
 		long newNumerator[] = new long[dims.length];
 		long newDenominator[] = new long[dims.length];
 
 		for (int i = 0; i < dims.length; i++) {
-			newNumerator[i] = (i == axis ? numerator : 1) * rateNumeratorLong(i);
-			newDenominator[i] = (i == axis ? denominator : 1) * rateDenominatorLong(i);
+			newNumerator[i] = (i == inputAxis ? numerator : 1) * rateNumeratorLong(i);
+			newDenominator[i] = (i == inputAxis ? denominator : 1) * rateDenominatorLong(i);
 		}
 
 		return new TraversalPolicy(
@@ -611,7 +616,7 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	 * Returns a copy of this policy with the traversal rates set so that the input dimensions
 	 * match the given sizes.
 	 *
-	 * @param dims the desired input dimension sizes
+	 * @param dims the desired input length read by each output axis, in output axis order
 	 * @return a new policy with rates adjusted for the given input dimensions
 	 * @throws IllegalArgumentException if the length of {@code dims} does not match the number of dimensions
 	 */
@@ -713,6 +718,45 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 				order, true, false, newDims, null, newNum, newDen, fixed);
 		p.traversalAxis = traversalAxis;
 		return p;
+	}
+
+	/**
+	 * Returns the shape of a collection of this shape joined with a collection of {@code other} along
+	 * {@code axis}: this policy with the length of {@code other} on that axis added to its own, and
+	 * otherwise unchanged. The two must have the same number of dimensions and the same length on every
+	 * other axis; which of them comes first along the axis does not affect the shape. Unlike
+	 * {@link #append(TraversalPolicy)}, which places the dimensions of another shape after these, this
+	 * keeps the number of dimensions and lengthens one of them.
+	 *
+	 * <p>The message of a rejection describes the two shapes only; a caller that joins them on behalf
+	 * of an operation attributes the rejection to it with
+	 * {@link io.almostrealism.error.Try#forOperation Try.forOperation}.</p>
+	 *
+	 * @param axis  the axis along which the two are joined
+	 * @param other the shape of the collection joined to one of this shape
+	 * @return the shape of the joined collection
+	 * @throws IllegalArgumentException if {@code axis} is not an axis of this shape, or {@code other}
+	 *                                  has another number of dimensions or differs on another axis
+	 */
+	public TraversalPolicy concat(int axis, TraversalPolicy other) {
+		if (axis < 0 || axis >= getDimensions()) {
+			throw new IllegalArgumentException("axis " + axis
+					+ " is out of range for the " + getDimensions() + "-dimensional shape " + this);
+		}
+
+		if (other.getDimensions() != getDimensions()) {
+			throw new IllegalArgumentException("cannot join " + other + " to " + this
+					+ ", which has another number of dimensions");
+		}
+
+		for (int differing : differingAxes(other)) {
+			if (differing != axis) {
+				throw new IllegalArgumentException("cannot join " + other + " to " + this
+						+ " along axis " + axis + "; they differ on axis " + differing);
+			}
+		}
+
+		return replaceDimension(axis, lengthLong(axis) + other.lengthLong(axis));
 	}
 
 	/**

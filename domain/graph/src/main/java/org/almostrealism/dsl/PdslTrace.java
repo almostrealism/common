@@ -18,12 +18,14 @@ package org.almostrealism.dsl;
 
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Tree;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.WeightGroup;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
@@ -391,7 +393,7 @@ public class PdslTrace {
 
 	/**
 	 * Renders one top-level definition as a parse item whose children are every child node of the
-	 * definition, in {@link PdslNode#getChildNodes()} order. A parameter takes the id
+	 * definition, in {@link PdslNode#getChildren()} order. A parameter takes the id
 	 * {@code <def>/param/<name>} and the {@code i}th body statement {@code <def>/<i>}; any other child
 	 * — a config entry, a data or state derivation, a layer's return shape — takes
 	 * {@code <def>/expr/<n>}, numbered in order among those children.
@@ -409,7 +411,7 @@ public class PdslTrace {
 		}
 		List<Object> children = new ArrayList<>();
 		int other = 0;
-		for (PdslNode child : def.getChildNodes()) {
+		for (PdslNode child : def.getChildren()) {
 			String childId = namedIds.get(child);
 			if (childId == null) childId = id + "/expr/" + other++;
 			children.add(parseNodeItem(child, childId));
@@ -422,7 +424,7 @@ public class PdslTrace {
 	private Map<String, Object> parseNodeItem(PdslNode node, String id) {
 		Map<String, Object> item = parseItemShell(node, id, node.getDisplayLabel());
 		List<Object> children = new ArrayList<>();
-		List<PdslNode> childNodes = node.getChildNodes();
+		List<PdslNode> childNodes = node.getChildren();
 		for (int i = 0; i < childNodes.size(); i++) {
 			children.add(parseNodeItem(childNodes.get(i), id + "/" + i));
 		}
@@ -652,8 +654,19 @@ public class PdslTrace {
 	 * once per iteration). The record then describes the statement as a whole: its input shape is
 	 * that of the first block it appended, its output shape that of the last, and the last block is
 	 * the representative {@link #getBlock() block}.</p>
+	 *
+	 * <p>A block record <em>is a</em> {@link Tree} of block records: each record owns the ordered
+	 * list of records built within its statement ({@link #getChildren()}, the
+	 * {@link io.almostrealism.relation.Parent} contract) — the sub-blocks of a {@code product}, the
+	 * body of a called {@code layer} — so the tree operations of {@code base/relation} apply to a
+	 * build directly: {@link Tree#children()} streams every record of a statement's build in the
+	 * order it was built, {@link Tree#countNodes()} counts them and {@link Tree#treeDepth()} measures
+	 * how deeply calls nest. This mirrors the parse tree, {@link PdslNode}, which is a
+	 * {@code Tree<PdslNode>} for the same reason. Edges run from a record to its children, so
+	 * {@link #neighbors(BlockRecord)} of a record is its child list. The {@link #getBuilt() built}
+	 * stage of a trace is a list of root records, so a whole trace is a forest of these trees.</p>
 	 */
-	public static final class BlockRecord {
+	public static final class BlockRecord implements Tree<BlockRecord> {
 		/** The statement node that produced this block. */
 		private final PdslNode.Statement node;
 		/** The representative block, or {@code null} when the statement added none (e.g. a plain {@code let}). */
@@ -698,8 +711,26 @@ public class PdslTrace {
 		/** Returns the weight/parameter shapes resolved for the statement. */
 		public List<TraversalPolicy> getWeightShapes() { return weightShapes; }
 
-		/** Returns the nested child records. */
+		/**
+		 * Returns the nested child records, in the order they were built. This is the
+		 * {@link io.almostrealism.relation.Parent#getChildren()} member of the {@link Tree}
+		 * contract, narrowed covariantly to an ordered {@link List}.
+		 */
+		@Override
 		public List<BlockRecord> getChildren() { return children; }
+
+		/**
+		 * Returns the children of {@code record}: tree edges are directed from a record to the
+		 * records built within it, which is the meaning the {@link io.almostrealism.relation.Graph}
+		 * contract gives a tree's neighbors.
+		 *
+		 * @param record the record whose neighbors to return
+		 * @return the record's child records
+		 */
+		@Override
+		public Collection<BlockRecord> neighbors(BlockRecord record) {
+			return record.getChildren();
+		}
 
 		/** Returns a human-readable label: the called function for an expression, else the statement kind. */
 		public String getLabel() {

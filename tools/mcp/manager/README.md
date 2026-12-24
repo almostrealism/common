@@ -55,7 +55,7 @@ is a thin orchestration facade that:
 | `workspace_get_config` | read | Read a workspace's non-credential config (name, slackTeamId, default channel, defaultPhaseConfig, phaseConfigs); never returns credentials |
 | `send_message` | write | Send a Slack message |
 | `mailbox_peek` | read | Show a workstream's conversation without waiting or consuming it |
-| `throughput_window` | read | Retrospective over a time window (`preset` of `1h`/`3h`/`6h`/`24h`/`7d`, or an ISO-8601 `start`/`end` pair): jobs by outcome, spend by runner/model/kind, agentic turns, agent wall-clock and per-node busy time, and token totals with a `coverage` label; a workspace-scoped token must name a `workstream_id` |
+| `throughput_window` | read | Retrospective over a time window (`preset` of `1h`/`3h`/`6h`/`24h`/`7d`, or an ISO-8601 `start`/`end` pair): jobs by outcome, spend by runner/model/kind, agentic turns, agent wall-clock and per-node busy time, token totals with a `coverage` label, `queueWait` (accepted-to-started waits: count, median, p90, max, still-waiting and lost jobs with the longest-waiting ids) and `syndication` (outcomes and summary cost per workspace, with cost coverage); a workspace-scoped token must name a `workstream_id` |
 | `job_report_blocked` | write | Report that the current job cannot proceed; ends it `BLOCKED` |
 
 ### Reporting a block
@@ -93,12 +93,31 @@ and **not** a PR per change. Registering one for a single-sentence or
 single-file change, a documentation tweak, or to record the owner's decisions
 about work that already has a workstream is **not permitted**: when the owner
 weighs in on active work, that is a task on the existing workstream for that
-work, not a reason to register a new one. `workstream_register` enforces this
-mechanically — it requires a `justification` (the project, why no existing
-workstream on the repo is its home, and the expected span of the work) and
-refuses, naming the workstream that already owns the plan, when a non-archived
-workstream on the same repository already targets the planning document the new
-branch would edit.
+work, not a reason to register a new one.
+
+The controller enforces this through its registration gate. ar-manager stamps
+every registration it forwards with the verified identity of the caller, so no
+caller can avoid the gate. That covers `workstream_register`,
+`project_create_branch` and `workstream_submit_task` with
+`create_workstream_if_missing`; the last of these can no longer create a
+workstream at all. The gate:
+
+- **Records every call permanently.** The record holds the `justification`
+  verbatim, the caller, the time, the branch and repository, and the outcome.
+  It is append-only and kept in the controller's data directory. Every call is
+  also posted to the owner's notification channel.
+- **Caps open workstreams.** A workspace with 20 open (non-archived) workstreams
+  refuses every registration. Nothing a caller passes lifts the cap.
+- **Refuses duplicate work.** It refuses work that already has a home, naming
+  the existing workstream and pointing to
+  `workstream_update_config(default_branch=...)`.
+- **Never accepts a first call.** The first call is refused with a token. Only
+  a second call that returns the token, together with `checked_workstreams`
+  explaining why each listed workstream is not the home, proceeds.
+
+The owner's override, verdicts and the split audit are controller routes under
+`/api/workstream-registrations`; no ar-manager tool reaches them. See
+`RegistrationGate` and `RegistrationEndpoints` in `flowtree/runtime`.
 
 Work an operator starts on purpose — as opposed to the merge-triggered
 `plan-next-task` automation that maintains a fixed number of active project
@@ -136,15 +155,87 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 
 ### Tier 3: GitHub
 
+#### The GitHub credential and the permissions each read needs
+
+ar-manager holds no GitHub token. Every request goes through the controller's
+`/api/github/proxy`, which authenticates with the token configured for the
+repository's org (`githubOrgs` in the controller's `workstreams.yaml`,
+`GitHubProxyHandler`). Every repository of one org is read with the same
+token, a fine-grained personal access token. On a public repository GitHub
+answers most reads whatever that token grants, so a missing read permission
+shows only on a private repository: there the endpoint answers HTTP 403
+"Resource not accessible by personal access token".
+
+**Settled: check runs cannot be read on a private repository with this token,
+and nothing about the token can change that.** A fine-grained personal access
+token has no "Checks" permission: the
+[list of its permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+has no such entry, and
+[List check runs for a Git reference](https://docs.github.com/en/rest/checks/runs)
+works only with GitHub App user and installation access tokens, or without
+any permission for public resources. So `GET …/commits/{ref}/check-runs`
+reads on a public repository and is refused on a private one. That refusal
+is expected; it is not reported as an error, and no one is to be asked to
+grant a "Checks" permission. On a private repository CI is judged from the
+head commit's workflow runs and their jobs ("Actions").
+
+These are the repository permissions the tools use, named exactly as GitHub
+names them:
+
+| Permission | Endpoints | Used by |
+|------------|-----------|---------|
+| Actions: Read-only | `GET …/actions/runs`, `GET …/actions/runs/{run_id}/jobs`, job logs, artifacts | `github_pr_check_status`, `merge_readiness`, the workflow-run tools |
+| Commit statuses: Read-only | `GET …/commits/{ref}/status` | `github_pr_check_status`, `github_pr_labels` (`merge_readiness`), only to see a required check posted as a commit status |
+| Contents: Read-only | `GET …/branches/{branch}` (the base branch's classic protection), `GET …/contents/{path}` | `merge_readiness`, `github_read_file` |
+| Metadata: Read-only | `GET …/rules/branches/{branch}` (the base branch's rulesets) | `merge_readiness` |
+| Pull requests: Read-only | `GET …/pulls…`, `GET …/issues/{number}/comments` | the PR read tools |
+| Pull requests: Read and write | `POST`/`PATCH …/pulls…`, `POST …/issues/{number}/comments` | `github_create_pr`, `github_update_pr`, `github_set_pr_state`, `github_pr_reply`, `github_pr_comment` |
+
+`github_permissions` holds this in one place: `REPOSITORY_PERMISSIONS` is
+every permission that exists for the token type, with the documentation URL
+it was taken from; `ENDPOINT_PERMISSIONS` maps each endpoint to one of them,
+and `permission()` refuses any other name, so the table cannot name a
+permission that does not exist; `UNAVAILABLE_ENDPOINTS` lists the endpoints
+no permission of the token type serves (the check runs).
+`test_github_permissions` fails if any remediation text names a permission
+outside the list, or if the check runs are ever mapped to a permission.
+
+A refused request says what it lacked (`github_permissions.permission_error`).
+When the endpoint needs a permission, the error carries `permission_error`,
+`endpoint`, `missing_permission`, `repository` and `documentation`: a setting
+the owner changes once on the org's token; retrying does not help. When the
+endpoint is one the token type cannot use, it carries
+`unavailable_to_credential` instead and says that no token setting can change
+it.
+
+`github_pr_check_status` and `merge_readiness` read the head's CI through
+`github_check_status.read_head`. When the check runs are unavailable, the
+head's workflow runs and the jobs of each decide, `ci_source` says which
+signal was used (`check_runs`, `workflow_jobs`, `workflow_runs`,
+`commit_status` or `none`) and `ci_source_note` says why. A pass is reported
+only when it was observed on the head commit: a run for an older commit is
+`stale`, a run or job still running is `pending`, a failed run or job is
+`failure`, and a skipped job that is a required check of the base branch
+(classic protection or a ruleset), a required check that never ran, a pass
+with no workflow run on the head commit, or a skipped job while the required
+checks cannot be read is `unconfirmed`. A commit status refused to the token
+is named only when a required check is not among the head's jobs, because
+only then could a commit status hold what is missing. A check-run listing
+that was read but came back incomplete or malformed never falls back. Merge
+readiness reports CI "could only be partly read" only when a request the
+token should be able to make failed, and then names every missing
+permission in the blocker.
+
 | Tool | Scope | Description |
 |------|-------|-------------|
 | `github_pr_find` | github | Find a PR by branch/number |
-| `github_pr_reviews` | github | Get review bodies on a PR (e.g. GitHub Copilot's per-round overview) |
-| `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too) |
+| `github_pr_reviews` | github | Get review bodies on a PR (e.g. GitHub Copilot's per-round overview); `offset`/`limit` paging and an `author` filter |
+| `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too, `full_history=true` with `offset`/`limit` to page through every comment) |
 | `github_pr_conversation` | github | Get the issue-style conversation comments on a PR |
 | `github_pr_reply` | github | Reply to a PR review thread |
-| `github_pr_check_status` | github | Get CI/check status for a PR head commit |
-| `github_pr_labels` | github | Read a PR's labels and draft status (read-only) |
+| `github_pr_comment` | github | Post a top-level comment on a PR's conversation (the write counterpart of `github_pr_conversation`), through `POST /repos/{owner}/{repo}/issues/{number}/comments`. The body is screened for private links and attribution credits before anything reaches GitHub, direct `org`/`repo` addressing passes the workspace scope gate, and a comment on an archived workstream's round is refused |
+| `github_pr_check_status` | github | Get CI/check status for a PR head commit, with the derived `merge_readiness` (draft, labels, head CI, unresolved threads, companion PRs) |
+| `github_pr_labels` | github | Read a PR's labels, draft status, merge state (merged, merged_at, base_branch) and derived `merge_readiness` by number (read-only). `draft` is `null` when GitHub did not report it as a boolean. `ready_to_merge` needs an open (`state` exactly `open`), non-draft PR with readable labels carrying a `ci:` stage from the labeller (none reads as `ci_in_progress`), fully readable passing CI on the head, GitHub mergeability computed, reported mergeable and neither conflicted, branch-protection blocked nor `unstable`, and no unresolved thread or blocking stage on it or a companion PR; every page of check runs is read (a listing short of its reported total, a null or negative `total_count`, a run with no readable status or conclusion, or an unreadable workflow-runs answer, is incomplete) and only the newest attempt of each check counts, an incomplete review-thread answer reads as unreadable, and a dependent repository the caller's scope leaves unread, or a `dependentRepos` that is not a list of strings, blocks (`merge_readiness.py`) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
 | `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
@@ -172,8 +263,82 @@ once a review thread is marked resolved its comment vanishes from the
 back) — but a review body has no resolved state, so `github_pr_reviews`
 always has the full history.
 
-The write tools that carry prose — `github_create_pr`, `github_update_pr` and
-`github_pr_reply` — refuse a title, body or comment that carries a private link
+Review threads are handled in `review_threads.py`. Each comment returned by
+`github_pr_review_comments` carries `in_reply_to_id`: the comment it replies
+to, or `null` on a thread's root, and `thread_root_id`: the id of its thread's
+root, the id to pass to `github_pr_reply`. Each root comment also carries its thread's
+state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
+`thread_answered` is `true` only when the thread has a reply after its root
+and its latest comment ends with the agent reply marker
+(`review_threads.AGENT_REPLY_MARKER`, a hidden HTML comment `github_pr_reply`
+appends to every reply), and `false` otherwise, so a single-comment thread is
+never answered. It is never decided by the login: agents post through the
+owner's account, so `agent_login` (the account the controller's GitHub token
+authenticates as) is also the login of the owner's own review comments. The
+same rule is implemented in `tools/ci/review_thread_state.py` and
+`io.flowtree.github.ReviewThread`, all three driven by
+`tools/ci/testdata/review-thread-cases.json`. By default a thread is read as its
+root plus its newest 50 comments, so a long thread never loses either, and the
+answer is the newest 50 comments plus their thread roots. `full_history=true`
+returns every comment of every thread instead, one page at a time: `offset` and
+`limit` (up to 200, default 100) over a stable order — thread by thread, the
+thread with the oldest root first, each thread's comments in order — with the
+middle of a long thread read by paging the thread's `comments` connection. Every
+answer carries `total` and `truncated`; a page also carries `next_offset`
+(`null` on the last page) and `complete` (`true` only when nothing was left
+out), and any answer that leaves comments out says how many (`omitted`, or
+`omitted_before`/`omitted_after`). The listing reads only each thread's root;
+only threads overlapping the page are paged in full, and one whose comment
+count changed between the two reads is named in `changed_threads` and leaves
+the page not `complete`. Each page reads the live listing, so it also carries
+`listing_version`, a digest of every thread's id, comment count and newest
+comment id in order (so a deletion and an addition in one thread still change it):
+when it differs between two pages the history changed in between, positions may
+have shifted, and the listing must be read again from offset 0. A history longer
+than one page is never `complete` on any page, so a caller that pages it passes
+the first page's `listing_version` back on every later page (`listing_version=`,
+comma-separated across companion repositories): the last page then reports
+`listing_complete: true` when it ends the listing, read no changed thread and
+was cut from the listing with that version, and a page whose listing has
+changed reports `listing_changed: true`. `github_pr_reviews` pages the same way with
+`offset`/`limit` (up to 100; `0` returns every review, as before; each page
+reports its `limit`), takes an optional `author` filter, and reports the same
+`listing_version` (a digest of the filtered review ids in order) and
+`listing_complete`. Across companion
+repositories, each `prs` entry carries its own `agent_login` (repositories in
+different orgs can use different tokens), and the top-level `agent_login` is
+present only when they agree. `github_pr_reply` always posts through
+GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, the body
+followed by the marker),
+so the answer is nested in the reviewer's thread. It follows a reply's
+`in_reply_to_id` chain to the thread root first, and reports an error if GitHub
+returns a comment outside that thread.
+
+On a workstream with dependent repositories, one branch can have a pull request
+in every repository: the primary one and a companion PR in each dependent
+repository. Called without `org`/`repo`, `github_pr_find`,
+`github_pr_review_comments`, `github_pr_reviews` and `github_pr_conversation`
+cover all of them (`companion_prs.py`). `github_pr_find` adds a `prs` list with
+the PR in every repository; when the primary lookup fails it still searches
+the companions and reports the failure as `error`. The three listing tools label each item with its
+`repo` and `pr_number`, report the total in `count` and give each repository's
+own count in `prs` (`0` for a repository without an open PR). A repository
+whose listing fails gets an `error` in `prs` instead of a count, and the others
+are still read. Their `pr_number` is optional; when it is left out, the
+branch's open PR is looked up. Passing `org`/`repo` reads that one repository
+only. For a workspace-scoped token, a dependent repository whose GitHub org a
+different workspace names (as a workstream's `repoUrl` or among its
+`dependentRepos`) is left out, because reading it would use that workspace's
+token. The check fails closed: a dependent repository is read only when the
+workspace map shows its org named by the workstream's own workspace alone, so
+it is also left out when the workstream's workspace does not resolve, when the
+workstream list has never been readable, or when a stale map shows no
+workspace naming the org. A dependent repository listed twice in different
+letter case is read once. A dependent repository that is not hosted on GitHub
+is skipped.
+
+The write tools that carry prose — `github_create_pr`, `github_update_pr`,
+`github_pr_reply` and `github_pr_comment` — refuse a title, body or comment that carries a private link
 (a claude.ai page link, a bare session id, or an attribution trailer) before the
 controller proxy is called. Detection (`private_link_detector.py`) normalises
 the text first (Unicode NFKC, zero-width removal, URL and HTML-entity decoding,
@@ -211,6 +376,53 @@ Pass `reformulated=true` to see the rewrite instead — the response then also
 carries the original for comparison plus a `notice` about the feature's state.
 See [Memory Text: Original vs Reformulated](#memory-text-original-vs-reformulated)
 for the full contract.
+
+### FlowTree memory channels
+
+A *channel* is a named place inside a workspace, with no repository and no
+branch. (It is a FlowTree memory channel, unrelated to Slack channels.) Any
+agent in the workspace can store memories in it and post messages to it, and
+a workstream can **subscribe** to channels, whose memories then join its own
+reads. The channel's workspace is always the caller's own: the workspace of a
+scoped token, or for an unscoped token the workspace of the named (or the
+token's) workstream. A scoped caller cannot name another workspace.
+
+| Tool / parameter | What it does |
+|------------------|--------------|
+| `channel_list` (memory-read) | The workspace's channels, each with description, creation, archived flag, memory count, latest write and subscriber count |
+| `channel_update` (write, operator only) | Set a channel's description or archived flag. An archived channel stays readable and refuses new memories and messages |
+| `memory_store(channel=...)` | Store in a channel instead of a branch. A memory has one destination, so `channel` with `repo_url`/`branch` is refused. A new well-formed name creates the channel; the response's `channel_created` catches a typo |
+| `memory_recall(channel=...)` | Search only that channel |
+| `memory_recall` / `workstream_context` / `consult` `include_subscriptions` (default true) | Union the subscribed channels into the read, leaving out what the reading workstream itself wrote. `workstream_context` interleaves channel memories by recency and gives them at most half of `limit`; loops are detected on the branch's own memories only |
+| `memory_namespaces(channel=...)` | Namespace counts of a channel |
+| `send_message(channel=...)` | Post to the channel instead of the workstream. Like `memory_store`, a new well-formed name creates the channel (`channel_created`) and an archived channel refuses the message. Every subscriber receives it in its own conversation; sends are rate-limited per workstream (`retry_after_seconds` on refusal) |
+| `await_message(channel=...)` / `mailbox_peek(channel=...)` | Read a channel's conversation directly |
+| `workstream_register` / `workstream_update_config` `subscribed_channels`, `syndication_channels` | Comma list or JSON array; empty leaves the list unchanged, `"[]"` clears it. A subscription entry ending in `+slack` also posts channel messages to the workstream's Slack channel |
+| `workspace_update_config` `syndication_daily_limit`, `syndication_enabled` | The workspace's daily cap on job summaries and its on/off switch |
+
+Every memory read through these tools carries `channel` (`null` for a branch
+memory); a channel memory also carries `origin_workstream_id` and the
+`origin_repo_url`/`origin_branch` of the workstream that wrote it. `memory_recall`
+sets `recall_truncated` when a subscription search ran out of candidates.
+
+**Consult tiers.** A channel note has no branch, so the branch rules do not
+apply: it is tier B inside the recency window and C outside it. A note
+written by a workstream on another repository is not checked against this
+repository's snapshot (its names are that repository's, not this one's).
+
+**Names.** `^[a-z0-9][a-z0-9-]{1,62}$` after trimming and lower-casing; the
+prefixes `ws-` and `job-` are reserved.
+
+**Syndication.** When a job on a workstream with `syndication_channels` ends
+(SUCCESS, FAILED, DEGRADED or BLOCKED), the controller calls `job_syndicate`
+with its own token (scope `syndicate`, which job tokens never carry; the tool
+also refuses any token bound to a workstream or job). One consult synthesis
+answers a fixed question about the job from its own record, memories and
+messages, the citation verifier drops unsupported sentences, and the summary
+is stored in namespace `syndication` of each channel, tagged `syndicated`,
+`status:<status>` and `prompt:<version>`, with a provenance footer. A channel
+that already holds the job's summary for the current prompt version is
+skipped; an answer of `NOTHING-TO-REPORT` stores nothing.
 
 ### Enforcement loops in `workstream_context`
 
@@ -298,8 +510,9 @@ so the caller can confirm it.
 |------|---------|------------------|---------------|-------------------|
 | `organizational_placement_enabled` | off | `enforceOrganizationalPlacement` | `organizationalPlacementEnabled` | Organizational placement review of new files. Forwarded only when `True`; an omitted or `False` flag leaves it off |
 | `object_oriented_review_enabled` | **on** | `objectOrientedReviewEnabled` | `objectOrientedReviewEnabled` | `ObjectOrientedDesignRule`: a single design-review session over the changed production classes a deterministic risk gate flags. Always forwarded, so `False` switches it off for a job. Takes effect only while `review_enabled` is also `True` |
+| `hpc_design_review_enabled` | **on** | `hpcDesignReviewEnabled` | `hpcDesignReviewEnabled` | `HpcDesignReviewRule`: an adversarial HPC design review of the changed classes a deterministic risk gate flags — a brainstorm session writes branch-specific hypotheses of how the diff could break the HPC design rules while looking compliant, and a fresh hunt session, given only those hypotheses, checks and fixes them. No session when nothing is flagged. Always forwarded, so `False` switches it off for a job. Takes effect only while `review_enabled` is also `True` |
 
-Both are job-level settings; there is no workstream or workspace default for them.
+All three are job-level settings; there is no workstream or workspace default for them.
 Organizational placement stays off unless a submission requests it. The
 object-oriented design review is on by default, and the risk gate keeps its cost
 low by spending a session only on classes whose design it flags; a submission can
@@ -449,6 +662,149 @@ PR") is excluded by the matcher. For the rare job that must open a pull request 
 `allow_pr_instruction=true` overrides the check — the same escape-hatch shape as
 `allow_commit_language`. The matcher lives in
 [`prompt_linting.py`](prompt_linting.py) beside the commit-language linter.
+
+## Collision guard
+
+Before it submits, `workstream_submit_task` looks at whether the target branch already
+has work in flight, and **refuses by default** when it does. Two jobs on the same
+branch produce overlapping commits and wasted runs; the guard puts the two signals a
+human reads off the pull request and the workstream in front of the caller at the
+moment of submitting. It blocks when either is true:
+
+- the workstream has an **active** job (`RUNNING` or `UNRESPONSIVE` — a worker holds
+  the branch) or a **pending** job, `SUBMITTED` or `LOST` (`LOST` is a label, not a
+  terminal status: the controller can still dispatch a lost job to a matching worker
+  or re-dispatch it on restart, so it can still take the branch);
+- the branch's open pull request carries an **agent-dispatched** CI label —
+  `ci: auto-review`, `ci: auto-fix` or `ci: implementing`, each meaning CI already sent
+  a coding agent to edit the branch. The other in-progress labels (`ci: validating`,
+  `ci: full tests`) mean CI machinery, not an agent, and do not block.
+
+The job reads need a resolved workstream and are skipped for a brand-new branch, but
+the PR-label read still runs from the submission's `repo_url` and `target_branch`, so
+the label guard cannot be bypassed by submitting to a branch no workstream was
+registered for yet. Both reads are best-effort: a transient controller or GitHub error
+contributes nothing rather than making submission impossible.
+
+A submission that names a `workstream_id` together with a `target_branch` other than
+that workstream's default branch is still checked out on `target_branch` by the
+controller. When another workstream owns that branch, its active and pending jobs
+are read too and block the submission the same way. The same holds for the
+workstream's default branch name in a `repo_url` that names a different repository:
+that is another repository's branch, so its owner is looked up there. An omitted
+`target_branch` counts as the workstream's default branch, as it does for the
+controller, so a bare `repo_url` naming another repository is checked the same way.
+Likewise the PR-label read uses
+the submission's `repo_url` when one is given, since the controller checks the job out
+in that repository, and falls back to the workstream's repository only when it is
+absent; a `repo_url` naming a repository other than the workstream's passes the same
+org and repository scope gates as a brand-new branch. In the workstream's own
+repository, a `target_branch` other than its default branch must still pass the
+repository and branch scope gate, because the workstream authorizes only its own branch
+and another workspace may own that one.
+
+The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
+from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
+tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
+alone is read only when it is in the caller's scope. When `target_branch` resolves
+through the fallback to a workstream that names no repository and `repo_url` is given,
+that `repo_url` must also pass the org and repository scope gates, because the controller
+checks the job out in it. Anything outside that scope is
+neither read nor described in a refusal, and the controller decides the submission.
+
+To run *after* the in-flight work, submit with `queue_on_branch=true`. The controller
+holds a queue per repository branch (`io.flowtree.api.BranchQueue`, persisted in its data
+directory, so it survives a restart): it accepts the job at once, answers `queued=true`
+with a `queueId` (not a job id), its `position` and `behindJobId`/`behindQueueId`, and
+starts it through the normal submit path when nothing is running, pending or queued
+ahead of it on that branch, in any workstream that commits there. Queued jobs start one
+at a time in submission order. When the job ahead fails, is blocked or is lost, the
+queued job is `HELD` and the workstream is told; `run_if_ahead_fails=true` chosen at
+submit time starts it anyway after a failed or blocked job (never after a lost one,
+which may still be dispatched). While the branch has a queue, a submission without
+`queue_on_branch` (a CI dispatch, for example) is ordered behind it instead of running
+beside it. A queued job is not pending: it is never reported as `LOST`.
+`workstream_get_status` lists `queued_jobs` (with `queued_jobs_warning` for held ones),
+`workstream_get_job` answers for a `queueId`, and the controller serves `GET /api/queue`.
+`workstream_withdraw_queued_job` drops a waiting entry and `workstream_release_held_job`
+lets a held one start; both are for the owner or an orchestrator only (refused to a
+coding agent's harness and to a workstream that is not dispatch-capable) and are
+recorded in the action log. `queue_on_branch` is refused when the controller does not
+serve `GET /api/queue`, so it never starts a job beside the in-flight work.
+
+`concurrent_on_branch=true` submits anyway, for a caller who has decided the new job
+should run beside the in-flight one (for example, work on disjoint files). It does not
+reorder or wait: the job starts now, and the controller never queues it. Unlike
+`sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a normal
+caller decision, not a capability escalation, so an in-flight agent may set it. The
+removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
+refused by name.
+
+### Submission preflight
+
+Before anything is sent to the controller, `workstream_submit_task` also refuses a job
+whose purpose is already void or whose instructions point at something that does not
+exist. Each refusal carries a machine-readable `refusal` code:
+
+- `unknown-id` / `unverifiable-id` — the prompt names a task, job or workstream id
+  (an id written beside one of those words) that does not resolve. Near matches are
+  listed. The prompt is never rewritten.
+- `too-many-ids` — the prompt names more task, job or workstream ids than one
+  submission checks (20); it is refused whole rather than checked in part.
+- `preflight:task-closed`, `preflight:task-declined`, `preflight:task-merged` — the
+  `task_id` given is closed, declined, or its workstream's pull request merged after
+  the task was last updated. Without `task_id`, every task the prompt names gets the
+  same check; with it, other tasks the prompt names are context. `preflight:unverifiable` — the
+  task record or that pull request lookup could not be read (the tracker, GitHub or the
+  controller did not answer, or reported a merged pull request without its merge time), so
+  the job is not dispatched on an unchecked assumption.
+- `preflight:plan-not-approved` — the prompt asks to implement a `docs/plans/` document
+  whose header status is not `approved` or `in-progress`, including a document read
+  with no front matter or an invalid status (only an unreadable document passes).
+- `invalid-deliverable` — `deliverable` is not `commit`, `commit:<path-glob>` or
+  `report`. A declared deliverable travels with the job; a job that ends without it is
+  FAILED with `deliverableMissing=` in its error.
+
+Every submission records `submittedBy` (the caller's token label and MCP session id),
+so the controller's job record tells an orchestrator's jobs apart from CI's. It is
+attribution only: the session id is client-chosen (the server is stateless and does not
+validate it) and `/api/submit` stores the field unauthenticated, so nothing may isolate
+sessions or enforce limits by it.
+
+### Action log
+
+Every tool call is appended to a JSONL action log (`AR_MANAGER_ACTION_LOG`, default
+`~/.config/ar/action-log.jsonl`): caller, tool, arguments (long strings recorded as a
+hash, length and head; a submitted prompt always recorded that way, with a head of at
+most half its text, so it is never kept whole; secret templates redacted), outcome (`ok`, `refused` or
+`error`) with the refusal code (a rate-limited call is `refused` with code
+`rate-limited`; a request the HTTP limiter refuses before any tool runs is
+recorded with `tool` null, no arguments, and a `refusals` count, at most once
+per caller per minute; refusals counted in between are written once the caller's
+minute closes, on its next request or the limiter's once-a-minute sweep) and text, the ids the call read (every `*_id`/`*_ids` argument and
+`blocked_by`, string, integer or list) and created, and the FlowTree job ids it
+named or created. The file is created owner-only (`0600`, a wider existing file is narrowed).
+The server refuses to start when a registered tool is not wrapped by the log.
+`action_log_query` (excluded from agent allowlists; refuses job tokens and
+workspace-scoped tokens, since the log covers every workspace) filters it by
+caller, tool, time range, outcome and job id.
+
+The same labels are surfaced in the read tools so the signal is visible before a
+submission is even attempted: `workstream_get_status` and `workstream_context` add a
+`pull_request` block with `labels`, `draft` and `agent_dispatched_labels` (in
+`workstream_context`, whose PR may be closed or merged, `agent_dispatched_labels` is
+empty unless the PR is open), and
+`workstream_list` attaches `pullRequestLabels` / `pullRequestDraft` /
+`agentDispatchedLabels` per entry when called with `include_pull_request_labels=true`
+(a client-side GitHub call per entry with an open PR — narrow the listing first).
+
+CI's own automated dispatch is unaffected: `submit-agent-job.sh` and the staged-request
+scripts POST directly to the controller's `/api/submit` endpoint and never call this
+MCP tool, so there is nothing for CI to opt out of. The agent-dispatched label set is
+pinned in `AGENT_DISPATCHED_PR_LABELS` (in
+[`workstream_submit_tools.py`](workstream_submit_tools.py)), duplicated from the
+`ci:`-label writer `tools/ci/pr-status-labels.py` and held to it by a constant-intent
+test.
 
 ## Letting a Job Edit Agent Tooling (`.claude/hooks/`)
 
@@ -936,7 +1292,22 @@ unscoped/superadmin token.
 ### Security
 
 - Timing-safe token comparison (`hmac.compare_digest`)
-- Per-client rate limiting (60 req/min sliding window)
+- The `Authorization` scheme is read case-insensitively (`Bearer`, `bearer`), in one
+  place, so authentication and the rate limiter always see the same caller
+- Per-caller rate limiting (60 req/min sliding window), keyed per job for a job's
+  temporary token and per token and MCP session for a static token, so one busy
+  session does not throttle another. The session id is client-chosen, so every
+  session of a static token also counts against a token-wide bucket of four times
+  the per-caller limit, which rotating session ids cannot lift. A once-a-minute sweep drops
+  every bucket with no request inside the window, so rotating session ids or addresses cannot
+  grow the limiter's memory either. A refused call gets a structured 429 body
+  (`rate_limited`, `retry_after`, `limit_per_minute`). A GitHub rate limit reached
+  through the controller proxy is returned the same way, never as an empty success.
+- Tools withheld from agent jobs that change shared state (workspace and
+  controller configuration, archiving and deleting workstreams, host-side secret
+  rendering, tracker deletions and project or release changes) refuse a job's
+  token on the server too, not only through the harness allowlist
+  (`_require_person` in `auth.py`)
 - Input length validation on all parameters
 - Path traversal protection on `project_commit_plan`
 - Audit logging with token labels

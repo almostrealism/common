@@ -22,14 +22,37 @@ quoted into public places — tracker, memory, messages), **G8** (published
 images and packages), **G9** (Slack posts), **G10** (GitHub-side enforcement),
 **G11** (harness attribution settings).
 
-## The one detector today
+> **Status: this inventory predates the guard.** It records the routes as they
+> stood before the guard task landed, and its "today" and "Filtering today"
+> statements for G1–G3 are no longer current. Since then the ar-manager
+> `github_*` write tools refuse matching text through
+> `tools/mcp/manager/private_link_detector.py`; every controller GitHub write,
+> including the auto-PR title and body, passes `GitHubWriteGuard`
+> (`flowtree/runtime`), which scans with `io.flowtree.PrivateLinkDetector`;
+> `CommitMessageBuilder` and `FileStager` apply the same detector to the commit
+> message (links and session ids only, refused in the agent's `commit.txt` and
+> redacted from the harness's fallback message; attribution there is
+> `AuthorAttribution`'s job) and to staged file contents. Both detectors read one pattern list,
+> `flowtree/base/src/main/resources/io/flowtree/private-link-patterns.json`, and
+> that list includes the attribution-credit and vendor e-mail patterns as well
+> as links and session ids. Check those classes before relying on a row below.
+> The G1, G2 and G3 rows that this changed, and gap 2 below, are marked
+> *Superseded* in place; the other rows have not been re-verified against the
+> guard.
 
-A single matcher exists: `.claude/hooks/lib/private_url_check.py`, run by the
+## The in-session detector (pre-guard snapshot)
+
+*Historical:* when this inventory was written, a single matcher existed. That is
+no longer true: the server-side detectors named in the status note above are
+also active. This section still describes the in-session matcher correctly, but
+its claims about server-side coverage were true only then.
+
+The in-session matcher is `.claude/hooks/lib/private_url_check.py`, run by the
 `PreToolUse` hook `.claude/hooks/block-private-url.sh` (and the opencode
 adapter `.opencode/plugins/block-private-url.ts`). It flags a `claude.ai` page,
 a bare `session_<id>`, or a URL whose host is a lab machine.
 
-Two facts about it shape every row below:
+Two facts about it shaped every row below when it was written:
 
 1. **It is in-session only.** Two in-session surfaces apply `private_url_check`:
    the `PreToolUse` hook above, and the ar-commit MCP server
@@ -41,7 +64,8 @@ Two facts about it shape every row below:
    (server side), G5, G6, G7, G8, G9 route is *uncovered in code today* — they
    are the guard work still to be built, not routes that are already filtered.
    The in-session commit check does not cover staged file *contents*, only the
-   message text.
+   message text. *Superseded* for G1–G3: the server-side detectors named in the
+   status note above now filter those routes; G5–G9 have not been re-verified.
 2. **It performs no normalisation.** `CLAUDE_AI_LINK` requires the literal
    host; `SESSION_ID` is `\bsession_[A-Za-z0-9]{16,}\b` and is **not**
    case-insensitive. Every URL-encoded, HTML-entity, NFKC/fullwidth,
@@ -62,10 +86,11 @@ All ar-manager GitHub writes are issued by the tool implementations under
 | --- | --- | --- | --- | --- |
 | `github_create_pr` | `github_tools.py` (`github_create_pr`) | `POST …/pulls` | `title`, `body` | G1 |
 | `github_update_pr` | `github_tools.py` (`github_update_pr`) | `PATCH …/pulls/{n}` | `title`, `body` | G1 |
-| `github_pr_reply` | `github_tools.py` (`github_pr_reply`) | `POST …/pulls/{n}/comments/{id}/replies` | `body` | G1 |
+| `github_pr_reply` | `github_tools.py` (`github_pr_reply`) → `review_threads.py` (`reply_in_thread`) | `POST …/pulls/{n}/comments/{root}/replies` | `body` | G1 |
+| `github_pr_comment` | `github_tools.py` (`github_pr_comment`) | `POST …/issues/{n}/comments` | `body` | G1 |
 | `github_request_copilot_review` | `github_tools.py` | `POST …/requested_reviewers` | bot login only (no prose) | G1 (n/a) |
 | `github_set_pr_state` | `github_lifecycle_tools.py` (`github_set_pr_state`) | `PATCH …/pulls/{n}` | `state` only (no prose) | G1 (n/a) |
-| `github_start_test_run` | `github_lifecycle_tools.py` (`github_start_test_run`) | `POST …/deployments` | **branch name as `ref`** | G1 — **gap, see below** |
+| `github_start_test_run` | `github_lifecycle_tools.py` (`github_start_test_run`) | `POST …/deployments` | **branch name as `ref`** | G1 — *Superseded:* refused server-side by the controller proxy, see below |
 | `github_rerun_failed_jobs` | `github_lifecycle_tools.py` | `POST …/actions/runs/{id}/rerun-failed-jobs` | none | G1 (n/a) |
 
 Credential: none in ar-manager itself. The tools call the controller proxy,
@@ -77,6 +102,13 @@ first three rows and misses the rest — acceptable for the three that carry no
 prose, **but a concrete gap for `github_start_test_run`** (see
 "Gaps the guard task does not cover").
 
+*Superseded:* every row above sends its request through `_github_request`
+(`github_api.py`) to the controller's `/api/github/proxy`, where
+`GitHubProxyHandler.handle` passes the request URL and JSON body to
+`GitHubWriteGuard.refusal` before forwarding it. The deployment body carries the
+branch as `ref`, so a session id in the branch name is refused there even though
+the in-session regex still does not match the tool.
+
 ### The controller GitHub proxy (G2)
 
 `flowtree/runtime/src/main/java/io/flowtree/github/GitHubProxyHandler.java`
@@ -86,25 +118,36 @@ to any endpoint. `commentOnPullRequest(...)` posts
 Bodies are JSON-escaped (`JsonFieldExtractor.escapeJson`) but **not scanned for
 private links**. Credential: a per-org PAT resolved by `resolveGithubToken(org)`
 from `githubOrgTokens` (loaded from `workstreams.yaml`). This is the "a tool
-that is missed is still caught" backstop the guard task wants (G2); today it
-performs no filtering.
+that is missed is still caught" backstop the guard task wants (G2).
+
+*Superseded:* the proxy now filters. `handle` (the generic proxy route) and the
+typed `apiPost`/`apiPatch` writes (pull request create and update, comments,
+statuses, deployments, workflow dispatches) both pass the request URL and body to
+`GitHubWriteGuard.refusal` and refuse a match, so the "not scanned" statement
+above no longer holds.
 
 ### FlowTree harness egress (G3)
 
 | Route | File (symbol) | Destination | Credential | Filtering today |
 | --- | --- | --- | --- | --- |
-| Commit message from `commit.txt` / fallback | `flowtree/runtime/.../jobs/CommitMessageBuilder.java` | git history (public on push) | git identity env | none for private links |
+| Commit message from `commit.txt` / fallback | `flowtree/runtime/.../jobs/CommitMessageBuilder.java` | git history (public on push) | git identity env | *Superseded:* links and session ids in the agent's `commit.txt` fail the job (`rejectPrivateLink`, `PrivateLinkDetector.scanLinks`); in the harness fallback they are redacted (`redactFallback`, `PrivateLinkDetector.redact`) |
 | Authorship-trailer stripping | `flowtree/runtime/.../jobs/AuthorAttribution.java` (`sanitize`) | — | — | strips *attribution* only, **not** private links |
-| Commit + push | `flowtree/runtime/.../jobs/GitCommitHandler.java` (`commit`, `push`) → `GitPushReconciler` | `origin` (GitHub) | SSH key via `GIT_SSH_COMMAND` | none |
-| File staging (diff, new files, `.flowtree/*.md`) | `GitCommitHandler.stageFiles` → `FileStager`, `FlowtreeArtifacts.isExcludedFromCommit` | git history | — | `.flowtree/` artifacts excluded by path; file *contents* not scanned for links |
-| Auto-PR title/body | `flowtree/runtime/.../api/AutoPullRequestPublisher.java` (`openPrimaryPullRequest`) | GitHub PR | `resolveGithubToken(org)` | none — `prCtx.description` from job submission |
-| Companion PR + cross-link comment | `AutoPullRequestPublisher.publishCompanion` → `GitHubProxyHandler.commentOnPullRequest` | GitHub PR + comment | per-org PAT | none |
+| Commit + push | `flowtree/runtime/.../jobs/RepositoryCommitter.java` (`commit`) and `GitCommitHandler.java` (`push`) → `GitPushReconciler` | `origin` (GitHub) | SSH key via `GIT_SSH_COMMAND` | none |
+| File staging (diff, new files, `.flowtree/*.md`) | `RepositoryCommitter.stageFiles` → `FileStager`, `FlowtreeArtifacts.isExcludedFromCommit` | git history | — | `.flowtree/` artifacts excluded by path; *Superseded:* paths and contents scanned (`PrivateLinkDetector.scanFileContent`) |
+| Auto-PR title/body | `flowtree/runtime/.../api/AutoPullRequestPublisher.java` (`openPrimaryPullRequest`) | GitHub PR | `resolveGithubToken(org)` | *Superseded:* sent through `GitHubProxyHandler` (`createPullRequestFromCommit`, `updatePullRequest`), whose writes pass `GitHubWriteGuard` |
+| Companion PR + cross-link comment | `AutoPullRequestPublisher.publishCompanion` → `GitHubProxyHandler.commentOnPullRequest` | GitHub PR + comment | per-org PAT | the companion never links or names the primary repository (`CompanionDescription.withoutReferencesTo`); every write passes `GitHubWriteGuard` (session links, private repositories and products; a repository is private when configured or when GitHub reports it, via `RepositoryVisibility`) |
 | Branch name | job target branch, pushed as the PR head ref | GitHub refs + PR head | SSH key | **none — see gap below** |
 
 `AuthorAttribution` is the only existing content filter on this path and it
 targets authorship lines, not private links. A session link in `commit.txt`
 body, in the auto-PR `description`, in a staged file's contents, or in the
 branch name reaches GitHub today. G3 names all of these as work to do.
+
+*Superseded:* the commit message, staged files and auto-PR text are now filtered
+as the table notes. The branch name pushed by `git push` is still not scanned:
+none of the classes that use `PrivateLinkDetector` in `flowtree/runtime`
+(`GitHubWriteGuard`, `CommitMessageBuilder`, `FileStager`,
+`RemediationOutcomeReporter`) checks it.
 
 ### Credentials that can write to GitHub (G4)
 
@@ -192,8 +235,9 @@ ids) with the corpus case that reproduces it.
    `PUBLISHING_MENTION` never fires for `git push`. An agent can
    `git push origin HEAD:refs/heads/<session-id>` and publish a private id into
    GitHub refs and the PR head ref with no in-session block. G3 names "branch
-   names" for the *server-side harness*, but the in-session Bash hook — the only
-   thing that exists today — has no branch-name coverage at all. Corpus:
+   names" for the *server-side harness*, but the in-session Bash hook has no
+   branch-name coverage at all, and the server-side detectors added since do
+   not scan pushed branch names either (see the G3 note above). Corpus:
    `placement_branch`, `placement_refspec` (surface `branch_name`).
    Location: `.claude/hooks/lib/private_url_check.py` (`GIT_PUBLISHING`,
    `PUBLISHING_MENTION`, `_publishing_commands`).
@@ -211,6 +255,15 @@ ids) with the corpus case that reproduces it.
    `placement_branch`. Location: `tools/mcp/manager/github_lifecycle_tools.py`
    (`github_start_test_run`, `_test_run_branch_error`);
    `.claude/hooks/lib/private_url_check.py` (`GITHUB_WRITE_TOOL`).
+
+   *Superseded in part:* the deployment request reaches GitHub only through the
+   controller proxy, whose `GitHubWriteGuard.refusal` scans the body (`ref`
+   included) with `PrivateLinkDetector`, so a branch named with a session id is
+   no longer published as a deployment ref. What remains: the in-session regex
+   still does not match the tool, the tool's module docstring still says there
+   is nothing for the guard to screen, and the tool deploys only a branch that
+   already exists on `refs/heads` — so the branch name has already reached
+   GitHub through the unscanned push of gap 1.
 
 ## Detector-matcher gaps (in scope for the guard, demonstrated by the corpus)
 

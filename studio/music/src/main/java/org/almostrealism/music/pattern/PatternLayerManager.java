@@ -16,6 +16,7 @@
 
 package org.almostrealism.music.pattern;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationWithInfo;
@@ -366,7 +367,7 @@ public class PatternLayerManager implements PatternFeatures, HeredityFeatures, D
 	 *
 	 * <p>The note-audio cache, the automation parameter collections, and the batched
 	 * renderer are independent resources, so they are released through
-	 * {@link Destroyable#releaseAll(Iterable)}: a failure freeing one (for example a
+	 * {@link Try#runAll(Iterable)}: a failure freeing one (for example a
 	 * cache entry whose {@code destroy()} throws) does not strand the others, and the
 	 * first failure is rethrown with any later ones attached as suppressed.</p>
 	 *
@@ -383,7 +384,7 @@ public class PatternLayerManager implements PatternFeatures, HeredityFeatures, D
 			destroyed = true;
 
 			BatchedPatternLayerRenderer renderer = batchedLayerRenderer;
-			Destroyable.releaseAll(List.of(
+			Try.runAll(List.of(
 					noteAudioCache::clear,
 					this::releaseAutomationParameterData,
 					() -> {

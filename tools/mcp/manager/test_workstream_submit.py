@@ -20,11 +20,17 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
+    neutralize_submit_collision_guard,
 )
 from inference import Synthesis  # noqa: E402
 
 
 class TestWorkstreamSubmitTask(unittest.TestCase):
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_submit_basic(self, mock_post):
@@ -443,6 +449,29 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         self.assertIs(payload["objectOrientedReviewEnabled"], False)
 
     @patch.object(server, "_controller_post")
+    def test_submit_hpc_design_review_sent_true_by_default(self, mock_post):
+        """hpc_design_review_enabled defaults to True and is always sent, so
+        the wire payload carries hpcDesignReviewEnabled=True by default."""
+        _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-hpc1"}
+        server.workstream_submit_task(prompt="Task", review_enabled=True)
+        payload = mock_post.call_args[0][1]
+        self.assertIs(payload["hpcDesignReviewEnabled"], True)
+
+    @patch.object(server, "_controller_post")
+    def test_submit_hpc_design_review_false_forwarded(self, mock_post):
+        """hpc_design_review_enabled=False must reach the controller as
+        hpcDesignReviewEnabled=False so the on-by-default review can be
+        switched off for a job, without touching the object-oriented review."""
+        _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-hpc2"}
+        server.workstream_submit_task(prompt="Task",
+                                      hpc_design_review_enabled=False)
+        payload = mock_post.call_args[0][1]
+        self.assertIs(payload["hpcDesignReviewEnabled"], False)
+        self.assertIs(payload["objectOrientedReviewEnabled"], True)
+
+    @patch.object(server, "_controller_post")
     def test_submit_falsification_enabled_omitted_by_default(self, mock_post):
         """falsification_enabled is opt-in (default false), so the wire payload
         must omit falsificationEnabled when the caller did not pass it."""
@@ -831,6 +860,7 @@ class TestSubmitCommitLanguageLinter(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def tearDown(self):
@@ -993,6 +1023,12 @@ class TestWorkstreamSubmitSelfCollision(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # These tests mock _controller_get with a blanket workstream list; the
+        # collision guard would otherwise read that list as the workstream's
+        # active jobs and refuse a submission the test expects to reach the
+        # controller. The behaviour under test precedes the guard, so
+        # neutralise it here.
+        neutralize_submit_collision_guard(self)
         server._set_workspace_scopes(["TAAA"])
         server._set_token_context(workstream_id="ws-self", job_id="job-self")
         server._workspace_map_cache["map"] = None
@@ -1078,6 +1114,12 @@ class TestWorkstreamSubmitAgentSensitiveFileProtectionGuard(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # These tests mock _controller_get with a blanket workstream list; the
+        # collision guard would otherwise read that list as the workstream's
+        # active jobs and refuse a submission the test expects to reach the
+        # controller. The behaviour under test precedes the guard, so
+        # neutralise it here.
+        neutralize_submit_collision_guard(self)
         server._set_workspace_scopes(["TAAA"])
         server._set_token_context(workstream_id="ws-self", job_id="job-self")
         server._workspace_map_cache["map"] = None
@@ -1151,6 +1193,7 @@ class TestWorkstreamSubmitUnscopedCallerCanOptOut(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
         # No token context — this simulates a static admin bearer that
         # is not bound to any workstream.
@@ -1176,6 +1219,7 @@ class TestWorkstreamSubmitUnscopedCallerUnaffected(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()  # no workspace scopes, no token context
 
     @patch.object(server, "_controller_post")
@@ -1203,6 +1247,7 @@ class TestWorkstreamSubmitStaticTokenIsolation(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
         # Simulate a previous HMAC-temp-token request (an in-cluster
         # Claude Code agent running on workstream "ws-prior") having
@@ -1299,6 +1344,7 @@ class TestSubmitTestExecutionLimits(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def tearDown(self):
@@ -1451,6 +1497,7 @@ class TestCollaborativeSubmission(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     @patch.object(server, "_controller_post")
@@ -1491,6 +1538,7 @@ class TestSelfNotifySubmission(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     @patch.object(server, "_controller_post")

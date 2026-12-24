@@ -16,9 +16,11 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CounterRandom;
@@ -29,6 +31,8 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
@@ -48,8 +52,17 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	/** The directory of the synthetic connectome's Brian2 reference, under the test resources. */
 	public static final String BRIAN2_RESOURCE = "/connectome/synthetic-brian2/";
 
+	/**
+	 * The directory of the synthetic connectome's Brian2 reference with neurons 2 and 7 silenced,
+	 * under the test resources.
+	 */
+	public static final String SILENCED_BRIAN2_RESOURCE = "/connectome/synthetic-silenced-brian2/";
+
 	/** The directory of the sugar circuit's Brian2 reference, under the test resources. */
 	public static final String SUGAR_CIRCUIT_BRIAN2_RESOURCE = "/connectome/sugar-circuit-brian2/";
+
+	/** The file of a text Brian2 reference that holds its kick schedule and spike events. */
+	public static final String EVENTS_FILE = "events.json";
 
 	/** The FlyWire root id of MN9, the proboscis motor neuron the sugar circuit drives. */
 	public static final long MN9 = 720575940660219265L;
@@ -72,6 +85,185 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	@Test(timeout = 300000)
 	public void replicasEachMatchBrian2Spikes() throws IOException {
 		assertMatchesBrian2(synthetic(), BRIAN2_RESOURCE, 3);
+	}
+
+	/**
+	 * With neurons 2 and 7 silenced as the authors' model silences them (every synapse out of
+	 * them set to zero), two replicas each emit exactly the spikes Brian2 emits. Neuron 2 is kicked
+	 * and inhibitory, and silencing it releases neuron 17, which never fires otherwise; neuron 7 is
+	 * not kicked and fires through the connectome. Both keep spiking while silenced and the
+	 * reference counts their spikes, so the network must silence their output rather than clamp
+	 * them: a clamped neuron would have no spikes, and an unsilenced one would leave neuron 17
+	 * silent.
+	 */
+	@Test(timeout = 300000)
+	public void silencedMatchesBrian2Spikes() throws IOException {
+		int[] silenced = assertMatchesBrian2(synthetic(), SILENCED_BRIAN2_RESOURCE, 2);
+		int[] unsilenced = spikesPerNeuron(resourceDirectory(BRIAN2_RESOURCE + "manifest.json"));
+		log("silencedSpikes=" + silenced[2] + "," + silenced[7] + " neuron17=" + silenced[17]
+				+ " neuron17Unsilenced=" + unsilenced[17]);
+		Assert.assertTrue("silenced neuron 2 spikes", silenced[2] > 0);
+		Assert.assertTrue("silenced neuron 7 spikes", silenced[7] > 0);
+		Assert.assertEquals("neuron 17 without silencing", 0, unsilenced[17]);
+		Assert.assertTrue("neuron 17 with neuron 2 silenced", silenced[17] > 0);
+	}
+
+	/**
+	 * A second stimulated set is driven at its own rate: neurons 0 to 2 at 150 Hz and neurons 3 and
+	 * 4 at 50 Hz each fire close to their rate (slightly below it, as in
+	 * {@link #poissonInputDrivesItsTargets()}). The twenty trials run at once as replicas, and the
+	 * allowance is about three standard deviations of a Poisson count over their four simulated
+	 * seconds.
+	 */
+	@Test(timeout = 300000)
+	public void secondStimulatedSetFiresAtItsOwnRate() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, 20, 150.0, 11, 0, 1, 2);
+			network.stimulate(50.0, 3, 4);
+			double[] rates = network.meanRates(20, 2000).evaluate().toArray();
+			log("rates=" + rates[0] + "," + rates[1] + "," + rates[2] + "," + rates[3] + "," + rates[4]);
+			for (int i = 0; i < 5; i++) {
+				if (i < 3) {
+					Assert.assertEquals("neuron " + i, 147.0, rates[i], 18.0);
+				} else {
+					Assert.assertEquals("neuron " + i, 49.5, rates[i], 10.5);
+				}
+			}
+
+			network.destroy();
+		}
+	}
+
+	/**
+	 * A neuron is driven at one rate, so a second set that repeats a stimulated neuron is
+	 * rejected, and the experiment cannot change once the network has been stepped, since its
+	 * compiled setup would not see the change.
+	 */
+	@Test(timeout = 300000)
+	public void experimentIsValidatedAndFixedOnceRun() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, 150.0, 0, 0, 1);
+			try {
+				network.stimulate(50.0, 1, 2);
+				Assert.fail("Accepted neuron 1 in two stimulated sets");
+			} catch (IllegalArgumentException expected) {
+				log("rejected=" + expected.getMessage());
+			}
+
+			network.silence(3);
+			network.getRunner().run(10);
+			try {
+				network.silence(4);
+				Assert.fail("Accepted a change of the silenced neurons after the network ran");
+			} catch (IllegalStateException expected) {
+				log("rejected=" + expected.getMessage());
+			}
+
+			Assert.assertArrayEquals(new int[] {3}, network.getSilenced());
+			network.destroy();
+		}
+	}
+
+	/**
+	 * A further stimulated set is rejected for a negative rate, a rate above one kick per step
+	 * (10 kHz at the model's 0.1 ms step), a neuron outside the connectome or a neuron named twice;
+	 * silencing is rejected for a neuron outside the connectome or named twice. A rejected call
+	 * changes nothing: the silenced neurons stay those named before, and a rejected set leaves its
+	 * neurons free for a later set.
+	 */
+	@Test(timeout = 300000)
+	public void stimulateAndSilenceRejectInvalidNeurons() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			int n = connectome.getNeuronCount();
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, 150.0, 0, 0);
+			network.silence(5);
+			assertRejected("negative rate", () -> network.stimulate(-1.0, 1));
+			assertRejected("rate not a number", () -> network.stimulate(Double.NaN, 1));
+			assertRejected("rate above one kick per step", () -> network.stimulate(10001.0, 1));
+			assertRejected("negative neuron", () -> network.stimulate(50.0, -1));
+			assertRejected("neuron " + n, () -> network.stimulate(50.0, 1, n));
+			assertRejected("neuron 1 twice", () -> network.stimulate(50.0, 1, 1));
+			assertRejected("silenced neuron " + n, () -> network.silence(2, n));
+			assertRejected("silenced neuron -1", () -> network.silence(-1));
+			assertRejected("silenced neuron 2 twice", () -> network.silence(2, 2));
+			Assert.assertArrayEquals(new int[] {5}, network.getSilenced());
+
+			network.stimulate(10000.0, 1);
+			network.stimulate(0.0, 2);
+			network.destroy();
+		}
+	}
+
+	/**
+	 * Silencing neurons and then silencing none before the network runs transmits every spike
+	 * again: under the same Poisson draws the mean rates equal those of a network that was never
+	 * silenced, while keeping neurons 2 and 7 silenced changes the rates downstream of them. The
+	 * synapse weight of the synthetic Brian2 reference makes the connectome carry the stimulated
+	 * neurons' activity.
+	 */
+	@Test(timeout = 300000)
+	public void silencingNoneRestoresTransmission() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			double[] plain = silencedRates(connectome, null);
+			double[] cleared = silencedRates(connectome, new int[0]);
+			double[] silenced = silencedRates(connectome, new int[] {2, 7});
+			Assert.assertArrayEquals(plain, cleared, 0.0);
+
+			long changed = IntStream.range(0, plain.length)
+					.filter(i -> i != 2 && i != 7 && plain[i] != silenced[i]).count();
+			log("downstreamChanged=" + changed);
+			Assert.assertTrue("silencing neurons 2 and 7 changed no other neuron's rate", changed > 0);
+		}
+	}
+
+	/**
+	 * Returns the mean rates of five trials of the synthetic connectome's first five neurons driven
+	 * at 150 Hz with a synapse weight of 4 mV, after silencing neurons 2 and 7 and then the given
+	 * neurons.
+	 *
+	 * @param connectome the synthetic connectome
+	 * @param silenced   the neurons silenced last, or {@code null} to silence nothing at all
+	 * @return the mean rate of each neuron
+	 */
+	private double[] silencedRates(NeuronConnectome connectome, int[] silenced) {
+		ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, 4.0, 1, 150.0, 11, 0, 1, 2, 3, 4);
+		try {
+			if (silenced != null) {
+				network.silence(2, 7);
+				network.silence(silenced);
+				Assert.assertArrayEquals(silenced, network.getSilenced());
+			}
+
+			return network.meanRates(5, 2000).evaluate().toArray();
+		} finally {
+			network.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that a call is rejected with an {@link IllegalArgumentException}.
+	 *
+	 * @param description what the call does wrong
+	 * @param call        the call
+	 */
+	private void assertRejected(String description, Runnable call) {
+		try {
+			call.run();
+			Assert.fail("Accepted " + description);
+		} catch (IllegalArgumentException expected) {
+			log("rejected=" + expected.getMessage());
+		}
+	}
+
+	/**
+	 * Reads the spike count of every neuron that a Brian2 reference's manifest records.
+	 *
+	 * @param reference the directory of the reference
+	 * @return the spike count of each neuron
+	 * @throws IOException if the manifest cannot be read
+	 */
+	protected int[] spikesPerNeuron(File reference) throws IOException {
+		return ints(json(reference, "manifest.json").get("spikes_per_neuron"));
 	}
 
 	/**
@@ -121,7 +313,9 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	 * step later (on the sugar circuit, a NumPy FP64 run of the same step reproduces all 7917
 	 * reference spikes and an FP32 run shifts exactly one neuron's spike at step 925 by one step).
 	 * A run with fewer than a thousand spikes must therefore match exactly. The mean rates of one
-	 * pass must be the reference's spike counts over the run.
+	 * pass must be the reference's spike counts over the run. Neurons the reference silenced
+	 * (its manifest's {@code silenced}, absent in a reference without silencing) are silenced in
+	 * the network too, and their spikes are compared like every other.
 	 *
 	 * @param directory the connectome directory
 	 * @param resource  the directory of the Brian2 reference, under the test resources
@@ -131,29 +325,28 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	 */
 	protected int[] assertMatchesBrian2(File directory, String resource, int replicas) throws IOException {
 		File reference = resourceDirectory(resource + "manifest.json");
-		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
-		int steps = manifest.get("steps").getAsInt();
-		double synapseWeight = manifest.get("synapse_mv").getAsDouble();
-		int[] driven = StreamSupport.stream(manifest.getAsJsonArray("driven").spliterator(), false)
-				.mapToInt(e -> e.getAsInt()).toArray();
-		int[] counts = StreamSupport.stream(manifest.getAsJsonArray("spikes_per_neuron").spliterator(), false)
-				.mapToInt(e -> e.getAsInt()).toArray();
+		JsonNode manifest = json(reference, "manifest.json");
+		int steps = manifest.get("steps").asInt();
+		double synapseWeight = manifest.get("synapse_mv").asDouble();
+		int[] driven = ints(manifest.get("driven"));
+		int[] silenced = manifest.has("silenced") ? ints(manifest.get("silenced")) : new int[0];
+		int[] counts = spikesPerNeuron(reference);
 
 		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
-			 StateDictionary brian = new StateDictionary(reference.getPath())) {
+			 Brian2Events brian = brian2Events(reference, manifest)) {
 			int n = connectome.getNeuronCount();
-			CompressedRowTraversalOrdering schedule = CompressedRowTraversalOrdering.of(n,
-					brian.require("kick_offsets"), brian.require("kick_neurons"));
-			PackedCollection drive = new PackedCollection(shape(steps, n), 0, brian.require("kick_values"), 0, schedule);
+			CompressedRowTraversalOrdering schedule = brian.schedule(n);
+			PackedCollection drive = new PackedCollection(shape(steps, n), 0, brian.getKickValues(), 0, schedule);
 			ConnectomeNetwork network = new ConnectomeNetwork(connectome, drive,
 					synapseWeight, replicas, 0.0, 0, driven);
+			network.silence(silenced);
 			SimulationRunner runner = network.getRunner();
 			SimulationRunner.Recording spikes = runner.record(cp(network.getNeurons().getSpikes()), 1, steps);
 			runner.run(steps);
 
 			double[] actual = spikes.getBuffer().toArray();
-			int[][] expected = byNeuron(brian.require("spikes").toIntArray(), n);
-			int total = manifest.get("spikes").getAsInt();
+			int[][] expected = byNeuron(brian.getSpikes(), n);
+			int total = manifest.get("spikes").asInt();
 			for (int r = 0; r < replicas; r++) {
 				int replica = r;
 				int[] events = IntStream.range(0, steps * n)
@@ -187,6 +380,111 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 			schedule.getRowOffsets().destroy();
 			schedule.getColumns().destroy();
 			return counts;
+		}
+	}
+
+	/**
+	 * Reads the kick schedule and spike events of a Brian2 reference. A reference written with
+	 * {@code brian2_reference.py --text} holds them in {@value #EVENTS_FILE} as integer arrays and
+	 * leaves out the kick values, since every kick is the manifest's {@code kick_mv}; they are then
+	 * built from it. Any other reference holds them in safetensors files read through a
+	 * {@link StateDictionary}.
+	 *
+	 * @param reference the directory of the reference
+	 * @param manifest  the reference's manifest
+	 * @return the events, which the caller closes
+	 * @throws IOException if the reference cannot be read
+	 */
+	protected Brian2Events brian2Events(File reference, JsonNode manifest) throws IOException {
+		if (new File(reference, EVENTS_FILE).exists()) {
+			JsonNode events = json(reference, EVENTS_FILE);
+			int[] neurons = ints(events.get("kick_neurons"));
+			PackedCollection values = c(manifest.get("kick_mv").asDouble())
+					.repeat(neurons.length).reshape(shape(neurons.length)).evaluate();
+			return new Brian2Events(ints(events.get("kick_offsets")), neurons,
+					values, ints(events.get("spikes")), values);
+		}
+
+		StateDictionary brian = new StateDictionary(reference.getPath());
+		try {
+			return new Brian2Events(brian.require("kick_offsets").toIntArray(),
+					brian.require("kick_neurons").toIntArray(), brian.require("kick_values"),
+					brian.require("spikes").toIntArray(), brian);
+		} catch (RuntimeException e) {
+			brian.destroy();
+			throw e;
+		}
+	}
+
+	/**
+	 * Reads a JSON array of integers.
+	 *
+	 * @param array the array
+	 * @return its elements
+	 */
+	protected static int[] ints(JsonNode array) {
+		return StreamSupport.stream(array.spliterator(), false).mapToInt(e -> e.asInt()).toArray();
+	}
+
+	/**
+	 * The kick schedule of a Brian2 reference, in compressed rows by step, and the spikes that
+	 * follow it as {@code (step, neuron)} events, flattened. Closing it releases the memory the
+	 * kick values live in.
+	 */
+	protected static class Brian2Events implements AutoCloseable {
+		/** The offset of each step's first kick, one more than the number of steps. */
+		private final int[] kickOffsets;
+
+		/** The neuron of each kick. */
+		private final int[] kickNeurons;
+
+		/** The membrane kick of each kick, in mV. */
+		private final PackedCollection kickValues;
+
+		/** The spikes, step and neuron interleaved, in step order. */
+		private final int[] spikes;
+
+		/** The owner of the kick values' memory, destroyed on close. */
+		private final Destroyable owner;
+
+		/**
+		 * Creates the events of a reference.
+		 *
+		 * @param kickOffsets the offset of each step's first kick
+		 * @param kickNeurons the neuron of each kick
+		 * @param kickValues  the membrane kick of each kick
+		 * @param spikes      the spikes as interleaved {@code (step, neuron)} events
+		 * @param owner       the owner of the kick values' memory
+		 */
+		public Brian2Events(int[] kickOffsets, int[] kickNeurons, PackedCollection kickValues,
+							int[] spikes, Destroyable owner) {
+			this.kickOffsets = kickOffsets;
+			this.kickNeurons = kickNeurons;
+			this.kickValues = kickValues;
+			this.spikes = spikes;
+			this.owner = owner;
+		}
+
+		/**
+		 * Returns the kick schedule as a sparse ordering of a {@code [steps, neurons]} drive.
+		 *
+		 * @param neurons the number of neurons
+		 * @return the ordering, whose index collections the caller destroys
+		 */
+		public CompressedRowTraversalOrdering schedule(int neurons) {
+			return CompressedRowTraversalOrdering.of(neurons, kickOffsets, kickNeurons);
+		}
+
+		/** Returns the membrane kick of each kick, in mV. */
+		public PackedCollection getKickValues() { return kickValues; }
+
+		/** Returns the spikes, step and neuron interleaved, in step order. */
+		public int[] getSpikes() { return spikes; }
+
+		/** Releases the memory the kick values live in. */
+		@Override
+		public void close() {
+			owner.destroy();
 		}
 	}
 
@@ -260,12 +558,65 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	}
 
 	/**
+	 * The constructor rejects a drive that does not have one column per neuron, and releases the
+	 * state it allocated before reading the drive (the step counter and the delay line among it)
+	 * rather than leaking it. A subclass records that state when the drive is read, since a
+	 * constructor that throws never hands the network back.
+	 */
+	@Test(timeout = 300000)
+	public void constructorRejectsMisShapedDriveAndReleasesState() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic());
+			 PackedCollection drive = new PackedCollection(shape(2, connectome.getNeuronCount() + 1))) {
+			List<PackedCollection> allocated = new ArrayList<>();
+			try {
+				stateRecordingNetwork(connectome, drive, allocated).destroy();
+				Assert.fail("Accepted a drive of " + drive.getShape());
+			} catch (IllegalArgumentException expected) {
+				log("rejected=" + expected.getMessage());
+			}
+
+			Assert.assertEquals(2, allocated.size());
+			for (PackedCollection state : allocated) {
+				Assert.assertTrue("State " + state.getShape() + " was not released", state.isDestroyed());
+			}
+
+			Assert.assertFalse("The caller's drive was released", drive.isDestroyed());
+		}
+	}
+
+	/**
+	 * Builds a two-replica {@link ConnectomeNetwork} that records the step counter and delay line
+	 * it has allocated at the moment it reads its drive, so a test can check that a constructor
+	 * which rejects the drive releases them. The subclass is anonymous because the constructor
+	 * reads the drive before a named subclass could assign a field of its own, while the list an
+	 * anonymous class captures is available from the start.
+	 *
+	 * @param connectome the connectome to simulate
+	 * @param drive      the caller's drive, one row per step and one column per neuron
+	 * @param allocated  the list that receives the allocated state
+	 * @return the network, if the constructor accepts the drive
+	 */
+	private static ConnectomeNetwork stateRecordingNetwork(NeuronConnectome connectome, PackedCollection drive,
+														   List<PackedCollection> allocated) {
+		return new ConnectomeNetwork(connectome, drive, ConnectomeNetwork.SYNAPSE_WEIGHT, 2, 150.0, 0, 0) {
+			@Override
+			protected CollectionProducer scheduled(PackedCollection schedule) {
+				allocated.add(getStep());
+				allocated.add(getRing());
+				return super.scheduled(schedule);
+			}
+		};
+	}
+
+	/**
 	 * {@link ConnectomeNetwork#getStateMemLength()} counts every tensor the network allocates for
 	 * itself and none of the caller's: with no drive of the caller's, one replica of {@code N}
 	 * neurons holds the step counter and the Poisson seed (one element each), the targets
 	 * ({@code replicas * N}), the delay line ({@code (delay + 1) * replicas * N}), the spike totals
 	 * ({@code N}), the five neuron state vectors ({@code replicas * N} each) and the silent drive
-	 * ({@code N}); a caller's drive is not counted, and the connectome never is.
+	 * ({@code N}); a caller's drive is not counted, and the connectome never is. The Poisson rates
+	 * ({@code replicas * N}) are counted too, and the silencing mask ({@code replicas * N}) once a
+	 * neuron is silenced.
 	 */
 	@Test(timeout = 300000)
 	public void stateMemLengthCountsEveryOwnedTensor() throws IOException {
@@ -279,7 +630,10 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 					long count = replicas * n;
 					Assert.assertEquals(rows, network.getRing().getShape().length(0));
 					Assert.assertEquals("replicas=" + replicas,
-							2 + count + rows * count + n + 5 * count + n, network.getStateMemLength());
+							2 + count + count + rows * count + n + 5 * count + n, network.getStateMemLength());
+					network.silence(1);
+					Assert.assertEquals("replicas=" + replicas + " silenced",
+							2 + 3 * count + rows * count + n + 5 * count + n, network.getStateMemLength());
 				} finally {
 					network.destroy();
 				}
@@ -289,7 +643,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 				ConnectomeNetwork network = new ConnectomeNetwork(connectome, drive,
 						ConnectomeNetwork.SYNAPSE_WEIGHT, 1, 150.0, 0, 0);
 				try {
-					Assert.assertEquals(2 + n + rows * n + n + 5 * n, network.getStateMemLength());
+					Assert.assertEquals(2 + n + n + rows * n + n + 5 * n, network.getStateMemLength());
 				} finally {
 					network.destroy();
 				}

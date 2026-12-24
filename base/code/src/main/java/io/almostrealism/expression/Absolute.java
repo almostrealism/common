@@ -24,7 +24,8 @@ import io.almostrealism.lang.LanguageOperations;
  * <p>
  * The {@code Absolute} expression wraps another {@link Expression} of type {@code Double}
  * and computes its absolute value. When rendered to target language code (via
- * {@link #getExpression(LanguageOperations)}), it produces an {@code abs(...)} function call.
+ * {@link #getExpression(LanguageOperations)}), it produces the target language's absolute
+ * value call, such as {@code abs(...)} or {@code fabs(...)}.
  * </p>
  *
  * <h2>Usage Example</h2>
@@ -63,12 +64,15 @@ public class Absolute extends UnaryMathFunction {
 	/**
 	 * Generates the string representation of this expression for the target language.
 	 * <p>
-	 * Delegates to {@link LanguageOperations#abs(String)} for the appropriate function
-	 * name (e.g., {@code fabs()} for C/CUDA/OpenCL/Metal).
+	 * Delegates to {@link LanguageOperations#abs(String)}, so the function name depends on
+	 * the backend: {@code fabs(...)} for OpenCL and for the C/JNI backends (including the
+	 * OpenCL JNI variant), {@code Math.abs(...)} for JavaScript, and {@code abs(...)} for
+	 * every other implementation, including Metal, CUDA and plain C.
 	 * </p>
 	 *
 	 * @param lang the language operations provider used to generate language-specific syntax
-	 * @return a string in the form {@code "fabs(childExpression)"} or equivalent for the target language
+	 * @return the target language's absolute value call applied to the rendered child expression,
+	 *         for example {@code "abs(childExpression)"}
 	 */
 	@Override
 	public String getExpression(LanguageOperations lang) {
@@ -82,9 +86,15 @@ public class Absolute extends UnaryMathFunction {
 	@Override
 	protected double applyToDouble(double operand) { return Math.abs(operand); }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Folds a constant operand as {@link #of(Expression)} does, but leaves processing to
+	 * {@link #recreate(java.util.List)}.</p>
+	 */
 	@Override
 	protected Expression<Double> createNode(Expression<?> input) {
-		return of(input);
+		return foldOrCreate(Math::abs, input, Absolute::new);
 	}
 
 	/**

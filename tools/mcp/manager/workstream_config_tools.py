@@ -11,7 +11,9 @@ Split from ``workstream_tools`` for length; the conventions are the same.
 from typing import Optional
 from urllib.parse import quote
 
+import channel_tools
 import server
+import submit_preflight
 from server import mcp
 
 
@@ -24,6 +26,76 @@ from server import mcp
 # sentence clears it — because the check exists to stop a blank or one-word
 # "fix", not to police prose.
 MIN_JUSTIFICATION_LENGTH = 40
+
+
+def registration_gate_fields(justification: str, confirmation_token: str,
+                             checked_workstreams: str) -> dict:
+    """Return the request fields that put a registration through the
+    controller's registration gate.
+
+    ``registrationCaller`` is the verified identity of the token that made the
+    call (see ``submit_preflight.submitter_identity``). It is written here, by
+    ar-manager, on every registration ar-manager forwards, so a caller cannot
+    leave it out; its presence is what makes the controller gate the request
+    and record the justification. The justification and the second call's
+    statement travel verbatim: the controller records them permanently and
+    quotes them to the owner.
+
+    Args:
+        justification: The caller's justification.
+        confirmation_token: The token from the first call's refusal, or empty.
+        checked_workstreams: The second call's statement of the workstreams
+            checked and why each is not the home of the work, or empty.
+
+    Returns:
+        The fields to merge into the registration body.
+    """
+    fields = {
+        "registrationCaller": submit_preflight.submitter_identity(),
+        "justification": (justification or "").strip(),
+    }
+    if confirmation_token.strip():
+        fields["confirmationToken"] = confirmation_token.strip()
+    if checked_workstreams.strip():
+        fields["checkedStatement"] = checked_workstreams.strip()
+    return fields
+
+
+def explain_gate_refusal(result: dict) -> dict:
+    """Add the caller's next steps to a registration the controller's gate
+    did not let through, keeping every field the controller returned.
+
+    Args:
+        result: The controller's answer.
+
+    Returns:
+        The same dict, with ``next_steps`` naming what the refusal requires.
+    """
+    refusal = result.get("refusal", "")
+    steps = []
+    if result.get("ownerAnnouncement"):
+        steps.append(result["ownerAnnouncement"])
+    if refusal == "confirmation-required":
+        steps.append(
+            "Check every claim in your justification against workstream_list, "
+            "workstream_context and tracker_search_tasks. If an existing workstream "
+            "is the home of this work, submit it there (change its branch with "
+            "workstream_update_config(default_branch=...) if needed) and stop.")
+        steps.append(
+            "Only if none is: call again with the same arguments plus "
+            "confirmation_token=<confirmationToken> and checked_workstreams=<a "
+            "statement naming every id in mustAccountFor and why each is not the home>.")
+    elif refusal == "duplicate-work":
+        steps.append(
+            "Carry the work on the existing workstream named above; change its "
+            "branch with workstream_update_config(default_branch=...) if needed.")
+    elif refusal == "workstream-cap":
+        steps.append(
+            "Archive finished workstreams (workstream_archive) and carry new work "
+            "on an existing workstream.")
+    if steps:
+        result["next_steps"] = steps
+    return result
 
 
 def _parse_tracker_capabilities(value: str) -> tuple:
@@ -58,6 +130,8 @@ def workstream_register(
     required_labels: str = "",
     dependent_repos: str = "",
     completion_listeners: str = "",
+    subscribed_channels: str = "",
+    syndication_channels: str = "",
     workspace_id: str = "",
     plan_content: str = "",
     plan_instructions: str = "",
@@ -72,6 +146,8 @@ def workstream_register(
     kind: str = "",
     slack_workspace_id: str = "",
     settled_ci_trigger: str = "",
+    confirmation_token: str = "",
+    checked_workstreams: str = "",
     # Removed legacy config parameters — see _reject_removed_config_params.
     # Untyped so they stay out of the declared tool schema while still being
     # captured here for a clear rejection error.
@@ -81,6 +157,36 @@ def workstream_register(
     runners="",
 ) -> dict:
     """Register a new workstream for a branch/repo combination.
+
+    Registration is gated by the controller, and the gate is built to refuse.
+    Every call is recorded permanently on the controller — your justification
+    verbatim, your identity, the time, the branch and repository, and the
+    outcome — and announced to the owner in the owner's notification channel
+    by the controller itself. Then, in order:
+
+    - A workspace with 20 or more open (non-archived) workstreams refuses every
+      registration, listing the oldest and idlest; archive finished work first.
+      Nothing you pass lifts this cap.
+    - A registration that duplicates existing work is refused, naming the
+      existing workstream: when the justification, plan instructions or
+      planning document names an open workstream, its branch, or a tracker task
+      linked to it; when the planning document is already an open workstream's;
+      or when an open workstream on the repository shares the project words of
+      the branch name and ran a job in the last 14 days. Carry the work there,
+      changing its branch with ``workstream_update_config(default_branch=...)``
+      if needed. Only the owner can approve an exception, outside any agent
+      session.
+    - Otherwise the first call is refused (``refusal="confirmation-required"``)
+      with your justification quoted back, the existing workstreams most likely
+      to be the home of this work, the record of past registrations, and a
+      ``confirmationToken``. Only a second call with the same arguments plus
+      ``confirmation_token`` and ``checked_workstreams`` — a statement naming
+      every workstream in ``mustAccountFor`` and why each is not the home —
+      proceeds. That statement is recorded too.
+
+    Every answer carries ``ownerAnnouncement``: you must also tell the owner
+    about the attempt in your own reply; the owner already has the controller's
+    copy, so leaving it out is visible.
 
     A workstream is a collection of work that fits together and lives for
     many days while a project completes. It is **not** a commit, and **not**
@@ -105,18 +211,15 @@ def workstream_register(
     Args:
         default_branch: The git branch agents will commit to (required).
         justification: Required — it has no default, so the generated MCP
-            schema marks it required and a client cannot omit it. A short
+            schema marks it required and a client cannot omit it. An
             explanation of why this is a long-lived collection of work
             deserving its own workstream: what project it belongs to, why no
             existing workstream on the repository is its home, and the
-            expected span of the work. The mechanical check is a minimum
-            length only (see ``MIN_JUSTIFICATION_LENGTH``): it turns away a
-            blank or one-word "fix" but does not parse the text or verify
-            those three things are present, so a caller who pads it can still
-            pass. The length floor is the mechanical half of the rule that a
-            workstream is not a one-off change; the three things above are
-            what a genuine justification contains, enforced by the reviewer,
-            not the gate.
+            expected span of the work. It is evidence, not a key: it is
+            recorded permanently and shown to the owner, it never lifts a
+            refusal, and naming an existing workstream or its task in it is
+            itself grounds for refusal. Check every claim in it against the
+            system before you send it.
         base_branch: The base branch for new branch creation (default: "master").
         repo_url: Git repository URL for automatic checkout.
         planning_document: Path to a planning document for broader context.
@@ -131,6 +234,20 @@ def workstream_register(
             (e.g., "https://github.com/org/lib.git,https://github.com/org/tools.git").
             Also accepts a JSON array string. Dependent repos follow the same
             branch lifecycle as the primary repo (create/checkout/pull/commit/push).
+        subscribed_channels: FlowTree memory channels (not Slack channels)
+            of the workstream's own workspace that it subscribes to, as a
+            comma-separated list or a JSON array. Their memories join the
+            workstream's own in ``memory_recall``, ``workstream_context``
+            and ``consult``, and their messages reach its mailbox. An entry
+            may end in ``+slack`` (e.g. ``ci-health+slack``) to also post
+            channel messages to the workstream's Slack channel. At most 20.
+            Empty leaves the list unchanged; ``"[]"`` clears it. A channel
+            that does not exist yet is created.
+        syndication_channels: FlowTree memory channels (not Slack channels)
+            of the workstream's own workspace that receive a summary of
+            each finished job, when the workspace has syndication enabled.
+            Same format and update rules as ``subscribed_channels``, without
+            the ``+slack`` suffix.
         completion_listeners: Comma-separated list of workstream IDs that
             should be woken up automatically when a job on this workstream
             reaches a terminal status. Also accepts a JSON array string.
@@ -255,6 +372,14 @@ def workstream_register(
             on this workstream finishes with nothing to commit; see
             ``workstream_update_config``. ``"deployment:test"`` starts this
             repository's test run. Empty (the default) for none.
+        confirmation_token: The ``confirmationToken`` from the first call's
+            refusal. Valid for one hour, for the same caller, branch,
+            repository and justification, and only once. Empty on a first call.
+        checked_workstreams: Required with ``confirmation_token``: a statement
+            of at least 40 characters that names every workstream id listed in
+            the first refusal's ``mustAccountFor`` and says, for each, why it
+            is not the home of this work. Recorded permanently and shown to the
+            owner.
 
         model: REMOVED. The legacy ``model`` parameter is no longer accepted;
             passing it fails with a 400-style error. Use
@@ -352,6 +477,11 @@ def workstream_register(
     err = server._check_length(plan_instructions, "plan_instructions", server.MAX_CONTENT_LEN)
     if err:
         return err
+    for value, name in ((justification, "justification"),
+                        (checked_workstreams, "checked_workstreams")):
+        err = server._check_length(value or "", name, server.MAX_CONTENT_LEN)
+        if err:
+            return err
     # Scope enforcement: scoped callers must name a workspace they own.
     # An explicit workspace_id wins. Otherwise we refuse rather than
     # rely on the controller's repoUrl-derivation path, because allowing
@@ -370,6 +500,8 @@ def workstream_register(
            workspace_id=workspace_id)
 
     payload = {"defaultBranch": default_branch}
+    payload.update(registration_gate_fields(
+        justification, confirmation_token, checked_workstreams))
     if base_branch:
         payload["baseBranch"] = base_branch
     if repo_url:
@@ -401,6 +533,14 @@ def workstream_register(
         listeners_list = server._parse_completion_listeners(completion_listeners)
         if listeners_list:
             payload["completionListeners"] = listeners_list
+    channel_fields, channel_err = channel_tools.channel_config_payload(
+        subscribed_channels, syndication_channels)
+    if channel_err:
+        return channel_err
+    if "subscribedChannels" in channel_fields:
+        payload["subscribedChannels"] = channel_fields["subscribedChannels"]
+    if "syndicationChannels" in channel_fields:
+        payload["syndicationChannels"] = channel_fields["syndicationChannels"]
     if parsed_default_phase_config:
         payload["defaultPhaseConfig"] = parsed_default_phase_config
     if parsed_phase_configs:
@@ -475,6 +615,8 @@ def workstream_register(
                 "Use workstream_submit_task to send a coding task to this workstream")
 
         result["next_steps"] = steps
+    elif result.get("refusal"):
+        explain_gate_refusal(result)
     else:
         result.setdefault("next_steps", [
             "Check controller_health to verify the controller is running",
@@ -494,6 +636,8 @@ def workstream_update_config(
     required_labels: str = "",
     dependent_repos: str = "",
     completion_listeners: str = "",
+    subscribed_channels: str = "",
+    syndication_channels: str = "",
     default_phase_config: str = "",
     phase_configs: str = "",
     dispatch_capable: Optional[bool] = None,
@@ -540,6 +684,14 @@ def workstream_update_config(
             (e.g., "https://github.com/org/lib.git,https://github.com/org/tools.git").
             Also accepts a JSON array string. Dependent repos follow the same
             branch lifecycle as the primary repo (create/checkout/pull/commit/push).
+        subscribed_channels: Replace the FlowTree memory channels (not Slack
+            channels) this workstream subscribes to: a comma-separated list
+            or JSON array of channel names in its own workspace, each
+            optionally ending in ``+slack``. At most 20. Empty leaves the
+            list unchanged; ``"[]"`` clears it.
+        syndication_channels: Replace the FlowTree memory channels (not
+            Slack channels) that receive a summary of each finished job.
+            Same format and rules, without ``+slack``.
         default_phase_config: New workstream-level default configuration as a
             JSON object with optional ``runner`` / ``model`` / ``effort`` /
             ``provider`` keys. Pass ``'{}'`` to clear the stored default
@@ -676,6 +828,14 @@ def workstream_update_config(
     if completion_listeners:
         listeners_list = server._parse_completion_listeners(completion_listeners)
         payload["completionListeners"] = listeners_list
+    channel_fields, channel_err = channel_tools.channel_config_payload(
+        subscribed_channels, syndication_channels)
+    if channel_err:
+        return channel_err
+    if "subscribedChannels" in channel_fields:
+        payload["subscribedChannels"] = channel_fields["subscribedChannels"]
+    if "syndicationChannels" in channel_fields:
+        payload["syndicationChannels"] = channel_fields["syndicationChannels"]
     # Use `is not None` so that an empty-dict clear signal ({}) is forwarded.
     if parsed_default_phase_config is not None:
         payload["defaultPhaseConfig"] = parsed_default_phase_config

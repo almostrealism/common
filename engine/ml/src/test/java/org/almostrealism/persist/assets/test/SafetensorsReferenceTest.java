@@ -5,6 +5,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.FileMapping;
 import org.almostrealism.io.Bits;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.CollectionDataMemoryProvider;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.persist.assets.SafetensorsReference;
 import org.almostrealism.protobuf.Collections;
@@ -393,6 +394,50 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 				"length 4294967297");
 	}
 
+	/**
+	 * Header integers are read exactly however large they are, rather than through a
+	 * {@code double}: lengths and offsets just past 2<sup>53</sup>, which a {@code double} rounds
+	 * to a neighbour, are reported with their exact values.
+	 */
+	@Test(timeout = 60000)
+	public void readsLargeIntegersExactly() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740993],\"data_offsets\":[0,4]}}", 4,
+				"length 9007199254740993");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,9007199254740993]}}", 4,
+				"bytes 0..9007199254740993");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[-9007199254740993,4]}}", 4,
+				"bytes -9007199254740993..4");
+	}
+
+	/**
+	 * A fractional shape or offset is rejected as malformed even when a {@code double} would
+	 * round it to an integer, including literals just above or below an integer and one that
+	 * underflows to zero.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsFractionsThatRoundToIntegers() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1.0000000000000001],\"data_offsets\":[0,4]}}", 4,
+				"malformed shape");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[0.99999999999999999],\"data_offsets\":[0,4]}}", 4,
+				"malformed shape");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,3.99999999999999999]}}", 4,
+				"malformed data_offsets");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[1e-324,4]}}", 4,
+				"malformed data_offsets");
+	}
+
+	/**
+	 * A number whose exact value is an integer is read as that integer however it is written:
+	 * with a trailing zero fraction, or with a positive or negative exponent.
+	 */
+	@Test(timeout = 60000)
+	public void readsIntegersWrittenAsDecimals() throws IOException {
+		Map<String, SafetensorsReference> tensors = SafetensorsReference.locate(writeFile(
+				"{\"w\":{\"dtype\":\"F32\",\"shape\":[2.0],\"data_offsets\":[0e0,80e-1]}}", 8));
+		Assert.assertEquals(1, tensors.size());
+		Assert.assertEquals(2, tensors.get("w").getShape().getTotalSize());
+	}
+
 	/** A {@code data_offsets} that is a scalar rather than an array is rejected, naming the field. */
 	@Test(timeout = 60000)
 	public void rejectsScalarDataOffsets() throws IOException {
@@ -724,6 +769,30 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 		StateDictionary weights = new StateDictionary(directory.toString());
 		Assert.assertEquals(mapped + 2, FileMapping.getMappedFileCount());
 		weights.destroy();
+		Assert.assertEquals(mapped, FileMapping.getMappedFileCount());
+	}
+
+	/**
+	 * Memory over values that lie outside the file they are read from is not created, and the
+	 * reader of the file's mapping obtained for it is released rather than left holding the
+	 * mapping with nothing able to release it. The reference is located in a file holding two
+	 * values and then read against a file holding one, as when a shard is truncated or replaced.
+	 */
+	@Test(timeout = 60000)
+	public void valuesOutsideTheFileReleaseTheMapping() throws IOException {
+		File located = writeFile("{\"t\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8);
+		File shorter = writeFile("{\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4);
+		SafetensorsReference reference = SafetensorsReference.locate(located).get("t");
+		Assert.assertTrue(reference.getValueOffset() + reference.getValueLength() > shorter.length());
+
+		int mapped = FileMapping.getMappedFileCount();
+		try {
+			CollectionDataMemoryProvider.getInstance().allocate(reference, shorter);
+			Assert.fail("Values beyond the end of the file should be rejected");
+		} catch (IndexOutOfBoundsException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("is outside"));
+		}
+
 		Assert.assertEquals(mapped, FileMapping.getMappedFileCount());
 	}
 

@@ -301,7 +301,7 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * <p>The spectrum is read by the maximum search and three gathers. Whether it is computed
 	 * once, as its own kernel, is decided by {@link io.almostrealism.compute.Process#optimize()},
 	 * so evaluate the result through an optimizing path such as
-	 * {@link io.almostrealism.relation.Producer#evaluateOptimized}.</p>
+	 * {@link io.almostrealism.relation.Producer#evaluate}.</p>
 	 *
 	 * <p>A parabola through bin centres is exact for a spectrum that is locally quadratic in the
 	 * bin index. For the spectrum of a field on a grid, {@link #dominantWavenumber} is more
@@ -362,7 +362,7 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * <p>The graph contains several reductions over every grid cell, each read by many
 	 * consumers. {@link io.almostrealism.compute.Process#optimize()} gives each of them its own
 	 * kernel, so evaluate the result through an optimizing path such as
-	 * {@link io.almostrealism.relation.Producer#evaluateOptimized}; a path that does not
+	 * {@link io.almostrealism.relation.Producer#evaluate}; a path that does not
 	 * optimize embeds every reduction in each of its readers.</p>
 	 *
 	 * @param field   the real field, shaped like a grid
@@ -444,7 +444,7 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * twelve pitch classes of twelve-tone equal temperament. The matrix has shape
 	 * {@code [numFreqBins, 12]} with {@code numFreqBins = fftSize / 2 + 1}, so that a spectrum
 	 * {@code [frames, numFreqBins]} times it is the chromagram {@code [frames, 12]}, the same
-	 * orientation as {@link TemporalFeatures#htkMelFilterbank}. Pitch class {@code 0} is C, so that
+	 * orientation as {@link SpectrogramFeatures#htkMelFilterbank}. Pitch class {@code 0} is C, so that
 	 * class {@code c} is the integer semitone {@code c} above C in every octave.
 	 *
 	 * <p>Bin {@code k} sits at {@code k * sampleRate / fftSize} Hz. Its continuous pitch class is

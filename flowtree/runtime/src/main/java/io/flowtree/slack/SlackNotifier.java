@@ -33,21 +33,21 @@ import io.flowtree.jobs.HarnessStatusReporter;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.JobCompletionListener;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.io.Truncation;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import io.flowtree.controller.FlowTreeController;
 import io.flowtree.controller.JobStatsStore;
-import io.flowtree.api.MessageEndpointHandler;
 import io.flowtree.workstream.Workstream;
 
 /**
@@ -67,20 +67,22 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
 
     /** Slack SDK methods client used to post messages and update threads. */
     private final MethodsClient client;
-    /** Registry of configured workstreams, keyed by workstream ID. */
+    /**
+     * Registry of configured workstreams, keyed by workstream ID. Concurrent
+     * because job callbacks, API requests and configuration reloads read and
+     * change it from different threads.
+     */
     private final Map<String, Workstream> workstreams;
-    /** Maps job ID to the Slack thread timestamp of its notification thread. */
-    private final Map<String, String> jobThreadTs;
-    /** Stores the last {@link #MAX_JOB_HISTORY} completion events per workstream, keyed by workstream ID then job ID. */
-    private final Map<String, Map<String, JobCompletionEvent>> jobHistory;
-    /** Flat index of all known {@link JobCompletionEvent} objects keyed by job ID. */
-    private final Map<String, JobCompletionEvent> jobById;
+    /** The Slack notification thread of each open job, handed from its submission to its completion. */
+    private final JobThreads jobThreads;
+    /** The latest event of each of the last {@link #MAX_JOB_HISTORY} jobs per workstream. */
+    private final JobHistory jobHistory;
     /** Records the most recent job start time (epoch ms) for each workstream, used for rate-limiting. */
     private final Map<String, Long> lastJobStartTime;
     /** Optional callback invoked with each Slack message text before it is sent. */
     private Consumer<String> messageCallback;
     /** Persistent store for per-job timing and throughput statistics. */
-    private JobStatsStore statsStore;
+    private volatile JobStatsStore statsStore;
     /**
      * Slack user IDs automatically invited to every private channel created
      * by {@link #createChannel(String)}. Empty when no auto-invite is
@@ -97,10 +99,9 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @param botToken the Slack Bot User OAuth Token (xoxb-...)
      */
     public SlackNotifier(String botToken) {
-        this.workstreams = new HashMap<>();
-        this.jobThreadTs = new HashMap<>();
-        this.jobHistory = new HashMap<>();
-        this.jobById = new ConcurrentHashMap<>();
+        this.workstreams = new ConcurrentHashMap<>();
+        this.jobThreads = new JobThreads();
+        this.jobHistory = new JobHistory(MAX_JOB_HISTORY);
         this.lastJobStartTime = new ConcurrentHashMap<>();
 
         if (botToken != null && !botToken.isEmpty()) {
@@ -117,6 +118,10 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @param workstream the workstream configuration
      */
     public void registerWorkstream(Workstream workstream) {
+        if (workstream.getWorkstreamId() == null) {
+            warn("Ignoring workstream with no ID: " + workstream.getChannelName());
+            return;
+        }
         workstreams.put(workstream.getWorkstreamId(), workstream);
     }
 
@@ -138,26 +143,27 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      *         was registered
      */
     public Workstream removeWorkstream(String workstreamId) {
-        return workstreams.remove(workstreamId);
+        return workstreamId == null ? null : workstreams.remove(workstreamId);
     }
 
     /**
      * Returns the workstream for a given ID.
      *
      * @param workstreamId the workstream identifier
-     * @return the workstream, or null if not registered
+     * @return the workstream, or null if not registered (or the ID is null)
      */
     public Workstream getWorkstream(String workstreamId) {
-        return workstreams.get(workstreamId);
+        return workstreamId == null ? null : workstreams.get(workstreamId);
     }
 
     /**
      * Returns all registered workstreams keyed by workstream ID.
      *
-     * @return an unmodifiable view of the workstream map
+     * @return an unmodifiable snapshot of the workstream map, which a later
+     *         registration or removal does not change
      */
     public Map<String, Workstream> getWorkstreams() {
-        return Collections.unmodifiableMap(workstreams);
+        return Collections.unmodifiableMap(new HashMap<>(workstreams));
     }
 
     /**
@@ -632,7 +638,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      *                      this message timestamp (creating a thread)
      */
     public void onJobSubmitted(String workstreamId, JobCompletionEvent event, String replyTo) {
-        Workstream workstream = workstreams.get(workstreamId);
+        Workstream workstream = getWorkstream(workstreamId);
         if (workstream == null) {
             warn("Unknown workstream: " + workstreamId);
             return;
@@ -642,19 +648,23 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         lastJobStartTime.put(workstreamId, System.currentTimeMillis());
 
         String message = formatSubmittedMessage(event, workstream);
-        String threadTs;
+        String threadTs = null;
 
-        if (replyTo != null && !replyTo.isEmpty()) {
-            // Post as a thread reply under the user's message, and keep the
-            // user's message as the thread parent so later messages share it
-            postMessageInThread(workstream.getChannelId(), message, replyTo);
-            threadTs = replyTo;
-        } else {
-            threadTs = postMessage(workstream.getChannelId(), message);
+        jobThreads.begin(event.getJobId());
+        try {
+            if (replyTo != null && !replyTo.isEmpty()) {
+                // Post as a thread reply under the user's message, and keep the
+                // user's message as the thread parent so later messages share it
+                postMessageInThread(workstream.getChannelId(), message, replyTo);
+                threadTs = replyTo;
+            } else {
+                threadTs = postMessage(workstream.getChannelId(), message);
+            }
+        } finally {
+            jobThreads.record(event.getJobId(), threadTs);
         }
 
         if (threadTs != null && event.getJobId() != null) {
-            jobThreadTs.put(event.getJobId(), threadTs);
             // Persist the thread ts now, not only at completion, so progress and
             // completion messages still land in this thread if the controller
             // restarts while the job is running (getThreadTs then recovers it).
@@ -669,7 +679,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
 
     @Override
     public void onJobStarted(String workstreamId, JobCompletionEvent event) {
-        Workstream workstream = workstreams.get(workstreamId);
+        Workstream workstream = getWorkstream(workstreamId);
         if (workstream == null) {
             warn("Unknown workstream: " + workstreamId);
             return;
@@ -699,7 +709,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
 
     @Override
     public void onJobCompleted(String workstreamId, JobCompletionEvent event) {
-        Workstream workstream = workstreams.get(workstreamId);
+        Workstream workstream = getWorkstream(workstreamId);
         if (workstream == null) {
             warn("Unknown workstream: " + workstreamId);
             return;
@@ -707,12 +717,10 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
 
         trackJob(workstreamId, event);
 
-        // Take the thread from the store-backed lookup so a restart still
-        // threads the completion, then drop the finished job's in-memory entry.
-        String threadTs = getThreadTs(event.getJobId());
-        if (event.getJobId() != null) {
-            jobThreadTs.remove(event.getJobId());
-        }
+        // Take and drop the finished job's in-memory entry in one step; fall back
+        // to the store-backed lookup so a restart still threads the completion.
+        String threadTs = jobThreads.take(event.getJobId());
+        if (threadTs == null) threadTs = getThreadTs(event.getJobId());
         String summary = formatCompletedSummary(event, threadTs != null);
         String details = formatCompletedDetails(event);
 
@@ -745,7 +753,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      *         unknown workstream or when the post failed
      */
     public boolean postWorkstreamNotice(String workstreamId, String message) {
-        Workstream workstream = workstreams.get(workstreamId);
+        Workstream workstream = getWorkstream(workstreamId);
         if (workstream == null) {
             warn("Unknown workstream for notice: " + workstreamId);
             return false;
@@ -777,7 +785,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             log("No bot token - message would be posted to " + effectiveChannel + ":");
             log(text);
             // Return a synthetic ts when a test callback is registered so that
-            // callers (e.g. onJobSubmitted) can store it in jobThreadTs and the
+            // callers (e.g. onJobSubmitted) can record it in jobThreads and the
             // threading path is exercised in unit tests.
             return messageCallback != null ? "test-ts-" + System.nanoTime() : null;
         }
@@ -820,6 +828,19 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             warn("Error fetching permalink for message " + messageTs + ": " + e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * Returns the Slack permalink of a job's thread in a channel.
+     *
+     * @param channelId the channel holding the job's thread
+     * @param jobId     the job
+     * @return the permalink, or {@code null} when the job has no thread or the
+     *         permalink cannot be fetched
+     */
+    public String getJobThreadPermalink(String channelId, String jobId) {
+        String threadTs = getThreadTs(jobId);
+        return threadTs == null ? null : getPermalink(channelId, threadTs);
     }
 
     /**
@@ -958,7 +979,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * Returns the Slack thread timestamp for a job, if one has been established.
      * This is the timestamp of the submission message posted when the job was queued.
      *
-     * <p>The in-memory {@code jobThreadTs} map is the fast path; it is
+     * <p>The in-memory {@link JobThreads} is the fast path; it is
      * populated by {@link #onJobSubmitted(String, JobCompletionEvent, String)}
      * (or its single-argument overload) and removed by
      * {@link #onJobCompleted(String, JobCompletionEvent)} once the
@@ -975,7 +996,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      */
     public String getThreadTs(String jobId) {
         if (jobId == null) return null;
-        String ts = jobThreadTs.get(jobId);
+        String ts = jobThreads.get(jobId);
         if (ts != null) return ts;
         if (statsStore != null) {
             return statsStore.getJobSlackTs(jobId);
@@ -991,17 +1012,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @param event        the job event to track
      */
     private void trackJob(String workstreamId, JobCompletionEvent event) {
-        if (event.getJobId() == null) return;
-
-        Map<String, JobCompletionEvent> jobs = jobHistory.computeIfAbsent(
-            workstreamId, k -> new LinkedHashMap<String, JobCompletionEvent>() {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, JobCompletionEvent> eldest) {
-                    return size() > MAX_JOB_HISTORY;
-                }
-            });
-        jobs.put(event.getJobId(), event);
-        jobById.put(event.getJobId(), event);
+        jobHistory.record(workstreamId, event);
     }
 
     /**
@@ -1012,13 +1023,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @return the workstream ID, or {@code null}
      */
     public String getWorkstreamIdForJob(String jobId) {
-        if (jobId == null) return null;
-        for (Map.Entry<String, Map<String, JobCompletionEvent>> entry : jobHistory.entrySet()) {
-            if (entry.getValue().containsKey(jobId)) {
-                return entry.getKey();
-            }
-        }
-        return null;
+        return jobId == null ? null : jobHistory.workstreamOf(jobId);
     }
 
     /**
@@ -1035,7 +1040,19 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             JobCompletionEvent persisted = statsStore.getJob(jobId);
             if (persisted != null) return persisted;
         }
-        return jobById.get(jobId);
+        return jobHistory.latest(jobId);
+    }
+
+    /**
+     * Returns the in-memory event for a job, as this notifier received it,
+     * without consulting the persistent store. It carries what the store does
+     * not keep (such as the job's prompt and turn count) but is lost on restart.
+     *
+     * @param jobId the job identifier
+     * @return the most recent in-memory event for that job, or {@code null}
+     */
+    public JobCompletionEvent getRecentJob(String jobId) {
+        return jobId == null ? null : jobHistory.latest(jobId);
     }
 
     /**
@@ -1051,9 +1068,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             return statsStore.getRecentJobs(workstreamId, limit);
         }
         // In-memory fallback: history is oldest-first; return newest-first slice
-        Map<String, JobCompletionEvent> history = jobHistory.get(workstreamId);
-        if (history == null) return Collections.emptyList();
-        List<JobCompletionEvent> all = new ArrayList<>(history.values());
+        List<JobCompletionEvent> all = jobHistory.events(workstreamId);
         int fromIndex = Math.max(0, all.size() - limit);
         List<JobCompletionEvent> page = new ArrayList<>(all.subList(fromIndex, all.size()));
         Collections.reverse(page);
@@ -1064,12 +1079,10 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * Returns recent jobs for a workstream, ordered from oldest to newest.
      *
      * @param workstreamId the workstream identifier
-     * @return an unmodifiable map of job ID to event, or an empty map
+     * @return an unmodifiable copy mapping job ID to event, or an empty map
      */
     public Map<String, JobCompletionEvent> getRecentJobs(String workstreamId) {
-        Map<String, JobCompletionEvent> jobs = jobHistory.get(workstreamId);
-        if (jobs == null) return Collections.emptyMap();
-        return Collections.unmodifiableMap(jobs);
+        return jobHistory.eventsByJob(workstreamId);
     }
 
     /**
@@ -1089,18 +1102,67 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @return a (possibly empty) list of active job IDs
      */
     public List<String> getActiveJobIds(String workstreamId) {
-        List<String> active = new ArrayList<>();
-        if (workstreamId == null) return active;
+        return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.STARTED));
+    }
+
+    /**
+     * Returns the job IDs of jobs on the given workstream that are running
+     * ({@link JobCompletionEvent.Status#STARTED}) or accepted but not yet
+     * picked up by a worker ({@link JobCompletionEvent.Status#SUBMITTED}).
+     *
+     * <p>With a persistent store this asks it for every pending and active
+     * job of the workstream, however old, rather than scanning the bounded
+     * recent-history window: an old job still in flight must not be missed
+     * because newer ones finished. Without a store the in-memory history is
+     * all there is.</p>
+     *
+     * <p>The store is not the only record of a submission: a job accepted
+     * through a path that notifies without persisting (a Slack message, the
+     * shell-command endpoint) exists only in the in-memory history until a
+     * worker reports it started. Every in-flight job of that history is
+     * therefore included too, unless the store records it as finished. Each
+     * job is listed once, even when it moves from pending to running between
+     * the two store queries.</p>
+     *
+     * @param workstreamId the workstream identifier
+     * @return a (possibly empty) list of distinct running or pending job IDs
+     */
+    public List<String> getInFlightJobIds(String workstreamId) {
+        Set<JobCompletionEvent.Status> inFlight = EnumSet.of(
+                JobCompletionEvent.Status.SUBMITTED, JobCompletionEvent.Status.STARTED);
+        if (workstreamId == null || statsStore == null) {
+            return getJobIds(workstreamId, inFlight);
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        statsStore.getPendingJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
+        statsStore.getActiveJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
+        for (JobCompletionEvent event : jobHistory.events(workstreamId)) {
+            if (!inFlight.contains(event.getStatus()) || ids.contains(event.getJobId())) continue;
+            JobCompletionEvent persisted = statsStore.getJob(event.getJobId());
+            if (persisted == null || inFlight.contains(persisted.getStatus())) ids.add(event.getJobId());
+        }
+        return new ArrayList<>(ids);
+    }
+
+    /**
+     * Returns the IDs of the workstream's recent jobs whose status is one of
+     * {@code statuses}, reading the persistent store when configured and the
+     * in-memory history otherwise.
+     *
+     * @param workstreamId the workstream identifier
+     * @param statuses     the statuses to select
+     * @return a (possibly empty) list of job IDs
+     */
+    private List<String> getJobIds(String workstreamId, Set<JobCompletionEvent.Status> statuses) {
+        List<String> ids = new ArrayList<>();
+        if (workstreamId == null) return ids;
         List<JobCompletionEvent> recent = statsStore != null
                 ? statsStore.getRecentJobs(workstreamId, MAX_JOB_HISTORY)
-                : new ArrayList<>(jobHistory.getOrDefault(workstreamId,
-                        Collections.emptyMap()).values());
+                : jobHistory.events(workstreamId);
         for (JobCompletionEvent event : recent) {
-            if (event.getStatus() == JobCompletionEvent.Status.STARTED) {
-                active.add(event.getJobId());
-            }
+            if (statuses.contains(event.getStatus())) ids.add(event.getJobId());
         }
-        return active;
+        return ids;
     }
 
     /**
@@ -1192,7 +1254,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             case FAILED:
                 sb.append(":x: *Work failed*\n");
                 if (event.getErrorMessage() != null) {
-                    sb.append("   Error: ").append(truncate(event.getErrorMessage(), 200)).append("\n");
+                    sb.append("   Error: ").append(new SlackText(event.getErrorMessage()).truncated(200)).append("\n");
                 }
                 if (event.getExitCode() != 0) {
                     sb.append("   Exit code: ").append(event.getExitCode()).append("\n");
@@ -1210,7 +1272,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             case DEGRADED:
                 sb.append(":warning: *Work degraded* - agent abandoned in-flight work\n");
                 if (event.getErrorMessage() != null) {
-                    sb.append("   Detail: ").append(truncate(event.getErrorMessage(), 200)).append("\n");
+                    sb.append("   Detail: ").append(new SlackText(event.getErrorMessage()).truncated(200)).append("\n");
                 }
                 sb.append("   Job ID: `").append(event.getJobId()).append("`\n");
                 appendSummaryFooter(sb, event);
@@ -1226,7 +1288,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
                     sb.append("\n");
                 }
                 if (event.getBlockedDetail() != null && !event.getBlockedDetail().isEmpty()) {
-                    sb.append("   Detail: ").append(truncate(event.getBlockedDetail(), 200)).append("\n");
+                    sb.append("   Detail: ").append(new SlackText(event.getBlockedDetail()).truncated(200)).append("\n");
                 }
                 sb.append("   Job ID: `").append(event.getJobId()).append("`\n");
                 appendSummaryFooter(sb, event);
@@ -1474,18 +1536,5 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      */
     private static String formatDuration(long ms) {
         return HarnessStatusReporter.formatDuration(ms);
-    }
-
-    /**
-     * Truncates Slack message text to at most {@code maxLength} characters with
-     * {@link Truncation#ELLIPSIS}, the style shared by every Slack-facing message
-     * ({@link MessageEndpointHandler} and {@link SlackListener} call this too).
-     *
-     * @param s          the string to truncate, or {@code null}
-     * @param maxLength  maximum number of characters to retain (including ellipsis)
-     * @return           the (possibly truncated) string, never {@code null}
-     */
-    public static String truncate(String s, int maxLength) {
-        return Truncation.ELLIPSIS.apply(s, maxLength);
     }
 }

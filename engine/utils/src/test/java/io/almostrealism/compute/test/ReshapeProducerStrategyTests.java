@@ -37,9 +37,9 @@ import java.util.stream.Stream;
  * {@link org.almostrealism.collect.computations.ReshapeProducer#optimize(ProcessContext)}
  * where the strategy cascade was never invoked on the {@code ReshapeProducer} node itself.
  *
- * <p>This prevented {@link io.almostrealism.compute.ExpansionWidthTargetOptimization} from
- * ever seeing producers below a reshape, including the {@code GreaterThanCollection} nodes
- * that cause the 44 MB kernel expression blow-up.</p>
+ * <p>This prevented every strategy in the cascade from ever seeing producers below a
+ * reshape, including the {@code GreaterThanCollection} nodes that caused the 44 MB kernel
+ * expression blow-up.</p>
  *
  * <p>The two tests progress from baseline to regression guard:</p>
  * <ol>
@@ -50,7 +50,6 @@ import java.util.stream.Stream;
  * </ol>
  *
  * @see org.almostrealism.collect.computations.ReshapeProducer
- * @see io.almostrealism.compute.ExpansionWidthTargetOptimization
  */
 public class ReshapeProducerStrategyTests extends TestSuiteBase {
 
@@ -93,9 +92,8 @@ public class ReshapeProducerStrategyTests extends TestSuiteBase {
 	/**
 	 * Post-fix regression guard: after the fix to {@code ReshapeProducer.optimize},
 	 * the strategy cascade <em>is</em> invoked on the {@code ReshapeProducer} node when
-	 * a {@code GreaterThanCollection} is nested inside it. This allows
-	 * {@link io.almostrealism.compute.ExpansionWidthTargetOptimization} to see the reshape
-	 * wrapper and decide whether to isolate the high-expansion-width child.
+	 * a {@code GreaterThanCollection} is nested inside it. This allows a strategy to see the
+	 * reshape wrapper and decide whether to isolate the high-expansion-width child.
 	 *
 	 * <p>This test <strong>fails before the fix</strong> and passes after.</p>
 	 */

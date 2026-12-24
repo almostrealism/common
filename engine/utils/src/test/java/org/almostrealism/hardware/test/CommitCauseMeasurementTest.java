@@ -49,12 +49,20 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 
 	/**
 	 * Runs {@value #STEPS} forward/backward steps of a small dense model under copy-based
-	 * layer recording (the {@link DefaultCellularLayer#enableMemoryDataCopy} default) and
-	 * logs the commit-cause breakdown and the top commit-forcing requesters.
+	 * layer recording ({@link DefaultCellularLayer#enableMemoryDataCopy} enabled) and
+	 * logs the commit-cause breakdown and the top commit-forcing requesters. The flag is
+	 * set explicitly because copy-based recording is no longer the default.
 	 */
 	@Test(timeout = 300000)
 	public void trainingCommitBreakdown() {
-		measure(true);
+		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
+		DefaultCellularLayer.enableMemoryDataCopy = true;
+
+		try {
+			measure(true);
+		} finally {
+			DefaultCellularLayer.enableMemoryDataCopy = original;
+		}
 	}
 
 	/**
@@ -114,7 +122,7 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 			long baseHost = runner.getHostCompleteCommitCount();
 			long baseMaxOpen = runner.getMaxOpenCommitCount();
 			Map<String, Integer> baseCounts =
-					new HashMap<>(MetalCommandRunner.hostCompleteRequesters.getCounts());
+					new HashMap<>(MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts());
 
 			for (int i = 0; i < STEPS; i++) {
 				compiled.forward(input);
@@ -130,7 +138,7 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 					" maxOpenCommits=" + maxOpen +
 					" commitsPerStep=" + ((double) total / STEPS));
 
-			MetalCommandRunner.hostCompleteRequesters.getCounts().entrySet().stream()
+			MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts().entrySet().stream()
 					.map(e -> Map.entry(e.getKey(),
 							e.getValue() - baseCounts.getOrDefault(e.getKey(), 0)))
 					.filter(e -> e.getValue() > 0)

@@ -23,8 +23,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.JsonFieldExtractor;
-import io.flowtree.PrivateLinkDetector;
-import io.flowtree.PrivateLinkIncident;
+import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.git.RepositoryUrl;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -41,11 +40,12 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import io.flowtree.api.FlowTreeApiEndpoint;
 
@@ -71,6 +71,9 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     /** The public GitHub REST API root; the default for every production handler. */
     public static final String DEFAULT_API_ROOT = "https://api.github.com";
 
+    /** How many pull requests one page of a pull-request listing holds; GitHub's maximum. */
+    public static final int PULL_REQUEST_PAGE_SIZE = 100;
+
     /** Maps GitHub organisation names (case-insensitive) to their API access tokens. */
     private Map<String, String> githubOrgTokens;
 
@@ -83,6 +86,9 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * can be exercised without reaching GitHub.
      */
     private final String apiRoot;
+
+    /** The check every write — proxied or the controller's own — passes before it is sent. */
+    private final GitHubWriteGuard writeGuard;
 
     /**
      * Constructs a new handler with the supplied per-org token map, talking to
@@ -106,8 +112,68 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      *                        {@code http://127.0.0.1:12345}
      */
     public GitHubProxyHandler(Map<String, String> githubOrgTokens, String apiRoot) {
+        this(githubOrgTokens, apiRoot, PrivateReferenceDetector.fromEnvironment());
+    }
+
+    /**
+     * Constructs a new handler with explicit private-repository configuration
+     * rather than the one read from the environment.
+     *
+     * @param githubOrgTokens   map of GitHub organisation name to API token
+     * @param apiRoot           the REST API root (no trailing slash)
+     * @param privateReferences the configured private repositories and products
+     */
+    public GitHubProxyHandler(Map<String, String> githubOrgTokens, String apiRoot,
+                              PrivateReferenceDetector privateReferences) {
         this.githubOrgTokens = githubOrgTokens;
         this.apiRoot = apiRoot != null && !apiRoot.isEmpty() ? apiRoot : DEFAULT_API_ROOT;
+        this.writeGuard = new GitHubWriteGuard(privateReferences,
+                new RepositoryVisibility(this::fetchVisibility));
+    }
+
+    /**
+     * Asks GitHub whether a repository is private, with the token configured
+     * for its owner.
+     *
+     * <p>The repository comes from the text of a write that may be refused for
+     * naming it, and a repository the token cannot see is answered with
+     * {@code 404} — exactly the private repository the guard is protecting. So
+     * a failed lookup is logged without the repository, the response body or a
+     * parser message quoting that body, none of which may reach the log.</p>
+     *
+     * @param ownerRepo the lower-case {@code owner/repo}
+     * @return {@code true} for private, {@code false} for public, empty when no
+     *         token is configured or GitHub does not answer with the repository
+     */
+    Optional<Boolean> fetchVisibility(String ownerRepo) {
+        String token = resolveGithubToken(ownerRepo.substring(0, ownerRepo.indexOf('/')));
+        if (token == null || token.isBlank()) {
+            return Optional.empty();
+        }
+        String description = "repository visibility lookup";
+        ApiResponse response = apiGetResponse(description, apiRoot + "/repos/" + ownerRepo, token);
+        JsonNode repository = null;
+        if (response != null && response.status() != 200) {
+            log("GitHub " + description + " returned HTTP " + response.status());
+        } else if (response != null) {
+            try {
+                repository = GITHUB_MAPPER.readTree(response.body());
+            } catch (IOException e) {
+                log("GitHub " + description + " answered with a body that is not JSON");
+            }
+        }
+        JsonNode flag = repository == null ? null : repository.get("private");
+        return flag != null && flag.isBoolean() ? Optional.of(flag.asBoolean()) : Optional.empty();
+    }
+
+    /**
+     * Returns the configured private repositories and products every write is
+     * checked against.
+     *
+     * @return the private-reference configuration
+     */
+    public PrivateReferenceDetector privateReferences() {
+        return writeGuard.privateReferences();
     }
 
     /**
@@ -216,17 +282,12 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         }
 
         // The single choke point: refuse a request whose body or target URL
-        // carries a private link, even if the ar-manager layer was bypassed.
+        // carries private content, even if the ar-manager layer was bypassed.
         // The URL and query are scanned too; they reach GitHub and the logs.
-        List<String> matched = PrivateLinkDetector.scan(
-                urlOrPath + (payload == null ? "" : "\n" + payload));
+        List<String> matched = writeGuard.refusal("controller_github_proxy", githubMethod,
+                urlOrPath, urlOrPath + (payload == null ? "" : "\n" + payload));
         if (!matched.isEmpty()) {
-            String redactedPath = PrivateLinkDetector.redact(urlOrPath);
-            warn("Refusing GitHub proxy " + githubMethod + " " + redactedPath
-                    + ": request carries a private link (" + String.join(",", matched) + ")");
-            new PrivateLinkIncident("controller_github_proxy",
-                    githubMethod + " " + redactedPath, matched).record();
-            return error.respond(PrivateLinkDetector.blockMessage());
+            return error.respond(writeGuard.blockMessage(matched));
         }
 
         // Resolve full GitHub API URL
@@ -287,7 +348,8 @@ public class GitHubProxyHandler implements ConsoleFeatures {
                 is.close();
             }
 
-            return wrapResponse(status, linkHeader, responseBody, contentType);
+            return wrapResponse(status, linkHeader, responseBody, contentType,
+                    GitHubRateLimit.from(conn::getHeaderField));
         } catch (Exception e) {
             log("GitHub proxy error: " + e.getMessage());
             return error.respond("GitHub proxy error: " + e.getMessage());
@@ -333,7 +395,8 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             return wrapResponse(response.statusCode(),
                     response.headers().firstValue("Link").orElse(null),
                     response.body() == null ? new byte[0] : response.body().getBytes(StandardCharsets.UTF_8),
-                    response.headers().firstValue("Content-Type").orElse(null));
+                    response.headers().firstValue("Content-Type").orElse(null),
+                    GitHubRateLimit.from(name -> response.headers().firstValue(name).orElse(null)));
         } catch (IOException e) {
             log("GitHub proxy error: " + e.getMessage());
             return error.respond("GitHub proxy error: " + e.getMessage());
@@ -353,12 +416,14 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param linkHeader   the pagination {@code Link} header, or {@code null}
      * @param responseBody the raw response body
      * @param contentType  the response content type, or {@code null}
+     * @param rateLimit    the response's rate-limit headers
      * @return a 200 response carrying the envelope
      */
-    private Response wrapResponse(int status, String linkHeader,
-                                  byte[] responseBody, String contentType) {
+    private Response wrapResponse(int status, String linkHeader, byte[] responseBody,
+                                  String contentType, GitHubRateLimit rateLimit) {
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
-                new GitHubProxyEnvelope(status, linkHeader, responseBody, contentType).toJson());
+                new GitHubProxyEnvelope(status, linkHeader, responseBody, contentType,
+                        rateLimit).toJson());
     }
 
     /**
@@ -476,11 +541,6 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
-     * Maximum length GitHub accepts for a pull request title.
-     */
-    private static final int MAX_TITLE_LENGTH = 256;
-
-    /**
      * Parses GitHub API responses. Jackson rather than a regex because the
      * commit payload nests the message among many other string fields.
      */
@@ -511,90 +571,10 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      */
     public String createPullRequestFromCommit(String ownerRepo, String head, String base,
                                    String commitRef, String fallbackDescription, boolean draft, String token) {
-        return createPullRequestFromCommit(ownerRepo, head, base, commitRef,
-                fallbackDescription, draft, token, null);
-    }
-
-    /**
-     * Creates a pull request whose title and body describe the commit on the
-     * head branch, with {@code bodySuffix} appended to the derived body.
-     *
-     * <p>The companion-PR path uses the suffix to append a line linking the
-     * primary pull request, so the companion says what it belongs to. A
-     * {@code null} or empty suffix behaves exactly like
-     * {@link #createPullRequestFromCommit(String, String, String, String, String, boolean, String)}.</p>
-     *
-     * @param ownerRepo           the {@code owner/repo} path component
-     * @param head                the head (source) branch name
-     * @param base                the base (target) branch name
-     * @param commitRef           commit SHA, or a branch name for its head commit
-     * @param fallbackDescription description to use when no commit message is available
-     * @param draft               whether to open the pull request as a draft
-     * @param token               the GitHub API bearer token
-     * @param bodySuffix          text appended to the derived body, or {@code null}
-     * @return the HTML URL of the created pull request, or {@code null} on failure
-     */
-    public String createPullRequestFromCommit(String ownerRepo, String head, String base,
-                                   String commitRef, String fallbackDescription, boolean draft,
-                                   String token, String bodySuffix) {
-        String commitMessage = commitRef == null ? null
-                : fetchCommitMessage(ownerRepo, commitRef, token);
-        String body = pullRequestBody(commitMessage, fallbackDescription);
-        if (bodySuffix != null && !bodySuffix.isEmpty()) {
-            body = body + "\n\n" + bodySuffix;
-        }
-        return createGitHubPullRequest(ownerRepo, head, base,
-                pullRequestTitle(commitMessage, fallbackDescription), body, draft, token);
-    }
-
-    /**
-     * Re-derives {@code existing}'s title and body from the commit on its head
-     * branch and updates the pull request when they have drifted — the case
-     * where a companion pull request was first opened from a prompt-fallback
-     * message, or from an older commit than the branch now carries.
-     *
-     * <p>A companion pull request is reused across a job's rounds, but its title
-     * and body are set only when it is first opened; without this, a title taken
-     * from a truncated task prompt sticks to the pull request forever. The update
-     * is skipped when the derived title and body already match, so a pull request
-     * a human has since titled correctly is not rewritten on every reuse.</p>
-     *
-     * <p>The refresh is also skipped entirely when the commit's own message
-     * cannot be fetched — a transient GitHub/API failure, or a commit that
-     * carries no message. Without that message there is nothing better than the
-     * generic fallback to refresh toward, and PATCHing the fallback would
-     * overwrite the pull request's existing title and body (including a human's
-     * edits) with a worse description; a later completion refreshes it instead.</p>
-     *
-     * @param ownerRepo           the {@code owner/repo} path component
-     * @param existing            the open pull request being reused
-     * @param commitRef           commit SHA whose message describes the change
-     * @param fallbackDescription description used when the commit message yields
-     *                            no usable title
-     * @param bodySuffix          text appended to the derived body, or {@code null}
-     * @param token               the GitHub API bearer token
-     */
-    public void refreshPullRequestFromCommit(String ownerRepo, PullRequest existing, String commitRef,
-                                   String fallbackDescription, String bodySuffix, String token) {
-        String commitMessage = commitRef == null ? null
-                : fetchCommitMessage(ownerRepo, commitRef, token);
-        if (commitMessage == null) {
-            log("Not refreshing companion PR #" + existing.number() + " in " + ownerRepo
-                    + ": no commit message available for " + commitRef);
-            return;
-        }
-        String desiredTitle = pullRequestTitle(commitMessage, fallbackDescription);
-        String desiredBody = pullRequestBody(commitMessage, fallbackDescription);
-        if (bodySuffix != null && !bodySuffix.isEmpty()) {
-            desiredBody = desiredBody + "\n\n" + bodySuffix;
-        }
-        if (desiredTitle.equals(existing.title()) && desiredBody.equals(existing.body())) {
-            return;
-        }
-        if (updatePullRequest(ownerRepo, existing.number(), desiredTitle, desiredBody, token)) {
-            log("Refreshed companion PR #" + existing.number() + " in " + ownerRepo
-                    + " from its own commit");
-        }
+        BranchCommit commit = new BranchCommit(commitRef, commitRef == null ? null
+                : fetchCommitMessage(ownerRepo, commitRef, token), null);
+        return createGitHubPullRequest(ownerRepo, head, base, commit.title(fallbackDescription),
+                commit.explanation(fallbackDescription), draft, token);
     }
 
     /**
@@ -658,30 +638,31 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
-     * Returns every pull request on the given repository, newest-updated
-     * first. Used by the workstream listing's PR enrichment: one call per
-     * repository is enough because GitHub's {@code head} filter is a single
-     * repository-wide scan, and any workstream's PR can be looked up
-     * client-side from the response. Missing token or transport failure
-     * returns {@code null} rather than throwing, so the listing can fall
-     * back to "no PR data" for the affected rows.
+     * Returns the {@link #PULL_REQUEST_PAGE_SIZE} most recently updated pull
+     * requests of {@code ownerRepo}, in every state: one page, not the whole
+     * repository. A branch absent from it may still have older pull requests;
+     * {@link #listPullRequestsForBranch} finds those. Missing token or
+     * transport failure returns {@code null} rather than throwing.
      *
      * @param ownerRepo the {@code owner/repo} path component (e.g.
      *                  {@code "almostrealism/common"})
      * @return the GitHub response as a parsed Jackson array, or {@code null}
      */
-    // TODO(review): single page, per_page=100, no pagination — a repo with >100 PRs
-    // (state=all) can silently miss an old branch's merged/closed PR. See review-followup memory.
     public JsonNode listPullRequestsByRepo(String ownerRepo) {
-        return queryPullRequests(ownerRepo, "state=all&per_page=100&sort=updated&direction=desc");
+        return queryPullRequests(ownerRepo, "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE
+                + "&sort=updated&direction=desc");
     }
 
     /**
      * Returns every pull request, open or closed, whose head is {@code branch}
-     * in {@code ownerRepo} itself (not a fork), newest first. Unlike
+     * in {@code ownerRepo} itself (not a fork), most recently updated first,
+     * the order {@link #listPullRequestsByRepo} uses. Unlike
      * {@link #listPullRequestsByRepo}, the branch is filtered by GitHub, so an
      * old branch's pull request is found however many others the repository
-     * has. Missing token or transport failure returns {@code null}.
+     * has. GitHub's {@code head} filter names only the owner, so a pull request
+     * from another repository of the same owner can match it; such a pull
+     * request is {@link PullRequest#isFromOtherRepository left out}. Missing
+     * token or transport failure returns {@code null}.
      *
      * @param ownerRepo the {@code owner/repo} path component
      * @param branch    the head branch name
@@ -691,11 +672,15 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     public List<PullRequest> listPullRequestsForBranch(String ownerRepo, String branch) {
         if (ownerRepo == null || branch == null || branch.isEmpty()) return null;
         String owner = ownerRepo.substring(0, Math.max(0, ownerRepo.indexOf('/')));
-        JsonNode listing = queryPullRequests(ownerRepo, "state=all&per_page=100&head="
+        JsonNode listing = queryPullRequests(ownerRepo, "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE
+                + "&sort=updated&direction=desc&head="
                 + URLEncoder.encode(owner + ":" + branch, StandardCharsets.UTF_8));
         if (listing == null || !listing.isArray()) return null;
         List<PullRequest> prs = new ArrayList<>();
-        listing.forEach(pr -> prs.add(new PullRequest(pr)));
+        for (JsonNode node : listing) {
+            PullRequest pr = new PullRequest(node);
+            if (!pr.isFromOtherRepository(ownerRepo)) prs.add(pr);
+        }
         return prs;
     }
 
@@ -770,10 +755,108 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      *         when it is not ahead or the comparison could not be read
      */
     public boolean isAhead(String ownerRepo, String base, String head, String token) {
-        JsonNode root = apiGet(apiRoot + "/repos/" + ownerRepo + "/compare/"
-                + URLEncoder.encode(base, StandardCharsets.UTF_8).replace("+", "%20") + "..."
-                + URLEncoder.encode(head, StandardCharsets.UTF_8).replace("+", "%20"), token);
+        JsonNode root = apiGet(compareApiUrl(ownerRepo, base, head), token);
         return root != null && root.path("ahead_by").asInt(0) > 0;
+    }
+
+    /**
+     * Returns the commits {@code head} carries beyond {@code base}, oldest
+     * first — the history a new companion pull request is described from.
+     *
+     * @param ownerRepo the {@code owner/repo} path component
+     * @param base      the base branch
+     * @param head      the head branch
+     * @param token     the GitHub API bearer token
+     * @return the branch history, or {@code null} when it cannot be read in full
+     */
+    public BranchHistory listBranchCommits(String ownerRepo, String base, String head, String token) {
+        return readHistory(compareApiUrl(ownerRepo, base, head) + "?", root -> root.path("commits"), token);
+    }
+
+    /**
+     * Returns the commits of an open pull request, oldest first — the history a
+     * reused companion pull request is refreshed from. GitHub lists at most 250
+     * commits for a pull request; past that the head is absent from the history,
+     * which {@link CompanionDescription#refresh} treats as incomplete.
+     *
+     * @param ownerRepo the {@code owner/repo} path component
+     * @param number    the pull request number
+     * @param token     the GitHub API bearer token
+     * @return the pull request's history, or {@code null} when it cannot be read in full
+     */
+    public BranchHistory listPullRequestCommits(String ownerRepo, int number, String token) {
+        return readHistory(apiRoot + "/repos/" + ownerRepo + "/pulls/" + number + "/commits?",
+                root -> root, token);
+    }
+
+    /**
+     * Reads a paginated commit listing page by page until a page comes back
+     * short, so a branch longer than one page is read whole.
+     *
+     * @param url       the listing URL, ending in {@code ?} or {@code &} so the
+     *                  page parameters can be appended
+     * @param commitsOf extracts the commit array from one page's response
+     * @param token     the GitHub API bearer token
+     * @return the history, or {@code null} when a page cannot be read or the
+     *         listing runs past {@link #MAX_HISTORY_PAGES}
+     */
+    private BranchHistory readHistory(String url, Function<JsonNode, JsonNode> commitsOf, String token) {
+        List<BranchCommit> commits = new ArrayList<>();
+        for (int page = 1; page <= MAX_HISTORY_PAGES; page++) {
+            JsonNode root = apiGet(url + "per_page=" + HISTORY_PAGE_SIZE + "&page=" + page, token);
+            JsonNode array = root == null ? null : commitsOf.apply(root);
+            if (array == null || !array.isArray()) {
+                return null;
+            }
+            commits.addAll(BranchHistory.fromJson(array).commits());
+            if (array.size() < HISTORY_PAGE_SIZE) {
+                return new BranchHistory(commits);
+            }
+        }
+        log("Commit listing " + url + " exceeds " + MAX_HISTORY_PAGES + " pages; treating it as unreadable");
+        return null;
+    }
+
+    /**
+     * Returns the files changed on a repository between two commits, from
+     * GitHub's comparison of {@code from...to}. GitHub lists at most
+     * {@value #MAX_COMPARED_FILES} files; a comparison that reaches that many
+     * may be incomplete, so it is reported as unknown rather than as a list a
+     * caller could mistake for every change.
+     *
+     * @param repoUrl the repository URL
+     * @param from    the earlier commit
+     * @param to      the later commit
+     * @return the repository-relative changed files (renames under both
+     *         names), or {@code null} when the comparison cannot be read in full
+     */
+    public List<String> changedFiles(String repoUrl, String from, String to) {
+        String ownerRepo = extractOwnerRepo(repoUrl);
+        String token = ownerRepo == null ? null : resolveGithubToken(extractOrgFromRepoUrl(repoUrl));
+        if (token == null || from == null || to == null) return null;
+        JsonNode files = apiGet(compareApiUrl(ownerRepo, from, to), token);
+        files = files == null ? null : files.path("files");
+        if (files == null || !files.isArray() || files.size() >= MAX_COMPARED_FILES) return null;
+        List<String> changed = new ArrayList<>();
+        for (JsonNode file : files) {
+            changed.add(file.path("filename").asText(""));
+            if (file.hasNonNull("previous_filename")) changed.add(file.path("previous_filename").asText());
+        }
+        return changed;
+    }
+
+    /**
+     * Builds the comparison URL of {@code base...head}.
+     *
+     * @param ownerRepo the {@code owner/repo} path component
+     * @param base      the base branch
+     * @param head      the head branch
+     * @return the compare API URL
+     */
+    private String compareApiUrl(String ownerRepo, String base, String head) {
+        return apiRoot + "/repos/" + ownerRepo + "/compare/"
+                + URLEncoder.encode(base, StandardCharsets.UTF_8).replace("+", "%20") + "..."
+                + URLEncoder.encode(head, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /**
@@ -797,6 +880,23 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the head commit of the open pull request on a branch of a
+     * repository ({@link #findOpenPullRequest}).
+     *
+     * @param repoUrl the repository URL
+     * @param branch  the branch (the pull request head)
+     * @return the commit, or {@code null} when there is no open pull request,
+     *         the repository URL is not a GitHub one, or it cannot be looked up
+     */
+    public String openPullRequestHead(String repoUrl, String branch) {
+        if (repoUrl == null || branch == null || branch.isEmpty()) return null;
+        String ownerRepo = extractOwnerRepo(repoUrl);
+        if (ownerRepo == null) return null;
+        PullRequest pr = findOpenPullRequest(ownerRepo, branch);
+        return pr == null ? null : pr.headSha();
     }
 
     /**
@@ -824,6 +924,53 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
+     * Sets a commit status on {@code sha}, the record a GitHub Actions reader
+     * holding no controller credentials (the pull request labeller) can see.
+     *
+     * @param ownerRepo   the {@code owner/repo} path component
+     * @param sha         the commit to mark
+     * @param status      the status context, state and description to set
+     * @param token       the GitHub API bearer token
+     * @return {@code true} when GitHub accepted the status
+     */
+    public boolean setCommitStatus(String ownerRepo, String sha, CommitStatus status, String token) {
+        ApiResponse response = apiPost(apiRoot + "/repos/" + ownerRepo + "/statuses/" + sha,
+                status.toJson(), token);
+        if (response == null) return false;
+        if (response.status() == 201) return true;
+        log("GitHub status " + status.context() + " on " + sha + " returned HTTP "
+                + response.status() + ": " + response.excerpt());
+        return false;
+    }
+
+    /**
+     * Re-runs the failed jobs of the newest failed workflow run on commit
+     * {@code sha}: the CI re-run that moves a pull request on when its failure
+     * was already fixed by what the head carries.
+     *
+     * @param ownerRepo the {@code owner/repo} path component
+     * @param sha       the head commit
+     * @param token     the GitHub API bearer token
+     * @return the id of the run whose failed jobs were re-run, or {@code null}
+     *         when the head has no failed run or GitHub refused the re-run
+     */
+    public String rerunFailedJobs(String ownerRepo, String sha, String token) {
+        JsonNode root = apiGet(apiRoot + "/repos/" + ownerRepo + "/actions/runs?head_sha="
+                + encodeQuery(sha) + "&status=failure&per_page=1", token);
+        JsonNode runs = root == null ? null : root.path("workflow_runs");
+        if (runs == null || !runs.isArray() || runs.isEmpty()) return null;
+        String runId = runs.get(0).path("id").asText("");
+        if (runId.isEmpty()) return null;
+        ApiResponse response = apiPost(apiRoot + "/repos/" + ownerRepo + "/actions/runs/" + runId
+                + "/rerun-failed-jobs", "{}", token);
+        if (response == null) return null;
+        if (response.status() == 201) return runId;
+        log("GitHub re-run of the failed jobs of run " + runId + " returned HTTP "
+                + response.status() + ": " + response.excerpt());
+        return null;
+    }
+
+    /**
      * Returns the commit SHA at the head of {@code branch}.
      *
      * @param ownerRepo the {@code owner/repo} path component
@@ -845,13 +992,15 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param ownerRepo   the {@code owner/repo} path component
      * @param sha         the commit SHA
      * @param environment the deployment environment name
+     * @param task        the deployment task to match; {@code null} matches any task
      * @param token       the GitHub API bearer token
      * @return {@code true} when GitHub lists at least one such deployment;
      *         {@code false} when it lists none or the listing could not be read
      */
-    public boolean hasDeployment(String ownerRepo, String sha, String environment, String token) {
+    public boolean hasDeployment(String ownerRepo, String sha, String environment, String task, String token) {
         JsonNode root = apiGet(apiRoot + "/repos/" + ownerRepo + "/deployments?sha=" + encodeQuery(sha)
-                + "&environment=" + encodeQuery(environment) + "&per_page=1", token);
+                + "&environment=" + encodeQuery(environment)
+                + (task == null ? "" : "&task=" + encodeQuery(task)) + "&per_page=1", token);
         return root != null && root.isArray() && root.size() > 0;
     }
 
@@ -872,14 +1021,16 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param ownerRepo   the {@code owner/repo} path component
      * @param ref         the branch (or SHA) to deploy
      * @param environment the deployment environment name
+     * @param task        the deployment task; {@code null} for GitHub's default ({@code deploy})
      * @param description a short description recorded on the deployment
      * @param token       the GitHub API bearer token
      * @return {@code true} when GitHub created the deployment
      */
-    public boolean createDeployment(String ownerRepo, String ref, String environment,
+    public boolean createDeployment(String ownerRepo, String ref, String environment, String task,
                                     String description, String token) {
         String payload = "{\"ref\":\"" + JsonFieldExtractor.escapeJson(ref)
                 + "\",\"environment\":\"" + JsonFieldExtractor.escapeJson(environment)
+                + (task == null ? "" : "\",\"task\":\"" + JsonFieldExtractor.escapeJson(task))
                 + "\",\"description\":\"" + JsonFieldExtractor.escapeJson(description)
                 + "\",\"auto_merge\":false,\"required_contexts\":[]"
                 + ",\"transient_environment\":true,\"production_environment\":false}";
@@ -962,152 +1113,31 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
-     * Assembles the pull-request facts a cap-reached remediation ping lists for
-     * the open pull request on {@code branch}: its page, its unresolved review
-     * threads, and the TODO lines the branch added. Best-effort — a lookup that
-     * cannot be made (no token, no open PR, a transport failure) contributes
-     * nothing rather than failing the ping, so a person is still told the cap was
-     * reached.
+     * Reads the pull-request facts of {@code branch} that the remediation loop
+     * needs: the owning pull request's page, review threads and added TODOs, and
+     * each companion pull request of the branch in {@code dependentRepos}. See
+     * {@link PullRequestEscalation#read}.
      *
-     * @param repoUrl the repository URL the workstream names
-     * @param branch  the workstream's branch (the pull request head)
-     * @return the escalation facts, or {@link PullRequestEscalation#NONE} when no
-     *         open pull request could be resolved
+     * @param repoUrl        the repository URL the workstream names
+     * @param branch         the workstream's branch (the pull request head)
+     * @param dependentRepos the workstream's dependent repository URLs; may be empty
+     * @return the facts, or {@link PullRequestEscalation#NONE} when no open pull
+     *         request could be resolved
      */
-    public PullRequestEscalation escalationFor(String repoUrl, String branch) {
-        String ownerRepo = extractOwnerRepo(repoUrl);
-        if (ownerRepo == null || branch == null || branch.isEmpty()) {
-            return PullRequestEscalation.NONE;
-        }
-        String token = resolveGithubToken(extractOrgFromRepoUrl(repoUrl));
-        if (token == null) return PullRequestEscalation.NONE;
-        PullRequest pr = findOpenPullRequest(ownerRepo, branch);
-        if (pr == null) return PullRequestEscalation.NONE;
-        int number = pr.number();
-        String headSha = pr.json().path("head").path("sha").asText(null);
-        ReviewThreadListing threads = unresolvedReviewThreads(ownerRepo, number, token);
-        return new PullRequestEscalation(pr.htmlUrl(), threads.findings(),
-                branchAddedTodos(ownerRepo, number, headSha, token), threads.complete());
+    public PullRequestEscalation escalationFor(String repoUrl, String branch, List<String> dependentRepos) {
+        return PullRequestEscalation.read(this, repoUrl, branch, dependentRepos);
     }
 
     /**
-     * The unresolved review threads of a pull request, and whether the listing
-     * was obtained completely and reliably. It is {@code complete} only when the
-     * GraphQL query succeeded and returned every unresolved thread, each
-     * identifiable by its first comment; a transport failure, a result truncated
-     * at the page limit, or a thread whose first comment is absent leaves it
-     * {@code false}, so the repeat check can tell "no open threads" from "could
-     * not list them".
+     * Issues a {@code GET} of an API path below the configured API root, for the
+     * readers in this package that build on this handler's connection handling.
      *
-     * @param findings the unresolved threads that were listed
-     * @param complete whether that listing is the whole, reliably-read set
+     * @param path  the path, beginning with {@code /}
+     * @param token the GitHub API bearer token
+     * @return the parsed response body, or {@code null}
      */
-    record ReviewThreadListing(List<PullRequestEscalation.Finding> findings,
-                               boolean complete) {
-
-        /**
-         * Parses the {@code reviewThreads} GraphQL response into a listing.
-         *
-         * <p>Each unresolved thread is anchored to its first comment's file, line
-         * and URL. The listing is complete only when the response could be read,
-         * carried no GraphQL {@code errors}, reported its pagination state, was not
-         * truncated at the page limit, and every unresolved thread carried a first
-         * comment: a {@code null} root (a failed query), a response carrying a
-         * GraphQL {@code errors} array (a partial result served with HTTP 200), a
-         * non-array {@code nodes}, an absent or non-boolean {@code hasNextPage}
-         * (unknown pagination), a {@code hasNextPage} truncation, or an unresolved
-         * thread whose first comment is missing each marks it incomplete, so an
-         * unknown or partial listing cannot be mistaken for "no open threads" by
-         * the repeat check. A thread dropped for a missing first comment is omitted
-         * from {@code findings} but still forces {@code complete} to {@code false}.</p>
-         *
-         * @param root the GraphQL response root, or {@code null} on a failed query
-         * @return the listing, {@code complete} only when reliably whole
-         */
-        static ReviewThreadListing from(JsonNode root) {
-            List<PullRequestEscalation.Finding> findings = new ArrayList<>();
-            if (root == null) return new ReviewThreadListing(findings, false);
-            JsonNode errors = root.path("errors");
-            if (errors.isArray() && !errors.isEmpty()) {
-                return new ReviewThreadListing(findings, false);
-            }
-            JsonNode reviewThreads = root.path("data").path("repository").path("pullRequest")
-                    .path("reviewThreads");
-            JsonNode nodes = reviewThreads.path("nodes");
-            if (!nodes.isArray()) return new ReviewThreadListing(findings, false);
-            JsonNode hasNextPage = reviewThreads.path("pageInfo").path("hasNextPage");
-            if (!hasNextPage.isBoolean()) return new ReviewThreadListing(findings, false);
-            boolean complete = !hasNextPage.booleanValue();
-            for (JsonNode thread : nodes) {
-                if (thread.path("isResolved").asBoolean(false)) continue;
-                JsonNode comment = thread.path("comments").path("nodes").path(0);
-                if (comment.isMissingNode()) {
-                    // An unresolved thread we cannot anchor to a first comment is a
-                    // thread we cannot identify, so the listing is no longer the
-                    // reliably-read whole set and the repeat check must fail open.
-                    complete = false;
-                    continue;
-                }
-                findings.add(PullRequestEscalation.Finding.reviewComment(
-                        comment.path("path").asText(""),
-                        comment.path("line").asInt(0),
-                        comment.path("url").asText(null),
-                        comment.path("body").asText("")));
-            }
-            return new ReviewThreadListing(findings, complete);
-        }
-    }
-
-    /**
-     * Lists the pull request's unresolved review threads, each anchored to the
-     * file and line of its first comment and carrying that comment's URL. Uses
-     * the GraphQL API, the only one that reports a thread's resolved state.
-     *
-     * @param ownerRepo the {@code owner/repo} path component
-     * @param number    the pull request number
-     * @param token     the GitHub API bearer token
-     * @return the unresolved threads, newest-anchored first, with whether the
-     *         listing was complete; an empty, incomplete listing on any failure
-     */
-    private ReviewThreadListing unresolvedReviewThreads(
-            String ownerRepo, int number, String token) {
-        int slash = ownerRepo.indexOf('/');
-        if (slash < 0) return new ReviewThreadListing(new ArrayList<>(), false);
-        String owner = ownerRepo.substring(0, slash);
-        String name = ownerRepo.substring(slash + 1);
-        String query = "{\"query\":\"query{repository(owner:\\\"" + owner + "\\\",name:\\\"" + name
-            + "\\\"){pullRequest(number:" + number + "){reviewThreads(first:100){pageInfo{hasNextPage} "
-            + "nodes{isResolved comments(first:1){nodes{path line url body}}}}}}}\"}";
-        return ReviewThreadListing.from(apiGraphQl(query, token));
-    }
-
-    /**
-     * Lists the TODO lines the branch added, from the unified-diff patches in the
-     * pull request's files listing. A renamed file reports its patch under its new
-     * name, so a TODO moved into a renamed file is attributed to the new path.
-     *
-     * @param ownerRepo the {@code owner/repo} path component
-     * @param number    the pull request number
-     * @param headSha   the pull request head SHA, for stable blob links; may be {@code null}
-     * @param token     the GitHub API bearer token
-     * @return the added TODO lines; empty on any failure
-     */
-    private List<PullRequestEscalation.Finding> branchAddedTodos(
-            String ownerRepo, int number, String headSha, String token) {
-        List<PullRequestEscalation.Finding> todos = new ArrayList<>();
-        JsonNode files = apiGet(apiRoot + "/repos/" + ownerRepo + "/pulls/" + number
-                + "/files?per_page=100", token);
-        if (files == null || !files.isArray()) return todos;
-        for (JsonNode file : files) {
-            String path = file.path("filename").asText("");
-            String patch = file.path("patch").asText("");
-            if (path.isEmpty() || patch.isEmpty()) continue;
-            String blobUrl = headSha != null
-                    ? "https://github.com/" + ownerRepo + "/blob/" + headSha + "/" + path
-                    : null;
-            todos.addAll(PullRequestEscalation.Finding.addedTodos(path, patch, blobUrl));
-        }
-        return todos;
+    JsonNode getApiPath(String path, String token) {
+        return apiGet(apiRoot + path, token);
     }
 
     /**
@@ -1119,7 +1149,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param token the GitHub API bearer token
      * @return the parsed response body, or {@code null}
      */
-    private JsonNode apiGraphQl(String body, String token) {
+    JsonNode apiGraphQl(String body, String token) {
         try {
             HttpURLConnection conn =
                     (HttpURLConnection) URI.create(apiRoot + "/graphql").toURL().openConnection();
@@ -1168,30 +1198,20 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
-     * Refuses a typed-client write whose JSON body carries a private Claude
-     * session link, recording the incident and logging a redacted summary. This
-     * guards the auto-create-PR egress (PR title, body, and cross-link comments),
-     * which build their own requests rather than passing through {@link #handle}.
+     * Refuses a typed-client write whose JSON body carries private content (see
+     * {@link GitHubWriteGuard}). This guards the auto-create-PR egress (PR
+     * title, body, and cross-link comments), which build their own requests
+     * rather than passing through {@link #handle}. As in {@link #handle}, the
+     * URL is scanned with the body: its path and query reach GitHub and the logs.
      *
      * @param verb    the HTTP verb being sent, for the log and incident route
-     * @param url     the request URL, redacted before it is logged
-     * @param payload the JSON request body to scan
-     * @return {@code true} when the body carries a private link and must not be sent
+     * @param url     the request URL; it names the target repository
+     * @param payload the JSON request body, possibly {@code null}
+     * @return {@code true} when the request must not be sent
      */
-    private boolean carriesPrivateLink(String verb, String url, String payload) {
-        if (payload == null || payload.isEmpty()) {
-            return false;
-        }
-        List<String> matched = PrivateLinkDetector.scan(payload);
-        if (matched.isEmpty()) {
-            return false;
-        }
-        String redactedUrl = PrivateLinkDetector.redact(url);
-        warn("Refusing GitHub " + verb + " " + redactedUrl
-                + ": body carries a private link (" + String.join(",", matched) + ")");
-        new PrivateLinkIncident("controller_github_" + verb.toLowerCase(Locale.ROOT),
-                verb + " " + redactedUrl, matched).record();
-        return true;
+    private boolean carriesPrivateContent(String verb, String url, String payload) {
+        return !writeGuard.refusal("controller_github_" + verb.toLowerCase(Locale.ROOT), verb, url,
+                url + (payload == null ? "" : "\n" + payload)).isEmpty();
     }
 
     /**
@@ -1206,7 +1226,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      *         failure, which is logged
      */
     private ApiResponse apiPost(String url, String payload, String token) {
-        if (carriesPrivateLink("POST", url, payload)) {
+        if (carriesPrivateContent("POST", url, payload)) {
             return null;
         }
         try {
@@ -1253,7 +1273,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      *         failure, which is logged
      */
     private ApiResponse apiPatch(String url, String payload, String token) {
-        if (carriesPrivateLink("PATCH", url, payload)) {
+        if (carriesPrivateContent("PATCH", url, payload)) {
             return null;
         }
         try {
@@ -1303,30 +1323,21 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @return the parsed response body, or {@code null}
      */
     private JsonNode apiGet(String url, String token) {
-        try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("Authorization", "Bearer " + token.trim());
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(15000);
-
-            int status = conn.getResponseCode();
-            InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String responseBody = is != null
-                    ? new String(is.readAllBytes(), StandardCharsets.UTF_8) : "";
-            if (is != null) is.close();
-
-            if (status == 200) {
-                return GITHUB_MAPPER.readTree(responseBody);
-            }
-            log("GitHub GET " + url + " returned HTTP " + status + ": "
-                + responseBody.substring(0, Math.min(200, responseBody.length())));
-        } catch (IOException e) {
-            log("GitHub GET " + url + " failed: " + e.getMessage());
+        String description = "GET " + url;
+        ApiResponse response = apiGetResponse(description, url, token);
+        if (response == null) {
+            return null;
         }
-        return null;
+        if (response.status() != 200) {
+            log("GitHub " + description + " returned HTTP " + response.status() + ": " + response.excerpt());
+            return null;
+        }
+        try {
+            return GITHUB_MAPPER.readTree(response.body());
+        } catch (IOException e) {
+            log("GitHub " + description + " failed: " + e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -1335,11 +1346,13 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * status, which the runner listing needs to tell a permission refusal
      * ({@code 403}/{@code 404}) from a transport failure.
      *
-     * @param url   the fully-built request URL
-     * @param token the GitHub API bearer token
+     * @param description what a transport failure is logged as; it names the
+     *                    URL unless the URL itself must stay out of the log
+     * @param url         the fully-built request URL
+     * @param token       the GitHub API bearer token
      * @return the response, or {@code null} on a transport failure
      */
-    private ApiResponse apiGetResponse(String url, String token) {
+    private ApiResponse apiGetResponse(String description, String url, String token) {
         try {
             HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
             conn.setRequestMethod("GET");
@@ -1356,7 +1369,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             if (is != null) is.close();
             return new ApiResponse(status, responseBody);
         } catch (IOException e) {
-            log("GitHub GET " + url + " failed: " + e.getMessage());
+            log("GitHub " + description + " failed: " + e.getMessage());
             return null;
         }
     }
@@ -1389,7 +1402,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         for (int page = 1; page <= MAX_RUNNER_PAGES; page++) {
             String url = apiRoot + "/orgs/" + URLEncoder.encode(org, StandardCharsets.UTF_8)
                     + "/actions/runners?per_page=100&page=" + page;
-            ApiResponse response = apiGetResponse(url, token);
+            ApiResponse response = apiGetResponse("GET " + url, url, token);
             if (response == null) {
                 return RunnerListing.failed("GitHub was unreachable while listing runners for " + org);
             }
@@ -1424,60 +1437,14 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     /** Hard cap on runner listing pages, a safety net against an endless paginator. */
     private static final int MAX_RUNNER_PAGES = 50;
 
-    /**
-     * Derives a pull request title from a commit message.
-     *
-     * <p>The subject line of a commit message is written to be read on its own,
-     * which is exactly what a title needs to be. Over-long subjects are
-     * truncated to what GitHub accepts.</p>
-     *
-     * @param commitMessage the commit message; may be {@code null} or blank
-     * @param fallback      title to use when no subject line can be derived
-     * @return the pull request title
-     */
-    static String pullRequestTitle(String commitMessage, String fallback) {
-        if (commitMessage != null) {
-            for (String line : commitMessage.split("\n", -1)) {
-                String subject = line.trim();
-                if (!subject.isEmpty()) {
-                    return subject.length() <= MAX_TITLE_LENGTH ? subject
-                            : subject.substring(0, MAX_TITLE_LENGTH - 3) + "...";
-                }
-            }
-        }
-        return fallback;
-    }
+    /** The number of commits requested per page of a commit listing. */
+    private static final int HISTORY_PAGE_SIZE = 100;
 
-    /**
-     * Derives a pull request body from a commit message.
-     *
-     * <p>Everything after the subject line, which is the explanation the agent
-     * wrote for the change. When the message is a subject alone the job
-     * description is used instead, so the pull request still says what kind of
-     * work produced it.</p>
-     *
-     * @param commitMessage the commit message; may be {@code null} or blank
-     * @param fallback      body to use when the message carries no explanation
-     * @return the pull request body
-     */
-    static String pullRequestBody(String commitMessage, String fallback) {
-        if (commitMessage != null) {
-            String[] lines = commitMessage.split("\n", -1);
-            int subject = -1;
-            for (int i = 0; i < lines.length; i++) {
-                if (!lines[i].trim().isEmpty()) {
-                    subject = i;
-                    break;
-                }
-            }
-            if (subject >= 0) {
-                String body = String.join("\n",
-                        Arrays.copyOfRange(lines, subject + 1, lines.length)).strip();
-                if (!body.isEmpty()) return body;
-            }
-        }
-        return fallback;
-    }
+    /** Hard cap on commit listing pages, a safety net against an endless paginator. */
+    private static final int MAX_HISTORY_PAGES = 20;
+
+    /** The most files GitHub lists in one comparison; a comparison listing this many may be truncated. */
+    static final int MAX_COMPARED_FILES = 300;
 
     /**
      * Resolves the GitHub API token for the given organisation.

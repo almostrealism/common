@@ -18,6 +18,7 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Evaluable;
@@ -25,6 +26,7 @@ import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.CompiledModel;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -32,6 +34,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
@@ -229,7 +232,13 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/**
 	 * Returns to the start of a sequence, zeroing both the device-resident
-	 * {@link #position} and the host-side step index, and discarding any cached output.
+	 * {@link #position} and the host-side step index, and discarding any cached output and
+	 * the {@link #getCurrentToken() current token}.
+	 *
+	 * <p>Clearing the current token means the previous sequence's last token never carries
+	 * over into the next one: a sequence started without a prompt must be given its first
+	 * token (for example BOS) with {@link #setCurrentToken(Object)} after this call, and
+	 * {@link #next()} rejects one that was not.</p>
 	 *
 	 * <p>The zeroing runs as a compiled operation over a constant of zero, so it compiles
 	 * once and no value is transferred from the host.</p>
@@ -238,6 +247,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 		resetPosition.run();
 		this.currentStep = 0;
 		this.cachedOutput = null;
+		this.currentToken = null;
 	}
 
 	/**
@@ -263,7 +273,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(
+		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(resetPosition),
 				() -> Destroyable.destroy(advancePosition)));
 	}
@@ -366,7 +376,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * <p>While the step index remains below the prompt length, each prompt token is fed at
 	 * its own position to build the KV cache across the whole prompt. Thereafter each step
 	 * samples from the <em>previous</em> step's output to decide what comes next, feeds that
-	 * token at the current position, and caches this step's output for the step after it.</p>
+	 * token at the current position, and caches this step's output for the step after it.
+	 * When there is no previous output to sample from, because there was no prompt, the
+	 * {@link #setCurrentToken(Object) current token} (for example BOS) is first fed at the
+	 * current position to produce one, and the sampled token takes the position after it.</p>
 	 *
 	 * <p>The forward pass reads the position from the device, where {@link #advance()} left
 	 * it; {@link #reset()} establishes the invariant that the device-resident position
@@ -380,6 +393,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 			cachedOutput = forward();
 			currentToken = prompt[currentStep];
 		} else {
+			if (cachedOutput == null) seed();
 			currentToken = sample(cachedOutput);
 			load(currentToken);
 			cachedOutput = forward();
@@ -387,6 +401,59 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 		advance();
 		return currentToken;
+	}
+
+	/**
+	 * Starts a new sequence with a prompt and continues it, one {@link #next() step} at a time,
+	 * until a stop token is generated or {@code limit} tokens have been.
+	 *
+	 * @param prompt the prompt, at least one token
+	 * @param limit  the most tokens to generate
+	 * @param stop   whether a generated token ends the continuation; that token is included
+	 * @return the generated tokens, in order
+	 * @throws IllegalArgumentException if the prompt is empty or {@code limit} is negative; either
+	 *                                  is refused before anything is fed
+	 */
+	public List<T> generate(T[] prompt, int limit, Predicate<T> stop) {
+		if (prompt.length == 0) {
+			throw new IllegalArgumentException("A prompt needs at least one token");
+		}
+
+		if (limit < 0) {
+			throw new IllegalArgumentException("A limit of " + limit + " tokens is negative");
+		}
+
+		reset();
+		setPrompt(prompt, prompt.length);
+		for (int i = 0; i < prompt.length; i++) {
+			next();
+		}
+
+		List<T> generated = new ArrayList<>();
+		while (generated.size() < limit) {
+			generated.add(next());
+			if (stop.test(generated.get(generated.size() - 1))) break;
+		}
+
+		return generated;
+	}
+
+	/**
+	 * Feeds the {@link #setCurrentToken(Object) current token} at the current position and
+	 * advances past it, so that a sequence with no prompt (or with no forward pass since
+	 * {@link #reset()}) has an output to sample its first generated token from.
+	 *
+	 * @throws IllegalStateException if there is no current token to seed generation with
+	 */
+	private void seed() {
+		if (currentToken == null) {
+			throw new IllegalStateException("Generation without a prompt requires a current token, " +
+					"such as BOS, set with setCurrentToken");
+		}
+
+		load(currentToken);
+		cachedOutput = forward();
+		advance();
 	}
 
 	/**
@@ -547,7 +614,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 			@Override
 			public void destroy() {
-				Destroyable.releaseAll(List.<Runnable>of(
+				Try.runAll(List.<Runnable>of(
 						() -> Destroyable.destroy(load),
 						tokenValues::destroy));
 			}
@@ -603,8 +670,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * seed. The greedy case (temperature {@code 0}) instead selects the argmax on the device via
 	 * {@code indexOfMax}, avoiding a full {@code vocabSize} read-back per step.</p>
 	 *
-	 * <p>The returned model owns the input buffer, temperature and the greedy argmax operation
-	 * created here, so {@link #destroy()} releases them; {@code model}, {@code position} and the
+	 * <p>The returned model owns the input buffer, temperature, the greedy argmax operation and
+	 * the single-element collection that operation writes the selected token into, which is
+	 * reused for every step rather than allocated per token, so {@link #destroy()} releases
+	 * them; {@code model}, {@code position} and the
 	 * embeddings returned by {@code tokenEmbed} remain the caller's.</p>
 	 *
 	 * @param model      the compiled transformer model
@@ -621,10 +690,12 @@ public class AutoregressiveModel<T> implements Destroyable {
 		PackedCollection temperature = new PackedCollection(1);
 
 		Evaluable<PackedCollection> indexOfMax = Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
+		PackedCollection selected = new PackedCollection(1);
+		Evaluable<PackedCollection> selectInto = indexOfMax.into(selected);
 
 		// Greedy selection reads the argmax back from the device; kept a factory-local lambda so
 		// that device read stays at the `of` pipeline boundary rather than in the sample override.
-		ToIntFunction<PackedCollection> greedy = logits -> (int) indexOfMax.evaluate(logits).toDouble(0);
+		ToIntFunction<PackedCollection> greedy = logits -> (int) selectInto.evaluate(logits).toDouble(0);
 
 		return new AutoregressiveModel<>(position, temperature) {
 			@Override
@@ -648,9 +719,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 			@Override
 			public void destroy() {
-				Destroyable.releaseAll(List.<Runnable>of(
+				Try.runAll(List.<Runnable>of(
 						super::destroy,
 						() -> Destroyable.destroy(indexOfMax),
+						selected::destroy,
 						in::destroy,
 						temperature::destroy));
 			}

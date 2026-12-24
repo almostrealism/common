@@ -1,6 +1,7 @@
 package org.almostrealism.ml.qwen3;
 
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;
@@ -319,51 +320,110 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	}
 
 	/**
-	 * Build the transformer from its PDSL model file: {@code /pdsl/qwen3.pdsl} for a checkpoint
-	 * with QK-norm weights, {@code /pdsl/qwen2.pdsl} (Qwen2 and Qwen2.5) otherwise. The file
+	 * Build the transformer from the PDSL model file the configuration
+	 * {@link Qwen3Config#pdslModel names}: {@code /pdsl/qwen3.pdsl} for a checkpoint with QK-norm
+	 * weights, {@code /pdsl/qwen2.pdsl} (Qwen2 and Qwen2.5) for one without, and
+	 * {@code /pdsl/qwen3_moe.pdsl} for a {@link Qwen3MoeConfig mixture of experts}. The file
 	 * describes everything from the token's embedding to the vocabulary logits: every decoder
-	 * layer, the final RMSNorm and the output projection, which reuses the embedding table. This
-	 * method binds the checkpoint, the configuration and the position, compiles the result, and
+	 * layer, the final RMSNorm and the output projection. This method binds the checkpoint, the configuration and the position, compiles the result, and
 	 * looks up each token's embedding row as the model's input.
 	 *
 	 * <p>The position and compiled transformer created here belong to this instance, which
-	 * releases them in {@link #destroy()}.</p>
+	 * releases them in {@link #destroy()}. If building or compiling the transformer fails, they
+	 * are released here before the failure is rethrown, because a constructor that fails leaves
+	 * no instance for a caller to destroy; a failure to release them is attached to it as
+	 * suppressed.</p>
 	 *
 	 * @param profile Operation profile for performance tracking
 	 * @param requirements Compute requirements for hardware acceleration
 	 * @return Autoregressive model ready for inference
 	 */
 	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
-		if (!config.sharedWeights) {
-			throw new UnsupportedOperationException("The Qwen model files read the output projection"
-					+ " from the embedding table; a checkpoint with a separate lm_head.weight needs a"
-					+ " model file that names it");
-		}
+		String modelName = config.pdslModel(stateDict);
 
 		// Placeholder for the index of the current step (position in sequence)
 		this.position = new PackedCollection(1);
 
-		PackedCollection tokenEmbeddings = stateDict.get("model.embed_tokens.weight");
+		try {
+			Map<String, Object> args = new HashMap<>();
+			args.put("settings", config.toPdslSettings());
+			args.put("position", p(position));
 
-		Map<String, Object> args = new HashMap<>();
-		args.put("settings", config.toPdslSettings());
-		args.put("position", p(position));
+			PdslLoader loader = new PdslLoader();
+			Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
+					modelName, shape(1, config.dim), stateDict, args, requirements);
 
-		// Qwen3 normalizes each query and key head (QK-norm); Qwen2 and Qwen2.5 do not, and
-		// have projection biases instead. Each architecture is one model file.
-		String modelName = stateDict.containsKey("model.layers.0.self_attn.q_norm.weight") ? "qwen3" : "qwen2";
-		PdslLoader loader = new PdslLoader();
-		Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
-				modelName, shape(1, config.dim), stateDict, args, requirements);
+			// Compile the transformer and store for testing
+			this.compiledModel = transformer.compile(false, profile);
 
-		// Compile the transformer and store for testing
-		this.compiledModel = transformer.compile(false, profile);
+			return AutoregressiveModel.of(compiledModel, position, this::embedding);
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e,
+					() -> Destroyable.destroy(compiledModel),
+					() -> Destroyable.destroy(position));
+			compiledModel = null;
+			position = null;
+			throw e;
+		}
+	}
 
-		// Wrap in autoregressive model with token embeddings
-		return AutoregressiveModel.of(
-				compiledModel,
-				position,
-				t -> tokenEmbeddings.range(shape(1, config.dim), t * config.dim));
+	/**
+	 * Returns the input the decoder is fed at the current position for a token: the token's row
+	 * of {@code model.embed_tokens.weight}. A model whose prompts carry other inputs in place of
+	 * some tokens, such as encoded audio, overrides this.
+	 *
+	 * @param token the token fed at the current position
+	 * @return the {@code [1, dim]} input
+	 */
+	protected PackedCollection embedding(int token) {
+		return stateDict.get("model.embed_tokens.weight").range(shape(1, config.dim), token * config.dim);
+	}
+
+	/**
+	 * Refuses a continuation that {@link #generate(int[], int, int...)} could not carry out within
+	 * the {@link Qwen3Config#seqLen} positions of the caches. A caller that must do costly work
+	 * before generating, such as encoding a prompt's audio, calls this first so that a continuation
+	 * which cannot fit is refused before that work is done.
+	 *
+	 * @param promptLength the number of tokens of the prompt
+	 * @param limit        the most tokens to generate
+	 * @throws IllegalArgumentException if {@code promptLength} or {@code limit} is negative, or the
+	 *                                  prompt and {@code limit} tokens would not fit in the caches
+	 */
+	public void requireFits(int promptLength, int limit) {
+		if (promptLength < 0) {
+			throw new IllegalArgumentException("A prompt of " + promptLength + " tokens is negative");
+		}
+
+		if (limit < 0) {
+			throw new IllegalArgumentException("A limit of " + limit + " tokens is negative");
+		}
+
+		if (promptLength > config.seqLen || limit > config.seqLen - promptLength) {
+			throw new IllegalArgumentException("A prompt of " + promptLength + " tokens and "
+					+ limit + " more do not fit in " + config.seqLen + " positions");
+		}
+	}
+
+	/**
+	 * Feeds a prompt of token ids and {@link AutoregressiveModel#generate continues} it until a
+	 * stop token is generated or {@code limit} tokens have been, choosing each at the
+	 * {@link #setTemperature(double) current temperature}.
+	 *
+	 * @param prompt the prompt's token ids, at least one
+	 * @param limit  the most tokens to generate
+	 * @param stop   the tokens that end the continuation; the stop token generated is included
+	 * @return the generated token ids
+	 * @throws IllegalArgumentException if the prompt is empty, {@code limit} is negative, or the
+	 *                                  prompt and {@code limit} tokens would not fit in the
+	 *                                  {@link Qwen3Config#seqLen} positions of the caches; each
+	 *                                  is refused before anything is fed
+	 */
+	public int[] generate(int[] prompt, int limit, int... stop) {
+		requireFits(prompt.length, limit);
+		return model.generate(Arrays.stream(prompt).boxed().toArray(Integer[]::new), limit,
+						t -> Arrays.stream(stop).anyMatch(s -> s == t))
+				.stream().mapToInt(Integer::intValue).toArray();
 	}
 
 	/**
@@ -374,7 +434,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(
+		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(model),
 				() -> Destroyable.destroy(compiledModel),
 				() -> Destroyable.destroy(position)));
@@ -440,6 +500,6 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		}
 
 		output.accept("<|im_end|>");
-		return System.currentTimeMillis() - start;
+		return start == 0 ? 0 : System.currentTimeMillis() - start;
 	}
 }

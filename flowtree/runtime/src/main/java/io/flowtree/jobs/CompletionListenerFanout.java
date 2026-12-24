@@ -840,20 +840,7 @@ public class CompletionListenerFanout implements ConsoleFeatures {
                         + " chain=" + chainId);
                 return;
             }
-            // Mirror the normal API submission path: post a Slack
-            // submission notification on the listener's channel
-            // before dispatching the task, so the wake-up has a
-            // thread root. The submission message seeds
-            // {@link SlackNotifier#jobThreadTs} for the wake-up's
-            // job ID, which means subsequent messages from the
-            // wake-up (started / completed / send_message) will thread
-            // as replies under that root instead of landing at
-            // the top of the channel. Without this call a wake-up
-            // job has no thread_ts, and per-request thread_ts
-            // resolution (see
-            // MessageEndpointHandler.handle and the
-            // send_message token-context fix) cannot find a thread
-            // to attach to.
+            // Post the submission first so the wake-up has a Slack thread root.
             notifyWakeUpSubmitted(listenerId, factory);
             server.addTask(factory);
             // Surface a clear line so an operator can confirm the
@@ -1085,7 +1072,10 @@ public class CompletionListenerFanout implements ConsoleFeatures {
      * wake-up's thread root and seeds
      * {@link SlackNotifier#getThreadTs(String)} so subsequent
      * messages from the wake-up job (started / completed /
-     * send_message) will thread as replies under it.
+     * send_message) will thread as replies under it. It must be posted
+     * before the task is dispatched: without it the wake-up has no
+     * thread, and the per-request thread resolution of
+     * {@code MessageEndpointHandler.handle} has nothing to attach to.
      *
      * <p>Failures are logged and swallowed: the fan-out's outer
      * contract is "never throw, never spawn more than the ceiling

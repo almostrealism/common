@@ -6,7 +6,8 @@
 # A shell command that redirects into a source file, runs `sed -i` over one, copies
 # one into place, or drives an interpreter that writes one changes the tree exactly
 # as an edit does and reaches none of them. This hook asks git what actually changed,
-# which is true no matter how it changed.
+# which is true no matter how it changed. A pom.xml it changed is held to the
+# build-structure rule block-pom-write.sh applies to edits (pom_structure_check.py).
 #
 # It runs after the fact, so it reports rather than blocks, and it reports each file
 # once per distinct state so a standing violation does not repeat after every command.

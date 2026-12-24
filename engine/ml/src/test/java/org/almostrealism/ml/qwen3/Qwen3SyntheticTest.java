@@ -1,17 +1,23 @@
 package org.almostrealism.ml.qwen3;
 
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
+import org.almostrealism.ml.AutoregressiveModel;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.fail;
 
 /**
@@ -262,6 +268,179 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 		log("  QK-Norm Q (layer 0): " + qkNormQ.getShape());
 		log("  QK-Norm K (layer 0): " + qkNormK.getShape());
 		log("Shape verification passed!\n");
+	}
+
+	/**
+	 * {@link Qwen3#run(int, String, java.util.function.Consumer)} with a null prompt generates
+	 * unconditionally: generation is seeded with BOS, so sampling at a positive temperature reads
+	 * a real model output and the run emits tokens.
+	 */
+	@Test(timeout = 300000)
+	public void unconditionalGenerationWithNullPrompt() {
+		// The vocabulary must include the BOS embedding row that seeds generation
+		int vocabSize = Qwen3Tokenizer.EOS_TOKEN + 1;
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, vocabSize, 32, true, 10000.0);
+		Qwen3 model = new Qwen3(config, createRandomWeights(config, 12345L),
+				Qwen3Tokenizer.createTestTokenizer());
+
+		try {
+			model.setTemperature(0.7);
+
+			List<String> out = new ArrayList<>();
+			model.run(3, null, out::add);
+
+			// The chat markers bracket at least one decoded generation step
+			assertTrue("No tokens were emitted: " + out, out.size() > 2);
+			assertEquals("<|im_start|>\n", out.get(0));
+			assertEquals("<|im_end|>", out.get(out.size() - 1));
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * When the first generated token is EOS no token is timed, so
+	 * {@link Qwen3#run(int, String, java.util.function.Consumer)} reports a duration of zero
+	 * rather than the current time.
+	 */
+	@Test(timeout = 60000)
+	public void eosAsFirstTokenReportsZeroDuration() {
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, 100, 32, true, 10000.0);
+		Qwen3 model = new Qwen3(config, null, Qwen3Tokenizer.createTestTokenizer()) {
+			@Override
+			protected AutoregressiveModel<Integer> model(OperationProfile profile,
+														 ComputeRequirement... requirements) {
+				return new AutoregressiveModel<>(new PackedCollection(1), token -> { },
+						() -> new PackedCollection(1), output -> Qwen3Tokenizer.EOS_TOKEN,
+						new PackedCollection(1));
+			}
+		};
+
+		try {
+			List<String> out = new ArrayList<>();
+			assertEquals(0, model.run(5, null, out::add));
+			assertEquals("BOS and the EOS sampled after it should occupy two positions",
+					2, model.getAutoregressiveModel().getCurrentStep());
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * {@link Qwen3#generate(int[], int, int...)} feeds the prompt, stops at the first of any of
+	 * the stop tokens (which it includes), and refuses a prompt and limit that would not fit in
+	 * the {@link Qwen3Config#seqLen} positions of the caches before feeding anything.
+	 */
+	@Test(timeout = 60000)
+	public void generateStopsAtAnyStopTokenAndChecksCacheLength() {
+		List<Integer> loaded = new ArrayList<>();
+		Qwen3 model = successorModel(loaded);
+
+		try {
+			assertArrayEquals(new int[] { 11, 12, 13 }, model.generate(new int[] { 9, 10 }, 6, 20, 13));
+			assertEquals(List.of(9, 10, 11, 12, 13), loaded);
+
+			assertArrayEquals(new int[] { 4, 5 }, model.generate(new int[] { 3 }, 2));
+
+			loaded.clear();
+			try {
+				model.generate(new int[] { 1, 2, 3 }, 6, 4);
+				fail("A prompt of 3 tokens and 6 more fit in 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A refused prompt was fed to the model", loaded.isEmpty());
+			}
+
+			try {
+				model.generate(new int[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }, -1);
+				fail("A negative limit let a prompt of 9 tokens past 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A prompt longer than the caches was fed to the model", loaded.isEmpty());
+			}
+
+			try {
+				model.generate(new int[] { 1, 2, 3 }, Integer.MAX_VALUE);
+				fail("A limit whose sum with the prompt overflows fit in 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A prompt with an overflowing limit was fed to the model", loaded.isEmpty());
+			}
+
+			assertArrayEquals(new int[] { 4, 5, 6, 7, 8 }, model.generate(new int[] { 1, 2, 3 }, 5));
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * {@link Qwen3#requireFits(int, int)} accepts exactly the prompts and limits that fit in the
+	 * 8 positions of the caches, and refuses a negative limit, a prompt longer than the caches and
+	 * a limit whose sum with the prompt would overflow.
+	 */
+	@Test(timeout = 60000)
+	public void requireFitsBoundsPromptAndLimit() {
+		Qwen3 model = successorModel(new ArrayList<>());
+
+		try {
+			model.requireFits(8, 0);
+			model.requireFits(3, 5);
+			model.requireFits(0, 8);
+
+			int[][] refused = { { 3, 6 }, { 9, 0 }, { 0, 9 }, { 3, -1 }, { 0, Integer.MIN_VALUE },
+					{ 3, Integer.MAX_VALUE }, { Integer.MAX_VALUE, 1 } };
+			for (int[] args : refused) {
+				try {
+					model.requireFits(args[0], args[1]);
+					fail("A prompt of " + args[0] + " tokens and a limit of " + args[1] + " fit in 8 positions");
+				} catch (IllegalArgumentException expected) {
+					assertTrue(expected.getMessage(), expected.getMessage().contains(String.valueOf(args[1])));
+				}
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * {@link Qwen3#requireFits(int, int)} refuses a negative prompt length, including one whose
+	 * negative value would otherwise make room for a limit longer than the 8 positions of the caches.
+	 */
+	@Test(timeout = 60000)
+	public void requireFitsRefusesNegativePromptLength() {
+		Qwen3 model = successorModel(new ArrayList<>());
+
+		try {
+			int[][] refused = { { -1, 0 }, { -5, 11 }, { -1, 8 }, { Integer.MIN_VALUE, Integer.MAX_VALUE } };
+			for (int[] args : refused) {
+				try {
+					model.requireFits(args[0], args[1]);
+					fail("A prompt of " + args[0] + " tokens and a limit of " + args[1] + " fit in 8 positions");
+				} catch (IllegalArgumentException expected) {
+					assertTrue(expected.getMessage(), expected.getMessage().contains(String.valueOf(args[0])));
+				}
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Creates a {@link Qwen3} with a {@link Qwen3Config#seqLen} of 8 whose compiled model is
+	 * replaced by a stub: every token fed to it is appended to {@code loaded}, and the token it
+	 * samples is always one more than the last token it was fed.
+	 *
+	 * @param loaded receives every token fed to the stub model, in order
+	 * @return a model that needs no weights and compiles nothing
+	 */
+	private static Qwen3 successorModel(List<Integer> loaded) {
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, 100, 8, true, 10000.0);
+		return new Qwen3(config, null, Qwen3Tokenizer.createTestTokenizer()) {
+			@Override
+			protected AutoregressiveModel<Integer> model(OperationProfile profile,
+														 ComputeRequirement... requirements) {
+				return new AutoregressiveModel<>(new PackedCollection(1), loaded::add,
+						() -> new PackedCollection(1), output -> loaded.get(loaded.size() - 1) + 1,
+						new PackedCollection(1));
+			}
+		};
 	}
 
 	/**

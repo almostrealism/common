@@ -114,19 +114,23 @@ public class CollectionDataReference {
 	public long getValueLength() { return (long) count * encoding.bytes(); }
 
 	/**
-	 * Reads one value from a buffer holding the whole file this reference was resolved
-	 * against, decoding it from the form it is stored in.
+	 * Reads one value from a buffer holding this reference's values, the first of them at
+	 * position 0 (the {@link #getValueLength()} bytes at {@link #getValueOffset()} of the file
+	 * this reference was resolved against), decoding it from the form it is stored in.
+	 *
+	 * <p>The buffer holds the values alone rather than the whole file, so values anywhere in a
+	 * file of any size are read with {@code int} positions.</p>
 	 *
 	 * <p>The {@link NumberSystem} decodes each value from its little-endian bytes, so a format
 	 * that stores values in any of the readable forms is served without this needing to know
 	 * which.</p>
 	 *
-	 * @param buffer the file's bytes, in the order the values were written
+	 * @param values this reference's values, in the order they were written
 	 * @param index  the position of the value among this reference's values
 	 * @return the value
 	 */
-	protected double valueAt(ByteBuffer buffer, int index) {
-		return encoding.decode(buffer, (int) (valueOffset + (long) index * encoding.bytes()));
+	protected double valueAt(ByteBuffer values, int index) {
+		return encoding.decode(values, index * encoding.bytes());
 	}
 
 	/**
@@ -143,8 +147,24 @@ public class CollectionDataReference {
 	 *         nowhere or the data holds no values
 	 */
 	public static CollectionDataReference within(EncodedMessage message, int... path) {
+		return within(CollectionEncoder.UNNAMED, message, path);
+	}
+
+	/**
+	 * Locates the collection data of the named tensor within a message, as
+	 * {@link #within(EncodedMessage, int...)} does, naming the tensor if its stored shape is
+	 * corrupt.
+	 *
+	 * @param tensor  the name of the tensor, used to report a corrupt shape
+	 * @param message the containing message
+	 * @param path    field numbers to descend, outermost first
+	 * @return a reference to the values, or {@code null} if the path leads
+	 *         nowhere or the data holds no values
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
+	 */
+	public static CollectionDataReference within(String tensor, EncodedMessage message, int... path) {
 		EncodedMessage data = message.descend(path);
-		return data == null ? null : of(data);
+		return data == null ? null : of(tensor, data);
 	}
 
 	/**
@@ -162,12 +182,26 @@ public class CollectionDataReference {
 	 *
 	 * @param data the collection data message
 	 * @return a reference to its values, or {@code null} if it holds none
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
 	 */
 	public static CollectionDataReference of(EncodedMessage data) {
+		return of(CollectionEncoder.UNNAMED, data);
+	}
+
+	/**
+	 * Locates the values of the named tensor's collection data, as {@link #of(EncodedMessage)}
+	 * does, naming the tensor if its stored shape is corrupt.
+	 *
+	 * @param tensor the name of the tensor, used to report a corrupt shape
+	 * @param data   the collection data message
+	 * @return a reference to its values, or {@code null} if it holds none
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
+	 */
+	public static CollectionDataReference of(String tensor, EncodedMessage data) {
 		EncodedMessage policy = data.field(TRAVERSAL_POLICY_FIELD);
 		if (policy == null) return null;
 
-		TraversalPolicy shape = CollectionEncoder.decode(
+		TraversalPolicy shape = CollectionEncoder.decode(tensor,
 				policy.parse(Collections.TraversalPolicyData.parser()));
 		if (shape == null || shape.getTotalSizeLong() == 0) return null;
 

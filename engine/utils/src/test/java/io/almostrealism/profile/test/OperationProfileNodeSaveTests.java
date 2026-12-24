@@ -16,7 +16,9 @@
 
 package io.almostrealism.profile.test;
 
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.profile.OperationTimingListener;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -24,6 +26,9 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Tests for {@link OperationProfileNode#save(File)}, which must create any missing parent
@@ -46,6 +51,38 @@ public class OperationProfileNodeSaveTests extends TestSuiteBase {
 
 		Assert.assertTrue(file.isFile());
 		Assert.assertEquals("saved", OperationProfileNode.load(file).getName());
+	}
+
+	/**
+	 * The recorded duration entries and run counts of a profiled operation survive a save and
+	 * reload unchanged. The metric hands its maps to the bean encoder as read-only views, and the
+	 * reloaded profile must hold the same per-entry durations and counts as the saved one.
+	 */
+	@Test(timeout = 10000)
+	public void restoresRecordedDurationsAndCounts() throws IOException {
+		OperationProfileNode root = new OperationProfileNode("timed");
+		OperationMetadata parent = new OperationMetadata("parent", "parent operation");
+		OperationMetadata child = new OperationMetadata("child", "child operation");
+		root.getProfileNode(parent).addChild(child);
+
+		OperationTimingListener listener = root.getRuntimeListener();
+		IntStream.range(0, 3).forEach(i -> listener.recordDuration(parent, child, 2000));
+		listener.recordDuration(parent, child, 7000);
+
+		OperationProfileNode recorded = root.getProfileNode(parent).getProfileNode(child);
+		Map<String, Double> entries = new HashMap<>(recorded.getMetricEntries());
+		Map<String, Integer> counts = new HashMap<>(recorded.getMetricCounts());
+		Assert.assertFalse(entries.isEmpty());
+		Assert.assertEquals(4, counts.values().stream().mapToInt(Integer::intValue).sum());
+
+		File file = new File(Files.createTempDirectory("profile-save").toFile(), "profile.xml");
+		root.save(file);
+
+		OperationProfileNode loaded = OperationProfileNode.load(file)
+				.getProfileNode(parent).getProfileNode(child);
+		Assert.assertEquals(entries, loaded.getMetricEntries());
+		Assert.assertEquals(counts, loaded.getMetricCounts());
+		Assert.assertEquals(4, loaded.getRunCount());
 	}
 
 	/** Saving into an existing directory succeeds and replaces a previously saved file. */

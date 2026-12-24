@@ -20,6 +20,8 @@ import io.flowtree.jobs.JobAlertNotifier;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.JobCompletionListener;
 
+import java.util.function.Function;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -228,6 +230,20 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Returns when a workstream last ran a job, from its notifier's job record,
+     * or {@code null} when no notifier holds the workstream or it has run none.
+     *
+     * @param workstreamId the workstream
+     * @return the time of its most recent job, or {@code null}
+     */
+    public Instant lastJobAt(String workstreamId) {
+        SlackNotifier owner = notifierFor(workstreamId);
+        if (owner == null) return null;
+        List<JobCompletionEvent> recent = owner.getRecentJobs(workstreamId, 1);
+        return recent.isEmpty() ? null : recent.get(0).getEventTime();
+    }
+
+    /**
      * Returns the workspace ID owning the given workstream, or {@code null}
      * if no workspace claims it.
      */
@@ -239,6 +255,40 @@ public final class NotifierRegistry {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the workspace a workstream belongs to: its own
+     * {@link Workstream#getWorkspaceId() workspace id} when it carries one,
+     * else the workspace whose notifier holds it.
+     *
+     * @param workstream the workstream
+     * @return the workspace id, or {@code null} in a single-workspace setup
+     *         where the workstream names none
+     */
+    public String workspaceOf(Workstream workstream) {
+        String id = workstream.getWorkspaceId();
+        return id != null ? id : workspaceIdFor(workstream.getWorkstreamId());
+    }
+
+    /**
+     * Returns the live (non-archived) workstreams of a workspace that subscribe
+     * to a FlowTree memory channel. A workstream whose workspace is unknown
+     * ({@link #workspaceOf} is {@code null}) belongs to every workspace, so the
+     * same workstreams are counted as subscribers and receive the channel's messages.
+     *
+     * @param workspaceId the channel's workspace
+     * @param channel     the channel name
+     * @return the subscribing workstreams; empty when there are none
+     */
+    public List<Workstream> subscribersOf(String workspaceId, String channel) {
+        List<Workstream> subscribers = new ArrayList<>();
+        for (Workstream ws : allWorkstreams().values()) {
+            if (ws.isArchived() || !ws.getChannelSubscriptions().subscribesTo(channel)) continue;
+            String wsWorkspace = workspaceOf(ws);
+            if (wsWorkspace == null || wsWorkspace.equals(workspaceId)) subscribers.add(ws);
+        }
+        return subscribers;
     }
 
     /**
@@ -280,6 +330,19 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Returns the job IDs of the running or pending jobs on the given
+     * workstream, searching across every notifier; see
+     * {@link SlackNotifier#getInFlightJobIds(String)}.
+     *
+     * @param workstreamId the workstream identifier
+     * @return a (possibly empty) list of running or pending job IDs
+     */
+    public List<String> getInFlightJobIds(String workstreamId) {
+        SlackNotifier owner = notifierFor(workstreamId);
+        return owner != null ? owner.getInFlightJobIds(workstreamId) : new ArrayList<>();
+    }
+
+    /**
      * Returns the workstream ID that owns the given job, searching all
      * notifiers. Returns {@code null} if no workstream claims this job.
      */
@@ -296,18 +359,40 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Searches every workspace's in-memory job history for the given job ID,
+     * skipping the persistent store; see {@link SlackNotifier#getRecentJob}.
+     *
+     * @param jobId the job identifier
+     * @return the first in-memory match, or {@code null}
+     */
+    public JobCompletionEvent findRecentJob(String jobId) {
+        return firstJob(n -> n.getRecentJob(jobId));
+    }
+
+    /**
      * Searches every workspace for the given job ID; returns the first match
      * or {@code null}.
      */
     public JobCompletionEvent findJob(String jobId) {
+        return firstJob(n -> n.getJob(jobId));
+    }
+
+    /**
+     * Asks every workspace's notifier (or the primary in single-workspace
+     * mode) for a job event and returns the first answer.
+     *
+     * @param lookup the question put to each notifier
+     * @return the first non-{@code null} answer, or {@code null}
+     */
+    private JobCompletionEvent firstJob(Function<SlackNotifier, JobCompletionEvent> lookup) {
         if (!byWorkspace.isEmpty()) {
             for (SlackNotifier n : byWorkspace.values()) {
-                JobCompletionEvent ev = n.getJob(jobId);
+                JobCompletionEvent ev = lookup.apply(n);
                 if (ev != null) return ev;
             }
             return null;
         }
-        return primary != null ? primary.getJob(jobId) : null;
+        return primary != null ? lookup.apply(primary) : null;
     }
 
     /**
@@ -502,6 +587,38 @@ public final class NotifierRegistry {
             }
         } else if (primary != null) {
             matches.addAll(primary.findWorkstreamsByBranchAndDependentRepo(branch, repoUrl));
+        }
+        return matches;
+    }
+
+    /**
+     * Returns every workstream, archived ones included, across every workspace
+     * whose jobs commit to {@code branch} of {@code repoUrl}: those whose default
+     * branch is {@code branch} and that track {@code repoUrl} as their primary
+     * repository or list it among their dependent repositories.
+     *
+     * <p>A job checks out every repository of its workstream on the same branch,
+     * so a workstream whose primary repository is elsewhere but which lists
+     * {@code repoUrl} as a dependent commits to that repository's branch just as
+     * a workstream tracking it does. A workstream whose default branch is its own
+     * base branch (a trunk workstream) is left out: it never carries a feature
+     * branch of a dependent repository, and every repository has such a trunk.
+     * Callers decide what an archived match means.</p>
+     *
+     * @param branch  the branch name to match
+     * @param repoUrl the repository to match as primary or dependent
+     * @return the matching workstreams (never {@code null})
+     */
+    public List<Workstream> findAllCommittingToBranch(String branch, String repoUrl) {
+        List<Workstream> matches = new ArrayList<>();
+        if (branch == null || branch.isEmpty() || repoUrl == null || repoUrl.isEmpty()) {
+            return matches;
+        }
+        for (Workstream ws : allWorkstreams().values()) {
+            if (!branch.equals(ws.getDefaultBranch())) continue;
+            String base = ws.getBaseBranch() == null ? "master" : ws.getBaseBranch();
+            if (branch.equals(base)) continue;
+            if (ws.matchesRepo(repoUrl) || ws.dependsOnRepo(repoUrl)) matches.add(ws);
         }
         return matches;
     }

@@ -72,6 +72,56 @@ general and work from any channel. Every reply is ephemeral and goes back throug
 command's response URL rather than being posted into the channel, so the general
 commands also work in a DM with the app and in channels the bot has not joined.
 
+#### Standard jobs (`/flowtree review`)
+
+Some subcommands submit a *standard job*: a job that CI also dispatches, which a person can
+run by hand once they are ready for it. Each one is a named `StandardJob` template in the
+`StandardJobs` registry, and the dispatcher looks subcommands up there. Adding another
+standard job, such as an auto-resolve `fix-ci` or the docs review, takes one `register` call
+naming its CI prompt builder. Standard jobs act on the invoking channel's workstream and
+appear in `/flowtree help`.
+
+| Command | Description |
+|---------|-------------|
+| `/flowtree review [instructions]` | Submit CI's general review of this channel's branch. Any extra text is appended to the prompt |
+
+- **One prompt source.** The prompt is rendered by running CI's own builder
+  (`tools/ci/prompts/build-review-prompt.sh`) through `CiPromptScript`, so the Slack
+  command and CI use the same template. The controller image bundles that directory at
+  `/app/tools/ci/prompts`. `FLOWTREE_CI_PROMPTS_DIR` overrides the location.
+- **Review threads.** The review job is asked to read, address and reply to every
+  unresolved review thread on the branch's pull request and on its companion pull
+  requests in dependent repositories. The companion pull requests are listed in the
+  job's instructions, and the review-feedback completion gate covers them.
+- **Same guards as CI.** The job is submitted through the `/api/submit` path in-process
+  (`FlowTreeApiEndpoint.submit`), so the test-execution limits and the git-identity and
+  no-agents checks apply to it. It is a remediation pass, recorded against the head of the
+  branch's open pull request; when the branch has no open pull request (or its head cannot
+  be looked up) the review is refused. A workstream set up from a local working directory
+  has no `repoUrl`, so its pull request cannot be looked up; the review is refused with
+  that reason until `/flowtree setup <repo-url> <branch>` gives it one. Before it
+  submits, the command refuses while the workstream already has a job running or waiting
+  for a worker. Every refusal is answered with its reason. A successful submission is
+  answered with the job id and a link to the job's thread.
+- **Works when auto-dispatch is paused.** The per-PR remediation cap pauses auto-dispatch
+  pending a person, and the command is that person acting, so the cap never refuses it.
+  Like a person's commit, it resets the pass count, so auto-dispatch resumes after it.
+  Nor is it refused as a repeat of the last pass on the same head: the repeat check
+  stops automated re-triggers, and a person asking again has decided the pass should run.
+  Only the in-process path a Slack command takes carries this; a `POST /api/submit` body
+  that claims a `slack:` `submittedBy` is capped like any other pass.
+- **Acknowledged first.** The handler hands the submission to `StandardJobs`' submitter
+  and returns, so the command is acknowledged within Slack's three-second deadline; the
+  reply arrives through the command's response URL once the submission finishes. A
+  workstream is reserved while its request waits on or runs in the submitter: a second
+  request for it is refused at once rather than queued, so concurrent standard-job requests
+  for one workstream cannot both pass the one-job-in-flight check, and the submitter holds
+  at most one request per workstream. Requests for different workstreams run in parallel,
+  so a slow prompt build for one workstream does not delay another's reply. The check is a
+  pre-check, though. `/api/submit` does not refuse a job because another one is in flight,
+  so a CI or ar-manager submission that arrives between the check and the submit is not
+  excluded by it.
+
 ### SlackNotifier
 
 Sends messages to Slack channels using the Bot User OAuth Token. Handles job-started and job-completed notifications with status indicators. Can create private Slack channels and invite a designated owner user.
@@ -96,6 +146,8 @@ Lightweight HTTP server (NanoHTTPD, default port 7780) that receives status even
 | GET | `/api/workstreams/{id}/jobs/active` | -- | List jobs still recorded as running for a workstream; each entry carries `jobId`, `workstreamId`, `startedAt`, `heartbeatAt`, `ageSeconds`, `sinceHeartbeatSeconds`, `node` (when known), `state` (`RUNNING`, or `UNRESPONSIVE` once silent past the configured threshold), and `description` (see Javadoc on `FlowTreeApiEndpoint`) |
 | GET | `/api/workstreams/{id}/jobs/pending` | -- | List jobs the controller accepted but no worker has started; each entry carries `jobId`, `workstreamId`, `submittedAt`, `ageSeconds`, `submittedBy`, `requiredLabels`, `state` (`SUBMITTED`, or `LOST` once the wait passes the configured threshold), and `description`. Pending jobs are never auto-failed |
 | GET | `/api/jobs/{jobId}` | -- | One job's most recent event, read from the job store first so a job is found from the moment it is accepted; carries the event fields plus `state` (`SUBMITTED`, `LOST`, `RUNNING`, `UNRESPONSIVE`, or the terminal status, derived with the same thresholds as the listings above), `submittedAt` when recorded, `phase` when recorded, and `workstreamId` (from the store for a job no notifier has seen yet). `LOST` is a label, not a terminal status: `LostJobRecovery` escalates such a job, and it may still start |
+| GET | `/api/queue` | -- | Every entry of the controller's per-branch job queue still waiting or running (`{"ok": true, "entries": [...]}`). A submission with `queueOnBranch: true` (and `onAheadFailure`: `hold` or `run`) is accepted into its repository branch's queue when work is in flight there and started, one at a time in submission order, when the branch is free; while a branch has a queue, other submissions to it are ordered behind it (answered `queued: true` and `skipped: true`). Each entry carries `queueId`, `state` (`QUEUED`, `HELD`, `STARTING`, `STARTED`), `position`, `behindJobId`/`behindQueueId`, `reason` when held and `startedJobId` once started. `GET /api/queue/{queueId}`, `GET /api/jobs/{queueId}` and `GET /api/workstreams/{id}/jobs/queued` read the same entries — see `BranchQueue` |
+| POST | `/api/queue/{queueId}/withdraw`, `/api/queue/{queueId}/release` | `{"requestedBy":"...","reason":"..."}` | Withdraw a waiting entry, or let a `HELD` entry start whatever held it; the requester and reason are recorded on the entry and posted to the workstream — see `BranchQueueEndpoints` |
 | POST | `/api/jobs/{jobId}/heartbeat` | `{"node":"...","phase":"..."}` | Liveness heartbeat posted on a timer by the job's own harness (`HarnessHeartbeatSender`); records the heartbeat and worker node, and the phase when given |
 | POST | `/api/workstreams/{id}/messages` | `{"text":"..."}` | Post a message to the workstream's channel |
 | POST | `/api/workstreams/{id}/jobs/{jobId}/messages` | `{"text":"..."}` | Post a message to the job's thread |
@@ -121,7 +173,8 @@ Lightweight HTTP server (NanoHTTPD, default port 7780) that receives status even
 `GET /api/workstreams` accepts these optional query parameters:
 
 - **Filters:** `workspaceId`, `repoUrl` (matched on repository identity — SSH and HTTPS spellings of one repository are equivalent), `dispatchCapable` (`true`/`false`), `archived` (`true`/`false`, supersedes `includeArchived`), and `lifecycle` (exact-match on the classification added by `includeLifecycle`, applied after enrichment so a single call can ask "show me the merged workstreams").
-- **Enrichments:** `includeStatus` (adds `lastJobId`, `lastJobStatus`, `lastJobAt`, `lastJobStartedAt`, `lastJobFinishedAt`), `includePullRequest` (adds `pullRequest`, read from the most recent job that recorded one), `includePullRequestState` (adds `pullRequestState` and `prCount` from a GitHub lookup keyed by `defaultBranch`, cached for 60s per repository), `includeLifecycle` (adds `lifecycle` and `lifecycleReason`; honours `idleDays`, default 14).
+- **Enrichments:** `includeStatus` (adds `lastJobId`, `lastJobStatus`, `lastJobAt`, `lastJobStartedAt`, `lastJobFinishedAt`), `includePullRequest` (adds `pullRequest`, read from the most recent job that recorded one), `includePullRequestState` (adds `prCount` and `pullRequestState` for `defaultBranch`, counting its pull requests in every state: one page of the repository's 100 most recently updated pull requests, cached for 60s per repository, plus, when the repository has more pull requests than that page holds, a head-filtered lookup for each listed branch (whose older pull requests the page may not show), at most 100 per listing and cached for up to an hour, or until the repository page no longer reaches back to when the lookup was taken; a row whose pull requests are not yet known has no `prCount` and the lifecycle `unknown`), `includeLifecycle` (adds `lifecycle` and `lifecycleReason`; honours `idleDays`, default 14).
+- **Deadline:** `enrichmentDeadlineMs` (default 8000, at most 120000) bounds how long the pull-request and lifecycle enrichments wait for GitHub. A caller sets it below its own read timeout. At the deadline the listing is answered with what is known: rows not yet resolved carry no `prCount` and the lifecycle `unknown` (never `prCount: 0` or `idle`), and the lookups continue in the background, one warm at a time, so repeating the listing fills them in.
 
 All enrichments default to off. An empty query value counts as absent. The full Javadoc table is in `FlowTreeApiEndpoint.java` and `WorkstreamListing.java`.
 

@@ -18,8 +18,9 @@ name: "PR Status Labels (reusable)"
 #     label:
 #       uses: almostrealism/common/.github/workflows/pr-status-labels-run.yaml@master
 #       # The reusable workflow has no permissions of its own, so these are the
-#       # token the labeller runs with. Add `statuses: read` when you set either
-#       # `cap-status` or `conflict-status` below (either makes it read statuses).
+#       # token the labeller runs with. Add `statuses: read` when you set any of
+#       # `cap-status`, `conflict-status`, `dependent-status` or
+#       # `companion-status` (each makes it read statuses).
 #       permissions:
 #         actions: read
 #         checks: read
@@ -41,9 +42,13 @@ name: "PR Status Labels (reusable)"
 # machinery, so a repository with no equivalent gets labels that fit its own
 # pipeline (``ci: validating``, ``ci: needs attention``, ``ci: ready for
 # review``, ``ci: stalled``) and never a label that assumes a job or artifact
-# it does not have. See ``tools/ci/pr-status-labels.py``'s module docstring
+# it does not have. A draft pull request is never ``ci: ready for review`` in
+# any repository: with its runs passed it reads ``ci: ready to launch`` when
+# ``plans-dir`` is set and approving it would launch an implementation, and
+# ``ci: awaiting approval`` otherwise (for example a companion draft whose plan
+# is approved on the owning repository's pull request). See ``tools/ci/pr-status-labels.py``'s module docstring
 # and its ``Config`` class for exactly what each input changes, and
-# ``.github/CLAUDE.md``'s "What the `PR Status Labels` workflow does" for the
+# ``docs/ci/pr-workflows.md``'s "What the `PR Status Labels` workflow does" for the
 # label meanings and this repository's own caller.
 #
 # Trust: a plain `actions/checkout` inside a called workflow fetches the
@@ -122,12 +127,22 @@ on:
         default: ""
         type: string
       cap-status:
-        description: "Commit-status context marking a remediation pass refused for a per-PR cap; empty means no such cap exists"
+        description: "Commit-status context marking a remediation pass refused for a per-PR cap; empty means no such cap exists. Setting it also turns on the remediation-submitted, remediation-outcome and remediation-rejected readings, which the same FlowTree submitters and controller write: ci: auto-review/ci: auto-fix then require a job that was actually submitted and has not ended BLOCKED/FAILED"
         required: false
         default: ""
         type: string
       conflict-status:
         description: "Commit-status context marking a dispatched conflict-resolution job; a dirty pull request carrying it reads as ci: auto-fix. Empty means no such dispatcher exists, so a dirty pull request stays ci: needs attention"
+        required: false
+        default: ""
+        type: string
+      dependent-status:
+        description: "Commit-status context marking a companion pull request whose review the owning repository's pull request runs (submit-agent-job.sh sets dependent-repo when the controller answers matchedAsDependentRepo); it reads as ci: companion. Empty disables the reading"
+        required: false
+        default: ""
+        type: string
+      companion-status:
+        description: "Commit-status context companion-sync.py sets on an owning pull request whose companion branch moved; runs that started before it are stale, so the pull request cannot stay ready for review on old companion code. Empty disables the check"
         required: false
         default: ""
         type: string
@@ -145,6 +160,11 @@ on:
         description: "Whether the pipeline runs a separate test-run stage after the validate run; false reports a passing validate run itself as ready for review"
         required: false
         default: false
+        type: boolean
+      review-threads:
+        description: "Whether a pull request that would read ci: ready for review is first checked for review threads still waiting for an answer, reading ci: needs attention while one is. Needs only pull-requests read"
+        required: false
+        default: true
         type: boolean
       plans-dir:
         description: "Directory new plan documents are added under, for the ready-to-launch marker; empty disables the marker"
@@ -176,8 +196,8 @@ jobs:
   label:
     runs-on: ubuntu-latest
     # No permissions block: the labeller runs with the caller's grant, so each
-    # caller asks for only what its config needs (statuses: read for either
-    # cap-status or conflict-status).
+    # caller asks for only what its config needs (statuses: read for any of
+    # cap-status, conflict-status, dependent-status or companion-status).
     steps:
       - name: Checkout the labeller script
         uses: actions/checkout@v4
@@ -202,9 +222,15 @@ jobs:
           STAGED_REQUEST: ${{ inputs.staged-request }}
           CAP_STATUS: ${{ inputs.cap-status }}
           CONFLICT_STATUS: ${{ inputs.conflict-status }}
+          DEPENDENT_STATUS: ${{ inputs.dependent-status }}
+          COMPANION_STATUS: ${{ inputs.companion-status }}
           MAX_ATTEMPTS: ${{ inputs.max-attempts }}
           RETRY_DECISION_MINUTES: ${{ inputs.retry-decision-minutes }}
           EXPECT_TEST_RUN: ${{ inputs.expect-test-run }}
+          REVIEW_THREADS: ${{ inputs.review-threads }}
+          # Temporary switch: exactly "true" lets any reply answer a review
+          # thread (tools/ci/README.md). vars is the caller repository's.
+          REVIEW_THREADS_ACCEPT_ANY_REPLY: ${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}
           PLANS_DIR: ${{ inputs.plans-dir }}
           DOCS_DIR: ${{ inputs.docs-dir }}
           PLAN_EXCLUDE_PATTERN: ${{ inputs.plan-exclude-pattern }}

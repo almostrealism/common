@@ -36,9 +36,9 @@ import java.util.stream.Stream;
 /**
  * Verifies that {@link GitRepositorySetup#prepareDependentReposBranches()}
  * brings a dependent repo's branch up to date with its base branch before the
- * agent runs, never builds on a stale same-named branch whose pull request has
- * already merged (or closed, or is behind the base with none), and fails loudly
- * when the base-branch merge conflicts.
+ * agent runs, never builds on a stale same-named branch whose content the base
+ * already carries, never discards a commit the base lacks, and hands a
+ * conflicting base-branch merge to the agent.
  *
  * <p>Each test uses real local git repositories so the exact commands the setup
  * issues are exercised. The dependent repo's pull-request state is injected via
@@ -127,15 +127,17 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
     }
 
     /**
-     * A dependent branch whose same-named pull request has already merged is not
-     * built on: the setup resets it to the base branch so the agent starts fresh,
-     * dropping the stale head rather than pushing new work onto a merged branch
-     * that is behind the base.
+     * A dependent branch whose same-named pull request has already merged (by a
+     * merge commit) is not built on: it is an ancestor of the base, so the setup
+     * fast-forwards it to the base and the agent starts from the base's content.
+     * A file the base retired after the merge is not brought back by the stale
+     * head.
      */
     @Test(timeout = 90000)
     public void mergedPullRequestBranchStartsFreshFromBase()
             throws IOException, InterruptedException {
         pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        landDependentBranchInBase("--no-ff", "dep-only.txt");
         advanceDependentMaster("from-base.txt", "base advanced\n");
 
         prepareDependent(PullRequestDetector.BranchPullRequestState.MERGED);
@@ -145,7 +147,7 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         Assert.assertEquals("branch must be reset to origin/master",
                 git(depPublisher, "rev-parse", "origin/master").trim(),
                 git(depClone, "rev-parse", "HEAD").trim());
-        Assert.assertFalse("the stale branch's own commit must be dropped",
+        Assert.assertFalse("the stale branch must not bring back a file the base retired",
                 Files.exists(depClone.resolve("dep-only.txt")));
         Assert.assertTrue("the base branch's content must be present",
                 Files.exists(depClone.resolve("from-base.txt")));
@@ -164,6 +166,8 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
     public void mergedBranchWithDeletedRemoteHeadStartsFreshFromBase()
             throws IOException, InterruptedException {
         createLocalStaleBranchNoRemote("dep-only.txt", "dependent change\n");
+        git(depClone, "push", "-q", "origin", TARGET + ":master");
+        landDependentBranchInBase(null, "dep-only.txt");
         advanceDependentMaster("from-base.txt", "base advanced\n");
 
         prepareDependent(PullRequestDetector.BranchPullRequestState.MERGED);
@@ -173,38 +177,44 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         Assert.assertEquals("branch must be reset to origin/master",
                 git(depPublisher, "rev-parse", "origin/master").trim(),
                 git(depClone, "rev-parse", "HEAD").trim());
-        Assert.assertFalse("the stale branch's own commit must be dropped",
+        Assert.assertFalse("the stale branch must not bring back a file the base retired",
                 Files.exists(depClone.resolve("dep-only.txt")));
         Assert.assertTrue("the base branch's content must be present",
                 Files.exists(depClone.resolve("from-base.txt")));
     }
 
     /**
-     * A closed-unmerged pull request is treated like a merged one: the branch is
-     * finished and the agent starts fresh from the base.
+     * A pull request closed without merging, whose change reached the base
+     * through another one (here a squash of the same change), leaves a branch
+     * that is not an ancestor of the base but whose every change is in it: the
+     * agent starts from the base's content. Whether a branch is restarted is
+     * decided by its content, never by its pull request's state; a branch that
+     * holds a commit the base lacks is kept (see {@link DependentLeftoverBranchTest}).
      */
     @Test(timeout = 90000)
     public void closedPullRequestBranchStartsFreshFromBase()
             throws IOException, InterruptedException {
         pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        landDependentBranchInBase("--squash", "dep-only.txt");
         advanceDependentMaster("from-base.txt", "base advanced\n");
 
         prepareDependent(PullRequestDetector.BranchPullRequestState.CLOSED);
 
-        Assert.assertFalse("the stale branch's own commit must be dropped",
+        Assert.assertFalse("the stale branch must not bring back a file the base retired",
                 Files.exists(depClone.resolve("dep-only.txt")));
         Assert.assertTrue("the base branch's content must be present",
                 Files.exists(depClone.resolve("from-base.txt")));
     }
 
     /**
-     * A branch with no pull request that is behind the base branch is stale and
-     * started fresh, matching the task's definition of staleness.
+     * A branch with no pull request that is behind the base branch, and whose
+     * change the base already carries (squashed in), is started from the base.
      */
     @Test(timeout = 90000)
     public void noPullRequestBranchBehindBaseStartsFresh()
             throws IOException, InterruptedException {
         pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        landDependentBranchInBase("--squash", "dep-only.txt");
         advanceDependentMaster("from-base.txt", "base advanced\n");
 
         prepareDependent(PullRequestDetector.BranchPullRequestState.NONE);
@@ -230,12 +240,15 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
     }
 
     /**
-     * When the base-branch merge conflicts, the setup fails loudly: it aborts the
-     * merge (leaving no {@code MERGE_HEAD} behind) and throws rather than letting
-     * the job push a branch still behind the base.
+     * When the base-branch merge conflicts, the setup leaves it in progress for
+     * the agent to resolve — exactly as a primary-repo conflict is handed to the
+     * agent — rather than aborting and failing the job before the agent runs. It
+     * records the conflict (the repo, its files, and the merged base commit) so
+     * the agent can be told which repo and files conflict, and
+     * {@link GitCommitHandler} can later produce the merge commit.
      */
     @Test(timeout = 90000)
-    public void conflictingBaseMergeFailsLoudly() throws IOException, InterruptedException {
+    public void conflictingBaseMergeIsLeftInProgressForAgent() throws IOException, InterruptedException {
         // Both the branch and the base change README.md in incompatible ways.
         git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
         Files.writeString(depClone.resolve("README.md"), "branch side\n", StandardCharsets.UTF_8);
@@ -247,16 +260,35 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         git(depPublisher, "commit", "-q", "-am", "base edits README");
         git(depPublisher, "push", "-q", "origin", "master");
 
-        try {
-            prepareDependent(PullRequestDetector.BranchPullRequestState.OPEN);
-            Assert.fail("a conflicting base-branch merge must fail loudly");
-        } catch (IOException e) {
-            Assert.assertTrue("message must name the conflict and the repo: " + e.getMessage(),
-                    e.getMessage().contains("Merge conflict") && e.getMessage().contains("README.md"));
-        }
+        GitRepositorySetup setup = newDependentSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentRepos();
+        setup.prepareDependentReposBranches();
 
-        Assert.assertFalse("the conflicted merge must be aborted, leaving no MERGE_HEAD",
+        Assert.assertTrue("the conflicted merge must be left in progress (MERGE_HEAD present)",
                 Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+
+        List<DependentMergeConflict> conflicts = setup.getDependentMergeConflicts();
+        Assert.assertEquals("one dependent repo must be recorded as conflicted",
+                1, conflicts.size());
+        DependentMergeConflict conflict = conflicts.get(0);
+        Assert.assertEquals(depClone.toString(), conflict.repoPath());
+        Assert.assertTrue("the conflicted file must be recorded: " + conflict.conflictFiles(),
+                conflict.conflictFiles().contains("README.md"));
+        Assert.assertEquals("the recorded merge parent must be the merged base head",
+                git(depPublisher, "rev-parse", "origin/master").trim(),
+                conflict.mergeParent());
+        Assert.assertEquals("the recorded merge parent must equal MERGE_HEAD",
+                git(depClone, "rev-parse", "MERGE_HEAD").trim(),
+                conflict.mergeParent());
+        Assert.assertEquals("the merge parent is recoverable by path",
+                conflict.mergeParent(), setup.getDependentMergeParent(depClone.toString()));
+        String head = git(depClone, "rev-parse", "HEAD").trim();
+        Assert.assertEquals("the recorded merge target must be the pre-merge HEAD, the merge's first parent",
+                head, setup.getDependentMergeTarget(depClone.toString()));
+        Assert.assertNotEquals("the merge target must not be confused with the merged base commit",
+                conflict.mergeParent(), setup.getDependentMergeTarget(depClone.toString()));
+        Assert.assertNull("a repo with no conflicting synchronization has no recorded merge target",
+                setup.getDependentMergeTarget(depPublisher.toString()));
     }
 
     /**
@@ -406,6 +438,28 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         Files.writeString(depClone.resolve(file), content, StandardCharsets.UTF_8);
         git(depClone, "add", file);
         git(depClone, "commit", "-q", "-m", "dependent branch commit");
+    }
+
+    /**
+     * Lands the dependent origin's {@link #TARGET} in its master through the
+     * publisher clone — merged with {@code mergeFlag} ({@code --no-ff} or
+     * {@code --squash}), or, when {@code mergeFlag} is {@code null}, already on
+     * master — and then retires {@code retiredFile} from master, as a later
+     * base commit would.
+     */
+    private void landDependentBranchInBase(String mergeFlag, String retiredFile)
+            throws IOException, InterruptedException {
+        git(depPublisher, "fetch", "-q", "origin");
+        git(depPublisher, "pull", "-q", "origin", "master");
+        if (mergeFlag != null) {
+            git(depPublisher, "merge", "-q", mergeFlag, "origin/" + TARGET);
+            if ("--squash".equals(mergeFlag)) {
+                git(depPublisher, "commit", "-q", "-m", "squash of " + TARGET);
+            }
+        }
+        git(depPublisher, "rm", "-q", retiredFile);
+        git(depPublisher, "commit", "-q", "-m", "retire " + retiredFile);
+        git(depPublisher, "push", "-q", "origin", "master");
     }
 
     /**

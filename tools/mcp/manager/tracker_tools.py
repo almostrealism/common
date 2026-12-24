@@ -32,6 +32,11 @@ is calling:
   of a new task, edit any task in its workspace, and create releases.
 * Any other agent job may edit only the tasks linked to its own workstream —
   the task its branch was given — and may not move them out of its hands.
+* Whoever calls, a workstream holds at most one open, ready linked task: the
+  tracker refuses a second, and its refusal is returned as the tool's error.
+  Placing a task in the ready slot of a workstream whose branch already has a
+  merged pull request is refused here, unless ``allow_merged_branch`` is set
+  (see tools/tracker/README.md, "One ready task per workstream").
 * A caller with no job binding (a person) is limited only by its workspaces.
   Deleting, and changing projects and releases, are left to people: those
   tools are not granted to agents (``McpConfigBuilder``), and refuse an
@@ -41,6 +46,7 @@ is calling:
 from typing import Optional
 from urllib.parse import urlencode
 
+import id_guard
 import server
 from server import mcp
 
@@ -67,6 +73,10 @@ _ARTIFACT_CONTENT_MAX = 10_000
 # store (tools/tracker/store.py) across the service boundary.
 _ARTIFACT_TYPES = ("comment", "reference", "memory")
 
+# The stage the tracker gives every task an agent without the planner role
+# files. Naming it is accepted from such an agent because it changes nothing.
+_BACKLOG_STAGE = "backlog"
+
 # The priority sentinel meaning "leave unchanged" on update; zero is a real
 # priority (medium), so it cannot be the sentinel.
 _PRIORITY_UNCHANGED = -999
@@ -79,21 +89,16 @@ def _caller_job() -> tuple:
 
 
 def _require_person(tool: str) -> None:
-    """Raise :class:`PermissionError` when an agent job calls a tool left to
-    people.
+    """Raise :class:`PermissionError` when an agent job calls a tracker tool
+    left to people.
 
     Neither harness offers these tools to an agent, since neither allowlist
-    names them, but the server does not rely on every harness honouring the
-    allowlist, so the refusal is made here as well. A token carrying either
-    half of an agent binding (a workstream or a job) is refused: only a caller
-    with neither is a person.
+    names them, and the refusal is made by the server as well; see
+    ``auth._require_person``, which this supplies with the tracker's reason.
     """
-    workstream_id, job_id = _caller_job()
-    if workstream_id or job_id:
-        raise PermissionError(
-            f"{tool} is left to people: agent jobs may read tasks, create tasks and"
-            " edit the ones they hold, but not delete them or reorganise projects"
-            " and releases.")
+    server._require_person(
+        tool, "agent jobs may read tasks, create tasks and edit the ones they"
+        " hold, but not delete them or reorganise projects and releases.")
 
 
 def _job_provenance(workstream_id: str, job_id: str) -> str:
@@ -201,6 +206,126 @@ def _id_list(value: str) -> list:
 def _planner_only_fields(fields: dict) -> list:
     """Return the names of the fields in *fields* that were given a value."""
     return [name for name, given in fields.items() if given]
+
+
+def _fills_ready_slot(status: object, stage: object, workstream_id: object) -> bool:
+    """Return True when a task with these fields is open, ready and linked to
+    a workstream: the one task close-out closes when that workstream's pull
+    request merges (its "ready slot"). Mirrors ``_AWAITING_CLOSE_OUT`` in the
+    tracker store (tools/tracker/store.py) across the service boundary."""
+    return status == "open" and stage == "ready" and bool(workstream_id)
+
+
+def _merged_branch_refusal(workstream_id: str) -> Optional[dict]:
+    """Return an error response when *workstream_id*'s branch already has a
+    merged pull request, or None.
+
+    A task newly placed in that workstream's ready slot would be closed as done
+    by the next close-out pass (``TaskCloseOutReconciler``) without being
+    built. The checks mirror what that reconciler acts on: a workstream that
+    is not a ``feature`` workstream, one whose branch is its base branch, and
+    one not hosted on GitHub are never closed out, so linking to them is not
+    refused. A workstream the controller does not know is refused: a link to
+    it is an id nobody can act on. A pull-request lookup that fails is
+    refused, since the merge cannot be ruled out.
+    """
+    ws = server._find_workstream(workstream_id)
+    if not ws:
+        return id_guard.require_existing("workstream", workstream_id) or {
+            "ok": False, "refusal": "unknown-id",
+            "error": f"unknown workstream id {workstream_id}"}
+    if (ws.get("kind") or "feature") != "feature":
+        return None
+    branch = ws.get("defaultBranch") or ""
+    if not branch or branch == (ws.get("baseBranch") or "master"):
+        return None
+    owner, repo, branch, err = server._resolve_github_repo(workstream_id=workstream_id)
+    if err or not owner:
+        return None
+    override = " Pass allow_merged_branch=True only if closing the task with that merge is intended."
+    lookup = server._find_pr_by_branch(owner, repo, branch, state="merged")
+    if not lookup.get("ok"):
+        return {"ok": False, "error": (
+            f"Could not check whether branch '{branch}' of workstream '{workstream_id}' "
+            f"already has a merged pull request ({lookup.get('error')}). Retry later." + override)}
+    if not lookup.get("found"):
+        return None
+    number = (lookup.get("pr") or {}).get("number")
+    return {"ok": False, "merged_pr": number, "error": (
+        f"Branch '{branch}' of workstream '{workstream_id}' already has a merged pull "
+        f"request (#{number}), so the next close-out pass would close this task as done "
+        "without it being built. Link the task to a new workstream instead, or leave it "
+        "unlinked in stage 'ready' for a planning round to claim." + override)}
+
+
+def _open_workstream(workstream_id: str) -> bool:
+    """Return True when *workstream_id* names a workstream the controller
+    holds and has not archived."""
+    ws = server._find_workstream(workstream_id) if workstream_id else None
+    return bool(ws) and not ws.get("archived")
+
+
+def _dependents(task: dict) -> list:
+    """Return the open tasks of *task*'s project that name it in ``blocked_by``:
+    the tasks it blocks. Reads at most a few pages of the project."""
+    found, offset = [], 0
+    while task.get("project_id") and offset < 1000:
+        page = server._tracker_get(_query("/v1/tasks", {
+            "project_id": task["project_id"], "status": "open", "limit": 200, "offset": offset}))
+        tasks = page.get("tasks") if isinstance(page, dict) else None
+        if not isinstance(tasks, list) or not tasks:
+            break
+        found.extend(t for t in tasks if isinstance(t, dict)
+                     and task.get("id") in (t.get("blocked_by") or []))
+        offset += len(tasks)
+    return found
+
+
+def _second_workstream_refusal(task: Optional[dict], workstream_id: str,
+                               blocked_by: Optional[list]) -> Optional[dict]:
+    """Refuse linking a task to *workstream_id* when the task, a task it is
+    blocked by, or a task it blocks is already linked to another open
+    workstream.
+
+    One body of work lives in one workstream, so related tasks share one. The
+    check reads only the tracker's links and the controller's record of which
+    workstreams are open; nothing the caller passes lifts it. A task linked to
+    an archived workstream may move, which is how the tasks of a finished or
+    mistaken workstream are carried back to the home of their work.
+
+    Args:
+        task: The stored task being updated, or None for a new task.
+        workstream_id: The workstream the task is being linked to.
+        blocked_by: The blocker ids the write sets, or None to keep the stored ones.
+
+    Returns:
+        None, or a failure dict naming each conflicting link.
+    """
+    conflicts = []
+    if task and task.get("workstream_id") not in (None, "", workstream_id) \
+            and _open_workstream(task["workstream_id"]):
+        conflicts.append(("this task", task.get("id"), task["workstream_id"]))
+    blockers = blocked_by if blocked_by is not None else (task or {}).get("blocked_by") or []
+    for blocker_id in blockers:
+        blocker = (server._tracker_get(f"/v1/tasks/{blocker_id}") or {}).get("task") or {}
+        linked = blocker.get("workstream_id")
+        if linked and linked != workstream_id and _open_workstream(linked):
+            conflicts.append(("a task it is blocked by", blocker_id, linked))
+    for dependent in (_dependents(task) if task else []):
+        linked = dependent.get("workstream_id")
+        if linked and linked != workstream_id and _open_workstream(linked):
+            conflicts.append(("a task it blocks", dependent.get("id"), linked))
+    if not conflicts:
+        return None
+    named = "; ".join(f"{what} ({tid}) is linked to open workstream {ws}" for what, tid, ws in conflicts)
+    home = conflicts[0][2]
+    return {"ok": False, "refusal": "second-workstream",
+            "linked_workstreams": sorted({ws for _, _, ws in conflicts}),
+            "error": (
+                f"Refused: {named}. One body of work lives in one workstream, so this task "
+                f"cannot be linked to '{workstream_id}'. Carry the work on '{home}' (change its "
+                "branch with workstream_update_config(default_branch=...) if it needs another "
+                "branch). Tasks move only once the workstream they are linked to is archived.")}
 
 
 def _text_error(title: str, description: str) -> Optional[dict]:
@@ -512,6 +637,8 @@ def tracker_create_task(
     stage: str = "",
     source: str = "",
     blocked_by: str = "",
+    allow_merged_branch: bool = False,
+    not_duplicate_of: str = "",
 ) -> dict:
     """Create a new tracker task.
 
@@ -531,6 +658,26 @@ def tracker_create_task(
     A ``planner`` may also set the stage, priority, provenance, workstream
     link and blockers.
 
+    A workstream may have at most one open task in stage ``ready`` linked to
+    it, because merging its pull request closes every such task. Creating a
+    second one is refused with an error naming the task that already holds the
+    workstream's ready slot. Instead, link later phases of a multi-step project
+    in stage ``backlog`` (close-out ignores backlog), or leave them unlinked in
+    ``ready`` with ``blocked_by`` naming the earlier phase. When one pull
+    request delivers several tasks, one of them is the ready, linked task; merge
+    the others into it, or keep them in backlog with a note that they close
+    with it. Linking a ready task to a workstream whose branch already has a
+    merged pull request is refused too: the next close-out would close it at
+    once.
+
+    A task an agent files is first compared with the open tasks of the same
+    project. When some have closely matching titles, the task is not created:
+    the reply lists them in ``possible_duplicates`` (``same_workstream`` marks
+    those filed from your own workstream) and their ids in
+    ``not_duplicate_of``. If one already covers the work, add what you found to
+    it with tracker_add_artifact. If the new task is distinct from all of them,
+    repeat the call with ``not_duplicate_of`` set to those ids.
+
     Args:
         title: Short, descriptive task title.
         description: Longer description, in Markdown: what the work is, why it
@@ -542,18 +689,31 @@ def tracker_create_task(
             as-is. Omitted, a task your job files goes into the next release
             after your workstream's current one, as described above.
         workstream_id: Planner only. FlowTree workstream ID to link the task
-            to. A linked task is claimed: its branch's outcome closes it.
+            to. A linked task is claimed: its branch's outcome closes it. It
+            must be the complete id of an existing workstream, copied from a
+            tool result such as workstream_list; an unknown id or a prefix is
+            refused.
         status: Planner only. "open" (default) or "closed".
         priority: Planner only. Integer in [-2, 2]; 0 (medium) is the default.
-        stage: Planner only. "backlog" (the default), "ready" (may be claimed
-            by a planning round) or "declined".
+        stage: "backlog" (the default), "ready" (may be claimed by a
+            planning round) or "declined". Without the ``planner`` role only
+            "backlog" is accepted, since that is where your task goes anyway.
         source: Planner only. Provenance, e.g. ``goals:<owner>/<repo>/<doc>``
             for a task derived from goal documents. Defaults to your job.
         blocked_by: Planner only. Comma-separated ids of tasks that must close
             before this one can be claimed.
+        allow_merged_branch: Planner only. Link an open, ready task to a
+            workstream even though its branch already has a merged pull
+            request, accepting that the next close-out closes the task.
+            Defaults to False, which refuses that link.
+        not_duplicate_of: Comma-separated ids of the open tasks you checked
+            and found to be different work, as a previous call listed them.
 
     Returns:
-        dict with ok=True and the created ``task`` (its id is ``task.id``).
+        dict with ok=True and the created ``task`` (its id is ``task.id``) and,
+        when it resembles open tasks you confirmed distinct, ``similar_tasks``;
+        or ok=False with an ``error`` saying what to do instead, and
+        ``possible_duplicates`` when similar open tasks held it up.
     """
     server._require_scope("write")
     caller_ws, caller_job = _caller_job()
@@ -577,8 +737,9 @@ def tracker_create_task(
     if caller_ws and not server._is_tracker_planner(caller_ws):
         refused = _planner_only_fields({
             "workstream_id": workstream_id, "status": status != "open",
-            "priority": priority != 0, "stage": stage, "source": source,
-            "blocked_by": blocked_by})
+            "priority": priority != 0, "stage": stage.strip() not in ("", _BACKLOG_STAGE),
+            "source": source,
+            "blocked_by": blocked_by, "allow_merged_branch": allow_merged_branch})
         if refused:
             return {"ok": False, "error": (
                 f"Only a workstream with the 'planner' tracker role may set {refused}. "
@@ -592,10 +753,21 @@ def tracker_create_task(
                    "description": description or None}
         if release_id:
             payload["release_id"] = release_id
+        if not_duplicate_of:
+            payload["not_duplicate_of"] = _id_list(not_duplicate_of)
         return server._tracker_post("/v1/follow-up-tasks", payload)
 
     if caller_ws and source.strip() == _PERSON_SOURCE:
         return {"ok": False, "error": "An agent cannot record a task as written by a person."}
+    if workstream_id:
+        error = id_guard.require_existing("workstream", workstream_id) or \
+            _second_workstream_refusal(None, workstream_id, _id_list(blocked_by))
+        if error:
+            return error
+    if _fills_ready_slot(status, stage.strip(), workstream_id) and not allow_merged_branch:
+        error = _merged_branch_refusal(workstream_id)
+        if error:
+            return error
     payload: dict = {"title": title, "status": status, "priority": priority}
     for field, value in (("description", description), ("project_id", project_id),
                          ("release_id", release_id), ("workstream_id", workstream_id),
@@ -608,6 +780,8 @@ def tracker_create_task(
         payload["source"] = _job_provenance(caller_ws, caller_job)
     if blocked_by:
         payload["blocked_by"] = _id_list(blocked_by)
+    if not_duplicate_of:
+        payload["not_duplicate_of"] = _id_list(not_duplicate_of)
     return server._tracker_post("/v1/tasks", payload)
 
 
@@ -619,7 +793,10 @@ def tracker_get_task(task_id: str) -> dict:
     workspace owns).
 
     Args:
-        task_id: UUID of the task to retrieve.
+        task_id: UUID of the task to retrieve, or a unique prefix of it of at
+            least six hex digits (as listings show). A prefix that matches
+            one task returns it with ``resolved_from_prefix``; one that
+            matches several is refused with the ``matches``.
 
     Returns:
         dict with ok=True and the task record.
@@ -703,6 +880,9 @@ def tracker_update_task(
     stage: str = "",
     source: str = "",
     blocked_by: str = "",
+    allow_merged_branch: bool = False,
+    expected_status: str = "",
+    expected_revision: int = -1,
 ) -> dict:
     """Update an existing tracker task.
 
@@ -714,6 +894,32 @@ def tracker_update_task(
     its workspace. Any other agent may edit only the tasks linked to its own
     workstream — the task its branch was given — and may not change their
     project, workstream link or provenance.
+
+    A workstream may have at most one open task in stage ``ready`` linked to
+    it, because merging its pull request closes every such task. Linking a
+    ready task to a workstream, moving a linked task to ``ready``, or reopening
+    a linked ready task is refused when another task already holds that
+    workstream's ready slot; the error names it. To move the slot, first move
+    the old task out of ``ready`` (or close it). Later phases stay linked in
+    ``backlog``, or unlinked in ``ready`` with ``blocked_by`` naming the
+    earlier phase. Placing a task in the ready slot of a workstream whose branch
+    already has a merged pull request is refused too, unless
+    ``allow_merged_branch`` is set.
+
+    Linking a task to a workstream is refused (``refusal="second-workstream"``)
+    when the task, a task it is blocked by, or a task it blocks is already
+    linked to another open workstream: one body of work lives in one
+    workstream. Tasks move once the workstream they are linked to is archived.
+
+    The update can be made conditional on the task being as you read it:
+    pass the ``status`` and/or ``revision`` of the record ``tracker_get_task``
+    returned as ``expected_status`` / ``expected_revision``. The tracker
+    checks them and writes in one atomic step; when the task has changed since
+    (a person reopened or edited it), nothing is written and the answer is
+    ``ok=False`` with ``precondition_failed`` and the task as it is now. Read it
+    again and decide on its current state. An agent that closes a task always
+    writes conditionally: when it passes no precondition, the status and
+    ``revision`` of the record this call reads first are used.
 
     Args:
         task_id: UUID of the task to update.
@@ -728,7 +934,7 @@ def tracker_update_task(
         release_id: New release UUID. Omit to leave unchanged. Pass
             "null" to clear.
         workstream_id: New workstream ID. Omit to leave unchanged. Pass
-            "null" to clear.
+            "null" to clear. An unknown id or a prefix is refused.
         stage: New readiness stage: "backlog", "ready" (a planning round
             may claim it) or "declined". Omit to leave unchanged. A task
             is claimed only when it is also open, unlinked to a
@@ -738,9 +944,20 @@ def tracker_update_task(
         blocked_by: Comma-separated ids of the tasks that must close before
             this one can be claimed, replacing the current set. Pass "null"
             to clear.
+        allow_merged_branch: Place the task in a workstream's ready slot even
+            though that workstream's branch already has a merged pull request,
+            accepting that the next close-out closes the task. Defaults to
+            False, which refuses it.
+        expected_status: Write only if the task's status is still this
+            ("open" or "closed"). Omit for no status condition.
+        expected_revision: Write only if the task's ``revision`` is still this
+            number, as ``tracker_get_task`` returned it; every update of the
+            task increments it. Defaults to -1, meaning no revision condition.
 
     Returns:
-        dict with ok=True and the updated task record.
+        dict with ok=True and the updated task record, or ok=False with an
+        ``error`` saying what to do instead (with ``precondition_failed`` and
+        the current ``task`` when a condition no longer holds).
     """
     server._require_scope("write")
     task, error = _fetch(f"/v1/tasks/{task_id}", "task", "task")
@@ -772,6 +989,19 @@ def tracker_update_task(
             return error
     if workstream_id and workstream_id != "null":
         server._require_workstream_in_scope(workstream_id)
+        error = id_guard.require_existing("workstream", workstream_id) or \
+            _second_workstream_refusal(task, workstream_id, None if not blocked_by else
+                                       [] if blocked_by == "null" else _id_list(blocked_by))
+        if error:
+            return error
+    before = (task.get("status"), task.get("stage"), task.get("workstream_id"))
+    after = (status or before[0], stage or before[1],
+             None if workstream_id == "null" else (workstream_id or before[2]))
+    if (_fills_ready_slot(*after) and not allow_merged_branch
+            and not (_fills_ready_slot(*before) and before[2] == after[2])):
+        error = _merged_branch_refusal(after[2])
+        if error:
+            return error
     server._audit("tracker_update_task", task_id=task_id, caller_workstream_id=caller_ws)
     payload: dict = {}
     for field, value in (("title", title), ("description", description),
@@ -792,7 +1022,27 @@ def tracker_update_task(
         payload["blocked_by"] = []
     elif blocked_by:
         payload["blocked_by"] = _id_list(blocked_by)
+    payload.update(_close_preconditions(task, status, caller_ws,
+                                        expected_status, expected_revision))
     return server._tracker_put(f"/v1/tasks/{task_id}", payload)
+
+
+def _close_preconditions(task: dict, status: str, caller_ws: object,
+                         expected_status: str, expected_revision: int) -> dict:
+    """Return the precondition fields of a ``tracker_update_task`` payload.
+
+    Explicit preconditions are passed through. An agent (a caller with a
+    workstream) that closes a task without naming one is held to the record
+    the tool read just before writing, so its close is conditional too and can
+    never overwrite a reopen that lands after that read. A person's update, and
+    any update that does not close, stays unconditional unless it asks.
+    """
+    expected = {"expected_status": expected_status.strip() or None,
+                "expected_revision": expected_revision if expected_revision >= 0 else None}
+    if caller_ws and status == "closed" and all(v is None for v in expected.values()):
+        expected = {"expected_status": task.get("status"),
+                    "expected_revision": task.get("revision")}
+    return {field: value for field, value in expected.items() if value is not None}
 
 
 @mcp.tool()

@@ -168,12 +168,12 @@
         ]
       },
       {
-        "matcher": "EnterWorktree|Agent|Task|Edit|MultiEdit|Write|NotebookEdit|Bash",
+        "matcher": "EnterWorktree|Agent|Task|Edit|MultiEdit|Write|NotebookEdit|Bash|mcp__.*",
         "hooks": [
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-job-worktree.sh",
-            "description": "In a FlowTree job, block EnterWorktree, worktree-isolated subagents, edits in another worktree and commands run from one \u2014 the harness captures only the job's own working tree; interactive sessions are unaffected"
+            "description": "In every session, block EnterWorktree, worktree-isolated subagents, edits in another worktree, commands run from or moving into one, and MCP tools given a path into one \u2014 hooks load from and check only the session's own working tree"
           }
         ]
       },
@@ -213,7 +213,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-pom-write.sh",
-            "description": "Block dependency/module/parent structural changes in pom.xml \u2014 dependency graph is externally controlled (non-structural edits pass through)"
+            "description": "Block dependency/module/parent structural changes in pom.xml outside a structure/... branch (non-structural edits pass through)"
           },
           {
             "type": "command",
@@ -269,6 +269,11 @@
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-checkstyle-edit.sh",
             "description": "Block MultiEdit of checkstyle configuration \u2014 abandon the task rather than tamper with enforcement"
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-pom-write.sh",
+            "description": "Block dependency/module/parent structural changes in pom.xml outside a structure/... branch (non-structural edits pass through)"
           },
           {
             "type": "command",
@@ -338,7 +343,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-pom-write.sh",
-            "description": "Block dependency/module/parent structural changes in pom.xml \u2014 dependency graph is externally controlled (non-structural edits pass through)"
+            "description": "Block dependency/module/parent structural changes in pom.xml outside a structure/... branch (non-structural edits pass through)"
           },
           {
             "type": "command",
@@ -560,7 +565,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/check-source-writes.sh",
-            "description": "Apply the inline-comment policy to source files a shell command changed, which the edit-scoped guards cannot see"
+            "description": "Apply the inline-comment policy to source files, and the build-structure rule to pom.xml files, a shell command changed, which the edit-scoped guards cannot see"
           }
         ]
       },

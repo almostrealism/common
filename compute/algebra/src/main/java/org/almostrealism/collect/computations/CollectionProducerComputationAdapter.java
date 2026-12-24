@@ -16,17 +16,13 @@
 
 package org.almostrealism.collect.computations;
 
-import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.expression.LaneSum;
-import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
-import io.almostrealism.kernel.LaneIndex;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Countable;
@@ -36,7 +32,6 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
-import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -408,16 +403,11 @@ public abstract class CollectionProducerComputationAdapter
 	 */
 	protected Repeated<PackedCollection> getAccumulationLoop(Scope<PackedCollection> scope,
 															 KernelStructureContext context) {
-		int iterations = getAccumulationCount();
-		String name = getVariablePrefix() + "_i";
-		DefaultIndex iteration = new DefaultIndex(name, iterations);
+		DefaultIndex iteration = new DefaultIndex(getVariablePrefix() + "_i", getAccumulationCount());
 
-		Repeated<PackedCollection> loop = new Repeated<>(scope.getName(), scope.getMetadata());
+		Repeated<PackedCollection> loop = new Repeated<>(scope.getName(), scope.getMetadata(), iteration);
 		loop.setComputeRequirements(scope.getComputeRequirements());
 		loop.getVariables().addAll(scope.getVariables());
-		loop.setIndex(new Variable<>(name));
-		loop.setInterval(e(1));
-		loop.setCondition(iteration.lessThan(e(iterations)));
 
 		Scope<PackedCollection> body = new Scope<>(getFunctionName() + "_body",
 				new OperationMetadata(getFunctionName() + "_body", "Accumulation (Body)"));
@@ -462,95 +452,29 @@ public abstract class CollectionProducerComputationAdapter
 	}
 
 	/**
-	 * Indicates whether the kernel generated for this computation in the given context sums the
-	 * {@link #getAccumulationMemberCount() members} of each output element by the lanes of its
-	 * work item (see {@link #getLaneAccumulation}): the context can assign several lanes to each
-	 * work item (see {@link KernelStructureContext#getLaneCount()}), the computation has at least
-	 * that many members to distribute across them, the kernel is the computation's own, each of
-	 * its work items writes a single output element, and the threads of all the work items can
-	 * be counted by an {@code int}.
+	 * Declares the {@link #getAccumulationMemberCount() members} of each output element as the
+	 * terms {@link #getLaneAccumulation} sums, when the computation has any.
 	 *
-	 * @param context the kernel structure context for scope generation
-	 * @return true if the lanes of each work item sum the members of its output element
+	 * @param index the index of the output element
+	 * @return the member count, or {@code null} if the members cannot be distributed
 	 */
-	private boolean isLaneAccumulated(KernelStructureContext context) {
-		int lanes = context.getLaneCount();
-		return lanes > 1 && getAccumulationMemberCount() >= lanes && getMemLength() == 1 &&
-				context.getKernelMaximum().orElse(0) == getCountLong() &&
-				getCountLong() <= Integer.MAX_VALUE / lanes;
+	@Override
+	protected Expression<?> getSummedTermCount(Expression<?> index) {
+		long members = getAccumulationMemberCount();
+		return members > 0 ? e(members) : null;
 	}
 
 	/**
-	 * Generates the kernel scope in which the lanes of each work item sum the
-	 * {@link #getAccumulationMemberCount() members} of its output element together: lane
-	 * {@code l} of the {@link KernelStructureContext#getLaneCount() L lanes} of the context adds
-	 * the terms of members {@code l, l + L, l + 2L, ...} to a local accumulator, so that at each
-	 * step the lanes read adjacent members, and the {@link LaneSum sum across the lanes} is stored
-	 * to the output element. Every lane takes part in the sum, which leaves the total in a local
-	 * variable of each lane, but only the first lane stores it: concurrent writes of one address
-	 * by several threads are a data race even when they write the same value.
+	 * Returns the term of the member at the given position, as located by
+	 * {@link #getAccumulationMember(Expression, Expression)}.
 	 *
-	 * <p>The loop takes the steps in which every lane has a member, a number that does not depend
-	 * on the lane, so each member it locates is known to lie within the group. The members after
-	 * the last such step, fewer than the lanes, seed the accumulators of the lanes they fall to.</p>
-	 *
-	 * <p>The kernel scope takes the name, metadata, compute requirements and variables of the
-	 * scope it replaces and declares the lanes (see {@link Scope#getLaneCount()}), which a target
-	 * dispatches as that many threads for every work item. The branch that writes the output lies
-	 * within the store scope, and {@link Scope#convertArgumentsToRequiredScopes} keeps a scope
-	 * that declares lanes as an argument rather than absorbing it, so the reference to the output
-	 * is not mistaken for a dependency on another kernel.</p>
-	 *
-	 * @param scope   the scope the kernel would otherwise consist of
-	 * @param context the kernel structure context for scope generation, whose lanes are at most
-	 *                the {@link #getAccumulationMemberCount() members} of each output element
-	 * @return the kernel scope
+	 * @param index  the index of the output element
+	 * @param member the position of the member
+	 * @return the term the member adds to the output element
 	 */
-	protected Scope<PackedCollection> getLaneAccumulation(Scope<PackedCollection> scope,
-														  KernelStructureContext context) {
-		int lanes = context.getLaneCount();
-		long members = getAccumulationMemberCount();
-		String name = getVariablePrefix() + "_l";
-		int steps = Math.toIntExact(members / lanes);
-		int remaining = Math.toIntExact(members % lanes);
-
-		LaneIndex lane = new LaneIndex(lanes);
-		DefaultIndex step = new DefaultIndex(name, steps);
-		Expression<?> member = step.multiply(lanes).add(lane);
-
-		Scope<PackedCollection> kernel = new Scope<>(scope.getName(), scope.getMetadata());
-		kernel.setComputeRequirements(scope.getComputeRequirements());
-		kernel.getVariables().addAll(scope.getVariables());
-		kernel.setLaneCount(lanes);
-
-		Repeated<PackedCollection> loop = new Repeated<>(getFunctionName() + "_lanes",
-				new OperationMetadata(getFunctionName() + "_lanes", "Accumulation (Lanes)"));
-		loop.setIndex(new Variable<>(name));
-		loop.setInterval(e(1));
-		loop.setCondition(step.lessThan(e(steps)));
-
-		Scope<PackedCollection> body = new Scope<>(getFunctionName() + "_body",
-				new OperationMetadata(getFunctionName() + "_body", "Accumulation (Body)"));
-		Scope<PackedCollection> store = new Scope<>(getFunctionName() + "_store",
-				new OperationMetadata(getFunctionName() + "_store", "Accumulation (Store)"));
-		StaticReference<Double> accumulator = new StaticReference<>(Double.class, name + "_acc");
-		StaticReference<Double> total = new StaticReference<>(Double.class, name + "_sum");
-		Expression<Boolean> storingLane = lane.eq(0);
-
-		forEachStatement(context, (output, index) -> {
-			Expression<Double> initial = remaining == 0 ? e(0.0) :
-					lane.lessThan(e(remaining)).conditional(
-							getAccumulationMember(index, lane.add(e(steps * (long) lanes))), e(0.0));
-			kernel.getStatements().add(new ExpressionAssignment<>(true, accumulator, initial));
-			body.getStatements().add(accumulator.assign(accumulator.add(getAccumulationMember(index, member))));
-			store.getStatements().add(new ExpressionAssignment<>(true, total, new LaneSum(accumulator)));
-			store.addCase(storingLane, output.assign(total));
-		});
-
-		loop.add(body);
-		kernel.add(loop);
-		kernel.add(store);
-		return kernel;
+	@Override
+	protected Expression<?> getSummedTerm(Expression<?> index, Expression<?> member) {
+		return getAccumulationMember(index, member);
 	}
 
 	/**
@@ -565,7 +489,7 @@ public abstract class CollectionProducerComputationAdapter
 	 */
 	private void forEachStatement(KernelStructureContext context,
 								  BiConsumer<Expression<Double>, Expression<?>> statement) {
-		ArrayVariable<Double> output = (ArrayVariable<Double>) getOutputVariable();
+		ArrayVariable<Double> output = getOutputVariable();
 
 		int statementCount = getStatementCount(context);
 		boolean relativeOutput = isOutputRelative() || statementCount != getMemLength();

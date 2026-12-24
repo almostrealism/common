@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.concurrent.Delivery;
 import org.almostrealism.audio.benchmark.PatternRenderingFloorBenchmark;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.CollectionProducer;
@@ -220,6 +221,44 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 	}
 
 	/**
+	 * {@link BatchedPatternRenderer#prepareSssSources(int)} and
+	 * {@link BatchedPatternRenderer#preparePercSources(int)} are refused before their dispatch
+	 * has built the bound buffers. Once built, they return exactly the bound buffers the
+	 * dispatch reads, with every element zeroed. That includes rows an earlier, larger dispatch
+	 * wrote, which a later preparation for fewer notes must still clear.
+	 */
+	@Test(timeout = 120000)
+	public void prepareSourcesRequiresDispatchAndZeroesBoundSources() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			assertRefused(IllegalStateException.class, () -> renderer.prepareSssSources(1));
+			assertRefused(IllegalStateException.class, () -> renderer.preparePercSources(1));
+
+			renderer.sssDispatch(LAYERS);
+			fillNonZero(renderer.getSssSources());
+			PackedCollection[] sss = renderer.prepareSssSources(N);
+			Assert.assertArrayEquals("prepared sss buffers must be the bound buffers",
+					renderer.getSssSources(), sss);
+			assertAllZero("sss first preparation", sss);
+
+			fillNonZero(sss);
+			assertAllZero("sss fewer notes", renderer.prepareSssSources(1));
+			assertRefused(IllegalArgumentException.class, () -> renderer.prepareSssSources(N + 1));
+
+			renderer.percDispatch(LAYERS, false);
+			fillNonZero(renderer.getPercSources());
+			PackedCollection[] perc = renderer.preparePercSources(N / 2);
+			Assert.assertArrayEquals("prepared percussion buffers must be the bound buffers",
+					renderer.getPercSources(), perc);
+			assertAllZero("perc first preparation", perc);
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
 	 * A dispatch requested into the renderer's window ({@link BatchedPatternRenderer#requestPercWindow})
 	 * delivers the same window as evaluating it on its own. The window belongs to the renderer:
 	 * every request writes the same {@code [targetLength]} buffer, destroying the renderer releases
@@ -325,6 +364,42 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 	}
 
 	/**
+	 * Destroying the renderer while the SSS dispatch is still outstanding into a destination
+	 * other than the renderer's window waits for that dispatch before releasing the inputs it
+	 * reads: the destroy returns normally, the bound sources are released, and the destination
+	 * holds the same samples as an evaluation made before the request.
+	 */
+	@Test(timeout = 120000)
+	public void destroyWithOutstandingSssRequestIntoOtherDestination() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try (PackedCollection destination = new PackedCollection(TARGET_LENGTH)) {
+			renderer.sssDispatch(LAYERS);
+			fillNonZero(renderer.getSssSources());
+			double[] evaluated = renderer.sssDispatch(LAYERS).evaluate().toArray(0, TARGET_LENGTH);
+			PackedCollection[] sources = renderer.getSssSources();
+
+			Delivery<PackedCollection> delivery =
+					Delivery.request(renderer.sssDispatch(LAYERS), destination, null);
+			renderer.destroy();
+
+			for (int l = 0; l < LAYERS; l++) {
+				Assert.assertTrue("sss source " + l + " must be released", sources[l].isDestroyed());
+			}
+
+			PackedCollection written = delivery.awaitCompletedValue();
+			Assert.assertSame("the request must deliver its own destination", destination, written);
+			double[] values = written.toArray(0, TARGET_LENGTH);
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("destination frame " + i, evaluated[i], values[i]);
+			}
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
 	 * Builds the dry percussion dispatch and binds non-zero sources and unit pitch ratios to it,
 	 * so that its window is deterministic and not silent.
 	 *
@@ -419,6 +494,24 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 						0.0, data[i], 0.0);
 			}
 		}
+	}
+
+	/**
+	 * Asserts that running the given action throws an exception of the given type.
+	 *
+	 * @param expected the exception type the action must throw
+	 * @param action   the action expected to be refused
+	 */
+	private void assertRefused(Class<? extends RuntimeException> expected, Runnable action) {
+		try {
+			action.run();
+		} catch (RuntimeException e) {
+			Assert.assertTrue("expected " + expected.getSimpleName() + " but got " + e,
+					expected.isInstance(e));
+			return;
+		}
+
+		Assert.fail("expected " + expected.getSimpleName() + " but nothing was thrown");
 	}
 
 }

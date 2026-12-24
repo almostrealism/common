@@ -31,6 +31,8 @@ import java.awt.image.BufferedImage;
 import java.awt.image.PixelGrabber;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Tests for {@link GraphicsConverter}, the bridge between Almost Realism color types
@@ -128,9 +130,41 @@ public class GraphicsConverterTest extends TextureTestBase {
 		Assert.assertEquals(2, width);
 		Assert.assertEquals(1, height);
 
-		// red: r=255/4=63 -> (63<<4) = 1008; green: g=255/4=63 -> (63<<2) = 252
-		Assert.assertEquals(1008 & 0xFF, rgb[8] & 0xFF);
-		Assert.assertEquals(252, rgb[9] & 0xFF);
+		// each channel keeps its top two bits: red 255 fills the rr field, green 255 the gg field
+		Assert.assertEquals((255 >> 6) << 4, rgb[8] & 0xFF);
+		Assert.assertEquals((255 >> 6) << 2, rgb[9] & 0xFF);
+	}
+
+	/**
+	 * Verifies 8-bit extraction quantizes each channel to its two most significant
+	 * bits before packing, so the three 2-bit fields {@code rr gg bb} never overlap.
+	 * Each pixel below sets a single quantization level in a single channel; its
+	 * encoding must be exactly that level in that channel's field, and a bright red
+	 * of {@code 192} must not collapse onto the encoding of black.
+	 */
+	@Test(timeout = 30000)
+	public void extract8BitImageKeepsChannelFieldsSeparate() {
+		int[] pixels = {
+				0x000000, 0xC00000, 0x00C000, 0x0000C0,
+				0x404040, 0x808080, 0xFFFFFF, 0x3F3F3F
+		};
+		int[] expected = {
+				0b000000, 0b110000, 0b001100, 0b000011,
+				0b010101, 0b101010, 0b111111, 0b000000
+		};
+
+		BufferedImage image = new BufferedImage(pixels.length, 1, BufferedImage.TYPE_INT_RGB);
+		for (int i = 0; i < pixels.length; i++) {
+			image.setRGB(i, 0, pixels[i]);
+		}
+
+		byte[] rgb = GraphicsConverter.extract8BitImage(image);
+		Assert.assertEquals(8 + pixels.length, rgb.length);
+
+		for (int i = 0; i < pixels.length; i++) {
+			Assert.assertEquals("Encoding of pixel 0x" + Integer.toHexString(pixels[i]),
+					expected[i], rgb[8 + i] & 0xFF);
+		}
 	}
 
 	/**
@@ -366,5 +400,124 @@ public class GraphicsConverterTest extends TextureTestBase {
 
 		Assert.assertEquals(0xFF, (pixels[0] >>> 24) & 0xFF);
 		Assert.assertEquals(0xFF7F3F, pixels[0] & 0xFFFFFF);
+	}
+
+	/** Width of the non-square image used by the progress-callback tests. */
+	private static final int PROGRESS_WIDTH = 4;
+
+	/** Height of the non-square image used by the progress-callback tests. */
+	private static final int PROGRESS_HEIGHT = 3;
+
+	/**
+	 * Builds a {@link #PROGRESS_WIDTH} by {@link #PROGRESS_HEIGHT} image, indexed
+	 * {@code [column][row]}, in which every pixel has a distinct color.
+	 *
+	 * @return the image
+	 */
+	private static RGB[][] progressImage() {
+		RGB[][] image = new RGB[PROGRESS_WIDTH][PROGRESS_HEIGHT];
+		for (int i = 0; i < PROGRESS_WIDTH; i++) {
+			for (int j = 0; j < PROGRESS_HEIGHT; j++) {
+				image[i][j] = new RGB(i % 2, j * 0.5, i >= 2 ? 1.0 : 0.0);
+			}
+		}
+		return image;
+	}
+
+	/**
+	 * Returns the opaque ARGB pixel that the converters produce for pixel
+	 * {@code (i, j)} of {@link #progressImage()}.
+	 *
+	 * @param i the column
+	 * @param j the row
+	 * @return the expected ARGB value
+	 */
+	private static int expectedProgressPixel(int i, int j) {
+		int red = (i % 2) * 255;
+		int green = (int) (j * 0.5 * 255);
+		int blue = i >= 2 ? 255 : 0;
+		return 0xFF000000 | (red << 16) | (green << 8) | blue;
+	}
+
+	/**
+	 * Asserts that the partial images passed to a progress callback are full
+	 * width, grow by one row per callback, and carry the pixels of the rows
+	 * converted so far.
+	 *
+	 * @param partials the images captured by the callback, in order
+	 * @throws InterruptedException if pixel grabbing is interrupted
+	 */
+	private static void assertProgressImages(List<Image> partials) throws InterruptedException {
+		Assert.assertEquals(PROGRESS_HEIGHT, partials.size());
+
+		for (int k = 0; k < partials.size(); k++) {
+			PixelGrabber grabber = new PixelGrabber(partials.get(k), 0, 0, -1, -1, true);
+			Assert.assertTrue(grabber.grabPixels());
+
+			BufferedImage rendered = new BufferedImage(grabber.getWidth(), grabber.getHeight(),
+					BufferedImage.TYPE_INT_ARGB);
+			rendered.setRGB(0, 0, grabber.getWidth(), grabber.getHeight(),
+					(int[]) grabber.getPixels(), 0, grabber.getWidth());
+
+			Assert.assertEquals("Width after row " + k, PROGRESS_WIDTH, rendered.getWidth());
+			Assert.assertEquals("Height after row " + k, k + 1, rendered.getHeight());
+
+			for (int j = 0; j <= k; j++) {
+				for (int i = 0; i < PROGRESS_WIDTH; i++) {
+					Assert.assertEquals("Pixel (" + i + ", " + j + ") after row " + k,
+							expectedProgressPixel(i, j), rendered.getRGB(i, j));
+				}
+			}
+		}
+	}
+
+	/**
+	 * Creates a progress callback that records every partial image it receives.
+	 *
+	 * @param partials the list that receives the images
+	 * @return the callback producer
+	 */
+	private static Producer<Object> captureInto(List<Image> partials) {
+		return () -> args -> {
+			partials.add((Image) args[0]);
+			return null;
+		};
+	}
+
+	/**
+	 * Verifies that the {@link RGB} array converter reports each partial image as
+	 * full width and one row taller per converted row, rather than with its width
+	 * and height swapped.
+	 */
+	@Test(timeout = 30000)
+	public void rgbArrayProgressImagesGrowByRow() throws InterruptedException {
+		System.setProperty("java.awt.headless", "true");
+
+		List<Image> partials = new ArrayList<>();
+		GraphicsConverter.convertToAWTImage(progressImage(), captureInto(partials));
+		assertProgressImages(partials);
+	}
+
+	/**
+	 * Verifies that the {@link Evaluable} array converter reports each partial
+	 * image as full width and one row taller per converted row, rather than with
+	 * its width and height swapped.
+	 */
+	@Test(timeout = 30000)
+	public void evaluableArrayProgressImagesGrowByRow() throws InterruptedException {
+		System.setProperty("java.awt.headless", "true");
+
+		RGB[][] colors = progressImage();
+		Evaluable<PackedCollection>[][] image = new Evaluable[PROGRESS_WIDTH][PROGRESS_HEIGHT];
+		for (int i = 0; i < PROGRESS_WIDTH; i++) {
+			for (int j = 0; j < PROGRESS_HEIGHT; j++) {
+				RGB color = colors[i][j];
+				image[i][j] = args -> color;
+			}
+		}
+
+		List<Image> partials = new ArrayList<>();
+		GraphicsConverter.convertToAWTImage(image, captureInto(partials));
+		assertProgressImages(partials);
 	}
 }

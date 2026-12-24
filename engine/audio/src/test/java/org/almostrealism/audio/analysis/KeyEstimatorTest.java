@@ -45,6 +45,8 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 		for (int pc = 0; pc < 12; pc++) {
 			MusicalKey key = estimator.estimate(keySignal(pc, true, SAMPLE_RATE, LENGTH), LENGTH);
 			assertTrue("pitch class " + pc + " should resolve to a key", key != null);
+			assertTrue("tonic for pitch class " + pc, key.tonicClass() == pc);
+			assertTrue("mode for pitch class " + pc, isMajor(key));
 			assertTrue("tonic for pitch class " + pc,
 					key.tonicClass() == pc);
 			assertTrue("mode for pitch class " + pc, WesternScales.majorShape().equals(key.scaleShape()));
@@ -165,5 +167,43 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 		assertTrue("out-of-key content should lower confidence, clean=" + clean.confidence()
 						+ " degraded=" + degraded.confidence(),
 				degraded.confidence() < clean.confidence());
+	}
+
+	/**
+	 * {@link KeyProfile#qualify} leaves the version of the default profile unchanged, so records
+	 * estimated before profiles were distinguished stay current, and gives every other profile a
+	 * distinct version; {@link KeyEstimator#getVersion()} reports the version qualified by the
+	 * estimator's own profile.
+	 */
+	@Test(timeout = 300000)
+	public void versionIsQualifiedByProfile() {
+		assertTrue(KeyProfile.DEFAULT == KeyProfile.KRUMHANSL_KESSLER);
+		assertTrue(KeyEstimator.VERSION.equals(KeyProfile.KRUMHANSL_KESSLER.qualify(KeyEstimator.VERSION)));
+		assertTrue((KeyEstimator.VERSION + "-temperley").equals(KeyProfile.TEMPERLEY.qualify(KeyEstimator.VERSION)));
+		assertTrue("other".equals(KeyProfile.DEFAULT.qualify("other")));
+
+		assertTrue(KeyEstimator.VERSION.equals(new KeyEstimator(SAMPLE_RATE).getVersion()));
+		assertTrue((KeyEstimator.VERSION + "-temperley").equals(
+				new KeyEstimator(SAMPLE_RATE, KeyProfile.TEMPERLEY).getVersion()));
+	}
+
+	/**
+	 * Returns whether a key's scale shape is the Western major shape.
+	 *
+	 * @param key the key
+	 * @return true if the key is in a major mode
+	 */
+	private static boolean isMajor(MusicalKey key) {
+		return WesternScales.majorShape().equals(key.scaleShape());
+	}
+
+	/**
+	 * Returns whether a key's scale shape is the Western minor shape.
+	 *
+	 * @param key the key
+	 * @return true if the key is in a minor mode
+	 */
+	private static boolean isMinor(MusicalKey key) {
+		return WesternScales.minorShape().equals(key.scaleShape());
 	}
 }

@@ -126,6 +126,32 @@ public class WindowStats {
     public Long cacheWriteTokens;
 
     /**
+     * How long jobs waited between acceptance and start, or {@code null} when
+     * it was not computed (the store is closed); rendered as an unavailable
+     * section then, never as zero waits.
+     */
+    public QueueWaitStats queueWait;
+
+    /**
+     * Further report sections, by member name, each a rendered JSON value.
+     * They are contributed by collaborators outside the job-timing store — the
+     * syndication ledger's section is added by the throughput endpoint — and
+     * appended by {@link #toJson()} after the built-in members.
+     */
+    private final Map<String, String> sections = new LinkedHashMap<>();
+
+    /**
+     * Adds a report section contributed by a collaborator outside the
+     * job-timing store, replacing any earlier section of the same name.
+     *
+     * @param name the section's JSON member name
+     * @param json the section's rendered JSON value
+     */
+    public void addSection(String name, String json) {
+        sections.put(name, json);
+    }
+
+    /**
      * Returns the token-coverage label for the window: {@code "full"} when every
      * finished job had a token row, {@code "none"} when none did (the measure is
      * {@code null}), and {@code "partial:<n>/<m>"} otherwise.
@@ -176,6 +202,10 @@ public class WindowStats {
         JsonFieldExtractor.appendLongMapJson(json, "countByKind", countByKind);
         JsonFieldExtractor.appendLongMapJson(json, "finishedByWorkstream", finishedByWorkstream);
         JsonFieldExtractor.appendLongMapJson(json, "busyMsByNode", busyMsByNode);
+        json.append(",\"queueWait\":").append(queueWait == null
+                ? "{\"available\":false,\"coverage\":\"unknown\"}" : queueWait.toJson());
+        sections.forEach((name, value) -> json.append(",\"")
+                .append(JsonFieldExtractor.escapeJson(name)).append("\":").append(value));
         return json.append("}").toString();
     }
 

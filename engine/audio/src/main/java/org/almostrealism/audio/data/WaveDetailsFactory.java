@@ -21,6 +21,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.AnalysisKind;
 import org.almostrealism.audio.TagValidationKeys;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
@@ -327,13 +328,13 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 *       only needed as an intermediate step for autoencoder encoding.</li>
 	 * </ul>
 	 *
-	 * <p>Frequency data already present is kept, except that multi-channel audio has
-	 * its frequency data recomputed when it lacks features for the current feature
-	 * model or its frequency data is in an older
-	 * {@link WaveDetails#FREQUENCY_LAYOUT_VERSION layout}: data stored before each
-	 * channel was analyzed into its own block is corrupt. A record whose features
-	 * are current but whose frequency data is not (analysed by a build that had the
-	 * features but not the layout fix) is repaired by this without being re-encoded.
+	 * <p>Frequency data already present is kept, except that it is recomputed when it was
+	 * written by an older {@link WaveDetails#FREQUENCY_LAYOUT_VERSION version} of the
+	 * analysis ({@link WaveDetails#isFrequencyDataCurrent()}), whatever the channel count,
+	 * and multi-channel audio also has it recomputed when it lacks features for the current
+	 * feature model. A record whose features are current but whose frequency data is not
+	 * (analysed by a build that had the features but not the newer analysis) is repaired
+	 * by this without being re-encoded.
 	 * Recomputing needs the real audio; frequency data that was itself synthesized
 	 * into audio is accepted as it is. Either way the details are left marked with
 	 * the current layout.</p>
@@ -374,10 +375,10 @@ public class WaveDetailsFactory implements CodeFeatures {
 
 		boolean predatesFeatureModel = featureProvider != null &&
 				existing.getFeatures(featureProvider.getModelIdentifier()) == null;
-		boolean staleLayout = !synthesized && !existing.isFrequencyLayoutCurrent();
+		boolean staleData = !synthesized && !existing.isFrequencyDataCurrent();
 
-		if (existing.getFreqFrameCount() <= 1
-				|| (data.getChannelCount() > 1 && (predatesFeatureModel || staleLayout))) {
+		if (existing.getFreqFrameCount() <= 1 || staleData
+				|| (data.getChannelCount() > 1 && predatesFeatureModel)) {
 			PackedCollection fft = null;
 
 			for (int c = 0; c < data.getChannelCount(); c++) {
@@ -448,20 +449,25 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * together. A {@code null} estimate&mdash;no key or no tempo found&mdash;is recorded as the absence
 	 * of the value together with the current version, so "analysed, none found" is not re-estimated at
 	 * every launch. The two versions are tracked per attribute so that a key override with a computed
-	 * tempo, or the reverse, cannot mark the un-estimated attribute as current.
+	 * tempo, or the reverse, cannot mark the un-estimated attribute as current. An estimate is written
+	 * only if the attribute's correction revision is unchanged since before the estimator ran
+	 * ({@link WaveDetails#setEstimatedKey}); a library with no store shares this record with a
+	 * person's corrections, and a correction set and removed meanwhile asked for a fresh estimate.
 	 *
 	 * @param existing the record to populate
 	 * @param data     the audio the estimators analyse
 	 */
 	private void estimateKeyAndTempo(WaveDetails existing, WaveData data) {
+		// Each revision is read before the check, so a correction changed while the estimator
+		// runs (even set and removed again) discards the estimate instead of marking it current
+		int keyRevision = existing.getKeyCorrectionRevision();
 		if (!isKeyCurrent(existing)) {
-			existing.setComputedKey(keyEstimator.estimate(data));
-			existing.setKeyEstimatorVersion(keyEstimator.getVersion());
+			existing.setEstimatedKey(keyEstimator.estimate(data), keyEstimator.getVersion(), keyRevision);
 		}
 
+		int tempoRevision = existing.getTempoCorrectionRevision();
 		if (!isTempoCurrent(existing)) {
-			existing.setComputedTempo(tempoEstimator.estimate(data));
-			existing.setTempoEstimatorVersion(tempoEstimator.getVersion());
+			existing.setEstimatedTempo(tempoEstimator.estimate(data), tempoEstimator.getVersion(), tempoRevision);
 		}
 	}
 
@@ -547,8 +553,26 @@ public class WaveDetailsFactory implements CodeFeatures {
 	}
 
 	/**
+	 * Returns the configured version of one {@link AnalysisKind}: the feature model identifier, the
+	 * serialized tag version, or the key or tempo estimator version.
+	 *
+	 * @param kind the analysis kind
+	 * @return the current version of that kind, or {@code null} when it is not configured
+	 */
+	public String currentVersion(AnalysisKind kind) {
+		return switch (kind) {
+			case FEATURES -> currentModelIdentifier();
+			case TAGS -> currentTagVersionString();
+			case KEY -> currentKeyEstimatorVersion();
+			case TEMPO -> currentTempoEstimatorVersion();
+		};
+	}
+
+	/**
 	 * Returns whether a record holds every analysis this factory would compute, all current: frequency
-	 * data in the current {@link WaveDetails#isFrequencyLayoutCurrent() layout}; feature data for the
+	 * data in the current {@link WaveDetails#isFrequencyLayoutCurrent() layout} (single-channel
+	 * data from an older analysis version still counts as complete here, and is recomputed when
+	 * {@link #forExisting(WaveDetails)} next analyses the record); feature data for the
 	 * current feature model (or, with no feature provider, current-version tags or a configured
 	 * estimator, falling back to any feature data only when no feature provider, tag provider or
 	 * estimator is configured); current-version tags
@@ -561,6 +585,12 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 *
 	 * <p>This is the single completeness decision the library delegates to, so adding an analysis kind
 	 * registers it here rather than in the library.</p>
+	 *
+	 * <p>Single-channel frequency data is judged by its layout, not by
+	 * {@link WaveDetails#isFrequencyDataCurrent()}: making an older analysis version incomplete
+	 * would re-queue every mono record of every library for a fresh transform on upgrade. Until
+	 * that trade-off is decided, a version bump makes a store's validation marker stale without
+	 * re-queuing such records, so they are repaired only when something else re-analyses them.</p>
 	 *
 	 * @param details the record to test, or {@code null}
 	 * @return true if the record is complete and current for this factory's configuration
@@ -814,6 +844,10 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/**
 	 * Aggregates a raw pooled FFT result into scaled frequency bins and stores them in the output.
 	 *
+	 * <p>A final window that the FFT does not fill is copied into a scratch buffer this
+	 * factory reuses; the buffer is cleared first, so the unfilled part is silence and the
+	 * result depends only on this sample, never on the sample analysed before it.</p>
+	 *
 	 * @param fft    raw FFT data from {@link WaveData#fft(int, boolean)}, shape (timeSlices, poolBins, 1)
 	 * @param output destination collection with shape (count, freqBins, 1)
 	 * @return the output collection
@@ -830,6 +864,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 			PackedCollection in;
 
 			if (fft.getMemLength() < (i + 1) * inShape.getTotalSize()) {
+				buffer.clear();
 				buffer.setFrom(0, fft, i * inShape.getTotalSize(), fft.getMemLength() - i * inShape.getTotalSize());
 				in = buffer;
 			} else {

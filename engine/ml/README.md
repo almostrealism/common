@@ -34,10 +34,10 @@ import org.almostrealism.ml.StateDictionary;
 StateDictionary stateDict = new StateDictionary("/path/to/weights");
 
 // Access weights by HuggingFace-style keys
-PackedCollection<?> embeddings = stateDict.get("model.embed_tokens.weight");
-PackedCollection<?> wq = stateDict.get("model.layers.0.self_attn.q_proj.weight");
-PackedCollection<?> wk = stateDict.get("model.layers.0.self_attn.k_proj.weight");
-PackedCollection<?> wv = stateDict.get("model.layers.0.self_attn.v_proj.weight");
+PackedCollection embeddings = stateDict.get("model.embed_tokens.weight");
+PackedCollection wq = stateDict.get("model.layers.0.self_attn.q_proj.weight");
+PackedCollection wk = stateDict.get("model.layers.0.self_attn.k_proj.weight");
+PackedCollection wv = stateDict.get("model.layers.0.self_attn.v_proj.weight");
 ```
 
 **Loading from different sources:**
@@ -179,8 +179,10 @@ int nextToken = generator.next();
 ```java
 import org.almostrealism.ml.qwen3.Qwen3Tokenizer;
 
-// Load tokenizer
+// Load tokenizer from an exported tokenizer.bin (merges.txt beside it)...
 Qwen3Tokenizer tokenizer = new Qwen3Tokenizer("/path/to/tokenizer.bin");
+// ...or from a Hugging Face checkpoint directory (vocab.json, merges.txt, tokenizer_config.json)
+Qwen3Tokenizer fromCheckpoint = Qwen3Tokenizer.fromCheckpoint("/path/to/checkpoint");
 
 // Encode text to token IDs (addBos, addEos)
 String text = "Hello, world!";
@@ -246,18 +248,62 @@ For the end-to-end worked example — the audio tower's fixed-window segmentatio
 and cache-lifetime contracts — see
 [CLAP2 Audio–Text Tagging](../../docs/internals/clap-audio-text-tagging.md).
 
+### 8. Qwen3-Omni Audio Captioning
+
+`Qwen3OmniCaptioner` (`org.almostrealism.ml.qwen3`) describes a clip of audio in prose with a
+Qwen3-Omni captioner checkpoint (such as Qwen3-Omni-30B-A3B-Captioner), read directly from its
+directory: `config.json`, the safetensors shards, and the tokenizer files, which
+`Qwen3Tokenizer.fromCheckpoint` reads.
+
+```java
+try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(checkpointDirectory, 30.0, 512)) {
+    // mono samples at captioner.getAudioConfig().sampleRate (16 kHz)
+    String caption = captioner.caption(waveform, 512);
+}
+```
+
+The clip's Whisper features (`SpectrogramFeatures.whisperLogMelSpectrogram`) and the audio
+encoder (`/pdsl/qwen3_omni_audio.pdsl`) are compiled together for each clip length. The prompt is
+the checkpoint's chat template for a user message holding the clip, with one `<|audio_pad|>` per
+encoder row, and the captioner extends `Qwen3` by feeding those rows in place of the
+placeholders' embeddings. The decoder (`/pdsl/qwen3_moe.pdsl`, 48 layers of 128 experts) is
+compiled once and holds about 116 GB of 32-bit weights, so it needs
+`AR_HARDWARE_MEMORY_SCALE=10`. On a large Apple silicon host it decodes about three tokens per
+second, though decoding sometimes slows to about 1.8 s per token for minutes at a time, for a
+reason not yet found.
+`engine/ml/scripts/qwen3_omni_caption_reference.py` computes the same caption with numpy alone.
+For describing a whole sample library, see `SampleCaptions` in `studio/compose`.
+
+A user message can also hold two clips and a text question after them, which the chat template
+renders in that order (`<|audio_start|>` placeholders `<|audio_end|>` for each clip, then the
+question's text):
+
+```java
+String answer = captioner.describe(waveform, "Is the bass sustained or plucked?");
+String compared = captioner.describe(first, second, "Which of the two is brighter?");
+int[] tokens = captioner.describeTokens(List.of(first, second), question, 64);
+```
+
+The published captioner's model card describes it as taking one clip and no text prompt; the
+template and processor accept both forms, and the framework builds them exactly as the reference
+does, but how well that fine-tune answers questions is a property of the checkpoint. The
+reference script takes `--question` and several `--synthetic-wave`/`--wav` values for the same
+prompts. `SampleQuestion` in `studio/compose` asks a question about one or two audio files from
+the command line.
+
 ## Key Interfaces and Classes
 
 ### StateDictionary
 
 ```java
 // WeightGroup (org.almostrealism.model, ar-graph) is the contract PDSL models read weights through
-public class StateDictionary implements WeightGroup, Destroyable {
-    public StateDictionary(String directory);
-    public PackedCollection<?> get(String key);
+public class StateDictionary extends AssetGroup implements WeightGroup, Destroyable, ConsoleFeatures {
+    public StateDictionary(String weightsDirectory) throws IOException;
+    public PackedCollection get(String key);
     public PackedCollection require(String key);   // fails, naming the closest keys
     public StateDictionary group(String name);     // non-owning view of the keys under name
     public List<String> members();                 // first segments of the keys (layers numerically)
+    public CollectionProducer stacked(String key); // (WeightGroup) each member's weight key as rows of one producer
 
     @Override
     public void destroy();  // Cleanup resources
@@ -327,6 +373,16 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {  // -> Ro
 }
 ```
 
+`linearAttention(batchSize, dim, heads, dimHead, inputChannels, rows, cols)`, the attention a U-Net
+applies to a `[batch, dim, rows, cols]` feature map, is the `linear_attention` layer of
+`/pdsl/linear_attention.pdsl`. A 1x1 convolution projects the map to queries, keys and values;
+each query is a softmax over its head's features, scaled by `1 / sqrt(dimHead)`, and each key
+feature a softmax over the positions; the keys and values meet in a `[dimHead, dimHead]` context
+per head, which every position reads through its query; a 1x1 convolution with bias projects the
+heads back to `dim` channels, and each sample's whole map is normalized on its own. The method
+creates the convolutions' random weights and the normalization's ones and zeros, and rejects an
+`inputChannels` other than `dim`. The shorter overloads default to four heads of 32 features.
+
 ### TransformerBlockFeatures
 
 `TransformerBlockFeatures` (extends `AttentionFeatures`) assembles complete pre-norm
@@ -360,6 +416,22 @@ Block block = transformerBlock(
 );
 ```
 
+### DiffusionFeatures
+
+`DiffusionFeatures` (extends `LayerFeatures`) supplies building blocks of diffusion models: the
+timestep-embedding MLP and the resampling stages of a U-Net. Their structure lives in PDSL assets,
+and the Java methods only create weights and build the asset layers:
+
+- `timestepEmbeddings` / `siluMlp` — the `dense -> silu -> dense` projection head, the `silu_mlp`
+  layer of `/pdsl/silu_mlp.pdsl`.
+- `upsample(dim, dimOut)` / `downsample(dim, dimOut)` — the U-Net resampling stages, the
+  `unet_upsample` and `unet_downsample` layers of `/pdsl/unet_resampling.pdsl`. Upsampling is
+  nearest-neighbour 2x (two `repeat_each` stages over reshaped views) followed by a 3x3 convolution
+  with padding 1. Downsampling is a pixel unshuffle (`reshape`, `permute`, `reshape`: input channel
+  `c` at `(2i + p, 2j + q)` becomes channel `4c + 2p + q` at `(i, j)`) followed by a 1x1
+  convolution. The methods create the convolution's randomly initialized `[dimOut, in, k, k]`
+  weight and `[dimOut]` bias. The asset's `conv2d` rejects a map whose channel count is not `dim`.
+
 ### AutoregressiveModel
 
 ```java
@@ -375,6 +447,8 @@ public class AutoregressiveModel<T> implements Destroyable {
     public void setTemperature(double temperature);
     public void setTopP(double topP);  // nucleus sampling threshold in (0, 1]; default 1.0
     public T next();  // Generate next token
+    // reset, feed the prompt, then generate until limit tokens or one that stop accepts (included)
+    public List<T> generate(T[] prompt, int limit, Predicate<T> stop);
 }
 ```
 
@@ -435,17 +509,26 @@ uses for T5Gemma text conditioning. See [Text Tokenization](../../docs/internals
 ### Configuration
 
 ```java
-Qwen3Config config = new Qwen3Config();
-config.vocabSize = 151669;      // Vocabulary size
-config.dim = 3584;              // Model dimension
-config.hiddenDim = 11008;       // FFN hidden dimension
-config.nLayers = 36;            // Number of transformer layers
-config.nHeads = 32;             // Query heads
-config.nKVHeads = 8;            // KV heads (GQA 4:1 ratio)
-config.headDim = 112;           // Dimension per head
-config.maxSeqLen = 128000;      // Maximum context length
-config.ropeTheta = 1000000.0;   // RoPE base frequency
+Qwen3Config config = new Qwen3Config(
+    3584,        // dim: model dimension
+    11008,       // hiddenDim: FFN hidden dimension
+    36,          // layerCount: number of transformer layers
+    32,          // headCount: query heads
+    8,           // kvHeadCount: KV heads (GQA 4:1 ratio)
+    151669,      // vocabSize
+    128000,      // seqLen: positions the key/value caches hold
+    true,        // sharedWeights: output projection is the embedding table
+    1000000.0);  // ropeTheta: RoPE base frequency
+// config.headSize is derived as dim / headCount (112 here)
 ```
+
+The fields are final and named as in `TransformerConfig` (`dim`, `hiddenDim`, `layerCount`,
+`headCount`, `kvHeadCount`, `vocabSize`, `seqLen`, `headSize`); a checkpoint's binary header is
+read with `new Qwen3Config(ByteBuffer)`. `Qwen3Config.pdslModel(WeightGroup)` names the PDSL model
+that computes the configuration (`qwen3`, or `qwen2` for a checkpoint without QK-norm weights).
+`Qwen3MoeConfig` configures the mixture-of-experts decoder (`qwen3_moe.pdsl`) with a head size
+given explicitly rather than derived from `dim`, and `Qwen3OmniAudioConfig` configures the
+Qwen3-Omni audio encoder.
 
 ### Special Features
 
@@ -502,33 +585,48 @@ model.run(
 
 ### Pattern 2: Custom Model with Attention
 
+`attention` and `feedForward` are default methods available on `AttentionFeatures` (package
+`org.almostrealism.ml`; `feedForward` is inherited from `FeedForwardFeatures`), so the builder
+implements that interface. Each block applies its own
+RMSNorm first; the residual connection around it is added with `residual(...)`.
+
 ```java
-import static org.almostrealism.layers.AttentionFeatures.*;
+public class CustomDecoder implements AttentionFeatures {
+    public CompiledModel build(StateDictionary stateDict, PackedCollection position,
+                               int dim, int nLayers, int nHeads, int kvHeads,
+                               int seqLen, double ropeTheta) {
+        CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(ropeTheta, dim / nHeads, seqLen);
+        Model model = new Model(shape(1, dim));
 
-Model customModel = new Model(shape(dim));
+        for (int layer = 0; layer < nLayers; layer++) {
+            String prefix = "model.layers." + layer + ".";
 
-for (int layer = 0; layer < nLayers; layer++) {
-    // Load weights for this layer
-    PackedCollection<?> wq = stateDict.get("layer." + layer + ".attn.wq");
-    PackedCollection<?> wk = stateDict.get("layer." + layer + ".attn.wk");
-    PackedCollection<?> wv = stateDict.get("layer." + layer + ".attn.wv");
-    PackedCollection<?> wo = stateDict.get("layer." + layer + ".attn.wo");
+            // Self-attention: pre-attention RMSNorm weights, then wk, wv, wq, wo
+            model.add(residual(attention(nHeads, kvHeads,
+                    stateDict.get(prefix + "input_layernorm.weight"),
+                    stateDict.get(prefix + "self_attn.k_proj.weight"),
+                    stateDict.get(prefix + "self_attn.v_proj.weight"),
+                    stateDict.get(prefix + "self_attn.q_proj.weight"),
+                    stateDict.get(prefix + "self_attn.o_proj.weight"),
+                    null, null, null,  // no projection biases (bk, bv, bq)
+                    null, null,        // no QK-Norm
+                    freqCis, p(position))));
 
-    // Add attention block
-    customModel.add(attention(
-        nHeads, kvHeads, headDim,
-        wq, wk, wv, wo,
-        null, null,  // No QK-Norm
-        freqCis,
-        ComputeRequirement.ACROSS_CELLS
-    ));
+            // SwiGLU feed-forward: RMSNorm weights, then w1 (gate), w2 (down), w3 (up)
+            model.add(residual(feedForward(
+                    stateDict.get(prefix + "post_attention_layernorm.weight"),
+                    stateDict.get(prefix + "mlp.gate_proj.weight"),
+                    stateDict.get(prefix + "mlp.down_proj.weight"),
+                    stateDict.get(prefix + "mlp.up_proj.weight"))));
+        }
 
-    // Add FFN
-    customModel.add(feedForward(wGate, wUp, wDown));
+        // Final RMSNorm and projection to vocabulary logits
+        model.add(norm(NormalizationType.RMS, stateDict.get("model.norm.weight"), null));
+        model.add(dense(stateDict.get("lm_head.weight")));
+
+        return model.compile();
+    }
 }
-
-// Compile model
-CompiledModel compiled = customModel.compile();
 ```
 
 ### Pattern 3: Temperature-Based Sampling
@@ -571,32 +669,39 @@ public class MyTokenizer extends ByteLevelBPETokenizer {
 
 ### Pattern 5: Manual Token Loop
 
-```java
-// Encode prompt (addBos, addEos)
-int[] promptTokens = tokenizer.encode("Hello, world!", false, false);
+`AutoregressiveModel` performs each step: `next()` feeds one token's embedding at the current
+position, runs the compiled model and returns the token for that step (a prompt token while the
+prompt lasts, a sampled one afterwards). `compiled` and `position` are the model and position
+collection from Pattern 2.
 
-// Initialize model state
-PackedCollection<?> input = tokenEmbeddings.get(promptTokens[0]);
+```java
+// Look up each token's row of the embedding table as the model input
+PackedCollection embeddings = stateDict.get("model.embed_tokens.weight");
+AutoregressiveModel<Integer> generator = AutoregressiveModel.of(compiled, position,
+        token -> embeddings.range(shape(1, dim), token * dim));
+generator.setTemperature(0.7);
+
+// Encode prompt (addBos, addEos)
+int[] promptIds = tokenizer.encode("Hello, world!", false, false);
+Integer[] prompt = Arrays.stream(promptIds).boxed().toArray(Integer[]::new);
+
+// Feed the prompt, one token per position
+generator.reset();
+generator.setPrompt(prompt, prompt.length);
+for (int i = 0; i < prompt.length; i++) {
+    generator.next();
+}
 
 // Generation loop
 for (int step = 0; step < maxTokens; step++) {
-    // Forward pass
-    PackedCollection<?> logits = model.forward(input);
-
-    // Sample next token
-    int nextToken = sampleFromLogits(logits, temperature);
-
-    // Decode and print
-    String tokenText = tokenizer.decode(new int[]{nextToken});
-    System.out.print(tokenText);
-
-    // Check for EOS
+    int nextToken = generator.next();
+    System.out.print(tokenizer.decode(new int[] { nextToken }));
     if (nextToken == Qwen3Tokenizer.EOS_TOKEN) break;
-
-    // Update input for next iteration
-    input = tokenEmbeddings.get(nextToken);
 }
 ```
+
+`generator.generate(prompt, maxTokens, token -> token == Qwen3Tokenizer.EOS_TOKEN)` performs
+the same prompt feeding and loop and returns the generated tokens.
 
 ## Audio Diffusion Models
 
@@ -717,12 +822,13 @@ conditioning.
 - **Flexibility**: Easy to add/remove conditioning types without architecture changes
 
 How it works:
-1. Timestep and global conditioning projected to embedding dimension
-2. Prepended as extra tokens to the input sequence
+1. The timestep embedding, plus the global embedding when the model has global conditioning, forms one conditioning token
+2. That token is prepended to the input sequence
 3. Self-attention integrates conditioning information
 4. Conditioning tokens removed before output
 
-See `DiffusionTransformer.prependConditioning()` for implementation.
+The stages that place and drop the token are the `dit_input_conditioned` and
+`dit_output_prefixed` layers of `/pdsl/audio/diffusion_transformer.pdsl`.
 
 **`ConditioningMode.ADALN`:**
 adaLN-Zero modulation derives per-block scale/shift/gate vectors from the combined timestep and

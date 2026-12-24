@@ -21,6 +21,7 @@ import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.util.NumberFormats;
+import org.almostrealism.collect.DelegateSpec;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.hardware.MemoryData;
@@ -248,15 +249,19 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	 * approximate RGB representation using the CIE color matching functions.
 	 * The conversion applies intensity correction at the spectrum edges.</p>
 	 *
-	 * <p>Wavelength to color mapping:</p>
+	 * <p>Wavelength to color mapping, in half-open bands so that every wavelength in
+	 * the visible range (including fractional ones such as 439.5nm) falls in exactly
+	 * one band:</p>
 	 * <ul>
-	 *   <li>350-439nm: Violet to blue (increasing red, full blue)</li>
-	 *   <li>440-489nm: Blue to cyan (increasing green, full blue)</li>
-	 *   <li>490-509nm: Cyan to green (full green, decreasing blue)</li>
-	 *   <li>510-579nm: Green to yellow (increasing red, full green)</li>
-	 *   <li>580-644nm: Yellow to red (full red, decreasing green)</li>
-	 *   <li>645-780nm: Red (full red only)</li>
+	 *   <li>[350, 440)nm: Violet to blue (decreasing red, full blue)</li>
+	 *   <li>[440, 490)nm: Blue to cyan (increasing green, full blue)</li>
+	 *   <li>[490, 510)nm: Cyan to green (full green, decreasing blue)</li>
+	 *   <li>[510, 580)nm: Green to yellow (increasing red, full green)</li>
+	 *   <li>[580, 645)nm: Yellow to red (full red, decreasing green)</li>
+	 *   <li>[645, 780]nm: Red (full red only)</li>
 	 * </ul>
+	 *
+	 * <p>The intensity is ramped up over [350, 420)nm and down over (700, 780]nm.</p>
 	 *
 	 * @param model the color depth model (e.g., 192 for 192-bit)
 	 * @param nanom the wavelength in nanometers (valid range: 350-780)
@@ -267,30 +272,30 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 		
 		double f, r = 0.0, g = 0.0, b = 0.0;
 
-		if (nanom >= 350 && nanom <= 439) {
+		if (nanom >= 350 && nanom < 440) {
 			r = (440.0 - nanom) / (440.0 - 350.0);
 			b = 1.0;
-		} else if(nanom >= 440 && nanom <= 489) {
-			g = (nanom - 440) / (490 - 440);
+		} else if (nanom >= 440 && nanom < 490) {
+			g = (nanom - 440.0) / (490.0 - 440.0);
 			b = 1.0;
-		} else if(nanom >= 490 && nanom <= 509) {
+		} else if (nanom >= 490 && nanom < 510) {
 			g = 1.0;
 			b = (510.0 - nanom) / (510.0 - 490.0);
-		} else if(nanom >= 510 && nanom <= 579) {
+		} else if (nanom >= 510 && nanom < 580) {
 			r = (nanom - 510.0) / (580.0 - 510.0);
 			g = 1.0;
-		} else if(nanom >= 580 && nanom <= 644) {
+		} else if (nanom >= 580 && nanom < 645) {
 			r = 1.0;
 			g = (645.0 - nanom) / (645.0 - 580.0);
-		} else if(nanom >= 645 && nanom <= 780) {
+		} else if (nanom >= 645 && nanom <= 780) {
 			r = 1.0;
 		}
 
-		if (nanom >= 350 && nanom <= 419) {
+		if (nanom >= 350 && nanom < 420) {
 			f = 0.3 + 0.7 * (nanom - 350.0) / (420.0 - 350.0);
-		} else if(nanom >= 420 && nanom <= 700) {
+		} else if (nanom >= 420 && nanom <= 700) {
 			f = 1.0;
-		} else if(nanom >= 701 && nanom <= 780) {
+		} else if (nanom > 700 && nanom <= 780) {
 			f = 0.3 + 0.7 * (780.0 - nanom) / (780.0 - 700.0);
 		} else {
 			f = 0.0;
@@ -800,8 +805,20 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	public int getDelegateOffset() { return data == null ? 0 : data.getDelegateOffset(); }
 
 	@Override
-	public TraversalOrdering getDelegateOrdering() {
-		return data == null ? null : data.getDelegateOrdering();
+	public TraversalOrdering getMemOrdering() {
+		return data == null ? null : data.getMemOrdering();
+	}
+
+	/**
+	 * Returns the delegated length of the {@link #data} this color reads, which an inherited
+	 * {@link #getMemOrdering() memory ordering} can make longer than the three channels, so that
+	 * the layout memory of this color spans every position that ordering reads.
+	 *
+	 * @return the delegated length of the backing data
+	 */
+	@Override
+	public int getDelegatedLength() {
+		return data == null ? super.getDelegatedLength() : data.getDelegatedLength();
 	}
 
 	@Override
@@ -830,7 +847,7 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	 */
 	public static PackedCollection bank(int count) {
 		return new PackedCollection(new TraversalPolicy(count, 3), 1, delegateSpec -> {
-				PackedCollection.DelegateSpec spec = (PackedCollection.DelegateSpec) delegateSpec;
+				DelegateSpec spec = delegateSpec;
 				return new RGB(spec.getDelegate(), spec.getOffset());
 		});
 	}
@@ -848,7 +865,7 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	 */
 	public static PackedCollection bank(int count, MemoryData delegate, int delegateOffset) {
 		return new PackedCollection(new TraversalPolicy(count, 3), 1, delegateSpec -> {
-				PackedCollection.DelegateSpec spec = (PackedCollection.DelegateSpec) delegateSpec;
+				DelegateSpec spec = delegateSpec;
 				return new RGB(spec.getDelegate(), spec.getOffset());
 		}, delegate, delegateOffset);
 	}

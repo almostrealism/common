@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.persistence.test;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.WavFile;
 import org.almostrealism.audio.api.Audio;
@@ -36,13 +37,18 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -284,6 +290,312 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A rolled-back save also undoes the file-index entries it made: each member
+	 * it wrote is indexed as it is stored, and once rollback deletes that file the
+	 * index must forget it, so repeated failed saves under different names do not
+	 * accumulate paths to files that are gone.
+	 */
+	@Test(timeout = 180000)
+	public void rollbackForgetsTheFilesItIndexed() throws Exception {
+		File good = stagingWav("good", 261.0);
+		String goodId = identifier(good);
+
+		Map<String, File> sources = new HashMap<>();
+		sources.put("good", good);
+		sources.put("bad", new File(stagingDir.toFile(), "missing.wav"));
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("rollback-index-group")
+				.addLayers(audioLayer("good", goodId))
+				.addLayers(audioLayer("bad", "deadbeef"))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Assert.assertEquals("The library starts empty", 0, ctx.library.indexFiles());
+
+			for (String name : List.of("first-try.wav", "second-try.wav")) {
+				File target = new File(libraryRoot.toFile(), name);
+				Optional<String> key = ctx.coordinator.includeGroup(group,
+						byLayerId(sources), layer -> target);
+				Assert.assertTrue("Save must fail when a member WAV is missing", key.isEmpty());
+				Assert.assertFalse("The written member must be deleted by rollback", target.exists());
+			}
+
+			Assert.assertEquals("Rolled-back saves must leave nothing in the file index",
+					0, ctx.library.getIndexedFileCount());
+			Assert.assertTrue("No path may stay recorded for the rolled-back content",
+					ctx.library.getContentGroups().duplicateGroups().isEmpty());
+			Assert.assertNull("The rolled-back content must not resolve",
+					ctx.library.indexedFileFor(goodId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * A save that fails after its members are indexed takes back exactly the
+	 * index entries it added, and no others.
+	 *
+	 * <p>The library already holds a claimed member, and the group store already
+	 * holds a group whose member's file was lost. That file is then put back into
+	 * the library folder without the library indexing it. A save is made of a
+	 * group reusing the claimed member, naming the put-back file as the target of
+	 * its own copy of that content, and adding one new member; the group store
+	 * refuses to write it, so the save fails only after all three members have
+	 * been indexed. Indexing the put-back file was this save's doing, so once it
+	 * fails the file must not stay claimed by the older group; the claimed member
+	 * was indexed before, so it must stay claimed.</p>
+	 */
+	@Test(timeout = 180000)
+	public void failedSaveForgetsOnlyTheFilesItFirstIndexed() throws Exception {
+		File kept = stagingWav("kept", 220.0);
+		String keptId = identifier(kept);
+		File returned = stagingWav("returned", 330.0);
+		String returnedId = identifier(returned);
+		File fresh = stagingWav("fresh", 550.0);
+		String freshId = identifier(fresh);
+
+		Audio.AudioLayerGroup lost = Audio.AudioLayerGroup.newBuilder()
+				.setKey("lost-member")
+				.addLayers(Audio.AudioLayer.newBuilder()
+						.setLayerId("returned")
+						.setAudioRef(returnedId))
+				.build();
+
+		Audio.AudioLayerGroup failing = Audio.AudioLayerGroup.newBuilder()
+				.setKey("refused")
+				.addLayers(audioLayer("kept", keptId))
+				.addLayers(audioLayer("returned", returnedId))
+				.addLayers(audioLayer("fresh", freshId))
+				.build();
+
+		File keptFile = new File(libraryRoot.toFile(), "kept.wav");
+		File returnedFile = new File(libraryRoot.toFile(), "returned.wav");
+		File freshFile = new File(libraryRoot.toFile(), "fresh.wav");
+
+		Ctx ctx = new Ctx(true, failing.getKey());
+
+		try {
+			Optional<String> keptKey = ctx.coordinator.includeGroup(
+					Audio.AudioLayerGroup.newBuilder()
+							.setKey("kept-group")
+							.addLayers(audioLayer("kept", keptId))
+							.build(),
+					byLayerId(Map.of("kept", kept)), layer -> keptFile);
+			Assert.assertTrue("The first group should save", keptKey.isPresent());
+			ctx.groupStore.put(lost);
+			ctx.rescan();
+
+			// Put back after the rescan, so the library has not indexed it
+			Files.copy(returned.toPath(), returnedFile.toPath());
+			Assert.assertNull("The put-back file starts unindexed",
+					ctx.library.indexedFileFor(returnedId));
+
+			Set<String> claimedBefore = ctx.coordinator.claimedPaths();
+			Assert.assertEquals("Only the saved member is claimed before the failed save",
+					Set.of(keptFile.getCanonicalPath()), claimedBefore);
+
+			Map<String, File> targets = Map.of("kept", keptFile,
+					"returned", returnedFile, "fresh", freshFile);
+			Optional<String> key = ctx.coordinator.includeGroup(failing,
+					byLayerId(Map.of("kept", kept, "returned", returned, "fresh", fresh)),
+					layer -> targets.get(layer.getLayerId()));
+			Assert.assertTrue("The save must fail when the group store refuses it", key.isEmpty());
+			Assert.assertNull("No group should be stored", ctx.groupStore.get(failing.getKey()));
+
+			Set<String> claimed = ctx.coordinator.claimedPaths();
+			Assert.assertEquals("A failed save must leave exactly the claims there were before it",
+					claimedBefore, claimed);
+			Assert.assertFalse("The file the failed save first indexed must not stay claimed",
+					claimed.contains(returnedFile.getCanonicalPath()));
+			Assert.assertNull("The file the failed save first indexed must be forgotten",
+					ctx.library.indexedFileFor(returnedId));
+			Assert.assertTrue("The put-back file was not written by the save and must remain",
+					returnedFile.isFile());
+
+			Assert.assertFalse("The member the failed save wrote must be deleted", freshFile.exists());
+			Assert.assertNull("The member the failed save wrote must be forgotten",
+					ctx.library.indexedFileFor(freshId));
+			Assert.assertFalse("The member the failed save analysed must leave the store",
+					ctx.store.containsKey(freshId));
+
+			File keptResolved = ctx.library.indexedFileFor(keptId);
+			Assert.assertNotNull("The member indexed before the save must stay indexed", keptResolved);
+			Assert.assertEquals("The member indexed before the save must resolve as before",
+					keptFile.getCanonicalFile(), keptResolved.getCanonicalFile());
+			Assert.assertTrue("The member indexed before the save must stay claimed",
+					claimed.contains(keptFile.getCanonicalPath()));
+			Assert.assertTrue("The member analysed before the save must stay in the store",
+					ctx.store.containsKey(keptId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * A path a rolled-back save wrote, indexed and analysed, then deleted, can be
+	 * written again by a later save with different audio. The content identity
+	 * cached for that path must not outlive the file it described: the later
+	 * save has to index and analyse the new bytes under their own identifier,
+	 * so the group's {@code audio_ref} resolves to the file that holds them.
+	 */
+	@Test(timeout = 180000)
+	public void reusedTargetPathIsIdentifiedByItsNewContent() throws Exception {
+		File first = stagingWav("first", 261.0);
+		String firstId = identifier(first);
+		File second = stagingWav("second", 392.0);
+		String secondId = identifier(second);
+		Assert.assertNotEquals("The two takes must differ", firstId, secondId);
+
+		File target = new File(libraryRoot.toFile(), "take.wav");
+
+		Map<String, File> failing = new HashMap<>();
+		failing.put("take", first);
+		failing.put("bad", new File(stagingDir.toFile(), "missing.wav"));
+
+		Audio.AudioLayerGroup failed = Audio.AudioLayerGroup.newBuilder()
+				.setKey("failed-take")
+				.addLayers(audioLayer("take", firstId))
+				.addLayers(audioLayer("bad", "deadbeef"))
+				.build();
+
+		Audio.AudioLayerGroup kept = Audio.AudioLayerGroup.newBuilder()
+				.setKey("kept-take")
+				.addLayers(audioLayer("take", secondId))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Assert.assertEquals("The library starts empty", 0, ctx.library.indexFiles());
+
+			Assert.assertTrue("The first save must fail when a member WAV is missing",
+					ctx.coordinator.includeGroup(failed, byLayerId(failing), layer -> target).isEmpty());
+			Assert.assertFalse("Rollback must delete the written member", target.exists());
+
+			Optional<String> key = ctx.coordinator.includeGroup(kept,
+					byLayerId(Map.of("take", second)), layer -> target);
+			Assert.assertTrue("The second save should succeed", key.isPresent());
+			Assert.assertEquals("The second save must write its own audio to the reused path",
+					secondId, DigestUtils.md5Hex(
+							Files.readAllBytes(target.toPath())));
+
+			assertSlimLayers(ctx.groupStore.get(key.get()), Map.of("take", secondId));
+			File resolved = ctx.library.indexedFileFor(secondId);
+			Assert.assertNotNull("The new content must be indexed under its own identifier", resolved);
+			Assert.assertEquals("The new content must resolve to the reused path",
+					target.getCanonicalFile(), resolved.getCanonicalFile());
+			Assert.assertNull("The rolled-back content must not resolve to the reused path",
+					ctx.library.indexedFileFor(firstId));
+			Assert.assertNotNull("The new content must be analysed under its own identifier",
+					ctx.library.get(secondId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * A target path that already exists is identified by the bytes it holds now,
+	 * not by an identity cached for an earlier file at that path. The path held
+	 * take A (and its identity was read), was then overwritten with take B, and
+	 * this save wants A at the same path: the collision check must see B, refuse
+	 * the save and leave B untouched, rather than accepting the stale A and
+	 * recording B's audio under A's reference.
+	 */
+	@Test(timeout = 180000)
+	public void overwrittenTargetIsCheckedByItsCurrentContent() throws Exception {
+		File takeA = stagingWav("take-a", 261.0);
+		String idA = identifier(takeA);
+		File takeB = stagingWav("take-b", 392.0);
+		String idB = identifier(takeB);
+		Assert.assertNotEquals("The two takes must differ", idA, idB);
+
+		File target = new File(stagingDir.toFile(), "placed/take.wav");
+		Files.createDirectories(target.getParentFile().toPath());
+
+		Files.copy(takeA.toPath(), target.toPath());
+		Assert.assertEquals("The path first holds take A", idA, identifier(target));
+		Files.copy(takeB.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		byte[] before = Files.readAllBytes(target.toPath());
+		Assert.assertEquals("The path now holds take B", idB, DigestUtils.md5Hex(before));
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("overwritten-take")
+				.addLayers(audioLayer("take", idA))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Optional<String> key = ctx.coordinator.includeGroup(group,
+					byLayerId(Map.of("take", takeA)), layer -> target);
+			Assert.assertTrue("The save must fail: the path holds take B, not take A", key.isEmpty());
+			Assert.assertArrayEquals("Take B must be left untouched",
+					before, Files.readAllBytes(target.toPath()));
+			Assert.assertFalse("Take A must not be recorded", ctx.store.containsKey(idA));
+			Assert.assertNull("No group should be stored", ctx.groupStore.get(group.getKey()));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * A member the library already indexes is reused only while the indexed file
+	 * still holds its content. Take A is indexed at a library path, that path is
+	 * then overwritten with take B, and a group needing A is saved: the indexed
+	 * path must not be reused (that would record B's bytes under A's reference).
+	 * A is placed at a fresh target instead, B is left untouched, and the index
+	 * names each take by the file that actually holds it.
+	 */
+	@Test(timeout = 180000)
+	public void overwrittenIndexedFileIsNotReused() throws Exception {
+		File takeA = stagingWav("indexed-a", 261.0);
+		String idA = identifier(takeA);
+		File takeB = stagingWav("indexed-b", 392.0);
+		String idB = identifier(takeB);
+		Assert.assertNotEquals("The two takes must differ", idA, idB);
+
+		File indexed = new File(libraryRoot.toFile(), "take.wav");
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("overwritten-indexed-take")
+				.addLayers(audioLayer("take", idA))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Files.copy(takeA.toPath(), indexed.toPath());
+			Assert.assertEquals("The path is indexed as take A", idA, ctx.library.indexFile(indexed));
+
+			Files.copy(takeB.toPath(), indexed.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			byte[] before = Files.readAllBytes(indexed.toPath());
+			Assert.assertEquals("The path now holds take B", idB, DigestUtils.md5Hex(before));
+
+			Optional<String> key = ctx.coordinator.includeGroup(group, byLayerId(Map.of("take", takeA)));
+			Assert.assertTrue("The save should place take A afresh", key.isPresent());
+			assertSlimLayers(ctx.groupStore.get(key.get()), Map.of("take", idA));
+
+			Assert.assertArrayEquals("Take B must be left untouched",
+					before, Files.readAllBytes(indexed.toPath()));
+
+			File resolvedA = ctx.library.indexedFileFor(idA);
+			Assert.assertNotNull("Take A must be indexed", resolvedA);
+			Assert.assertNotEquals("Take A must not resolve to the overwritten path",
+					indexed.getCanonicalFile(), resolvedA.getCanonicalFile());
+			Assert.assertEquals("Take A must resolve to a file holding take A",
+					idA, DigestUtils.md5Hex(Files.readAllBytes(resolvedA.toPath())));
+
+			File resolvedB = ctx.library.indexedFileFor(idB);
+			Assert.assertNotNull("The overwritten path must be indexed under take B", resolvedB);
+			Assert.assertEquals("Take B must resolve to the overwritten path",
+					indexed.getCanonicalFile(), resolvedB.getCanonicalFile());
+
+			Assert.assertNotNull("Take A must be analysed under its own identifier", ctx.library.get(idA));
+		} finally {
+			ctx.close();
+		}
+	}
+
 	// ── Assertions ────────────────────────────────────────────────────────
 
 	/** Asserts a member is retrievable and searchable by identifier in the semantic index. */
@@ -301,13 +613,15 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A group claims nothing until the library it reads through is indexed.
+	 * A group read back from the store claims nothing until the library it reads
+	 * through is indexed.
 	 *
 	 * <p>Claims are resolved through the identifier index, which is what lets
 	 * them be asked for while a tree is being built without that question
 	 * re-entering the build. The cost is that the answer is empty until the
 	 * index exists, and a caller that asks too early is told — accurately — that
-	 * nothing is claimed.</p>
+	 * nothing is claimed. (A group saved in this session is different: the save
+	 * indexes its members as it writes them.)</p>
 	 *
 	 * <p>This is a live ordering hazard rather than a theoretical one, because
 	 * the walk that builds the index is the walk that builds the tree: anything
@@ -328,13 +642,19 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 				.addLayers(audioLayer("layerA", id))
 				.build();
 
-		Ctx ctx = open();
+		Ctx saving = open();
 
 		try {
 			Assert.assertTrue("Group save should succeed",
-					ctx.coordinator.includeGroup(group, byLayerId(Map.of("layerA", wav)))
+					saving.coordinator.includeGroup(group, byLayerId(Map.of("layerA", wav)))
 							.isPresent());
+		} finally {
+			saving.close();
+		}
 
+		Ctx ctx = open();
+
+		try {
 			Assert.assertTrue("An unindexed library claims nothing",
 					ctx.coordinator.claimedPaths().isEmpty());
 
@@ -344,6 +664,212 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 					ctx.coordinator.claimedPaths().isEmpty());
 		} finally {
 			ctx.close();
+		}
+	}
+
+	/**
+	 * Every file a saved capture writes is claimed once the library has been
+	 * refreshed, even when the claims were worked out (and cached) before the
+	 * save.
+	 *
+	 * <p>Mirrors what Rings does when a capture is added to the library: each
+	 * member is written to a readable name chosen the way Rings chooses it
+	 * ({@link #availableFile}), and the library is then refreshed. A member
+	 * that is not claimed gets a loose row of its own in the library tree as
+	 * well as its row under the group.</p>
+	 */
+	@Test(timeout = 180000)
+	public void captureMembersAreClaimedAfterRefresh() throws Exception {
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			Assert.assertTrue("Nothing is claimed before any group is saved",
+					ctx.coordinator.claimedPaths().isEmpty());
+
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8, "D#3", 155.6,
+					"G3", 196.0, "A#3", 233.1));
+			ctx.rescan();
+
+			assertEveryLibraryFileClaimed(ctx, 4);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Every file a saved capture writes is claimed as soon as the save returns,
+	 * without waiting for the library to be refreshed.
+	 *
+	 * <p>A library tree can be filtered again at any moment — a search does
+	 * exactly that — and the refresh that would re-index the library runs
+	 * later, on another thread. Anything shown in that window must already
+	 * know which files the new group claims.</p>
+	 */
+	@Test(timeout = 180000)
+	public void captureMembersAreClaimedWhenTheSaveReturns() throws Exception {
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			Assert.assertTrue("Nothing is claimed before any group is saved",
+					ctx.coordinator.claimedPaths().isEmpty());
+
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8, "A#3", 233.1));
+
+			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Members whose content is already in the library are referenced where they
+	 * lie, so the save leaves no second copy of them to show as loose rows; and
+	 * the copies they reference are claimed as soon as the save returns,
+	 * although reusing them changes nothing in the library's index.
+	 */
+	@Test(timeout = 180000)
+	public void captureMembersAlreadyInTheLibraryAreNotCopiedAgain() throws Exception {
+		Map<String, File> sources = captureSources("Synth", "C3", 130.8, "A#3", 233.1);
+		Path imported = Files.createDirectories(libraryRoot.resolve("Imports"));
+		Files.copy(sources.get("Synth C3").toPath(), imported.resolve("take 6.wav"));
+		Files.copy(sources.get("Synth A#3").toPath(), imported.resolve("take 7.wav"));
+
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			ctx.coordinator.claimedPaths();
+
+			saveCapture(ctx, sources);
+			assertEveryLibraryFileClaimed(ctx, 2);
+
+			ctx.rescan();
+			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Two members of one capture that rendered identical audio are one sound,
+	 * so the save writes it once and leaves no unclaimed copy behind.
+	 */
+	@Test(timeout = 180000)
+	public void identicalCaptureMembersLeaveNoUnclaimedCopy() throws Exception {
+		Map<String, File> sources = captureSources("Synth", "C3", 130.8, "A#3", 233.1);
+		File repeat = stagingDir.resolve("Synth A3.wav").toFile();
+		Files.copy(sources.get("Synth A#3").toPath(), repeat.toPath());
+		sources.put("Synth A3", repeat);
+
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			ctx.coordinator.claimedPaths();
+
+			saveCapture(ctx, sources);
+			assertEveryLibraryFileClaimed(ctx, 2);
+
+			ctx.rescan();
+
+			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Writes one staged WAV per note of a capture and returns them by member
+	 * name ({@code "<instrument> <note>"}), the way Rings names capture members.
+	 *
+	 * @param instrument     the capture's name
+	 * @param notesAndPitches alternating note names and frequencies in Hz
+	 * @return the staged WAVs, by member name, in note order
+	 * @throws IOException if a WAV cannot be written
+	 */
+	private Map<String, File> captureSources(String instrument, Object... notesAndPitches)
+			throws IOException {
+		Map<String, File> sources = new LinkedHashMap<>();
+		for (int i = 0; i < notesAndPitches.length; i += 2) {
+			String member = instrument + " " + notesAndPitches[i];
+			sources.put(member, stagingWav(member, (Double) notesAndPitches[i + 1]));
+		}
+		return sources;
+	}
+
+	/**
+	 * Saves a capture as Rings does: one audio layer per member, keyed by the
+	 * member's name, each written to the library file {@link #availableFile}
+	 * picks for that name.
+	 *
+	 * @param ctx     the open library
+	 * @param sources the staged WAVs, by member name
+	 */
+	private void saveCapture(Ctx ctx, Map<String, File> sources) {
+		Audio.AudioLayerGroup.Builder group = Audio.AudioLayerGroup.newBuilder().setKey("Synth");
+		sources.forEach((member, wav) -> group.addLayers(audioLayer(member, identifier(wav))));
+
+		Optional<String> key = ctx.coordinator.includeGroup(group.build(), byLayerId(sources),
+				layer -> availableFile(layer.getLayerId() + ".wav"));
+		Assert.assertTrue("Capture save should succeed", key.isPresent());
+	}
+
+	/**
+	 * Returns the first unused file in the library root for a name, adding
+	 * {@code _0}, {@code _1}, ... before the extension while the name is taken
+	 * — the policy of Rings' {@code AudioLibraryUI.getAvailableFile}.
+	 *
+	 * @param fileName the requested file name, with extension
+	 * @return a file in the library root that does not yet exist
+	 */
+	private File availableFile(String fileName) {
+		int dot = fileName.lastIndexOf('.');
+		String stem = dot < 0 ? fileName : fileName.substring(0, dot);
+		String suffix = dot < 0 ? "" : fileName.substring(dot);
+
+		Path target = libraryRoot.resolve(fileName);
+		for (int j = 0; Files.exists(target); j++) {
+			target = libraryRoot.resolve(stem + "_" + j + suffix);
+		}
+
+		return target.toFile();
+	}
+
+	/**
+	 * Asserts the library root holds the expected number of audio files and
+	 * that the saved groups claim every one of them, comparing canonical paths
+	 * of the files a directory listing finds — the form a library tree asks
+	 * about.
+	 *
+	 * @param ctx      the open library
+	 * @param expected how many audio files the library root should hold
+	 * @throws IOException if the library root cannot be listed
+	 */
+	private void assertEveryLibraryFileClaimed(Ctx ctx, int expected) throws IOException {
+		List<String> listed;
+		try (Stream<Path> walk = Files.walk(libraryRoot)) {
+			listed = walk.filter(Files::isRegularFile)
+					.filter(p -> p.toString().endsWith(".wav"))
+					.map(p -> {
+						try {
+							return p.toFile().getCanonicalPath();
+						} catch (IOException e) {
+							throw new UncheckedIOException(e);
+						}
+					})
+					.sorted().toList();
+		}
+
+		Set<String> claimed = ctx.coordinator.claimedPaths();
+		log("Library files: " + listed);
+		log("Claimed: " + claimed);
+
+		Assert.assertEquals("Library files " + listed, expected, listed.size());
+		for (String path : listed) {
+			Assert.assertTrue(path + " is not claimed by any group, so it would also show"
+					+ " as a loose row; claimed: " + claimed, claimed.contains(path));
 		}
 	}
 
@@ -385,17 +911,67 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 		/** The group-save coordinator under test. */
 		final AudioLayerGroupLibrary coordinator;
 
-		/** Opens fresh store, library, group store, and coordinator instances. */
+		/** The library's file tree, when it is one that keeps its listing; otherwise {@code null}. */
+		final ListedRoot listedRoot;
+
+		/**
+		 * Opens fresh store, library, group store, and coordinator instances over
+		 * a file tree that lists the library root afresh on every walk.
+		 */
 		Ctx() {
+			this(false);
+		}
+
+		/**
+		 * Opens fresh store, library, group store, and coordinator instances.
+		 *
+		 * @param keepListing whether the library's file tree keeps its listing of
+		 *                    the root until {@link #rescan() rescanned}, as the
+		 *                    library tree in Rings does
+		 */
+		Ctx(boolean keepListing) {
+			this(keepListing, null);
+		}
+
+		/**
+		 * Opens fresh store, library, group store, and coordinator instances,
+		 * with a group store that refuses to write the group with the given key.
+		 *
+		 * @param keepListing whether the library's file tree keeps its listing of
+		 *                    the root until {@link #rescan() rescanned}
+		 * @param refusedKey  the key of a group whose write fails, so a save of it
+		 *                    fails after every member has been stored and indexed;
+		 *                    {@code null} refuses nothing
+		 */
+		Ctx(boolean keepListing, String refusedKey) {
 			this.store = new ProtobufWaveDetailsStore(storeDir.toFile());
-			this.library = new AudioLibrary(
-					new FileWaveDataProviderNode(libraryRoot.toFile()), SAMPLE_RATE, store);
+			this.listedRoot = keepListing ? new ListedRoot(libraryRoot.toFile()) : null;
+			this.library = new AudioLibrary(keepListing ? listedRoot
+					: new FileWaveDataProviderNode(libraryRoot.toFile()), SAMPLE_RATE, store);
 			this.library.getWaveDetailsFactory()
 					.setFeatureProvider(new LogSpectrumFeatureProvider(
 						DiskStoreAudioLibraryTest.FEATURE_FRAMES,
 						DiskStoreAudioLibraryTest.FEATURE_BINS, SAMPLE_RATE, SAMPLE_DURATION));
-			this.groupStore = new ProtobufLayerGroupStore(groupDir.toFile());
+			this.groupStore = new ProtobufLayerGroupStore(groupDir.toFile()) {
+				@Override
+				public void put(Audio.AudioLayerGroup group) {
+					if (group.getKey().equals(refusedKey)) {
+						throw new IllegalStateException("Refusing to write " + refusedKey);
+					}
+
+					super.put(group);
+				}
+			};
 			this.coordinator = new AudioLayerGroupLibrary(library, groupStore, libraryRoot.toFile());
+		}
+
+		/**
+		 * Lists the library again and refreshes it, which re-indexes it — what
+		 * Rings does once a capture has been added to the library.
+		 */
+		void rescan() {
+			if (listedRoot != null) listedRoot.reset();
+			library.refresh();
 		}
 
 		/** Stops the library and closes both stores. */
@@ -403,6 +979,37 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 			library.stop();
 			store.close();
 			groupStore.close();
+		}
+	}
+
+	/**
+	 * A library root that keeps its listing until {@link #reset() reset}, so a
+	 * walk of the library does not see files written since, as with the library
+	 * tree in Rings. Only the root's own listing is kept; that is where a
+	 * capture's members are written.
+	 */
+	private static final class ListedRoot extends FileWaveDataProviderNode {
+		/** The listing of the root, or {@code null} until it is next asked for. */
+		private Collection<FileWaveDataProviderNode> listing;
+
+		/**
+		 * Creates a root over the given directory.
+		 *
+		 * @param root the library directory
+		 */
+		ListedRoot(File root) {
+			super(root);
+		}
+
+		@Override
+		public synchronized Collection<FileWaveDataProviderNode> getChildren() {
+			if (listing == null) listing = super.getChildren();
+			return listing;
+		}
+
+		/** Discards the listing, so the next walk lists the directory again. */
+		synchronized void reset() {
+			listing = null;
 		}
 	}
 

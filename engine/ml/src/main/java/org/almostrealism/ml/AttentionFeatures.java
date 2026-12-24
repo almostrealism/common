@@ -28,9 +28,9 @@ import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.SequentialBlock;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -1438,38 +1438,6 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	}
 
 	/**
-	 * Creates a context layer function for linear attention mechanisms.
-	 * Computes the context matrix used in linear attention variants.
-	 *
-	 * @param v Value block
-	 * @param batchSize Batch dimension
-	 * @param heads Number of attention heads
-	 * @param dimHead Dimension per head
-	 * @param size Spatial size (rows * cols)
-	 * @return Context layer function
-	 */
-	default Function<TraversalPolicy, CellularLayer> context(Block v, int batchSize, int heads, int dimHead, int size) {
-		if (v.getOutputShape().getDimensions() != 4 ||
-				v.getOutputShape().length(1) != heads ||
-				v.getOutputShape().length(2) != dimHead ||
-				v.getOutputShape().length(3) != size) {
-			throw new IllegalArgumentException();
-		}
-
-		TraversalPolicy outputShape = shape(batchSize, heads, dimHead, dimHead);
-		return compose("context", v, outputShape, (a, b) -> {
-			CollectionProducer pa = c(a)
-					.traverse(3)
-					.repeat(dimHead);
-			CollectionProducer pb = c(b)
-					.traverse(2)
-					.repeat(dimHead);
-			// sum(4) reduces axis 4 but keeps dimension of size 1, so reshape to remove it
-			return multiply(pa, pb).sum(4).reshape(outputShape);
-		});
-	}
-
-	/**
 	 * Creates a linear attention function for image/spatial inputs.
 	 * Linear attention has O(n) complexity compared to O(n^2) for standard attention.
 	 *
@@ -1501,59 +1469,87 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	}
 
 	/**
+	 * Classpath location of the asset describing linear attention over a 2-D feature map, whose
+	 * {@code linear_attention} layer {@link #linearAttention(int, int, int, int, int, int, int)}
+	 * builds.
+	 */
+	String LINEAR_ATTENTION_ASSET = "/pdsl/linear_attention.pdsl";
+
+	/**
 	 * Creates a linear attention block with configurable head dimensions.
 	 *
-	 * <p>Linear attention uses a linear kernel feature map to approximate attention,
-	 * reducing complexity from O(n^2) to O(n). This is particularly useful for
-	 * high-resolution spatial inputs where standard attention would be prohibitive.</p>
+	 * <p>Linear attention gathers the values of each head into a small context matrix weighted by
+	 * the keys and lets every position read it through its query, reducing the complexity from
+	 * O(n^2) to O(n) in the number of positions. This is particularly useful for high-resolution
+	 * spatial inputs where standard attention would be prohibitive.</p>
+	 *
+	 * <p>The structure is the {@code linear_attention} layer of {@link #LINEAR_ATTENTION_ASSET}. This
+	 * method only creates the layer's untrained weights and builds that layer for the
+	 * {@code (batchSize, dim, rows, cols)} map: the query, key and value projection
+	 * {@code [3 * heads * dimHead, dim, 1, 1]} and the output projection
+	 * {@code [dim, heads * dimHead, 1, 1]} with its bias {@code [dim]}, drawn as
+	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)} draws an
+	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels), and a
+	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
+	 * hardware epsilon.</p>
+	 *
+	 * <p>The layers of the returned block own these weights, so destroying the block destroys them.
+	 * Until the block is built nothing else holds them: if drawing them or building the layer fails,
+	 * they are destroyed before the exception propagates.</p>
 	 *
 	 * @param batchSize Batch dimension
-	 * @param dim Output dimension
+	 * @param dim Output dimension, which must equal the input channels
 	 * @param heads Number of attention heads
 	 * @param dimHead Dimension per head
 	 * @param inputChannels Input channels
 	 * @param rows Spatial height
 	 * @param cols Spatial width
 	 * @return Linear attention block
+	 * @throws IllegalArgumentException if {@code inputChannels} is not {@code dim}: the attention
+	 *                                  maps a map back onto its own channels
 	 */
 	default Block linearAttention(int batchSize, int dim, int heads, int dimHead,
 								 int inputChannels, int rows, int cols) {
-		double scale = 1.0 / Math.sqrt(dimHead);
-		int hiddenDim = dimHead * heads;
-		int size = rows * cols;
-
-		TraversalPolicy shape = shape(batchSize, inputChannels, rows, cols);
-		TraversalPolicy componentShape = shape(batchSize, heads, dimHead, size);
-
-		SequentialBlock attention = new SequentialBlock(shape);
-		attention.add(convolution2d(dim, hiddenDim * 3, 1, 0, false));
-
-		attention
-				.reshape(batchSize, 3, hiddenDim * size)
-				.enumerate(shape(batchSize, 1, hiddenDim * size))
-				.reshape(3, batchSize, heads, dimHead, size);
-
-		List<Block> qkv = attention.split(componentShape, 1);
-		Block q = qkv.get(0)
-//				.andThen(scale(scale))
-				.reshape(batchSize, heads, dimHead * size)
-				.andThen(softmax(true))
-				.andThen(scale(scale))
-				.reshape(batchSize, heads, dimHead, size);
-		Block v = qkv.get(2);
-
-		attention.add(softmax(true));
-		attention.add(context(v, batchSize, heads, dimHead, size));
-		attention.add(similarity(q, heads, dimHead, size));
-		attention.reshape(batchSize, hiddenDim, rows, cols);
-		attention.add(convolution2d(hiddenDim, dim, 1, 0));
-		attention.add(norm());
-
-		if (!attention.getOutputShape().equalsIgnoreAxis(shape)) {
-			throw new IllegalArgumentException();
+		if (inputChannels != dim) {
+			throw new IllegalArgumentException("Linear attention maps a map onto its own " + dim
+					+ " channels, but the input has " + inputChannels);
 		}
 
-		return attention;
+		TraversalPolicy inputShape = shape(batchSize, inputChannels, rows, cols);
+		int hidden = heads * dimHead;
+		PackedCollection toQkv = new PackedCollection(shape(3 * hidden, dim, 1, 1));
+		PackedCollection toOut = new PackedCollection(shape(dim, hidden, 1, 1));
+		PackedCollection toOutBias = new PackedCollection(shape(dim));
+		PackedCollection normWeight = new PackedCollection(shape(dim, rows, cols));
+		PackedCollection normBias = new PackedCollection(shape(dim, rows, cols));
+
+		try {
+			randnInit(toQkv, 1.0 / dim).get().run();
+			randnInit(toOut, 1.0 / hidden).get().run();
+			randnInit(toOutBias, 1.0 / hidden).get().run();
+			normWeight.fill(1.0);
+			normBias.clear();
+
+			Map<String, Object> args = new HashMap<>();
+			args.put("batch", batchSize);
+			args.put("heads", heads);
+			args.put("dim_head", dimHead);
+			args.put("height", rows);
+			args.put("width", cols);
+			args.put("to_qkv", toQkv);
+			args.put("to_out", toOut);
+			args.put("to_out_bias", toOutBias);
+			args.put("norm_weight", normWeight);
+			args.put("norm_bias", normBias);
+			args.put("epsilon", Hardware.getLocalHardware().epsilon());
+
+			PdslLoader loader = new PdslLoader();
+			return loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
+					inputShape, args);
+		} catch (RuntimeException e) {
+			List.of(toQkv, toOut, toOutBias, normWeight, normBias).forEach(PackedCollection::destroy);
+			throw e;
+		}
 	}
 
 	/**

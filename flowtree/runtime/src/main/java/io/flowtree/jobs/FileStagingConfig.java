@@ -140,6 +140,25 @@ public final class FileStagingConfig {
      * @return the immutable staging configuration for the job
      */
     public static FileStagingConfig forJob(GitManagedJob job) {
+        return forJob(job, job.getHarnessMergeParent());
+    }
+
+    /**
+     * Builds the staging configuration for a specific repository of {@code job},
+     * carrying {@code mergeParent} as the base-branch commit the harness left in
+     * progress there. The primary repository uses
+     * {@link GitManagedJob#getHarnessMergeParent()} (the default
+     * {@link #forJob(GitManagedJob)} overload); a dependent repository whose
+     * base-branch merge conflicted uses its own recorded merge parent, so the
+     * merge-carried exemption and the trusted-merge checks judge that repository's
+     * merge rather than the primary's.
+     *
+     * @param job         the job whose staging configuration is being built
+     * @param mergeParent the base-branch commit the harness merged in and left in
+     *                    progress in the repository being staged, or {@code null}
+     * @return the immutable staging configuration for the repository
+     */
+    public static FileStagingConfig forJob(GitManagedJob job, String mergeParent) {
         return builder()
                 .excludedPatterns(job.getAllExcludedPatterns())
                 .protectedPathPatterns(GitJobConfig.PROTECTED_PATH_PATTERNS)
@@ -149,7 +168,7 @@ public final class FileStagingConfig {
                         && !isCiBranch(job.getTargetBranch()))
                 .baseBranch(job.getBaseBranch())
                 .maxFileSizeBytes(job.getMaxFileSizeBytes())
-                .mergeParent(job.getHarnessMergeParent())
+                .mergeParent(mergeParent)
                 .newTypeRefusals(job.getNewTypeRefusals())
                 .toolingRepositories(job.getDependentRepoPaths())
                 .build();
@@ -173,6 +192,24 @@ public final class FileStagingConfig {
      */
     public static boolean isCiBranch(String branch) {
         return branch != null && branch.startsWith("ci/");
+    }
+
+    /**
+     * Returns whether {@code branch} is a build-structure branch, on which the
+     * dependency and module structure of {@code pom.xml} files may change.
+     *
+     * <p>A branch whose name starts with {@code structure/} declares the Maven
+     * dependency and module graph as its subject. It is the same exemption the
+     * agent edit hook ({@code .claude/hooks/lib/pom_structure_check.py}) and the
+     * CI check ({@code tools/ci/agent-protection/check-pom-structure.sh}) apply,
+     * so a structural change the harness keeps is never one the pipeline rejects.
+     * It does not unlock CI files; only {@link #isCiBranch(String)} does.</p>
+     *
+     * @param branch the target branch, or {@code null}
+     * @return {@code true} when the branch name starts with {@code structure/}
+     */
+    public static boolean isStructureBranch(String branch) {
+        return branch != null && branch.startsWith("structure/");
     }
 
     /**
@@ -217,7 +254,7 @@ public final class FileStagingConfig {
     /**
      * Returns whether CI/workflow file protection is active. When enabled,
      * a CI/workflow file ({@code .github/workflows/**}, {@code .github/actions/**},
-     * {@code tools/ci/**}) is blocked from staging whether or not it exists
+     * {@code tools/ci/**}, {@code .claude/hooks/**}) is blocked from staging whether or not it exists
      * at the merge-base, since the pipeline's CI file lock rejects a
      * branch-new workflow file as well as an edit to an existing one. This
      * is the harness side of the repository's CI file lock and is
@@ -262,8 +299,11 @@ public final class FileStagingConfig {
     /**
      * Returns whether {@code file} is CI configuration: a GitHub Actions
      * workflow or action definition ({@code .github/workflows/**},
-     * {@code .github/actions/**}) or CI tooling ({@code tools/ci/**}) — the
-     * paths the repository's CI file lock covers.
+     * {@code .github/actions/**}), CI tooling ({@code tools/ci/**}) or an agent
+     * hook ({@code .claude/hooks/**}) — the paths the repository's CI file lock
+     * covers. The hooks are enforcement in the same sense as the pipeline: a
+     * branch that weakened one would change what every later agent session may
+     * do, so only a CI branch or a signed bypass may change them.
      *
      * <p>These paths keep whole-file protection rather than the test-method
      * granularity {@link TestMethodProtection} applies to Java test sources:
@@ -277,7 +317,8 @@ public final class FileStagingConfig {
     private static boolean isCiWorkflowFile(String file) {
         return FileStager.matchesGlobPattern(file, ".github/workflows/**")
                 || FileStager.matchesGlobPattern(file, ".github/actions/**")
-                || FileStager.matchesGlobPattern(file, "tools/ci/**");
+                || FileStager.matchesGlobPattern(file, "tools/ci/**")
+                || FileStager.matchesGlobPattern(file, ".claude/hooks/**");
     }
 
     /**

@@ -385,11 +385,17 @@ In Qwen3, this is wired as:
 
 ```java
 // Qwen3
-return AutoregressiveModel.of(
-        compiledModel,
-        position,                                                       // shared device-resident step
-        t -> tokenEmbeddings.range(shape(1, config.dim), t * config.dim));
+return AutoregressiveModel.of(compiledModel, position, this::embedding);
+
+// Qwen3.embedding(int): the token's row of model.embed_tokens.weight
+protected PackedCollection embedding(int token) {
+    return stateDict.get("model.embed_tokens.weight").range(shape(1, config.dim), token * config.dim);
+}
 ```
+
+`embedding` is protected so that a model whose prompt carries other inputs in place of some
+tokens can override it: `Qwen3OmniCaptioner` feeds encoded audio rows in place of the
+`<|audio_pad|>` placeholders' embeddings.
 
 `position` is created earlier in the same method of `Qwen3` as a single-element
 `PackedCollection` and passed to attention as `p(position)` so the model reads the
@@ -690,14 +696,16 @@ head by head before RoPE:
 ```
 branch keys {
     dense(wk, bk)
-    rmsnorm(qk_norm_k, 1e-6)
+    rmsnorm(qk_norm_k, epsilon)
     ...
 }
 dense(wq, bq)
-rmsnorm(qk_norm_q, 1e-6)
+rmsnorm(qk_norm_q, epsilon)
 ```
 
-QK-Norm stabilizes attention logits by normalizing Q and K independently. The weights
+QK-Norm stabilizes attention logits by normalizing Q and K independently. Both norms
+use the layer's `epsilon` parameter, the same value as its residual RMSNorm, so a
+checkpoint's configured `rms_norm_eps` applies to every RMS normalization in the layer. The weights
 have shape `(heads, headSize)` or `(kvHeads, headSize)`; `rmsnorm` takes its
 statistic over the last axis of its weights, so every head is normalized by its own
 root mean square and scaled by its own row of weights — the `RMSNorm(head_dim)` of the
@@ -712,22 +720,21 @@ matching PyTorch's Qwen/Llama RoPE:
 ```
 layer rotate_heads(heads: int, head_size: int, freq_cis: weight, position: scalar)
         -> [1, heads * head_size] {
-    split_half_rope(heads, head_size)
-    rope_rotation([heads, head_size / 2, 2], freq_cis, position)
-    merge_half_rope(heads, head_size)
+    rope_rotation(heads, head_size, freq_cis, position)
 }
 ```
 
-The three-step process:
-1. **Split-half layout** (`split_half_rope`, backed by `reshapeToSplitHalfRope`):
-   Transforms from flat `(kvDim)` to `(kvHeads, headSize/2, 2)` where the last
-   dimension pairs `[firstHalf, secondHalf]` of each head
-2. **Apply rotation** (`rope_rotation`, backed by `ropeRotation`): For each pair
-   `(x1, x2)` and frequency `(cos, sin)` at the current position:
-   - `out1 = x1 * cos - x2 * sin`
-   - `out2 = x2 * cos + x1 * sin`
-3. **Merge** (`merge_half_rope`, backed by `reshapeFromSplitHalfRope`): Returns to
-   `(kvHeads, headSize)`
+The per-head form of `rope_rotation` (backed by `splitHalfRopeRotation`) reads the flat
+`(kvDim)` input and writes `(kvHeads, headSize)`, pairing element `i` of each head
+with element `i + headSize/2`. For each pair `(x1, x2)` and frequency `(cos, sin)` at
+the current position:
+- `out1 = x1 * cos - x2 * sin`
+- `out2 = x2 * cos + x1 * sin`
+
+This is the rotation the three calls `split_half_rope` (`reshapeToSplitHalfRope`),
+the shape form of `rope_rotation` (`ropeRotation`) and `merge_half_rope` (`reshapeFromSplitHalfRope`)
+apply in turn, expressed as one layer so that each rotation of a query or key
+compiles to a single kernel rather than three.
 
 The frequency tensor `freq_cis` has shape `(seqLen, headSize/2, 2)` where position
 `p` and frequency index `i` store `[cos(p * theta_i), sin(p * theta_i)]`.
@@ -921,33 +928,31 @@ v.andThen(into(vTensor));
 
 ### Prepended Conditioning Strategy
 
-Instead of adaptive layer normalization (AdaLayerNorm), `DiffusionTransformer` uses
-**prepended conditioning** — timestep and global conditioning are projected and
-prepended as extra tokens to the audio sequence:
+Under the default `ConditioningMode.PREPEND`, `DiffusionTransformer` uses
+**prepended conditioning**: the timestep embedding, plus the global embedding when the
+model has global conditioning, is placed in front of the audio tokens as one extra
+token. (`ConditioningMode.ADALN` instead modulates each block with that vector and adds
+no token.) The stages around the transformer blocks are written in
+`/pdsl/audio/diffusion_transformer.pdsl`:
 
-```java
-// DiffusionTransformer.prependConditioning
-protected Block prependConditioning(Block timestampEmbed, Block globalEmbed) {
-    // ...
-    return layer("prependConditioning",
-        shape(batchSize, audioSeqLen, embedDim),
-        shape(batchSize, audioSeqLen + 1, embedDim),
-        in ->
-            concat(1, add(cp(globalCond), cp(timestep)).reshape(batchSize, 1, embedDim), c(in)));
-}
+```pdsl
+// diffusion_transformer.pdsl, layer dit_input_conditioned
+dit_embed(batch, channels, length, patch_size, preprocess_conv, project_in)
+prepend(conditioning, 1)
+branch { capture(pre_transformer) }
 ```
 
-This adds one extra token at the start of the sequence (the sum of timestep and
-global conditioning), increasing the sequence length from `audioSeqLen` to
-`audioSeqLen + 1`. After the transformer blocks, the prepended token is removed:
+This adds one token at the start of the sequence, so the blocks see
+`audioSeqLen / patchSize + 1` tokens; learned memory tokens go in front of it
+(`dit_input_conditioned_memory`). After the transformer blocks, the output stage drops
+the prefix:
 
-```java
-// DiffusionTransformer
-if (seqLen > audioSeqLen) {
-    int prependedLength = seqLen - audioSeqLen;
-    main.reshape(batchSize, seqLen, ioChannels)
-        .subset(shape(batchSize, audioSeqLen, ioChannels), 0, prependedLength, 0);
-}
+```pdsl
+// diffusion_transformer.pdsl, layer dit_output_prefixed
+dense(project_out)
+branch { capture(post_transformer) }
+slice([batch, length / patch_size, channels * patch_size], 0, prefix, 0)
+dit_unembed(batch, channels, length, patch_size, postprocess_conv)
 ```
 
 ### Sequence-Based Self-Attention (DiffusionTransformer)

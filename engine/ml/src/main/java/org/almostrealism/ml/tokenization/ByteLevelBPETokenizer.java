@@ -4,8 +4,10 @@ import org.almostrealism.ml.Tokenizer;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -97,6 +99,14 @@ public abstract class ByteLevelBPETokenizer implements Tokenizer {
     protected Map<String, Integer> normalizedAddedTokens;
 
     /**
+     * Ids of added tokens that are control markers rather than text, such as a chat template's
+     * role and modality markers: the HuggingFace added vocabulary flags these {@code special},
+     * and {@link #decode(int[])} omits them as it omits BOS, EOS, PAD and UNK. Empty unless a
+     * subclass populates it.
+     */
+    protected Set<Integer> specialAddedTokens;
+
+    /**
      * Creates a byte-level BPE tokenizer with the given pre-tokenization strategy.
      *
      * <p>The tokenizer is initialized with empty vocabulary and merge maps.
@@ -111,6 +121,7 @@ public abstract class ByteLevelBPETokenizer implements Tokenizer {
         this.bpeMerges = new HashMap<>();
         this.addedTokens = new HashMap<>();
         this.normalizedAddedTokens = new HashMap<>();
+        this.specialAddedTokens = new HashSet<>();
     }
 
     /**
@@ -436,7 +447,8 @@ public abstract class ByteLevelBPETokenizer implements Tokenizer {
     }
 
     /**
-     * Checks if a token ID is a special token (BOS, EOS, PAD, UNK).
+     * Checks if a token ID is a special token (BOS, EOS, PAD, UNK, or one of the
+     * {@link #specialAddedTokens}).
      *
      * <p>Special tokens are typically skipped during decoding to produce clean text output.</p>
      *
@@ -447,7 +459,8 @@ public abstract class ByteLevelBPETokenizer implements Tokenizer {
         return tokenId == getBOSToken() ||
                tokenId == getEOSToken() ||
                tokenId == getPADToken() ||
-               tokenId == getUNKToken();
+               tokenId == getUNKToken() ||
+               specialAddedTokens.contains(tokenId);
     }
 
     // Abstract methods for subclasses to implement

@@ -12,7 +12,40 @@ Split from ``workstream_tools`` for length; the conventions are the same.
 from typing import Optional
 
 import server
+import submit_preflight
 from server import mcp
+
+
+# PR CI labels that mean a coding agent is already working the branch, so a
+# new job would collide with it. The labels themselves are written by
+# tools/ci/pr-status-labels.py (its AUTO_REVIEW / AUTO_FIX / IMPLEMENTING
+# constants); they are duplicated here because that script is under the
+# CI-file lock and in a different package, and ar-manager already hard-codes
+# the label strings in the github_pr_labels docstrings. A constant-intent
+# test pins this set to the three agent-working labels, so a future rename on
+# either side is a conscious edit rather than a silent drift.
+AGENT_DISPATCHED_PR_LABELS = ("ci: auto-review", "ci: auto-fix", "ci: implementing")
+
+
+def _agent_dispatched_labels(raw_pr: dict) -> tuple:
+    """Extract a PR's label names and the agent-dispatched subset.
+
+    ``raw_pr["labels"]`` is a list of label *objects* (each with a ``name``),
+    as the GitHub PR payload returns them. The agent-dispatched subset is the
+    intersection with :data:`AGENT_DISPATCHED_PR_LABELS`, which each mean a
+    coding agent has already been dispatched to the branch. Shared by the
+    submit-time collision guard and the read tools that surface the labels.
+
+    Args:
+        raw_pr: The raw GitHub pull-request object.
+
+    Returns:
+        ``(label_names, agent_dispatched_label_names)``.
+    """
+    labels = [label.get("name") for label in (raw_pr.get("labels") or [])
+              if isinstance(label, dict)]
+    agent = [name for name in labels if name in AGENT_DISPATCHED_PR_LABELS]
+    return labels, agent
 
 
 @mcp.tool()
@@ -38,6 +71,7 @@ def workstream_submit_task(
     max_deduplication_passes: int = 0,
     organizational_placement_enabled: bool = False,
     object_oriented_review_enabled: bool = True,
+    hpc_design_review_enabled: bool = True,
     retrospective_enabled: bool = False,
     falsification_enabled: bool = False,
     use_tmux: Optional[bool] = None,
@@ -70,6 +104,14 @@ def workstream_submit_task(
     runners="",
     inactivity_timeout_seconds: Optional[int] = None,
     allow_pr_instruction: bool = False,
+    # Removed: kept only so a caller still passing it is refused by name
+    # (submit_preflight.removed_queue_flag_refusal), like model/effort above.
+    queue_behind_inflight=False,
+    concurrent_on_branch: bool = False,
+    task_id: str = "",
+    deliverable: str = "",
+    queue_on_branch: bool = False,
+    run_if_ahead_fails: bool = False,
 ) -> dict:
     """Submit a coding task to a FlowTree agent.
 
@@ -126,7 +168,10 @@ def workstream_submit_task(
             workstream_id). Must be paired with ``repo_url`` when more than
             one registered workstream uses the same default branch on
             different repositories — otherwise the controller rejects the
-            submission as ambiguous.
+            submission as ambiguous. A workspace-scoped token may submit by
+            branch when the workstream it resolves to is in its scope, or,
+            for a new branch, when ``repo_url`` names a repository its
+            workspace covers.
         repo_url: Repository URL used to disambiguate ``target_branch`` when
             several workstreams share the same branch name across different
             repositories. Optional when ``workstream_id`` is given or when
@@ -135,19 +180,17 @@ def workstream_submit_task(
             lookup (SSH, HTTPS, and suffix-less URLs for one repository all
             match), but a workstream created from it is cloned from it, so
             pass the URL the agent can clone.
-        create_workstream_if_missing: Register a workstream for
-            ``target_branch`` and ``repo_url`` when none exists, instead of
-            rejecting the submission. Use it for automated submissions on
-            branches nobody registered by hand — a CI auto-resolve job, for
-            instance. The result reports ``workstreamCreated`` when a
-            workstream was created. A workstream is a collection of work that
-            fits together and lives for many days while a project completes —
-            not a commit, and not a PR per change — so do not use this flag to
-            spin up a workstream for a one-off: a single-sentence or single-file
-            change, a doc tweak, or recording owner decisions about work that
-            already has a workstream. Owner input on active work is a task on
-            that work's existing workstream (pass its ``workstream_id``), not a
-            reason to create a new one.
+        create_workstream_if_missing: Resolve ``target_branch`` and
+            ``repo_url`` to a workstream when one exists. Through this tool the
+            controller never registers one as a side effect: a submission for a
+            branch with no workstream is refused (``registration-required``),
+            because every registration made through ar-manager passes the
+            registration gate of ``workstream_register``, which records the
+            justification and refuses work that already has a home. Carry the
+            work on the existing workstream it belongs to (pass its
+            ``workstream_id``, changing its branch with
+            ``workstream_update_config`` if needed). CI's own automated
+            submissions reach the controller directly and are unaffected.
         description: Short human-readable description of the task (shown
             in Slack notifications).
         max_turns: Maximum Claude Code turns (0 = use workstream default).
@@ -232,6 +275,26 @@ def workstream_submit_task(
             class is not reviewed twice. Enabled by default (the gate keeps it
             cheap); only takes effect while ``review_enabled`` is also ``True``.
             Pass ``False`` to switch it off for a job.
+        hpc_design_review_enabled: Activates the adversarial HPC design
+            review after the object-oriented review. A deterministic risk gate
+            (no model call) reads each changed class's diff for the call shapes
+            behind the project's HPC design rules: a device, context or memory
+            provider taken from ``Hardware`` or data moved with
+            ``moveTo*Memory``/``reallocate``; ``evaluate()`` or
+            ``get().run()`` below the top of the call stack; element-wise
+            ``toDouble``/``setMem``/``toArray`` loops and Java arithmetic on
+            collection values; ``Process.isolated``/``isolate()`` by hand;
+            ``Features.getInstance()``; a new type, or a method beside one of
+            the same or a similar name; and ``Assume``/``@Disabled`` or other
+            skips added to tests. When nothing is flagged it costs no session.
+            When something is, one session brainstorms branch-specific ways the
+            diff could break those rules while looking compliant, and a fresh
+            session, given only the resulting hypotheses, hunts for them:
+            clearing one needs a ``file:line`` citation, and confirmed
+            violations are fixed in the code, never exempted. Verdicts persist
+            per branch keyed by content hash. Enabled by default; only takes
+            effect while ``review_enabled`` is also ``True``. Pass ``False`` to
+            switch it off for a job.
         retrospective_enabled: When ``True``, activates the retrospective phase
             after all other phases. A separate agent session analyzes the
             primary phase transcript for tool-use and context-efficiency
@@ -308,7 +371,11 @@ def workstream_submit_task(
             changed, the failure names the paths and pushes the agent's whole
             resolution to a ``rescue/<jobId>`` branch. Re-submitting with
             those paths here makes the harness commit the agent's resolution
-            of exactly those paths instead of failing. The controller signs
+            of exactly those paths instead of failing. A path in a
+            dependent repository is named ``<repository>:<path>``, where
+            ``<repository>`` is the dependent checkout's directory name (the
+            failure prints this form); a plain path names the primary
+            repository only. The controller signs
             the grant with ``AR_AGENT_BYPASS_SECRET`` (a grant it cannot sign
             is dropped) and the commit records it in a
             ``Merge-Resolution-Accepted`` trailer. CI's own locks still apply.
@@ -493,9 +560,64 @@ def workstream_submit_task(
             ``auto_create_pr`` instead and remove the instruction from the
             prompt. Has no effect when ``auto_create_pr`` is set, since the
             phrase is harmless then and the check is skipped.
+        queue_behind_inflight: REMOVED. It never queued or waited; it only
+            skipped the collision guard. Passing it is refused. Use
+            ``concurrent_on_branch`` to run alongside in-flight work on
+            purpose, or ``queue_on_branch`` to run after it.
+        concurrent_on_branch: Submit even when the target branch already has
+            work in flight — an active job (``RUNNING``/``UNRESPONSIVE``), a
+            pending job (``SUBMITTED`` or ``LOST``), or an open pull request
+            carrying an agent-dispatched CI label (``ci: auto-review`` /
+            ``ci: auto-fix`` / ``ci: implementing``). By default such a
+            submission is refused, because two jobs on one branch race to push
+            it. Setting this does not wait or order anything: the new job
+            starts now, beside the other one. Set it only for jobs known to
+            touch disjoint files; the choice is recorded in the action log and
+            sent to the controller, which then never queues the job. To run
+            after the in-flight work instead, use ``queue_on_branch``.
+        task_id: The complete id of the tracker task this job serves, copied
+            from a tool result. When given, the submission is refused if the
+            task does not exist, is closed or declined, or if the workstream
+            it is linked to already has a pull request that merged after the
+            task was last updated. Pass it for every job that works a task, so
+            the check runs and the link is recorded. Without it, every task the
+            prompt names beside the word "task" gets the same check.
+        deliverable: What the job must publish: ``commit`` (a pushed commit),
+            ``commit:<path-glob>`` (a pushed commit touching a matching path,
+            e.g. ``commit:docs/research/hpc/**`` for research output) or
+            ``report`` (nothing to publish). A job that ends without its
+            deliverable is FAILED with ``deliverableMissing=`` in its error.
+            Empty declares nothing, and a clean exit is then success whatever
+            was published.
+        queue_on_branch: Run this job after the work in flight on its
+            repository branch instead of being refused. The controller holds
+            the queue: it accepts the job now, records it behind every running
+            or pending job of every workstream that commits to the branch (and
+            behind anything already queued there), and starts it, through the
+            ordinary submit path, when the branch is free. Queued jobs on a
+            branch start one at a time in submission order, and the queue
+            survives controller and worker restarts. When nothing is in flight
+            the job starts at once. A queued submission answers ``queued=True``
+            with a ``queueId`` (not a job id), its ``position`` and what it
+            waits on (``behindJobId`` / ``behindQueueId``); ``workstream_get_job``
+            with the ``queueId`` and ``workstream_get_status`` (``queued_jobs``)
+            show it, and once started the entry names the job as
+            ``startedJobId``. Cannot be combined with ``concurrent_on_branch``.
+            Not for shell-command jobs, which never commit. Refused, as without
+            it, when the branch's open pull request carries an agent-dispatched
+            label but no job is in flight for the queue to wait on.
+        run_if_ahead_fails: With ``queue_on_branch``, start the job even when
+            the job ahead of it ended without success (``FAILED``,
+            ``BLOCKED``, ``CANCELLED``, ``DEGRADED``). By default (``False``)
+            the queued job is held in that case and the workstream is told
+            why; it then waits until the owner or an orchestrator releases or
+            withdraws it. A job ahead that is ``LOST`` holds the queued job
+            either way, because a lost job can still start.
 
     Returns:
-        Dictionary with job_id and workstream_id on success.
+        Dictionary with job_id and workstream_id on success, or, for a job
+        accepted into the branch's queue, ``queued=True`` with ``queueId``,
+        ``position`` and ``behindJobId`` / ``behindQueueId``.
     """
     server._require_scope("submit")
     # In-flight agent guard for the operator-only flags. When this tool is
@@ -577,6 +699,12 @@ def workstream_submit_task(
         return err
     err = server._reject_removed_config_params(
         model=model, effort=effort, default_runner=default_runner, runners=runners)
+    if err:
+        return err
+    err = (submit_preflight.removed_queue_flag_refusal(queue_behind_inflight)
+           or submit_preflight.deliverable_refusal(deliverable)
+           or submit_preflight.queue_option_refusal(
+               queue_on_branch, run_if_ahead_fails, concurrent_on_branch, shell_job))
     if err:
         return err
     # Test-execution-limits validation -- no bypass flag exists for any of
@@ -734,6 +862,11 @@ def workstream_submit_task(
         pr_hits = server._lint_prompt_for_pr_instructions(prompt)
         if pr_hits:
             return _pr_instruction_rejection(pr_hits)
+    # Every task, job or workstream id the prompt names must be real, and the
+    # task and plan the job serves must still need doing.
+    err = submit_preflight.submission_refusal(prompt, task_id, workstream_id, target_branch)
+    if err:
+        return err
     # Self-submission protection. When this tool is called from inside a
     # running ClaudeCodeJob (the agent has been issued a temporary token
     # whose payload binds it to a specific workstream), the agent must
@@ -831,21 +964,52 @@ def workstream_submit_task(
         "submit a task", archived_target, ws=archived_ws)
     if archived_err:
         return archived_err
-    # The controller selects the workstream by a resolved id but still checks
-    # the job out on targetBranch (Workstream.newJobFactory), so a live id
-    # must not carry a submission onto another round's archived branch.
-    if (archived_ws and archived_target == workstream_id and target_branch
-            and target_branch != archived_ws.get("defaultBranch")):
+    # The controller selects the workstream by a resolved id but checks the job
+    # out on targetBranch in the request's repoUrl, so a live id must not carry
+    # a submission onto another round's archived branch, in any repository.
+    if (archived_ws and archived_target == workstream_id
+            and not _is_own_branch(archived_ws, repo_url, target_branch)):
         archived_err = server._archived_branch_error(
             "submit a task", repo_url or archived_ws.get("repoUrl", "") or "",
-            target_branch)
+            target_branch or archived_ws.get("defaultBranch", "") or "")
         if archived_err:
             return archived_err
-    server._require_workstream_in_scope(workstream_id)
+    # Authorize the address the controller will resolve: the workstream id,
+    # or, without one, the workstream or new branch target_branch names.
+    if workstream_id or not target_branch:
+        server._require_workstream_in_scope(workstream_id)
+    else:
+        server._require_branch_in_scope(repo_url, target_branch)
+    # Submit-time collision guard. Before the job is irreversibly submitted,
+    # refuse (by default) when the target workstream already has work in
+    # flight that this job would collide with: an active or pending job, or an
+    # open pull request labelled to say CI already dispatched an agent to the
+    # branch. ``concurrent_on_branch`` is the caller's explicit decision to
+    # run beside that work; when set, the guard makes none of its controller or
+    # GitHub reads. CI's own automated dispatch POSTs to /api/submit directly
+    # and never reaches this tool, so it is unaffected.
+    # ``queue_on_branch`` hands the decision to the controller, which holds
+    # the queue and decides atomically with recording the job; it is refused
+    # when the controller has no queue, so it can never start a job beside
+    # in-flight work the way the removed queue_behind_inflight flag did. The
+    # queue sees jobs, not PR labels, so a label-only collision is still refused.
+    if queue_on_branch:
+        err = (submit_preflight.queue_support_refusal()
+               or submit_preflight.queued_label_refusal(_detect_submit_collision(
+                   archived_target, archived_ws, repo_url, target_branch)))
+        if err:
+            return err
+    elif not concurrent_on_branch:
+        collision = _detect_submit_collision(
+            archived_target, archived_ws, repo_url, target_branch)
+        if collision:
+            return submit_preflight.collision_refusal(collision)
     server._audit("workstream_submit_task", workstream_id=workstream_id,
            target_branch=target_branch, repo_url=repo_url,
            create_workstream_if_missing=create_workstream_if_missing,
-           prompt_len=len(prompt))
+           prompt_len=len(prompt), concurrent_on_branch=concurrent_on_branch,
+           queue_on_branch=queue_on_branch, run_if_ahead_fails=run_if_ahead_fails,
+           task_id=task_id)
 
     if shell_job:
         payload = {"jobType": "shell", "command": command}
@@ -859,8 +1023,19 @@ def workstream_submit_task(
         payload["targetBranch"] = target_branch
     if repo_url:
         payload["repoUrl"] = repo_url
+    # The controller records this on the job (JobStatsStore submitted_by), so
+    # an orchestrator's jobs can be told apart from CI's.
+    payload["submittedBy"] = submit_preflight.submitter_identity()
+    if queue_on_branch:
+        payload["queueOnBranch"] = True
+        payload["onAheadFailure"] = "run" if run_if_ahead_fails else "hold"
+    if concurrent_on_branch:
+        payload["concurrentOnBranch"] = True
     if create_workstream_if_missing:
         payload["createWorkstreamIfMissing"] = True
+        # Marks the request as coming through the token boundary, so the
+        # controller refuses to register a workstream as a side effect of it.
+        payload["registrationCaller"] = payload["submittedBy"]
     if description:
         payload["description"] = description
     if max_turns > 0:
@@ -873,6 +1048,8 @@ def workstream_submit_task(
         payload["enforceChanges"] = True
     if max_enforce_changes_retries >= 0:
         payload["maxEnforceChangesRetries"] = max_enforce_changes_retries
+    if deliverable.strip():
+        payload["deliverable"] = deliverable.strip()
     if auto_create_pr:
         payload["autoCreatePr"] = True
     if create_pr_as_draft:
@@ -892,6 +1069,7 @@ def workstream_submit_task(
     # Defaults to True on the controller; always send the value so an explicit
     # False switches the review off per job instead of decoding to the default.
     payload["objectOrientedReviewEnabled"] = object_oriented_review_enabled
+    payload["hpcDesignReviewEnabled"] = hpc_design_review_enabled
     if retrospective_enabled:
         payload["retrospectiveEnabled"] = True
     if falsification_enabled:
@@ -950,7 +1128,17 @@ def workstream_submit_task(
 
     result = server._controller_post("/api/submit", payload)
 
-    if result.get("ok"):
+    if result.get("ok") and result.get("queued"):
+        queue_id = result.get("queueId", "")
+        result["next_steps"] = [
+            f"workstream_get_job with job_id='{queue_id}' shows its state, position "
+            "and what it waits on; once started it names the job as startedJobId",
+            "workstream_get_status lists the workstream's queued_jobs",
+            "Only the owner or an orchestrator can withdraw it "
+            "(workstream_withdraw_queued_job) or release it if held "
+            "(workstream_release_held_job)",
+        ]
+    elif result.get("ok"):
         job_id = result.get("jobId", "")
         ws_id = result.get("workstreamId", workstream_id)
         if result.get("workstreamCreated"):
@@ -1048,3 +1236,321 @@ def _pr_instruction_rejection(pr_hits: list) -> dict:
             "allow_pr_instruction=true",
         ],
     }
+
+
+def _format_job_age(age_seconds) -> str:
+    """Render a job's age as a short human string (e.g. ``"6m ago"``).
+
+    Both the active and pending job endpoints return ``ageSeconds`` — for an
+    active job the time since it started, for a pending job the time since it
+    was submitted. When the field is absent or not a number the age is simply
+    omitted rather than invented.
+
+    Args:
+        age_seconds: The entry's ``ageSeconds`` value, possibly ``None``.
+
+    Returns:
+        A string like ``"42s ago"`` / ``"6m ago"`` / ``"3h ago"``, or ``""``
+        when no usable age was supplied.
+    """
+    if age_seconds is None:
+        return ""
+    try:
+        secs = int(age_seconds)
+    except (TypeError, ValueError):
+        return ""
+    if secs < 0:
+        return ""
+    if secs < 60:
+        return f"{secs}s ago"
+    minutes = secs // 60
+    if minutes < 60:
+        return f"{minutes}m ago"
+    return f"{minutes // 60}h ago"
+
+
+def _collision_job_entry(job: dict) -> dict:
+    """Reduce a controller job entry to the fields the refusal names."""
+    return {
+        "jobId": job.get("jobId"),
+        "description": job.get("description"),
+        "state": job.get("state"),
+        "ageText": _format_job_age(job.get("ageSeconds")),
+    }
+
+
+def _collision_jobs(workstream_id: str) -> list:
+    """Read the workstream's blocking active and pending jobs.
+
+    Blocks every active job (its derived ``state`` is ``RUNNING`` or
+    ``UNRESPONSIVE`` — either way a worker holds the branch) and every pending
+    job, whether its ``state`` is ``SUBMITTED`` or ``LOST``. ``LOST`` is a
+    label the controller derives, not a terminal status: a lost job may still
+    be queued for a worker whose labels match, may already be running on a
+    peer that accepted it, and is re-dispatched when the controller restarts
+    (see ``StatsQueryHandler`` and ``LostJobRecovery``), so it can still take
+    the branch and collide with a new job. Both reads
+    degrade the way ``workstream_get_status`` does: a non-list response (a
+    transient controller error) contributes nothing rather than raising.
+
+    Args:
+        workstream_id: The resolved workstream id to read jobs for.
+
+    Returns:
+        A list of blocking job descriptors (possibly empty).
+    """
+    jobs = []
+    active = server._controller_get(
+        f"/api/workstreams/{workstream_id}/jobs/active")
+    if isinstance(active, list):
+        for job in active:
+            if isinstance(job, dict):
+                jobs.append(_collision_job_entry(job))
+    pending = server._controller_get(
+        f"/api/workstreams/{workstream_id}/jobs/pending")
+    if isinstance(pending, list):
+        for job in pending:
+            if isinstance(job, dict):
+                jobs.append(_collision_job_entry(job))
+    return jobs
+
+
+def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
+    """Read the branch's open PR and return its agent-dispatched labels.
+
+    The PR-label read needs only an owner/repo/branch, so it runs for an
+    unregistered branch (no resolved workstream) just as it does for a
+    registered one — an agent CI dispatched to a branch is a collision whether
+    or not a workstream exists for it yet. The repository is the submission's
+    ``repo_url`` when it supplies one — the controller applies a request
+    ``repoUrl`` to the job factory, so that is the repository the job checks
+    out — otherwise the resolved workstream's ``repoUrl``; the branch is the
+    submission's ``target_branch``, falling back to the resolved workstream's
+    ``defaultBranch``.
+
+    A failed or missing PR lookup contributes no labels and is not an error —
+    the job list alone can still block, and the override still exists. When the
+    repository is the resolved workstream's own, the proxy is routed through
+    that workstream's org context; a branch other than the workstream's
+    ``defaultBranch`` must still pass ``_require_repo_in_scope``, because a
+    workstream in another workspace may own that branch of the same
+    repository, and the in-scope workstream authorizes only its own.
+    Otherwise the repository comes from the caller's ``repo_url`` alone (no
+    workstream, a repo-less one, or a ``repo_url`` naming a different
+    repository), and the parsed org must pass ``_require_org_in_scope``, as
+    for the direct GitHub tools, and the repository and branch must pass
+    ``_require_repo_in_scope``. The second gate matters because a branch owned
+    by an out-of-scope workstream is filtered out of the branch resolution, so
+    it arrives here with no workstream, and the org gate alone would pass
+    whenever the caller owns any other workstream in the same organization. An
+    address failing either gate is not looked up and contributes no labels.
+
+    Args:
+        resolved_ws: The resolved workstream dict (for its ``repoUrl`` and
+            ``defaultBranch`` and for GitHub org routing), or ``None``.
+        repo_url: The submission's ``repo_url`` (preferred over the
+            workstream's repository when present).
+        branch: The submission's ``target_branch``.
+
+    Returns:
+        ``(blocking_labels, pr)`` — the intersection of the PR's labels with
+        ``AGENT_DISPATCHED_PR_LABELS`` and a ``{"number", "url"}`` descriptor,
+        or ``([], None)`` when nothing blocks or no PR was found.
+    """
+    ws_repo_url = (resolved_ws.get("repoUrl") if resolved_ws else "") or ""
+    effective_repo_url = repo_url or ws_repo_url
+    effective_branch = (
+        branch or (resolved_ws.get("defaultBranch") if resolved_ws else ""))
+    if not effective_branch:
+        return [], None
+    owner_repo = server._extract_owner_repo(effective_repo_url)
+    if not owner_repo:
+        return [], None
+    owner, repo = owner_repo
+    # Route the proxy at the right org by where the repository came from, not
+    # merely by whether a workstream resolved (see the docstring).
+    if _is_workstream_repo(owner_repo, ws_repo_url):
+        if effective_branch != resolved_ws.get("defaultBranch"):
+            # Another workstream may own this branch of the same repository.
+            try:
+                server._require_repo_in_scope(effective_repo_url,
+                                              effective_branch)
+            except PermissionError:
+                return [], None
+        server._set_github_org(resolved_ws)
+    else:
+        # A caller-supplied repo_url must pass the org gate and the
+        # repository+branch gate; a branch another workspace owns is not read.
+        try:
+            server._require_org_in_scope(owner)
+            server._require_repo_in_scope(effective_repo_url, effective_branch)
+        except PermissionError:
+            return [], None
+        server._current_github_org.set(owner)
+    try:
+        lookup = server._find_open_pr_by_branch(owner, repo, effective_branch)
+    except Exception:
+        return [], None
+    if (not isinstance(lookup, dict) or not lookup.get("ok")
+            or not lookup.get("found")):
+        return [], None
+    raw_pr = lookup.get("pr") or {}
+    _, blocking = _agent_dispatched_labels(raw_pr)
+    if not blocking:
+        return [], None
+    return blocking, {"number": raw_pr.get("number"),
+                      "url": raw_pr.get("html_url")}
+
+
+def _is_workstream_repo(owner_repo: tuple, ws_repo_url: str) -> bool:
+    """Report whether ``owner_repo`` names the workstream's own repository.
+
+    Repository identity is compared on the parsed owner and name,
+    case-insensitively, so the SSH and HTTPS spellings of one GitHub
+    repository match.
+
+    Args:
+        owner_repo: The ``(owner, repo)`` pair of the repository to check.
+        ws_repo_url: The resolved workstream's ``repoUrl``, or ``""``.
+
+    Returns:
+        ``True`` when ``ws_repo_url`` parses to the same owner and name.
+    """
+    ws_owner_repo = server._extract_owner_repo(ws_repo_url) if ws_repo_url else None
+    if not ws_owner_repo:
+        return False
+    return (tuple(part.lower() for part in ws_owner_repo)
+            == tuple(part.lower() for part in owner_repo))
+
+
+def _is_own_branch(ws: dict, repo_url: str, branch: str) -> bool:
+    """Report whether a submission addressed through ``ws`` lands on that
+    workstream's own branch in its own repository.
+
+    The controller applies a request ``repoUrl`` to the job factory and checks
+    the job out on ``targetBranch``, or on the workstream's ``defaultBranch``
+    when none is given (``Workstream.newJobFactory``). The job stays on the
+    workstream's own branch only when both match: the branch name alone is
+    not enough when ``repo_url`` names another repository.
+
+    Args:
+        ws: The workstream the submission resolved to.
+        repo_url: The submission's ``repo_url``, or ``""`` for the
+            workstream's own repository.
+        branch: The submission's ``target_branch``, or ``""`` for the
+            workstream's ``defaultBranch``.
+
+    Returns:
+        ``True`` when the job is checked out on ``ws``'s default branch in
+        ``ws``'s repository (SSH and HTTPS spellings of one repository match).
+    """
+    if (branch or ws.get("defaultBranch")) != ws.get("defaultBranch"):
+        return False
+    ws_repo_url = ws.get("repoUrl", "") or ""
+    if not repo_url or repo_url == ws_repo_url:
+        return True
+    owner_repo = server._extract_owner_repo(repo_url)
+    return owner_repo is not None and _is_workstream_repo(owner_repo, ws_repo_url)
+
+
+def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
+                            branch: str) -> str:
+    """Find another workstream that owns the branch the job will check out.
+
+    The controller selects the workstream by a resolved body ``workstreamId``
+    but still checks the job out on ``targetBranch``
+    (``Workstream.newJobFactory``), and applies a request ``repoUrl`` to the
+    job factory. When a submission names a live workstream and a
+    ``target_branch`` other than that workstream's ``defaultBranch`` — or its
+    ``defaultBranch`` name in a ``repo_url`` naming a different repository —
+    the job lands on a branch that may belong to a different workstream, whose
+    in-flight jobs it would collide with. An empty ``target_branch`` is read as
+    the workstream's ``defaultBranch``, as ``Workstream.newJobFactory`` does,
+    so a bare ``repo_url`` naming another repository is still checked. This
+    resolves that owner the way the controller resolves a branch
+    (``_find_workstream_by_branch``, preferring the submission's ``repo_url``
+    and falling back to the resolved workstream's ``repoUrl``).
+
+    The owner is returned only when it lies inside the caller's scope: the
+    branch lookup already skips out-of-scope workstreams, and
+    ``_require_workstream_in_scope`` is applied again so an owner outside the
+    caller's workspace is neither read nor listed in a refusal.
+
+    Args:
+        resolved_ws_id: The resolved workstream id, or ``""``.
+        resolved_ws: The resolved workstream dict, or ``None``.
+        repo_url: The submission's ``repo_url``.
+        branch: The submission's ``target_branch``, or ``""`` for the
+            resolved workstream's ``defaultBranch``.
+
+    Returns:
+        The owning workstream's id, or ``""`` when the target branch is the
+        resolved workstream's own branch in its own repository, has no other
+        owner, or its owner is out of scope.
+    """
+    if not resolved_ws_id or not resolved_ws:
+        return ""
+    branch = branch or resolved_ws.get("defaultBranch", "") or ""
+    if not branch or _is_own_branch(resolved_ws, repo_url, branch):
+        return ""
+    effective_repo_url = repo_url or resolved_ws.get("repoUrl", "") or ""
+    owner = server._find_workstream_by_branch(effective_repo_url, branch)
+    owner_id = (owner.get("workstreamId", "") if owner else "") or ""
+    if not owner_id or owner_id == resolved_ws_id:
+        return ""
+    try:
+        server._require_workstream_in_scope(owner_id)
+    except PermissionError:
+        return ""
+    return owner_id
+
+
+def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
+                             branch: str):
+    """Detect whether a submission would collide with in-flight work.
+
+    Returns a descriptor when the target workstream already has a blocking
+    active or pending job, or when the branch's open pull request carries an
+    agent-dispatched CI label; returns ``None`` when nothing blocks. The job
+    reads need a resolved workstream id and are skipped when none is available
+    (a brand-new branch); the PR-label read runs regardless, from the
+    submission's ``repo_url`` and ``target_branch`` — so a caller cannot
+    bypass the label guard merely by submitting to an unregistered branch.
+    When the submission names a workstream but a ``target_branch`` another
+    workstream owns, that owner's jobs are read too (see
+    :func:`_target_branch_owner_id`), because the job is checked out there.
+
+    A workstream resolved from ``target_branch`` alone has not passed the
+    caller's scope check, so one outside the caller's workspace scope is
+    neither read nor described; the controller decides that submission.
+
+    Both reads are best-effort: a controller or GitHub error contributes
+    nothing rather than raising, so a transient outage cannot make submission
+    impossible (the caller can still proceed, as with ``started_after``).
+
+    Args:
+        resolved_ws_id: The resolved workstream id, or ``""`` when the branch
+            resolves to no existing workstream.
+        resolved_ws: The resolved workstream dict, or ``None``.
+        repo_url: The submission's ``repo_url``.
+        branch: The submission's ``target_branch``.
+
+    Returns:
+        ``{"jobs": [...], "labels": [...], "pr": {...} | None}`` when the
+        submission would collide, else ``None``.
+    """
+    blocking_jobs = []
+    if resolved_ws_id:
+        try:
+            server._require_workstream_in_scope(resolved_ws_id)
+        except PermissionError:
+            return None
+        blocking_jobs = _collision_jobs(resolved_ws_id)
+    owner_id = _target_branch_owner_id(resolved_ws_id, resolved_ws, repo_url,
+                                       branch)
+    if owner_id:
+        blocking_jobs = blocking_jobs + _collision_jobs(owner_id)
+    labels, pr = _collision_pr_labels(resolved_ws, repo_url, branch)
+    if not blocking_jobs and not labels:
+        return None
+    return {"jobs": blocking_jobs, "labels": labels, "pr": pr}

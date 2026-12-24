@@ -3,8 +3,9 @@ every automated round files the work it cannot finish — follow-ups, defects,
 out-of-scope ideas — and nothing processes it, so it grows without bound:
 duplicates pile up, already-fixed tasks stay open, and the failures that block
 master are indistinguishable from the hundreds that do not. Your job is to make
-the backlog legible again, reversibly, and to leave the decisions that close or
-promote work to a person.
+the backlog legible again, reversibly: close a task only when you can prove on
+the record that master already fixed it, and leave every other decision that
+closes, declines or promotes work to a person.
 
 Branch: ${BRANCH}
 Base:   ${BASE_BRANCH}
@@ -41,9 +42,11 @@ as the root `CLAUDE.md` requires. That is the only file you may write.)
 
 Every tracker action below is reversible — an added artifact can be deleted, a
 raised priority or an assigned release lowered or cleared again — which is why
-this round is allowed to take them unattended. Closing a task and promoting one
-that does not block master are **not** reversible in the same way, so they stay
-with a person; see the limits at the end.
+this round is allowed to take them unattended. Closing a task is reversible only
+because the closure carries its own evidence and can be undone by reopening the
+task, so this round closes a task only under the evidence gate in "Closing an
+already-fixed task" below, and never otherwise. Declining a task and promoting
+one that does not block master stay with a person; see the limits at the end.
 
 ## What to do
 
@@ -74,12 +77,15 @@ note it in your shortlist for a person.
    not close, decline or re-link the duplicates — folding here means cross-linking
    for a person to confirm, not merging.
 
-2. **List candidate already-fixed tasks for a person to close.** A task whose
+2. **Close already-fixed tasks you can prove, and list the rest.** A task whose
    described work appears already done on `origin/master` is a candidate to
-   close, but closing is a person's call. For each one you find, establish the
-   evidence: the commit on `origin/master` that fixed it (`git log`, the test or
-   code the task named). Collect these as a list — each task, and the fixing
-   commit's full SHA — for your summary. Do not close them yourself.
+   close. For each one you find, establish the evidence: the commit on
+   `origin/master` that fixed it (`git log`, the test or code the task named).
+   Close it only when it passes every condition under "Closing an already-fixed
+   task" below, and close it exactly as that section says. Every candidate that
+   falls short of any condition stays open and goes on your list — each task,
+   the fixing commit's full SHA where you have one, and which condition it did
+   not meet — for a person to decide.
 
 3. **Raise master-blocking and recurring tasks.** A task that tracks a test
    currently failing on master, or a failure that has recurred across several
@@ -93,34 +99,281 @@ note it in your shortlist for a person.
 
 @include raise-master-blocking.txt
 
-4. **Post a ranked shortlist for a person.** With the above done, post one short,
-   ranked shortlist of the tasks a person should look at next — the already-fixed
-   candidates to close, the duplicates you folded, and the recurring tasks you
-   raised but did not promote — most important first, each with its id, title and
-   the one fact that justifies its rank. Post it with `send_message`. This round
+4. **Turn unresolved review comments on recently merged pull requests into
+   tasks.** Review comments left on a pull request that was merged anyway —
+   GitHub Copilot findings, owner notes, a reviewer's question nobody answered —
+   are otherwise lost. Each one should end this step either filed as tracked work
+   or explicitly dismissed with a reason. See "Unresolved review comments on
+   merged pull requests" below for how.
+
+5. **Report every closure, then post a ranked shortlist for a person.** Open
+   your summary with every task you closed in step 2, each with its id, its
+   title and its evidence: the fixing commit's full SHA and what in that
+   commit's code fixed the task, and, for a task that names a test, the test,
+   the master run's URL and every job in which it passed. A closure is reviewable
+   only if its evidence is in front of the reviewer, so never summarize closures
+   as a count. Write "no tasks closed" when there were none. Then post one
+   short, ranked shortlist of the tasks a person should look at next — the
+   already-fixed candidates you did not close, with the condition each one
+   missed, the duplicates you folded, and the recurring tasks you raised but did
+   not promote — most important first, each with its id, title and the one fact
+   that justifies its rank. Follow it with the review-comment report from
+   step 4. Post it all with `send_message`. This round
    usually opens no pull request (it commits nothing), so `send_message` is how
    its result reaches a person; if you did open one for some reason, put the
    shortlist in its description as well.
+
+## Closing an already-fixed task
+
+This round may close a task, and only a task, for which you can cite **every**
+piece of evidence below. Treat each condition as a gate: a candidate that does
+not pass one stays open and goes on the shortlist, whatever your confidence.
+
+1. **The fixing commit on master, verified in its code.** Name the specific
+   commit, by its full SHA, that did the work the task describes, and confirm
+   it is on master: `git merge-base --is-ancestor <sha> origin/${BASE_BRANCH}`
+   must succeed. Then read the code at that commit — `git show <sha>`, and the
+   files the task names as they are at that commit — and confirm the change
+   actually does what the task asks for. A commit whose title or message
+   matches the task is not evidence on its own: the title can promise a fix the
+   diff does not contain, address only part of the task, or have been reverted
+   since. Check that too: the code the fix changed must still be in that state
+   on `origin/${BASE_BRANCH}`. Listing the later commits is not that check, so
+   compare the code itself: run `git diff <sha> origin/${BASE_BRANCH} --
+   <paths the fix changed>`, and for every later commit that touched those
+   paths (`git log <sha>..origin/${BASE_BRANCH} -- <paths>`) read its diff
+   with `git show`. The gate fails when any of the lines the fix added or
+   changed is gone, reverted or altered so that it no longer does what the
+   task asks — a revert, a partial revert or a rewrite of the fixed code all
+   count. A task that asks for several things is fixed only when every one of
+   them is.
+
+2. **For a task that names a test, a master run that includes the fix, in
+   which that test passed.** A task names a test when its title, its
+   description or any of its artifacts names a Java test class or a
+   `Class#method`, or a Python test: a test file
+   (`test_x.py`), a pytest node id (`path/test_x.py::test_name`), a unittest id
+   (`module.Class.test_name`, or `test_name (module.Class)` as its log prints
+   it), or a `test_*` function. So read the task's artifacts with
+   `tracker_list_artifacts` before deciding whether it names a test: a test
+   named only in a `comment` or `reference` artifact is held to this gate
+   exactly as one in the description, and a task is never treated as naming
+   no test until you have read them all. Python tests are held to this gate exactly as
+   Java tests are: their suites run in the same master workflow, and a Python
+   test that no job of that workflow runs can never pass this gate, so its task
+   stays open. For such a task, find a completed
+   master "Build and Test" run (`github_list_workflow_runs` with workflow
+   `analysis.yaml` and branch `${BASE_BRANCH}`) whose head commit is the fixing
+   commit or a descendant of it — `git merge-base --is-ancestor <fixing sha>
+   <run's head sha>` must succeed, and it succeeds for both. A run at the
+   fixing commit itself qualifies: it is the run that tested the fix, and gate 1
+   already shows the fix still stands on master. A run whose head precedes the
+   fix, or sits on another line of history, never does. Then show, from that
+   run, that the named test ran and passed: open the run with
+   `github_workflow_run_status`, find every job that runs the test, and read
+   each such job's log with `github_job_logs` (or the Surefire reports the run
+   kept) for the test's own result — for a Python test, its own `ok`/`PASSED`
+   line in the unittest or pytest output. A green run is not enough by itself:
+   the test may have been skipped, excluded by the run's test depth or profile,
+   or in a job that did not run. The test must appear as run, with no failure,
+   error or skip. When the task names a whole Java test class or a Python test
+   file, every test in it must appear so: one passing method does not vouch for
+   the rest of the class or file. A lane's tests can be sharded across several
+   matrix jobs, and one lane's job is not another's, so read every job of every
+   lane that runs the module or suite, every shard included, until each test is
+   accounted for. The gate fails for a test you cannot find as passed in some
+   job, and for a test that failed or errored in any job that ran it. If no
+   such run exists yet, the task stays open; the next round will find the run.
+
+3. **A closing note on the task that names both.** Immediately before closing,
+   read the task again with `tracker_get_task` and its artifacts with
+   `tracker_list_artifacts`, and close it only if it is still open and passes
+   the reopen check below on what you just read; anything a person did since you
+   first read it wins. Your evidence was gathered against the task as you first
+   read it, so if its title, description or artifacts changed since then — a
+   new requirement, a newly named test — that evidence no longer covers it:
+   run gates 1 and 2 again against what you just read, and write the closing
+   note for that current scope, or leave the task open and list it. Close the
+   task with one `tracker_update_task` call that sets `status` to `closed` and
+   replaces the `description` with the closing note followed by the task's
+   existing description, unchanged. The note is a single first line, dated with
+   today's UTC date (`date -u +%Y-%m-%d`), in this form:
+
+       Closed by backlog triage: <date>. Fixed by <full SHA> (<what the commit changed that fixes the task>). <test> passed in <master run URL>, jobs <every job name in which it passed>.
+
+   Leave out the test sentence only when the task names no test. When the task
+   names several tests, write one test sentence for each, still on that first
+   line, so the note carries the evidence for every test gate 2 checked. The
+   note is what makes the closure reviewable — a person reads it on the task
+   itself — and reversible: anyone who disagrees reopens the task. Never close
+   a task without writing the note in the same call, and never drop or rewrite
+   the description that follows it. Right after that call, record the same note
+   as a `comment` artifact with `tracker_add_artifact`, so the evidence stays
+   readable on the task if the description is later edited.
+
+Do not close a task that has been closed before and is open again: a person
+reopened it, which is a decision about that task, not an oversight. The
+tracker records a task's first closure in the `first_closed_at` field of its
+record. Every closure sets it, reopening leaves it in place, and no tracker
+call can clear or change it, so an open task whose `first_closed_at` is set
+was closed before, whoever closed it. That field is the reopen check: read it
+on the record `tracker_get_task` returns when you re-read the task just
+before closing. The description and the artifacts cannot be the check,
+because a person can edit the one and delete the other
+(`tracker_delete_artifact`). They still count as evidence when present: a task
+was closed before as well when its description contains a "Closed by backlog
+triage:" line anywhere, or any of its artifacts does. If the task record has no
+`first_closed_at` field at all, the tracker in use predates that record and
+cannot show that the task was never closed, so close nothing this round and
+say so in your summary. List a reopened task on the shortlist instead.
+
+Nothing else is closed by this round. A task that looks stale, abandoned,
+superseded, obsolete, too vague to act on or no longer wanted is **not**
+already fixed: leave it open and, if it is worth a person's attention, list it.
+Duplicates are folded as step 1 describes, never closed.
+
+## Unresolved review comments on merged pull requests
+
+**The window.** This round runs on a fixed interval, but not always on time, so it
+looks back further than its own interval: review every pull request merged into
+`${BASE_BRANCH}` in the last ${LOOKBACK_DAYS} days, that is since
+${LOOKBACK_SINCE}. The window is derived from the round's configured interval when
+the round starts, so consecutive rounds overlap and a pull request is usually seen
+twice. That overlap is deliberate, and it is why the duplicate check below is not
+optional.
+
+**Find the merged pull requests.** Every pull request merged into
+`${BASE_BRANCH}` leaves a commit on its first-parent history, so list them from
+git rather than guessing:
+
+    git fetch origin ${BASE_BRANCH}
+    git log --first-parent --since="${LOOKBACK_SINCE}" --format='%H %cI %s' origin/${BASE_BRANCH}
+
+A merge commit reads `Merge pull request #<number> from <owner>/<branch>`; a
+squash merge ends its subject with `(#<number>)`. Every such number is a merged
+pull request in the window.
+
+A first-parent commit whose subject names no number is either a direct push or
+part of a rebase merge, which replays a pull request's commits under their own
+subjects. Do not skip those: map each to its pull request through the pull
+request refs and patch ids, since a rebased commit keeps its patch but not its
+hash:
+
+    git fetch origin '+refs/pull/*/head:refs/remotes/origin/pull/*'
+    git show <commit> | git patch-id --stable
+    git log -p origin/pull/<number> --not origin/${BASE_BRANCH} | git patch-id --stable
+
+The first command fetches every pull request's head as `origin/pull/<number>`;
+the second gives the commit's patch id; the third gives the patch ids of a pull
+request's commits that are not on the base branch. Compare against every fetched
+head whose number is not already in your list, and do not filter the heads by
+date: a head's commit date is its last push, not its merge, so a pull request last
+pushed before ${LOOKBACK_SINCE} can still have been rebase-merged inside the
+window. A head whose commits are all on the base branch prints no patch ids and
+drops out at once.
+
+A patch-id match is only a candidate. The fetched heads include open pull
+requests, pull requests closed without merging, and ones merged outside the
+window, and any of them can carry the same patch as a commit pushed directly.
+Before you accept a match, confirm the pull request was merged in the window
+by looking it up by number: `github_pr_labels` with its `pr_number` must report
+`merged` true, a `base_branch` of `${BASE_BRANCH}` and a `merged_at` no earlier
+than ${LOOKBACK_SINCE}. Look it up by number, not by branch: a lookup by head
+branch misses a pull request opened from a fork and returns only one of the
+pull requests that reused a branch name.
+A candidate that fails this check is not the commit's pull request; try the
+next match. A confirmed match names the pull request; a commit with no confirmed
+match was pushed directly and has no review to read. Count the pull requests,
+and review all of them, not a sample.
+
+**Read every review surface of each one.** A pull request has three, and each
+tool reads exactly one:
+
+- `github_pr_review_comments` with `pr_number` and `include_resolved=true` — the
+  comments attached to review threads, each with the file, line and the thread's
+  `is_resolved` state;
+- `github_pr_reviews` — the body of each review, which is where a reviewer's
+  overview and GitHub Copilot's per-round summary are written;
+- `github_pr_conversation` — the conversation comments on the pull request
+  itself.
+
+**Decide what is unresolved.** A review thread marked resolved is settled. An
+unresolved thread, a review body or a conversation comment still needs a task only
+when **all** of these hold:
+
+- it raises a concern that asks for a change — a defect, a missing test, a design
+  objection, an edge case, a requested follow-up — rather than praise, a status
+  report, a question that was answered, or output CI posted;
+- no reply in the thread or conversation addressed it — a fix pushed with a note,
+  an explanation the commenter accepted, a follow-up task already named;
+- the merged code does not address it: read the named file at
+  `origin/${BASE_BRANCH}` (and `git log` on it since the merge) to see whether the
+  concern still applies. A concern the code has since fixed is dismissed, with the
+  commit that fixed it.
+
+A concern raised on several pull requests, or in several comments on one, is one
+task, not several.
+
+**Check for an existing task first.** Before filing, search this repository's
+project for one that already covers the concern: `tracker_search_tasks` with the
+`project_id`, by the pull request number, the comment's URL, the file and the
+concern's key terms, and `tracker_list_tasks` with `status` `open` where a search
+is not decisive. Do not file when an open task already covers the same concern —
+note it in the report with that task's id instead, and add the comment's URL to it
+with `tracker_add_artifact` only when its artifacts (`tracker_list_artifacts`) do
+not already record it. Do not refile a concern whose task a person has already
+closed or declined: that is their decision, not a gap.
+
+**File one task per real concern.** Call `tracker_create_task` with this
+repository's `project_id` and leave `release_id` and the stage at their defaults,
+so the task lands in the backlog for a person to triage. The title states the
+concern itself, not the pull request. The description states:
+
+- the concern, in a sentence or two of your own, and why it still applies to the
+  merged code;
+- the pull request, as `#<number>` and its URL, and the comment's own URL — a
+  thread comment is `<pull request URL>#discussion_r<comment id>`, a review
+  `#pullrequestreview-<review id>`, a conversation comment
+  `#issuecomment-<comment id>`;
+- the file and line the comment names, as they are on `origin/${BASE_BRANCH}` now;
+- who raised it (a reviewer's login, or GitHub Copilot).
+
+**Report what you did.** The summary you post in step 5 carries this step's
+report: the window (${LOOKBACK_DAYS} days, since ${LOOKBACK_SINCE}); every pull
+request you looked at, with the number of unresolved threads and other comments
+each had; every task you filed, with its id, title and the comment it came from;
+every comment you matched to an existing task, with that task's id; and every
+comment you judged not to need a task, with the reason — resolved, answered,
+fixed in the merged code (with the commit), not a request for change, or a
+duplicate of another comment.
 
 ## What stays with a person
 
 These are deliberately out of this round's reach, because they are not cheaply
 reversible and need a human judgment:
 
-- **Closing a task.** You list already-fixed candidates with their fixing
-  commit; a person closes them.
+- **Closing a task you cannot prove fixed.** You close only a task that passes
+  every gate in "Closing an already-fixed task", with its closing note. Every
+  other already-fixed candidate is listed with its fixing commit and the gate
+  it missed; a person closes it.
+- **Declining a task.** Declining is a judgment that the work is not wanted,
+  and it is never this round's to make.
 - **Promoting a task that does not block master to `ready`.** You post a ranked
   shortlist; a person promotes from it. Only a task that blocks master right now
   is promoted to `ready` by this round, because a red master holds up every pull
   request and that promotion is itself reversible by clearing the stage again.
 
-Do not close any task, do not decline any task, and do not move a
-non-master-blocking task to `ready`, whatever your confidence.
+Do not close any task except under that evidence gate, never close a task
+because it looks stale, do not decline any task, and do not move a
+non-master-blocking task to `ready`, whatever your confidence. When you are
+unsure, the task stays open and goes on the shortlist.
 
 ## Before you finish
 
 Store one memory with `memory_store` (namespace `progress`, tag
 `backlog-triage`) recording which project you triaged, the duplicates you
-folded, the already-fixed candidates and their fixing commits, the tasks you
-raised and the release you assigned to any master blocker, and anything the next
-triage round should know.
+folded, the tasks you closed with their fixing commits and master runs, the
+already-fixed candidates you left open with the gate each missed, the tasks you
+raised and the release you assigned to any master blocker, the review-comment
+window and the pull requests it covered, the tasks you filed from review comments,
+and anything the next triage round should know.

@@ -27,6 +27,7 @@ import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.hardware.metal.MetalSemaphore;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Rule;
 import org.junit.Test;
 
 import java.util.concurrent.TimeUnit;
@@ -49,7 +50,9 @@ import static org.junit.Assert.assertNull;
  * <p>Every test runs on a runner of its own over a command queue of its own, created after the
  * polling window has been set, since a runner reads the window when it is created. The window is
  * generous so that the GPU always signals within it, which makes the expected path
- * deterministic.</p>
+ * deterministic. For the same reason every test runs with the quiet delay lengthened by
+ * {@link QuietCommitPin}: a buffer committed by the quiet delay before its wait begins can be
+ * drained by its completed handler first, leaving the wait nothing to settle by the signal.</p>
  *
  * <p>A host that cannot read the timeline's value (see {@link MTLEvent#isSignalReadable()}) is
  * a supported configuration in which a runner never polls: there every scenario verifies that
@@ -57,6 +60,10 @@ import static org.junit.Assert.assertNull;
  * failures reported exactly as with polling, and no wait counted as settled by a signal.</p>
  */
 public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
+	/** Keeps each buffer open until its wait closes it (see the class documentation). */
+	@Rule
+	public final QuietCommitPin quietCommit = new QuietCommitPin();
+
 	/** A polling window far longer than an empty command buffer takes to reach the GPU and run. */
 	private static final int WINDOW_MICROS = 1_000_000;
 
@@ -147,16 +154,14 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	 * <p>The second buffer is committed with nothing waiting for it, so its completed handler may
 	 * drain it before it is waited for, which leaves the wait nothing to settle; what that wait must
 	 * never do is fall back to waiting for the buffer's completion. The third buffer stays open
-	 * until it is waited for, because the quiet delay is set longer than the test, so its wait
-	 * registers before the buffer is committed and is always settled by the signal, which keeps
-	 * the signal path covered deterministically.</p>
+	 * until it is waited for, because {@link QuietCommitPin} holds the quiet delay longer than the
+	 * test, so its wait registers before the buffer is committed and is always settled by the
+	 * signal, which keeps the signal path covered deterministically.</p>
 	 */
 	@Test(timeout = 120000)
 	public void laterClosedBufferDefersToCompletion() {
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
-		int quiet = SubmissionStream.quietCommitMicros;
 		MetalCommandRunner.enableHostSignaledBridges = true;
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(120);
 
 		try {
 			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
@@ -192,7 +197,6 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 			});
 		} finally {
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
-			SubmissionStream.quietCommitMicros = quiet;
 		}
 	}
 
@@ -208,9 +212,7 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void heldBufferIsSettledBySignalOnceCommitted() {
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
-		int quiet = SubmissionStream.quietCommitMicros;
 		MetalCommandRunner.enableHostSignaledBridges = true;
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(120);
 
 		try {
 			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
@@ -245,7 +247,6 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 			});
 		} finally {
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
-			SubmissionStream.quietCommitMicros = quiet;
 		}
 	}
 

@@ -97,6 +97,43 @@ class GitRepositorySetup implements ConsoleFeatures {
     private String mergeParent;
 
     /**
+     * The full hash of the clean base-synchronization merge commit
+     * {@link #synchronize()} made in the primary repository (the no-conflict
+     * path), or {@code null} when it made none; see {@link #wasBaseSynced()}.
+     */
+    private String baseSyncCommit;
+
+    /**
+     * Dependent repositories whose base-branch synchronization conflicted and
+     * was left in progress for the agent to resolve; see
+     * {@link #synchronizeDependent} and {@link DependentMergeConflict}.
+     */
+    private final List<DependentMergeConflict> dependentMergeConflicts = new ArrayList<>();
+
+    /**
+     * Dependent repositories whose base-branch synchronization conflicted, each
+     * mapped to the full hash of the target branch's {@code HEAD} when the setup
+     * started that merge — the merge's first parent. An in-progress merge whose
+     * {@code HEAD} has moved is not the one the setup started, even when its
+     * {@code MERGE_HEAD} still names the recorded base commit; see
+     * {@link #getDependentMergeTarget(String)}.
+     */
+    private final Map<String, String> dependentMergeTargets = new LinkedHashMap<>();
+
+    /**
+     * Dependent repositories this setup brought up to date with their base by
+     * creating a clean base-synchronization merge commit (the no-conflict path
+     * of {@link #synchronizeDependent}), each mapped to the full hash of that
+     * merge commit. A change is published only while that commit is still
+     * contained in {@code HEAD}, so an agent that reset the clean merge away is
+     * not published behind its base ({@link #isDependentSyncAbandoned}); and the
+     * sync alone is published only while {@code HEAD} is exactly that commit, so
+     * no commit the agent made itself is pushed without passing the staging
+     * guardrails ({@link #wasDependentBaseSynced}).
+     */
+    private final Map<String, String> dependentReposBaseSynced = new LinkedHashMap<>();
+
+    /**
      * Resolved dependent-repo filesystem path to its clone URL, in clone order.
      * Ordered so {@link #getDependentRepoPaths()} preserves the order the repos
      * were declared, and keyed by path so {@link #getDependentRepoUrl(String)}
@@ -106,8 +143,27 @@ class GitRepositorySetup implements ConsoleFeatures {
     private final Map<String, String> dependentRepoUrlsByPath = new LinkedHashMap<>();
 
     /**
-     * Resolves a dependent-repo branch's pull-request state, used to decide
-     * whether the branch may be reused or must be started fresh from the base.
+     * Dependent repositories whose leftover branch was wholly contained in the
+     * base and was continued from the base's content by {@link #restartFromBase},
+     * each mapped to the full hash of the harness-made continuation commit.
+     * Like {@link #dependentReposBaseSynced}, {@code HEAD} must still contain it
+     * at publication and the agent may not commit on top of it; unlike a clean
+     * sync it is never published on its own.
+     */
+    private final Map<String, String> dependentRestarts = new LinkedHashMap<>();
+
+    /**
+     * Dependent repositories whose branch carries commits the base does not,
+     * from an earlier round whose pull request is no longer open; kept, and
+     * named to the agent through {@link #mergeConflictSummary()}.
+     */
+    private final List<DependentLeftoverWork> dependentLeftovers = new ArrayList<>();
+
+    /**
+     * Resolves a dependent-repo branch's pull-request state, used to tell the
+     * agent what became of an earlier round whose commits the branch still
+     * carries. It never decides whether work is kept: that is decided from the
+     * branch's content alone (see {@link #prepareDependentRepoBranch}).
      * Lazily defaulted to a {@link PullRequestDetector} query through the
      * controller GitHub proxy by {@link #branchStateResolver()}; a test may
      * inject a stand-in via {@link #setBranchStateResolver}.
@@ -311,6 +367,219 @@ class GitRepositorySetup implements ConsoleFeatures {
         return mergeParent;
     }
 
+    /**
+     * Returns the dependent repositories whose base-branch synchronization
+     * conflicted and was left in progress for the agent to resolve, each with
+     * its conflicted files and the base-branch commit merged in.
+     *
+     * @return the dependent-repo conflicts, empty when none conflicted
+     */
+    List<DependentMergeConflict> getDependentMergeConflicts() {
+        return new ArrayList<>(dependentMergeConflicts);
+    }
+
+    /**
+     * Summarizes every base-branch merge conflict this setup left in progress —
+     * the primary repository's conflict state and files, and each conflicted
+     * dependent repository — as a single setup-independent value for the agent's
+     * prompt; see {@link InstructionPromptBuilder#setMergeConflicts(MergeConflictSummary)}.
+     *
+     * @return the recorded conflicts, with no primary conflict and no dependents when none occurred
+     */
+    MergeConflictSummary mergeConflictSummary() {
+        return new MergeConflictSummary(hasMergeConflicts(), getConflictFiles(),
+                getDependentMergeConflicts(), dependentLeftovers);
+    }
+
+    /**
+     * Returns the base-branch commit the setup merged into {@code depPath}'s
+     * target branch and left in progress, or {@code null} when that dependent
+     * repo's synchronization did not conflict. {@link GitCommitHandler} uses it
+     * so the dependent repo's merge is trusted exactly as the primary's is; see
+     * {@link FileStager#trustedMergeParent}.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return the recorded merge parent for {@code depPath}, or {@code null}
+     */
+    String getDependentMergeParent(String depPath) {
+        for (DependentMergeConflict conflict : dependentMergeConflicts) {
+            if (conflict.repoPath().equals(depPath)) {
+                return conflict.mergeParent();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns the full hash of {@code depPath}'s target-branch {@code HEAD} at
+     * the moment this setup started the conflicting base-branch merge it left in
+     * progress — the first parent that merge must still have when it is
+     * committed — or {@code null} when that repo's synchronization did not
+     * conflict. A merge cannot change {@code HEAD} while it is in progress, so a
+     * different {@code HEAD} means the agent aborted the setup's merge, committed
+     * on the branch, and started a new merge of the same base commit.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return the recorded pre-merge target head for {@code depPath}, or {@code null}
+     */
+    String getDependentMergeTarget(String depPath) {
+        return dependentMergeTargets.get(depPath);
+    }
+
+    /**
+     * Returns {@code true} when this setup brought a base-synchronization commit
+     * into {@code depPath} — either a conflicting merge it left in progress for
+     * the agent or a clean merge it completed — and that commit is neither part
+     * of an in-progress merge nor contained in {@code HEAD} any longer: the agent
+     * aborted the recorded merge (or reset the clean one away) instead of keeping
+     * it, so the branch is still behind its base. A preserved clean sync, or a
+     * recorded merge that was committed, contains the commit and is not
+     * abandoned — though a recorded merge the agent committed itself is refused
+     * separately; see {@link #isDependentMergeCommittedByAgent}.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return {@code true} when the base synchronization was abandoned
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean isDependentSyncAbandoned(String depPath) throws IOException, InterruptedException {
+        String base = syncedBaseCommit(depPath);
+        if (base == null || GitOperations.isMergeInProgress(depPath)) return false;
+        return !headContains(depPath, base);
+    }
+
+    /**
+     * Returns {@code true} when the setup left a conflicting base-branch merge in
+     * progress in {@code depPath}, that merge is no longer in progress, and
+     * {@code HEAD} contains the recorded merge parent: the agent ran
+     * {@code git commit} itself instead of leaving the resolved merge for the
+     * harness. Such a commit never passed the staging guardrails or the
+     * {@code accepted_merge_resolutions} checks of {@link RepositoryCommitter}, so
+     * {@link GitCommitHandler} refuses to publish it.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return {@code true} when the recorded merge was committed outside the harness
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean isDependentMergeCommittedByAgent(String depPath) throws IOException, InterruptedException {
+        String mergeParent = getDependentMergeParent(depPath);
+        if (mergeParent == null || GitOperations.isMergeInProgress(depPath)) return false;
+        return headContains(depPath, mergeParent);
+    }
+
+    /**
+     * Returns the commit this setup's base-branch synchronization requires
+     * {@code depPath}'s {@code HEAD} to contain: the recorded
+     * {@link DependentMergeConflict}'s merge parent for a conflicting merge left
+     * in progress for the agent, or the merge commit itself for a clean merge the
+     * setup completed. Returns {@code null} when the setup synchronized nothing
+     * into this repo — a branch fast-forwarded to the base, created new, or left
+     * already up to date.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return the commit the synchronization brought into {@code depPath}, or {@code null}
+     */
+    String syncedBaseCommit(String depPath) {
+        String mergeParent = getDependentMergeParent(depPath);
+        if (mergeParent != null) return mergeParent;
+        String synced = dependentReposBaseSynced.get(depPath);
+        return synced != null ? synced : dependentRestarts.get(depPath);
+    }
+
+    /**
+     * Returns {@code true} when this setup created a clean base-synchronization
+     * merge in the primary repository (the no-conflict path of
+     * {@link #synchronize()}) and {@code HEAD} is still exactly that merge
+     * commit, with no merge in progress. Such a merge is a commit the harness
+     * made and {@code origin/<target>} does not yet carry; exact equality keeps
+     * a commit the agent made on top of it, which never passed the staging
+     * guardrails, from being published with it. The primary counterpart of
+     * {@link #wasDependentBaseSynced(String)}.
+     *
+     * @return {@code true} when {@code HEAD} is the clean sync merge this setup created
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean wasBaseSynced() throws IOException, InterruptedException {
+        if (baseSyncCommit == null || GitOperations.isMergeInProgress(job.getWorkingDirectory())) return false;
+        return baseSyncCommit.equals(job.executeGitWithOutput("rev-parse", "HEAD").trim());
+    }
+
+    /**
+     * Returns {@code true} when this setup created a clean base-synchronization
+     * merge in {@code depPath} (the no-conflict path of
+     * {@link #synchronizeDependent}) and {@code HEAD} is still exactly that merge
+     * commit. Such a merge is a commit {@code origin/<target>} does not yet carry,
+     * so it is published even when the agent changed nothing else.
+     *
+     * <p>Exact equality is what keeps this from publishing anything the harness
+     * did not produce: a commit the agent made on top of the sync never passed
+     * the staging guardrails. A branch that was instead fast-forwarded or continued
+     * from the base ({@link #restartFromBase}), created new, or left already up to date has no
+     * sync merge and returns {@code false}, as does a conflicting merge the setup
+     * left in progress — the harness commits and publishes that one itself.</p>
+     *
+     * @param depPath a dependent repo's working directory
+     * @return {@code true} when {@code HEAD} is the clean sync merge this setup created
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean wasDependentBaseSynced(String depPath) throws IOException, InterruptedException {
+        String syncCommit = dependentReposBaseSynced.get(depPath);
+        if (syncCommit == null || GitOperations.isMergeInProgress(depPath)) return false;
+        String head = job.gitOperations(depPath).executeWithOutput("rev-parse", "HEAD").trim();
+        return syncCommit.equals(head);
+    }
+
+    /**
+     * Returns {@code true} when this setup created a clean base-synchronization
+     * merge in {@code depPath} (the no-conflict path of
+     * {@link #synchronizeDependent}), no merge is in progress, and {@code HEAD}
+     * contains that merge commit but is not equal to it: the agent ran
+     * {@code git commit} itself on top of the clean sync. Such a commit never
+     * passed the staging guardrails, so {@link GitCommitHandler} refuses to
+     * publish it — exactly as it refuses a conflicting merge the agent committed
+     * itself; see {@link #isDependentMergeCommittedByAgent}.
+     *
+     * <p>This is the complement of {@link #wasDependentBaseSynced} above the sync
+     * commit: a preserved clean sync has {@code HEAD} exactly at the merge commit
+     * and returns {@code false} here, and one the agent reset away no longer
+     * contains it ({@link #isDependentSyncAbandoned}) and also returns
+     * {@code false} here. A conflicting merge is recorded in
+     * {@code dependentMergeConflicts} rather than here, so it too returns
+     * {@code false} and is handled by {@link #isDependentMergeCommittedByAgent}.</p>
+     *
+     * @param depPath a dependent repo's working directory
+     * @return {@code true} when the agent committed on top of the clean sync merge
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean isDependentCleanSyncCommittedByAgent(String depPath)
+            throws IOException, InterruptedException {
+        String syncCommit = getDependentMergeParent(depPath) != null ? null : syncedBaseCommit(depPath);
+        if (syncCommit == null || GitOperations.isMergeInProgress(depPath)) return false;
+        if (!headContains(depPath, syncCommit)) return false;
+        String head = job.gitOperations(depPath).executeWithOutput("rev-parse", "HEAD").trim();
+        return !syncCommit.equals(head);
+    }
+
+    /**
+     * Returns whether {@code HEAD} of the repository at {@code repoPath} contains
+     * {@code commit} (it is an ancestor of, or the same commit as, {@code HEAD}).
+     * Any non-zero exit of {@code git merge-base --is-ancestor}, including an
+     * unknown revision, is reported as {@code false}.
+     *
+     * @param repoPath the repository's working directory
+     * @param commit   the commit to look for
+     * @return {@code true} when {@code HEAD} contains {@code commit}
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private boolean headContains(String repoPath, String commit) throws IOException, InterruptedException {
+        return job.gitOperations(repoPath).execute("merge-base", "--is-ancestor", commit, "HEAD") == 0;
+    }
+
     // ==================== Private Helpers ====================
 
     /**
@@ -378,8 +647,9 @@ class GitRepositorySetup implements ConsoleFeatures {
                 "Merge " + remoteBase + " into " + targetBranch);
 
         if (mergeResult == 0) {
-            String headHash = job.executeGitWithOutput("rev-parse", "--short", "HEAD").trim();
-            log("Successfully merged " + remoteBase + " (now at " + headHash + ")");
+            baseSyncCommit = job.executeGitWithOutput("rev-parse", "HEAD").trim();
+            log("Successfully merged " + remoteBase + " (now at "
+                    + baseSyncCommit.substring(0, Math.min(7, baseSyncCommit.length())) + ")");
         } else {
             log("Merge conflict detected while synchronizing with " + remoteBase);
             mergeConflictsDetected = true;
@@ -613,24 +883,31 @@ class GitRepositorySetup implements ConsoleFeatures {
      * the working tree on the target branch (creating it from the base branch
      * when it does not exist yet — which is already fresh, so nothing more is
      * done). For an existing branch the working tree is advanced to the latest
-     * remote head, then one of two things happens:</p>
+     * remote head, then the branch's content — never its pull request's state —
+     * decides what happens:</p>
      * <ul>
-     *   <li>When {@link #shouldStartFresh} finds the branch stale — its
-     *       pull request has merged or closed, or it is behind the base branch
-     *       with no pull request at all — the branch is reset to
-     *       {@code origin/<base>} so the agent does not build on the stale head.
-     *       The incident this guards against is a dependent change pushed onto a
-     *       branch whose pull request had already merged, leaving the branch
-     *       behind the base and breaking every consumer that builds against
-     *       it.</li>
-     *   <li>Otherwise the base branch is merged in via
-     *       {@link #synchronizeDependent}, which fails loudly on a conflict
-     *       rather than silently leaving the branch behind the base.</li>
+     *   <li>A branch contained in {@code origin/<base>} by ancestry is
+     *       fast-forwarded to the base.</li>
+     *   <li>A branch whose every change is in the base by content
+     *       ({@link LeftoverBranch#isContainedInBase()}, as after a squash merge)
+     *       is continued from the base by {@link #restartFromBase}: the branch
+     *       gets exactly the base's content, its old tip stays in its history,
+     *       and the job's push remains a fast-forward. A reset that moved only
+     *       the local branch left the old remote head in place, and the push
+     *       reconciliation merged it back in at push — the incident this
+     *       replaced.</li>
+     *   <li>Any other branch holds work the base does not have. It is kept, the
+     *       base is merged in via {@link #synchronizeDependent} — so a
+     *       difference becomes a conflict handed to the agent at the start of
+     *       the job — and, when the branch's pull request is not open, its
+     *       commits are named to the agent ({@link #recordLeftover}).</li>
      * </ul>
+     * <p>No step discards a commit without first recording it
+     * ({@link #preserveTip}), and none rewrites the remote branch: every
+     * resulting head is a descendant of {@code origin/<target>}.</p>
      *
      * @param depPath the dependent repo's working directory
-     * @throws IOException if a git command fails, or the base-branch merge
-     *                     conflicts
+     * @throws IOException if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
     private void prepareDependentRepoBranch(String depPath) throws IOException, InterruptedException {
@@ -684,18 +961,123 @@ class GitRepositorySetup implements ConsoleFeatures {
             return;
         }
 
-        if (shouldStartFresh(gitOps, depPath, targetBranch, baseBranch)) {
-            log("Dependent repo branch " + targetBranch + " in " + depPath
-                + " is stale (its pull request merged/closed, or it is behind origin/" + baseBranch
-                + " with no pull request); starting fresh from origin/" + baseBranch);
-            if (gitOps.execute("reset", "--hard", "origin/" + baseBranch) != 0) {
-                throw new IOException("Failed to start dependent repo " + depPath
-                    + " fresh from origin/" + baseBranch);
+        String remoteBase = "origin/" + baseBranch;
+        if (gitOps.execute("merge-base", "--is-ancestor", "HEAD", remoteBase) == 0) {
+            log("Dependent repo branch " + targetBranch + " in " + depPath + " is contained in "
+                    + remoteBase + "; fast-forwarding it to the base");
+            if (gitOps.execute("merge", "--ff-only", remoteBase) != 0) {
+                throw new IOException("Failed to fast-forward dependent repo " + depPath
+                        + " branch " + targetBranch + " to " + remoteBase);
             }
             return;
         }
 
+        LeftoverBranch leftover = new LeftoverBranch(gitOps, depPath, remoteBase);
+        if (leftover.continuesBase()) {
+            log("Dependent repo branch " + targetBranch + " in " + depPath + " already contains "
+                    + remoteBase + " and has its content; nothing to synchronize");
+            return;
+        }
+        if (leftover.isContainedInBase()) {
+            restartFromBase(gitOps, depPath, targetBranch, remoteBase);
+            return;
+        }
+
+        recordLeftover(leftover, depPath, targetBranch);
         synchronizeDependent(gitOps, depPath, targetBranch, baseBranch);
+    }
+
+    /**
+     * Continues a dependent branch whose every change is already in the base
+     * from the base's content, without discarding or force-pushing anything: a
+     * commit with the base's tree is created whose first parent is the branch's
+     * current tip and whose second parent is the base, and the branch is
+     * fast-forwarded to it. The old tip therefore stays in the branch's history
+     * (and is also kept under {@link #preserveTip}'s ref), the branch is not
+     * behind its base, and the job's push is a fast-forward of
+     * {@code origin/<target>} — the remote head that a local-only reset left in
+     * place is what used to bring the leftover back in at push.
+     *
+     * <p>The commit is the harness's own, recorded so that an agent which
+     * resets it away is refused at publication ({@link #isDependentSyncAbandoned})
+     * and one which commits on top of it is refused too
+     * ({@link #isDependentCleanSyncCommittedByAgent}). It is not published on
+     * its own: a job that changes nothing in the repository leaves the remote
+     * as it was. The next job finds the branch already continuing from the base
+     * ({@link LeftoverBranch#continuesBase}) and keeps it as it is, so no second
+     * restart commit is stacked on the first.</p>
+     *
+     * @param gitOps       git operations bound to the dependent repo
+     * @param depPath      the dependent repo's working directory
+     * @param targetBranch the branch being restarted
+     * @param remoteBase   the remote base, {@code origin/<base>}
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void restartFromBase(GitOperations gitOps, String depPath, String targetBranch,
+                                 String remoteBase) throws IOException, InterruptedException {
+        String oldTip = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
+        String baseHead = gitOps.executeWithOutput("rev-parse", remoteBase).trim();
+        preserveTip(gitOps, targetBranch, oldTip);
+        String message = "Continue " + targetBranch + " from " + remoteBase + "\n\n"
+                + "Every change on " + targetBranch + " at " + oldTip + " is already in "
+                + remoteBase + " at " + baseHead + ", so the branch continues from the base's"
+                + " content. The earlier tip is this commit's first parent.\n";
+        String restart = gitOps.executeForResult("commit-tree", remoteBase + "^{tree}",
+                "-p", oldTip, "-p", baseHead, "-m", message).requireSuccess().output().trim();
+        if (gitOps.execute("merge", "--ff-only", restart) != 0) {
+            throw new IOException("Failed to continue dependent repo " + depPath + " branch "
+                    + targetBranch + " from " + remoteBase);
+        }
+        dependentRestarts.put(depPath, restart);
+        log("Dependent repo branch " + targetBranch + " in " + depPath + " at " + oldTip
+                + " is wholly contained in " + remoteBase + "; continued from the base at " + restart);
+    }
+
+    /**
+     * Records, for the agent's instructions, the commits a dependent branch
+     * carries that the base does not, when the branch's pull request is not
+     * open — the case of a reused workstream whose earlier round finished.
+     * Those commits are kept and published with the job's work, so the agent
+     * is told about them before it starts rather than meeting them at push.
+     *
+     * @param leftover     the branch's comparison with its base
+     * @param depPath      the dependent repo's working directory
+     * @param targetBranch the branch
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void recordLeftover(LeftoverBranch leftover, String depPath, String targetBranch)
+            throws IOException, InterruptedException {
+        PullRequestDetector.BranchPullRequestState state =
+                branchStateResolver().resolve(getDependentRepoUrl(depPath), targetBranch);
+        if (state == PullRequestDetector.BranchPullRequestState.OPEN) {
+            return;
+        }
+        List<String> commits = leftover.commitsNotInBase();
+        dependentLeftovers.add(new DependentLeftoverWork(depPath, state.name(), commits));
+        log("Dependent repo branch " + targetBranch + " in " + depPath + " carries " + commits.size()
+                + " commit(s) not in the base (pull request " + state + "); kept, and named to the agent");
+    }
+
+    /**
+     * Keeps {@code tip} reachable under
+     * {@code refs/flowtree/replaced/<taskId>/<branch>} before the harness moves
+     * a branch away from it, so a commit that is about to stop being the
+     * branch's head can always be found again in this checkout. The move is
+     * refused when the ref cannot be written: nothing is discarded unrecorded.
+     *
+     * @param gitOps git operations bound to the repository
+     * @param branch the branch about to move
+     * @param tip    the commit it points at now
+     * @throws IOException when the ref cannot be written
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void preserveTip(GitOperations gitOps, String branch, String tip)
+            throws IOException, InterruptedException {
+        String ref = "refs/flowtree/replaced/" + job.getTaskId() + "/" + branch;
+        gitOps.executeForResult("update-ref", ref, tip).requireSuccess();
+        log("Recorded the previous tip of " + branch + " (" + tip + ") as " + ref);
     }
 
     /**
@@ -759,7 +1141,10 @@ class GitRepositorySetup implements ConsoleFeatures {
     /**
      * Advances the current branch of a dependent repo to the latest
      * {@code origin/<targetBranch>}, fast-forwarding when possible and otherwise
-     * hard-resetting to the remote head.
+     * hard-resetting to the remote head. A local head carrying commits the remote
+     * does not — an earlier job's work that was committed but never published —
+     * is first kept under {@link #preserveTip}'s ref, so the reset discards
+     * nothing unrecorded.
      *
      * @param gitOps       git operations bound to the dependent repo
      * @param targetBranch the branch to advance
@@ -772,6 +1157,9 @@ class GitRepositorySetup implements ConsoleFeatures {
         int pullExit = gitOps.execute("pull", "--ff-only", "origin", targetBranch);
         if (pullExit != 0) {
             log("Fast-forward pull failed; resetting to origin/" + targetBranch + " in " + depPath);
+            if (gitOps.execute("merge-base", "--is-ancestor", "HEAD", "origin/" + targetBranch) != 0) {
+                preserveTip(gitOps, targetBranch, gitOps.executeWithOutput("rev-parse", "HEAD").trim());
+            }
             int resetExit = gitOps.execute("reset", "--hard", "origin/" + targetBranch);
             if (resetExit != 0) {
                 throw new IOException("Failed to sync with origin/" + targetBranch + " in " + depPath);
@@ -801,73 +1189,26 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
-     * Decides whether a dependent repo's existing target branch is too stale to
-     * build on and must be restarted from the base branch.
-     *
-     * <p>A branch whose pull request has {@link PullRequestDetector.BranchPullRequestState#MERGED
-     * merged} or {@link PullRequestDetector.BranchPullRequestState#CLOSED closed} is finished —
-     * its head is stale and reusing it reopens landed work. A branch with
-     * {@link PullRequestDetector.BranchPullRequestState#NONE no pull request} is restarted only
-     * when it is also behind the base branch, since a brand-new branch a prior
-     * job just pushed (whose companion pull request has not opened yet) has no
-     * pull request either but is not behind. An {@link
-     * PullRequestDetector.BranchPullRequestState#OPEN open} branch, or one whose state could not
-     * be determined, is reused so in-flight work is never discarded on a failed
-     * lookup.</p>
-     *
-     * @param gitOps       git operations bound to the dependent repo
-     * @param depPath      the dependent repo's working directory
-     * @param targetBranch the branch being evaluated
-     * @param baseBranch   the base branch
-     * @return {@code true} when the branch should be reset to {@code origin/<base>}
-     * @throws IOException if a git command fails
-     * @throws InterruptedException if a command is interrupted
-     */
-    private boolean shouldStartFresh(GitOperations gitOps, String depPath,
-            String targetBranch, String baseBranch) throws IOException, InterruptedException {
-        PullRequestDetector.BranchPullRequestState state =
-                branchStateResolver().resolve(getDependentRepoUrl(depPath), targetBranch);
-        switch (state) {
-            case MERGED:
-            case CLOSED:
-                return true;
-            case NONE:
-                return isBehindBase(gitOps, baseBranch);
-            default:
-                return false;
-        }
-    }
-
-    /**
-     * Returns whether the current branch is missing commits that are on
-     * {@code origin/<base>} — that is, the base branch has advanced past the
-     * branch's merge-base with it.
-     *
-     * @param gitOps     git operations bound to the dependent repo
-     * @param baseBranch the base branch
-     * @return {@code true} when {@code origin/<base>} is not an ancestor of HEAD
-     * @throws IOException if a git command fails
-     * @throws InterruptedException if a command is interrupted
-     */
-    private boolean isBehindBase(GitOperations gitOps, String baseBranch)
-            throws IOException, InterruptedException {
-        return gitOps.execute("merge-base", "--is-ancestor",
-                "origin/" + baseBranch, "HEAD") == 1;
-    }
-
-    /**
      * Merges {@code origin/<baseBranch>} into a dependent repo's current branch,
-     * bringing it up to date with the base. Unlike the primary repo's
-     * {@link #synchronize()}, a conflict here is not left in progress for an
-     * agent to resolve — {@link GitCommitHandler#handleDependentRepos} has no
-     * merge-commit path — so a conflict aborts the merge and fails loudly rather
-     * than letting the job push a branch still behind the base.
+     * bringing it up to date with the base. A conflict is left in progress —
+     * exactly as the primary repo's {@link #synchronize()} leaves one — and
+     * recorded as a {@link DependentMergeConflict} so the agent is told which
+     * dependent repo and files conflict and resolves the markers in place, and
+     * {@link GitCommitHandler#handleDependentRepos} produces the merge commit.
+     * The job is failed only if the agent leaves the merge unresolved at commit
+     * time, which is what keeps a dependent branch from being pushed while still
+     * behind its base.
+     *
+     * <p>A merge that fails without starting (no {@code MERGE_HEAD}, as with
+     * unrelated histories) is not a conflict the agent can resolve: the setup
+     * fails rather than letting the agent work on a branch still behind its base
+     * under a prompt that claims a merge is in progress.</p>
      *
      * @param gitOps       git operations bound to the dependent repo
      * @param depPath      the dependent repo's working directory
      * @param targetBranch the branch being synchronized
      * @param baseBranch   the base branch to merge in
-     * @throws IOException if a git command fails, or the merge conflicts
+     * @throws IOException if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
     private void synchronizeDependent(GitOperations gitOps, String depPath,
@@ -883,57 +1224,37 @@ class GitRepositorySetup implements ConsoleFeatures {
 
         log("Synchronizing dependent repo " + depPath + " branch " + targetBranch
                 + " with " + remoteBase + "...");
+        String targetHead = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
         int mergeResult = gitOps.execute("merge", remoteBase, "--no-edit", "-m",
                 "Merge " + remoteBase + " into " + targetBranch);
         if (mergeResult == 0) {
-            String headHash = gitOps.executeWithOutput("rev-parse", "--short", "HEAD").trim();
+            String headHash = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
+            dependentReposBaseSynced.put(depPath, headHash);
             log("Synchronized dependent repo " + depPath + " (now at " + headHash + ")");
             return;
         }
 
-        String conflicted = gitOps.executeWithOutput(
-                "diff", "--name-only", "--diff-filter=U").trim();
-        String cleanupNote = abortDependentMerge(gitOps, depPath);
-        throw new IOException("Merge conflict synchronizing dependent repo " + depPath
-                + " branch " + targetBranch + " with " + remoteBase
-                + " -- the dependent branch cannot be brought up to date automatically and the"
-                + " job is failed rather than pushing a branch behind the base. Conflicted files: "
-                + (conflicted.isEmpty() ? "(none reported)" : conflicted.replace("\n", ", "))
-                + cleanupNote);
-    }
+        if (!gitOps.isMergeInProgress()) {
+            throw new IOException("git merge " + remoteBase + " failed (exit " + mergeResult
+                    + ") in " + depPath + " without starting a merge; " + targetBranch
+                    + " cannot be synchronized with its base");
+        }
 
-    /**
-     * Aborts the conflicted merge left by {@link #synchronizeDependent} so a
-     * reused dependent clone is not inherited with {@code MERGE_HEAD} and a
-     * conflicted index still in place by the next job.
-     *
-     * <p>A bare {@code git merge --abort} can itself fail, which the caller
-     * previously ignored — leaving the in-progress merge behind while reporting
-     * the conflict as handled. When the abort fails this falls back to
-     * {@code git reset --hard HEAD}, which clears {@code MERGE_HEAD} and the
-     * conflicted index just as {@link #wipeWorkingTree(GitOperations)} does. The
-     * returned note records whether cleanup succeeded so the thrown conflict
-     * error surfaces a cleanup failure rather than hiding it.</p>
-     *
-     * @param gitOps  git operations bound to the dependent repo
-     * @param depPath the dependent repo's working directory
-     * @return a human-readable note describing the cleanup outcome, to be
-     *         appended to the conflict error message
-     * @throws IOException if a git command fails
-     * @throws InterruptedException if a command is interrupted
-     */
-    private String abortDependentMerge(GitOperations gitOps, String depPath)
-            throws IOException, InterruptedException {
-        if (gitOps.execute("merge", "--abort") == 0) {
-            return "";
+        List<String> conflicted = new ArrayList<>();
+        for (StatusEntry entry : GitOperations.requireStatusEntries(depPath)) {
+            if (entry.isUnmerged()) {
+                conflicted.add(entry.path());
+            }
         }
-        if (gitOps.execute("reset", "--hard", "HEAD") == 0) {
-            return " (merge --abort failed; reset --hard HEAD cleared the in-progress merge)";
-        }
-        warn("Failed to abort or reset the conflicted merge in dependent repo " + depPath
-                + " -- the reused clone still holds an in-progress merge");
-        return " (WARNING: could not abort the merge; the reused clone in " + depPath
-                + " still holds MERGE_HEAD and a conflicted index)";
+        dependentMergeConflicts.add(new DependentMergeConflict(depPath, conflicted, baseHead));
+        dependentMergeTargets.put(depPath, targetHead);
+        log("Merge conflict synchronizing dependent repo " + depPath + " branch " + targetBranch
+                + " with " + remoteBase + " (" + conflicted.size() + " file(s): "
+                + (conflicted.size() <= 10
+                        ? String.join(", ", conflicted)
+                        : String.join(", ", conflicted.subList(0, 10))
+                                + " (+" + (conflicted.size() - 10) + " more)")
+                + ") -- left in progress for the agent to resolve");
     }
 
     @Override

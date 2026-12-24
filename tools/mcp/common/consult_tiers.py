@@ -17,6 +17,12 @@ Tiers (see ``consult_evidence``):
   note was written.
 - **C✗** stale note: names a type or path the snapshot no longer contains.
 
+A FlowTree memory channel note has no branch. It is B inside the recency
+window and C outside it. Its mentions are checked against the snapshot only
+when the workstream that wrote it works on the snapshot's repository: a
+note from another repository names that repository's code, which this
+snapshot cannot speak to.
+
 Merge state is looked up live while the corpus is a fixed snapshot, so a
 note's branch can merge *after* the snapshot was built. A note written after
 the snapshot can likewise name a symbol the snapshot predates. Neither is
@@ -212,7 +218,8 @@ def classify_mentions(mentions: list[str], index) -> dict:
 def tier(note: dict, branch_state: BranchState, caller: Caller,
          snapshot_built_at: str, absent_names: list[str],
          now: Optional[datetime] = None,
-         changed_names: Optional[list[str]] = None) -> tuple[str, str]:
+         changed_names: Optional[list[str]] = None,
+         foreign_repo: bool = False) -> tuple[str, str]:
     """The tier of one note, and the reason it was given.
 
     Args:
@@ -226,6 +233,10 @@ def tier(note: dict, branch_state: BranchState, caller: Caller,
         changed_names: Files the note names that changed after it was written
             (``SnapshotIndex.changed_after``). What it says about them may no
             longer hold, so the note is history rather than present fact.
+        foreign_repo: The note was written about another repository (a
+            channel note whose origin workstream works elsewhere), so the
+            snapshot checks behind ``absent_names`` and ``changed_names``
+            do not apply to it.
 
     Returns:
         ``(tier, reason)``.
@@ -234,18 +245,24 @@ def tier(note: dict, branch_state: BranchState, caller: Caller,
     snapshot = parse_time(snapshot_built_at) or now or datetime.now(timezone.utc)
     branch = str(note.get("branch") or "")
     written_before_snapshot = created is None or created < snapshot
+    recent = created is not None and created >= snapshot - timedelta(
+        days=RECENCY_WINDOW_DAYS)
 
+    if foreign_repo:
+        absent_names, changed_names = [], []
     if absent_names and written_before_snapshot:
         return TIER_STALE, "names absent from snapshot: " + ", ".join(absent_names)
     if changed_names:
         return TIER_HISTORICAL, ("names files changed since it was written: "
                                  + ", ".join(changed_names))
+    if note.get("channel"):
+        if recent:
+            return TIER_CURRENT, f"channel {note['channel']}"
+        return TIER_HISTORICAL, f"channel note older than {RECENCY_WINDOW_DAYS} days"
 
     on_target = (branch == caller.target_branch
                  or branch_state.state in (STATE_TARGET, STATE_MERGED))
     own_branch = bool(branch) and branch == caller.branch
-    recent = created is not None and created >= snapshot - timedelta(
-        days=RECENCY_WINDOW_DAYS)
 
     if branch_state.state == STATE_CLOSED:
         return TIER_HISTORICAL, "branch closed without merging"

@@ -56,7 +56,10 @@
 #   BRANCH_PREFIX       - e.g. "qa/docs-" or "qa/defect-"
 #
 # Optional environment variables:
-#   MIN_INTERVAL_DAYS   - minimum days between runs (default: 7)
+#   MIN_INTERVAL_DAYS   - minimum days between runs (default: 7); a
+#                         non-negative number, possibly fractional (1.1).
+#                         Ages are whole days, so 1.1 holds a run off until
+#                         the second day. Anything else exits 1.
 #   PR_GRACE_HOURS      - hours a branch without any PR still counts as
 #                         an open round (default: 0, condition 2 off)
 #   MAX_ROUNDS          - rounds of this job that may be in progress at
@@ -72,6 +75,10 @@
 #   GITHUB_TOKEN        - token for the open-PR query
 #   GITHUB_API_URL      - GitHub API base (default: https://api.github.com)
 #   REMOTE              - git remote to inspect (default: origin)
+#   CADENCE_NOW_EPOCH   - seconds since the epoch to treat as the current
+#                         time (default: the clock, read once). A caller
+#                         that dates its branches from its own clock passes
+#                         that clock, so both sides agree across a midnight.
 #
 # Outputs (to stdout, and to $GITHUB_OUTPUT when set):
 #   run=true|false
@@ -96,6 +103,18 @@ MAX_ROUNDS="${MAX_ROUNDS:-1}"
 GITHUB_API_URL="${GITHUB_API_URL:-https://api.github.com}"
 REMOTE="${REMOTE:-origin}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+NOW_EPOCH="${CADENCE_NOW_EPOCH:-$(date -u "+%s")}"
+
+# A value `[ -lt ]` cannot read would make condition 3's test error out, and
+# the `if` would take its else branch: the round would always be due.
+if ! [[ "$MIN_INTERVAL_DAYS" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "ERROR: MIN_INTERVAL_DAYS must be a non-negative number of days: '${MIN_INTERVAL_DAYS}'" >&2
+    exit 1
+fi
+if ! [[ "$NOW_EPOCH" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: CADENCE_NOW_EPOCH must be whole seconds since the epoch: '${NOW_EPOCH}'" >&2
+    exit 1
+fi
 
 # The rounds found in progress so far, and their branches.
 ROUNDS=0
@@ -226,7 +245,6 @@ ALL_BRANCHES=$(git ls-remote --heads "$REMOTE" "${BRANCH_PREFIX}*" 2>/dev/null \
 # As in condition 1, a failed query is read as "a round is open".
 if [ "$PR_GRACE_HOURS" -gt 0 ]; then
     if [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_TOKEN:-}" ]; then
-        NOW_EPOCH=$(date -u "+%s")
         OWNER="${GITHUB_REPOSITORY%%/*}"
         for BRANCH in $ALL_BRANCHES; do
             FULL_STAMP=$(echo "${BRANCH#"$BRANCH_PREFIX"}" | grep -oE '[0-9]{8}-[0-9]{6}' | head -1 || true)
@@ -311,12 +329,12 @@ DAY="${STAMP:0:8}"
 # Ages are counted in whole days from midnight, not from the run's time.
 LAST_EPOCH=$(stamp_epoch "$DAY" 000000)
 
-NOW_EPOCH=$(date -u "+%s")
 AGE_DAYS=$(( (NOW_EPOCH - LAST_EPOCH) / 86400 ))
 
 echo "::notice::Most recent run: ${LATEST_BRANCH} (${AGE_DAYS} days ago); minimum interval ${MIN_INTERVAL_DAYS} days"
 
-if [ "$AGE_DAYS" -lt "$MIN_INTERVAL_DAYS" ]; then
+# Compared by awk, since the interval may be fractional and `[ -lt ]` is integer-only.
+if awk -v age="$AGE_DAYS" -v min="$MIN_INTERVAL_DAYS" 'BEGIN { exit !(age < min) }'; then
     emit false too-recent
 else
     allow due

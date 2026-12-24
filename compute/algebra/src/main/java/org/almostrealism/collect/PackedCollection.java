@@ -30,7 +30,6 @@ import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.ByteBufferTransfer;
 import org.almostrealism.hardware.mem.Bytes;
-import org.almostrealism.hardware.mem.BytesView;
 import org.almostrealism.hardware.mem.DirectMemory;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.MemoryDataAdapter;
@@ -45,14 +44,11 @@ import java.nio.ByteBuffer;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -240,15 +236,15 @@ public class PackedCollection extends MemoryDataAdapter
 		clear = CollectionFeatures.getInstance().zeros(new TraversalPolicy(false, false, 1)).get();
 	}
 
-	/** The traversal policy describing the shape and traversal axis of this collection. */
-	private final TraversalPolicy shape;
+	/** The shape, traversal axis and layout of this collection; see {@link #setDelegate(MemoryData, int, TraversalOrdering)}. */
+	private TraversalPolicy shape;
 
 	/**
-	 * The number of elements of backing memory, fixed when the collection is created so that
+	 * The number of elements of backing memory, computed when the layout is set so that
 	 * bounds checks on every write do not ask the ordering again (which may read its index
 	 * collections back to the host); see {@link TraversalPolicy#getPhysicalLength()}.
 	 */
-	private final long physicalLength;
+	private long physicalLength;
 
 	/** Optional factory function for creating sub-collection delegates at a given offset. */
 	private Function<DelegateSpec, PackedCollection> supply;
@@ -274,11 +270,16 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * Creates a deep copy of the given collection, copying all data via hardware-accelerated memory copy.
 	 *
+	 * <p>The copy has the shape, and so the layout, of {@code src}, and receives the
+	 * {@link #getDelegatedLength() backing memory} that layout reads, which for an ordered
+	 * collection or a view of one is not the same as its number of logical elements.</p>
+	 *
 	 * @param src the source collection to copy
 	 */
 	public PackedCollection(PackedCollection src) {
 		this(src.getShape(), src.getShape().getTraversalAxis(), src.supply);
-		new MemoryDataCopy("PackedCollection constructor", src, this).get().run();
+		new MemoryDataCopy("PackedCollection constructor",
+				() -> src, () -> this, src.getDelegatedLength()).get().run();
 	}
 
 	/**
@@ -331,21 +332,33 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * Creates a new collection with explicit shape, traversal axis, delegate, and traversal ordering.
 	 *
+	 * <p>The {@link #getShape() shape} of the collection is its layout. When the delegate has a
+	 * {@link MemoryData#getMemOrdering() memory ordering}, this collection is a view of its
+	 * logical elements from {@code delegateOffset} on: the shape carries the
+	 * {@link MemoryData#getViewOrdering(TraversalOrdering, int, long) view ordering} the delegate
+	 * gives it, and the delegate's memory is read from where the delegate reads it. Otherwise
+	 * {@code delegateOffset} counts elements of the delegate's memory.</p>
+	 *
 	 * @param shape the traversal policy defining collection shape
 	 * @param traversalAxis the axis along which elements are traversed
 	 * @param delegate the backing memory data delegate, or null for owned memory
 	 * @param delegateOffset the element offset within the delegate
 	 * @param order optional traversal ordering to apply; null for default ordering
-	 * @throws IllegalArgumentException if the shape has a total size of zero
+	 * @throws IllegalArgumentException if the shape has a total size of zero, or if the delegate
+	 *                                  is ordered and this collection reaches beyond its elements
 	 */
 	public PackedCollection(TraversalPolicy shape, int traversalAxis, MemoryData delegate, int delegateOffset, TraversalOrdering order) {
 		if (shape.getTotalSizeLong() == 0) {
 			throw new IllegalArgumentException("Collection must have a non-zero size");
 		}
 
-		this.shape = shape.traverse(order).traverse(traversalAxis);
+		TraversalPolicy own = shape.traverse(order).traverse(traversalAxis);
+		boolean inherits = delegate != null && delegate.getMemOrdering() != null;
+		this.shape = inherits ? own.withOrder(delegate.getViewOrdering(own.getOrder(),
+				delegateOffset, own.getTotalInputSizeLong())) : own;
 		this.physicalLength = this.shape.getPhysicalLength();
-		setDelegate(delegate, delegateOffset);
+		warnIfIdenticalTo(delegate);
+		super.setDelegate(delegate, inherits ? 0 : delegateOffset, getMemOrdering());
 		init();
 	}
 
@@ -404,7 +417,7 @@ public class PackedCollection extends MemoryDataAdapter
 			return supply.apply(new DelegateSpec(this, shape.size(1) * index));
 		} else {
 			return new PackedCollection(
-					shape.subset(shape.getTraversalAxis()), shape.getTraversalAxis(),
+					shape.subset(shape.getTraversalAxis()).withOrder(null), shape.getTraversalAxis(),
 					null, this, shape.getSize() * index);
 		}
 	}
@@ -458,22 +471,60 @@ public class PackedCollection extends MemoryDataAdapter
 	@Override
 	public TraversalPolicy getShape() { return shape; }
 
+	/** {@inheritDoc} The layout of a collection is the ordering of its {@link #getShape() shape}. */
 	@Override
-	public TraversalOrdering getDelegateOrdering() {
+	public TraversalOrdering getMemOrdering() {
 		return getShape().getOrder();
 	}
 
+	/** {@inheritDoc} A shape that repeats or permutes its elements is not regular. */
+	@Override
+	public boolean isRegularLayout() {
+		return getShape().isRegular();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>As for any {@link MemoryDataAdapter}, {@code offset} counts elements of the memory of
+	 * {@code m}, and a non-null {@code order} is the whole layout over that memory, which the
+	 * {@link #getShape() shape} is given (as for an {@link #extract(IntFunction) extracted} entry
+	 * of an ordered collection). A null {@code order} keeps the layout, so it is refused for
+	 * ordered memory.</p>
+	 *
+	 * @throws IllegalArgumentException if {@code order} is null and this collection is or would
+	 *                                  become a view of data with a memory ordering
+	 */
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
-		if (m instanceof PackedCollection && ((PackedCollection) m).getShape().equals(getShape())) {
-			if (getClass() == PackedCollection.class) {
-				warn("Creating a collection identical to the delegate");
-			} else {
-				// Subclasses often have a valid reason for doing this
-			}
+		if (order == null && m != null && (m.getMemOrdering() != null ||
+				(getDelegate() != null && getDelegate().getMemOrdering() != null))) {
+			throw new IllegalArgumentException("The layout of a view of ordered memory is fixed when it is created");
 		}
 
-		super.setDelegate(m, offset, order);
+		warnIfIdenticalTo(m);
+		super.setDelegate(m, offset, order == null ? getMemOrdering() : order);
+	}
+
+	/** {@inheritDoc} The layout of a collection is the ordering of its {@link #getShape() shape}. */
+	@Override
+	protected void setLayout(TraversalOrdering order) {
+		shape = shape.withOrder(order);
+		physicalLength = shape.getPhysicalLength();
+	}
+
+	/**
+	 * Warns when this collection, which is not a subclass, is about to become a view of a
+	 * collection with the same shape, which is almost always a mistake.
+	 *
+	 * @param m the prospective delegate
+	 */
+	private void warnIfIdenticalTo(MemoryData m) {
+		// Subclasses often have a valid reason for doing this
+		if (getClass() == PackedCollection.class && m instanceof PackedCollection
+				&& ((PackedCollection) m).getShape().equals(getShape())) {
+			warn("Creating a collection identical to the delegate");
+		}
 	}
 
 	/**
@@ -625,9 +676,13 @@ public class PackedCollection extends MemoryDataAdapter
 	 * arithmetic. Anything larger is a tensor, where zeroing is a kernel's
 	 * worth of work and the report is worth making.</p>
 	 *
-	 * <p>The elements filled are those of the backing memory, so a collection read through an
-	 * ordering that stores only some of its elements (a compact or sparse collection) is filled
-	 * entry by entry, in the order the ordering stores them.</p>
+	 * <p>The elements filled are those of the backing memory, so a collection that defines its own
+	 * ordering, over memory it owns or over plain memory it views (a compact or sparse collection,
+	 * whose logical size may exceed what can be iterated), is filled entry by entry, in the order
+	 * the ordering stores them, through the regular collection of
+	 * its {@link #getLayoutMemory() memory}. A view of data that has a memory ordering fills only
+	 * its own logical elements that are stored, element {@code i} with {@code value[i]} (cycling),
+	 * and leaves the rest of the data it views untouched.</p>
 	 *
 	 * @param value the values to cycle through; repeated if shorter than the collection
 	 * @return this collection
@@ -639,8 +694,15 @@ public class PackedCollection extends MemoryDataAdapter
 			reportFillWithZeros();
 		}
 
+		if (getDelegate() != null && getDelegate().getMemOrdering() != null) {
+			setStoredMem(i -> value[i % value.length]);
+			return this;
+		}
+
 		double[] data = IntStream.range(0, length).mapToDouble(i -> value[i % value.length]).toArray();
-		setMem(data);
+		PackedCollection memory = getMemOrdering() == null ? this :
+				new PackedCollection(new TraversalPolicy(length), 0, getLayoutMemory(), 0);
+		memory.setMem(data);
 		return this;
 	}
 
@@ -714,20 +776,21 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Fills all elements of this collection using the given supplier.
+	 * Fills all elements of this collection using the given supplier. With a memory ordering,
+	 * only the elements the ordering stores are written, as {@link #replace} writes them.
 	 *
-	 * @param values the supplier invoked once per element
+	 * @param values the supplier invoked once per element written
 	 * @return this collection
 	 */
 	public PackedCollection fill(DoubleSupplier values) {
-		double[] data = IntStream.range(0, getMemLength()).mapToDouble(i -> values.getAsDouble()).toArray();
-		setMem(data);
+		setStoredMem(i -> values.getAsDouble());
 		return this;
 	}
 
 	/**
 	 * Fills this collection using the given function, which receives the multi-dimensional
-	 * position array for each element.
+	 * position array for each element. With a memory ordering, only the elements the ordering
+	 * stores are written, as {@link #replace} writes them.
 	 *
 	 * @param f the function mapping a position array to a double value
 	 * @return this collection
@@ -735,20 +798,21 @@ public class PackedCollection extends MemoryDataAdapter
 	public PackedCollection fill(Function<int[], Double> f) {
 		double[] data = new double[getMemLength()];
 		getShape().stream().forEach(pos -> data[getShape().index(pos)] = f.apply(pos));
-		setMem(data);
+		setStoredMem(i -> data[i]);
 		return this;
 	}
 
 	/**
 	 * Replaces every element of this collection by applying the given operator to the existing value.
+	 * With a memory ordering, the elements it leaves absent have no memory to write and stay absent;
+	 * only the stored elements are replaced, each where it is read.
 	 *
 	 * @param f the operator that maps each existing value to a new value
 	 * @return this collection
 	 */
 	public PackedCollection replace(DoubleUnaryOperator f) {
 		double[] in = toArray(0, getMemLength());
-		double[] data = IntStream.range(0, getMemLength()).mapToDouble(i -> f.applyAsDouble(in[i])).toArray();
-		setMem(data);
+		setStoredMem(i -> f.applyAsDouble(in[i]));
 		return this;
 	}
 
@@ -898,7 +962,7 @@ public class PackedCollection extends MemoryDataAdapter
 			return this;
 		}
 
-		if (getDelegate() == null || getDelegateOffset() != 0 || getDelegateOrdering() != null) {
+		if (getDelegate() == null || getDelegateOffset() != 0 || getMemOrdering() != null) {
 			return new PackedCollection(shape, shape.getTraversalAxis(), this, start);
 		} else if (getDelegate() instanceof PackedCollection) {
 			return ((PackedCollection) getDelegate()).range(shape, start + getDelegateOffset());
@@ -1035,12 +1099,13 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>If the ordering of the new shape {@link TraversalPolicy#readsSameMembers reads the
-	 * members} this collection's own ordering reads (the same ordering, or another view of the
-	 * same entries, such as the transpose of a sparse matrix), the result views the delegate of
-	 * this collection, or the memory of a collection that owns its memory, directly through it;
-	 * nesting it in this collection would apply both orderings. Any other ordering of the new
-	 * shape is composed with this collection's ordering.</p>
+	 * <p>The ordering of the new shape is composed with this collection's ordering, as for any
+	 * view, unless it {@link TraversalPolicy#readsSameMembers reads the members} this
+	 * collection's ordering reads (the same ordering, or the transpose of a sparse matrix). Such an
+	 * ordering is a complete layout of this collection's memory rather than an ordering of its
+	 * logical elements, so the result reads that memory through it directly: it is a view of
+	 * this collection's delegate at the same offset when that delegate has no memory ordering,
+	 * and otherwise of the {@link #getLayoutMemory() layout memory} of this collection.</p>
 	 */
 	@Override
 	public PackedCollection reshape(TraversalPolicy shape) {
@@ -1052,29 +1117,30 @@ public class PackedCollection extends MemoryDataAdapter
 		}
 
 		boolean physical = getShape().readsSameMembers(shape);
-		boolean owned = getDelegate() == null;
-		MemoryData target = !physical ? this : owned ? new BytesView(getMem(), getOffset() + getDelegatedLength()) : getDelegate();
-		int offset = !physical ? 0 : owned ? getOffset() : getDelegateOffset();
+		boolean plainDelegate = getDelegate() != null && getDelegate().getMemOrdering() == null;
+		MemoryData target = !physical ? this : plainDelegate ? getDelegate() : getLayoutMemory();
+		int offset = physical && plainDelegate ? getDelegateOffset() : 0;
 		int axis = shape.getTraversalAxis();
 
-		if (axis <= 0) {
-			return new PackedCollection(shape, axis, target, offset);
-		} else if (axis == 1) {
+		if (axis == 1) {
 			return new PackedCollection(shape, axis,
 					delegateSpec ->
 							new PackedCollection(shape.subset(1), 0,
 									delegateSpec.getDelegate(), delegateSpec.getOffset()),
 					target, offset);
-		} else {
-			// TODO  This could also provide the supply argument, so that PackedCollection::get is supported
-			// TODO  it's just a little more complicated to implement
-			return new PackedCollection(shape, axis, target, offset);
 		}
+
+		// Other axes have no member supply yet; tracked as "provide a member supply for traversal axes other than 1"
+		return new PackedCollection(shape, axis, target, offset);
 	}
 
 	/**
 	 * Returns a stream of typed memory data views, each backed by a slice of this collection.
 	 * Each element is created via the given factory function and assigned a delegate offset.
+	 * A view is moved onto this collection after it is created. When this collection has a
+	 * {@link #getMemOrdering() memory ordering}, the view is given the
+	 * {@link #getViewOrdering(TraversalOrdering, int, long) ordering of its entry} over this
+	 * collection's memory, so it reads the logical elements of that entry.
 	 *
 	 * @param <T> the type of memory data to extract into
 	 * @param factory function that creates a new instance from the atomic element count
@@ -1093,7 +1159,13 @@ public class PackedCollection extends MemoryDataAdapter
 			// TODO  results in memory being unnecessarily allocated and then left
 			// TODO  unused. MemoryDataAdapter::init should be lazily invoked so
 			// TODO  memory is not allocated until it is known to be needed
-			v.setDelegate(this, idx.getAndIncrement() * getAtomicMemLength());
+			int offset = idx.getAndIncrement() * getAtomicMemLength();
+			if (getMemOrdering() == null) {
+				v.setDelegate(this, offset);
+			} else {
+				v.setDelegate(this, 0, getViewOrdering(null, offset, getAtomicMemLength()));
+			}
+
 			return v;
 		}).limit(getMemLength() / getAtomicMemLength());
 	}
@@ -1412,58 +1484,50 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
+	 * Reads one collection written by {@link #save(OutputStream)}: its shape, then its values,
+	 * which {@link #read(InputStream)} reads in full before any reach the collection. A stream
+	 * that ends part of the way through them fails without yielding a partly filled collection,
+	 * and the collection allocated for it is released rather than left holding native memory.
+	 *
+	 * @param in the stream to read from, positioned at the start of a saved collection
+	 * @return the collection read
+	 * @throws java.io.EOFException if the stream ends before the collection does
+	 * @throws IOException if the stream cannot be read
+	 */
+	public static PackedCollection load(DataInputStream in) throws IOException {
+		PackedCollection collection = new PackedCollection(TraversalPolicy.load(in));
+
+		try {
+			collection.read(in);
+		} catch (IOException | RuntimeException e) {
+			collection.destroy();
+			throw e;
+		}
+
+		return collection;
+	}
+
+	/**
 	 * Loads all collections serialized in the given file. Collections are read
-	 * lazily as the returned {@link Iterable} is traversed; any I/O error
-	 * encountered while opening or reading the file is wrapped in a
-	 * {@link RuntimeException}.
+	 * lazily as the returned {@link Iterable} is traversed, and every iterator opens
+	 * the file afresh; see {@link SerializedCollections}.
 	 *
 	 * @param src the file to load collections from
 	 * @return an iterable of the deserialized collections
 	 */
-	public static Iterable<PackedCollection> loadCollections(File src) {
-		try {
-			return loadCollections(new FileInputStream(src));
-		} catch (FileNotFoundException e) {
-			throw new RuntimeException(e);
-		}
+	public static SerializedCollections loadCollections(File src) {
+		return new SerializedCollections(src);
 	}
 
 	/**
-	 * Loads all collections serialized in the given input stream.
+	 * Loads all collections serialized in the given input stream. The stream can be
+	 * iterated once and is closed when the iteration ends; see {@link SerializedCollections}.
 	 *
 	 * @param in the input stream to read collections from
 	 * @return an iterable of the deserialized collections
 	 */
-	public static Iterable<PackedCollection> loadCollections(InputStream in) {
-		DataInputStream dis = new DataInputStream(in);
-
-		return () -> new Iterator<>() {
-			@Override
-			public boolean hasNext() {
-				try {
-					if (dis.available() <= 0) {
-						dis.close();
-						return false;
-					}
-
-					return true;
-				} catch (IOException e) {
-					throw new RuntimeException(e);
-				}
-			}
-
-			@Override
-			public PackedCollection next() {
-				try {
-					TraversalPolicy shape = TraversalPolicy.load(dis);
-					PackedCollection collection = new PackedCollection(shape);
-					collection.read(dis);
-					return collection;
-				} catch (IOException e) {
-					throw new RuntimeException(e);
-				}
-			}
-		};
+	public static SerializedCollections loadCollections(InputStream in) {
+		return new SerializedCollections(in);
 	}
 
 	/**
@@ -1527,49 +1591,5 @@ public class PackedCollection extends MemoryDataAdapter
 	 */
 	public static BiFunction<Integer, Integer, MemoryBank<PackedCollection>> table(TraversalPolicy atomicShape, BiFunction<DelegateSpec, Integer, PackedCollection> supply) {
 		return (width, count) -> new PackedCollection(atomicShape.prependDimension(width).prependDimension(count), 1, delegateSpec -> supply.apply(delegateSpec, width));
-	}
-
-	/**
-	 * Describes the delegate memory and offset used when constructing a sub-collection.
-	 * Passed to supply functions so they can create appropriately backed sub-collections.
-	 */
-	public static class DelegateSpec {
-		/** The backing memory data object to delegate to. */
-		private final MemoryData data;
-
-		/** The element offset within the backing memory data. */
-		private int offset;
-
-		/**
-		 * Creates a new delegate specification.
-		 *
-		 * @param data the backing memory data
-		 * @param offset the element offset within the data
-		 */
-		public DelegateSpec(MemoryData data, int offset) {
-			this.data = data;
-			setOffset(offset);
-		}
-
-		/**
-		 * Returns the backing memory data.
-		 *
-		 * @return the delegate memory data
-		 */
-		public MemoryData getDelegate() { return data; }
-
-		/**
-		 * Returns the element offset within the backing memory data.
-		 *
-		 * @return the delegate offset
-		 */
-		public int getOffset() { return offset; }
-
-		/**
-		 * Sets the element offset within the backing memory data.
-		 *
-		 * @param offset the new delegate offset
-		 */
-		public void setOffset(int offset) { this.offset = offset; }
 	}
 }

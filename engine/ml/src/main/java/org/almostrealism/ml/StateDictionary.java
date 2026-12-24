@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
@@ -173,6 +175,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	/**
 	 * Initializes the weight map and loads all weight tensors from the underlying assets.
 	 *
+	 * <p>A dictionary whose loading fails is never returned to a caller who could destroy it, so
+	 * whatever the failure, including an {@link Error} such as running out of memory part way
+	 * through a large checkpoint, the tensors located before it are released here; otherwise they
+	 * would keep their files mapped. A failure of that release is attached to the original one as
+	 * a suppressed exception, unless it is that very same instance (the JVM may throw one
+	 * preallocated {@link OutOfMemoryError} again), in which case the original is rethrown as is.</p>
+	 *
 	 * @throws IOException if any asset cannot be read or decoded
 	 */
 	protected void init() throws IOException {
@@ -181,10 +190,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 		try {
 			loadWeights();
-		} catch (IOException | RuntimeException e) {
-			// The dictionary is never returned to a caller who could destroy it, so the
-			// tensors located before the failure would otherwise keep their files mapped.
-			destroy();
+		} catch (IOException | RuntimeException | Error e) {
+			Try.runAfterFailure(e, this::destroy);
 			throw e;
 		}
 	}
@@ -270,10 +277,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 			for (EncodedMessage entry : entries) {
 				String key = entry.stringOf(ENTRY_KEY_FIELD);
-				CollectionDataReference reference =
-						CollectionDataReference.within(entry, ENTRY_COLLECTION_FIELD);
+				if (key == null) continue;
 
-				if (key != null && reference != null) {
+				CollectionDataReference reference =
+						CollectionDataReference.within(key, entry, ENTRY_COLLECTION_FIELD);
+
+				if (reference != null) {
 					weights.put(key, CollectionEncoder.decode(reference, weightFile, false));
 					recordEncoding(key, reference.getEncoding());
 				}
@@ -348,7 +357,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 			for (Collections.CollectionLibraryEntry entry : libraryData.getCollectionsList()) {
 				PackedCollection collection =
-						CollectionEncoder.decode(entry.getCollection(), true);
+						CollectionEncoder.decode(entry.getKey(), entry.getCollection(), true);
 
 				if (collection != null) {
 					weights.put(entry.getKey(), collection);
@@ -443,6 +452,48 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			}
 		});
 		return new StateDictionary(members, memberEncodings, false);
+	}
+
+	/**
+	 * Returns this dictionary with some of its weights replaced: a dictionary holding, under every
+	 * name of this one, the replacement's tensor where {@code replacements} has one and this
+	 * dictionary's own tensor otherwise. A model built from the overlay reads the replaced tensors
+	 * (for example a base checkpoint's projections with low-rank adapters merged into them) and
+	 * every other weight in place, in the same file mapping or memory as this dictionary, so
+	 * overlaying a few tensors on a large checkpoint costs no memory beyond the replacements.
+	 *
+	 * <p>The overlay is a non-owning view like a {@link #group}: it copies, reads and moves no
+	 * tensor, and destroying it releases nothing. This dictionary and {@code replacements} keep
+	 * owning their tensors, and must outlive every model built from the overlay. The base's
+	 * tensors are not modified, so the base, and any number of overlays of it, can be used side by
+	 * side.</p>
+	 *
+	 * <p>An overlay holds the base's tensor instances as they are when it is taken, so a group of
+	 * the overlay, and {@link WeightGroup#stacked} of that group, reads each replacement in its
+	 * member's place and every other member's tensor from the base.</p>
+	 *
+	 * @param replacements the tensors to use in place of this dictionary's, by the same names
+	 * @return the overlaid dictionary
+	 * @throws IllegalArgumentException if a replacement names a weight this dictionary does not
+	 *                                  have, or has another shape than the weight it replaces;
+	 *                                  every replacement is checked before the overlay is built
+	 */
+	public StateDictionary overlay(StateDictionary replacements) {
+		for (String key : replacements.keySet()) {
+			TraversalPolicy shape = require(key).getShape();
+			TraversalPolicy replacement = replacements.get(key).getShape();
+			if (!replacement.equalsIgnoreAxis(shape)) {
+				throw new IllegalArgumentException("Cannot replace " + key + " of shape " + shape
+						+ " with a tensor of shape " + replacement);
+			}
+		}
+
+		Map<String, PackedCollection> overlaid = new HashMap<>(weights);
+		overlaid.putAll(replacements.weights);
+		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
+		encodings.keySet().removeAll(replacements.keySet());
+		encodings.putAll(replacements.sourceEncodings);
+		return new StateDictionary(overlaid, encodings, false);
 	}
 
 	/**

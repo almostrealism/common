@@ -18,7 +18,9 @@ package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.InstrumentClassification;
 import org.almostrealism.audio.data.OverridableValue;
+import org.almostrealism.audio.data.ValueOption;
 import org.almostrealism.audio.data.SampleOrigin;
+import org.almostrealism.audio.data.SampleOrigins;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.tone.KeyPosition;
@@ -31,6 +33,8 @@ import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.List;
 
 /**
  * Verifies the in-memory contract of the instrument/type, key, tempo and origin
@@ -72,8 +76,8 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertNull(details.getInstrument());
 		Assert.assertNull(details.getKey());
 		Assert.assertNull(details.getTempo());
-		Assert.assertFalse(details.hasOrigin());
-		Assert.assertNull(details.getOrigin());
+		Assert.assertTrue(details.getOrigins().isEmpty());
+		Assert.assertNull(details.getOrigins().first());
 		Assert.assertFalse(details.isInstrumentUserSet());
 		Assert.assertFalse(details.isKeyUserSet());
 		Assert.assertFalse(details.isTempoUserSet());
@@ -177,16 +181,287 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertTrue(reanalysed.withComputed(null).withOverride(null).isEmpty());
 	}
 
+	/**
+	 * The record has one constructor, the canonical {@code (computed, user)} one, so a call with an
+	 * explicit type argument and {@code null} arguments is not ambiguous: a {@code null} user slot
+	 * means there is no correction, and a plain override is assigned as {@link ValueOption#of(Object)}.
+	 */
+	@Test(timeout = 10000)
+	public void canonicalConstructorIsTheOnlyConstructor() {
+		Assert.assertEquals(1, OverridableValue.class.getConstructors().length);
+
+		OverridableValue<String> corrected = new OverridableValue<String>("a", ValueOption.of("b"));
+		Assert.assertEquals("a", corrected.computed());
+		Assert.assertEquals("b", corrected.override());
+		Assert.assertEquals("b", corrected.resolved());
+
+		OverridableValue<String> uncorrected = new OverridableValue<String>("a", null);
+		Assert.assertFalse(uncorrected.isUserSet());
+		Assert.assertEquals("a", uncorrected.resolved());
+		Assert.assertEquals(OverridableValue.<String>empty(), new OverridableValue<String>(null, null));
+		Assert.assertTrue(new OverridableValue<String>(null, null).isEmpty());
+	}
+
+	/**
+	 * The user slot is assigned none directly: a correction with no value that hides the computed
+	 * value, survives re-analysis, and is cleared by removing the correction or by setting a value.
+	 */
+	@Test(timeout = 10000)
+	public void overrideNoneIsAUserCorrectionWithNoValue() {
+		OverridableValue<String> none = OverridableValue.<String>empty().withComputed("a").withUser(ValueOption.none());
+		Assert.assertTrue(none.isUserSet());
+		Assert.assertTrue(none.isOverrideNone());
+		Assert.assertTrue("the user slot itself holds none", none.user().isNone());
+		Assert.assertNull(none.override());
+		Assert.assertNull(none.resolved());
+		Assert.assertEquals("the estimate is kept", "a", none.computed());
+		Assert.assertFalse(none.isEmpty());
+		Assert.assertFalse("a none with no estimate is still a correction",
+				OverridableValue.<String>empty().withUser(ValueOption.none()).isEmpty());
+		Assert.assertEquals("none maps to none", ValueOption.none(), none.map(String::length).user());
+
+		OverridableValue<String> reanalysed = none.withComputed("c");
+		Assert.assertTrue(reanalysed.isOverrideNone());
+		Assert.assertNull(reanalysed.resolved());
+
+		Assert.assertFalse(none.withOverride(null).isUserSet());
+		Assert.assertEquals("a", none.withOverride(null).resolved());
+		Assert.assertEquals("b", none.withOverride("b").resolved());
+		Assert.assertFalse(none.withOverride("b").isOverrideNone());
+	}
+
+	/**
+	 * A correction is assigned to the user slot directly as a value or none, and only a real change
+	 * advances the correction revision: setting the correction already present, or clearing one that
+	 * is not there, changes nothing (so a concurrent analysis write is not made stale for nothing).
+	 */
+	@Test(timeout = 10000)
+	public void correctionsAreAssignedDirectlyAndOnlyChangesAdvanceTheRevision() {
+		WaveDetails details = new WaveDetails("direct");
+		details.setKeyEstimatorVersion("key1");
+		details.setTempoEstimatorVersion("tempo1");
+
+		Assert.assertFalse("clearing an absent key correction changed it", details.setKeyCorrection(null));
+		Assert.assertFalse("clearing an absent tempo correction changed it", details.setTempoCorrection(null));
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+		Assert.assertEquals(0, details.getKeyCorrectionRevision());
+		Assert.assertEquals(0, details.getTempoCorrectionRevision());
+		Assert.assertEquals("an absent correction's removal cleared the version", "key1", details.getKeyEstimatorVersion());
+		Assert.assertEquals("tempo1", details.getTempoEstimatorVersion());
+
+		Assert.assertTrue(details.setTempoCorrection(ValueOption.none()));
+		Assert.assertTrue(details.getTempoCorrection().isNone());
+		Assert.assertNull(details.getTempo());
+		Assert.assertFalse("setting none again changed it", details.setTempoCorrection(ValueOption.none()));
+		Assert.assertEquals(1, details.getTempoCorrectionRevision());
+
+		MusicalKey key = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, A, WesternScales.minorShape());
+		Assert.assertTrue(details.setKeyCorrection(ValueOption.of(key)));
+		Assert.assertFalse("setting the same key again changed it", details.setKeyCorrection(ValueOption.of(key)));
+		Assert.assertEquals(key, details.getKeyCorrection().value());
+		Assert.assertTrue("none replaces a value", details.setKeyCorrection(ValueOption.none()));
+		Assert.assertEquals(2, details.getKeyCorrectionRevision());
+
+		Assert.assertTrue(details.setKeyCorrection(null));
+		Assert.assertNull(details.getKeyCorrection());
+		Assert.assertEquals("", details.getKeyEstimatorVersion());
+		Assert.assertEquals(3, details.getKeyCorrectionRevision());
+	}
+
+	/**
+	 * An estimate is written only when the correction revision is still the one read before the
+	 * estimator ran; a correction set and removed in between discards it, so the attribute stays
+	 * owed an estimate as the removal asked.
+	 */
+	@Test(timeout = 10000)
+	public void estimateIsDiscardedWhenTheCorrectionChangedMeanwhile() {
+		WaveDetails details = new WaveDetails("estimate");
+		Tempo estimate = new Tempo(120.0, 0.9);
+
+		int before = details.getTempoCorrectionRevision();
+		details.setTempoOverride(Tempo.userSet(90.0));
+		details.setTempoOverride(null);
+		Assert.assertFalse(details.setEstimatedTempo(estimate, "tempo1", before));
+		Assert.assertNull("a stale estimate was written", details.getComputedTempo());
+		Assert.assertEquals("a stale estimate marked the tempo current", "", details.getTempoEstimatorVersion());
+
+		Assert.assertTrue(details.setEstimatedTempo(estimate, "tempo1", details.getTempoCorrectionRevision()));
+		Assert.assertEquals(estimate, details.getComputedTempo());
+		Assert.assertEquals("tempo1", details.getTempoEstimatorVersion());
+	}
+
+	/** Removing a user-none key or tempo clears its estimator version so it is estimated again. */
+	@Test(timeout = 10000)
+	public void removingANoneCorrectionClearsTheVersion() {
+		WaveDetails details = new WaveDetails("none");
+		details.setKeyEstimatorVersion("key1");
+		details.setTempoEstimatorVersion("tempo1");
+		details.setKeyOverrideNone();
+		details.setTempoOverrideNone();
+		Assert.assertTrue(details.isKeyUserSet());
+		Assert.assertTrue(details.isTempoOverrideNone());
+
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+		Assert.assertFalse(details.isKeyUserSet());
+		Assert.assertFalse(details.isTempoOverrideNone());
+		Assert.assertEquals("", details.getKeyEstimatorVersion());
+		Assert.assertEquals("", details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Carrying user fields keeps the job's computed values and takes the stored rank and
+	 * corrections, including explicit none; when the stored and job copies disagree on whether a
+	 * key or tempo is user-set, the stored estimator version wins, otherwise the job's is kept.
+	 */
+	@Test(timeout = 10000)
+	public void copyUserFieldsFromTakesTheStoredCorrections() {
+		WaveDetails stored = new WaveDetails("id");
+		stored.setRank(3.0);
+		stored.setKeyOverride(MusicalKey.userSet(WesternChromaticSystem.INSTANCE, A, WesternScales.minorShape()));
+		stored.setTempoOverrideNone();
+		stored.setInstrumentOverride(InstrumentClassification.userSet("pad"));
+		stored.setKeyEstimatorVersion("");
+		stored.setTempoEstimatorVersion("");
+
+		WaveDetails job = new WaveDetails("id");
+		job.setComputedKey(key(C, 0.8, false));
+		job.setKeyEstimatorVersion("key1");
+		job.setComputedTempo(new Tempo(120.0, 0.9));
+		job.setTempoEstimatorVersion("tempo1");
+		job.setComputedInstrument(new InstrumentClassification("lead", 0.5, "c"));
+
+		job.copyUserFieldsFrom(stored, true);
+
+		Assert.assertEquals(3.0, job.getRank(), 0.0);
+		Assert.assertEquals(stored.getKeyOverride(), job.getKey());
+		Assert.assertEquals(key(C, 0.8, false), job.getComputedKey());
+		Assert.assertTrue(job.isTempoOverrideNone());
+		Assert.assertEquals(120.0, job.getComputedTempo().bpm(), 0.0);
+		Assert.assertEquals("pad", job.getInstrument().label());
+		Assert.assertEquals("lead", job.getComputedInstrument().label());
+		Assert.assertEquals("user-set state differs, so the stored version wins", "", job.getKeyEstimatorVersion());
+		Assert.assertEquals("", job.getTempoEstimatorVersion());
+
+		WaveDetails plain = new WaveDetails("id");
+		WaveDetails estimated = new WaveDetails("id");
+		estimated.setKeyEstimatorVersion("key2");
+		estimated.copyUserFieldsFrom(plain, true);
+		Assert.assertEquals("same user-set state keeps the job's version", "key2", estimated.getKeyEstimatorVersion());
+		Assert.assertFalse(estimated.isKeyUserSet());
+
+		WaveDetails withOverride = new WaveDetails("id");
+		withOverride.setKeyOverride(key(D, null, true));
+		withOverride.setKeyEstimatorVersion("key1");
+		WaveDetails removed = new WaveDetails("id");
+		removed.copyUserFieldsFrom(withOverride, true);
+		withOverride.setKeyOverride(null);
+		removed.copyUserFieldsFrom(withOverride, true);
+		Assert.assertFalse("a removed correction is not resurrected", removed.isKeyUserSet());
+		Assert.assertEquals("", removed.getKeyEstimatorVersion());
+	}
+
 	/** The origin is held exactly as given. */
 	@Test(timeout = 10000)
 	public void originRecordedAsGiven() {
 		WaveDetails details = new WaveDetails("id");
 		SampleOrigin origin = new SampleOrigin("", "Pack é", null);
-		details.setOrigin(origin);
-		Assert.assertTrue(details.hasOrigin());
-		Assert.assertEquals("", details.getOrigin().sourceName());
-		Assert.assertEquals("Pack é", details.getOrigin().packName());
-		Assert.assertNull(details.getOrigin().sourceUrl());
+		details.getOrigins().set(origin);
+		Assert.assertFalse(details.getOrigins().isEmpty());
+		Assert.assertEquals("", details.getOrigins().first().sourceName());
+		Assert.assertEquals("Pack é", details.getOrigins().first().packName());
+		Assert.assertNull(details.getOrigins().first().sourceUrl());
+	}
+
+	/**
+	 * Several origins are held first-recorded first; adding an equal origin changes
+	 * nothing; the first stays {@link SampleOrigins#first()}; clearing clears all.
+	 */
+	@Test(timeout = 10000)
+	public void severalOriginsFirstRecordedFirst() {
+		SampleOrigin first = new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1");
+		SampleOrigin second = new SampleOrigin("store-a.com", "Pack 2", null);
+		SampleOrigin third = new SampleOrigin(null, "Loose", null);
+
+		WaveDetails details = new WaveDetails("id");
+		Assert.assertTrue(details.getOrigins().isEmpty());
+		Assert.assertTrue(details.getOrigins().add(first));
+		Assert.assertTrue(details.getOrigins().add(second));
+		Assert.assertFalse("an equal origin adds nothing",
+				details.getOrigins().add(new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1")));
+		Assert.assertFalse(details.getOrigins().add(second));
+		Assert.assertFalse(details.getOrigins().add(null));
+		Assert.assertTrue(details.getOrigins().add(third));
+
+		Assert.assertEquals(List.of(first, second, third), details.getOrigins().all());
+		Assert.assertEquals(first, details.getOrigins().first());
+		try {
+			details.getOrigins().all().add(third);
+			Assert.fail("the origins list must be unmodifiable");
+		} catch (UnsupportedOperationException expected) {
+			// the list is read-only
+		}
+
+		details.getOrigins().set(null);
+		Assert.assertNull(details.getOrigins().first());
+		Assert.assertTrue(details.getOrigins().isEmpty());
+	}
+
+	/**
+	 * {@link SampleOrigins#contains(SampleOrigin)} matches an origin equal in all three
+	 * components and nothing else, never {@code null}; {@link SampleOrigins#isEmpty()}
+	 * follows every add, replacement and clear.
+	 */
+	@Test(timeout = 10000)
+	public void containsMatchesOnlyEqualOrigins() {
+		SampleOrigin held = new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1");
+		SampleOrigins origins = new WaveDetails("id").getOrigins();
+		Assert.assertTrue(origins.isEmpty());
+		Assert.assertFalse(origins.contains(held));
+		Assert.assertFalse(origins.contains(null));
+
+		Assert.assertTrue(origins.add(held));
+		Assert.assertFalse(origins.isEmpty());
+		Assert.assertTrue("an equal, distinct instance is held",
+				origins.contains(new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1")));
+		Assert.assertFalse("a different link is a different origin",
+				origins.contains(new SampleOrigin("store-a.com", "Pack 1", null)));
+		Assert.assertFalse(origins.contains(new SampleOrigin("store-a.com", "Pack 2", "https://store-a.com/p1")));
+		Assert.assertFalse(origins.contains(null));
+
+		SampleOrigin other = new SampleOrigin(null, "Loose", null);
+		origins.set(other);
+		Assert.assertFalse("replaced origins are no longer held", origins.contains(held));
+		Assert.assertTrue(origins.contains(other));
+
+		origins.set(null);
+		Assert.assertTrue(origins.isEmpty());
+		Assert.assertFalse(origins.contains(other));
+	}
+
+	/**
+	 * Replacing a non-null origin with {@link SampleOrigins#set(SampleOrigin)} drops
+	 * every additional origin, so no stale provenance survives the replacement;
+	 * {@link SampleOrigins#add(SampleOrigin)} still appends afterwards.
+	 */
+	@Test(timeout = 10000)
+	public void setOriginReplacesEveryOrigin() {
+		SampleOrigin a = new SampleOrigin("a", null, null);
+		SampleOrigin b = new SampleOrigin("b", null, null);
+		SampleOrigin c = new SampleOrigin("c", null, null);
+
+		WaveDetails details = new WaveDetails("id");
+		details.getOrigins().add(a);
+		details.getOrigins().add(b);
+		Assert.assertEquals(List.of(a, b), details.getOrigins().all());
+
+		details.getOrigins().set(c);
+		Assert.assertEquals(c, details.getOrigins().first());
+		Assert.assertEquals(List.of(c), details.getOrigins().all());
+
+		Assert.assertTrue(details.getOrigins().add(a));
+		Assert.assertEquals(List.of(c, a), details.getOrigins().all());
 	}
 
 	/**

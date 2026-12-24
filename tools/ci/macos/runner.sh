@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ─── macOS Self-Hosted GitHub Actions Runner ─────────────────────────
+# ─── Self-Hosted GitHub Actions Runner (macOS and Linux hosts) ───────
 #
 # Single script that installs (if needed) and runs a GitHub Actions
 # runner in ephemeral mode. If the runner dies or its registration is
@@ -9,7 +9,7 @@ set -euo pipefail
 # re-registers automatically.
 #
 # Prerequisites:
-#   - macOS (Intel or Apple Silicon)
+#   - macOS (Intel or Apple Silicon), or Linux (x86_64 or aarch64)
 #   - JDK EXPECTED_JDK_MAJOR (default 17, exact major) installed and on PATH
 #   - Maven installed and on PATH
 #   - curl, jq available
@@ -24,6 +24,7 @@ set -euo pipefail
 #   ./runner.sh ~/.runner-2.env ~/r2     # custom env + custom runner dir
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 # ---------- Load configuration ----------
 
 ENV_FILE="${1:-${SCRIPT_DIR}/.env}"
@@ -41,6 +42,29 @@ fi
 
 # shellcheck source=/dev/null
 source "${ENV_FILE}"
+
+# The same wrapper runs the host runners of the Linux fleet (tools/ci/linux),
+# which stages this file; only the runner download and the default name differ.
+# Derived after the env file is sourced, so no setting there can override them.
+UNAME=""
+for candidate in /usr/bin/uname /bin/uname; do
+    if [ -x "${candidate}" ]; then
+        UNAME="${candidate}"
+        break
+    fi
+done
+# uname picks the runner build to download and run, so it is a system one, not
+# whichever RUNNER_PATH holds first (the macOS fleet screens only the job tools).
+HOST_OS=""
+[ -z "${UNAME}" ] || HOST_OS="$("${UNAME}" -s 2>/dev/null || true)"
+case "${HOST_OS}" in
+    Darwin) RUNNER_OS="osx";   HOST_LABEL="macos" ;;
+    Linux)  RUNNER_OS="linux"; HOST_LABEL="linux" ;;
+    *)
+        echo "ERROR: unsupported operating system: ${HOST_OS:-no uname in /usr/bin or /bin}"
+        exit 1
+        ;;
+esac
 
 # Track the origin of each setting. A value that silently falls back to a
 # default is indistinguishable from one that was set — and because the shipped
@@ -118,8 +142,17 @@ fi
 # different major on purpose.
 EXPECTED_JDK_MAJOR="${EXPECTED_JDK_MAJOR:-17}"
 
-JAVA_VERSION_RAW="$(java -version 2>&1 | head -1)"
-JAVA_MAJOR="$(echo "${JAVA_VERSION_RAW}" | sed -n 's/.*"\([0-9][0-9]*\).*/\1/p')"
+# Reads the major from the ` version "..."` line, not the first line, which is the
+# `Picked up _JAVA_OPTIONS:` notice on runners that set that variable.
+java_version_line() {
+    { "$1" -version 2>&1 || true; } | awk '/ version "/ && !found { print; found = 1 }'
+}
+java_major() {
+    java_version_line "$1" | sed -n 's/.* version "\([0-9][0-9]*\).*/\1/p'
+}
+
+JAVA_VERSION_RAW="$(java_version_line java)"
+JAVA_MAJOR="$(java_major java)"
 
 if [ -z "${JAVA_MAJOR}" ] || [ "${JAVA_MAJOR}" != "${EXPECTED_JDK_MAJOR}" ]; then
     echo "ERROR: JDK ${EXPECTED_JDK_MAJOR} required (exact major version). Found: ${JAVA_VERSION_RAW}"
@@ -128,10 +161,21 @@ if [ -z "${JAVA_MAJOR}" ] || [ "${JAVA_MAJOR}" != "${EXPECTED_JDK_MAJOR}" ]; the
     exit 1
 fi
 
+# Maven runs on the JDK JAVA_HOME names, and Homebrew's mvn falls back to the
+# newest Homebrew openjdk when it is unset, so pin it to the JDK checked above.
+JAVA_HOME="${JAVA_HOME:-$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')}"
+JAVA_HOME_MAJOR="$(java_major "${JAVA_HOME}/bin/java")"
+if [ -z "${JAVA_HOME}" ] || [ "${JAVA_HOME_MAJOR}" != "${EXPECTED_JDK_MAJOR}" ]; then
+    echo "ERROR: JAVA_HOME (${JAVA_HOME:-unset}) is not a JDK ${EXPECTED_JDK_MAJOR}; Maven would build with it."
+    echo "  Remove JAVA_HOME from the env file, or point it at a JDK ${EXPECTED_JDK_MAJOR}."
+    exit 1
+fi
+export JAVA_HOME
+
 # ---------- Runner configuration ----------
 
 RUNNER_LABELS_SOURCE="${RUNNER_LABELS:+${ENV_FILE}}"
-RUNNER_NAME="${RUNNER_NAME:-$(hostname)-macos}"
+RUNNER_NAME="${RUNNER_NAME:-$(hostname)-${HOST_LABEL}}"
 RUNNER_GROUP="${RUNNER_GROUP:-Default}"
 
 # Labels decide which jobs this runner may pick up. GitHub schedules a job on a
@@ -141,13 +185,16 @@ RUNNER_GROUP="${RUNNER_GROUP:-Default}"
 # it should ignore, not merely add its own. See "Dedicating a Runner to One Job"
 # in the README.
 #
-# ar-build lets the controller send the bounded `build` job to this macOS CI
+# The OS label follows the host (macos or linux), so a Linux host runner never
+# advertises macos and picks up a job meant for the Mac fleet.
+#
+# ar-build lets the controller send the bounded `build` job to this CI
 # runner when it is idle, so it stays busy between Metal test jobs. (A deploy
 # runner overrides RUNNER_LABELS to self-hosted,macos,ar-deploy and so carries
 # neither ar-ci nor ar-build — builds never land on it.) Runners are ephemeral
 # and re-register on every job, so this committed default is the only durable
 # place for the labels.
-RUNNER_LABELS="${RUNNER_LABELS:-self-hosted,macos,ar-ci,ar-build}"
+RUNNER_LABELS="${RUNNER_LABELS:-self-hosted,${HOST_LABEL},ar-ci,ar-build}"
 RUNNER_WORKDIR="${RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"
 
 # ---------- Resolved configuration ----------
@@ -232,15 +279,15 @@ fi
 if [ ! -f "${RUNNER_DIR}/config.sh" ]; then
     echo "Runner not found at ${RUNNER_DIR}. Installing..."
 
-    ARCH="$(uname -m)"
-    if [ "${ARCH}" = "arm64" ] && ! /usr/bin/pgrep -q oahd; then
+    ARCH="$("${UNAME}" -m)"
+    if [ "${RUNNER_OS}" = "osx" ] && [ "${ARCH}" = "arm64" ] && ! /usr/bin/pgrep -q oahd; then
         echo "Installing Rosetta 2..."
         softwareupdate --install-rosetta --agree-to-license
     fi
 
     case "${ARCH}" in
-        x86_64)  RUNNER_ARCH="x64" ;;
-        arm64)   RUNNER_ARCH="arm64" ;;
+        x86_64)        RUNNER_ARCH="x64" ;;
+        arm64|aarch64) RUNNER_ARCH="arm64" ;;
         *)
             echo "ERROR: Unsupported architecture: ${ARCH}"
             exit 1
@@ -256,7 +303,7 @@ if [ ! -f "${RUNNER_DIR}/config.sh" ]; then
     fi
 
     mkdir -p "${RUNNER_DIR}"
-    RUNNER_TAR="actions-runner-osx-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
+    RUNNER_TAR="actions-runner-${RUNNER_OS}-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
     RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TAR}"
 
     echo "Downloading runner ${RUNNER_VERSION} (${RUNNER_ARCH})..."
@@ -288,13 +335,15 @@ export MAVEN_ARGS="${MAVEN_ARGS:--Daether.connector.http.retryHandler.count=10 -
 # runners/remove-token) for the configured scope. Echoes the token on stdout on
 # success; on failure logs the HTTP status and the API error message to stderr
 # and returns non-zero. This surfaces permission/scope problems instead of
-# failing silently with an empty token.
+# failing silently with an empty token. GITHUB_PAT reaches curl through a
+# config file on stdin, never its arguments, which `ps` shows to every process
+# on the host, the jobs this runner executes included.
 request_runner_token() {
     local endpoint="$1"
     local response http_status body token message
 
-    response=$(curl -sS -w $'\n%{http_code}' -X POST \
-        -H "Authorization: token ${GITHUB_PAT}" \
+    response=$(printf 'header = "Authorization: token %s"\n' "${GITHUB_PAT}" \
+        | curl -sS -w $'\n%{http_code}' --config - -X POST \
         -H "Accept: application/vnd.github+json" \
         "${API_BASE}/actions/${endpoint}" || true)
 
@@ -436,7 +485,7 @@ trap cleanup SIGTERM SIGINT
 
 # ---------- Runner loop ----------
 
-echo "Starting macOS runner loop for ${SCOPE_LABEL}"
+echo "Starting ${HOST_LABEL} runner loop for ${SCOPE_LABEL}"
 echo ""
 
 while ${RUNNING}; do

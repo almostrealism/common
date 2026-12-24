@@ -16,10 +16,15 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.AnalysisKind;
 import org.almostrealism.audio.analysis.KeyEstimator;
+import org.almostrealism.audio.analysis.KeyProfile;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.TagModelVersion;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
@@ -396,6 +401,57 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link WaveDetailsFactory#currentVersion} reports each analysis kind's configured version, and
+	 * {@code null} for every kind that is not configured.
+	 */
+	@Test(timeout = 120000)
+	public void currentVersionPerAnalysisKind() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		for (AnalysisKind kind : AnalysisKind.values()) {
+			Assert.assertNull(kind + " reported a version while unconfigured", factory.currentVersion(kind));
+		}
+
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		Assert.assertEquals(KeyEstimator.VERSION, factory.currentVersion(AnalysisKind.KEY));
+		Assert.assertNull(factory.currentVersion(AnalysisKind.TEMPO));
+
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		Assert.assertEquals(TempoEstimator.VERSION, factory.currentVersion(AnalysisKind.TEMPO));
+		Assert.assertEquals(factory.currentModelIdentifier(), factory.currentVersion(AnalysisKind.FEATURES));
+		Assert.assertEquals(factory.currentTagVersionString(), factory.currentVersion(AnalysisKind.TAGS));
+	}
+
+	/**
+	 * A person saying a sample has no key and no tempo is a user value too: the analysis pass leaves
+	 * both unestimated, so the "none" stays and no estimator version is recorded.
+	 */
+	@Test(timeout = 120000)
+	public void userNoneSuppressesEstimation() {
+		WaveDetails details = triadDetails();
+		details.setKeyOverrideNone();
+		details.setTempoOverrideNone();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertNull("A user-none key was replaced by an estimate", details.getKey());
+		Assert.assertNull("A user-none tempo was replaced by an estimate", details.getTempo());
+		Assert.assertNull("A user-none key was estimated", details.getComputedKey());
+		Assert.assertTrue(details.isKeyOverrideNone());
+		Assert.assertTrue(details.isTempoOverrideNone());
+		Assert.assertEquals("A user-none field was estimated", "", details.getKeyEstimatorVersion());
+		Assert.assertEquals("A user-none field was estimated", "", details.getTempoEstimatorVersion());
+
+		details.setKeyOverride(null);
+		Assert.assertFalse("Removing the correction left the key user-set", details.isKeyUserSet());
+		factory.forExisting(details);
+		Assert.assertEquals("Removing a user-none key did not re-enable estimation",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+	}
+
+	/**
 	 * An attribute whose stored estimator version already matches the current one is not re-estimated:
 	 * a second analysis pass leaves its computed value as it is.
 	 */
@@ -463,6 +519,37 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
 		Assert.assertEquals("A cleared tempo override was not re-estimated",
 				TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * The key estimator's version identifies its profile: the default Krumhansl&ndash;Kessler estimator
+	 * keeps the class-wide {@link KeyEstimator#VERSION}, so libraries already analysed with it are not
+	 * re-estimated, while an estimator built with another profile reports a different version. A
+	 * record estimated under one profile is therefore not current under the other, and switching the
+	 * factory's estimator to the other profile re-estimates its key under the new version.
+	 */
+	@Test(timeout = 120000)
+	public void switchingTheKeyProfileReEstimates() {
+		KeyEstimator standard = new KeyEstimator(SAMPLE_RATE);
+		KeyEstimator temperley = new KeyEstimator(SAMPLE_RATE, KeyProfile.TEMPERLEY);
+		Assert.assertEquals(KeyEstimator.VERSION, standard.getVersion());
+		Assert.assertNotEquals("Two key profiles reported one version", standard.getVersion(), temperley.getVersion());
+
+		WaveDetails details = triadDetails();
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(standard);
+		factory.forExisting(details);
+		Assert.assertEquals(standard.getVersion(), details.getKeyEstimatorVersion());
+		Assert.assertTrue(factory.isComplete(details));
+
+		factory.setKeyEstimator(temperley);
+		Assert.assertFalse("A key estimated under another profile was treated as current",
+				factory.isComplete(details));
+
+		factory.forExisting(details);
+		Assert.assertEquals("Switching the profile did not re-estimate the key",
+				temperley.getVersion(), details.getKeyEstimatorVersion());
+		Assert.assertTrue(factory.isComplete(details));
 	}
 
 	/**

@@ -19,9 +19,12 @@ package io.flowtree.node;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.JsonFieldExtractor;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A peer node's self-reported routing status: the capability {@link Node#getLabels() labels}
@@ -74,14 +77,35 @@ public final class NodeStatusReport {
 	private static final String RESERVED = FIELD_SEPARATOR + VALUE_SEPARATOR
 			+ LABEL_SEPARATOR + LABEL_ASSIGNMENT;
 
+	/** Status-payload key carrying the free and total execution slots, as {@code free/total}. */
+	public static final String SLOTS_KEY = "slots";
+
+	/** Status-payload key carrying the task ids of every job the peer holds. */
+	public static final String JOBS_KEY = "jobs";
+
+	/** Separator between the free and total counts within the slots field. */
+	private static final String SLOT_SEPARATOR = "/";
+
 	/** Whether the peer is executing a job; {@code null} when the peer did not report. */
 	private final Boolean busy;
 
 	/** The peer's labels; {@code null} when the peer did not report, possibly empty otherwise. */
 	private final Map<String, String> labels;
 
+	/** Execution slots not running a job; {@code null} when the peer did not report. */
+	private final Integer freeSlots;
+
+	/** All execution slots of the peer; {@code null} when the peer did not report. */
+	private final Integer totalSlots;
+
 	/**
-	 * Constructs a report.
+	 * Task ids of the jobs the peer holds, queued or running; {@code null} when the peer did not
+	 * report them, possibly empty otherwise.
+	 */
+	private final Set<String> heldJobs;
+
+	/**
+	 * Constructs a report of the busy flag and labels alone; the slots and held jobs are unknown.
 	 *
 	 * @param busy    {@code true}/{@code false} when the busy state is known, or {@code null}
 	 *                when it is unknown.
@@ -89,10 +113,30 @@ public final class NodeStatusReport {
 	 *                is copied defensively and may be empty to mean "known to have no labels".
 	 */
 	public NodeStatusReport(Boolean busy, Map<String, String> labels) {
+		this(busy, labels, null, null, null);
+	}
+
+	/**
+	 * Constructs a full report.
+	 *
+	 * @param busy        the busy flag, or {@code null} when unknown
+	 * @param labels      the reported labels, or {@code null} when unknown
+	 * @param freeSlots   execution slots not running a job, or {@code null} when unknown
+	 * @param totalSlots  all execution slots, or {@code null} when unknown
+	 * @param heldJobs    task ids of every job the peer holds, queued or running, or
+	 *                    {@code null} when unknown; copied defensively
+	 */
+	public NodeStatusReport(Boolean busy, Map<String, String> labels, Integer freeSlots,
+							Integer totalSlots, Collection<String> heldJobs) {
 		this.busy = busy;
 		this.labels = labels == null
 				? null
 				: Collections.unmodifiableMap(new LinkedHashMap<>(labels));
+		this.freeSlots = freeSlots;
+		this.totalSlots = totalSlots;
+		this.heldJobs = heldJobs == null
+				? null
+				: Collections.unmodifiableSet(new LinkedHashSet<>(heldJobs));
 	}
 
 	/**
@@ -118,6 +162,64 @@ public final class NodeStatusReport {
 	 * @return  an unmodifiable label map (possibly empty), or {@code null}.
 	 */
 	public Map<String, String> labels() { return labels; }
+
+	/**
+	 * Returns the number of the peer's execution slots not running a job.
+	 *
+	 * @return  the free slot count, or {@code null} when the peer did not report it.
+	 */
+	public Integer freeSlots() { return freeSlots; }
+
+	/**
+	 * Returns the number of the peer's execution slots.
+	 *
+	 * @return  the total slot count, or {@code null} when the peer did not report it.
+	 */
+	public Integer totalSlots() { return totalSlots; }
+
+	/**
+	 * Returns the task ids of every job the peer holds, queued or running.
+	 *
+	 * @return  an unmodifiable set (possibly empty), or {@code null} when the peer did not report it.
+	 */
+	public Set<String> heldJobs() { return heldJobs; }
+
+	/**
+	 * Returns whether the peer can start a job now: from its free slot count when it reported one,
+	 * otherwise from its busy flag.
+	 *
+	 * @return  {@code true} when a slot is free, {@code false} when none is, {@code null} when
+	 *          the peer reported neither.
+	 */
+	public Boolean hasFreeSlot() {
+		if (freeSlots != null) return freeSlots > 0;
+		return busy == null ? null : !busy;
+	}
+
+	/**
+	 * Returns whether the peer's labels satisfy {@code requiredLabels}, the rule
+	 * {@link Node#satisfies(Map)} applies to a node.
+	 *
+	 * @param requiredLabels  the labels a job requires; {@code null} or empty when any will do
+	 * @return  whether the reported labels satisfy them, or {@code null} when the labels are unknown
+	 */
+	public Boolean canRun(Map<String, String> requiredLabels) {
+		return labels == null ? null : NodeLabelMatcher.satisfies(labels, requiredLabels);
+	}
+
+	/**
+	 * Returns a one-line description of this report for diagnostics, with {@code ?} for every
+	 * field the peer did not report.
+	 *
+	 * @return  e.g. {@code labels={platform=linux} busy=true slots=0/1 jobs=[a1b2]}
+	 */
+	public String describe() {
+		return "labels=" + (labels == null ? "?" : labels)
+				+ " busy=" + (busy == null ? "?" : busy)
+				+ " slots=" + (freeSlots == null || totalSlots == null
+						? "?" : freeSlots + SLOT_SEPARATOR + totalSlots)
+				+ " jobs=" + (heldJobs == null ? "?" : heldJobs);
+	}
 
 	/**
 	 * Encodes this report's busy and label fields for appending to a
@@ -152,7 +254,72 @@ public final class NodeStatusReport {
 			if (out.length() > 0) out.append(FIELD_SEPARATOR);
 			out.append(LABELS_KEY).append(VALUE_SEPARATOR).append(encodedLabels);
 		}
+
+		if (freeSlots != null && totalSlots != null) {
+			if (out.length() > 0) out.append(FIELD_SEPARATOR);
+			out.append(SLOTS_KEY).append(VALUE_SEPARATOR)
+					.append(freeSlots).append(SLOT_SEPARATOR).append(totalSlots);
+		}
+
+		String encodedJobs = encodeJobs(heldJobs);
+		if (encodedJobs != null) {
+			if (out.length() > 0) out.append(FIELD_SEPARATOR);
+			out.append(JOBS_KEY).append(VALUE_SEPARATOR).append(encodedJobs);
+		}
 		return out.toString();
+	}
+
+	/**
+	 * Encodes held task ids separated by {@value #LABEL_SEPARATOR}. As with labels, an id this
+	 * flat format cannot carry (empty, or containing a {@link #RESERVED structural delimiter})
+	 * makes the whole set unknown rather than silently incomplete, since an incomplete set would
+	 * tell the controller the peer had dropped a job it actually holds.
+	 *
+	 * @param jobs  the held task ids; may be {@code null}.
+	 * @return  the encoded ids (the empty string for an empty set), or {@code null} when unknown
+	 *          or not all representable.
+	 */
+	private static String encodeJobs(Set<String> jobs) {
+		if (jobs == null) return null;
+		for (String id : jobs) {
+			if (id == null || id.isEmpty() || !isEncodable(id)) return null;
+		}
+		return String.join(LABEL_SEPARATOR, jobs);
+	}
+
+	/**
+	 * Decodes a jobs field value: a blank value is an empty set, and an empty id anywhere makes
+	 * the field malformed, so it decodes to {@code null} ("unknown").
+	 *
+	 * @param value  the encoded ids.
+	 * @return  the held task ids, or {@code null} when malformed.
+	 */
+	private static Set<String> decodeJobs(String value) {
+		Set<String> jobs = new LinkedHashSet<>();
+		if (value == null || value.isEmpty()) return jobs;
+		for (String id : value.split(LABEL_SEPARATOR, -1)) {
+			if (id.isEmpty()) return null;
+			jobs.add(id);
+		}
+		return jobs;
+	}
+
+	/**
+	 * Decodes a slots field value of the form {@code free/total}.
+	 *
+	 * @param value  the encoded slot counts.
+	 * @return  {@code {free, total}}, or {@code null} when malformed or inconsistent.
+	 */
+	private static int[] decodeSlots(String value) {
+		int sep = value.indexOf(SLOT_SEPARATOR);
+		if (sep <= 0) return null;
+		try {
+			int free = Integer.parseInt(value.substring(0, sep));
+			int total = Integer.parseInt(value.substring(sep + SLOT_SEPARATOR.length()));
+			return free < 0 || total < free ? null : new int[] {free, total};
+		} catch (NumberFormatException e) {
+			return null;
+		}
 	}
 
 	/**
@@ -245,7 +412,9 @@ public final class NodeStatusReport {
 	public static boolean isReportField(String field) {
 		return field != null
 				&& (field.startsWith(BUSY_KEY + VALUE_SEPARATOR)
-						|| field.startsWith(LABELS_KEY + VALUE_SEPARATOR));
+						|| field.startsWith(LABELS_KEY + VALUE_SEPARATOR)
+						|| field.startsWith(SLOTS_KEY + VALUE_SEPARATOR)
+						|| field.startsWith(JOBS_KEY + VALUE_SEPARATOR));
 	}
 
 	/**
@@ -261,6 +430,8 @@ public final class NodeStatusReport {
 
 		Boolean busy = null;
 		Map<String, String> labels = null;
+		int[] slots = null;
+		Set<String> jobs = null;
 		boolean present = false;
 
 		for (String field : payload.split(FIELD_SEPARATOR)) {
@@ -276,10 +447,18 @@ public final class NodeStatusReport {
 			} else if (LABELS_KEY.equals(key)) {
 				labels = decodeLabels(value);
 				present = true;
+			} else if (SLOTS_KEY.equals(key)) {
+				slots = decodeSlots(value);
+				present = true;
+			} else if (JOBS_KEY.equals(key)) {
+				jobs = decodeJobs(value);
+				present = true;
 			}
 		}
 
-		return present ? new NodeStatusReport(busy, labels) : null;
+		if (!present) return null;
+		return slots == null ? new NodeStatusReport(busy, labels, null, null, jobs)
+				: new NodeStatusReport(busy, labels, slots[0], slots[1], jobs);
 	}
 
 	/**
@@ -300,13 +479,15 @@ public final class NodeStatusReport {
 	}
 
 	/**
-	 * Renders this report's own fields — {@code busy} and {@code labels} — as a JSON object.
+	 * Renders this report's own fields — {@code busy}, {@code labels}, {@code freeSlots},
+	 * {@code slots} and {@code heldJobs} — as a JSON object.
 	 * The owning {@link io.flowtree.msg.NodeProxy#toJson() node} adds its {@code address} and
 	 * merges these in, so a report renders only the state it owns and never a field (such as the
 	 * network address) that belongs to the node it describes.
 	 *
-	 * @return  an object with {@code busy} (boolean, or {@code null} when unknown) and
-	 *          {@code labels} (an object, or {@code null} when unknown).
+	 * @return  an object with {@code busy} (boolean), {@code labels} (an object),
+	 *          {@code freeSlots} and {@code slots} (numbers) and {@code heldJobs} (an array of
+	 *          task ids), each {@code null} when unknown.
 	 */
 	public ObjectNode toJson() {
 		ObjectNode json = JsonFieldExtractor.MAPPER.createObjectNode();
@@ -326,6 +507,29 @@ public final class NodeStatusReport {
 			}
 		}
 
+		putCount(json, "freeSlots", freeSlots);
+		putCount(json, "slots", totalSlots);
+		if (heldJobs == null) {
+			json.putNull("heldJobs");
+		} else {
+			heldJobs.forEach(json.putArray("heldJobs")::add);
+		}
+
 		return json;
+	}
+
+	/**
+	 * Puts a count that may be unknown into a JSON object, as JSON {@code null} when unknown.
+	 *
+	 * @param json   the object to write into.
+	 * @param field  the field name.
+	 * @param count  the count, or {@code null} when unknown.
+	 */
+	private static void putCount(ObjectNode json, String field, Integer count) {
+		if (count == null) {
+			json.putNull(field);
+		} else {
+			json.put(field, count.intValue());
+		}
 	}
 }
