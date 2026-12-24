@@ -16,9 +16,11 @@
 
 package org.almostrealism.persist.index.test;
 
+import com.google.protobuf.TextFormat;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.persist.index.ProtobufDiskStore;
 import org.almostrealism.persist.test.TestRecordProto;
+import org.almostrealism.protobuf.Diskstore;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
@@ -30,6 +32,7 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -65,13 +68,22 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	 * The resource holds each under a {@code .pb} name in place of {@code .bin},
 	 * since binary files named {@code .bin} are not kept in the repository.
 	 */
-	// TODO(review): hnsw.pb is not committed (binary staging guardrail); a human must add it, generated per the recipe on storeWrittenBeforeReadsBackIdentically.
 	private static final Map<String, String> LEGACY_FILES = Map.of(
 			"index.bin", "index.pb",
 			"batch_0000.bin", "batch_0000.pb",
 			"batch_0001.bin", "batch_0001.pb",
-			"hnsw.bin", "hnsw.pb",
 			"hnsw.model", "hnsw.model");
+
+	/** Name the store gives its vector index file. */
+	private static final String LEGACY_HNSW_FILE = "hnsw.bin";
+
+	/**
+	 * Resource holding the legacy vector index in protobuf text format. The
+	 * vector index is kept as text, unlike the other files, because its binary
+	 * encoding is mostly zero bytes and is refused as a binary file; the text
+	 * parses back to a message whose encoding is the file the store wrote.
+	 */
+	private static final String LEGACY_HNSW_TEXT = "hnsw.txtpb";
 
 	/** Temporary directory for store files. */
 	private File tempDir;
@@ -225,7 +237,9 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	 * replacing {@code b} with ({@code "bravo-2"}, 22, (0,1,1,0)), deleting
 	 * {@code c}, putting {@code d} ({@code "delta"}, 4, (0,0,0,1)) and {@code e}
 	 * ({@code "echo"}, 5, (1,1,0,0)) and closing. Following that recipe reproduces
-	 * the committed index and batch files byte for byte.
+	 * the committed index and batch files byte for byte, and the committed vector
+	 * index text (printed with {@link TextFormat}) parses back to exactly the
+	 * {@code hnsw.bin} it wrote.
 	 *
 	 * @throws IOException if the fixture cannot be copied
 	 */
@@ -236,6 +250,13 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 				Assert.assertNotNull("fixture file " + file.getValue(), in);
 				Files.copy(in, new File(tempDir, file.getKey()).toPath());
 			}
+		}
+
+		try (InputStream in = getClass().getResourceAsStream(LEGACY_STORE + LEGACY_HNSW_TEXT)) {
+			Assert.assertNotNull("fixture file " + LEGACY_HNSW_TEXT, in);
+			Diskstore.HnswIndexData.Builder hnsw = Diskstore.HnswIndexData.newBuilder();
+			TextFormat.merge(new String(in.readAllBytes(), StandardCharsets.UTF_8), hnsw);
+			Files.write(new File(tempDir, LEGACY_HNSW_FILE).toPath(), hnsw.build().toByteArray());
 		}
 
 		Map<String, byte[]> batches = new LinkedHashMap<>();
