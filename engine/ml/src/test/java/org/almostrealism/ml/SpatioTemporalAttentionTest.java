@@ -130,6 +130,29 @@ public class SpatioTemporalAttentionTest extends TestSuiteBase implements Sequen
 	}
 
 	/**
+	 * The key mask of two batches with 2 heads, 2 queries and 3 keys, from the validities
+	 * {@code [1, 0, 1]} and {@code [0, 1, 1]}: every head and query of a batch receives zero for
+	 * a valid key and the full penalty for an invalid one.
+	 */
+	@Test(timeout = 60000)
+	public void keyMaskBroadcastsValidityPerBatch() {
+		double[] validity = { 1, 0, 1, 0, 1, 1 };
+		PackedCollection mask = keyLogitMask(shape(2, 2, 2, 3),
+				cp(pack(validity).reshape(shape(2, 3)))).evaluate();
+		assertEquals(24, mask.getShape().getTotalSize());
+
+		for (int b = 0; b < 2; b++) {
+			for (int row = 0; row < 4; row++) {
+				for (int k = 0; k < 3; k++) {
+					double expected = validity[b * 3 + k] > 0 ? 0.0 : -MASKED_LOGIT_PENALTY;
+					assertEquals("batch " + b + " row " + row + " key " + k,
+							expected, mask.toDouble((b * 4 + row) * 3 + k), 1e3);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Without a lookback, chunks of one token from chunk zero ask for the token-causal mask, and
 	 * receive the very computation {@link SequenceAttentionFeatures#causalLogitMask} builds.
 	 */
