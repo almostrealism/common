@@ -18,6 +18,7 @@ package org.almostrealism.studio.ml;
 import org.almostrealism.ml.audio.DataCollectionConfig;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -238,13 +239,16 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 	 * same {@link WaveData} instance so its underlying buffer is reused and the
 	 * caller does not need to destroy a separate intermediate allocation. Any audio
 	 * that is not silent is scaled to a peak of 1 with
-	 * {@link WaveData#normalizePeak(double, double)}.
+	 * {@link #scaleToPeak(io.almostrealism.relation.Producer, double, double)}; the
+	 * graph is optimized before it is written back so the peak reduction is isolated
+	 * rather than inlined at every sample.
 	 *
 	 * @param audio the audio to normalize
 	 * @return the same {@code audio} instance, with its buffer rewritten in place
 	 */
 	protected WaveData normalizeAmplitude(WaveData audio) {
-		audio.normalizePeak(0.0, 1.0);
+		PackedCollection data = audio.getData();
+		Process.optimized(scaleToPeak(cp(data), 0.0, 1.0)).get().into(data).evaluate();
 		return audio;
 	}
 

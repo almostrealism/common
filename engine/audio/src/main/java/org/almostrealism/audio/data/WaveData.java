@@ -18,7 +18,6 @@ package org.almostrealism.audio.data;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
@@ -398,22 +397,6 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			double peak = result.toDouble(0);
 			return peak > 0 ? 20 * Math.log10(peak) : Double.NEGATIVE_INFINITY;
 		}
-	}
-
-	/**
-	 * Scales these samples in place so that their peak magnitude across all channels becomes
-	 * {@code target}, if that peak exceeds {@code threshold}, and leaves them unchanged otherwise
-	 * (see {@link #scaleToPeak(Producer, double, double)}). The graph is optimized exactly as
-	 * {@code evaluate()} optimizes it, through {@link Process#optimized(Supplier)}; the explicit
-	 * form is only what gives access to the evaluable, so the result can be written into these
-	 * samples with {@code into}. Callers invoke this at an output or data-collection boundary.
-	 *
-	 * @param threshold the peak magnitude at or below which the samples are left unchanged
-	 * @param target    the peak magnitude of the result when scaling applies
-	 */
-	public void normalizePeak(double threshold, double target) {
-		PackedCollection data = getData();
-		Process.optimized(scaleToPeak(cp(data), threshold, target)).get().into(data).evaluate();
 	}
 
 	/**

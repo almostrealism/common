@@ -477,6 +477,28 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 		}
 	}
 
+	/** For a one-dimensional shape the only axis has nothing to repeat over, so the result is the sequence itself. */
+	@Test(timeout = 30000)
+	public void indicesOfAOneDimensionalShape() {
+		PackedCollection result = indices(shape(7), 0).evaluate();
+		assertEquals(7, result.getMemLength());
+
+		for (int i = 0; i < 7; i++) {
+			assertEquals(i, result.toDouble(i));
+		}
+	}
+
+	/** A negative axis is refused rather than being read as an offset from the last axis. */
+	@Test(timeout = 10000)
+	public void indicesRefusesANegativeAxis() {
+		try {
+			indices(shape(2, 3), -1);
+			Assert.fail("axis -1 must be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage().contains("Axis -1"));
+		}
+	}
+
 	/** An axis outside the shape is refused before any computation is built. */
 	@Test(timeout = 10000)
 	public void indicesRefusesAnAxisOutsideTheShape() {

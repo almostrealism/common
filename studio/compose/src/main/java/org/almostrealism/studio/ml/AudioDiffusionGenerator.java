@@ -23,6 +23,7 @@ import org.almostrealism.ml.audio.DiffusionSampler;
 import org.almostrealism.ml.audio.AutoEncoder;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
@@ -225,7 +226,11 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 	}
 
 	/**
-	 * Generates audio and saves to a WAV file.
+	 * Generates audio, limits its peak and saves it to a WAV file. This is the output
+	 * boundary of the generator, so the peak limiting is evaluated here: audio whose peak
+	 * exceeds 1.0 is scaled to a peak of 0.95 with {@link #scaleToPeak(Producer, double, double)},
+	 * leaving a small amount of headroom, and quieter audio is left unchanged. The result is
+	 * evaluated into a new buffer rather than over the samples it reads.
 	 *
 	 * @param seed Random seed
 	 * @param outputPath Path for the output WAV file
@@ -233,8 +238,11 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 	 */
 	public void generateAndSave(long seed, Path outputPath) throws IOException {
 		WaveData audio = generate(seed);
-		normalizeAudio(audio);
-		audio.save(outputPath.toFile());
+		WaveData limited = new WaveData(
+				scaleToPeak(cp(audio.getData()), 1.0, 0.95).evaluate(), audio.getSampleRate());
+		if (verbose) log("Normalized audio (applied peak limiting if needed)");
+
+		limited.save(outputPath.toFile());
 		log("Saved audio to: " + outputPath);
 	}
 
@@ -265,20 +273,6 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 		}
 
 		return new WaveData(stereoData, SAMPLE_RATE);
-	}
-
-	/**
-	 * Normalizes the given audio in-place so that its peak amplitude does not exceed 1.0,
-	 * leaving a small amount of headroom: audio whose peak exceeds 1.0 is scaled to a
-	 * peak of 0.95 with {@link WaveData#normalizePeak(double, double)}, and quieter
-	 * audio is left unchanged.
-	 *
-	 * @param audio the audio to normalize
-	 */
-	private void normalizeAudio(WaveData audio) {
-		audio.normalizePeak(1.0, 0.95);
-
-		if (verbose) log("Normalized audio (applied peak limiting if needed)");
 	}
 
 	/**

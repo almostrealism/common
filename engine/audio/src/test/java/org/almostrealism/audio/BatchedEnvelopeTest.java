@@ -45,6 +45,32 @@ public class BatchedEnvelopeTest extends TestSuiteBase implements TemporalFeatur
 
 
 	/**
+	 * {@link BatchedEnvelopeCurveFactory#noteIndex()} and {@link BatchedEnvelopeCurveFactory#frameIndex()}
+	 * split every flat sample of the {@code [n * targetLength]} batch into its note row and its frame
+	 * within that row. A target length of 237 is one whose floor-of-quotient split is inexact, so the
+	 * boundary frames of every row are checked along with the rest.
+	 */
+	@Test(timeout = 60000)
+	public void noteAndFrameIndexSplitEveryFlatSample() {
+		int notes = 3;
+		int targetLength = 237;
+		BatchedEnvelopeCurveFactory curves = new BatchedEnvelopeCurveFactory(notes, targetLength, SAMPLE_RATE);
+
+		PackedCollection noteIdx = curves.noteIndex().evaluate();
+		PackedCollection frameIdx = curves.frameIndex().evaluate();
+		Assert.assertEquals(notes * targetLength, noteIdx.getMemLength());
+		Assert.assertEquals(notes * targetLength, frameIdx.getMemLength());
+
+		for (int note = 0; note < notes; note++) {
+			for (int frame = 0; frame < targetLength; frame++) {
+				int flat = note * targetLength + frame;
+				Assert.assertEquals("note of sample " + flat, note, noteIdx.toDouble(flat), 0.0);
+				Assert.assertEquals("frame of sample " + flat, frame, frameIdx.toDouble(flat), 0.0);
+			}
+		}
+	}
+
+	/**
 	 * For each of {@value #N} notes, compares the batched volume-envelope curve to
 	 * the production {@code getVolumeEnv} applied to a unit (all-ones) signal.
 	 */
