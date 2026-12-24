@@ -1157,7 +1157,6 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 
 				Vector po = point.getOrigin();
 				Vector n = new Vector(getNormalAt(v(po)).get().evaluate(), 0);
-				double[] norm = { n.getX(), n.getY(), n.getZ() };
 				double d = n.dotProduct(new Vector(p.getLightDirection().get().evaluate(args), 0));
 				boolean front = point.getOrigin().dotProduct(n) >= 0.0;
 
@@ -1179,15 +1178,12 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 					double[] uv = vol.getSurfaceCoords(subtract(v(po), (Producer) v(rclosest.position)));
 					c = rclosest.getColorAt(uv[0], uv[1], front, true, n); // Base color
 					b = rclosest.getColorAt(uv[0], uv[1], front, false, n);
-					double[] v = rclosest.incidence.getVector(uv[0], uv[1], front);
-					v[0] *= -1;
-					v[1] *= -1;
-					v[2] *= -1;
-
 					double[] vd = point.getDirection().getData();
 
-					if (rclosest.brdf != null)
-						b.multiplyBy(new Vector(vd).dotProduct(new Vector(rclosest.brdf.getSample(v, norm).get().evaluate(), 0)));
+					if (rclosest.brdf != null) {
+						Producer<PackedCollection> in = cp(new Vector(rclosest.incidence.getVector(uv[0], uv[1], front))).minus();
+						b.multiplyBy(new Vector(vd).dotProduct(new Vector(rclosest.brdf.getSample(in, cp(n)).get().evaluate(), 0)));
+					}
 					else
 						b.multiplyBy(new Vector(rclosest.exitance.getVector(uv[0], uv[1], front)).dotProduct(new Vector(vd)));
 				}
@@ -1195,9 +1191,7 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 				// Transmitted or reflected
 
 				if (rclosest.brdf != null && p.getReflectionCount() < 2) {
-					Vector viewer = point.getDirection();
-					double[] v = {viewer.getX(), viewer.getY(), viewer.getZ()};
-					Producer<PackedCollection> s = rclosest.brdf.getSample(v, norm);
+					Producer<PackedCollection> s = rclosest.brdf.getSample(cp(point.getDirection()), cp(n));
 
 					p.addReflection();
 

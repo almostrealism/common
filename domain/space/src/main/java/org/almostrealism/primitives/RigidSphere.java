@@ -49,11 +49,8 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	/** Optional {@link SphericalLight} placed at the sphere surface, or {@code null} if disabled. */
 	private SphericalLight light;
 
-	/**
-	 * The offsets of the particle-group vertices from the centre of a unit sphere, shaped
-	 * {@code (radialSample * radialSample, 3)}.
-	 */
-	private final CollectionProducer unitVertices;
+	/** The number of particle-group vertices along each angular axis of the sphere. */
+	private final int radialSample;
 
 	/**
 	 * Constructs a new Sphere object using (0.0, 0.0, 0.0) for all vector values
@@ -85,7 +82,7 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 		
 		double a = (2.0 / 5.0) * mass * radius * radius;
 		
-		this.unitVertices = unitVertices(radialSample);
+		this.radialSample = radialSample;
 
 		this.state = new State();
 		this.state.init(x, r, v, w, f, t, mass, new TransformMatrix(new double[][] {{a, 0.0, 0.0, 0.0},
@@ -99,19 +96,17 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 * Returns the directions from the centre of a sphere to its particle-group vertices: for
 	 * {@code i} and {@code j} below {@code radialSample}, with {@code theta = 2 pi i / radialSample}
 	 * and {@code phi = 2 pi j / radialSample}, row {@code i * radialSample + j} is
-	 * {@code (cos phi sin theta, sin phi sin theta, cos theta)}. The angles depend only on the
-	 * sample counts, so the computation is built once, when the sphere is built.
+	 * {@code (cos phi sin theta, sin phi sin theta, cos theta)}.
 	 *
-	 * @param radialSample the number of samples along each angular axis
 	 * @return the unit directions, shaped {@code (radialSample * radialSample, 3)}
 	 */
-	private CollectionProducer unitVertices(int radialSample) {
+	protected CollectionProducer unitVertices() {
 		int count = radialSample * radialSample;
-		double angle = 2 * Math.PI / radialSample;
 		CollectionProducer index = integers(0, count).reshape(count, 1);
-		CollectionProducer theta = floor(index.divide(radialSample)).multiply(angle);
-		CollectionProducer phi = index.mod(radialSample).multiply(angle);
-		return concat(1, cos(phi).multiply(sin(theta)), sin(phi).multiply(sin(theta)), cos(theta));
+		CollectionProducer ring = floor(index.divide(radialSample));
+		CollectionProducer theta = ring.multiply(2 * Math.PI / radialSample);
+		CollectionProducer phi = index.subtract(ring.multiply(radialSample)).multiply(2 * Math.PI / radialSample);
+		return vector(cos(phi).multiply(sin(theta)), sin(phi).multiply(sin(theta)), cos(theta));
 	}
 	
 	/**
@@ -188,8 +183,8 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 */
 	@Override
 	public double[][] getParticleVertices() {
-		int count = unitVertices.getShape().length(0);
-		double[] positions = unitVertices.multiply(getRadius())
+		int count = radialSample * radialSample;
+		double[] positions = unitVertices().multiply(getRadius())
 				.add(repeat(count, cp(state.getLocation())).reshape(count, 3))
 				.evaluate().toArray();
 

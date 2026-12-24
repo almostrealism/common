@@ -60,7 +60,7 @@ import org.almostrealism.color.RGB;
  * @see Mesh
  * @see Mesh.VertexData
  */
-public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
+public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, CodeFeatures {
 	/** Packed collection of 3D vertex positions (shape: {@code vertexCount × 3}). */
 	private final PackedCollection vertices;
 

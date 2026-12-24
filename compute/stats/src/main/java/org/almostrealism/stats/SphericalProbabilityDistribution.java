@@ -17,7 +17,6 @@
 package org.almostrealism.stats;
 
 import io.almostrealism.relation.Producer;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 
 /**
@@ -73,16 +72,4 @@ public interface SphericalProbabilityDistribution extends CollectionFeatures {
 	 * @return a producer of the sampled outgoing direction, with the shape of {@code orient}
 	 */
 	Producer<PackedCollection> getSample(Producer<PackedCollection> in, Producer<PackedCollection> orient);
-
-	/**
-	 * Returns the computation of a sample direction for the given incoming direction and surface
-	 * orientation; see {@link #getSample(Producer, Producer)}.
-	 *
-	 * @param in the incoming direction vector (typically normalized)
-	 * @param orient the surface orientation/normal vector (typically normalized)
-	 * @return a producer that generates a sampled outgoing direction
-	 */
-	default Producer<PackedCollection> getSample(double[] in, double[] orient) {
-		return getSample(c(in), c(orient));
-	}
 }

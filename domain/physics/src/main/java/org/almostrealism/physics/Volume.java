@@ -38,17 +38,14 @@ import org.almostrealism.geometry.Curve;
  * computations for callers that decide something about a single photon on the host, such as an
  * absorber that chooses whether to keep it.</p>
  *
- * <p>The host forms compile each query as one kernel ({@code get()} rather than
- * {@code evaluate()}): a query about one point is a few dozen element-wise operations with no
- * reduction that several consumers read, so there is nothing for {@code Process.optimize} to
- * isolate, and the parallelism scores it uses would otherwise split such a small graph into a
- * kernel per operation, each compiled separately. Implementations keep their queries free of
- * reductions for this reason (see {@link VolumeFeatures#nearest}).</p>
+ * <p>The host forms compile each query with {@code get()}: a query is element-wise, with no
+ * reduction that several consumers read, so it needs no isolation and is compiled as one kernel.
+ * Implementations keep their queries free of reductions (see {@link VolumeFeatures#nearest}).</p>
  *
  * <p>An intersection is shaped {@code (2)}: the distance and a flag that is {@code 1} when the
  * line meets the volume ahead of its starting point and {@code 0} when it does not, in which case
- * the distance is zero. No sentinel distance is computed on the device; the host form reports a
- * miss as {@link #MISS}. {@link VolumeFeatures} builds and combines intersections.</p>
+ * the distance is zero, so an intersection never holds a sentinel distance; the host form reports
+ * a miss as {@link #MISS}. {@link VolumeFeatures} builds and combines intersections.</p>
  *
  * @author  Michael Murray
  */

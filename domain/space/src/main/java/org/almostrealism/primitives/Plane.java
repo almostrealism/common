@@ -146,11 +146,25 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	protected CollectionProducer upAxis() { return vector(up[0], up[1], up[2]); }
 
 	/**
-	 * Returns the computation of the across axis, the cross product of the up axis and the normal.
+	 * Returns the computation of the across axis, {@code up} cross {@code normal}.
 	 *
 	 * @return the across axis, shaped {@code (3)}
 	 */
 	protected CollectionProducer acrossAxis() { return crossProduct(upAxis(), normal); }
+
+	/**
+	 * Returns the component of the given point along the given axis. The products of the
+	 * components are summed explicitly rather than reduced, so that a query which reads several
+	 * projections (an intersection tests containment at both faces, a box compares its walls) is
+	 * one kernel instead of one kernel per projection.
+	 *
+	 * @param x    the point, shaped {@code (3)}
+	 * @param axis the axis, shaped {@code (3)}
+	 * @return the component, shaped {@code (1)}
+	 */
+	protected CollectionProducer along(Producer<PackedCollection> x, Producer<PackedCollection> axis) {
+		return x(x).multiply(x(axis)).add(y(x).multiply(y(axis))).add(z(x).multiply(z(axis)));
+	}
 
 	/**
 	 * Returns the signed distance of the given point from the middle of the slab, along the

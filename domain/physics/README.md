@@ -65,21 +65,24 @@ clock.tick();  // Advance simulation
 
 **RigidBody** - a body with a `State` and a collision surface. The state of a body
 is a `(8, 3)` collection (location, rotation, linear and angular momentum, linear and
-angular velocity, force, torque) with its inverse inertia tensor and inverse mass beside it;
+angular velocity, force, torque) with its inverse inertia tensor, mass and restitution beside it;
 the public `Vector` fields of `State` are views of those rows, and setters copy into them.
 A contact between two bodies is a computation (`RigidBody.contact`) built from their surfaces
 (`surfaceDistance`, `surfaceNormal`) when at least one of them is a ball (`getContactRadius`).
 
 **RigidBodySystem** - advances many bodies together. It moves their states into one
-`(N, 8, 3)` bank and compiles two computations once: the explicit Euler integration of every
-body, and the force on every body together with the impulse response to every contact
-(`RigidBodyFeatures`). A step evaluates each into a separate buffer and copies it into the
-bank, so no simulated value is read on the host. The host decides only the structure: which
-bodies take part, which pairs can touch, and the length of each step.
+`(N, 8, 3)` bank and is a `Temporal` whose `tick()` is one step: the explicit Euler integration
+of every body, then the force on every body together with the impulse response to every
+contact (`RigidBodyFeatures`). Each update is assigned to a next-state collection and copied
+back over the bank by a later operation of the step, so no simulated value is read on the host.
+The host decides only the structure: which bodies take part, which pairs can touch, and the
+length of each step. A `SimulationRunner` owns the loop.
 
 ```java
 RigidBodySystem system = new RigidBodySystem(bodies, body -> vector(0.0, -9.8, 0.0));
-system.step(dt);
+system.setTimeStep(dt);
+SimulationRunner runner = new SimulationRunner(system, dt);
+runner.run(steps);
 ```
 
 ### Physical Constants
