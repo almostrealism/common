@@ -76,6 +76,28 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
     public static final String AGENT_REPLY_MARKER = "<!-- flowtree-agent-reply -->";
 
     /**
+     * Creates a thread whose latest comment's {@code authorAssociation} was not
+     * read. Such a thread is never {@link #isAnswered() answered}, whatever its
+     * latest comment says, since only a marked reply from an account in
+     * {@link #TRUSTED_ASSOCIATIONS} answers one.
+     *
+     * @param resolved     whether the thread is resolved
+     * @param commentCount the number of comments in the thread
+     * @param path         the file the root comment is anchored to
+     * @param line         the line the root comment is anchored to
+     * @param url          the root comment's link
+     * @param author       the root comment's author login
+     * @param body         the root comment's body
+     * @param latestUrl    the latest comment's link (the root's when it has no reply)
+     * @param latestBody   the latest comment's body (the root's when it has no reply)
+     */
+    // TODO(review): exists only for a master test's 9-arg call; consider removing once that test passes an association.
+    public ReviewThread(boolean resolved, int commentCount, String path, int line, String url,
+                        String author, String body, String latestUrl, String latestBody) {
+        this(resolved, commentCount, path, line, url, author, body, latestUrl, latestBody, "");
+    }
+
+    /**
      * The GraphQL selection of one {@code reviewThreads} node that
      * {@link #from(JsonNode)} reads: the resolution state, the comment count,
      * the root comment and the latest comment.
