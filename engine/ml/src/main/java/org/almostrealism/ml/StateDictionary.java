@@ -45,6 +45,7 @@ import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -425,6 +426,29 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 				+ weights.size() + " weights"
 				+ (nearest.isEmpty() ? "" : "; the closest names are "
 						+ String.join(", ", nearest.subList(0, Math.min(3, nearest.size())))));
+	}
+
+	/**
+	 * Checks that this dictionary holds a weight of the expected shape under every given key, as a
+	 * model checks a checkpoint against its configuration before it is built, so that an
+	 * incompatible checkpoint is rejected then rather than when the model is run. Entries the
+	 * expectation does not name are ignored.
+	 *
+	 * @param shapes the expected shape of each weight, by key
+	 * @throws IllegalArgumentException if a weight is missing or has another shape
+	 */
+	public void requireShapes(Map<String, TraversalPolicy> shapes) {
+		shapes.forEach((key, expected) -> {
+			PackedCollection weight = weights.get(key);
+			if (weight == null) {
+				throw new IllegalArgumentException("Missing weight " + key);
+			}
+
+			if (!Arrays.equals(expected.extent(), weight.getShape().extent())) {
+				throw new IllegalArgumentException("Weight " + key + " has shape " + weight.getShape() +
+						", not " + expected);
+			}
+		});
 	}
 
 	/**

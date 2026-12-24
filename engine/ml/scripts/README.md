@@ -120,6 +120,23 @@ python extract_stable_audio_autoencoder.py /path/to/model.ckpt /path/to/output_d
 - `reference/decoder_output.bin` - Decoder output
 - `reference/decoder_after_*.bin` - Decoder layer intermediates
 
+### dump_mdlm_reference.py
+
+Writes the reference outputs of the released masked diffusion language model
+(`kuleshov-group/mdlm-owt`) that `MaskedDiffusionParityTest` compares against: the
+logits of a partly masked sequence, the SUBS log-probabilities, one ancestral
+unmasking step with the uniform values it consumed, and the noise removal. It runs
+the checkpoint's own model code; by default on the CPU in single precision, with
+PyTorch equivalents of the two `flash_attn` functions that code imports.
+
+```bash
+python dump_mdlm_reference.py --model-dir /data/mdlm-owt --tokenizer /data/gpt2 --length 128
+```
+
+The output (about 80 MB) goes to the git-ignored
+`../target/test-classes/mdlm-references`. See
+`src/main/java/org/almostrealism/ml/mdlm/README.md` for the whole procedure.
+
 ### generate_block1_from_pb.py
 
 Generates Block 1 sub-component reference outputs using extracted .pb weights.

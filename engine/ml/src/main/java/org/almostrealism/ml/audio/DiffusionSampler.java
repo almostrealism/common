@@ -71,9 +71,6 @@ public class DiffusionSampler implements ConsoleFeatures {
 	/** Shape of the latent tensor that is iteratively denoised. */
 	private final TraversalPolicy latentShape;
 
-	/** Total number of elements in the latent tensor; cached for noise generation. */
-	private final int latentSize;
-
 	/** Number of inference steps to actually run (may be less than {@link #numSteps}). */
 	private int numInferenceSteps;
 
@@ -106,7 +103,6 @@ public class DiffusionSampler implements ConsoleFeatures {
 		this.strategy = strategy;
 		this.numSteps = numSteps;
 		this.latentShape = latentShape;
-		this.latentSize = latentShape.getTotalSize();
 		this.numInferenceSteps = numSteps;
 	}
 
@@ -193,6 +189,41 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
+	 * Samples starting from a given latent at the top of the schedule rather than from fresh noise:
+	 * the whole schedule runs, exactly as {@link #sample(long, PackedCollection, PackedCollection)}
+	 * runs it, over {@code start} in place of the strategy's initial noise. This is how a sample is
+	 * conditioned on known parts of the result, such as the prompt tokens of a sequence whose other
+	 * positions are masked.
+	 *
+	 * @param start The latent to start from, which is copied and not modified
+	 * @param seed Random seed
+	 * @param crossAttnCond Cross-attention conditioning (e.g., text embeddings)
+	 * @param globalCond Global conditioning (e.g., timing, style)
+	 * @return Generated latent
+	 * @throws IllegalArgumentException if {@code start} does not have the latent shape
+	 */
+	public PackedCollection sample(PackedCollection start, long seed, PackedCollection crossAttnCond,
+								   PackedCollection globalCond) {
+		requireLatentShape(start, "Start latent");
+		return runSamplingLoop(start.clone(), 0, new Random(seed), crossAttnCond, globalCond);
+	}
+
+	/**
+	 * Rejects a latent of any shape other than {@link #latentShape} rather than silently reshaping
+	 * it: a mismatch means the caller produced the wrong tensor and must be corrected at the source.
+	 *
+	 * @param latent the latent supplied by the caller
+	 * @param name   what the latent is, for the message
+	 * @throws IllegalArgumentException if the shapes differ
+	 */
+	private void requireLatentShape(PackedCollection latent, String name) {
+		if (!latent.getShape().equalsIgnoreAxis(latentShape)) {
+			throw new IllegalArgumentException(name + " shape " + latent.getShape() +
+					" does not match the expected latent shape " + latentShape);
+		}
+	}
+
+	/**
 	 * Samples starting from an existing latent (img2img style).
 	 *
 	 * @param startLatent The starting latent
@@ -209,14 +240,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 			throw new IllegalArgumentException("Strength must be between 0.0 and 1.0");
 		}
 
-		// The sampler operates in latentShape (the model's latent input shape). Reject
-		// a start latent of any other shape rather than silently reshaping it: a
-		// mismatch means the caller produced the wrong tensor and must be corrected at
-		// the source.
-		if (!startLatent.getShape().equalsIgnoreAxis(latentShape)) {
-			throw new IllegalArgumentException("Start latent shape " + startLatent.getShape() +
-					" does not match the expected latent shape " + latentShape);
-		}
+		requireLatentShape(startLatent, "Start latent");
 
 		// Special case: strength = 0.0 means no diffusion
 		if (strength == 0.0) {
@@ -398,20 +422,22 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Samples Gaussian noise. This is inherently CPU-bound due to random number generation.
+	 * Samples the noise of one step, in the form the strategy's step consumes. This is inherently
+	 * CPU-bound due to random number generation.
 	 */
 	private PackedCollection sampleNoise(int[] shape, Random random) {
-		return new PackedCollection(shape).randnFill(random);
+		return strategy.sampleNoise(shape, random);
 	}
 
 	/**
-	 * Advances the random state to simulate having run earlier steps.
-	 * This ensures reproducibility when starting from a non-zero step.
+	 * Advances the random state to simulate having run earlier steps, by drawing and discarding the
+	 * noise each of them would have drawn, so that it matches whatever form of noise the strategy
+	 * samples. This ensures reproducibility when starting from a non-zero step.
 	 */
 	private void advanceRandomState(Random random, int startStep) {
-		// Each step uses latentSize random values for noise
-		for (int i = 0; i < startStep * latentSize; i++) {
-			random.nextGaussian();
+		int[] shapeArray = latentShape.extent();
+		for (int i = 0; i < startStep; i++) {
+			sampleNoise(shapeArray, random).destroy();
 		}
 	}
 
