@@ -315,11 +315,10 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		args.put("key_mask", everyPositionValid(batchSize, contextSeqLen));
 		args.put("lambda", lambda);
 
-		// TODO(review): reuse SequenceAttentionFeatures.queryKeyNormalization(qNormWeight, normType) instead of this copy
-		String normalization = normType == NormalizationType.RMS ? "_qk_rmsnorm" : "_qk_layernorm";
 		PdslLoader loader = new PdslLoader();
 		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
-				"differential_cross_attention" + normalization, queryShape, args);
+				"differential_cross_attention" + queryKeyNormalization(qNormWeight, normType),
+				queryShape, args);
 	}
 
 	/**
