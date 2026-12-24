@@ -123,4 +123,32 @@ public class VolumeComputationTest extends TestSuiteBase {
 		assertEquals(1.0, corner.toDouble(1), TOLERANCE);
 		assertEquals(0.0, corner.toDouble(2), TOLERANCE);
 	}
+
+	/**
+	 * The slab of a plane is bounded only along the normal, while its containment is also bounded
+	 * along the surface: for a plane 4 wide, 2 high and 0.1 thick, a point 10 along the across
+	 * axis is in the slab but not contained, a point 0.05 along the normal is in both, and
+	 * a point beyond the thickness is in neither.
+	 */
+	@Test(timeout = 60000)
+	public void slabIgnoresExtentAlongTheSurface() {
+		Plane plane = new Plane();
+		plane.setWidth(4.0);
+		plane.setHeight(2.0);
+		plane.setThickness(0.1);
+		plane.setOrientation(vector(0.0, 1.0, 0.0));
+		plane.setSurfaceNormal(vector(0.0, 0.0, 1.0));
+
+		CollectionProducer far = vector(10.0, 0.0, 0.0);
+		assertEquals(1.0, plane.slab(far).evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, plane.containment(far).evaluate().toDouble(0), 0.0);
+
+		CollectionProducer edge = vector(0.0, 0.0, 0.05);
+		assertEquals(1.0, plane.slab(edge).evaluate().toDouble(0), 0.0);
+		assertEquals(1.0, plane.containment(edge).evaluate().toDouble(0), 0.0);
+
+		CollectionProducer beyond = vector(0.0, 0.0, 0.5);
+		assertEquals(0.0, plane.slab(beyond).evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, plane.containment(beyond).evaluate().toDouble(0), 0.0);
+	}
 }

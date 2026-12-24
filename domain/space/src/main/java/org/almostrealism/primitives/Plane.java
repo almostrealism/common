@@ -190,10 +190,9 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 		CollectionProducer a = elevation(p);
 		CollectionProducer b = elevation(d);
 		CollectionProducer crosses = greaterThan(abs(b), c(0.0), c(1.0), c(0.0));
-		CollectionProducer rate = b.add(crosses.multiply(-1.0).add(1.0));
 
 		return new CollectionProducer[] {
-				face(p, d, a, rate, crosses, 1.0), face(p, d, a, rate, crosses, -1.0)
+				face(p, d, a, b, crosses, 1.0), face(p, d, a, b, crosses, -1.0)
 		};
 	}
 
@@ -202,20 +201,24 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * within the active region. The region is tested at the hit moved half way back towards the
 	 * middle of the slab, so that the test does not depend on rounding at the face itself.
 	 *
+	 * <p>The distance is {@code (side * thick - a) / b}, selected only where the direction
+	 * crosses the slab; where it is parallel the quotient is computed and discarded, the distance
+	 * is zero and the hit flag is zero.</p>
+	 *
 	 * @param p       the starting point
 	 * @param d       the direction
 	 * @param a       the elevation of the starting point along the normal
-	 * @param rate    the rate of change of the elevation along the direction, replaced by one where
-	 *                the direction is parallel to the slab so that the distance stays finite
+	 * @param b       the rate of change of the elevation along the direction
 	 * @param crosses {@code 1} where the direction is not parallel to the slab
 	 * @param side    {@code 1} for the face on the side the normal points to, {@code -1} for the
 	 *                other
 	 * @return the hit, shaped {@code (2)}
 	 */
 	private CollectionProducer face(Producer<PackedCollection> p, Producer<PackedCollection> d,
-									CollectionProducer a, CollectionProducer rate,
+									CollectionProducer a, CollectionProducer b,
 									CollectionProducer crosses, double side) {
-		CollectionProducer t = a.multiply(-1.0).add(side * this.thick).divide(rate);
+		CollectionProducer t = greaterThan(abs(b), c(0.0),
+				a.multiply(-1.0).add(side * this.thick).divide(b), c(0.0));
 		CollectionProducer probe = c(p).add(c(d).multiply(t))
 				.subtract(c(normal).multiply(side * this.thick / 2.0));
 		CollectionProducer hit = greaterThan(t, c(0.0), c(1.0), c(0.0), true)

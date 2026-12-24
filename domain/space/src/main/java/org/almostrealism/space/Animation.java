@@ -344,7 +344,8 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	public void setLogEachFrame(boolean log) { this.logState = log; }
 
 	/**
-	 * Sets a listener that is notified at each rendered frame during the animation.
+	 * Sets a listener that is ticked once per rendered frame during the animation, before the
+	 * first step of the frame (every step with a velocity time step).
 	 *
 	 * @param l the temporal listener to notify
 	 */
@@ -355,6 +356,8 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * with nothing to step when there are none, and a {@link SimulationRunner} owns the loop over
 	 * its steps. The host work of the animation is a boundary listener of that runner: before each
 	 * step it {@link #completeIteration completes} the iteration before it and sets the time step.
+	 * The tick of the {@link #setListener(Temporal) listener} is an input of the runner, chained
+	 * with the steps, so it is dispatched before the first step of every frame.
 	 */
 	@Override
 	public void run() {
@@ -387,6 +390,10 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 				awaitFrame((int) step);
 				if (system != null) system.setTimeStep(this.dt);
 			});
+
+			if (this.listener != null) {
+				runner.addInput(this.vdt > 0.0 ? 1 : perFrame, this.listener.tick());
+			}
 
 			runner.run(this.itr);
 			if (this.itr > 0) completeIteration(this.itr - 1, perFrame, name, speed);
@@ -455,15 +462,13 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	}
 
 	/**
-	 * Writes a frame: notifies the listener, stores the simulation state, and writes the image when
+	 * Writes a frame: stores the simulation state, and writes the image when
 	 * {@link #setRenderEachFrame(boolean) rendering} is enabled.
 	 *
 	 * @param i        the index of the iteration that ended the frame
 	 * @param instance the simulation instance identifier
 	 */
 	private void writeFrame(int i, String instance) {
-		if (this.listener != null) this.listener.tick().get().run();
-
 		try {
 			long time = System.currentTimeMillis();
 			Properties p = this.generateProperties();

@@ -18,6 +18,7 @@ package org.almostrealism.space.test;
 
 import org.almostrealism.algebra.Gradient;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.physics.RigidBody;
@@ -206,6 +207,31 @@ public class AnimationTest extends TestSuiteBase {
 		assertVector(1.5, 0.0, 0.0, slow.getState().getLocation());
 		Assert.assertEquals(0.75, anim.getTime(), 1e-6);
 		Assert.assertEquals(0.5, anim.getTickDuration(), 1e-6);
+	}
+
+	/**
+	 * The listener is ticked once per frame, on the device chain of the run: four steps of
+	 * {@code 0.5} at one frame per second are two frames, so a listener whose tick adds one to a
+	 * counter leaves it at two. With a velocity time step a frame is written every step, so the
+	 * listener is ticked four times.
+	 */
+	@Test(timeout = 120000)
+	public void listenerTicksOncePerFrame() throws IOException {
+		try (PackedCollection frames = new PackedCollection(1);
+			 PackedCollection steps = new PackedCollection(1)) {
+			TickAnimation anim = tickAnimation(0.5, 4);
+			anim.add(rigidSphere(1.0));
+			anim.setListener(() -> a(cp(frames), cp(frames).add(1.0)));
+			anim.run();
+			Assert.assertEquals(2.0, frames.toDouble(0), 0.0);
+
+			TickAnimation variable = tickAnimation(0.5, 4);
+			variable.setVDT(1.0);
+			variable.add(rigidSphere(1.0));
+			variable.setListener(() -> a(cp(steps), cp(steps).add(1.0)));
+			variable.run();
+			Assert.assertEquals(4.0, steps.toDouble(0), 0.0);
+		}
 	}
 
 	/**

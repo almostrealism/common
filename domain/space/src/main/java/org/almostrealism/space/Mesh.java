@@ -271,17 +271,25 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	/**
 	 * Constructs a new {@link Mesh} whose vertices are the rows of a position tensor.
 	 *
-	 * <p>Each row of {@code points} is copied into a {@link Vertex}, so the mesh does not
-	 * retain {@code points}: later changes to it do not move the mesh, and the caller may
-	 * release it once the mesh is constructed.</p>
+	 * <p>The rows of {@code points} are copied, in one copy, into the positions of the mesh, so
+	 * the mesh does not retain {@code points}: later changes to it do not move the mesh, and the
+	 * caller may release it once the mesh is constructed.</p>
 	 *
 	 * @param points    the vertex positions, shaped {@code (N, 3)}
 	 * @param triangles the node indices of each triangle, three per triangle, into the rows
 	 *                  of {@code points}
 	 */
 	public Mesh(PackedCollection points, int[][] triangles) {
-		this(IntStream.range(0, points.getShape().length(0))
-				.mapToObj(i -> Vector.view(points, i)).toArray(Vector[]::new), triangles);
+		this();
+
+		int count = points.getShape().length(0);
+
+		if (count > 0) {
+			int first = appendVertices(count);
+			vertexBank.setFrom(first * 3, points, 0, count * 3);
+		}
+
+		for (int[] t : triangles) this.addTriangle(t[0], t[1], t[2]);
 	}
 
 	/**
@@ -315,21 +323,23 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
   	 * @return  The unique index of the point to be used when adding triangles.
   	 */
   	public int addVector(Vector p) {
-  		Vertex v = appendVertex();
-  		v.setFrom(0, p, 0, 3);
-  		return this.points.size() - 1;
+  		int index = appendVertices(1);
+  		vertexBank.setFrom(index * 3, p, 0, 3);
+  		return index;
   	}
 
 	/**
-	 * Adds a vertex at the origin as a view of the next row of {@link #vertexBank}, first
-	 * moving the bank to a larger collection if it is full. The existing vertices are
-	 * re-pointed to the larger collection before the one it replaces is destroyed.
+	 * Adds the given number of vertices as views of the next rows of {@link #vertexBank}, first
+	 * moving the bank to a larger collection if it does not have room for them. The existing
+	 * vertices are re-pointed to the larger collection before the one it replaces is destroyed.
+	 * The positions of the added vertices are for the caller to copy into those rows.
 	 *
-	 * @return the added vertex
+	 * @param count the number of vertices to add
+	 * @return the index of the first added vertex
 	 */
-	private Vertex appendVertex() {
+	private int appendVertices(int count) {
 		int index = this.points.size();
-		PackedCollection bank = withRoom(vertexBank, index);
+		PackedCollection bank = withRoom(vertexBank, index, count);
 
 		if (bank != vertexBank) {
 			for (int i = 0; i < index; i++) {
@@ -341,9 +351,11 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 			if (replaced != null) replaced.destroy();
 		}
 
-		Vertex v = new Vertex(vertexBank, index * 3);
-		this.points.add(v);
-		return v;
+		for (int i = index; i < index + count; i++) {
+			this.points.add(new Vertex(vertexBank, i * 3));
+		}
+
+		return index;
 	}
 
 	/**
@@ -355,7 +367,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @param p3 the index of the third vertex
 	 */
 	private void appendTriangle(int p1, int p2, int p3) {
-		PackedCollection bank = withRoom(triangleBank, triangleCount);
+		PackedCollection bank = withRoom(triangleBank, triangleCount, 1);
 
 		if (bank != triangleBank) {
 			PackedCollection replaced = triangleBank;
@@ -367,20 +379,22 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	}
 
 	/**
-	 * Returns a collection of rows of three values with room for a row after the first
-	 * {@code used} rows: {@code bank} itself if it has that room, or otherwise a larger
+	 * Returns a collection of rows of three values with room for {@code count} rows after the
+	 * first {@code used} rows: {@code bank} itself if it has that room, or otherwise a larger
 	 * collection holding a copy of those rows.
 	 *
-	 * @param bank the current collection, or null if there is none yet
-	 * @param used the number of rows of {@code bank} in use
-	 * @return a collection with at least {@code used + 1} rows whose first {@code used} rows
-	 *         are those of {@code bank}
+	 * @param bank  the current collection, or null if there is none yet
+	 * @param used  the number of rows of {@code bank} in use
+	 * @param count the number of rows to make room for
+	 * @return a collection with at least {@code used + count} rows whose first {@code used}
+	 *         rows are those of {@code bank}
 	 */
-	private PackedCollection withRoom(PackedCollection bank, int used) {
+	private PackedCollection withRoom(PackedCollection bank, int used, int count) {
 		int capacity = bank == null ? 0 : bank.getShape().length(0);
-		if (used < capacity) return bank;
+		if (used + count <= capacity) return bank;
 
-		PackedCollection larger = new PackedCollection(shape(Math.max(MIN_BANK_CAPACITY, 2 * capacity), 3));
+		int rows = Math.max(MIN_BANK_CAPACITY, Math.max(2 * capacity, used + count));
+		PackedCollection larger = new PackedCollection(shape(rows, 3));
 		if (used > 0) larger.setFrom(0, bank, 0, used * 3);
 		return larger;
 	}
