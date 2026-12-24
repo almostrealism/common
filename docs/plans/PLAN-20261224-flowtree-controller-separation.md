@@ -117,7 +117,11 @@ Method:
 
 `ar-flowtree-runtime`'s `pom.xml` depends on `ar-flowtreeapi`, `ar-flowtree-base`,
 `ar-flowtree-agents`, `ar-flowtree-python`, `ar-graphpersist` and `ar-utils-http`, plus
-third-party libraries. The libraries only controller code uses are:
+third-party libraries. Its only use of `ar-utils-http` is the `org.almostrealism.auth.Login`
+interface (`Server` and `aws/CognitoLogin`). That module also contains
+`org.almostrealism.event.DefaultHttpEventDelivery`, a `java.net.http` client, which no
+FlowTree class uses today but which is on the runtime's class path; B3 item 2 bans it.
+The libraries only controller code uses are:
 - `slack-api-client` and `bolt-socket-mode`, imported by `controller/FlowTreeController.java:20`,
   `controller/WorkspaceConnection.java:19` and `slack/SlackNotifier.java:19`. The Gson
   enforcer exception in `flowtree/runtime/pom.xml` exists only for them.
@@ -243,7 +247,7 @@ to that Server as a peer.
 | # | Where | What it does | Introduced | With no controller |
 |---|---|---|---|---|
 | **P1** | `node/NodeGroupServerRegistry.java:160-167` reads `FLOWTREE_ROOT_HOST` / `FLOWTREE_ROOT_PORT` and opens a persistent, reconnecting peer connection to that host. `node/NodeGroupNodeConfig.java:303-327` defines `flowtree.offline` to suppress it, documented as protecting tests from "the live controller". `NodeGroupServerRegistry.java:151` says "production controller". | A generic "root peer". The fleet sets it to the controller's Server port, so in the fleet every worker's only peer is the controller's Server. | The variable is older than the controller: it is present in the migration of FlowTree into this repository (2025-12-30). The controller arrived on 2026-02-16 (pull request #135). `flowtree.offline` arrived on 2026-04-19 (#197). | **Unaffected.** A4 scenarios 1-3 ran with the variable unset. Note: a Server constructed in a process whose environment sets the variable connects to that host whether or not the program intended it. Seen from a test or an embedding application, that is an **ambient configuration hazard**, not a dependency. |
-| **P2** | `node/WorkerProcessNode.java:94-99` `FORWARDED_ENV` forwards `FLOWTREE_ROOT_HOST/PORT` (javadoc `:85-91`: "The controller's address resolves the job's workstream and tool URLs"), `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `GIT_USER_*`, `OPENCODE_*` and `AR_CONSULTANT_LLAMACPP_URL` into every worker process. `DockerNode.java:46` requires "the controller's address must be reachable" from the container. | Coding-agent and controller knowledge hard-coded into a platform Node kind. | #1138 (2026-11-28, `DockerNode`); extended by #1237 (2026-12-17, `WorkerProcessNode`/`AccountNode`). | **Unaffected:** each variable is forwarded only when set. I ran `AccountNodeTest` and `DockerNodeTest`, which use stub launchers: 130 of 131 tests passed in the run below. The failure is `DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`. It asserts no read-only mounts, and the session environment sets `SSH_KEY_DIR`, which `DockerNode` mounts. The test is sensitive to the host environment; this has nothing to do with the controller. It is recorded here and not fixed, because FlowTree is halted. |
+| **P2** | `node/WorkerProcessNode.java:94-99` `FORWARDED_ENV` forwards `FLOWTREE_ROOT_HOST/PORT` (javadoc `:86-93`: "The controller's address resolves the job's workstream and tool URLs"), `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `GIT_USER_*`, `OPENCODE_*` and `AR_CONSULTANT_LLAMACPP_URL` into every worker process. `DockerNode.java:46` requires "the controller's address must be reachable" from the container. | Coding-agent and controller knowledge hard-coded into a platform Node kind. | #1138 (2026-11-28, `DockerNode`); extended by #1237 (2026-12-17, `WorkerProcessNode`/`AccountNode`). | **Unaffected:** each variable is forwarded only when set. I ran `AccountNodeTest` and `DockerNodeTest`, which use stub launchers: 130 of 131 tests passed in the run below. The failure is `DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`. It asserts no read-only mounts, and the session environment sets `SSH_KEY_DIR`, which `DockerNode` mounts. The test is sensitive to the host environment; this has nothing to do with the controller. It is recorded here and not fixed, because FlowTree is halted. |
 | **P3** | `node/WorkerProcessNode.java:20-21`, `node/DockerNode.java:20,165,186` → `jobs.CodingAgentJobWorker`, `jobs.ContainerWorkerResult` | The platform's worker-process protocol lives in the coding-agent job package, which transitively references `GitManagedJob` and `CodingAgentJobOutput`. | #1138 (2026-11-28) | **Unaffected** at run time; it is a compile-time coupling of platform to job code, which blocks the module split. |
 | **P4** | `node/NodeStatusReport.java` (javadoc `:29-38`: "so the controller can tell a submitter… renders it from `GET /api/agents`"). Built in `Server.java:1020-1031` (`getStatusMessage`: busy flag, labels, free/total slots, **task ids of every held job**). Parsed in `node/NodeGroupMessageHandler.java:249-285` into `NodeProxy.setStatus`. Stored at `msg/NodeProxy.java:351,970-989`; rendered by `describeStatus` `:998` and `toJson` `:1017`, whose callers are `JobCustody` and `api/AgentsQueryHandler.java:84`. | The platform's peer-status payload carries fields that only controller code reads; no platform routing code reads `getStatus()`, `canRun`, `hasFreeSlot` or `heldJobs`. | busy/labels: #1081 (2026-11-27). Slots and held ids: #1451 (2026-12-22). | **Unaffected.** The status is sent to every peer, not to a controller, and a receiver that ignores it loses nothing. **Separate platform defect:** the only sender is `msg/NodeProxy.java:1194-1225`. It fires after every 40 received messages, and only when `Client.getCurrentClient()` is non-null (`:1207-1209`). A headless Server (`ServerLauncher`, the fleet's host Servers, the controller's embedded Server) never sets a `Client`. In A4 scenario 1, after about 60 seconds every peer status on every Server still read `labels=? busy=? slots=? jobs=? (never reported)`, `activity=0.0`. The run shows only the symptom over that window; that the `Client` check is the cause is established by reading. |
 | **P5** | `node/JobCustody.java` (whole class; `Place.CONTROLLER_QUEUE` `:66-67`; "still queued on the controller" `:136-137`, `:175-176`). Supported by `node/RelayHandOffs.java` (written by the relay at `node/Node.java:1020`, held at `node/NodeGroup.java:134`, exposed `:1093`), `Node.hasJob` `node/Node.java:1119`, `NodeGroup.holdsJob` `:1047`, `appendHeldTaskIds` (`Node.java:1135`, `NodeGroup.java:1064`), `NodeGroup.getFreeSlotCount` `:1080`. | The controller's lost-job custody logic, placed in the platform package. Its only main callers are `controller/LostJobRecovery.java` and `controller/CompletionListenerFanoutWiring.java:108`. `hasJob`/`holdsJob` have no main callers at all. | `hasJob`: #846 (2026-11-06). `JobCustody`, `RelayHandOffs`, held ids, slots: #1451 (2026-12-22). | **Unaffected** (A4): the relay records hand-offs whether or not anyone reads them. The ledger is bounded at 4096 entries (`RelayHandOffs.DEFAULT_CAPACITY`). |
@@ -532,7 +536,7 @@ controller's, solved by the claim inside `CodingAgentJob` (A5).
 |---|---|---|---|
 | `ar-flowtree-runtime` (platform) | `flowtree/runtime` | `io.flowtree` (`Server*`), `msg`, `node` (minus `JobCustody`), `fs`, `behavior`, `scheduler`, `www`, `aws`, the platform worker-process protocol (today's `CodingAgentJobWorker`/`ContainerWorkerResult`, generalised, moved to `io.flowtree.node`), and `cli`/`ui`/`test` client tools over the platform, once their job imports are resolved (B1 step 3) | `ar-flowtreeapi`, `ar-flowtree-base`, `ar-graphpersist`, `ar-utils-http`, third-party (no Slack SDK, no YAML) |
 | `ar-flowtree-agents` (jobs) | `flowtree/agents` (existing) | What it holds today (`AgentRunner` and related classes), plus `io.flowtree.jobs` (coding-agent jobs, enforcement rules, codecs, events), `io.flowtree.git`, the job-visible records now in `github`/`workstream` (`PullRequest`, `ReviewThread`, the mailbox message record), `CodingAgentClient`, `Manager`, `airflow`. `ar-flowtree-python` stays a separate job module. | `ar-flowtree-runtime`, `ar-flowtree-base`, `ar-flowtreeapi` |
-| **`ar-flowtree-controller` (new)** | `flowtree/controller` | `io.flowtree.controller`, `api`, `slack`, `workstream`, `channel`, `submission`, `tracker`, `github`, `JobCustody`, and the 7 controller classes now in `io.flowtree.jobs`. Also the controller's deploy assets (`flowtree/runtime/controller/` Dockerfile, compose and `grafana/`, `flowtree/runtime/bin/start-controller.sh`). | `ar-flowtree-runtime`, `ar-flowtree-agents` (it builds coding-agent job factories), Slack SDK, `jackson-dataformat-yaml` |
+| **`ar-flowtree-controller` (new)** | `flowtree/controller` | `io.flowtree.controller`, `api`, `slack`, `workstream`, `channel`, `submission`, `tracker`, `github`, `JobCustody`, and the 7 controller classes now in `io.flowtree.jobs`. Also the controller's deploy assets (`flowtree/runtime/controller/` Dockerfile, compose and `grafana/`, `flowtree/runtime/bin/start-controller.sh`), in step 2 or later (B5 question 13). | `ar-flowtree-runtime`, `ar-flowtree-agents` (it builds coding-agent job factories), Slack SDK, `jackson-dataformat-yaml` |
 
 Dependency direction afterwards: `runtime ← agents ← controller`, with `runtime ← controller`
 directly as well. The runtime depends on neither. A deployment with no controller (an
@@ -582,7 +586,12 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
      `CodingAgentJobOutput` parse is dropped or moved to the job side. The platform then
      has no job edges.
    - (d) `github.PullRequest`, `github.ReviewThread` and the mailbox message record that
-     jobs read → a job-side package. The controller imports them from there.
+     jobs read → a job-side package. The controller imports them from there. The
+     mailbox record is `WorkstreamMailbox.Message`, a record nested in the controller's
+     `workstream.WorkstreamMailbox` (which `ConversationCatchUp` reads through
+     `WorkstreamMailbox.Message.fromJson`), so it is extracted into a top-level record,
+     not moved with its enclosing class; the controller's mailbox, Slack and API
+     classes that name `WorkstreamMailbox.Message` change with it.
    - (e) Remove the javadoc-only import in `CodingAgentJobFactory`.
    - After this step the job code references no controller package and the platform
      references no job package. B3 item 2 verifies it.
@@ -599,8 +608,25 @@ reversing today's `runtime → agents` edge. If the owner prefers a separate
      enforcer exception from the runtime `pom.xml` to the new one.
    - At this step the job code is still in the runtime, so the controller depends on the
      runtime only.
-   - The controller image's main class and class path change, and the deploy workflow
-     and `flowtree/runtime/rebuild.sh` follow.
+   - The controller image's class path changes (its main class,
+     `io.flowtree.controller.FlowTreeController`, keeps its name because the packages
+     move unchanged), and `flowtree/runtime/rebuild.sh` follows.
+   - Moving the deploy assets out of `flowtree/runtime/controller/` and
+     `flowtree/runtime/bin/` reaches well beyond the module. On master the path
+     `flowtree/runtime/controller/docker-compose.yml` is named by two CI-locked files
+     (`.github/workflows/deploy.yaml`, as `COMPOSE_FILE` and in `docker compose -f`, and
+     the image-input path list of `.github/workflows/analysis.yaml`'s change detection),
+     so those edits belong to the same companion `ci/` pull request as the module list
+     below. Outside the lock it is named by `flowtree/runtime/test-rebuild.sh`,
+     `tools/mcp/manager/setup.sh`, `tools/tests/test_native_access_launchers.py` (which
+     also names `bin/start-controller.sh`), `.gitignore`, a `FlowTreeController` error
+     message, the `CiPromptScript` javadoc and a `tools/mcp/memory/Dockerfile` comment,
+     and by documentation (`docs/ci/deployment.md`, `docs/tutorials/08-flowtree-stack-setup.html`
+     and `09-workspace-secrets.html`, `flowtree/docs/operations/`, the runtime README and
+     `docs/coding-agent.md`/`docs/memory-channels.md`, and READMEs under `tools/`).
+     `git grep -e 'flowtree/runtime/controller' -e 'start-controller'` lists them. Moving the Java code does not
+     require moving these assets, so they may stay where they are in step 2 and move in
+     a later pull request (B5 question 13).
    - The CI module list changes too. `test-flowtree` in `.github/workflows/analysis.yaml`
      runs one `mvn test` over an explicit `-pl` list of the six flowtree modules, so
      without `flowtree/controller` in that list the controller's tests would stop
@@ -661,7 +687,7 @@ Items from A2 (P*) and A5, in order:
 | M2 | Move `NodeProxy.toJson`/`describeStatus` and `NodeStatusReport.toJson` (`/api/agents` rendering) into the controller as a renderer over the public `NodeStatusReport` accessors. The platform drops its Jackson use for this. | Low. |
 | M3 | Decide which `NodeStatusReport` fields are platform (busy, labels, slots: yes, A6 needs them; held task ids: B5 question 2). Rewrite its javadoc as peer status for relay decisions, not "so the controller can tell". | Low for the code; medium if held ids are removed, because the controller's custody then loses its view of peers' queues and must rely on hand-off acknowledgement. |
 | M4 | `WorkerProcessNode.FORWARDED_ENV` (P2) becomes Node configuration (a forward list per Node in the typed node config), with the fleet's host configuration listing today's variables. `DockerNode`'s "controller's address must be reachable" wording goes. | Medium: a misconfigured host would start workers without credentials. Mitigate by changing the fleet host config in the same pull request, plus a startup log of what each Node forwards. |
-| M5 | Platform worker-process protocol leaves the job package (B1 step 1c). | Medium: the agent worker image's entrypoint names the main class; it must change in step. |
+| M5 | Platform worker-process protocol leaves the job package (B1 step 1c). | Medium: the agent worker image's entrypoint (`flowtree/runtime/agent/entrypoint.sh`) runs `io.flowtree.jobs.CodingAgentJobWorker` by name, so it must change in step. |
 | M6 | `FLOWTREE_ROOT_HOST` (P1) stays the platform's root-peer setting, documented as "a peer this Server keeps connected", never as "the controller". Jobs stop reading it to find the controller's HTTP host and use the URL they carry (`workstreamUrl`) or a job-specific variable (B5 question 4). Tests stay offline by default. | Medium: the `0.0.0.0` placeholder substitution in `WorkspaceResolver` and `ManagedToolsDownloader` exists because jobs carry a controller-relative URL. A job-specific variable must be set on every worker host before the jobs stop reading the old one. |
 | M7 | Reword P6/P7 comments and javadoc in platform terms. | None. |
 | M8 | **Start claim, if the owner wants re-offers:** a first step in `CodingAgentJob.run` (or a `GitManagedJob` hook), with the controller endpoint and `JobStartDecisions` from #1466 on the controller side. The Node, `Job` interface and peer status learn nothing. | Medium: a job refused at start must end cleanly as a no-op and report that it did so. The policy when the controller is unreachable must be decided (B5 question 3). |
@@ -694,6 +720,10 @@ where it runs:
      the names `AR_CONTROLLER_URL`, `AR_WORKSTREAM_ID`, `AR_WORKSTREAM_URL`;
    - use of `HttpURLConnection`, `java.net.http.*` or any HTTP client library outside an
      explicit, reviewed allowlist (today only `Server`'s resource `URL.openStream`).
+     That includes the HTTP client the runtime receives through `ar-utils-http`
+     (`org.almostrealism.event.DefaultHttpEventDelivery`, A1): the runtime keeps that
+     dependency for `org.almostrealism.auth.Login`, so the reference check, not the
+     dependency ban, has to keep the client out.
 
    A second, cheaper layer is a Checkstyle `ImportControl` file for the runtime's
    packages, run by the existing `checkstyle` CI job. Checkstyle configuration is
@@ -855,6 +885,13 @@ waiting job, busy-aware routing, and host admission"):
     a controller `fleet_status` tool, and its own busy-aware relay. Should F7's relay work be
     folded into this plan's M9, and should its status fields be decided together with
     question 2, before either plan is approved?
+13. Should the controller's deploy assets (`flowtree/runtime/controller/` and
+    `bin/start-controller.sh`) move to `flowtree/controller` in step 2, or stay where they
+    are until a later pull request? Moving them in step 2 adds `deploy.yaml` and the
+    `analysis.yaml` image-input list to the companion `ci/` pull request, and touches the
+    rebuild tests, the manager setup script and the deployment documentation (B1 step 2);
+    leaving them keeps step 2 a Java-only move, at the cost of a controller module whose
+    deploy files live in the runtime's directory for a while.
 
 ---
 
