@@ -23,6 +23,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collection;
@@ -98,7 +99,8 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 	 * library, or back to a directory it is already in, looping until the stack
 	 * is exhausted. Whatever a link inside the root points to that is also inside
 	 * the root is reached through its own path. Nothing found is changed: an
-	 * entry is only examined. A directory that cannot be listed has no children.</p>
+	 * entry is only examined. A directory that cannot be listed has no children,
+	 * and an entry whose attributes cannot be read is left out.</p>
 	 */
 	@Override
 	public Collection<FileWaveDataProviderNode> getChildren() {
@@ -116,7 +118,10 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 	/**
 	 * Returns whether the entry this node represents is itself a regular file or a
 	 * directory, rather than a symbolic link or another kind of entry, without
-	 * following it.
+	 * following it. A junction reports itself as both a directory and another kind
+	 * of entry, so being a directory is not enough to be visited. An entry whose
+	 * attributes cannot be read, or whose name the platform cannot express as a
+	 * path, is not visited, so one such entry does not end the walk of the rest.
 	 *
 	 * @return {@code true} if a walk of the tree may visit this node
 	 */
@@ -124,8 +129,8 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 		try {
 			BasicFileAttributes attributes = Files.readAttributes(file.toPath(),
 					BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-			return attributes.isRegularFile() || attributes.isDirectory();
-		} catch (IOException e) {
+			return !attributes.isSymbolicLink() && !attributes.isOther();
+		} catch (IOException | InvalidPathException e) {
 			return false;
 		}
 	}

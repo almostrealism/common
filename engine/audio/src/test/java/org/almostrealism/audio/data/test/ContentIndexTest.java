@@ -503,6 +503,79 @@ public class ContentIndexTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A builder follows the same identity rule as a single put: two providers whose keys
+	 * spell one file differently record it once, and the spelling recorded is recognised
+	 * when the file is later forgotten under another.
+	 */
+	@Test(timeout = 60000)
+	public void recordingTwoSpellingsRecordsOneFile() throws IOException {
+		File dir = Files.createTempDirectory("content-index-recorded").toFile();
+		File viaA = spelling(dir, "a");
+		File viaB = spelling(dir, "b");
+		Files.writeString(new File(dir, "x.wav").toPath(), "x");
+
+		ContentIndex index = new ContentIndex();
+		ContentIndex.Builder builder = index.builder();
+		String identifier = builder.record(new FileWaveDataProvider(viaA));
+		Assert.assertEquals(identifier, builder.record(new FileWaveDataProvider(viaB)));
+		Assert.assertEquals(1, builder.install());
+
+		Assert.assertEquals(List.of(viaA), index.filesFor(identifier));
+		Assert.assertTrue(index.duplicateGroups().isEmpty());
+
+		index.forget(viaB);
+		Assert.assertEquals(0, index.size());
+	}
+
+	/**
+	 * Forgetting the copy an identifier resolves to because the file recorded before it
+	 * is gone from disk is a change like forgetting the first one: the generation
+	 * advances, with or without an earlier lookup, and an identifier left with no
+	 * existing copy is dropped.
+	 */
+	@Test(timeout = 60000)
+	public void forgettingTheCopyInUseAdvancesTheGeneration() throws IOException {
+		for (boolean lookup : new boolean[] { true, false }) {
+			ContentIndex index = new ContentIndex();
+			File first = newFile();
+			File second = newFile();
+			index.put("id-a", first);
+			index.put("id-a", second);
+
+			Assert.assertTrue(first.delete());
+			if (lookup) Assert.assertEquals(second, index.fileFor("id-a"));
+
+			long before = index.getGeneration();
+			index.forget(second);
+			Assert.assertEquals(before + 1, index.getGeneration());
+			Assert.assertNull(index.fileFor("id-a"));
+			Assert.assertEquals(0, index.size());
+		}
+	}
+
+	/**
+	 * Putting a further copy of content whose first file is gone, but which still
+	 * resolves to a later copy, changes neither what it resolves to nor the generation.
+	 */
+	@Test(timeout = 60000)
+	public void putKeepsTheCopyInUseWhenTheFirstFileIsGone() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+		File third = newFile();
+		index.put("id-a", first);
+		index.put("id-a", second);
+		Assert.assertTrue(first.delete());
+		Assert.assertEquals(second, index.fileFor("id-a"));
+
+		long before = index.getGeneration();
+		index.put("id-a", third);
+		Assert.assertEquals(second, index.fileFor("id-a"));
+		Assert.assertEquals(before, index.getGeneration());
+		Assert.assertEquals(List.of(second, third), index.filesFor("id-a"));
+	}
+
+	/**
 	 * A file re-indexed under a new identifier through another non-canonical
 	 * spelling leaves its old identifier, as it does when spelled the same way.
 	 */

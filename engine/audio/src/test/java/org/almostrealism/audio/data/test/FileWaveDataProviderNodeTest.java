@@ -27,6 +27,7 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -151,10 +152,10 @@ public class FileWaveDataProviderNodeTest extends TestSuiteBase {
 
 	/**
 	 * A directory whose entries cannot be listed has no children, so a walk from it
-	 * visits only the directory itself and finds no provider, rather than failing. The directory is modelled by a file
-	 * that reports being a directory but lists nothing, which is what an unreadable
-	 * directory reports for any user, so the outcome does not depend on who runs
-	 * the test.
+	 * visits only the directory itself and finds no provider, rather than failing.
+	 * The directory is modelled by a file that reports being a directory but lists
+	 * nothing, which is what an unreadable directory reports for any user, so the
+	 * outcome does not depend on who runs the test.
 	 */
 	@Test(timeout = 60000)
 	public void unlistableDirectoryHasNoChildren() {
@@ -172,5 +173,54 @@ public class FileWaveDataProviderNodeTest extends TestSuiteBase {
 		Assert.assertEquals("a walk visits only the directory itself",
 				List.of(node), node.children().toList());
 		Assert.assertNull(node.get());
+	}
+
+	/**
+	 * An entry that is neither a file nor a directory is left out even when its name
+	 * is that of an audio file. A named pipe stands for such an entry: opening one to
+	 * read its audio would block until something wrote to it.
+	 *
+	 * @throws Exception if the fixture or the pipe cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void specialEntriesAreLeftOut() throws Exception {
+		Path root = Files.createTempDirectory("special-entry-walk");
+		AudioFormatFixtures.copy(AudioFormatFixtures.STEREO_WAV, root, "a.wav");
+		Path pipe = root.resolve("pipe.wav");
+		Assert.assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
+		Assert.assertTrue(Files.exists(pipe));
+
+		Assert.assertEquals(List.of("a.wav"), childNames(root.toFile()));
+	}
+
+	/**
+	 * Entries that cannot be examined, because the name cannot be expressed as a path
+	 * or because the entry is gone by the time it is examined, are left out without
+	 * ending the walk: the other entries of the directory are still found.
+	 *
+	 * @throws IOException if the fixture cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void entriesThatCannotBeExaminedAreLeftOut() throws IOException {
+		Path dir = Files.createTempDirectory("unexaminable-entry-walk");
+		AudioFormatFixtures.copy(AudioFormatFixtures.STEREO_WAV, dir, "a.wav");
+
+		File invalid = new File(dir.toFile(), "bad\0name.wav");
+		Assert.assertThrows(InvalidPathException.class, invalid::toPath);
+
+		File root = new File(dir.toString()) {
+			@Override
+			public File[] listFiles() {
+				return new File[] { invalid, new File(this, "gone.wav"), new File(this, "a.wav") };
+			}
+		};
+
+		Assert.assertEquals(List.of("a.wav"), childNames(root));
+	}
+
+	/** Returns the sorted names of the children a node for the directory reports. */
+	private static List<String> childNames(File dir) {
+		return new FileWaveDataProviderNode(dir).getChildren().stream()
+				.map(FileWaveDataProviderNode::getName).sorted().toList();
 	}
 }
