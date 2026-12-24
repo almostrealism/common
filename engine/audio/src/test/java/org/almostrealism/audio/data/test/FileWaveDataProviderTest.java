@@ -271,6 +271,42 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link FileWaveDataProvider#computeIdentifier(File)} hashes the file's current
+	 * bytes with the same algorithm as {@link FileWaveDataProvider#getIdentifier()},
+	 * but never reads or fills the per-path cache: after the path is rewritten, the
+	 * cached identifier is unchanged while the computed one follows the new bytes.
+	 * A null or unreadable file has no identifier.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void computeIdentifierBypassesTheCache() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-compute", ".wav");
+		file.deleteOnExit();
+		Files.write(file.toPath(), "first content".getBytes(StandardCharsets.UTF_8));
+
+		String cached = new FileWaveDataProvider(file).getIdentifier();
+		Assert.assertEquals("the computed identifier matches the cached one for unchanged bytes",
+				cached, FileWaveDataProvider.computeIdentifier(file));
+
+		Files.write(file.toPath(), "second content".getBytes(StandardCharsets.UTF_8));
+		String expected;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			expected = DigestUtils.md5Hex(in);
+		}
+
+		Assert.assertEquals("the computed identifier reflects the current bytes",
+				expected, FileWaveDataProvider.computeIdentifier(file));
+		Assert.assertEquals("computing does not refresh the cached identifier",
+				cached, new FileWaveDataProvider(file).getIdentifier());
+
+		Assert.assertNull("a null file has no identifier", FileWaveDataProvider.computeIdentifier(null));
+		Assert.assertNull("a missing file has no identifier",
+				FileWaveDataProvider.computeIdentifier(new File(file.getPath() + ".missing")));
+		FileWaveDataProvider.forget(file.getPath());
+	}
+
+	/**
 	 * {@link FileWaveDataProvider#forget(String)} clears both path-keyed caches. A
 	 * path that failed to read stays unreadable after a valid WAV is written there,
 	 * and its old identifier persists, until the path is forgotten; after that a new
