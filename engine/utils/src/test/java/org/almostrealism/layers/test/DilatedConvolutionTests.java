@@ -101,6 +101,41 @@ public class DilatedConvolutionTests extends TestSuiteBase implements LayerFeatu
 		compiled.destroy();
 	}
 
+	/**
+	 * A dilation of one delegates to the ordinary convolution block, which still matches the
+	 * direct formula with stride and padding inside a compiled model.
+	 */
+	@Test(timeout = 120000)
+	public void layerWithUnitDilationMatchesReference() {
+		PackedCollection x = new PackedCollection(shape(1, 2, 9)).randnFill(new Random(8));
+		PackedCollection w = new PackedCollection(shape(3, 2, 3)).randnFill(new Random(9));
+		PackedCollection b = new PackedCollection(shape(3)).randnFill(new Random(10));
+
+		Model model = new Model(shape(1, 2, 9));
+		model.add(convolution1d(1, 2, 3, 9, 3, 1, 1, 1, w, b));
+		CompiledModel compiled = model.compile(false);
+		PackedCollection out = compiled.forward(x);
+		Assert.assertEquals(shape(1, 3, 9).getTotalSize(), out.getShape().getTotalSize());
+
+		double[] expected = ConvolutionReference.conv1d(x.doubleStream().toArray(), 1, 2, 9,
+				w.doubleStream().toArray(), b.doubleStream().toArray(), 3, 3, 1, 1, 1);
+		ConvolutionReference.assertClose(expected, out.doubleStream().toArray(), 1e-4);
+		compiled.destroy();
+	}
+
+	/** The leaky rectifier layer keeps the shape and applies the slope inside a compiled model. */
+	@Test(timeout = 120000)
+	public void leakyReluLayerHandChecked() {
+		Model model = new Model(shape(1, 4));
+		model.add(leakyRelu(0.2));
+		CompiledModel compiled = model.compile(false);
+		PackedCollection out = compiled.forward(pack(-5.0, -1.0, 0.0, 2.5).reshape(1, 4));
+		Assert.assertEquals(4, out.getShape().getTotalSize());
+		Assert.assertArrayEquals(new double[] {-1.0, -0.2, 0.0, 2.5},
+				out.doubleStream().toArray(), 1e-6);
+		compiled.destroy();
+	}
+
 	/** The leaky rectifier keeps non-negative values and scales negative ones. */
 	@Test(timeout = 60000)
 	public void leakyReluHandChecked() {
