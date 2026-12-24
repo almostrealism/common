@@ -575,6 +575,16 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	/** Returns the number of notes per batch (the bucket size). */
 	public int getN() { return n; }
 
+	/**
+	 * Returns the factory that builds this renderer's signal-chain stages and, through
+	 * {@link BatchedSignalChainFactory#getEnvelopeCurves()}, the envelope curves its
+	 * dispatches apply, configured with this renderer's note count, lengths, sample rate
+	 * and filter order.
+	 *
+	 * @return this renderer's signal-chain factory
+	 */
+	public BatchedSignalChainFactory getSignalChain() { return chain; }
+
 	/** Compile-once percussion dispatch for the dry (no volume envelope) voicing; built on first {@link #percDispatch}. */
 	private Evaluable<PackedCollection> percDispatchDry;
 
@@ -870,7 +880,6 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 */
 	public CollectionProducer buildResampleProducer(PackedCollection source,
 												   Producer<PackedCollection> ratio) {
-		// TODO(review): public forwarder to BatchedSignalChainFactory.resample; retire like the envelope forwarders
 		return chain.resample(source, ratio);
 	}
 

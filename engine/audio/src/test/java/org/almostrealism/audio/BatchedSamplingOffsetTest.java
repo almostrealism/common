@@ -27,7 +27,8 @@ import org.junit.Test;
 /**
  * Verifies the per-note sampling-offset overloads of
  * {@link BatchedEnvelopeCurveFactory#volume} and
- * {@link BatchedEnvelopeCurveFactory#layer}: rendering a note over a
+ * {@link BatchedEnvelopeCurveFactory#layer}, as configured by a
+ * {@link BatchedPatternRenderer}: rendering a note over a
  * single {@code 2W}-frame window must be reproduced exactly by two {@code W}-frame
  * renders at sampling offsets {@code 0} and {@code W} (the property that lets a
  * note's render be split seamlessly across consecutive a2 windows — the basis for
@@ -60,8 +61,10 @@ public class BatchedSamplingOffsetTest extends TestSuiteBase implements Temporal
 		PackedCollection release = pack(0.004);
 		PackedCollection duration = pack(0.015);
 
-		BatchedEnvelopeCurveFactory full = new BatchedEnvelopeCurveFactory(1, 2 * WINDOW, SAMPLE_RATE);
-		BatchedEnvelopeCurveFactory win = new BatchedEnvelopeCurveFactory(1, WINDOW, SAMPLE_RATE);
+		BatchedEnvelopeCurveFactory full = new BatchedPatternRenderer(1, 4096, 2 * WINDOW, SAMPLE_RATE, 2)
+				.getSignalChain().getEnvelopeCurves();
+		BatchedEnvelopeCurveFactory win = new BatchedPatternRenderer(1, 4096, WINDOW, SAMPLE_RATE, 2)
+				.getSignalChain().getEnvelopeCurves();
 
 		PackedCollection reference = full.volume(
 				attack, decay, sustain, release, duration, null).get().evaluate();
@@ -90,8 +93,10 @@ public class BatchedSamplingOffsetTest extends TestSuiteBase implements Temporal
 		PackedCollection v2 = pack(0.5);
 		PackedCollection v3 = pack(0.0);
 
-		BatchedEnvelopeCurveFactory full = new BatchedEnvelopeCurveFactory(1, 2 * WINDOW, SAMPLE_RATE);
-		BatchedEnvelopeCurveFactory win = new BatchedEnvelopeCurveFactory(1, WINDOW, SAMPLE_RATE);
+		BatchedEnvelopeCurveFactory full = new BatchedPatternRenderer(1, 4096, 2 * WINDOW, SAMPLE_RATE, 2)
+				.getSignalChain().getEnvelopeCurves();
+		BatchedEnvelopeCurveFactory win = new BatchedPatternRenderer(1, 4096, WINDOW, SAMPLE_RATE, 2)
+				.getSignalChain().getEnvelopeCurves();
 
 		PackedCollection reference = full.layer(
 				md, f0, f1, f2, v0, v1, v2, v3, null).get().evaluate();

@@ -366,7 +366,6 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @param target    the peak magnitude of the result when scaling applies
 	 */
 	public void normalizePeak(double threshold, double target) {
-		// TODO(review): tracker item for a WaveData per-channel assembly factory (ofChannels) is not yet done
 		PackedCollection data = getData();
 		Process.optimized(scaleToPeak(cp(data), threshold, target)).get().into(data).evaluate();
 	}
