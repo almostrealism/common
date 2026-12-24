@@ -53,7 +53,10 @@ import java.util.Objects;
  * the controller's own re-runs. Two paths queue a job without it: a person's
  * message in a workstream channel ({@code SlackListener}) and a
  * completion-listener wake-up ({@code CompletionListenerFanout}). Their jobs
- * are still recorded in flight, so the gate refuses submissions behind them.</p>
+ * are still recorded in flight, so the gate refuses submissions behind them,
+ * but neither path is refused itself: either can start a second job beside one
+ * already in flight. Routing both through this gate, with a refusal reported
+ * to the person or deferred for a wake-up, is tracked as separate work.</p>
  *
  * <p>The one way past it is the submission's own {@code concurrentOnBranch}
  * choice, the explicit decision to run beside the job in flight. When the job
@@ -69,8 +72,6 @@ import java.util.Objects;
  * @see FlowTreeApiEndpoint
  */
 public final class BranchSubmissionGate implements ConsoleFeatures {
-
-    // TODO(review): SlackListener channel messages and CompletionListenerFanout wake-ups call server.addTask directly, so they can still start a second job beside one in flight.
 
     /**
      * The registered workstreams, any of which may commit to a submission's
@@ -215,6 +216,7 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
          * @return {@code true} when the two jobs would share a branch
          */
         private boolean isCommittedToBy(Workstream other) {
+            // TODO(review): commitsTo checks only other's default branch; its in-flight job on an explicit targetBranch equal to this branch is not seen.
             if (branch == null) return false;
             if (other.commitsTo(repository.toString(), branch)) return true;
             for (RepositoryUrl dependent : dependents) {
