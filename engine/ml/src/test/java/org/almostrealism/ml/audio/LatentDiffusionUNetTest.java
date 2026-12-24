@@ -82,7 +82,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void keyMappingReadsEveryPublishedWeight() {
 		LatentDiffusionUNetConfig config = smallConfig();
-		LatentDiffusionUNetWeightFixture layout = new LatentDiffusionUNetWeightFixture(config);
+		LatentDiffusionUNetWeightFixture layout = new LatentDiffusionUNetWeightFixture(config, false);
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(layout.weights(WEIGHT_SEED)));
 		try {
 			unet.getModel();
@@ -91,7 +91,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 			unet.destroy();
 		}
 
-		LatentDiffusionUNetWeightFixture tango = new LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig.tango(77));
+		LatentDiffusionUNetWeightFixture tango = new LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig.tango(77), false);
 		long parameters = tango.parameterCount();
 		log("Tango U-Net layout: " + tango.shapes().size() + " tensors, " + parameters + " parameters");
 		Assert.assertEquals("The published Tango U-Net has 866M parameters", 866e6, parameters, 1e6);
@@ -103,19 +103,19 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		LatentDiffusionUNetConfig config = smallConfig();
 		String key = "up_blocks.1.attentions.2.transformer_blocks.0.attn2.to_k.weight";
 
-		Map<String, PackedCollection> missing = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		Map<String, PackedCollection> missing = new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED);
 		missing.remove(key);
 		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
 				() -> new LatentDiffusionUNet(config, new StateDictionary(missing)).getModel());
 		Assert.assertTrue(error.getMessage(), error.getMessage().contains(key));
 
-		Map<String, PackedCollection> misshapen = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		Map<String, PackedCollection> misshapen = new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED);
 		misshapen.put(key, new PackedCollection(shape(16, CONTEXT_DIM + 1)));
 		error = Assert.assertThrows(IllegalArgumentException.class,
 				() -> new LatentDiffusionUNet(config, new StateDictionary(misshapen)).getModel());
 		Assert.assertTrue(error.getMessage(), error.getMessage().contains(key));
 
-		Map<String, PackedCollection> extra = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		Map<String, PackedCollection> extra = new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED);
 		extra.put("down_blocks.3.attentions.0.norm.weight", new PackedCollection(shape(16)));
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(extra));
 		unet.getModel();
@@ -130,7 +130,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void shapesThroughEveryResolution() {
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(smallConfig(),
-				new StateDictionary(new LatentDiffusionUNetWeightFixture(smallConfig()).weights(WEIGHT_SEED)));
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(smallConfig(), false).weights(WEIGHT_SEED)));
 		try {
 			unet.getModel();
 
@@ -160,7 +160,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		LatentDiffusionUNetConfig config = smallConfig();
 		PackedCollection mask = pack(1.0, 1.0, 0.0).reshape(shape(1, CONTEXT_LENGTH));
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
-				new StateDictionary(new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED)), mask);
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED)), mask);
 
 		try {
 			Random random = new Random(7);
@@ -202,7 +202,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	public void oneSamplerStep() {
 		LatentDiffusionUNetConfig config = smallConfig();
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
-				new StateDictionary(new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED)));
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED)));
 
 		try {
 			DiffusionSampler sampler = new DiffusionSampler(unet,

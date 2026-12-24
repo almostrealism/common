@@ -20,6 +20,8 @@ import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.List;
+
 /**
  * Dual classifier-free guidance for a denoiser conditioned on two independent inputs, its
  * cross-attention conditioning {@code c} and its global conditioning {@code g}, each of which was
@@ -38,12 +40,14 @@ import org.almostrealism.collect.PackedCollection;
  * {@code s} of the more common {@code e(null) + s * (e(c) - e(null))} form.</p>
  *
  * <p>The combination is a single computation graph over the four predictions; nothing is computed
- * on the host. {@link DiffusionSampler#setGuidance(DualClassifierFreeGuidance, PackedCollection,
- * PackedCollection)} runs the model four times per step and applies it.</p>
+ * on the host. Installed with
+ * {@link DiffusionSampler#setGuidance(DiffusionGuidance, PackedCollection, PackedCollection)}, it
+ * declares four passes per step ({@link #getConditionings()}) and the sampler applies it to their
+ * predictions.</p>
  *
  * @see ClassifierFreeGuidance
  */
-public class DualClassifierFreeGuidance implements CodeFeatures {
+public class DualClassifierFreeGuidance implements DiffusionGuidance, CodeFeatures {
 
 	/** The guidance weight of the cross-attention conditioning. */
 	private final double crossAttnWeight;
@@ -81,19 +85,39 @@ public class DualClassifierFreeGuidance implements CodeFeatures {
 	 *
 	 * @return true unless both weights are exactly zero
 	 */
+	@Override
 	public boolean isActive() { return crossAttnWeight != 0.0 || globalWeight != 0.0; }
 
 	/**
-	 * Builds the guided prediction from the four predictions of the same noisy latent.
+	 * Declares the four passes of dual guidance: both conditions, the null global conditioning
+	 * (cross-attention only), the null cross-attention conditioning (global only), and neither.
 	 *
-	 * @param both       the prediction under both conditions
-	 * @param crossOnly  the prediction under the cross-attention conditioning and the null global one
-	 * @param globalOnly the prediction under the global conditioning and the null cross-attention one
-	 * @param neither    the prediction under both null conditions
+	 * @return the four conditionings, in the order {@link #combine} reads them
+	 */
+	@Override
+	public List<Conditioning> getConditionings() {
+		return List.of(Conditioning.BOTH, Conditioning.NULL_GLOBAL,
+				Conditioning.NULL_CROSS_ATTN, Conditioning.NEITHER);
+	}
+
+	/**
+	 * Builds the guided prediction from the four predictions of the same noisy latent, in the order
+	 * {@link #getConditionings()} declares them. Dual guidance does not depend on the latent or its
+	 * noise level.
+	 *
+	 * @param x           the noisy latent the predictions were made for (unused)
+	 * @param sigma       the noise level of {@code x} (unused)
+	 * @param predictions the predictions under both conditions, cross-attention only (null global
+	 *                    conditioning), global only (null cross-attention conditioning) and neither,
+	 *                    in that order
 	 * @return a producer of the guided prediction, of the predictions' shape
 	 */
-	public CollectionProducer guide(PackedCollection both, PackedCollection crossOnly,
-									PackedCollection globalOnly, PackedCollection neither) {
+	@Override
+	public CollectionProducer combine(PackedCollection x, double sigma, List<PackedCollection> predictions) {
+		PackedCollection both = predictions.get(0);
+		PackedCollection crossOnly = predictions.get(1);
+		PackedCollection globalOnly = predictions.get(2);
+		PackedCollection neither = predictions.get(3);
 		return cp(both)
 				.add(cp(globalOnly).subtract(cp(neither)).multiply(globalWeight))
 				.add(cp(crossOnly).subtract(cp(neither)).multiply(crossAttnWeight));

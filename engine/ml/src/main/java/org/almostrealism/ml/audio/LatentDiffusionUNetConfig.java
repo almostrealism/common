@@ -103,9 +103,6 @@ public final class LatentDiffusionUNetConfig {
 	/** Whether the class embedding is concatenated with the timestep embedding rather than added. */
 	private final boolean classEmbeddingsConcat;
 
-	/** Whether the spatial transformers' projections are stored as matrices, not 1x1 kernels. */
-	private final boolean linearProjection;
-
 	/**
 	 * Creates a configuration.
 	 *
@@ -174,21 +171,18 @@ public final class LatentDiffusionUNetConfig {
 		this.trainTimesteps = trainTimesteps;
 		this.classEmbedInputDim = 0;
 		this.classEmbeddingsConcat = false;
-		this.linearProjection = true;
 	}
 
 	/**
-	 * Creates a copy of {@code base} with the given class conditioning and projection layout.
+	 * Creates a copy of {@code base} with the given class conditioning.
 	 *
 	 * @param base                  the configuration to copy
 	 * @param classEmbedInputDim    the features of the class conditioning vector, or zero for none
 	 * @param classEmbeddingsConcat whether the class embedding is concatenated with the timestep
 	 *                              embedding rather than added to it
-	 * @param linearProjection      whether the spatial transformers' input and output projections
-	 *                              are stored as matrices rather than as 1x1 convolution kernels
 	 */
 	private LatentDiffusionUNetConfig(LatentDiffusionUNetConfig base, int classEmbedInputDim,
-									  boolean classEmbeddingsConcat, boolean linearProjection) {
+									  boolean classEmbeddingsConcat) {
 		this.inChannels = base.inChannels;
 		this.outChannels = base.outChannels;
 		this.blockOutChannels = base.blockOutChannels;
@@ -208,7 +202,6 @@ public final class LatentDiffusionUNetConfig {
 		this.trainTimesteps = base.trainTimesteps;
 		this.classEmbedInputDim = classEmbedInputDim;
 		this.classEmbeddingsConcat = classEmbeddingsConcat;
-		this.linearProjection = linearProjection;
 	}
 
 	/**
@@ -229,18 +222,7 @@ public final class LatentDiffusionUNetConfig {
 			throw new IllegalArgumentException("The class conditioning needs at least one feature, not " + inputDim);
 		}
 
-		return new LatentDiffusionUNetConfig(this, inputDim, concat, linearProjection);
-	}
-
-	/**
-	 * Returns a copy of this configuration whose checkpoint stores the spatial transformers' input
-	 * and output projections as 1x1 convolution kernels {@code [channels, channels, 1, 1]} rather
-	 * than as matrices. The two are the same computation; only the stored layout differs.
-	 *
-	 * @return the configuration
-	 */
-	public LatentDiffusionUNetConfig withConvolutionProjections() {
-		return new LatentDiffusionUNetConfig(this, classEmbedInputDim, classEmbeddingsConcat, false);
+		return new LatentDiffusionUNetConfig(this, inputDim, concat);
 	}
 
 	/**
@@ -268,8 +250,8 @@ public final class LatentDiffusionUNetConfig {
 	 * but the first and in the middle block, two residual blocks per level, eight heads on every
 	 * level, 32 normalization groups, and a 768-feature context (the content prompt's encoding,
 	 * upsampled by the duration model). The 512-feature description embedding is projected and
-	 * concatenated with the timestep embedding, and the transformers' projections are stored as
-	 * 1x1 convolution kernels.
+	 * concatenated with the timestep embedding. (Its checkpoint stores the transformers' projections
+	 * as 1x1 convolution kernels, which {@link LatentDiffusionUNet} reads as the same matrices.)
 	 *
 	 * @param baseChannels  the channels of the first level, {@value #VOICELDM_S_CHANNELS} or
 	 *                      {@value #VOICELDM_M_CHANNELS} for the published models
@@ -281,8 +263,7 @@ public final class LatentDiffusionUNetConfig {
 		return new LatentDiffusionUNetConfig(8, 8, new int[] { c, 2 * c, 3 * c, 5 * c },
 				new boolean[] { false, true, true, true }, new int[] { 8, 8, 8, 8 }, 2,
 				32, 1e-5, 1e-6, 1e-5, 768, contextLength, 256, 16, true, 0.0, 1000)
-				.withClassEmbedding(512, true)
-				.withConvolutionProjections();
+				.withClassEmbedding(512, true);
 	}
 
 	/**
@@ -450,14 +431,6 @@ public final class LatentDiffusionUNetConfig {
 	 * @return whether the class embedding is concatenated
 	 */
 	public boolean isClassEmbeddingsConcat() { return classEmbeddingsConcat; }
-
-	/**
-	 * Returns whether the checkpoint stores the spatial transformers' input and output projections
-	 * as matrices; otherwise they are stored as 1x1 convolution kernels.
-	 *
-	 * @return whether the projections are stored as matrices
-	 */
-	public boolean isLinearProjection() { return linearProjection; }
 
 	/**
 	 * The width of the embedding every residual block receives: the timestep embedding, doubled

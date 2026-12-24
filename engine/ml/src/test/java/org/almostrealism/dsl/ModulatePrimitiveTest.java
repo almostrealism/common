@@ -200,6 +200,42 @@ public class ModulatePrimitiveTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@code add(offsets, 1)}, the shift-only form of {@code modulate}, adds the offset of each batch
+	 * entry and channel to every position of that channel of a {@code [batch, channels, h, w]} map:
+	 * {@code out[b, c, y, x] = in[b, c, y, x] + offsets[b, c]}, the timestep shift of a diffusion
+	 * U-Net's residual block. Its backward pass hands the output gradient to the input unchanged.
+	 */
+	@Test(timeout = 120000)
+	public void channelShiftAddsEachChannelsOffsetAtEveryPosition() {
+		int batch = 2;
+		int channels = 3;
+		int positions = 4;
+		TraversalPolicy inputShape = shape(batch, channels, 2, 2);
+		PackedCollection offsets = wave(shape(batch, channels), 0.7, 0.53);
+		PackedCollection input = wave(inputShape, 1.1, 0.29);
+		PackedCollection outputGradient = wave(inputShape, 0.6, 0.43);
+		double[] in = input.doubleStream().toArray();
+		double[] o = offsets.doubleStream().toArray();
+		double[] g = outputGradient.doubleStream().toArray();
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("offsets", offsets);
+		PdslLoader loader = new PdslLoader();
+		Model model = new Model(inputShape);
+		model.add(loader.buildLayer(loader.parseResource(FIXTURE), "channel_shift", inputShape, args));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			double[] actual = compiled.forward(input).doubleStream().toArray();
+			Assert.assertEquals(in.length, actual.length);
+			for (int i = 0; i < in.length; i++) {
+				Assert.assertEquals("element " + i, in[i] + o[i / positions], actual[i], TOLERANCE);
+			}
+
+			double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
+			Assert.assertArrayEquals("input gradient", g, inputGradient, TOLERANCE);
+		}
+	}
+
+	/**
 	 * Asserts that every element of a {@code [batch, seq_len, dim]} output is its input times the
 	 * factor of its batch entry and channel, plus that channel's offset.
 	 *

@@ -53,7 +53,7 @@ loads one loads the other. The parity script takes any of them.
 | Component | Status | Where |
 |---|---|---|
 | Convolution 2-D, SiLU, linear | Existing | `ConvolutionLayerFeatures`, `LayerFeatures` |
-| GroupNorm (channel-first, affine) | **New** in stage 1, general layer + PDSL `group_norm` | `NormalizationLayerFeatures.groupNorm`, `PdslBuiltins` |
+| GroupNorm (channel-first, affine) | **New** in stage 1: the per-channel (span) affine of the general group `norm` + PDSL `group_norm` | `NormalizationLayerFeatures.norm`, `PdslBuiltins` |
 | LayerNorm, GEGLU feed-forward, residual sublayers | Existing; explicit-epsilon overloads **added** | `TransformerBlockFeatures` |
 | Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
 | Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) | `DiffusionFeatures.timesteps/timestepFeatures` |
@@ -61,7 +61,7 @@ loads one loads the other. The parity script takes any of them.
 | Residual block with timestep injection | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock` |
 | Spatial transformer with cross-attention | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetSpatialTransformer` |
 | Strided down-sampling, nearest up-sampling + conv | **New** / existing | `unet_resampling.pdsl`, `DiffusionFeatures.stridedDownsample/upsample` |
-| Skip save / join (concatenate along channels) | **New** PDSL layers over existing `capture`/`concat_input` | `unet_blocks.pdsl`, `UNetFeatures.unetSkipSave/unetSkipJoin` |
+| Skip connections (concatenate along channels) | **Reused**: a `SequentialBlock.branch()` of the encoder joined by `concat(axis, Block)`, a gradient-carrying graph edge | `LatentDiffusionUNet`, `LayerRoutingFeatures.concat` |
 | U-Net assembly + checkpoint mapping | **New** | `LatentDiffusionUNet`, `LatentDiffusionUNetConfig` |
 | Sampling loop, DDIM step | Existing | `DiffusionSampler`, `DDIMSamplingStrategy` |
 | `scaled_linear` betas, v-prediction | **Gap** — `DiffusionNoiseScheduler` has the cosine schedule and epsilon prediction only | tracker task filed |
@@ -137,8 +137,9 @@ has not been analysed; the test saves the step's profile to `results/tango_unet_
 ### Limits of this stage
 
 * **Inference only at batch 1.** The cross-attention keys and values are computed from the
-  context buffer as constants of the graph, and the skip connections are captured buffers,
-  so neither carries a gradient; training the U-Net is out of scope for the replication.
+  context buffer as constants of the graph, so the key and value projections receive no
+  gradient; training the U-Net is out of scope for the replication. (The skip connections are
+  graph edges, branches joined by `concat`, and do carry gradients.)
   Classifier-free guidance therefore runs the conditional and unconditional branches as two
   calls rather than as one batch of two.
 * **The published sampling schedule cannot be expressed yet** (`scaled_linear` betas,

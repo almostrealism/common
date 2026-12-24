@@ -894,19 +894,28 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 	/**
 	 * The producer-level two-layer perceptron {@code linear(silu(linear(x)))}, where
-	 * {@code silu(z) = z * sigmoid(z)}, applied over the last axis of {@code x}.
+	 * {@code silu(z) = z * sigmoid(z)}, applied over the last axis of {@code x}. Without a first
+	 * linear weight the input is activated directly, {@code linear(silu(x))}: the projection of an
+	 * embedding that is activated before it is projected, such as the per-channel timestep shift of
+	 * a diffusion U-Net's residual blocks.
 	 *
 	 * @param x         the input, shape {@code [..., in]}
-	 * @param weightIn  first linear weight, shape {@code [hidden, in]}
+	 * @param weightIn  first linear weight, shape {@code [hidden, in]}, or {@code null} to activate
+	 *                  the input itself (then {@code hidden} is {@code in})
 	 * @param biasIn    first linear bias, shape {@code [hidden]}, or {@code null} for none
 	 * @param weightOut second linear weight, shape {@code [out, hidden]}
 	 * @param biasOut   second linear bias, shape {@code [out]}, or {@code null} for none
 	 * @return a producer of shape {@code [..., out]}
+	 * @throws IllegalArgumentException if a first linear bias is given without a first linear weight
 	 */
 	default CollectionProducer siluMlp(CollectionProducer x,
 									  PackedCollection weightIn, PackedCollection biasIn,
 									  PackedCollection weightOut, PackedCollection biasOut) {
-		CollectionProducer hidden = linear(x, weightIn, biasIn);
+		if (weightIn == null && biasIn != null) {
+			throw new IllegalArgumentException("A first linear bias requires a first linear weight");
+		}
+
+		CollectionProducer hidden = weightIn == null ? x : linear(x, weightIn, biasIn);
 		return linear(hidden.multiply(sigmoid(hidden)), weightOut, biasOut);
 	}
 
@@ -1348,22 +1357,28 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * batch entry its own factor and offset per channel, which is how adaptive layer normalization
 	 * conditions a normalized activation.
 	 *
+	 * <p>Without factors the layer only shifts, {@code x + offset}: the per-channel shift a
+	 * convolutional diffusion U-Net adds to every position of a feature map for its timestep.</p>
+	 *
 	 * <p>The factors and offsets are operands of the layer, not weights of it: the backward pass
-	 * delivers the output gradient times the factors to the input, and no gradient to the factors
-	 * or the offsets.</p>
+	 * delivers the output gradient times the factors (or the output gradient itself, without
+	 * factors) to the input, and no gradient to the factors or the offsets.</p>
 	 *
 	 * @param shape        the input and output shape, whose first axis is the batch
 	 * @param axis         the axis the factors and offsets index (never the batch axis)
-	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}
+	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}, or {@code null}
+	 *                     for a shift alone
 	 * @param offsets      the offsets, shape {@code (batch, shape.length(axis))}
 	 * @param requirements optional compute requirements
 	 * @return the constructed modulation {@link CellularLayer}
 	 */
 	default CellularLayer modulate(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
 								   Producer<PackedCollection> offsets, ComputeRequirement... requirements) {
-		return layer("modulateAlongAxis", shape, shape,
-				input -> c(input).multiply(broadcast(shape, axis, factors))
-						.add(broadcast(shape, axis, offsets)), requirements);
+		return layer("modulateAlongAxis", shape, shape, input -> {
+			CollectionProducer in = c(input);
+			if (factors != null) in = in.multiply(broadcast(shape, axis, factors));
+			return in.add(broadcast(shape, axis, offsets));
+		}, requirements);
 	}
 
 	/**

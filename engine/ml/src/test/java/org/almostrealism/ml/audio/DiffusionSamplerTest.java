@@ -21,6 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Random;
 
 /**
@@ -135,6 +136,97 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Dual guidance runs the model once per conditioning it declares, each with the declared
+	 * conditioning replaced by its null value. A model predicting one for the cross-attention
+	 * condition plus ten for the global one predicts 11, 1, 10 and 0 for the four passes, so
+	 * cross-attention weight two and global weight one half give {@code 11 + 0.5 * 10 + 2 * 1 = 18},
+	 * and one ping-pong step from {@code t = 1} yields {@code noise - 18}. Swapping which null value
+	 * stands in for which condition would give a different result.
+	 */
+	@Test(timeout = 60000)
+	public void dualGuidanceSubstitutesEachNullConditioning() {
+		TraversalPolicy latentShape = shape(BATCH, CHANNELS, SEQ_LEN);
+		TwoConditionModel model = new TwoConditionModel(latentShape);
+		PingPongSamplingStrategy strategy = new PingPongSamplingStrategy(new LogSNRShift());
+
+		DiffusionSampler sampler = new DiffusionSampler(model, strategy, 1000, latentShape)
+				.setNumInferenceSteps(1)
+				.setVerbose(false)
+				.setGuidance(new DualClassifierFreeGuidance(2.0, 0.5),
+						new PackedCollection(shape(1, 1)), new PackedCollection(shape(1, 1)));
+
+		PackedCollection cross = new PackedCollection(shape(1, 1)).fill(1.0);
+		PackedCollection global = new PackedCollection(shape(1, 1)).fill(1.0);
+		PackedCollection output = sampler.sample(42L, cross, global);
+		PackedCollection noise = strategy.sampleInitialNoise(latentShape.extent(), new Random(42L));
+
+		assertEquals(4, model.calls);
+		for (int i = 0; i < latentShape.getTotalSize(); i++) {
+			assertEquals(noise.toDouble(i) - 18.0, output.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
+	 * Inactive guidance, or guidance replaced by null, leaves the sampler making a single model
+	 * pass per step with the intended conditioning, and the result is the unguided one.
+	 */
+	@Test(timeout = 60000)
+	public void inactiveOrClearedGuidanceRunsOnePass() {
+		TraversalPolicy latentShape = shape(BATCH, CHANNELS, SEQ_LEN);
+		PingPongSamplingStrategy strategy = new PingPongSamplingStrategy(new LogSNRShift());
+		PackedCollection cross = new PackedCollection(shape(1, 1)).fill(1.0);
+		PackedCollection global = new PackedCollection(shape(1, 1)).fill(1.0);
+		PackedCollection noise = strategy.sampleInitialNoise(latentShape.extent(), new Random(42L));
+
+		TwoConditionModel inactiveModel = new TwoConditionModel(latentShape);
+		PackedCollection inactive = new DiffusionSampler(inactiveModel, strategy, 1000, latentShape)
+				.setNumInferenceSteps(1)
+				.setVerbose(false)
+				.setGuidance(new DualClassifierFreeGuidance(0.0, 0.0), null, null)
+				.sample(42L, cross, global);
+		assertEquals(1, inactiveModel.calls);
+
+		TwoConditionModel clearedModel = new TwoConditionModel(latentShape);
+		PackedCollection cleared = new DiffusionSampler(clearedModel, strategy, 1000, latentShape)
+				.setNumInferenceSteps(1)
+				.setVerbose(false)
+				.setGuidance(new ClassifierFreeGuidance(3.0, 0.0), null, null)
+				.setGuidance(null, null, null)
+				.sample(42L, cross, global);
+		assertEquals(1, clearedModel.calls);
+
+		for (int i = 0; i < latentShape.getTotalSize(); i++) {
+			assertEquals(noise.toDouble(i) - 11.0, inactive.toDouble(i), 1e-5);
+			assertEquals(noise.toDouble(i) - 11.0, cleared.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
+	 * Each {@link DiffusionGuidance.Conditioning} selects the null value exactly for the inputs it
+	 * names, and the two guidance kinds declare the passes their combinations read.
+	 */
+	@Test(timeout = 60000)
+	public void conditioningsSelectTheirNullInputs() {
+		PackedCollection intended = new PackedCollection(1);
+		PackedCollection nullValue = new PackedCollection(1);
+
+		assertTrue(intended == DiffusionGuidance.Conditioning.BOTH.crossAttn(intended, nullValue));
+		assertTrue(intended == DiffusionGuidance.Conditioning.BOTH.global(intended, nullValue));
+		assertTrue(nullValue == DiffusionGuidance.Conditioning.NULL_CROSS_ATTN.crossAttn(intended, nullValue));
+		assertTrue(intended == DiffusionGuidance.Conditioning.NULL_CROSS_ATTN.global(intended, nullValue));
+		assertTrue(intended == DiffusionGuidance.Conditioning.NULL_GLOBAL.crossAttn(intended, nullValue));
+		assertTrue(nullValue == DiffusionGuidance.Conditioning.NULL_GLOBAL.global(intended, nullValue));
+		assertTrue(nullValue == DiffusionGuidance.Conditioning.NEITHER.crossAttn(intended, nullValue));
+		assertTrue(nullValue == DiffusionGuidance.Conditioning.NEITHER.global(intended, nullValue));
+
+		assertEquals(List.of(DiffusionGuidance.Conditioning.BOTH, DiffusionGuidance.Conditioning.NEITHER),
+				new ClassifierFreeGuidance(2.0).getConditionings());
+		assertEquals(List.of(DiffusionGuidance.Conditioning.BOTH, DiffusionGuidance.Conditioning.NULL_GLOBAL,
+						DiffusionGuidance.Conditioning.NULL_CROSS_ATTN, DiffusionGuidance.Conditioning.NEITHER),
+				new DualClassifierFreeGuidance(1.0, 1.0).getConditionings());
+	}
+
+	/**
 	 * {@link DiffusionSampler#runSamplingLoop} must never destroy the buffer {@link DiffusionModel#forward}
 	 * returns, because {@link DiffusionModel#forward} is documented to hand back a buffer owned by the
 	 * model — which a real implementation may reuse across every call. A model that always returns a
@@ -192,6 +284,37 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 			boolean conditioned = globalCond != null && globalCond.toDouble(0) != 0.0;
 			if (conditioned) conditionedCalls++;
 			return output.fill(conditioned ? 1.0 : 0.0);
+		}
+	}
+
+	/**
+	 * A {@link DiffusionModel} stub predicting one when the cross-attention conditioning is
+	 * non-zero plus ten when the global conditioning is non-zero, counting its passes.
+	 */
+	private static class TwoConditionModel implements DiffusionModel {
+		/** The buffer returned for every forward pass, refilled on each call. */
+		private final PackedCollection output;
+
+		/** Number of forward passes made. */
+		private int calls;
+
+		/**
+		 * Creates the stub.
+		 *
+		 * @param shape shape of the prediction to return
+		 */
+		private TwoConditionModel(TraversalPolicy shape) {
+			this.output = new PackedCollection(shape);
+		}
+
+		@Override
+		public PackedCollection forward(PackedCollection x, PackedCollection t,
+										 PackedCollection crossAttnCond, PackedCollection globalCond) {
+			calls++;
+			double value = 0.0;
+			if (crossAttnCond != null && crossAttnCond.toDouble(0) != 0.0) value += 1.0;
+			if (globalCond != null && globalCond.toDouble(0) != 0.0) value += 10.0;
+			return output.fill(value);
 		}
 	}
 

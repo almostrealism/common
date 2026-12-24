@@ -29,6 +29,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -88,8 +89,7 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 		return new LatentDiffusionUNetConfig(4, 4, new int[] { c, 2 * c, 3 * c, 5 * c },
 				new boolean[] { false, true, true, true }, new int[] { 2, 2, 2, 2 }, 2,
 				4, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 16, 8, true, 0.0, 1000)
-				.withClassEmbedding(CLASS_DIM, true)
-				.withConvolutionProjections();
+				.withClassEmbedding(CLASS_DIM, true);
 	}
 
 	/**
@@ -100,7 +100,7 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 	static LatentDiffusionUNet smallUNet() {
 		LatentDiffusionUNetConfig config = smallConfig();
 		return new LatentDiffusionUNet(config,
-				new StateDictionary(new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED)));
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, true).weights(WEIGHT_SEED)));
 	}
 
 	/**
@@ -115,7 +115,7 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 		for (int base : new int[] { LatentDiffusionUNetConfig.VOICELDM_S_CHANNELS,
 				LatentDiffusionUNetConfig.VOICELDM_M_CHANNELS }) {
 			LatentDiffusionUNetWeightFixture layout =
-					new LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig.voiceLdm(base, 77));
+					new LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig.voiceLdm(base, 77), true);
 			Map<String, TraversalPolicy> shapes = layout.shapes();
 			int time = 4 * base;
 			assertShape(shapes, "class_embedding.weight", time, 512);
@@ -150,14 +150,14 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 	public void keyMappingRejectsAMismatchedCheckpoint() {
 		LatentDiffusionUNetConfig config = smallConfig();
 
-		Map<String, PackedCollection> missing = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		Map<String, PackedCollection> missing = new LatentDiffusionUNetWeightFixture(config, true).weights(WEIGHT_SEED);
 		missing.remove("class_embedding.weight");
 		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
 				() -> new LatentDiffusionUNet(config, new StateDictionary(missing)).getModel());
 		Assert.assertTrue(error.getMessage(), error.getMessage().contains("class_embedding.weight"));
 
 		String key = "down_blocks.2.resnets.1.time_emb_proj.weight";
-		Map<String, PackedCollection> added = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		Map<String, PackedCollection> added = new LatentDiffusionUNetWeightFixture(config, true).weights(WEIGHT_SEED);
 		added.put(key, new PackedCollection(shape(24, config.getTimeEmbedDim())));
 		error = Assert.assertThrows(IllegalArgumentException.class,
 				() -> new LatentDiffusionUNet(config, new StateDictionary(added)).getModel());
@@ -240,7 +240,8 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void dualGuidanceOfATinyCase() {
 		DualClassifierFreeGuidance guidance = new DualClassifierFreeGuidance(2.0, 0.5);
-		double[] guided = guidance.guide(pack(1.0, 2.0), pack(0.5, -1.0), pack(3.0, 0.0), pack(1.0, 1.0))
+		double[] guided = guidance.combine(null, 0.0,
+				List.of(pack(1.0, 2.0), pack(0.5, -1.0), pack(3.0, 0.0), pack(1.0, 1.0)))
 				.evaluate().toArray();
 		Assert.assertArrayEquals(new double[] { 1.0, -2.5 }, guided, 1e-6);
 
@@ -286,7 +287,8 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 			LatentDiffusionUNetTest.assertChanged("guidance", b, expected);
 
 			DualClassifierFreeGuidance guidance = new DualClassifierFreeGuidance(contentWeight, descriptionWeight);
-			double[] guided = guidance.guide(both, contentOnly, descriptionOnly, neither).evaluate().toArray();
+			double[] guided = guidance.combine(x, 0.0,
+					List.of(both, contentOnly, descriptionOnly, neither)).evaluate().toArray();
 			Assert.assertArrayEquals(expected, guided, 1e-4 * Math.max(1.0, LatentDiffusionUNetTest.maxAbs(expected)));
 
 			both.destroy();
@@ -402,7 +404,7 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 			sampler.sample(5, content, description).destroy();
 			long secondStepMillis = System.currentTimeMillis() - start;
 
-			log("voiceLdmParameters=" + new LatentDiffusionUNetWeightFixture(config).parameterCount()
+			log("voiceLdmParameters=" + new LatentDiffusionUNetWeightFixture(config, true).parameterCount()
 					+ " voiceLdmCompileMillis=" + compileMillis
 					+ " voiceLdmGuidedStepMillis=" + stepMillis
 					+ " voiceLdmSecondGuidedStepMillis=" + secondStepMillis

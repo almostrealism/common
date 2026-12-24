@@ -86,12 +86,12 @@ projection layout are options of the shared U-Net, and dual guidance is a sample
 
 | Component | Status | Where |
 |---|---|---|
-| GroupNorm, residual block with timestep injection, spatial transformer with cross-attention, strided down-sampling, up-sampling, skip save/join, timestep features | **Reused** from the Tango replication | `UNetFeatures`, `unet_blocks.pdsl`, `unet_resampling.pdsl`, `NormalizationLayerFeatures.groupNorm`, `DiffusionFeatures` |
+| GroupNorm, residual block with timestep injection, spatial transformer with cross-attention, strided down-sampling, up-sampling, skip connections, timestep features | **Reused** from the Tango replication | `UNetFeatures`, `unet_blocks.pdsl`, `unet_resampling.pdsl`, `NormalizationLayerFeatures.norm`, `DiffusionFeatures` |
 | U-Net assembly and `diffusers` checkpoint mapping | **Reused** from the Tango replication | `LatentDiffusionUNet`, `LatentDiffusionUNetConfig` |
 | Global (class) conditioning: linear projection, concatenated with or added to the timestep embedding | **New** in stage 1, a general option of the U-Net | `LatentDiffusionUNetConfig.withClassEmbedding`, `LatentDiffusionUNet` |
-| Transformer projections stored as 1x1 convolutions | **New** layout option (the weights load as matrices; the size check covers both) | `LatentDiffusionUNetConfig.withConvolutionProjections` |
+| Transformer projections stored as 1x1 convolutions | **Reused** loading: the weights load as matrices, and the size check covers both layouts, so the configuration does not record the layout | `LatentDiffusionUNet` (weight loading) |
 | VoiceLDM U-Net configuration | **New** | `LatentDiffusionUNetConfig.voiceLdm` |
-| Dual classifier-free guidance | **New** in stage 1, general to any model with cross-attention and global conditions | `DualClassifierFreeGuidance`, `DiffusionSampler.setGuidance(DualClassifierFreeGuidance, ...)` |
+| Dual classifier-free guidance | **New** in stage 1, general to any model with cross-attention and global conditions | `DualClassifierFreeGuidance` (a `DiffusionGuidance`), `DiffusionSampler.setGuidance(DiffusionGuidance, ...)` |
 | DDIM sampling loop | Existing | `DiffusionSampler`, `DDIMSamplingStrategy` |
 | `scaled_linear` betas with epsilon prediction and steps offset | **Gap** — shared with Tango, already filed as "Diffusion scheduler: scaled_linear betas and v-prediction for DDIM" | `DiffusionNoiseScheduler` |
 | Latent heights not divisible by `2^(levels-1)` | **Gap**, filed | `LatentDiffusionUNet` |

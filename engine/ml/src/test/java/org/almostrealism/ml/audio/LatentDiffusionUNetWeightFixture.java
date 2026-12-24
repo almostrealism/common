@@ -36,8 +36,8 @@ import java.util.Random;
  * channels otherwise; a residual block has a 1x1 skip-path convolution exactly when its input and
  * output channels differ. A configuration with class conditioning adds the {@code class_embedding}
  * projection and widens every residual block's {@code time_emb_proj} to the blocks' embedding, and
- * one storing its projections as convolutions gives {@code proj_in} and {@code proj_out} the
- * {@code [channels, channels, 1, 1]} kernel shape. The tests compare {@link LatentDiffusionUNet} against this layout, so a
+ * a checkpoint storing its projections as convolutions (as the VoiceLDM checkpoints do) gives
+ * {@code proj_in} and {@code proj_out} the {@code [channels, channels, 1, 1]} kernel shape. The tests compare {@link LatentDiffusionUNet} against this layout, so a
  * naming or shape mistake in either shows up.</p>
  */
 public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
@@ -45,16 +45,23 @@ public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
 	/** The architecture whose layout this fixture describes. */
 	private final LatentDiffusionUNetConfig config;
 
+	/** Whether the checkpoint stores the spatial transformers' projections as 1x1 kernels. */
+	private final boolean convolutionProjections;
+
 	/** Every tensor's name and shape, in the order the module declares them. */
 	private final Map<String, TraversalPolicy> shapes;
 
 	/**
-	 * Enumerates the layout of {@code config}.
+	 * Enumerates the layout of a checkpoint of {@code config}.
 	 *
-	 * @param config the architecture
+	 * @param config                 the architecture
+	 * @param convolutionProjections whether the checkpoint stores the spatial transformers' input
+	 *                               and output projections as 1x1 convolution kernels rather than
+	 *                               as matrices
 	 */
-	public LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig config) {
+	public LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig config, boolean convolutionProjections) {
 		this.config = config;
+		this.convolutionProjections = convolutionProjections;
 		this.shapes = new LinkedHashMap<>();
 		enumerate();
 	}
@@ -206,16 +213,16 @@ public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
 
 	/**
 	 * Enumerates a spatial transformer's input or output projection, a matrix or a 1x1 convolution
-	 * kernel as the configuration's layout stores it.
+	 * kernel as the checkpoint stores it.
 	 *
 	 * @param key      the projection's name
 	 * @param channels its channels
 	 */
 	private void projection(String key, int channels) {
-		if (config.isLinearProjection()) {
-			put(key, channels, channels);
-		} else {
+		if (convolutionProjections) {
 			put(key, channels, channels, 1, 1);
+		} else {
+			put(key, channels, channels);
 		}
 	}
 

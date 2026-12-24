@@ -944,7 +944,7 @@ unconditional prompt.
 Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction
   (with optional adaptive projected guidance); wired into sampling via
-  `DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)`.
+  `DiffusionSampler#setGuidance(DiffusionGuidance, PackedCollection, PackedCollection)`.
 - **`DistributionShift`** (`LogSNRShift`, `FluxDistributionShift`, `LogitDistributionShift`) —
   warps the rectified-flow sampler's uniform timestep schedule so more steps land at the noise
   levels where structure emerges. Some implementations and configurations shift with the

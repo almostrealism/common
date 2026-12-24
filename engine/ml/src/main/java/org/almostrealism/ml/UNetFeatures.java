@@ -37,8 +37,6 @@ import java.util.Map;
  * <ul>
  *   <li>{@link #unetInput} and {@link #unetOutput}: the convolutions into and out of the first
  *       resolution level</li>
- *   <li>{@link #unetSkipSave} and {@link #unetSkipJoin}: the skip connections from the encoder half
- *       to the decoder half</li>
  *   <li>{@link #unetResnetBlock}: the residual block with the timestep injected as a per-channel
  *       shift (the {@code unet_resnet_block} layers of {@link #UNET_BLOCKS_ASSET})</li>
  *   <li>{@link #unetSpatialTransformer}: a transformer over the positions of the map, added back to
@@ -51,7 +49,10 @@ import java.util.Map;
  * <p>The resampling stages between resolution levels are those of {@link DiffusionFeatures}
  * ({@link #upsample(TraversalPolicy, PackedCollection, PackedCollection)} and
  * {@link #stridedDownsample}), and the timestep features those of
- * {@link #timestepFeatures(int, int, boolean, double, double)}.</p>
+ * {@link #timestepFeatures(int, int, boolean, double, double)}. A skip connection from the encoder
+ * half to the decoder half is a {@link org.almostrealism.model.SequentialBlock#branch() branch} of
+ * the encoder's main path that the decoder appends to its input with
+ * {@link #concat(int, Block, io.almostrealism.compute.ComputeRequirement...)}.</p>
  *
  * <p>Like all {@code Features} interfaces, this is a mixin: a type that needs these operations
  * should <em>implement</em> this interface rather than accept or hold an instance of it.</p>
@@ -69,26 +70,12 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	String UNET_BLOCKS_ASSET = "/pdsl/unet_blocks.pdsl";
 
 	/**
-	 * Projects a timestep embedding to the per-channel shift of a residual block,
-	 * {@code linear(silu(embedding))}: the timestep injection of the latent diffusion U-Net's residual
-	 * blocks, whose output the block adds to every position of its first convolution's output.
-	 *
-	 * @param embedding the timestep embedding, {@code [batch, embedDim]}
-	 * @param weight    the projection, {@code [channels, embedDim]}
-	 * @param bias      the projection bias, {@code [channels]}, or {@code null}
-	 * @return the shift of every channel, {@code [batch, channels]}
-	 */
-	default CollectionProducer timestepShift(Producer<PackedCollection> embedding,
-											 PackedCollection weight, PackedCollection bias) {
-		CollectionProducer e = c(embedding);
-		return linear(e.multiply(sigmoid(e)), weight, bias);
-	}
-
-	/**
 	 * Builds the residual block of a latent diffusion U-Net:
 	 * {@code skip(x) + conv2(silu(norm2(conv1(silu(norm1(x))) + shift)))}, where the skip path is
 	 * the identity when the block keeps its channels and a 1x1 convolution when it changes them, and
-	 * {@code shift} is the per-channel timestep shift (see {@link #timestepShift}). Both
+	 * {@code shift} is the per-channel timestep shift, the block's projection of the timestep
+	 * embedding {@code linear(silu(embedding))} (see {@link #siluMlp(CollectionProducer,
+	 * PackedCollection, PackedCollection, PackedCollection, PackedCollection)}). Both
 	 * convolutions are 3x3 with zero padding 1, and both normalizations are channel-first group
 	 * normalizations.
 	 *
@@ -118,7 +105,6 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 								  PackedCollection norm2Weight, PackedCollection norm2Bias,
 								  PackedCollection conv2Weight, PackedCollection conv2Bias,
 								  PackedCollection shortcutWeight, PackedCollection shortcutBias) {
-		int batch = inputShape.length(0);
 		int outChannels = conv1Weight.getShape().length(0);
 		if (shortcutWeight == null && outChannels != inputShape.length(1)) {
 			throw new IllegalArgumentException("A residual block from " + inputShape.length(1)
@@ -132,7 +118,6 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 		args.put("norm1_bias", norm1Bias);
 		args.put("conv1_weight", conv1Weight);
 		args.put("conv1_bias", conv1Bias);
-		args.put("time_scale", constant(shape(batch, outChannels), 1.0));
 		args.put("time_shift", timeShift);
 		args.put("norm2_weight", norm2Weight);
 		args.put("norm2_bias", norm2Bias);
@@ -311,39 +296,6 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 		args.put("conv_weight", convWeight);
 		args.put("conv_bias", convBias);
 		return unetLayer("unet_output", inputShape, args);
-	}
-
-	/**
-	 * Builds the stage that saves a skip connection: the map is copied into {@code skip} and passes
-	 * on unchanged (the {@code unet_skip_save} layer). The decoder half reads the buffer back with
-	 * {@link #unetSkipJoin}; no gradient flows through the buffer.
-	 *
-	 * @param inputShape the map shape {@code [batch, channels, height, width]}
-	 * @param skip       the buffer the map is copied into, of {@code inputShape}
-	 * @return the stage, mapping {@code inputShape} to itself
-	 */
-	default Block unetSkipSave(TraversalPolicy inputShape, PackedCollection skip) {
-		Map<String, Object> args = new HashMap<>();
-		args.put("batch", inputShape.length(0));
-		args.put("channels", inputShape.length(1));
-		args.put("height", inputShape.length(2));
-		args.put("width", inputShape.length(3));
-		args.put("skip", skip);
-		return unetLayer("unet_skip_save", inputShape, args);
-	}
-
-	/**
-	 * Builds the stage that joins a saved skip connection: {@code skip} is appended after the map
-	 * along the channels (the {@code unet_skip_join} layer).
-	 *
-	 * @param inputShape the map shape {@code [batch, channels, height, width]}
-	 * @param skip       the saved map, {@code [batch, skipChannels, height, width]}
-	 * @return the stage, {@code [batch, channels, h, w] -> [batch, channels + skipChannels, h, w]}
-	 */
-	default Block unetSkipJoin(TraversalPolicy inputShape, PackedCollection skip) {
-		Map<String, Object> args = new HashMap<>();
-		args.put("skip", skip);
-		return unetLayer("unet_skip_join", inputShape, args);
 	}
 
 	/**

@@ -21,6 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Random;
 
 /**
@@ -51,7 +52,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		ClassifierFreeGuidance guidance = new ClassifierFreeGuidance(1.0, 1.0);
 		assertFalse(guidance.isActive());
 
-		PackedCollection out = guidance.guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = guidance.combine(x, SIGMA, List.of(cond, uncond)).evaluate();
 		assertClose(cond, out);
 	}
 
@@ -64,7 +65,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		PackedCollection uncond = latent(random);
 		double scale = 3.0;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale, 0.0).guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale, 0.0).combine(x, SIGMA, List.of(cond, uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, 0.0), out);
 	}
 
@@ -77,7 +78,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		PackedCollection uncond = latent(random);
 		double scale = 2.5;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale).guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale).combine(x, SIGMA, List.of(cond, uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, 1.0), out);
 	}
 
@@ -91,7 +92,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		double scale = 4.0;
 		double apg = 0.3;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale, apg).guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale, apg).combine(x, SIGMA, List.of(cond, uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, apg), out);
 	}
 

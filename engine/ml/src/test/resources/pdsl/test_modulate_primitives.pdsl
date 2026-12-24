@@ -10,7 +10,13 @@
  *                                           modulate(factors, offsets, 4): no such axis of a
  *                                           four-axis input, rejected
  *   axis_free_modulation(factors, offsets)  modulate(factors, offsets): the axis left out, rejected
+ *   channel_shift(offsets)                  add(offsets, 1): the shift-only form, one offset per
+ *                                           batch entry and channel of axis 1
  */
+
+layer channel_shift(offsets: weight) {
+    add(offsets, 1)
+}
 
 layer position_modulation(factors: weight, offsets: weight) {
     modulate(factors, offsets, 2)

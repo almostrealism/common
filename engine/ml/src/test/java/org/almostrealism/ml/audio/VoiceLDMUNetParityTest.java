@@ -25,6 +25,7 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Numerical parity of the VoiceLDM network ({@link LatentDiffusionUNet} with
@@ -114,7 +115,7 @@ public class VoiceLDMUNetParityTest extends SAMEResamplingTestBase {
 					loadFlat(refDir, "voiceldm_unet_neither"), RELATIVE_TOLERANCE);
 
 			PackedCollection guided = new DualClassifierFreeGuidance(contentWeight, descriptionWeight)
-					.guide(both, contentOnly, descriptionOnly, neither).evaluate();
+					.combine(x, 0.0, List.of(both, contentOnly, descriptionOnly, neither)).evaluate();
 			assertWithinRelative("guided", guided, loadFlat(refDir, "voiceldm_unet_guided"), RELATIVE_TOLERANCE);
 		} finally {
 			unet.destroy();
