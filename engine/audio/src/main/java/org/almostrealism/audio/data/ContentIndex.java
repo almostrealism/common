@@ -105,7 +105,7 @@ public class ContentIndex implements ContentGroups {
 		if (identifier == null || identifier.isBlank()) return null;
 
 		Snapshot current = snapshot;
-		if (current == null || !current.primary().containsKey(identifier)) return null;
+		if (current == null || !current.paths().containsKey(identifier)) return null;
 
 		File file = current.resolve(identifier);
 		File previous = resolved.put(identifier, file == null ? UNRESOLVED : file);
