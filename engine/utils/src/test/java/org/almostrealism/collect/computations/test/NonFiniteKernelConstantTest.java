@@ -17,11 +17,15 @@
 package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.code.Precision;
+import io.almostrealism.code.Termination;
+import io.almostrealism.expression.ConstantValue;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.scope.Cases;
+import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
@@ -126,5 +130,55 @@ public class NonFiniteKernelConstantTest extends TestSuiteBase {
 		Scope<Void> infinite = new Scope<>("infinite");
 		infinite.assign(y, x.multiply(new DoubleConstant(Double.POSITIVE_INFINITY)));
 		assertTrue(infinite.containsNonFiniteLiteral());
+	}
+
+	/**
+	 * A non-finite literal is found in the parts of a program that are not statements: the
+	 * branch conditions of {@link Cases} and the loop condition of {@link Repeated}. A finite
+	 * condition, and a statement that evaluates no expression, report none.
+	 */
+	@Test(timeout = 30000)
+	public void conditionsReportNonFiniteLiteral() {
+		Expression<Double> x = new StaticReference<>(Double.class, "x");
+		Expression<Double> y = new StaticReference<>(Double.class, "y");
+
+		Cases<Void> finiteCases = new Cases<>("finiteCases");
+		finiteCases.getConditions().add(x.multiply(new DoubleConstant(2.0)).greaterThan(y));
+		assertFalse(finiteCases.containsNonFiniteLiteral());
+
+		Cases<Void> cases = new Cases<>("cases");
+		cases.getConditions().add(x.multiply(new DoubleConstant(Double.NEGATIVE_INFINITY)).greaterThan(y));
+		assertTrue(cases.containsNonFiniteLiteral());
+
+		Repeated<Void> finiteLoop = new Repeated<>("finiteLoop");
+		finiteLoop.setCondition(x.multiply(new DoubleConstant(2.0)).greaterThan(y));
+		assertFalse(finiteLoop.containsNonFiniteLiteral());
+
+		Repeated<Void> loop = new Repeated<>("loop");
+		loop.setCondition(x.add(new DoubleConstant(Double.NaN)).greaterThan(y));
+		assertTrue(loop.containsNonFiniteLiteral());
+
+		Scope<Void> terminated = new Scope<>("terminated");
+		terminated.getStatements().add(new Termination());
+		assertFalse(terminated.containsNonFiniteLiteral());
+	}
+
+	/**
+	 * A constant without a dedicated type is a non-finite literal exactly when it holds an
+	 * infinite or not-a-number {@link Float} or {@link Double}, and an expression containing
+	 * one reports it from any depth.
+	 */
+	@Test(timeout = 30000)
+	public void constantValueReportsNonFiniteLiteral() {
+		assertTrue(new ConstantValue<>(Double.class, Double.NaN).isNonFiniteLiteral());
+		assertTrue(new ConstantValue<>(Float.class, Float.NEGATIVE_INFINITY).isNonFiniteLiteral());
+		assertFalse(new ConstantValue<>(Double.class, Double.MAX_VALUE).isNonFiniteLiteral());
+		assertFalse(new ConstantValue<>(Integer.class, 3).isNonFiniteLiteral());
+		assertFalse(new DoubleConstant(-0.0).isNonFiniteLiteral());
+
+		Expression<Double> x = new StaticReference<>(Double.class, "x");
+		assertFalse(x.multiply(new DoubleConstant(2.0)).containsNonFiniteLiteral());
+		assertTrue(x.multiply(x.add(new ConstantValue<>(Double.class, Double.POSITIVE_INFINITY)))
+				.containsNonFiniteLiteral());
 	}
 }

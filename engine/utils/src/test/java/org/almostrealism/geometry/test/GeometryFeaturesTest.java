@@ -106,6 +106,26 @@ public class GeometryFeaturesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An index of refraction that is not positive, not finite, or whose reciprocal is not
+	 * finite (a subnormal value) is refused when the graph is built, since the relative index
+	 * {@code 1 / index} would otherwise become a non-finite kernel constant.
+	 */
+	@Test(timeout = 60000)
+	public void refractRejectsInvalidIndex() {
+		double[] invalid = { 0.0, -0.0, -1.5, Double.NaN, Double.POSITIVE_INFINITY,
+				Double.NEGATIVE_INFINITY, Double.MIN_VALUE };
+
+		for (double index : invalid) {
+			try {
+				refract(vector(0.6, 0.0, 0.8), vector(0.0, 0.0, 1.0), index);
+				Assert.fail("expected index " + index + " to be refused");
+			} catch (IllegalArgumentException e) {
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(index)));
+			}
+		}
+	}
+
+	/**
 	 * With an index of 1 the ray passes straight through, and the inputs need not be unit
 	 * length: the result is the unit incident direction of travel.
 	 */
