@@ -22,6 +22,7 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
@@ -301,7 +302,11 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	 *
 	 * <p>The host evaluable supports {@link Evaluable#into(Object)}: it writes the generated values
 	 * into an existing destination with a {@link MemoryData} copy rather than compiling a kernel, so
-	 * {@code sequence.into(dest).evaluate()} works without native compilation.</p>
+	 * {@code sequence.into(dest).evaluate()} works without native compilation. The collection the
+	 * values are generated in is released once they are copied, and the host evaluable creates
+	 * a destination of the sequence's shape on request, so that an operation evaluating the
+	 * sequence as one of its arguments can own the result and release it with the invocation
+	 * rather than leaving it to nobody.</p>
 	 *
 	 * @return an {@link Evaluable} producing the arithmetic sequence
 	 */
@@ -318,10 +323,27 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 			}
 
 			@Override
+			public Multiple<PackedCollection> createDestination(int size) {
+				return new PackedCollection(getShape().prependDimension(size));
+			}
+
+			@Override
+			public Multiple<PackedCollection> createDestinationFor(Object... args) {
+				return new PackedCollection(getShape());
+			}
+
+			@Override
+			public boolean acceptsDestination(Object destination, Object... args) {
+				return destination instanceof MemoryData &&
+						((MemoryData) destination).getMemLength() == getShape().getTotalSize();
+			}
+
+			@Override
 			public Evaluable<PackedCollection> into(Object destination) {
 				return args -> {
 					PackedCollection sequence = pack(values());
 					((MemoryData) destination).setFrom(0, sequence, 0, sequence.getMemLength());
+					sequence.destroy();
 					return (PackedCollection) destination;
 				};
 			}

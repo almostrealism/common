@@ -292,6 +292,10 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 	 *       {@code operation.into(destination).evaluate(args)} for efficient evaluation</li>
 	 *   <li><b>Kernel strategy:</b> If operation is an {@link AcceleratedOperation} kernel,
 	 *       dispatches a single hardware kernel that writes directly to destination</li>
+	 *   <li><b>Destination strategy:</b> If the operation
+	 *       {@link Evaluable#acceptsDestination(Object, Object...) accepts} the destination, so that
+	 *       evaluating into it runs exactly as evaluating without one would, delegates to
+	 *       {@code operation.into(destination).evaluate(args)}</li>
 	 *   <li><b>Element-wise strategy:</b> Otherwise, iterates over destination elements,
 	 *       evaluating operation for each element and writing results individually</li>
 	 * </ol>
@@ -309,6 +313,8 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 			operation.into(destination).evaluate(args);
 		} else if (operation instanceof AcceleratedOperation) {
 			dispatch(args, null).getSemaphore().waitFor();
+		} else if (operation.acceptsDestination(destination, args)) {
+			operation.into(destination).evaluate(args);
 		} else {
 			String name = operation instanceof Named ? ((Named) operation).getName() : OperationAdapter.operationName(null, getClass(), "function");
 			if (HardwareOperator.enableVerboseLog) log("Evaluating " + name + " kernel...");

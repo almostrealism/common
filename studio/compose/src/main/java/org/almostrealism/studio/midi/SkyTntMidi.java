@@ -105,8 +105,8 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * <h2>Generation</h2>
  * <p>The event loop is an {@link AutoregressiveModel} whose token is a whole event. Everything
  * a step computes is compiled when the model is built, with the token IDs as an argument, so
- * generation compiles nothing per token. The logits are read back to the host only where a
- * token is sampled.</p>
+ * generation compiles nothing per token. The validity mask and the top-k limit are applied on
+ * the device, and the logits are read back to the host once per token, where it is sampled.</p>
  *
  * <h2>PDSL Files</h2>
  * <ul>
@@ -351,7 +351,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 				(token, id) -> id.fill(token),
 				id -> rows(shape(1, config.hiddenSize), cp(tokenTable), id));
 		this.logitsFilter = AutoregressiveModel.tokenLoader(permittedLogits, 3,
-				(limits, values) -> values.fill(limits.first, limits.last, limits.smallest), this::suppress);
+				(limits, values) -> values.fill(limits.first, limits.last, limits.kept), this::suppress);
 
 		log("SkyTntMidi model loaded successfully");
 	}
@@ -468,7 +468,10 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 */
 	private boolean isEnd(int[] row) { return row[0] == config.eosId; }
 
-	/** The tokens one step of an event may sample: a range of IDs, and a lower bound on the logit. */
+	/**
+	 * The tokens one step of an event may sample: a range of IDs, and how many of the most likely
+	 * tokens in it to keep.
+	 */
 	private static final class StepLimits {
 		/** The first permitted token ID. */
 		private final int first;
@@ -476,25 +479,25 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		/** The last permitted token ID. */
 		private final int last;
 
-		/** The smallest permitted logit. */
-		private final double smallest;
+		/** The number of most likely permitted tokens to keep: the top-k limit. */
+		private final int kept;
 
 		/**
 		 * Creates the limits of a step.
 		 *
-		 * @param first    the first permitted token ID
-		 * @param last     the last permitted token ID
-		 * @param smallest the smallest permitted logit
+		 * @param first the first permitted token ID
+		 * @param last  the last permitted token ID
+		 * @param kept  the number of most likely permitted tokens to keep
 		 */
-		private StepLimits(int first, int last, double smallest) {
+		private StepLimits(int first, int last, int kept) {
 			this.first = first;
 			this.last = last;
-			this.smallest = smallest;
+			this.kept = kept;
 		}
 	}
 
 	/**
-	 * The outer autoregressive loop, whose token is a whole event.The main transformer
+	 * The outer autoregressive loop, whose token is a whole event. The main transformer
 	 * ({@code net}) is fed one event per step, and each new event is decoded from its hidden
 	 * state by the token transformer ({@code net_token}), one token at a time.
 	 */
@@ -570,6 +573,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			double temperature = getTemperature();
 			int[] row = new int[config.maxTokenSeq];
 			int eventTypeId = -1;
+			int kept = topK > 0 ? topK : config.vocabSize;
 
 			for (int step = 0; step < config.maxTokenSeq; step++) {
 				if (step > 0) tokenLoader.accept(row[step - 1]);
@@ -580,9 +584,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 				}
 
 				int[] validIds = validTokenIds(step, eventTypeId);
-				double smallest = topK > 0 && topK < validIds.length ?
-						topThreshold(logits.toArray(0, config.vocabSize), validIds, topK) : -Float.MAX_VALUE;
-				logitsFilter.accept(new StepLimits(validIds[0], validIds[validIds.length - 1], smallest));
+				logitsFilter.accept(new StepLimits(validIds[0], validIds[validIds.length - 1], kept));
 				int token = sampleToken(permittedLogits, config.vocabSize, temperature, getTopP(), random);
 
 				if (!containsToken(validIds, token)) {
@@ -901,21 +903,24 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	/**
 	 * The most recent {@code net_token} logits, with a large negative value in place of every
 	 * logit a step does not permit. The tokenizer permits one contiguous range of token IDs at
-	 * each step, so a token is permitted when its ID is in that range, the filters of the
-	 * generation do not exclude it (see {@link #permittedTokens}), and its logit is large enough.
+	 * each step, so a token is a candidate when its ID is in that range and the filters of the
+	 * generation do not exclude it (see {@link #permittedTokens}); it is permitted when it is
+	 * also among the {@code k} largest candidates, which {@link #ranks(Producer)} decides on the
+	 * device.
 	 *
-	 * @param limits the first and the last token ID of the range, and the smallest permitted logit
+	 * @param limits the first and the last token ID of the range, and the number of candidates
+	 *               to keep
 	 * @return the filtered logits, shape {@code [vocabSize]}
 	 */
 	private CollectionProducer suppress(Producer<PackedCollection> limits) {
 		TraversalPolicy vocabulary = shape(config.vocabSize);
 		CollectionProducer ids = integers(0, config.vocabSize);
 		CollectionProducer logits = cp(netTokenCompiledModel.getOutput()).reshape(vocabulary);
-		CollectionProducer permitted = greaterThanOrEqual(ids, c(limits, 0))
+		CollectionProducer candidate = greaterThanOrEqual(ids, c(limits, 0))
 				.and(lessThanOrEqual(ids, c(limits, 1)))
-				.and(greaterThanOrEqual(logits, c(limits, 2)))
 				.and(cp(permittedTokens));
-		return greaterThan(permitted, c(0.0), logits, c(-1e9));
+		CollectionProducer candidates = greaterThan(candidate, c(0.0), logits, c(-1e9));
+		return lessThan(ranks(candidates), c(limits, 2), candidates, c(-1e9));
 	}
 
 	// -----------------------------------------------------------------------
@@ -1024,19 +1029,5 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			}
 		}
 		return false;
-	}
-
-	/**
-	 * Returns the {@code k}-th largest logit among {@code validIds}: the smallest logit a token
-	 * may have to be sampled under a top-k limit. A token that ties with it is kept as well.
-	 *
-	 * @param logits   the logits of the whole vocabulary, read back at the sampling step
-	 * @param validIds the candidate token IDs, more than {@code k} of them
-	 * @param k        how many to keep, at least one
-	 * @return the threshold
-	 */
-	static double topThreshold(double[] logits, int[] validIds, int k) {
-		double[] ranked = Arrays.stream(validIds).mapToDouble(id -> logits[id]).sorted().toArray();
-		return ranked[ranked.length - k];
 	}
 }

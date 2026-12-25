@@ -18,10 +18,12 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.ArithmeticSequenceComputation;
 import org.almostrealism.collect.computations.TraversableExpressionComputation;
+import org.almostrealism.hardware.DestinationEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -448,5 +450,29 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 				new ArithmeticSequenceComputation(shape((int) size), 0.0);
 		Assert.assertTrue(sequence.isConstant());
 		Assert.assertFalse(sequence.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * The evaluable of a sequence provides a destination of its own shape and accepts it, so an
+	 * operation that evaluates the sequence as one of its arguments owns the result; evaluating
+	 * into that destination through a {@link DestinationEvaluable} writes the whole sequence.
+	 */
+	@Test(timeout = 30000)
+	public void evaluatesIntoTheDestinationItProvides() {
+		Evaluable<PackedCollection> sequence = new ArithmeticSequenceComputation(shape(6), true, 3.0, 2.0).get();
+		PackedCollection destination = (PackedCollection) sequence.createDestinationFor();
+
+		try {
+			Assert.assertEquals(6, destination.getMemLength());
+			Assert.assertTrue(sequence.acceptsDestination(destination));
+
+			PackedCollection result = new DestinationEvaluable<>(sequence, destination).evaluate();
+			Assert.assertSame(destination, result);
+			for (int i = 0; i < 6; i++) {
+				assertEquals(3.0 + 2.0 * i, result.toDouble(i));
+			}
+		} finally {
+			destination.destroy();
+		}
 	}
 }

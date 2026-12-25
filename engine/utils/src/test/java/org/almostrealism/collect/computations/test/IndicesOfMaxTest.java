@@ -27,7 +27,8 @@ import org.junit.Test;
 /**
  * Tests {@code CollectionFeatures.indicesOfMax}: the positions of the largest values of a
  * vector, largest first, with ties going to the earlier position, and its agreement with
- * {@code indexOfMax} at {@code k = 1}.
+ * {@code indexOfMax} at {@code k = 1}; and {@code CollectionFeatures.ranks}, the row-wise ranking
+ * that {@code largestMask} selects from.
  */
 public class IndicesOfMaxTest extends TestSuiteBase {
 
@@ -116,6 +117,33 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 			expected[s] = best;
 		}
 		assertPositions(chosen, expected);
+	}
+
+	/**
+	 * {@code ranks} gives every value of each row its place in descending order, ties going to
+	 * the earlier position, independently for every row.
+	 */
+	@Test(timeout = 60000)
+	public void ranksEveryRowLargestFirst() {
+		PackedCollection values = pack(9.0, 0.5, -2.0, 3.0, 0.5, 1.0,
+				0.0, 1.0, 2.0, 3.0, 4.0, 5.0).reshape(shape(2, 6));
+		PackedCollection ranks = ranks(cp(values)).evaluate();
+
+		Assert.assertEquals(shape(2, 6), ranks.getShape());
+		assertPositions(ranks.reshape(shape(12)), 0, 3, 5, 1, 4, 2, 5, 4, 3, 2, 1, 0);
+	}
+
+	/**
+	 * A value is marked by {@code largestMask(x, k)} exactly when its rank is less than
+	 * {@code k}, so a {@code k} supplied as an input of the computation selects the same values.
+	 */
+	@Test(timeout = 60000)
+	public void rankBelowCountIsTheLargestMask() {
+		PackedCollection values = new PackedCollection(shape(3, 16)).randnFill();
+		PackedCollection count = pack(5.0);
+		double[] mask = largestMask(cp(values), 5).evaluate().toArray();
+		double[] selected = lessThan(ranks(cp(values)), cp(count), c(1.0), c(0.0)).evaluate().toArray();
+		Assert.assertArrayEquals(mask, selected, 0.0);
 	}
 
 	/** A request for no positions, or for more positions than there are values, is rejected. */

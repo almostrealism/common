@@ -168,6 +168,32 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	}
 
 	/**
+	 * A top-k limit of one keeps only the most likely permitted token at every step, which the
+	 * logits filter decides on the device, so sampling at any temperature generates exactly what
+	 * greedy decoding generates.
+	 */
+	@Test(timeout = 120000)
+	public void topKOfOneSamplesTheGreedyToken() {
+		SkyTntConfig config = syntheticConfig();
+		StateDictionary weights = createSyntheticWeights(config, new Random(79));
+
+		try {
+			int[][] greedy = generateOnce(config, weights);
+			log("greedyRows=" + greedy.length);
+
+			SkyTntMidi model = new SkyTntMidi(config, weights, new Random(83));
+			try {
+				Assert.assertArrayEquals("sampling with a top-k limit of one",
+						greedy, model.generate(bosPrompt(config), 2, 1.0, 1.0, 1));
+			} finally {
+				model.destroy();
+			}
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
 	 * Builds a model over {@code weights}, generates two events greedily from BOS and destroys it.
 	 *
 	 * @param config  the configuration of the weights

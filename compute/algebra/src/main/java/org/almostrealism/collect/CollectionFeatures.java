@@ -353,7 +353,7 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * the rank of position {@code i} of a row is the number of positions of the same row holding a
 	 * larger value, or an equal value at an earlier position, so ties go to the earlier position and
 	 * exactly {@code k} positions of every row are marked. The comparisons form a
-	 * {@code [rows, size, size]} grid.</p>
+	 * {@code [rows, size, size]} grid, built by {@link #ranks(Producer)}.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -368,6 +368,30 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
+		CollectionProducer rank = ranks(input).reshape(shape(rows, size));
+		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
+				c(0.0), c(1.0)).reshape(inputShape);
+	}
+
+	/**
+	 * Ranks the values of every row, largest first: the rank of a value is the number of values
+	 * of its row that beat it, those that are larger and those that are equal at an earlier
+	 * position. Every value of a row therefore has a distinct rank from zero to one less than the
+	 * row's size, and ties go to the earlier position. A row is a run of the input's last axis.
+	 *
+	 * <p>A value is among the {@code k} largest of its row exactly when its rank is less than
+	 * {@code k}, which is how {@link #largestMask(Producer, int)} marks them, and how a caller
+	 * whose {@code k} is itself an input of the computation selects them. The comparisons form a
+	 * {@code [rows, size, size]} grid.</p>
+	 *
+	 * @param input the values to rank, whose last axis holds each row
+	 * @return the producer of the ranks, in the shape of {@code input}
+	 */
+	default CollectionProducer ranks(Producer<PackedCollection> input) {
+		TraversalPolicy inputShape = shape(input);
+		int size = inputShape.length(inputShape.getDimensions() - 1);
+		int rows = inputShape.getTotalSize() / size;
+
 		TraversalPolicy grid = shape(rows, size, size);
 		CollectionProducer values = c(input).reshape(shape(rows, size));
 		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
@@ -379,9 +403,7 @@ public interface CollectionFeatures extends GradientFeatures {
 				.reshape(grid);
 		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
 				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(2).sum().reshape(shape(rows, size));
-		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
-				c(0.0), c(1.0)).reshape(inputShape);
+		return beats.traverse(2).sum().reshape(inputShape);
 	}
 
 	/**
