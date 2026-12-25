@@ -474,4 +474,68 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		assertEquals("kernels compiled by repeated measurement", 0, compiles);
 	}
+
+	/**
+	 * Once circular writing wraps, the capture is the whole buffer: every frame, including
+	 * the oldest ones not overwritten, counts toward the peak, the RMS and the zero
+	 * crossings, and the frames written before the wrap are no longer measured.
+	 */
+	@Test(timeout = 30000)
+	public void levelsCoverTheWholeBufferAfterWrapping() {
+		BufferOutputLine buffer = new BufferOutputLine(4);
+		buffer.write(pack(9.0, 0.5, -0.5, 0.5, -1.0, 0.25));
+
+		assertEquals(6, buffer.getTotalFramesWritten());
+		assertEquals(1.0, buffer.getPeakAmplitude(), 1e-6);
+		assertEquals(Math.sqrt((1.0 + 0.0625 + 0.25 + 0.25) / 4), buffer.getRmsAmplitude(), 1e-6);
+		assertEquals(3, buffer.countZeroCrossings());
+	}
+
+	/**
+	 * Fewer than two zero crossings is not enough to estimate a frequency: a single
+	 * crossing, and audio with no crossing at all, both estimate zero, as does a line
+	 * with nothing captured.
+	 */
+	@Test(timeout = 30000)
+	public void frequencyNeedsTwoCrossings() {
+		BufferOutputLine empty = new BufferOutputLine(16);
+		assertEquals(0.0, empty.estimateFrequency(), 0.0);
+
+		BufferOutputLine oneCrossing = new BufferOutputLine(16);
+		oneCrossing.write(pack(0.5, 0.5, -0.5, -0.5));
+		assertEquals(1, oneCrossing.countZeroCrossings());
+		assertEquals(0.0, oneCrossing.estimateFrequency(), 0.0);
+
+		BufferOutputLine noCrossing = new BufferOutputLine(16);
+		noCrossing.write(pack(0.5, 0.25, 0.75));
+		assertEquals(0, noCrossing.countZeroCrossings());
+		assertEquals(0.0, noCrossing.estimateFrequency(), 0.0);
+	}
+
+	/**
+	 * Two crossings over a known number of captured frames estimate exactly one cycle over
+	 * that duration: the estimate divides by the captured frames, not the buffer capacity.
+	 */
+	@Test(timeout = 30000)
+	public void frequencyDividesByTheCapturedDuration() {
+		BufferOutputLine buffer = new BufferOutputLine(1000, 1000);
+		buffer.write(pack(0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5));
+
+		assertEquals(2, buffer.countZeroCrossings());
+		assertEquals(100.0, buffer.estimateFrequency(), 1e-6);
+	}
+
+	/**
+	 * A one-frame buffer has no pair of consecutive frames, so it never counts a zero
+	 * crossing, while its peak still measures the single captured frame.
+	 */
+	@Test(timeout = 30000)
+	public void singleFrameBufferHasNoCrossings() {
+		BufferOutputLine buffer = new BufferOutputLine(1);
+		buffer.write(pack(-0.5));
+
+		assertEquals(0, buffer.countZeroCrossings());
+		assertEquals(0.0, buffer.estimateFrequency(), 0.0);
+		assertEquals(0.5, buffer.getPeakAmplitude(), 1e-6);
+	}
 }

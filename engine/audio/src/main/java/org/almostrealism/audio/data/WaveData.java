@@ -387,7 +387,6 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * is transferred to the host.
 	 *
 	 * @return the peak level in dBFS, or negative infinity for digital silence
-	 *         or audio with no frames
 	 */
 	public double peakDbfs() {
 		try (PackedCollection result = peak().evaluate()) {
@@ -398,16 +397,13 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 	/**
 	 * Returns a producer for the peak absolute sample across all channels, as a linear
-	 * amplitude: a single reduction over the whole collection.
+	 * amplitude: a single reduction over the whole collection. A collection always holds
+	 * at least one sample, so there is no empty case to handle.
 	 *
-	 * @return a producer shaped {@code [1]} for the largest absolute sample, which is
-	 *         zero for audio with no frames
+	 * @return a producer shaped {@code [1]} for the largest absolute sample
 	 */
 	public CollectionProducer peak() {
-		int length = getData().getMemLength();
-		if (length == 0) return c(0.0);
-
-		return cp(getData().reshape(length)).abs().max();
+		return cp(getData().reshape(getData().getMemLength())).abs().max();
 	}
 
 	/**

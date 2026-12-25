@@ -546,6 +546,20 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that {@link WaveData#peak()} is a producer of the linear peak magnitude across
+	 * every channel, counting a negative excursion by its magnitude.
+	 */
+	@Test(timeout = 30000)
+	public void peakProducerIsTheLinearMagnitude() {
+		WaveData data = waveData(2, 3, 0.1, -0.6, 0.2, 0.3, 0.0, -0.4);
+
+		try (PackedCollection peak = data.peak().evaluate()) {
+			Assert.assertEquals(1, peak.getMemLength());
+			Assert.assertEquals(0.6, peak.toDouble(0), 1e-6);
+		}
+	}
+
+	/**
 	 * Tests that digital silence reports negative infinity rather than a
 	 * finite level.
 	 */
