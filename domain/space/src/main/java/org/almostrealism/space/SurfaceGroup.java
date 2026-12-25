@@ -233,9 +233,9 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 			Vector[] v = m.getVectors(true);
 			int[][] t = m.getTriangleData(true);
 			
+			TransformMatrix tm = m.getTransform(true);
 			int[] index = new int[v.length];
 			for (int j = 0; j < index.length; j++) {
-				TransformMatrix tm = m.getTransform(true);
 				index[j] = mesh.addVector(tm == null ? v[j] : tm.transformAsLocation(v[j]));
 			}
 			
@@ -250,7 +250,7 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	/**
 	 * Returns an {@link ContinuousField} that represents the ray-surface intersections
 	 * for the AbstractSurface object which is intersected closest to the origin of the ray
-	 * (>= 0). If there is no intersection >= 0 along the ray, null is returned.
+	 * (>= 0). If there is no intersection >= 0 along the ray, the field reports a distance of -1.
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {

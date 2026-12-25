@@ -64,7 +64,7 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 		s = new ArrayList<>();
 
 		for (Intersectable<?> in : surfaces) {
-			ContinuousField f = (ContinuousField) in.intersectAt(ray);
+			ContinuousField f = in.intersectAt(ray);
 			if (f != null) s.add(f);
 		}
 
@@ -104,6 +104,7 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
+		// TODO(review): ShadableIntersection.getNormalAt returns the viewer direction, which shaders read; this now differs
 		return direction(get(0));
 	}
 }

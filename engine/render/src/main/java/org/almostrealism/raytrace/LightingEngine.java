@@ -126,7 +126,8 @@ public class LightingEngine<T extends ContinuousField> extends ProducerWithRankA
 	 * Computes separate shadow and shade suppliers for the given surface-light pair.
 	 *
 	 * <p>Returns a two-element array: {@code [shadow, shade]}. The shadow supplier returns
-	 * white (no shadow) when shadows are disabled or the light does not cast shadows. The
+	 * white (no shadow) when shadows are disabled or the light does not cast shadows, and
+	 * otherwise the light's own {@link Light#shadowMask} graph at the intersection point. The
 	 * shade supplier is the light's own {@link Light#lightingCalculation} for the surface.</p>
 	 *
 	 * @param intersections  The ray-surface intersection data
@@ -147,7 +148,7 @@ public class LightingEngine<T extends ContinuousField> extends ProducerWithRankA
 		allSurfaces.add(surface);
 
 		if (enableShadows && light.castShadows) {
-			shadow = new ShadowMask(light, allSurfaces, Ops.o().origin(intersections.get(0)).get());
+			shadow = light.shadowMask(allSurfaces, Ops.o().origin(intersections.get(0)));
 		} else {
 			shadow = RGBFeatures.getInstance().white();
 		}

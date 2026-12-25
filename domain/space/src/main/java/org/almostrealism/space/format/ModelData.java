@@ -58,8 +58,9 @@ public class ModelData {
 	 * @param fileIn   the stream to read
 	 * @param encoding the encoding code of the data
 	 * @param listener notified of exceptions while decoding XML; may be {@code null}
-	 * @return the scene, or {@code null} if the encoding is not supported
+	 * @return the scene
 	 * @throws IOException if reading or decoding fails
+	 * @throws IllegalArgumentException if the encoding is not supported
 	 */
 	public static Scene decodeScene(InputStream fileIn, int encoding,
 									ExceptionListener listener) throws IOException {
@@ -78,8 +79,9 @@ public class ModelData {
 	 * @param listener notified of exceptions while decoding XML; may be {@code null}
 	 * @param s        for GTS, a mesh to add the data to in place of a new one; ignored, with
 	 *                 a warning, by the other mesh formats; may be {@code null}
-	 * @return the scene, or {@code null} if the encoding is not supported
+	 * @return the scene
 	 * @throws IOException if reading or decoding fails
+	 * @throws IllegalArgumentException if the encoding is not supported
 	 */
 	public static Scene decodeScene(InputStream fileIn, int encoding,
 									ExceptionListener listener, ShadableSurface s) throws IOException {
@@ -109,7 +111,7 @@ public class ModelData {
 			r.load(new IOStreams(fileIn));
 			mesh = new ObjResource.MeshReader().transcode(r).getMesh();
 		} else {
-			return null;
+			throw new IllegalArgumentException("Unsupported encoding " + encoding);
 		}
 
 		if (s instanceof Mesh && encoding != GTSEncoding) {

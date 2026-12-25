@@ -23,6 +23,7 @@ import org.almostrealism.space.Mesh;
 import org.almostrealism.space.Scene;
 import org.almostrealism.space.SurfaceGroup;
 import org.almostrealism.space.Triangle;
+import org.almostrealism.space.format.FileDecoder;
 import org.almostrealism.space.format.GtsResource;
 import org.almostrealism.space.format.MeshFile;
 import org.almostrealism.space.format.MeshResource;
@@ -304,6 +305,85 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		Mesh m = (Mesh) f.getSurface();
 		Assert.assertEquals(2, m.countTriangles());
 		Assert.assertEquals(6, m.countNodes());
+	}
+
+	/** Decoding a surface from a RAW stream returns every triangle, in order, as one group. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceGroupsRawTriangles() throws IOException {
+		byte[] raw = "0 0 0 1 0 0 1 1 0\n0 0 0 1 1 0 0 1 0\n".getBytes(StandardCharsets.UTF_8);
+		ShadableSurface s = FileDecoder.decodeSurface(
+				new ByteArrayInputStream(raw), ModelData.RAWEncoding, null, null);
+
+		Assert.assertTrue(s instanceof SurfaceGroup);
+		ShadableSurface[] members = ((SurfaceGroup<?>) s).getSurfaces();
+		Assert.assertEquals(2, members.length);
+
+		Vector[] v = ((Triangle) members[0]).getVertices();
+		Assert.assertEquals(1.0, v[1].getX(), 1e-6);
+		Assert.assertEquals(1.0, v[2].getY(), 1e-6);
+
+		Vector[] w = ((Triangle) members[1]).getVertices();
+		Assert.assertEquals(1.0, w[1].getY(), 1e-6);
+		Assert.assertEquals(1.0, w[2].getY(), 1e-6);
+		Assert.assertEquals(0.0, w[2].getX(), 1e-6);
+	}
+
+	/** A mesh file and a stream holding the same RAW data load the same mesh. */
+	@Test(timeout = 60000)
+	public void meshFileAndStreamDecodeTheSameMesh() throws IOException {
+		byte[] raw = "0 0 0 1 0 0 1 1 0\n0 0 0 1 1 0 0 1 0\n".getBytes(StandardCharsets.UTF_8);
+		File file = File.createTempFile("mesh", ".raw");
+		file.deleteOnExit();
+		Files.write(file.toPath(), raw);
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(ModelData.RAWEncoding);
+		Mesh fromFile = (Mesh) f.getSurface();
+
+		Mesh fromStream = ((SurfaceGroup<?>) FileDecoder.decodeSurface(
+				new ByteArrayInputStream(raw), ModelData.RAWEncoding, null, null)).triangulate();
+
+		Assert.assertEquals(fromStream.countTriangles(), fromFile.countTriangles());
+		Assert.assertEquals(fromStream.countNodes(), fromFile.countNodes());
+	}
+
+	/** Decoding a scene in an unsupported encoding is rejected instead of returning null. */
+	@Test(timeout = 60000)
+	public void decodeSceneUnsupportedEncodingThrows() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> ModelData.decodeScene(
+				new ByteArrayInputStream(new byte[0]), -1, null));
+	}
+
+	/** Decoding a surface in an unsupported encoding is rejected. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceUnsupportedEncodingThrows() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> FileDecoder.decodeSurface(
+				new ByteArrayInputStream(new byte[0]), -1, null, null));
+	}
+
+	/** Decoding a surface from a stream holding no surfaces is rejected. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceEmptySceneThrows() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> FileDecoder.decodeSurface(
+				new ByteArrayInputStream(new byte[0]), ModelData.RAWEncoding, null, null));
+	}
+
+	/** Triangulating a triangle gives a one-triangle mesh over its three vertices. */
+	@Test(timeout = 60000)
+	public void triangleTriangulatesToOneTriangleMesh() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0), new Vector(2.0, 0.0, 0.0),
+				new Vector(0.0, 3.0, 0.0));
+		Mesh m = t.triangulate();
+
+		Assert.assertEquals(3, m.countNodes());
+		Assert.assertEquals(1, m.countTriangles());
+
+		int[] tri = m.getTriangleData(true)[0];
+		Vector[] v = m.getVectors(true);
+		Assert.assertEquals(2.0, v[tri[1]].getX(), 1e-6);
+		Assert.assertEquals(3.0, v[tri[2]].getY(), 1e-6);
+		Assert.assertEquals(t.getColor(), m.getColor());
 	}
 
 	/** {@link ModelData} returns a mesh format as a scene holding the one mesh. */

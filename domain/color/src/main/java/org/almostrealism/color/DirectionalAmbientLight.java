@@ -20,7 +20,10 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.geometry.ClosestIntersection;
 import org.almostrealism.geometry.ContinuousField;
+import org.almostrealism.geometry.Intersectable;
+import org.almostrealism.geometry.Intersection;
 import org.almostrealism.geometry.Curve;
 
 import java.util.Collection;
@@ -155,6 +158,22 @@ public class DirectionalAmbientLight extends AmbientLight implements VectorFeatu
 		Vector l = (getDirection().divide(getDirection().length())).minus();
 		context.setLightDirection(v(l));
 		return surface.shade(context);
+	}
+
+	/**
+	 * Casts a shadow ray from the point against the direction of this light, which is
+	 * infinitely far away: any surface hit beyond {@link Intersection#e} along the ray
+	 * blocks the light.
+	 *
+	 * @param surfaces the surfaces that may block the light
+	 * @param point    a {@link Producer} yielding the 3D point to test
+	 * @return a {@link Producer} yielding black where the point is shadowed and white otherwise
+	 */
+	@Override
+	public Producer<PackedCollection> shadowMask(Iterable<Intersectable> surfaces, Producer<PackedCollection> point) {
+		Producer<PackedCollection> distance =
+				new ClosestIntersection((Producer) ray(point, v(getDirection().minus())), surfaces).getDistance();
+		return greaterThan(distance, c(Intersection.e), black(), white());
 	}
 
 	/**
