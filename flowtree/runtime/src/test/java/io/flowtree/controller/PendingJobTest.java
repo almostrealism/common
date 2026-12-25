@@ -33,8 +33,9 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Covers the JSON rendering of a {@link PendingJob}: {@link PendingJob#toJson} is the one
- * rendering, shared by the pending/lost listing and the controller's dispatch view, so the fields it emits, the ones it omits and the escaping of free text are
- * pinned here directly rather than through substring checks.
+ * rendering, shared by the pending/lost listing and the controller's dispatch view, so the
+ * fields it emits, the ones it omits and the escaping of free text are pinned here directly
+ * rather than through substring checks.
  */
 public class PendingJobTest extends TestSuiteBase {
 
@@ -82,10 +83,11 @@ public class PendingJobTest extends TestSuiteBase {
 	/**
 	 * Free text with quotes, backslashes, newlines and control characters survives the
 	 * serialized form exactly: the rendering of {@link PendingJob#toJson} is valid JSON that
-	 * parses back to the same values the object holds.
+	 * parses back to the same values the object holds, and re-serializing the parsed document
+	 * reproduces the rendering character for character.
 	 */
 	@Test(timeout = 10000)
-	public void toJsonEscapesFreeTextAndMatchesTheNode() throws Exception {
+	public void toJsonEscapesFreeTextAndRoundTrips() throws Exception {
 		String description = "say \"hi\"\\ then\nnew line\ttab \u0001 end";
 		PendingJob job = new PendingJob("job-\"4\"", "ws-4", NOW.minusSeconds(7),
 				"who\\me", "a=b;c=\"d\"", description);
@@ -94,7 +96,7 @@ public class PendingJobTest extends TestSuiteBase {
 		assertFalse("a raw newline must not appear in the rendered JSON", rendered.contains("\n"));
 
 		JsonNode parsed = JsonFieldExtractor.MAPPER.readTree(rendered);
-		assertEquals(job.toJson(NOW, Duration.ofMinutes(30)).toString(), rendered);
+		assertEquals(rendered, parsed.toString());
 		assertEquals("job-\"4\"", parsed.get("jobId").asText());
 		assertEquals("who\\me", parsed.get("submittedBy").asText());
 		assertEquals("a=b;c=\"d\"", parsed.get("requiredLabels").asText());
