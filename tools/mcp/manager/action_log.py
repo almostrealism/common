@@ -6,10 +6,11 @@ module records, on the server, every tool call with its caller, arguments,
 outcome and the ids it created or read, so a later audit can reconstruct what
 happened from records instead of from a session's recollection.
 
-The record is written by a single wrapper installed on the tool registry
-(:func:`install`), not by per-tool calls, so a tool cannot forget it:
-:func:`unlogged_tools` lists any registered tool the wrapper did not see, and
-the server refuses to start while that list is non-empty (``startup.py``).
+The record is written by a single call recorder installed on the server
+(:func:`install`), which ``SchemaBoundMCP`` runs around every tool call, not
+by per-tool calls, so a tool cannot forget it: :func:`unlogged_tools` lists
+the tools that would run unrecorded, and the server refuses to start while
+that list is non-empty (``startup.py``).
 
 Records are appended as JSON lines to the file named by
 ``AR_MANAGER_ACTION_LOG``. The file is append-only: nothing in ar-manager
@@ -22,8 +23,8 @@ What a record holds:
 
 * ``ts_start``, ``ts_end``, ``latency_ms``
 * ``caller``: the token label (``tmp:<workstream>/<job>`` for a job token, the
-  static token's label otherwise), the MCP session id sent by the client and
-  the client address, each when available
+  static token's label otherwise); a rate-limit record also carries the MCP
+  session id and client address when the limiter knows them
 * ``tool`` and ``arguments``; a string argument longer than
   :data:`ARGUMENT_HEAD_BYTES` is stored as its SHA-256, length and first
   :data:`ARGUMENT_HEAD_BYTES` characters, a prompt named in
@@ -38,9 +39,7 @@ What a record holds:
   joined to job records
 """
 
-import functools
 import hashlib
-import inspect
 import json
 import os
 import sys
@@ -64,9 +63,6 @@ REDACTED_ARGUMENTS = {
 DIGESTED_ARGUMENTS = {
     "workstream_submit_task": ("prompt",),
 }
-
-# The attribute the wrapper sets on every function it registers.
-_LOGGED_MARKER = "__action_logged__"
 
 _DEFAULT_PATH = os.path.expanduser("~/.config/ar/action-log.jsonl")
 
@@ -299,26 +295,13 @@ def read_ids(arguments: dict) -> dict:
 def _caller() -> dict:
     """Describe the caller of the in-flight tool call.
 
-    Every part is best-effort: outside a request (a test calling the wrapper
-    directly) only the token label is known.
+    The call is recorded where the tool runs: for a served call that is the
+    ``SchemaBoundMCP`` handler process, which has no request, session or
+    headers, only the caller context the boundary declared. So the token
+    label is what identifies the caller.
     """
     import auth  # deferred: auth is loaded by server before any tool runs
-    caller = {"label": auth._get_token_label()}
-    try:
-        import server as _s  # deferred to avoid a circular import
-        request = _s.mcp.get_context().request_context.request
-    except Exception:
-        request = None
-    if request is not None:
-        try:
-            session = request.headers.get("mcp-session-id")
-            if session:
-                caller["session_id"] = session
-            if request.client:
-                caller["address"] = request.client.host
-        except Exception:
-            pass
-    return caller
+    return {"label": auth._get_token_label()}
 
 
 def _job_ids(arguments: dict, created: dict) -> list:
@@ -429,65 +412,18 @@ def record_rate_limited(caller: dict, retry_after: int, limit_per_minute: int,
     return record
 
 
-def logged(fn: Callable, tool: str) -> Callable:
-    """Wrap a tool function so that every call is recorded.
-
-    The wrapper keeps the function's signature, annotations and docstring
-    (``functools.wraps``), which is what FastMCP reads to build the tool's
-    schema, so wrapping does not change what clients see.
-
-    Args:
-        fn: The tool function, synchronous or asynchronous.
-        tool: The name the tool is registered under.
-
-    Returns:
-        The wrapping function, marked as logged.
-    """
-    if inspect.iscoroutinefunction(fn):
-        @functools.wraps(fn)
-        async def async_wrapper(*args, **kwargs):
-            started = time.time()
-            try:
-                result = await fn(*args, **kwargs)
-            except BaseException as e:
-                record_call(tool, kwargs, started, exception=e)
-                raise
-            record_call(tool, kwargs, started, result=result)
-            return result
-        setattr(async_wrapper, _LOGGED_MARKER, True)
-        return async_wrapper
-
-    @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
-        started = time.time()
-        try:
-            result = fn(*args, **kwargs)
-        except BaseException as e:
-            record_call(tool, kwargs, started, exception=e)
-            raise
-        record_call(tool, kwargs, started, result=result)
-        return result
-    setattr(wrapper, _LOGGED_MARKER, True)
-    return wrapper
-
-
 def install(server_mcp) -> None:
-    """Make every tool registered on ``server_mcp`` from now on recorded.
+    """Make every tool call on ``server_mcp`` recorded.
 
-    Replaces the instance's ``add_tool`` (which its ``tool()`` decorator calls)
-    with one that registers the :func:`logged` wrapper instead of the bare
-    function. The decorator still returns the bare function to the module that
-    defines it, so direct in-process calls (the unit tests) are unaffected.
+    Installs :func:`record_call` as the server's call recorder
+    (``SchemaBoundMCP.record_calls``). The server invokes it around every tool
+    it runs, served or in-process, so no tool can be called without a record;
+    the tool functions themselves stay unwrapped.
 
     Args:
-        server_mcp: The FastMCP instance.
+        server_mcp: The ``SchemaBoundMCP`` instance, not yet sealed.
     """
-    original = server_mcp.add_tool
-
-    def add_tool(fn, name=None, *args, **kwargs):
-        return original(logged(fn, name or fn.__name__), name, *args, **kwargs)
-
-    server_mcp.add_tool = add_tool
+    server_mcp.record_calls(record_call)
 
 
 def record_server_start() -> None:
@@ -499,17 +435,22 @@ def record_server_start() -> None:
     append({"event": "server-start", "ts_start": _now(), "pid": os.getpid()})
 
 
-def unlogged_tools(registered: dict) -> list:
-    """Return the names of registered tools whose function is not wrapped.
+def unlogged_tools(server_mcp) -> list:
+    """Return the names of the server's tools whose calls would go unrecorded.
+
+    Recording happens around every call or none, so this is either every
+    registered tool (when :func:`install` has not run on ``server_mcp``) or
+    nothing.
 
     Args:
-        registered: The tool registry, a mapping of name to FastMCP ``Tool``.
+        server_mcp: The ``SchemaBoundMCP`` instance.
 
     Returns:
         Sorted tool names; empty when every tool is recorded.
     """
-    return sorted(name for name, tool in registered.items()
-                  if not getattr(getattr(tool, "fn", None), _LOGGED_MARKER, False))
+    if server_mcp.call_recorder is record_call:
+        return []
+    return server_mcp.bound_tool_names()
 
 
 def _parse_ts(value: str) -> Optional[datetime]:

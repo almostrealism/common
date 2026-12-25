@@ -699,13 +699,17 @@ public class McpConfigBuilder implements ConsoleFeatures {
 
         // Include project MCP servers discovered from .mcp.json (skip
         // anything already covered by a pushed entry above)
-        Map<String, String> projectServers = discoverProjectMcpServers();
-        for (Map.Entry<String, String> entry : projectServers.entrySet()) {
+        Map<String, ProjectMcpServer> projectServers = discoverProjectMcpServers();
+        for (Map.Entry<String, ProjectMcpServer> entry : projectServers.entrySet()) {
             if (pushed.containsKey(entry.getKey())) continue;
             ObjectNode serverNode = mcpServers.putObject(entry.getKey());
             serverNode.put("command", pythonCommand);
             ArrayNode argsArray = serverNode.putArray("args");
-            argsArray.add(entry.getValue());
+            argsArray.add(entry.getValue().source());
+            if (!entry.getValue().environment().isEmpty()) {
+                ObjectNode envNode = serverNode.putObject("env");
+                entry.getValue().environment().forEach(envNode::put);
+            }
         }
 
         try {
@@ -873,11 +877,11 @@ public class McpConfigBuilder implements ConsoleFeatures {
 
         // Discover and include tools from project MCP servers
         Path workDir = resolveWorkingDirectory();
-        Map<String, String> projectServers = discoverProjectMcpServers();
-        for (Map.Entry<String, String> entry : projectServers.entrySet()) {
+        Map<String, ProjectMcpServer> projectServers = discoverProjectMcpServers();
+        for (Map.Entry<String, ProjectMcpServer> entry : projectServers.entrySet()) {
             String serverName = entry.getKey();
             if (pushed.containsKey(serverName)) continue;
-            Path serverFile = workDir.resolve(entry.getValue());
+            Path serverFile = workDir.resolve(entry.getValue().source());
             List<String> tools = discoverToolNames(serverFile);
             for (String tool : tools) {
                 sb.append(",mcp__").append(serverName).append("__").append(tool);
@@ -952,38 +956,86 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * default cannot be located, so its server is left out with a warning. A
      * source with no reference is used exactly as written.</p>
      *
-     * @return map of server name to Python source file path: relative to the
-     *         working directory as written, or absolute when the expansion of
-     *         a variable made it so
+     * <p>A server's {@code env} object is carried along with its variables
+     * expanded the same way, so the environment the repository declares for
+     * a server (the {@code PYTHONPATH} that puts a launch gate in front of
+     * it, say) is the one the agent session starts it with. A server whose
+     * environment refers to a variable that is neither set nor given a
+     * default is left out with a warning, like one whose source does.</p>
+     *
+     * @return map of server name to its source and environment; the source is
+     *         relative to the working directory as written, or absolute when
+     *         the expansion of a variable made it so
      */
-    Map<String, String> discoverProjectMcpServers() {
-        Map<String, String> servers = new LinkedHashMap<>();
+    Map<String, ProjectMcpServer> discoverProjectMcpServers() {
+        Map<String, ProjectMcpServer> servers = new LinkedHashMap<>();
         Path workDir = resolveWorkingDirectory();
 
         Path mcpJson = workDir.resolve(".mcp.json");
         if (!Files.exists(mcpJson)) return servers;
 
-        Map<String, String> allServers = parseMcpJson(mcpJson);
+        Map<String, JsonNode> allServers = parseMcpJson(mcpJson);
         if (allServers.isEmpty()) return servers;
 
         List<String> enabled = parseEnabledServers(workDir.resolve(".claude/settings.json"));
 
-        for (Map.Entry<String, String> entry : allServers.entrySet()) {
+        for (Map.Entry<String, JsonNode> entry : allServers.entrySet()) {
             String name = entry.getKey();
             // ar-manager is centralized — skip it in project discovery
             if ("ar-manager".equals(name)) continue;
             if (enabled.isEmpty() || enabled.contains(name)) {
-                String source = expandVariables(entry.getValue());
+                String declared = entry.getValue().get("args").get(0).asText();
+                String source = expandVariables(declared);
                 if (source == null) {
-                    warn("Skipping project MCP server " + name + ": its source " + entry.getValue()
+                    warn("Skipping project MCP server " + name + ": its source " + declared
                             + " refers to an environment variable that is not set and has no default");
                     continue;
                 }
-                servers.put(name, source);
+                Map<String, String> environment = expandEnvironment(name, entry.getValue().get("env"));
+                if (environment == null) continue;
+                servers.put(name, new ProjectMcpServer(source, environment));
             }
         }
 
         return servers;
+    }
+
+    /**
+     * Expands each value of a {@code .mcp.json} server's {@code env} object
+     * with {@link #expandVariables(String)}.
+     *
+     * @param name the server name, for the warning
+     * @param env  the server's {@code env} node; {@code null} or a non-object
+     *             means no environment
+     * @return the expanded environment, empty when none is declared, or
+     *         {@code null} when a value refers to a variable that is unset
+     *         and has no default
+     */
+    private Map<String, String> expandEnvironment(String name, JsonNode env) {
+        Map<String, String> environment = new LinkedHashMap<>();
+        if (env == null || !env.isObject()) return environment;
+        Iterator<Map.Entry<String, JsonNode>> fields = env.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> field = fields.next();
+            String value = expandVariables(field.getValue().asText());
+            if (value == null) {
+                warn("Skipping project MCP server " + name + ": its environment variable "
+                        + field.getKey() + " refers to a variable that is not set and has no default");
+                return null;
+            }
+            environment.put(field.getKey(), value);
+        }
+        return environment;
+    }
+
+    /**
+     * A project MCP server as {@code .mcp.json} declares it, with its
+     * variables expanded.
+     *
+     * @param source      the Python source file path
+     * @param environment the environment variables to start it with
+     */
+    record ProjectMcpServer(String source, Map<String, String> environment) {
     }
 
     /**
@@ -1031,14 +1083,15 @@ public class McpConfigBuilder implements ConsoleFeatures {
     }
 
     /**
-     * Parses {@code .mcp.json} to extract server names and their Python
-     * source file paths using Jackson {@link ObjectMapper}.
+     * Parses {@code .mcp.json} to extract the declaration of each server whose
+     * first argument names its Python source file, using Jackson
+     * {@link ObjectMapper}.
      *
      * @param mcpJsonPath path to the {@code .mcp.json} file
-     * @return map of server name to source file path (first arg)
+     * @return map of server name to its declaration node
      */
-    private Map<String, String> parseMcpJson(Path mcpJsonPath) {
-        Map<String, String> result = new LinkedHashMap<>();
+    private Map<String, JsonNode> parseMcpJson(Path mcpJsonPath) {
+        Map<String, JsonNode> result = new LinkedHashMap<>();
         try {
             JsonNode root = mapper.readTree(Files.readString(mcpJsonPath, StandardCharsets.UTF_8));
             JsonNode mcpServers = root.get("mcpServers");
@@ -1055,7 +1108,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
 
                 JsonNode firstArg = argsNode.get(0);
                 if (firstArg != null && firstArg.isTextual()) {
-                    result.put(serverName, firstArg.asText());
+                    result.put(serverName, serverNode);
                 }
             }
         } catch (IOException e) {

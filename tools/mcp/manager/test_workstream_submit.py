@@ -18,10 +18,12 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
+    dispatch_tool,
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
     neutralize_submit_collision_guard,
 )
+from schema_bound import IGNORED_ARGUMENTS_KEY  # noqa: E402
 from inference import Synthesis  # noqa: E402
 
 
@@ -609,24 +611,33 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         with self.assertRaises(PermissionError):
             server.workstream_submit_task(prompt="Task")
 
-    def test_submit_rejects_legacy_model(self):
-        """The dropped `model` param is rejected with a 400-style error
-        pointing callers at default_phase_config / phase_configs."""
+    @patch.object(server, "_controller_post")
+    def test_submit_rejects_legacy_model(self, mock_post):
+        """The dropped `model` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(prompt="Task", model="opus")
-        self.assertFalse(result["ok"])
-        self.assertIn("model", result["error"])
-        self.assertIn("no longer supported", result["error"])
-        self.assertEqual(result["removed_parameters"], ["model"])
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_submit_task", prompt="Task", model="opus")
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["model"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("model", payload)
+        self.assertNotIn('opus', json.dumps(payload))
 
-    def test_submit_rejects_legacy_effort(self):
-        """The dropped `effort` param is rejected with a 400-style error."""
+    @patch.object(server, "_controller_post")
+    def test_submit_rejects_legacy_effort(self, mock_post):
+        """The dropped `effort` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(prompt="Task", effort="high")
-        self.assertFalse(result["ok"])
-        self.assertIn("effort", result["error"])
-        self.assertIn("no longer supported", result["error"])
-        self.assertEqual(result["removed_parameters"], ["effort"])
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_submit_task", prompt="Task", effort="high")
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["effort"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("effort", payload)
+        self.assertNotIn('high', json.dumps(payload))
 
     @patch.object(server, "_controller_post")
     def test_submit_omits_model_and_effort_when_unset(self, mock_post):
@@ -750,28 +761,37 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         payload = mock_post.call_args[0][1]
         self.assertNotIn("delaySeconds", payload)
 
-    def test_submit_rejects_legacy_runners(self):
-        """The dropped `runners` map is rejected with a 400-style error
-        pointing callers at phase_configs / default_phase_config."""
+    @patch.object(server, "_controller_post")
+    def test_submit_rejects_legacy_runners(self, mock_post):
+        """The dropped `runners` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_submit_task",
             prompt="Task",
             runners='{"primary":"claude","deduplication":"opencode"}',
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("runners", result["error"])
-        self.assertIn("no longer supported", result["error"])
-        self.assertEqual(result["removed_parameters"], ["runners"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["runners"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("runners", payload)
+        self.assertNotIn('deduplication', json.dumps(payload))
 
-    def test_submit_rejects_legacy_default_runner(self):
-        """The dropped `default_runner` shortcut is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_submit_rejects_legacy_default_runner(self, mock_post):
+        """The dropped `default_runner` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_submit_task",
             prompt="Task", default_runner="opencode")
-        self.assertFalse(result["ok"])
-        self.assertIn("default_runner", result["error"])
-        self.assertIn("no longer supported", result["error"])
-        self.assertEqual(result["removed_parameters"], ["default_runner"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["default_runner"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("default_runner", payload)
+        self.assertNotIn('opencode', json.dumps(payload))
 
     @patch.object(server, "_controller_post")
     def test_submit_runners_omitted_by_default(self, mock_post):
@@ -831,18 +851,22 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("bogus", result["error"])
 
-    def test_submit_rejects_legacy_runners_even_with_phase_configs(self):
-        """A legacy `runners` map is rejected up front even when the new
-        phase_configs form is also supplied — no silent translation."""
+    @patch.object(server, "_controller_post")
+    def test_submit_rejects_legacy_runners_even_with_phase_configs(self, mock_post):
+        """A legacy `runners` map is stripped and reported even when the new
+        phase_configs form is also supplied: only the new form takes effect,
+        with no silent translation of the legacy one."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy"}
+        result = dispatch_tool("workstream_submit_task",
             prompt="Task",
             runners='{"primary":"opencode"}',
             phase_configs='{"review":{"effort":"high"}}',
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("runners", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        payload = mock_post.call_args[0][1]
+        self.assertEqual(["runners"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertEqual({"review": {"effort": "high"}}, payload["phaseConfigs"])
+        self.assertNotIn("opencode", json.dumps(payload))
 
     @patch.object(server, "_controller_post")
     def test_submit_phase_configs_omitted_by_default(self, mock_post):

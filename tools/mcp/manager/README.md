@@ -786,7 +786,10 @@ per caller per minute; refusals counted in between are written once the caller's
 minute closes, on its next request or the limiter's once-a-minute sweep) and text, the ids the call read (every `*_id`/`*_ids` argument and
 `blocked_by`, string, integer or list) and created, and the FlowTree job ids it
 named or created. The file is created owner-only (`0600`, a wider existing file is narrowed).
-The server refuses to start when a registered tool is not wrapped by the log.
+The log is the server's call recorder (`SchemaBoundMCP.record_calls`), which runs
+around every tool call where the tool runs, so for a served call the caller is
+identified by its token label (the handler process has no request or session).
+The server refuses to start when the recorder is not installed.
 `action_log_query` (excluded from agent allowlists; refuses job tokens and
 workspace-scoped tokens, since the log covers every workspace) filters it by
 caller, tool, time range, outcome and job id.

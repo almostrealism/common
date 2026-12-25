@@ -145,6 +145,19 @@ _request_workspace_scopes: contextvars.ContextVar[Optional[list]] = contextvars.
 )
 
 
+#: The caller identity the auth middleware derives from the Authorization
+#: header, in the boundary process. Tool handlers run in the isolated handler
+#: process, which never sees the header: ``SchemaBoundMCP`` sends these
+#: variables' values with each call and sets them there before the handler runs.
+CALLER_CONTEXT = (
+    _request_scopes,
+    _request_token_label,
+    _request_workspace_scopes,
+    _request_workstream_id,
+    _request_job_id,
+)
+
+
 def _get_workspace_scopes() -> Optional[list]:
     """Return the list of workspace IDs this request is allowed to touch,
     or None if unscoped (allowed everywhere)."""
@@ -329,6 +342,13 @@ def _decode_current_request_token_full(
       ``"ok"`` on success, otherwise one of ``"no_context"``,
       ``"no_request"``, ``"no_auth_header"``, ``"non_bearer_scheme"``,
       ``"not_temp_token"``, ``"ctx_fallback"``, ``"tl_fallback"``.
+
+    A served tool call runs in ``SchemaBoundMCP``'s isolated handler
+    process, which holds no request and no header: there the per-request
+    path reports ``no_request`` and the identity comes from the context
+    variables in :data:`CALLER_CONTEXT`, which the boundary computed from the
+    header and sent with the call (``ctx_fallback``). The header path
+    applies only to code running in the boundary process itself.
 
     Decoding the token directly from the current request's HTTP
     ``Authorization`` header is the primary path. A defensive fallback to

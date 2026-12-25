@@ -187,7 +187,7 @@ print(f"ar-manager: AR_MANAGER_SHARED_SECRET={'<set>' if SHARED_SECRET else '<no
 # ---------------------------------------------------------------------------
 
 from auth import (
-    _request_scopes,
+    CALLER_CONTEXT, _request_scopes,
     _request_token_label,
     _request_workstream_id,
     _request_job_id,
@@ -313,14 +313,14 @@ github_api.configure(
 
 
 # ---------------------------------------------------------------------------
-# MCP server and tool definitions. Every tool registered on ``mcp`` is wrapped
-# by the action log (action_log.install), and startup refuses an unwrapped one.
+# MCP server and tool definitions. Every tool call on ``mcp`` is recorded by
+# the action log (action_log.install); startup refuses a server without it.
 # ---------------------------------------------------------------------------
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
+from schema_bound import SchemaBoundMCP  # noqa: E402
 import action_log  # noqa: E402
 
-mcp = FastMCP("ar-manager")
+mcp = SchemaBoundMCP("ar-manager", caller_context=CALLER_CONTEXT)
 action_log.install(mcp)
 
 

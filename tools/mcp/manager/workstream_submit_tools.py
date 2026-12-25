@@ -9,7 +9,9 @@ file-length cap.
 Split from ``workstream_tools`` for length; the conventions are the same.
 """
 
-from typing import Optional
+from typing import Annotated, Optional
+
+from pydantic import Field
 
 import server
 import submit_preflight
@@ -47,6 +49,16 @@ def _agent_dispatched_labels(raw_pr: dict) -> tuple:
     agent = [name for name in labels if name in AGENT_DISPATCHED_PR_LABELS]
     return labels, agent
 
+
+#: The ``queue_behind_inflight`` parameter type. The flag is removed; it stays
+#: declared only so that a caller still passing it reaches the handler and is
+#: refused by name (``submit_preflight.removed_queue_flag_refusal``) instead of
+#: having it silently stripped. Its description is carried in the schema
+#: property itself, because clients truncate this tool's long description.
+QueueBehindInflight = Annotated[bool, Field(description=(
+    "REMOVED; passing true is refused. It never waited behind in-flight work: "
+    "it only skipped the collision guard. Use concurrent_on_branch to run "
+    "beside in-flight work on purpose. Default false."))]
 
 @mcp.tool()
 def workstream_submit_task(
@@ -92,21 +104,9 @@ def workstream_submit_task(
     allow_commit_language: bool = False,
     collaborative: bool = False,
     self_notify: bool = False,
-    # Removed legacy config parameters (model / effort / default_runner /
-    # runners). Declared without type hints so they stay out of the tool's
-    # declared parameter schema while still being captured here for a clear
-    # rejection error — see _reject_removed_config_params. They keep their
-    # original positions so an existing positional call still binds to them,
-    # which is why any genuinely new parameter is appended after them.
-    model="",
-    effort="",
-    default_runner="",
-    runners="",
     inactivity_timeout_seconds: Optional[int] = None,
     allow_pr_instruction: bool = False,
-    # Removed: kept only so a caller still passing it is refused by name
-    # (submit_preflight.removed_queue_flag_refusal), like model/effort above.
-    queue_behind_inflight=False,
+    queue_behind_inflight: QueueBehindInflight = False,
     concurrent_on_branch: bool = False,
     task_id: str = "",
     deliverable: str = "",
@@ -505,8 +505,9 @@ def workstream_submit_task(
             objects, mirroring ``phase_configs`` but at the fallback level. A
             fallback entry applies as a whole only to a phase the workstream
             leaves unset. Empty (default) sends no per-phase fallback.
-        model: REMOVED. The legacy ``model`` parameter is no longer accepted;
-            passing it fails with a 400-style error. Use
+        model: REMOVED. The legacy ``model`` parameter is no longer in the schema;
+            a value passed for it is stripped and named in
+            ``ignored_arguments``. Use
             ``default_phase_config`` or ``phase_configs`` to set models.
         effort: REMOVED. The legacy ``effort`` parameter is no longer
             accepted. Use ``default_phase_config`` or ``phase_configs``.
@@ -695,10 +696,6 @@ def workstream_submit_task(
     if err:
         return err
     err = server._check_length(post_completion_command, "post_completion_command", server.MAX_PROMPT_LEN)
-    if err:
-        return err
-    err = server._reject_removed_config_params(
-        model=model, effort=effort, default_runner=default_runner, runners=runners)
     if err:
         return err
     err = (submit_preflight.removed_queue_flag_refusal(queue_behind_inflight)
