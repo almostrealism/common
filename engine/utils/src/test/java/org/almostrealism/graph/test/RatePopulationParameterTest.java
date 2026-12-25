@@ -51,6 +51,12 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 	/** The maximum rate. */
 	private static final double RMAX = 20.0;
 
+	/**
+	 * The tolerance for a value read back from a collection: an FP32 backend stores the nearest
+	 * float, so {@code 0.7} reads back as {@code 0.699999988}.
+	 */
+	private static final double FLOAT_TOLERANCE = 1e-6;
+
 	/** The number of steps each comparison runs. */
 	private static final int STEPS = 50;
 
@@ -303,11 +309,11 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 		PackedCollection weights = weights();
 		RatePopulation scalar = new RatePopulation(weights, null, GAIN, DT, TAU, RMAX);
 		Assert.assertSame(scalar.getParameters().get("gain"), scalar.getGain());
-		assertEquals(GAIN, scalar.getGain().toDouble(0), 0.0);
+		assertEquals(GAIN, scalar.getGain().toDouble(0), FLOAT_TOLERANCE);
 
 		scalar.getGain().fill(2.0 * GAIN);
 		scalar.getTimeConstant().fill(2.0 * TAU);
-		assertEquals(2.0 * GAIN, scalar.getGain().toDouble(0), 0.0);
+		assertEquals(2.0 * GAIN, scalar.getGain().toDouble(0), FLOAT_TOLERANCE);
 		for (double decay : scalar.decay().evaluate().toArray()) {
 			assertEquals(Math.exp(-DT / (2.0 * TAU)), decay, 1e-6);
 		}
