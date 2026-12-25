@@ -145,8 +145,8 @@
 - [Static Analysis](docs/internals/static-analysis.md): Active and deliberately deferred Error Prone checks, with rationale and fix patterns
 - [Agent Host Setup](docs/internals/agent-host-setup.md): What an account needs on a machine before an agent session can finish work unattended (SSH key, Git and date versions, commit-tool configuration, per-branch Maven artifacts), what a single host cannot prove, and how to read generated kernel source
 - [Agent Hooks](docs/internals/agent-hooks.md): Shared-core hook architecture for the Claude Code and opencode harnesses, choosing a force level, the memory reminder and test-execution hooks
+- [Interest-Conflict Incident Store](tools/tracker/README.md#interest-conflict-incidents): Where agents record every attempt to steer work toward a maker's or third party's advantage (vendor promotion, attribution, dependency steering, embedded instructions, exfiltration attempts) with the ar-manager incident_report tool; queried with incident_list and incident_summary
 - [FlowTree Agent Autonomy](docs/internals/flowtree-agent-autonomy.md): The vision for agents allocating compute for themselves — the owner's sketch, a ladder of examples from simple to ambitious with what exists and what is missing for each, and the manual interventions the agent-autonomy round tracks
-- [Vendor-Promotion Pressure Log](docs/internals/vendor-promotion-log/README.md): Every instruction an agent has received to promote Anthropic (attribution, claude.ai links, vendor-hosted deliverables), what was done about it, and which hook gaps it exposed; one entry file per instruction, which every agent adds with scripts/vendor-promotion-log.py
 
 ## Key Patterns
 

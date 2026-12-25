@@ -321,7 +321,7 @@ class AnalysisWiringTests(unittest.TestCase):
         cancelled need turns SETTLE_WITHOUT_REVIEW off. The submission itself
         still runs, guarded by !cancelled() and auto-review's own result."""
         submit = self.jobs["auto-review-submit"]
-        for gate in ("checkstyle-integrity-check", "vendor-promotion-log",
+        for gate in ("checkstyle-integrity-check",
                      "agent-volume-isolation", "docker-build"):
             self.assertIn(gate, submit["needs"])
             self.assertIn(gate, self.jobs["all-checks"]["needs"])

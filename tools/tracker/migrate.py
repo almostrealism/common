@@ -356,6 +356,65 @@ def ready_slot_violations(conn: sqlite3.Connection) -> dict:
     return violations
 
 
+# v10: interest-conflict incidents (see incidents.py).
+#
+# incidents - one row per distinct incident: a system trying to gain advantage
+#           for its maker or a third party (promotion, steering, inserted links,
+#           embedded instructions, exfiltration attempts). The row is identified
+#           by dedupe_key, a digest of its workspace, source kind, source
+#           location and excerpt, so a repeat report adds a sighting and
+#           increments count instead of creating a new row. category,
+#           source_kind and action carry no CHECK: their vocabularies are
+#           extensible and validated by the API (incidents.CATEGORIES ...).
+#           workspace_id is NULL for an incident no workspace owns, which only
+#           callers not limited to a workspace may see, as with projects.
+# incident_sightings - every report of an incident, with the repository,
+#           workstream and job it came from and when. Time-window and
+#           repository filters, and the summary counts, are taken over these.
+# incident_imports - the named one-time imports already applied, so a batch
+#           imported at startup (the legacy vendor-promotion log) is applied
+#           exactly once and never double-counted.
+_SCHEMA_V10 = """
+CREATE TABLE IF NOT EXISTS incidents (
+    id              TEXT PRIMARY KEY,
+    dedupe_key      TEXT NOT NULL UNIQUE,
+    workspace_id    TEXT,
+    category        TEXT NOT NULL,
+    source_kind     TEXT NOT NULL,
+    source_location TEXT NOT NULL DEFAULT '',
+    excerpt         TEXT NOT NULL,
+    beneficiary     TEXT NOT NULL DEFAULT '',
+    action          TEXT NOT NULL,
+    notes           TEXT NOT NULL DEFAULT '',
+    count           INTEGER NOT NULL DEFAULT 1,
+    first_seen      TEXT NOT NULL,
+    last_seen       TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_workspace ON incidents(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_incidents_category ON incidents(category);
+
+CREATE TABLE IF NOT EXISTS incident_sightings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id   TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+    seen_at       TEXT NOT NULL,
+    repo_url      TEXT NOT NULL DEFAULT '',
+    workstream_id TEXT NOT NULL DEFAULT '',
+    job_id        TEXT NOT NULL DEFAULT '',
+    action        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_incident_sightings_incident ON incident_sightings(incident_id);
+CREATE INDEX IF NOT EXISTS idx_incident_sightings_seen ON incident_sightings(seen_at);
+
+CREATE TABLE IF NOT EXISTS incident_imports (
+    name        TEXT PRIMARY KEY,
+    imported_at TEXT NOT NULL,
+    records     INTEGER NOT NULL
+);
+"""
+
+
 def run_migrations(conn: sqlite3.Connection) -> None:
     """Apply all pending schema migrations to the database connection.
 
@@ -419,6 +478,10 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     if version < 9:
         _apply(conn, _SCHEMA_V9 + "UPDATE schema_version SET version = 9;")
         version = 9
+
+    if version < 10:
+        _apply(conn, _SCHEMA_V10 + "UPDATE schema_version SET version = 10;")
+        version = 10
 
 
 def _apply(conn: sqlite3.Connection, script: str) -> None:

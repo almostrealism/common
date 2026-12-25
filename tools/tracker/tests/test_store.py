@@ -303,7 +303,7 @@ class TestFirstClosedAt(unittest.TestCase):
 
             store = TrackerStore(tmp.name)
             try:
-                self.assertEqual(9, migrate._get_version(store._conn))
+                self.assertEqual(10, migrate._get_version(store._conn))
                 self.assertIsNone(store.get_task("t-open")["first_closed_at"])
                 self.assertEqual("2026-02-01T00:00:00Z",
                                  store.get_task("t-closed")["first_closed_at"])

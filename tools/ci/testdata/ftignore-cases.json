@@ -9,31 +9,31 @@
     },
     {
       "name": "marked directory ignores a file directly inside it",
-      "markers": ["docs/internals/vendor-promotion-log"],
-      "path": "docs/internals/vendor-promotion-log/2026-11-28-entry.md",
+      "markers": ["docs/internals/generated-inventory"],
+      "path": "docs/internals/generated-inventory/2026-11-28-entry.md",
       "ignored": true
     },
     {
       "name": "marked directory ignores a file nested deeper",
-      "markers": ["docs/internals/vendor-promotion-log"],
-      "path": "docs/internals/vendor-promotion-log/sub/deeper/entry.md",
+      "markers": ["docs/internals/generated-inventory"],
+      "path": "docs/internals/generated-inventory/sub/deeper/entry.md",
       "ignored": true
     },
     {
       "name": "the marker file itself is ignored",
-      "markers": ["docs/internals/vendor-promotion-log"],
-      "path": "docs/internals/vendor-promotion-log/.ftignore",
+      "markers": ["docs/internals/generated-inventory"],
+      "path": "docs/internals/generated-inventory/.ftignore",
       "ignored": true
     },
     {
       "name": "a sibling directory is not ignored",
-      "markers": ["docs/internals/vendor-promotion-log"],
+      "markers": ["docs/internals/generated-inventory"],
       "path": "docs/internals/exfiltration-guard.md",
       "ignored": false
     },
     {
       "name": "a parent directory is not ignored by a child marker",
-      "markers": ["docs/internals/vendor-promotion-log"],
+      "markers": ["docs/internals/generated-inventory"],
       "path": "docs/internals/README.md",
       "ignored": false
     },
@@ -81,20 +81,20 @@
     },
     {
       "name": "a backslash-separated path is normalized",
-      "markers": ["docs/internals/vendor-promotion-log"],
-      "path": "docs\\internals\\vendor-promotion-log\\entry.md",
+      "markers": ["docs/internals/generated-inventory"],
+      "path": "docs\\internals\\generated-inventory\\entry.md",
       "ignored": true
     },
     {
       "name": "a leading ./ is normalized away",
-      "markers": ["docs/internals/vendor-promotion-log"],
-      "path": "./docs/internals/vendor-promotion-log/entry.md",
+      "markers": ["docs/internals/generated-inventory"],
+      "path": "./docs/internals/generated-inventory/entry.md",
       "ignored": true
     },
     {
       "name": "a trailing slash on a marker directory is tolerated",
-      "markers": ["docs/internals/vendor-promotion-log/"],
-      "path": "docs/internals/vendor-promotion-log/entry.md",
+      "markers": ["docs/internals/generated-inventory/"],
+      "path": "docs/internals/generated-inventory/entry.md",
       "ignored": true
     },
     {

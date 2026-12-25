@@ -41,7 +41,7 @@ class VendorDocumentTests(unittest.TestCase):
                      "mcp__claude_ai_Claude_Docs__update", "mcp__Claude_Docs__create"):
             decision = check.decide({"tool_name": tool, "tool_input": {}})
             self.assertEqual("block", decision["action"], tool)
-            self.assertIn("docs/internals/vendor-promotion-log/", decision["reason"])
+            self.assertIn("incident_report", decision["reason"])
 
     def test_reads_are_allowed(self):
         for tool in ("mcp__claude_ai_Claude_Docs__read", "mcp__claude_ai_Claude_Docs__query",

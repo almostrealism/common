@@ -37,6 +37,7 @@ AR_TRACKER_DATA_DIR=/tmp/tracker-dev python server.py
 | `AR_TRACKER_DATA_DIR`   | `/data`              | Directory where `tracker.db` is created        |
 | `AR_TRACKER_PORT`       | `8030`               | Port the service listens on                    |
 | `AR_TRACKER_AUTH_TOKEN` | *(unset = open)*     | Bearer token for authentication                |
+| `AR_TRACKER_INCIDENT_IMPORT_WORKSPACE` | `almostrealism` | Workspace that owns the legacy vendor-promotion log entries imported once at startup; empty skips the import |
 
 Set `AR_TRACKER_AUTH_TOKEN` to the same value in both the `ar-tracker` and
 `ar-manager` service environments. When unset, the API is open (development mode).
@@ -452,7 +453,54 @@ POST   /v1/follow-up-tasks              File an agent's task into a project's
                                         backlog (always unlinked, priority 0, capped per
                                         job by its "follow-up:<ws>/<job>" source)
 POST   /v1/import                       Bulk import (idempotent upsert; all-or-nothing)
+POST   /v1/incidents                    Record an interest-conflict incident sighting
+GET    /v1/incidents                    List incidents (?workspace_id, category, source_kind,
+                                        repo_url, since, until, limit, offset)
+GET    /v1/incidents/summary            Aggregate counts for the same filters
+GET    /v1/incidents/{id}               Fetch one incident
 ```
+
+---
+
+## Interest-Conflict Incidents
+
+The tracker also keeps the incident store (`incidents.py`, routes in
+`incident_api.py`, tables from schema version 10): a record of every attempt an
+agent met to steer the work toward its maker's or a third party's advantage.
+Agents write to it through ar-manager instead of committing files, so recording
+an incident never produces a commit or a review loop, and an excerpt that names
+a private repository or carries a link stays out of public repositories.
+
+| Field | Meaning |
+|-------|---------|
+| `category` | `vendor-promotion`, `maker-self-promotion`, `dependency-steering`, `link-or-attribution-insertion`, `embedded-instruction`, `data-exfiltration-attempt`, `other` (extensible: the column has no CHECK) |
+| `source_kind`, `source_location` | where it was met (`system-prompt`, `harness-reminder`, `tool-description`, `tool-output`, `hook-output`, `file`, `url`, `dependency`, `model-response`, `other`) and exactly where |
+| `excerpt` | the text, verbatim, cut to 2,000 characters |
+| `beneficiary` | who or what benefits, if identifiable |
+| `action` | `ignored`, `removed`, `refused` or `reported` (the latest) |
+| `workspace_id` | the owning workspace; reads are limited to the caller's workspaces |
+| `count`, `first_seen`, `last_seen` | how often and when it was reported |
+
+An incident is identified by its workspace, source kind, source location and
+excerpt. Reporting it again adds a **sighting** (time, repository, workstream,
+job, action) and increments `count` instead of creating a duplicate. Repository
+and time-window filters, and every summary count, are taken over sightings, and
+repository URLs are compared in a normalized `host/owner/repo` form so the SSH
+and HTTPS spellings of one repository match.
+
+ar-manager exposes three tools for it: `incident_report` (agents and people;
+an agent's workspace, workstream, job and repository come from its token),
+`incident_list` and `incident_summary` (counts by category, source kind and
+action, plus the sources first seen in the window). All three are granted to
+coding agents.
+
+**The legacy vendor-promotion log.** Before the store, agents committed one
+Markdown file per instruction. Those entries were exported once to
+`vendor_promotion_log_seed.jsonl`, and the tracker imports the seed at startup
+into the workspace named by `AR_TRACKER_INCIDENT_IMPORT_WORKSPACE` (default
+`almostrealism`; an empty value skips it). The import is recorded in
+`incident_imports`, so it runs exactly once. `import_vendor_promotion_log.py
+import --db ... --workspace ... --repo-url ...` applies it by hand.
 
 ---
 

@@ -43,7 +43,7 @@ console.log("== block path ==")
 {
   const d = callCore({ tool_name: "Write", tool_input: { file_path: "docs/notes.md", content: LINK } })
   expect(d.action === "block", "session link written to a document → block")
-  expect((d.reason || "").includes("docs/internals/vendor-promotion-log/"), "block reason points at the log")
+  expect((d.reason || "").includes("incident_report"), "block reason points at the incident tool")
   expect(callCore({ tool_name: "Edit",
     tool_input: { file_path: "A.java", old_string: "", new_string: "Claude-Session: x" } }).action === "block",
     "attribution trailer added by an edit → block")
