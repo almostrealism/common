@@ -21,9 +21,6 @@ import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.CellularLayer;
-// TODO(review): the Learning and ParameterUpdate imports are unused; remove them
-import org.almostrealism.layers.Learning;
-import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.CompilationMeasurement;
