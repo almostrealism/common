@@ -191,4 +191,27 @@ public class ReaderObservationsTests extends TestSuiteBase {
 			outer.close();
 		}
 	}
+
+	/**
+	 * Closed observations record nothing further, and closing them again does nothing, even
+	 * after the reader counts of their pass have opened and closed other observations.
+	 */
+	@Test(timeout = 60000)
+	public void closedObservationsStopRecording() {
+		ProcessReaders readers = readersOf(shared);
+		ReaderObservations closed = readers.observe();
+		closed.close();
+
+		Assert.assertFalse(readers.hasSingleReader(Process.asProcess(total)));
+		Assert.assertTrue(closed.agreeWith(readersOf(consumer)));
+
+		ReaderObservations later = readers.observe();
+		closed.close();
+		readers.hasSingleReader(Process.asProcess(total));
+		later.close();
+
+		Assert.assertTrue(closed.agreeWith(readersOf(consumer)));
+		Assert.assertFalse(later.agreeWith(readersOf(consumer)));
+		Assert.assertTrue(later.agreeWith(readersOf(shared)));
+	}
 }
