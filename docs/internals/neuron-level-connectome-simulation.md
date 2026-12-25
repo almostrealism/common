@@ -612,7 +612,7 @@ shuffle's few active neurons fire faster on average (about 46 Hz) than the real 
 0 of 100 result is therefore specific to MN9 in the sense the question asked: shuffled brains do
 carry activity, but the real wiring is what routes the sugar input to the much larger population
 that includes MN9. This is a sample of two shuffles of each mode; the full 100 of each were not
-summarised. To repeat it with more shuffles of each mode (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3;
+summarised. To repeat it with more shuffles of each mode (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3, and the test fails when it is set lower;
 at about 130 s per run, more than about 8 exceeds the test's 40-minute timeout):
 
 ```bash

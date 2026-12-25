@@ -151,7 +151,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 
 	/**
 	 * The property or environment variable giving the number of shuffles of each mode
-	 * {@link #shuffledActivityReport()} measures.
+	 * {@link #shuffledActivityReport()} measures, never fewer than {@link #SAMPLE_SHUFFLES}.
 	 */
 	public static final String ACTIVITY_SHUFFLES_PROPERTY = "AR_SHUFFLE_ACTIVITY_SAMPLES";
 
@@ -197,8 +197,8 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 	 * Reports how much activity the networks carry, to tell a shuffled brain that is silent
 	 * beyond the stimulated sugar GRNs from one whose activity merely misses MN9: the activity
 	 * summary ({@link ConnectomeNetwork#activity}) of the Brian2 reference, of real run 0 and of
-	 * the first {@link #ACTIVITY_SHUFFLES_PROPERTY} shuffles of each mode (by default
-	 * {@link #SAMPLE_SHUFFLES}), each shuffle with Poisson seed {@link #SHUFFLED_POISSON_SEED} like
+	 * the first {@link #ACTIVITY_SHUFFLES_PROPERTY} shuffles of each mode (by default, and at
+	 * least, {@link #SAMPLE_SHUFFLES}: the property can only enlarge the sample), each shuffle with Poisson seed {@link #SHUFFLED_POISSON_SEED} like
 	 * real run 0. The runs are simulated and not recorded in the ledger. It asserts that the
 	 * stimulated neurons fire in every run, that the Brian2 reference and the real run reach
 	 * neurons beyond the stimulated ones, and that every shuffle does too (a shuffled brain is not
@@ -211,7 +211,8 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		Experiment experiment = new Experiment();
 		int shuffles = Integer.parseInt(SystemUtils.getProperty(ACTIVITY_SHUFFLES_PROPERTY,
 				String.valueOf(SAMPLE_SHUFFLES)));
-		Assert.assertTrue(ACTIVITY_SHUFFLES_PROPERTY + "=" + shuffles + " measures no shuffle", shuffles > 0);
+		Assert.assertTrue(ACTIVITY_SHUFFLES_PROPERTY + "=" + shuffles + " measures fewer than the "
+				+ SAMPLE_SHUFFLES + " shuffles of the sample", shuffles >= SAMPLE_SHUFFLES);
 		assertReachesUnstimulated("the Brian2 reference", experiment.referenceActivity());
 		double[] real = experiment.activity(flywire630(), SHUFFLED_POISSON_SEED, "real poissonSeed=" + SHUFFLED_POISSON_SEED);
 		assertReachesUnstimulated("the real run", real);
@@ -223,7 +224,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 				double[] activity = experiment.activity(directory, SHUFFLED_POISSON_SEED,
 						"shuffleMode=" + mode + " shuffleSeed=" + seed);
 				assertReachesUnstimulated(name, activity);
-				Assert.assertTrue(name + " reaches as many unstimulated neurons as the real run",
+				Assert.assertTrue(name + " reaches at least as many unstimulated neurons as the real run",
 						activity[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]
 								< real[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]);
 			}
@@ -383,8 +384,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 
 			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
 				 StateDictionary brian = new StateDictionary(reference.getPath())) {
-				Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
-						IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
+				assertStimulatedIds(connectome);
 				referenceRate = brian.get("rates").toArray()[connectome.indicesOf(ConnectomeNetworkDatasetTest.MN9)[0]];
 			}
 			log("mn9ReferenceRate=" + referenceRate + " threshold=" + threshold());
@@ -536,21 +536,36 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			JsonNode record = metadata.get("shuffle");
 			Assert.assertEquals(name, mode, record.get("mode").asText());
 			Assert.assertEquals(name, seed, record.get("seed").asInt());
+			try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+				assertStimulatedIds(connectome);
+			}
 			return directory;
+		}
+
+		/**
+		 * Fails the test unless the stimulated indices are the reference's stimulated body ids in a
+		 * connectome. Neither the provenance of a shuffle nor the ledger's key, the SHA-256 of the
+		 * tensors, covers the neuron table, so a connectome that lists its neurons in another order
+		 * would drive other neurons; {@link #shuffle} checks every shuffle with this, including those
+		 * whose runs the ledger has recorded, and the constructor checks the real connectome.
+		 *
+		 * @param connectome the connectome
+		 */
+		private void assertStimulatedIds(NeuronConnectome connectome) {
+			Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
+					IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
 		}
 
 		/**
 		 * Creates the network of the experiment on a connectome, with the reference's synapse weight,
 		 * failing the test unless the stimulated indices are the reference's stimulated body ids in
-		 * that connectome. The provenance of a shuffle does not cover the order of its neurons, so a
-		 * run on a connectome that lists them differently would otherwise drive other neurons.
+		 * that connectome ({@link #assertStimulatedIds}).
 		 *
 		 * @param connectome the connectome
 		 * @return the network, which the caller destroys
 		 */
 		private ConnectomeNetwork network(NeuronConnectome connectome) {
-			Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
-					IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
+			assertStimulatedIds(connectome);
 			return new ConnectomeNetwork(connectome, null, synapseWeight, trials, RATE, 0, stimulated);
 		}
 
