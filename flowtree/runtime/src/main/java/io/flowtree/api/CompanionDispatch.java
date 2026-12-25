@@ -67,16 +67,22 @@ import java.util.function.Function;
  * workstream's others beside it ({@link Workstream#configureCheckouts}).</p>
  *
  * <p>Whether the submission may start beside the work already in flight on the
- * branch is not decided here: the {@link Decision} says whether the branch is
- * shared, and {@link BranchQueue#admit} — the one place a submission is
- * admitted to its branch — counts the work in flight there and holds a shared
- * branch to one job at a time, honouring {@code queueOnBranch},
+ * branch is not decided here: {@link BranchQueue#admit} — the one place a
+ * submission is admitted to its branch — decides whether the branch is shared,
+ * counts the work in flight there and holds a shared branch to one job at a time, honouring {@code queueOnBranch},
  * {@code concurrentOnBranch}, queue releases and blocked-job continuations as it
  * does on any branch.</p>
  *
  * <p>Ordinary submissions for a branch nothing else commits to are unaffected.</p>
  */
 final class CompanionDispatch {
+
+    /**
+     * The skip member set when the owner's pull request could not be looked up.
+     * Nothing was decided about the work then, so the submission has to be made
+     * again; {@link BranchQueue} holds a queued one instead of closing it.
+     */
+    static final String PRIMARY_UNKNOWN = "primaryPullRequestUnknown";
 
     /** The workspace notifier registry: which workstreams commit to a branch. */
     private final NotifierRegistry notifiers;
@@ -112,17 +118,16 @@ final class CompanionDispatch {
      *                         workstream's default branch
      * @param repoUrl          the repository the submission names, or {@code null}
      * @param pathWorkstreamId the workstream the submit URL's path names, or {@code null}
-     * @return the decision; never {@code null}
+     * @return the response ending the submission, or {@code null} to dispatch it on
+     *         the resolved workstream
      */
-    Decision decide(String body, WorkstreamRegistrationHandler.Registration resolution,
+    Response decide(String body, WorkstreamRegistrationHandler.Registration resolution,
                     String targetBranch, String repoUrl, String pathWorkstreamId) {
         Workstream workstream = resolution.workstream();
-        boolean matched = resolution.matchedAsDependentRepo();
         String branch = targetBranch != null && !targetBranch.isEmpty()
                 ? targetBranch : workstream.getDefaultBranch();
         List<String> peers = notifiers.findPeersOnBranch(workstream, branch, repoUrl).stream()
                 .map(Workstream::getWorkstreamId).toList();
-        boolean shared = matched || !peers.isEmpty();
 
         String id = workstream.getWorkstreamId();
         boolean named = id.equals(JsonFieldExtractor.extractString(body, "workstreamId")) || id.equals(pathWorkstreamId);
@@ -131,106 +136,36 @@ final class CompanionDispatch {
                     + String.join(", ", peers) + ", so its owner cannot be determined. No job was dispatched;"
                     + " archive the duplicate workstream(s) so that one owner remains.";
             log.accept("Refusing submission: " + message);
-            return new Decision(errorResponse.apply(message), null, shared);
+            return errorResponse.apply(message);
         }
+        if (!resolution.matchedAsDependentRepo()) return null;
 
-        BranchPullRequestState primaryPr = matched && SettledCiHandler.declaresGatesPassed(body)
+        BranchPullRequestState primaryPr = SettledCiHandler.declaresGatesPassed(body)
                 ? registrations.primaryPullRequestState(workstream, branch) : null;
         if (primaryPr == BranchPullRequestState.OPEN) {
-            return covered(workstream, "Branch " + branch + " of " + repoUrl
-                    + " is covered as a dependent repo of workstream " + id, false);
+            return skip(resolution.skipped("Branch " + branch + " of " + repoUrl
+                    + " is covered as a dependent repo of workstream " + id));
         }
         if (primaryPr == BranchPullRequestState.UNKNOWN) {
-            return covered(workstream, "Whether workstream " + id + " has an open pull request on branch "
+            return skip(resolution.skipped("Whether workstream " + id + " has an open pull request on branch "
                     + branch + " of its primary repository could not be determined, so no second agent is"
-                    + " dispatched for " + repoUrl + "; submit again once GitHub can be reached", true);
+                    + " dispatched for " + repoUrl + "; submit again once GitHub can be reached")
+                    .with(PRIMARY_UNKNOWN, true));
         }
 
-        if (matched) {
-            log.accept("Dispatching the companion submission for branch " + branch + " of " + repoUrl
-                    + " on its owning workstream " + id);
-        }
-        return new Decision(null, matched ? workstream : null, shared);
+        log.accept("Dispatching the companion submission for branch " + branch + " of " + repoUrl
+                + " on its owning workstream " + id);
+        return null;
     }
 
     /**
-     * Skips a companion review the owner's own pull request covers, or may
-     * cover: the response names the owner, and says so when the owner's pull
-     * request could not be looked up ({@code primaryPullRequestUnknown}), so a
-     * lookup failure is never reported as an open pull request.
+     * Logs a skip and renders it as the submission's response.
      *
-     * @param owner   the owning workstream
-     * @param reason  why nothing was dispatched
-     * @param unknown whether the owner's pull request could not be looked up
-     * @return the decision
+     * @param skipped the skip
+     * @return the response
      */
-    private Decision covered(Workstream owner, String reason, boolean unknown) {
-        log.accept("Skipping job submission — " + reason);
-        SkippedSubmission skip = Decision.ownedBy(new SkippedSubmission(reason), owner);
-        return new Decision((unknown ? skip.with("primaryPullRequestUnknown", true) : skip).toResponse(),
-                null, true);
-    }
-
-    /**
-     * The outcome of {@link #decide}: a response that ends the submission, or
-     * leave to dispatch it — on the owning workstream when it is a companion
-     * submission — together with whether the branch is shared, which {@link BranchQueue#admit}
-     * holds to one job at a time.
-     */
-    static final class Decision {
-
-        /** The response ending the submission, or {@code null} to dispatch it. */
-        private final Response response;
-        /** The owning workstream companion work is dispatched on; {@code null} for any other job. */
-        private final Workstream owner;
-        /** Whether the branch is held to one job at a time; see {@link #shared()}. */
-        private final boolean shared;
-
-        /**
-         * Creates a decision.
-         *
-         * @param response the response ending the submission, or {@code null}
-         * @param owner    the owning workstream of companion work, or {@code null}
-         * @param shared   whether the branch is held to one job at a time
-         */
-        private Decision(Response response, Workstream owner, boolean shared) {
-            this.response = response;
-            this.owner = owner;
-            this.shared = shared;
-        }
-
-        /** Returns the response ending the submission, or {@code null} to dispatch it. */
-        Response response() { return response; }
-
-        /** Returns whether the job is companion work dispatched on the owning workstream. */
-        boolean companion() { return owner != null; }
-
-        /**
-         * Returns whether another workstream commits to the branch, or the
-         * submission reached its workstream only as a companion branch, so that
-         * the branch is held to one job at a time.
-         */
-        boolean shared() { return shared; }
-
-        /**
-         * Returns the skip for a submission on this shared branch while
-         * {@code inFlight} runs or waits on it, naming the owner of a companion
-         * branch.
-         *
-         * @param branch   the branch
-         * @param inFlight the jobs in flight on the branch
-         * @return the skip
-         */
-        SkippedSubmission occupied(String branch, List<String> inFlight) {
-            SkippedSubmission skip = new SkippedSubmission("Work is in flight on branch " + branch + " (jobs "
-                    + String.join(", ", inFlight) + "); a second agent is not dispatched beside it")
-                    .with("inFlight", true).with("inFlightJobIds", inFlight);
-            return owner == null ? skip : ownedBy(skip, owner);
-        }
-
-        /** Returns {@code skip} naming {@code owner} as the companion branch's owning workstream. */
-        private static SkippedSubmission ownedBy(SkippedSubmission skip, Workstream owner) {
-            return skip.with("matchedAsDependentRepo", true).with("workstreamId", owner.getWorkstreamId());
-        }
+    private Response skip(SkippedSubmission skipped) {
+        log.accept("Skipping job submission — " + skipped.reason());
+        return skipped.toResponse();
     }
 }

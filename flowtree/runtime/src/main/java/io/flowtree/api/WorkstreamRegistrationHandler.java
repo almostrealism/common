@@ -36,6 +36,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import io.flowtree.submission.PhaseConfigResolver;
+import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.ListenerCycleChecker;
 import io.flowtree.workstream.TrackerRoles;
 import io.flowtree.workstream.Workstream;
@@ -359,6 +360,19 @@ final class WorkstreamRegistrationHandler {
          * also an {@link #existing()} match.
          */
         boolean matchedAsDependentRepo() { return matchedAsDependentRepo; }
+
+        /**
+         * Returns the skip of a submission that resolved here, naming the
+         * owning workstream when the match was a dependent-repo match.
+         *
+         * @param reason why nothing is dispatched
+         * @return the skip
+         */
+        SkippedSubmission skipped(String reason) {
+            SkippedSubmission skip = new SkippedSubmission(reason);
+            return matchedAsDependentRepo ? skip.with("matchedAsDependentRepo", true)
+                    .with("workstreamId", workstream.getWorkstreamId()) : skip;
+        }
 
         /**
          * Returns the response that answers the request in place of a

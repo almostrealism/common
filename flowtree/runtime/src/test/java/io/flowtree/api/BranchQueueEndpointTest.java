@@ -489,6 +489,31 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A queued review of a clean companion commit whose owner's pull request
+     * cannot be looked up when its turn comes (this controller has no GitHub
+     * token) is held with the reason, not closed: nothing covered the review
+     * and nothing would ask for it again. The repository becomes a dependent
+     * one only after the review was queued, since the lookup would otherwise
+     * have ended the submission before it reached the queue.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queuedCompanionReviewIsHeldWhenTheOwnersPullRequestIsUnknown() throws IOException {
+        String first = submit("first", "");
+        String review = queueId(post("/api/submit", "{\"prompt\":\"review\",\"workstreamId\":\"" + WORKSTREAM_ID
+                + "\",\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + DEPENDENT_REPO
+                + "\",\"remediationPass\":true,\"gatesPassed\":true" + queue() + "}", 200));
+        notifier.getWorkstreams().get(WORKSTREAM_ID).setDependentRepos(List.of(DEPENDENT_REPO));
+
+        finish(first, JobCompletionEvent.Status.SUCCESS);
+        String held = entry(review);
+        Assert.assertEquals(held, "HELD", field(held, "state"));
+        Assert.assertTrue(held, field(held, "reason").contains("could not be determined"));
+        Assert.assertEquals(List.of("first"), prompts());
+    }
+
+    /**
      * Registers a workstream that commits to the test branch and records a job
      * of it in flight, as work that started on the branch beside the queue.
      *

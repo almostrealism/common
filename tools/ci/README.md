@@ -596,8 +596,9 @@ the way a settled review would, and reports `settledCi` in its answer.
 `submit-agent-job.sh` marks the owning head commit with a successful
 `settled-ci` status and the labeller reads **`ci: full tests`**. The same path
 covers automated jobs being off: the controller refuses every automated
-submission, but a passing pass's refusal still starts the test runs (a
-companion's refusal names its owner, so it reads `ci: companion`). A test run
+submission, but a passing pass's refusal still starts the test runs (while the
+owner's pull request is open, a companion's refusal names its owner, so it reads
+`ci: companion`; otherwise it starts the companion's own test run). A test run
 that then fails has its fix refused like any automated job, so it reads
 `ci: needs attention`, never `ci: auto-fix`. A repeat of a pass that is still
 running, or that failed, is skipped without starting anything: the review's own
@@ -681,7 +682,8 @@ Each attempt of a "Build and Test" run submits at most one coding-agent job, fro
 one of three jobs (see "Remediation Jobs" in `analysis.yaml` and
 `docs/ci/remediation-jobs.md`):
 
-- `auto-resolve-python` — python-tests or python-evals failed; submits at once.
+- `auto-resolve-python` — python-tests or python-evals failed; submits as soon
+  as the gates report, naming every other gate that failed.
 - `auto-review` — validate runs only, and hands off at most once across a run's
   attempts (so an attempt the infra retry gate re-ran still hands off when it
   passes, without a second review round); always submits one of build failure,

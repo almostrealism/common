@@ -113,8 +113,8 @@ Exclusivity is structural, not a handoff between jobs:
   gates on python-tests success-or-skipped), and either is never
   retried by `rerun-flaky-tests.sh`, so `auto-resolve-python` is its only
   submission. Because of that, it waits for the validation gates too and
-  reads them as `auto-review` does (the same "Check quality gates" step), and
-  its prompt names every other gate that failed on the commit with its
+  reads them with `auto-review`'s script (`check-quality-gates.sh`), here even
+  when the build or `code-policy-check` failed, and its prompt names every other gate that failed on the commit with its
   findings — otherwise a commit failing both a Python suite and, say,
   `test-integrity-check` would have the second finding reported to nobody.
   This holds on a companion pull request as on any other: the controller

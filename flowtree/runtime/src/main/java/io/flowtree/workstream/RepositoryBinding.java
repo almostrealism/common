@@ -240,26 +240,35 @@ final class RepositoryBinding implements ConsoleFeatures {
      * revision count as {@link CiTrigger.Outcome#ALREADY_STARTED}. Only a
      * successful listing with no open pull request leaves a dependent out.</p>
      *
-     * <p>When {@code expectedHead} is given, the primary repository's run starts
-     * only while its head is still that commit; when a newer commit replaced it,
-     * nothing is started in any repository and the outcome is
-     * {@link CiTrigger.Outcome#SUPERSEDED}.</p>
+     * <p>A dependent repository's own review settles only that repository: it
+     * runs only while the primary has no open pull request to cover it. So when
+     * {@code settledRepo} is a dependent repository, its run alone is started.</p>
+     *
+     * <p>When {@code expectedHead} is given, it is a commit of the repository
+     * that settled, and that repository's run starts only while its head is
+     * still that commit; when a newer commit replaced it, nothing is started in
+     * any repository and the outcome is {@link CiTrigger.Outcome#SUPERSEDED}.</p>
      *
      * @param github       the GitHub operations, holding the per-organisation tokens
      * @param githubOrg    the primary repository's organisation whose token to
      *                     use; {@code null} to derive it from the repository URL
      * @param baseBranch   the workstream's base branch; {@code null} for {@code master}
      * @param branch       the branch whose review loop settled
-     * @param expectedHead the primary head commit the loop settled on, or
-     *                     {@code null} to start CI for whatever the head is
-     * @return the primary repository's outcome, or {@code null} when nothing was
-     *         attempted for it; dependent-repository outcomes are logged
+     * @param settledRepo  the repository whose review settled; anything but one of
+     *                     the dependent repositories, {@code null} included, is the primary
+     * @param expectedHead the head commit of the settled repository the loop settled
+     *                     on, or {@code null} to start CI for whatever the head is
+     * @return the settled repository's outcome, or {@code null} when nothing was
+     *         attempted for it; the other repositories' outcomes are logged
      */
-    CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String githubOrg,
-                                     String baseBranch, String branch, String expectedHead) {
+    CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String githubOrg, String baseBranch,
+                                     String branch, String settledRepo, String expectedHead) {
         if (settledCiTrigger == null || branch == null || branch.isEmpty()
                 || branch.equals(baseBranch != null ? baseBranch : "master")) {
             return null;
+        }
+        if (!matchesRepo(settledRepo) && dependsOnRepo(settledRepo)) {
+            return startSettledCiForRepo(github, settledRepo, null, branch, null, expectedHead);
         }
         List<String> companions = new ArrayList<>();
         StringJoiner heads = new StringJoiner(",");

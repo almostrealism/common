@@ -887,9 +887,7 @@ public class CompletionListenerFanout implements ConsoleFeatures {
         if (listener.getWorkingDirectory() != null) {
             factory.setWorkingDirectory(listener.getWorkingDirectory());
         }
-        if (listener.getRepoUrl() != null) {
-            factory.setRepoUrl(listener.getRepoUrl());
-        }
+        listener.configureCheckouts(factory, null);
         if (defaultWorkspacePath != null && !defaultWorkspacePath.isEmpty()) {
             factory.setDefaultWorkspacePath(defaultWorkspacePath);
         }
@@ -901,10 +899,6 @@ public class CompletionListenerFanout implements ConsoleFeatures {
         }
         if (listener.getPlanningDocument() != null) {
             factory.setPlanningDocument(listener.getPlanningDocument());
-        }
-        if (listener.getDependentRepos() != null
-                && !listener.getDependentRepos().isEmpty()) {
-            factory.setDependentRepos(listener.getDependentRepos());
         }
         if (listener.getRequiredLabels() != null
                 && !listener.getRequiredLabels().isEmpty()) {

@@ -17,6 +17,7 @@
 package io.flowtree.slack;
 
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import io.flowtree.jobs.JobCompletionEvent;
@@ -197,11 +198,11 @@ public class NotifierRegistryTest extends TestSuiteBase {
     /**
      * A workstream whose primary repo is a downstream repository and that lists
      * another repository among its {@code dependentRepos} is found by
-     * {@link NotifierRegistry#findByBranchAndDependentRepo} for the dependent
+     * {@link NotifierRegistry#findAllCommittingToBranch} for the dependent
      * repository on the shared branch — across SSH/HTTPS/{@code .git} spellings.
      */
     @Test(timeout = 10000)
-    public void testFindByBranchAndDependentRepoMatchesAcrossSpellings() {
+    public void testDependentWorkstreamCommitsToBranchAcrossSpellings() {
         Workstream wsRings = newWorkstream("ws-rings", "C-rings",
                 "feature/shared",
                 "git@github.com:almostrealism/ringsdesktop.git");
@@ -210,50 +211,51 @@ public class NotifierRegistryTest extends TestSuiteBase {
         NotifierRegistry registry = new NotifierRegistry(primary, null);
 
         // The registration names Common with a different-but-equivalent spelling.
-        assertSame("dependent-of match must hold across repo URL spellings",
-                wsRings, registry.findByBranchAndDependentRepo(
+        Assert.assertEquals("dependent-of match must hold across repo URL spellings",
+                List.of(wsRings), registry.findAllCommittingToBranch(
                         "feature/shared", "git@github.com:almostrealism/common.git"));
 
         // A repo nobody depends on misses, even on the shared branch.
-        assertNull("an unrelated repo is not a dependent-of match",
-                registry.findByBranchAndDependentRepo(
+        Assert.assertEquals("an unrelated repo is not a dependent-of match", List.of(),
+                registry.findAllCommittingToBranch(
                         "feature/shared", "git@github.com:almostrealism/other.git"));
 
         // A different branch misses even for the right dependent repo.
-        assertNull("a different branch is not a dependent-of match",
-                registry.findByBranchAndDependentRepo(
+        Assert.assertEquals("a different branch is not a dependent-of match", List.of(),
+                registry.findAllCommittingToBranch(
                         "feature/elsewhere", "git@github.com:almostrealism/common.git"));
 
         // A null/empty repoUrl has nothing to compare against a dependentRepos list.
-        assertNull(registry.findByBranchAndDependentRepo("feature/shared", null));
-        assertNull(registry.findByBranchAndDependentRepo("feature/shared", ""));
+        Assert.assertEquals(List.of(), registry.findAllCommittingToBranch("feature/shared", null));
+        Assert.assertEquals(List.of(), registry.findAllCommittingToBranch("feature/shared", ""));
     }
 
     /**
-     * An archived workstream is never returned as a dependent-of match, so an
-     * archived downstream workstream does not suppress a fresh registration.
+     * An archived downstream workstream is never a peer of a live workstream on
+     * the branch, so it neither shares the branch nor holds up its jobs.
      */
     @Test(timeout = 10000)
-    public void testFindByBranchAndDependentRepoSkipsArchived() {
+    public void testFindPeersOnBranchSkipsArchivedDependentWorkstream() {
         Workstream wsRings = newWorkstream("ws-rings", "C-rings",
                 "feature/shared",
                 "git@github.com:almostrealism/ringsdesktop.git");
         wsRings.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
         wsRings.setArchived(true);
-        SlackNotifier primary = notifierWith(wsRings);
+        Workstream tracking = newWorkstream("ws-common", "C-common",
+                "feature/shared", "git@github.com:almostrealism/common.git");
+        SlackNotifier primary = notifierWith(wsRings, tracking);
         NotifierRegistry registry = new NotifierRegistry(primary, null);
 
-        assertNull("an archived workstream must not match as a dependent-of",
-                registry.findByBranchAndDependentRepo(
-                        "feature/shared", "git@github.com:almostrealism/common.git"));
+        Assert.assertEquals("an archived workstream must not match as a dependent-of", List.of(),
+                registry.findPeersOnBranch(tracking, "feature/shared", null));
     }
 
     /**
-     * The dependent-of lookup fans out across every workspace, mirroring
-     * {@link NotifierRegistry#findByBranchAndRepo}.
+     * The lookup of a branch's committers fans out across every workspace,
+     * mirroring {@link NotifierRegistry#findByBranchAndRepo}.
      */
     @Test(timeout = 10000)
-    public void testFindByBranchAndDependentRepoSearchesAllWorkspaces() {
+    public void testDependentWorkstreamIsFoundOnAnotherWorkspace() {
         SlackNotifier a = notifierWith(newWorkstream("ws-a", "C-a"));
         Workstream wsRings = newWorkstream("ws-rings", "C-rings",
                 "feature/shared",
@@ -265,20 +267,19 @@ public class NotifierRegistryTest extends TestSuiteBase {
         byWs.put("TBBB", b);
         NotifierRegistry registry = new NotifierRegistry(a, byWs);
 
-        assertSame("dependent-of workstream on a second workspace must be discoverable",
-                wsRings, registry.findByBranchAndDependentRepo(
+        Assert.assertEquals("dependent-of workstream on a second workspace must be discoverable",
+                List.of(wsRings), registry.findAllCommittingToBranch(
                         "feature/shared", "git@github.com:almostrealism/common.git"));
     }
 
     /**
-     * The plural dependent-of lookup aggregates matches from every workspace,
-     * not just the first notifier that carries one. This is the multi-workspace
-     * aggregation the registration path relies on to examine every downstream
-     * candidate before deciding none still covers the branch, so a stale
-     * candidate in one workspace cannot bypass a live one in another.
+     * The peers of a workstream on a branch are aggregated from every
+     * workspace, not just the first notifier that carries one, and leave out
+     * archived workstreams, so a branch shared across workspaces is recognised
+     * as shared.
      */
     @Test(timeout = 10000)
-    public void testFindAllByBranchAndDependentRepoAggregatesAcrossWorkspaces() {
+    public void testFindPeersOnBranchAggregatesAcrossWorkspaces() {
         Workstream wsRingsA = newWorkstream("ws-rings-a", "C-rings-a",
                 "feature/shared",
                 "git@github.com:almostrealism/ringsdesktop.git");
@@ -294,7 +295,10 @@ public class NotifierRegistryTest extends TestSuiteBase {
         wsArchived.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
         wsArchived.setArchived(true);
 
-        SlackNotifier a = notifierWith(wsRingsA);
+        Workstream tracking = newWorkstream("ws-common", "C-common",
+                "feature/shared", "git@github.com:almostrealism/common.git");
+
+        SlackNotifier a = notifierWith(wsRingsA, tracking);
         SlackNotifier b = notifierWith(wsRingsB);
         SlackNotifier c = notifierWith(wsArchived);
         Map<String, SlackNotifier> byWs = new LinkedHashMap<>();
@@ -303,8 +307,7 @@ public class NotifierRegistryTest extends TestSuiteBase {
         byWs.put("TCCC", c);
         NotifierRegistry registry = new NotifierRegistry(a, byWs);
 
-        List<Workstream> matches = registry.findAllByBranchAndDependentRepo(
-                "feature/shared", "git@github.com:almostrealism/common.git");
+        List<Workstream> matches = registry.findPeersOnBranch(tracking, "feature/shared", null);
         assertEquals("both live downstream candidates across workspaces are aggregated",
                 2, matches.size());
         assertTrue("candidate from the first workspace is present", matches.contains(wsRingsA));
@@ -313,13 +316,12 @@ public class NotifierRegistryTest extends TestSuiteBase {
 
         // A repo nobody depends on yields no matches across any workspace.
         assertTrue("an unrelated repo aggregates to nothing",
-                registry.findAllByBranchAndDependentRepo(
+                registry.findAllCommittingToBranch(
                         "feature/shared", "git@github.com:almostrealism/nope.git").isEmpty());
 
         // A different branch yields no matches even for the right dependent repo.
         assertTrue("a different branch aggregates to nothing",
-                registry.findAllByBranchAndDependentRepo(
-                        "feature/elsewhere", "git@github.com:almostrealism/common.git").isEmpty());
+                registry.findPeersOnBranch(tracking, "feature/elsewhere", null).isEmpty());
     }
 
     /**

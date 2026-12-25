@@ -32,6 +32,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -327,14 +328,14 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         String unnamed = "{\"remediationPass\":true,\"gatesPassed\":true}";
         WorkstreamRegistrationHandler handler = handler(registry, open);
 
-        CompanionDispatch.Decision byBody = dispatch(registry, open).decide(named,
+        Response byBody = dispatch(registry, open).decide(named,
                 handler.resolveExisting(named, BRANCH, COMPANION_REPO, null), BRANCH, COMPANION_REPO, null);
-        CompanionDispatch.Decision byPath = dispatch(registry, open).decide(unnamed,
+        Response byPath = dispatch(registry, open).decide(unnamed,
                 handler.resolveExisting(unnamed, null, COMPANION_REPO, "ws-owner"), null, COMPANION_REPO, "ws-owner");
 
-        for (CompanionDispatch.Decision decision : List.of(byBody, byPath)) {
-            assertNotNull("the owner's review loop covers it", decision.response());
-            JsonNode json = MAPPER.readTree(decision.response().getData());
+        for (Response answer : Arrays.asList(byBody, byPath)) {
+            assertNotNull("the owner's review loop covers it", answer);
+            JsonNode json = MAPPER.readTree(answer.getData());
             assertTrue(json.toString(), json.get("skipped").asBoolean());
             Assert.assertEquals("ws-owner", json.get("workstreamId").asText());
         }
@@ -390,15 +391,15 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         WorkstreamRegistrationHandler.Registration resolution =
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
-        CompanionDispatch.Decision unknown = dispatch(registry, null).decide(body, resolution, BRANCH, COMPANION_REPO, null);
-        CompanionDispatch.Decision open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
+        Response unknown = dispatch(registry, null).decide(body, resolution, BRANCH, COMPANION_REPO, null);
+        Response open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
                 .decide(body, resolution, BRANCH, COMPANION_REPO, null);
 
-        JsonNode unknownJson = MAPPER.readTree(unknown.response().getData());
+        JsonNode unknownJson = MAPPER.readTree(unknown.getData());
         assertTrue(unknownJson.toString(), unknownJson.get("skipped").asBoolean());
         assertTrue(unknownJson.get("primaryPullRequestUnknown").asBoolean());
         Assert.assertEquals("ws-owner", unknownJson.get("workstreamId").asText());
-        JsonNode openJson = MAPPER.readTree(open.response().getData());
+        JsonNode openJson = MAPPER.readTree(open.getData());
         assertTrue(openJson.get("skipped").asBoolean());
         assertFalse("an open pull request is not an unknown one", openJson.has("primaryPullRequestUnknown"));
     }
@@ -421,25 +422,28 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     /**
      * Review path: a review that declares its gates passed is dispatched on the
      * owner when the owner's primary pull request is known not to be open, and
-     * skipped as covered while it may be open.
+     * skipped as covered, naming the owner, while it may be open.
+     *
+     * @throws IOException if the response cannot be read
      */
     @Test(timeout = 15000)
-    public void companionReviewIsDispatchedOnlyWhenThePrimaryPullRequestIsNotOpen() {
+    public void companionReviewIsDispatchedOnlyWhenThePrimaryPullRequestIsNotOpen() throws IOException {
         NotifierRegistry registry = new NotifierRegistry(notifier, null);
         String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
                 + "\",\"remediationPass\":true,\"settleWithoutReview\":true}";
         WorkstreamRegistrationHandler.Registration resolution =
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
-        CompanionDispatch.Decision closed = dispatch(registry, Collections.emptyList())
+        Response closed = dispatch(registry, Collections.emptyList())
                 .decide(body, resolution, BRANCH, COMPANION_REPO, null);
-        CompanionDispatch.Decision unknown = dispatch(registry, null)
+        Response unknown = dispatch(registry, null)
                 .decide(body, resolution, BRANCH, COMPANION_REPO, null);
 
-        assertNull("no open primary PR: the review is dispatched", closed.response());
-        assertTrue(closed.companion());
-        assertNotNull("a possibly-open primary PR covers the review", unknown.response());
-        assertFalse(unknown.companion());
+        assertNull("no open primary PR: the review is dispatched", closed);
+        assertNotNull("a possibly-open primary PR covers the review", unknown);
+        JsonNode json = MAPPER.readTree(unknown.getData());
+        assertTrue(json.toString(), json.get("skipped").asBoolean());
+        assertTrue("the answer names the owner", json.get("matchedAsDependentRepo").asBoolean());
     }
 
     /** A dispatcher over {@code registry} whose pull-request lookup always answers {@code prs}. */

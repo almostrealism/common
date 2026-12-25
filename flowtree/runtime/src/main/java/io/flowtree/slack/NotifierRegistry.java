@@ -534,64 +534,6 @@ public final class NotifierRegistry {
     }
 
     /**
-     * Searches every workspace for a non-archived workstream whose default
-     * branch matches {@code branch} and that lists {@code repoUrl} among its
-     * dependent repositories; returns the first match or {@code null}.
-     *
-     * <p>This is the first-match convenience over
-     * {@link #findAllByBranchAndDependentRepo(String, String)}: it recognises
-     * that the branch is already covered by a workstream whose primary repo is
-     * a downstream repository depending on {@code repoUrl}. Registration does
-     * not use it: it decides a companion branch's owner with
-     * {@link #findAllCommittingToBranch(String, String)}, which also reports
-     * archived owners. Archived candidates are excluded here, in the lookup, so the existing
-     * {@link #findByBranchAndRepo(String, String)} contract is unchanged.</p>
-     *
-     * @param branch  the branch name to match
-     * @param repoUrl the repository URL to find among dependent repos
-     * @return the first matching workstream, or {@code null} if none matches
-     */
-    public Workstream findByBranchAndDependentRepo(String branch, String repoUrl) {
-        if (!byWorkspace.isEmpty()) {
-            for (SlackNotifier n : byWorkspace.values()) {
-                Workstream w = n.findWorkstreamByBranchAndDependentRepo(branch, repoUrl);
-                if (w != null) return w;
-            }
-            return null;
-        }
-        return primary != null
-                ? primary.findWorkstreamByBranchAndDependentRepo(branch, repoUrl) : null;
-    }
-
-    /**
-     * Returns every non-archived workstream, across every workspace, whose
-     * default branch matches {@code branch} and that lists {@code repoUrl}
-     * among its dependent repositories.
-     *
-     * <p>Where {@link #findByBranchAndDependentRepo(String, String)} returns
-     * only the first match, this returns all of them. Archived candidates are
-     * excluded in the per-notifier lookup. Registration decides a companion
-     * branch's owner with {@link #findAllCommittingToBranch(String, String)}
-     * instead, which keeps archived owners so it can refuse rather than
-     * register a second workstream beside them.</p>
-     *
-     * @param branch  the branch name to match
-     * @param repoUrl the repository URL to find among dependent repos
-     * @return all matching workstreams (never {@code null})
-     */
-    public List<Workstream> findAllByBranchAndDependentRepo(String branch, String repoUrl) {
-        List<Workstream> matches = new ArrayList<>();
-        if (!byWorkspace.isEmpty()) {
-            for (SlackNotifier n : byWorkspace.values()) {
-                matches.addAll(n.findWorkstreamsByBranchAndDependentRepo(branch, repoUrl));
-            }
-        } else if (primary != null) {
-            matches.addAll(primary.findWorkstreamsByBranchAndDependentRepo(branch, repoUrl));
-        }
-        return matches;
-    }
-
-    /**
      * Returns every workstream, archived ones included, across every workspace
      * whose jobs commit to {@code branch} of {@code repoUrl}: those whose default
      * branch is {@code branch} and that track {@code repoUrl} as their primary

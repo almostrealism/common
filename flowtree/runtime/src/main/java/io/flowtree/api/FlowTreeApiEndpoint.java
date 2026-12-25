@@ -1037,10 +1037,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         // One owner per branch (see method javadoc). Before the git-identity
         // check — a submission refused here needs no identity.
-        CompanionDispatch.Decision branchDecision = new CompanionDispatch(notifiers,
+        Response companionAnswer = new CompanionDispatch(notifiers,
                 workstreamRegistrationHandler(), this::errorResponse, this::log)
                 .decide(body, resolution, targetBranch, bodyRepoUrl, pathWorkstreamId);
-        if (branchDecision.response() != null) return branchDecision.response();
+        if (companionAnswer != null) return companionAnswer;
 
         // Validate git identity before submitting - commits will fail without it.
         // Shell-command jobs never commit, so git identity is not required.
@@ -1079,10 +1079,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 workstreamId, command, JsonFieldExtractor.extractString(body, "postCompletionCommand"), prompt);
         if (testLimitsRejection != null) return testLimitsRejection;
         // Start now, or wait behind the branch's in-flight work; see BranchQueue.
-        Response queued = branchQueue.admit(body, !shellJob, workstreamId,
+        Response queued = branchQueue.admit(body, !shellJob, resolution,
                 bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
-                targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch(),
-                branchDecision);
+                targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
         if (queued != null) return queued;
         if (server == null) {
             return errorResponse("No FlowTree server configured");
@@ -1252,7 +1251,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         return newFixedLengthResponse(Response.Status.OK, "application/json", new AcceptedSubmission(factory,
-                workstreamId, configResolver, limits, workstreamCreated, branchDecision.companion()).toJson());
+                workstreamId, configResolver, limits, workstreamCreated, resolution.matchedAsDependentRepo()).toJson());
     }
 
     /**

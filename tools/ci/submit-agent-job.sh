@@ -732,8 +732,6 @@ if [ "$SKIPPED" = "true" ]; then
             *"remediation cap"*)
                 mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
             *[Nn]"ewer job exists"*) ;;
-            *"in flight on branch"*)
-                mark_submission failure "No agent was sent: $REASON" ;;
             *)
                 [ "$DEPENDENT" = "true" ] \
                     || mark_settled_ci "$BODY" "the pass already ran on this commit" \

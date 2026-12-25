@@ -73,7 +73,7 @@ public class SettledCiHandlerTest extends TestSuiteBase {
      * can be told the head commit already has its deployment or that GitHub
      * refuses the creation.
      */
-    private static final class RecordingGitHub extends GitHubProxyHandler {
+    private static class RecordingGitHub extends GitHubProxyHandler {
         /** {@code owner/repo@ref} of every deployment created. */
         private final List<String> deployed = new ArrayList<>();
         /** Whether the head commit already carries the deployment. */
@@ -384,12 +384,17 @@ public class SettledCiHandlerTest extends TestSuiteBase {
 
     /** A registration handler over the workstreams of {@code notifier}, with open companion PRs. */
     private static WorkstreamRegistrationHandler registrations(SlackNotifier notifier) {
+        return registrations(notifier, List.of(
+                new PullRequest(new ObjectMapper().createObjectNode().put("state", "open"))));
+    }
+
+    /** A registration handler over {@code notifier} whose pull-request lookup always answers {@code prs}. */
+    private static WorkstreamRegistrationHandler registrations(SlackNotifier notifier, List<PullRequest> prs) {
         return new WorkstreamRegistrationHandler(new NotifierRegistry(notifier, null),
                 Collections.emptyMap(), null, session -> "",
                 msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{}"),
-                msg -> { }, (ownerRepo, branch) -> List.of(
-                        new PullRequest(new ObjectMapper().createObjectNode().put("state", "open"))));
+                msg -> { }, (ownerRepo, branch) -> prs);
     }
 
     /** A downstream workstream on {@link #BRANCH} that lists Common as its dependent repository. */
@@ -473,6 +478,59 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         assertNull(body.get("settledCi"));
         assertTrue(github.deployed.isEmpty());
         assertEquals("the refusal registers nothing", 1, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * A companion whose owner has no open pull request, or one that could not
+     * be looked up, is not known to be covered by anything: its own test run is
+     * started from the refusal, and only its own.
+     */
+    @Test(timeout = 10000)
+    public void offSwitchRefusalOfACompanionWithNoOpenOwnerStartsItsOwnRun() {
+        SlackNotifier notifier = new SlackNotifier(null);
+        notifier.registerWorkstream(downstreamWorkstream());
+
+        for (WorkstreamRegistrationHandler registrations : List.of(
+                registrations(notifier, List.of()), registrations(notifier, null))) {
+            RecordingGitHub github = new RecordingGitHub();
+            github.openPullRequests.add("almostrealism/common");
+
+            JsonNode body = json(handler(null, github, null).automatedRejection(
+                    submission(COMMON_REPO, SETTLES), null, registrations));
+
+            assertFalse(body.get("ok").asBoolean());
+            assertNull(body.get("matchedAsDependentRepo"));
+            assertEquals("STARTED", body.get("settledCi").asText());
+            assertEquals(List.of("almostrealism/common@" + BRANCH), github.deployed);
+        }
+    }
+
+    /**
+     * A companion's own review is skipped as a settled repeat. Its trigger
+     * commit is a commit of the companion repository, so it is compared with
+     * that repository's head and not with the primary's: the companion's run is
+     * started for its head, and a superseded companion commit starts nothing.
+     */
+    @Test(timeout = 10000)
+    public void repeatSkipOfACompanionIsCheckedAgainstTheCompanionHead() {
+        RecordingGitHub github = new RecordingGitHub() {
+            @Override
+            public String fetchHeadSha(String ownerRepo, String branch, String token) {
+                return ownerRepo.equals("almostrealism/common") ? "companion1" : "primary1";
+            }
+        };
+        github.openPullRequests.add("almostrealism/common");
+        SettledCiHandler handler = handler(null, github, null);
+        String pass = ",\"remediationPass\":true,\"settleWithoutReview\":true,\"triggerCommit\":\"";
+        RemediationBudgetGuard.Skip settled = new RemediationBudgetGuard.Skip("already ran", true);
+
+        assertEquals("SUPERSEDED", handler.onReviewWithheld(
+                submission(COMMON_REPO, pass + "older0\""), downstreamWorkstream(), settled));
+        assertTrue(github.deployed.isEmpty());
+
+        assertEquals("STARTED", handler.onReviewWithheld(
+                submission(COMMON_REPO, pass + "companion1\""), downstreamWorkstream(), settled));
+        assertEquals(List.of("almostrealism/common@" + BRANCH), github.deployed);
     }
 
     /**

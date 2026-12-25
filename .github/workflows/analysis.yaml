@@ -1957,9 +1957,8 @@ jobs:
   # workstream ID to submit other jobs against and to address memory to for
   # the whole run. It also keeps registration from racing a submission:
   # `auto-review` and `auto-resolve-python` now submit from inside this
-  # pipeline, and `auto-resolve-python` can do so as soon as python-tests
-  # fails, a few minutes in. Waiting for `build` would have put
-  # registration in the same window.
+  # pipeline, as soon as the gates report. Waiting for `build` would have
+  # put registration in the same window.
   #
   # Nothing here depends on `build`: the job runs one script against the
   # controller, and whether the branch compiles says nothing about whether
@@ -4961,9 +4960,9 @@ jobs:
   # two agents working the same branch at once make conflicting edits, and at
   # least one of them fails.
   #
-  #   auto-resolve-python  python-tests or python-evals failed. Submits at
-  #                        once, from inside this run, without waiting for
-  #                        anything else.
+  #   auto-resolve-python  python-tests or python-evals failed. Submits as
+  #                        soon as the gates report, from inside this run,
+  #                        naming every other gate that failed.
   #   auto-review          Every other case: a build failure, code policy
   #                        violations, other quality gate failures, a docs-only
   #                        review, or — when every gate passed — the general
@@ -5061,11 +5060,11 @@ jobs:
           name: python-evals-output
           path: python-evals-output
 
-      # The same reading of the gates auto-review makes, for the findings this
-      # job's prompt carries beside the python failure. A head that predates
-      # the script records none and the prompt is the python failure alone.
+      # Runs whatever the build and code policy concluded: several gates wait for
+      # neither, and a gate that never ran has empty outputs and is not listed.
+      # A head that predates the script records no findings.
       - name: Check quality gates
-        if: needs.changes.outputs.code_changed == 'true' && needs.build.result == 'success' && needs.code-policy-check.outputs.passed == 'true'
+        if: needs.changes.outputs.code_changed == 'true'
         env:
           TIMEOUT_PASSED: ${{ needs.test-timeout-check.outputs.passed }}
           DUPLICATE_PASSED: ${{ needs.duplicate-code-check.outputs.passed }}

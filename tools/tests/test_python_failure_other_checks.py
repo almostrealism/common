@@ -104,8 +104,46 @@ class WiringTests(unittest.TestCase):
         mine = _step(job, "Check quality gates")
         theirs = _step(_job("auto-review"), "Check quality gates")
         self.assertEqual(theirs["env"], mine["env"])
-        self.assertEqual(theirs["if"], mine["if"])
         self.assertIn("check-quality-gates.sh", mine["run"])
+
+    def _collect(self, code_policy_passed, build_result="success", **gates):
+        """Runs the two gate steps as the job does and returns the collected list.
+
+        The first step's condition may name only the code change: one naming the
+        build or code policy would skip it, and drop its findings, when they fail.
+        """
+        job = _job("auto-resolve-python")
+        check = _step(job, "Check quality gates")
+        self.assertEqual("needs.changes.outputs.code_changed == 'true'", check["if"])
+        with tempfile.TemporaryDirectory(prefix="collect-checks-") as tmp:
+            env = dict(os.environ, CODE_CHANGED="true", BUILD_RESULT=build_result,
+                       CODE_POLICY_PASSED=code_policy_passed,
+                       GITHUB_OUTPUT=os.path.join(tmp, "output"))
+            env.update({name: "" for name in check["env"]})
+            env.update(gates)
+            for step in (check, _step(job, "Collect the other failed checks")):
+                script = step["run"].replace("${{ runner.temp }}", tmp)
+                result = subprocess.run(["bash", "-e", "-c", script], cwd=_REPO_ROOT, env=env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, result.returncode, result.stderr)
+            with open(os.path.join(tmp, "other-failed-checks.txt")) as f:
+                return f.read()
+
+    def test_a_code_policy_failure_does_not_hide_the_other_gates(self):
+        text = self._collect("false", TEST_INTEGRITY_PASSED="false",
+                             TEST_INTEGRITY_REASON="test-hiding", CHECKSTYLE_PASSED="false")
+        self.assertIn("- code-policy-check:", text)
+        self.assertIn("- test-integrity-check:", text)
+        self.assertIn("- checkstyle:", text)
+
+    def test_a_failed_build_does_not_accuse_gates_that_never_ran(self):
+        text = self._collect("", build_result="failure", INLINE_COMMENTS_PASSED="false")
+        self.assertIn("- build:", text)
+        self.assertIn("- inline-comments:", text)
+        self.assertEqual(2, len(text.splitlines()), text)
+
+    def test_a_commit_failing_nothing_else_collects_nothing(self):
+        self.assertEqual("", self._collect("true"))
 
     def test_a_failed_build_or_code_policy_check_is_named(self):
         run = _step(_job("auto-resolve-python"), "Collect the other failed checks")["run"]

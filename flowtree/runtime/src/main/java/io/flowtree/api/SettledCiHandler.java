@@ -24,6 +24,7 @@ import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -54,7 +55,8 @@ import org.almostrealism.io.JsonString;
  *       No review is coming, so the submission is treated as a clean review
  *       and the test run starts, on the primary
  *       repository and on every dependent repository with an open pull request
- *       on the branch, provided the submission's {@code triggerCommit} is still
+ *       on the branch, or on the dependent repository alone when the submission
+ *       is that companion's own, provided the submission's {@code triggerCommit} is still
  *       the branch head ({@link CiTrigger.Outcome#SUPERSEDED} otherwise). The
  *       response reports the outcome as {@code settledCi}.</li>
  * </ul>
@@ -79,7 +81,7 @@ import org.almostrealism.io.JsonString;
  * a 400.</p>
  *
  * @author Michael Murray
- * @see Workstream#startSettledCi(GitHubProxyHandler, String, String)
+ * @see Workstream#startSettledCi(GitHubProxyHandler, String, String, String)
  */
 final class SettledCiHandler implements ConsoleFeatures {
 
@@ -177,8 +179,10 @@ final class SettledCiHandler implements ConsoleFeatures {
      * so the branch's test run is started from here and its outcome reported as
      * {@code settledCi}. The workstream is resolved, never registered: with
      * automated jobs off nothing is created. A branch that resolves only as a
-     * dependent repository is reported as {@code matchedAsDependentRepo}, since
-     * the owning repository's submission starts the test runs of the pair.
+     * dependent repository is reported as {@code matchedAsDependentRepo} while
+     * the owner's pull request is open, since that pull request's own
+     * submission starts the test runs of the pair. Otherwise the branch's own
+     * run is started: starting it twice for one commit starts nothing.
      *
      * @param body             the submission body
      * @param pathWorkstreamId the workstream from the request path; may be {@code null}
@@ -195,7 +199,8 @@ final class SettledCiHandler implements ConsoleFeatures {
                     branch, JsonFieldExtractor.extractString(body, "repoUrl"), pathWorkstreamId);
             if (resolved.failure() != null) {
                 log("No workstream for branch " + branch + "; its test run was not started");
-            } else if (resolved.matchedAsDependentRepo()) {
+            } else if (resolved.matchedAsDependentRepo() && registrations.primaryPullRequestState(
+                    resolved.workstream(), branch) == BranchPullRequestState.OPEN) {
                 json.append(",\"matchedAsDependentRepo\":true,\"workstreamId\":")
                         .append(new JsonString(resolved.workstream().getWorkstreamId()));
             } else {
@@ -262,17 +267,20 @@ final class SettledCiHandler implements ConsoleFeatures {
      * delayed submission for an older commit finds a newer head whose own gates
      * and review have not run, and starts nothing
      * ({@link CiTrigger.Outcome#SUPERSEDED}). A submission that names no trigger
-     * commit cannot be matched to a head, so nothing is attempted.</p>
+     * commit cannot be matched to a head, so nothing is attempted. The commit
+     * belongs to the repository the submission names ({@code repoUrl}), which is
+     * a dependent repository for a companion's own review.</p>
      *
      * @param workstream the workstream whose settled CI to start
      * @param branch     the branch whose test run to start
-     * @param body       the submission body, naming the trigger commit
+     * @param body       the submission body, naming the repository and the trigger commit
      * @return the outcome's name, or {@link #NOT_ATTEMPTED}
      */
     private String startWithoutReview(Workstream workstream, String branch, String body) {
         String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
         CiTrigger.Outcome outcome = triggerCommit == null || triggerCommit.isEmpty() ? null
-                : workstream.startSettledCi(github, branch, triggerCommit);
+                : workstream.startSettledCi(github, branch,
+                        JsonFieldExtractor.extractString(body, "repoUrl"), triggerCommit);
         String name = outcome == null ? NOT_ATTEMPTED : outcome.name();
         log("No review is coming for workstream " + workstream.getWorkstreamId() + " branch "
                 + branch + "; settled CI: " + name);

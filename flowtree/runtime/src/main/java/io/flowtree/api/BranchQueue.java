@@ -119,8 +119,9 @@ import java.util.function.Supplier;
  * unless the submission set {@value #ON_AHEAD_FAILURE} to {@value #RUN_ANYWAY}.
  * When the job ahead is lost (pending past the lost threshold), the entry is held
  * even with {@value #RUN_ANYWAY}: a lost job can still start, so the entry cannot
- * start beside it. An entry that cannot be submitted when its turn comes, and an
- * entry found mid-start after a restart, are held too. A held entry, and
+ * start beside it. An entry that cannot be submitted when its turn comes, a
+ * companion review whose owner's pull request could not be looked up then, and
+ * an entry found mid-start after a restart, are held too. A held entry, and
  * everything behind it, waits until the owner or an orchestrator releases or
  * withdraws it; it is never started silently and never waits unreported.</p>
  */
@@ -289,17 +290,16 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * <p>A job that never commits (a shell command) cannot collide on the
      * branch, so it is never queued, and asking to queue it is refused.</p>
      *
-     * @param body         the request body
-     * @param commits      whether the job commits to its branch
-     * @param workstreamId the resolved workstream
-     * @param repoUrl      the repository the job checks out
-     * @param branch       the branch the job checks out and pushes
-     * @param sharing      whether the branch is shared, as {@link CompanionDispatch} decided it
+     * @param body       the request body
+     * @param commits    whether the job commits to its branch
+     * @param resolution the successful resolution of the submission's workstream
+     * @param repoUrl    the repository the job checks out
+     * @param branch     the branch the job checks out and pushes
      * @return the response ending the submission (queued, skipped, or refused), or
      *         {@code null} when the job starts now
      */
-    Response admit(String body, boolean commits, String workstreamId, String repoUrl, String branch,
-                   CompanionDispatch.Decision sharing) {
+    Response admit(String body, boolean commits, WorkstreamRegistrationHandler.Registration resolution,
+                   String repoUrl, String branch) {
         if (!submitting.get()) throw new IllegalStateException("BranchQueue.admit outside BranchQueue.submit");
         if (!commits) {
             return JsonFieldExtractor.extractBoolean(body, QUEUE_ON_BRANCH) && releasing == null
@@ -323,6 +323,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             return refusal(ON_AHEAD_FAILURE + " must be \"" + HOLD + "\" or \"" + RUN_ANYWAY + "\"");
         }
         if (concurrent || branch == null || branch.isEmpty()) return null;
+        String workstreamId = resolution.workstream().getWorkstreamId();
         BranchQueueStore queue = store;
         JobStatsStore jobStore = jobs.get();
         if (queue == null || !queue.isOpen() || jobStore == null) {
@@ -330,8 +331,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                 return refusal(QUEUE_ON_BRANCH + " needs the controller's queue and job store, and"
                         + " this controller has no data directory or no job store, so nothing can be queued");
             }
-            return continuing.get() || !sharing.shared() ? null
-                    : occupied(sharing, branch, inFlight(null, workstreamId, repoUrl, branch));
+            return continuing.get() ? null : occupied(resolution, repoUrl, branch,
+                    inFlight(null, workstreamId, repoUrl, branch));
         }
 
         List<QueuedJob> onBranch = refreshed(queue, jobStore, repoUrl, branch);
@@ -343,7 +344,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             if (asked) starting = newEntry(body, workstreamId, repoUrl, branch, true, null, queue.nextSeq(), false);
             return null;
         }
-        if (!asked && !managed) return occupied(sharing, branch, inFlight);
+        if (!asked && !managed) return occupied(resolution, repoUrl, branch, inFlight);
 
         String ahead = waiting.isEmpty() ? inFlight.get(0).jobId() : null;
         QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, ahead, queue.nextSeq(), false)
@@ -514,7 +515,9 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
-     * Replays an entry's submission through the ordinary submit path.
+     * Replays an entry's submission through the ordinary submit path. A skip
+     * that decided the work closes the entry; one that could not decide it
+     * ({@link CompanionDispatch#PRIMARY_UNKNOWN}) holds it, so the work is not lost.
      *
      * @return {@code true} when the submission was skipped by a submit guard, so
      *         the entry is done and the next may go
@@ -543,7 +546,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             return false;
         }
         String reason = JsonFieldExtractor.extractString(response, "reason");
-        if (JsonFieldExtractor.extractBoolean(response, "skipped")) {
+        if (JsonFieldExtractor.extractBoolean(response, "skipped")
+                && !JsonFieldExtractor.extractBoolean(response, CompanionDispatch.PRIMARY_UNKNOWN)) {
             queue.save(entry.withState(State.DONE, "Skipped when its turn came: " + reason,
                     QueuedJob.CONTROLLER, Instant.now()));
             notifiers.postWorkstreamNotice(entry.workstreamId(), "Queued job " + entry.queueId() + " on " + entry.branch()
@@ -694,15 +698,23 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     /**
      * Returns the skip for a submission on a shared branch while work is in
      * flight there, or {@code null} when the branch is not shared or is free.
+     * A branch is shared when the submission reached its workstream only as a
+     * companion branch, or when another live workstream commits to it.
      *
-     * @param sharing  whether the branch is shared, and with which owner
-     * @param branch   the branch
-     * @param inFlight the jobs in flight on the branch
+     * @param resolution the resolution of the submission's workstream
+     * @param repoUrl    the repository the job checks out
+     * @param branch     the branch
+     * @param inFlight   the jobs in flight on the branch
      * @return the skipped response, or {@code null}
      */
-    private Response occupied(CompanionDispatch.Decision sharing, String branch, List<InFlight> inFlight) {
-        if (!sharing.shared() || inFlight.isEmpty()) return null;
-        SkippedSubmission skip = sharing.occupied(branch, inFlight.stream().map(InFlight::jobId).toList());
+    private Response occupied(WorkstreamRegistrationHandler.Registration resolution, String repoUrl,
+                              String branch, List<InFlight> inFlight) {
+        if (inFlight.isEmpty() || (!resolution.matchedAsDependentRepo()
+                && notifiers.findPeersOnBranch(resolution.workstream(), branch, repoUrl).isEmpty())) return null;
+        List<String> jobIds = inFlight.stream().map(InFlight::jobId).toList();
+        SkippedSubmission skip = resolution.skipped("Work is in flight on branch " + branch + " (jobs "
+                + String.join(", ", jobIds) + "); a second agent is not dispatched beside it")
+                .with("inFlight", true).with("inFlightJobIds", jobIds);
         log("Skipping job submission — " + skip.reason());
         return skip.toResponse();
     }

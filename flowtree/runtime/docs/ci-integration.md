@@ -268,14 +268,17 @@ keyed on the heads of those companion pull requests as well as its own
 unchanged head is tested again against the new companion revision, and a repeat
 for the same pair still starts nothing. With automated jobs off the workstream is
 only resolved, never registered, and a branch that resolves as a dependent
-repository is answered `matchedAsDependentRepo` instead, since its owner's
-submission starts the runs of both. With automated jobs on, a submission for
+repository is answered `matchedAsDependentRepo` instead while its owner's pull
+request is open, since that pull request's submission starts the runs of both.
+A companion's own settled pass, which happens only when the owner has no open
+pull request, starts the companion's run alone, and its `triggerCommit` is
+compared with the companion's head. With automated jobs on, a submission for
 such a companion branch, whether it was matched by the branch or names its owner,
 is decided by `CompanionDispatch`: a review whose gates passed
 (`SettledCiHandler.declaresGatesPassed`: a remediation pass that sets
 `settleWithoutReview`, or `gatesPassed` while a further job must succeed first)
 is skipped as covered while the owner's primary pull request may be
-open; a submission resolved, without naming it, to a workstream that shares the
+open (a queued one whose lookup fails when its turn comes is held, not closed); a submission resolved, without naming it, to a workstream that shares the
 branch with another live workstream is refused as an ambiguous owner; and
 everything else is dispatched on the owning workstream. Every job's primary
 checkout is the repository its submission names, with the workstream's others

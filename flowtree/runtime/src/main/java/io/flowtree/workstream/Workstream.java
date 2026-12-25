@@ -666,7 +666,12 @@ public class Workstream {
 
     /** Starts the settled CI for {@code branch} at {@code expectedHead} ({@code null}: any head); see {@link RepositoryBinding#startSettledCi}. */
     public CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String branch, String expectedHead) {
-        return repositories.startSettledCi(github, githubOrg, baseBranch, branch, expectedHead);
+        return startSettledCi(github, branch, null, expectedHead);
+    }
+
+    /** Starts the settled CI after the review of {@code settledRepo} settled; see {@link RepositoryBinding#startSettledCi}. */
+    public CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String branch, String settledRepo, String expectedHead) {
+        return repositories.startSettledCi(github, githubOrg, baseBranch, branch, settledRepo, expectedHead);
     }
 
     /**

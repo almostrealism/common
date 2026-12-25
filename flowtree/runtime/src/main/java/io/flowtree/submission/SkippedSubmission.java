@@ -32,8 +32,10 @@ import java.util.List;
  * review loop settled, the queue entry the work waits in).
  *
  * <p>This is the one rendering of the submit endpoint's skip answer, the
- * counterpart of {@link AcceptedSubmission}: every path that ends a submission
- * without a job builds one. Members are given as values, never as rendered
+ * counterpart of {@link AcceptedSubmission}: every answer with
+ * {@code skipped: true} is one. A refusal ({@code ok: false}) is not a skip, and
+ * neither is the queueing of a submission that asked to queue, which got what it
+ * asked for. Members are given as values, never as rendered
  * JSON, so no caller escapes or concatenates its own. Instances are immutable;
  * each {@code with} method returns an extended copy.</p>
  */

@@ -3,8 +3,8 @@
 #
 # Assembles a prompt telling the coding agent that the pipeline's
 # `python-tests` or `python-evals` job failed, with the tail of the captured
-# output. Used by the `auto-resolve-python` job, which submits as soon as
-# either fails, whatever state the Java test suites are in.
+# output. Used by the `auto-resolve-python` job, which submits once
+# the validation gates report, whatever state the Java test suites are in.
 #
 # Usage:
 #   build-python-failure-prompt.sh <log-file> <output-file>
@@ -79,7 +79,7 @@ correct. Your branch broke it. Fix the code under test, not the test.**
 
 The \`python-tests\` or \`python-evals\` job failed on branch "${BRANCH}" (commit ${COMMIT_SHA}).
 
-This was reported as soon as the Python suites failed. The rest of the
+This was reported once the validation gates had finished. The rest of the
 pipeline runs alongside them, so the Java test suites for this commit may not
 have started, may still be running, or may have finished; nothing here says
 whether they pass. Fix the Python failure — the next pipeline will report the
