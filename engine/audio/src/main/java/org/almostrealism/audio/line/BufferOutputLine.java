@@ -90,6 +90,7 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 		this.writePosition = 0;
 		this.totalFramesWritten = 0;
 		this.circular = true;
+		updateCapturedFrameCount();
 	}
 
 	@Override
@@ -257,8 +258,7 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	 * @return a producer shaped {@code [length]}
 	 */
 	private CollectionProducer capturedMask(int first, int length) {
-		CollectionProducer count = repeat(length, cp(capturedFrameCount)).reshape(shape(length));
-		return greaterThan(count, integers(first, first + length), c(1.0), c(0.0));
+		return greaterThan(cp(capturedFrameCount), integers(first, first + length), c(1.0), c(0.0));
 	}
 
 	/**
