@@ -867,16 +867,22 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * {@code [..., out]} output. This is the graph-composition counterpart of the {@link #dense}
 	 * layer for use inside a single kernel expression.
 	 *
+	 * <p>This is the dense layer's own operator,
+	 * {@link #denseOperator(TraversalPolicy, TraversalPolicy, Producer, PackedCollection)}, applied
+	 * to {@code x}: the same computation, kernel and gradient as a {@link #dense} layer with these
+	 * weights, including the outer product a size-one feature projects as. It used to be a second
+	 * program, {@code matmul(x, weightᵀ)}, which computed the same values through a transposed
+	 * operand and generated a different kernel.</p>
+	 *
 	 * @param x      the input, shape {@code [..., in]}
-	 * @param weight the weight matrix, shape {@code [out, in]}
+	 * @param weight the weight matrix, shape {@code [out, in]} (any shape of that size is read as it)
 	 * @param bias   the bias vector, shape {@code [out]}, or {@code null} for none
 	 * @return a producer of shape {@code [..., out]}
+	 * @throws IllegalArgumentException if the weight does not map the input's features
 	 */
 	default CollectionProducer linear(CollectionProducer x, PackedCollection weight, PackedCollection bias) {
 		TraversalPolicy xs = x.getShape();
-		int rank = xs.getDimensions();
-		int in = xs.length(rank - 1);
-		int rows = xs.getTotalSize() / in;
+		int in = xs.length(xs.getDimensions() - 1);
 		int out = weight.getShape().length(0);
 
 		if (weight.getShape().getTotalSize() != out * in) {
@@ -884,12 +890,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					" does not map " + in + " input features");
 		}
 
-		CollectionProducer y = matmul(x.reshape(rows, in), cp(weight).reshape(out, in).transpose(1));
-		if (bias != null) {
-			y = y.add(cp(bias).reshape(out).repeat(0, rows));
-		}
-
-		return y.reshape(xs.replaceDimension(rank - 1, out));
+		PackedCollection matrix = weight.getShape().getDimensions() == 2 ? weight : weight.reshape(shape(out, in));
+		return c(denseOperator(xs, matrix, bias).getResultant(x));
 	}
 
 	/**
@@ -1154,6 +1156,10 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * row; the size-one case is therefore written as {@code input @ weightsᵀ} — the
 	 * {@code [rows, 1] × [1, nodes]} product that yields {@code [rows, nodes]} for any number of
 	 * rows — while a wider feature keeps the {@code weights @ input} product unchanged.</p>
+	 *
+	 * <p>This is the one program of the affine map: the producer-level
+	 * {@link #linear(CollectionProducer, PackedCollection, PackedCollection)} applies this operator,
+	 * so a dense layer and a {@code linear} with the same weights build the same computation.</p>
 	 *
 	 * @param inputShape the expected input shape, whose last dimension is the input size
 	 * @param weights    the weight matrix of shape {@code [nodes, size]}

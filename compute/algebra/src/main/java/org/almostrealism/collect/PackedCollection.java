@@ -1081,14 +1081,17 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Returns the index of the element with the largest value in this collection,
-	 * as computed by {@link #argmax(double[])}.
+	 * Returns the index of the largest element of this collection, read as one vector, found on
+	 * the device by {@link #indicesOfMax(io.almostrealism.relation.Producer, int) indicesOfMax}
+	 * with a count of one (the first of tied maxima; a {@code NaN} never displaces the current
+	 * maximum). It returns an {@code int} for host control flow; compose {@code indexOfMax} instead.
 	 *
-	 * @return the zero-based index of the maximum element (the first one when the
-	 *         maximum is tied), or -1 if the collection is empty
+	 * @return the zero-based index of the maximum element (never empty: a collection has a size)
 	 */
 	public int argmax() {
-		return argmax(doubleStream(0, getMemLength()).toArray());
+		try (PackedCollection position = indicesOfMax(cp(this), 1).evaluate()) {
+			return (int) position.toDouble(0);
+		}
 	}
 
 	@Override

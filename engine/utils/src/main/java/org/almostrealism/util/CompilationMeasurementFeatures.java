@@ -16,8 +16,11 @@
 
 package org.almostrealism.util;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.CompilationTimingListener;
 import io.almostrealism.profile.OperationMetadata;
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
@@ -26,12 +29,14 @@ import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.junit.Assert;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.LongSummaryStatistics;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.function.UnaryOperator;
@@ -61,6 +66,37 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 	default CompilationMeasurement measureCompilation(String label, Supplier<PackedCollection> workload) {
 		Hardware.getLocalHardware().getComputer().evictAllInstructions();
 		return measureWarmCompilation(label, workload);
+	}
+
+	/**
+	 * Measures the program a producer compiles to: compiles and runs it once with an empty
+	 * instruction cache (see {@link #measureCompilation}), then runs the compiled evaluable
+	 * {@code runs} more times on the fixed inputs the producer reads, and logs the measurement
+	 * with the median time of one of those runs. This is how two entry points for the same request
+	 * are compared by the size of the kernels they generate and the time they take.
+	 *
+	 * @param label    name of the program, carried into the measurement
+	 * @param producer the producer whose program is measured; it is optimized before compiling
+	 * @param runs     how many timed runs follow the first, at least one
+	 * @return the measurement of the first run, whose output is the producer's value
+	 */
+	default CompilationMeasurement measureProgram(String label, Producer<PackedCollection> producer, int runs) {
+		AtomicReference<Evaluable<? extends PackedCollection>> compiled = new AtomicReference<>();
+		CompilationMeasurement measurement = measureCompilation(label, () -> {
+			compiled.set(Process.optimized(producer).get());
+			return compiled.get().evaluate();
+		});
+
+		long[] nanos = new long[runs];
+		for (int i = 0; i < runs; i++) {
+			long start = System.nanoTime();
+			compiled.get().evaluate().destroy();
+			nanos[i] = System.nanoTime() - start;
+		}
+
+		Arrays.sort(nanos);
+		log(measurement.summary() + " medianRunMicros=" + String.format("%.1f", nanos[runs / 2] / 1e3));
+		return measurement;
 	}
 
 	/**

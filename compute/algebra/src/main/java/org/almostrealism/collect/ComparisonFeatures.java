@@ -17,12 +17,10 @@
 package org.almostrealism.collect;
 
 import io.almostrealism.code.ExpressionFeatures;
-import io.almostrealism.collect.ComparisonExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.computations.CollectionComparisonComputation;
 import org.almostrealism.collect.computations.CollectionConjunctionComputation;
-import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.collect.computations.GreaterThanCollection;
 import org.almostrealism.collect.computations.LessThanCollection;
 
@@ -82,6 +80,10 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 
 	/**
 	 * Performs element-wise greater-than comparison between two collections with custom return values.
+	 *
+	 * <p>This is the one computation of the greater-than selection;
+	 * {@link #greaterThanConditional(Producer, Producer, Producer, Producer, boolean)} returns it.
+	 * Gradients flow through the selected value only, never through the compared operands.</p>
 	 *
 	 * @param a the first collection to compare
 	 * @param b the second collection to compare
@@ -158,6 +160,13 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	 * Returns the true value where {@code a > b} (or {@code a >= b} if {@code includeEqual} is true),
 	 * the false value elsewhere.
 	 *
+	 * <p>This is {@link #greaterThan(Producer, Producer, Producer, Producer, boolean)}: it returns
+	 * that method's {@link GreaterThanCollection}, so the two names build one computation, one
+	 * kernel program and one gradient rule. It used to build a separate expression computation
+	 * over a {@link io.almostrealism.collect.ComparisonExpression}, which selected the same values
+	 * but differentiated through the expression of the selection, could not broadcast a per-row
+	 * condition, and generated a different kernel.</p>
+	 *
 	 * @param a            the left-hand operand collection
 	 * @param b            the right-hand operand collection
 	 * @param trueValue    the value returned where the condition holds
@@ -168,13 +177,7 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	default CollectionProducer greaterThanConditional(Producer<PackedCollection> a, Producer<PackedCollection> b,
 													  Producer<PackedCollection> trueValue, Producer<PackedCollection> falseValue,
 													  boolean includeEqual) {
-		return compute((shape, args) -> (Producer<PackedCollection>)
-						new DefaultTraversableExpressionComputation("greaterThan", shape,
-								e -> new ComparisonExpression("greaterThan", shape,
-										(l, r) -> greater(l, r, includeEqual),
-										e[1], e[2], e[3], e[4]),
-								args.toArray(Producer[]::new)),
-				null, a, b, trueValue, falseValue);
+		return greaterThan(a, b, trueValue, falseValue, includeEqual);
 	}
 
 	/**

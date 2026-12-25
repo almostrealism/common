@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -116,5 +117,15 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 
 		int emptyVocabToken = AutoregressiveModel.sampleToken(distinct(), 0, 0.0, 1.0, null);
 		Assert.assertEquals(argmax(new double[0]), emptyVocabToken);
+	}
+
+	/**
+	 * {@link PackedCollection#argmax()} has no empty case to answer: no collection, not even a
+	 * view, can be built with zero elements, so the device search always has a position to choose.
+	 */
+	@Test(timeout = 30000)
+	public void emptyCollectionCannotExist() {
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> distinct().range(new TraversalPolicy(true, 0)));
 	}
 }

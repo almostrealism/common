@@ -186,7 +186,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		Factor<PackedCollection> operator = input -> {
 			CollectionProducer in = c(input);
 
-			// Apply padding if needed
+			// The padding is part of the layer's operator, as for convolution2d.
 			if (padding > 0) {
 				in = pad(shape(batchSize, inputChannels, paddedLength), in, 0, 0, padding);
 			}
@@ -537,8 +537,15 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
-	 * Builds a 2-D convolution block over the given filters: the zero padding, when there is any,
-	 * then the convolution layer, whose setup is {@code setup}.
+	 * Builds a 2-D convolution layer over the given filters, whose setup is {@code setup}.
+	 *
+	 * <p>The zero padding, when there is any, is composed into the layer's operator, as
+	 * {@link #convolution1d(int, int, int, int, int, int, int, PackedCollection, PackedCollection,
+	 * ComputeRequirement...) convolution1d} composes it: a padded convolution of either
+	 * dimensionality is one layer whose input is the unpadded data, so the padding and the
+	 * convolution are one computation whose kernel boundaries {@code Process.optimize} decides,
+	 * and the layer's input gradient is that of the unpadded input. The padding used to be a
+	 * separate pad layer ahead of the convolution layer in a {@link SequentialBlock}.</p>
 	 *
 	 * @param inputShape   the four-dimensional input shape {@code (batch, channels, height, width)}
 	 * @param filters      the filters, of shape {@code (filters, channels, size, size)}
@@ -571,23 +578,16 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		int size = filters.getShape().length(2);
 
 		TraversalPolicy convInputShape = shape(batch, channels, height, width);
-		Factor<PackedCollection> operator = convolution2dOperator(convInputShape, filters, biases, stride);
+		Factor<PackedCollection> convolution = convolution2dOperator(convInputShape, filters, biases, stride);
+		Factor<PackedCollection> operator = padding == 0 ? convolution
+				: input -> convolution.getResultant(pad(convInputShape, c(input), 0, 0, padding, padding));
 		TraversalPolicy outputShape = shape(batch, filterCount,
 				(height - size) / stride + 1, (width - size) / stride + 1);
-		CellularLayer layer = layer("convolution2d",
-								convInputShape.traverse(1), outputShape.traverse(1),
-								operator,
-								biases == null ? List.of(filters) : List.of(filters, biases),
-								setup, requirements);
-
-		if (padding > 0) {
-			SequentialBlock block = new SequentialBlock(inputShape);
-			block.add(pad(inputShape, convInputShape, 0, 0, padding, padding));
-			block.add(layer);
-			return block;
-		} else {
-			return layer;
-		}
+		return layer("convolution2d",
+				inputShape.traverse(1), outputShape.traverse(1),
+				operator,
+				biases == null ? List.of(filters) : List.of(filters, biases),
+				setup, requirements);
 	}
 
 	/**

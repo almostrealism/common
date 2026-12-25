@@ -538,12 +538,14 @@ public interface CollectionProducer extends
 	}
 
 	/**
-	 * Returns the reciprocal of every element in this collection (equivalent to {@code pow(-1.0)}).
+	 * Returns the reciprocal of every element in this collection. This is
+	 * {@link #reciprocal(Producer)} of this collection, the quotient {@code 1 / x}, which is also
+	 * what {@code pow(-1.0)} builds.
 	 *
 	 * @return a producer for the element-wise reciprocal
 	 */
 	default CollectionProducer reciprocal() {
-		return pow(c(-1.0));
+		return reciprocal(this);
 	}
 
 	/**

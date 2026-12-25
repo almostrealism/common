@@ -102,7 +102,9 @@ import java.util.stream.Stream;
  *   <li>{@link CollectionFeatures} (this interface) - {@code concat}, element indexing
  *       ({@code c(collection, index)}, {@code index}, {@code sizeOf}), {@code a} (assignment),
  *       {@code broadcast} (expanding a per-position value across a shape), the generic
- *       {@code compute} factories, and host-side utilities ({@code argmax}, {@code topK})</li>
+ *       {@code compute} factories, the position searches {@code indicesOfMax} and
+ *       {@code largestMask}, and their host-side counterparts for host-computed values
+ *       ({@code argmax}, {@code topK})</li>
  * </ul>
  *
  * <h2>Usage Examples</h2>
@@ -309,7 +311,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * it returns the {@code indexOfMax} computation of the vector, not a rank grid that happens to
 	 * select the same position. Asking for the single largest position therefore yields one
 	 * computation, one kernel program and one gradient rule, whichever of the two methods asks
-	 * for it. The rank grid is built only when more than one position is requested.</p>
+	 * for it. The rank grid is built only when more than one position is requested. An input that
+	 * its traversal already makes one group (a vector, or any shape traversed at axis 0, such as a
+	 * {@code (2, 3)} matrix with {@code traverse(0)}) is searched as it is, exactly as
+	 * {@code indexOfMax} searches it, and the result is its position in the flattened order; only
+	 * an input traversed into several groups is first reshaped to one vector of its total size.</p>
 	 *
 	 * @param input the values to choose from, read as one vector of their total size
 	 * @param k     how many positions to choose, at least one and at most the vector's size
@@ -323,8 +329,7 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		if (k == 1) {
-			TraversalPolicy vector = shape(size);
-			return indexOfMax(vector.equals(shape(input)) ? input : reshape(vector, input));
+			return indexOfMax(shape(input).getSize() == size ? input : reshape(shape(size), input));
 		}
 
 		CollectionProducer positions = integers(0, size).traverse(0);
@@ -862,8 +867,16 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Returns the index of the maximum value in the array. When the maximum occurs
-	 * more than once, the first occurrence is returned.
+	 * Returns the index of the maximum value in a host array. When the maximum occurs more than
+	 * once, the first occurrence is returned.
+	 *
+	 * <p>This is deliberately a host search, kept beside {@link AggregationFeatures#indexOfMax(Producer)}
+	 * for values that are computed on the host and never reside on the device, such as the scores
+	 * of the graph algorithms in {@code org.almostrealism.graph.algorithm}. Values that are already
+	 * in a {@link PackedCollection} are searched with {@code indexOfMax} (or
+	 * {@link PackedCollection#argmax()}) instead: uploading a host array only to search it moves
+	 * host-computed data into device memory, which the memory policy forbids. The two agree on
+	 * finite values and ties; this method never chooses {@code NaN}.</p>
 	 *
 	 * @param values the array to search
 	 * @return the index of the maximum value, or -1 if the array is empty
@@ -883,7 +896,15 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Returns the indices of the top-k values in descending order.
+	 * Returns the indices of the top-k values of a host array in descending order.
+	 *
+	 * <p>This is deliberately a host search, kept beside {@link #indicesOfMax(Producer, int)} for
+	 * values computed on the host that never reside on the device (the graph algorithms'
+	 * scores); see {@link #argmax(double[])} for why such values are not uploaded to be searched.
+	 * Values already in a {@link PackedCollection} use {@code indicesOfMax}. The two agree on
+	 * finite values, with ties to the lower index, but differ at the edges: this method never
+	 * chooses {@code NaN} and returns fewer than {@code k} positions when the remaining values
+	 * are negative infinity, where {@code indicesOfMax} always returns {@code k} positions.</p>
 	 *
 	 * @param values the array to search
 	 * @param k the number of top values to return

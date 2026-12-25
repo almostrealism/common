@@ -20,16 +20,20 @@ import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.IndexOfMaxComputation;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.Arrays;
 
 /**
  * Tests {@code CollectionFeatures.indicesOfMax}: the positions of the largest values of a
  * vector, largest first, with ties going to the earlier position, and its agreement with
  * {@code indexOfMax} at {@code k = 1}.
  */
-public class IndicesOfMaxTest extends TestSuiteBase {
+public class IndicesOfMaxTest extends TestSuiteBase implements CompilationMeasurementFeatures {
 
 	/** The chosen positions are those of the largest values, in descending order of value. */
 	@Test(timeout = 60000)
@@ -130,6 +134,81 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 				log("rejected k=" + k + ": " + expected.getMessage());
 			}
 		}
+	}
+
+	/**
+	 * A shaped collection that its traversal makes one group, a {@code (2, 3)} matrix traversed at
+	 * axis 0, asks {@code indicesOfMax(x, 1)} and {@code indexOfMax(x)} for the same thing, and
+	 * both build the same computation over the same input with one signature: the input is not
+	 * reshaped to a vector first. The position is the one in the flattened order, and ties go to
+	 * the earlier position.
+	 */
+	@Test(timeout = 60000)
+	public void shapedSingleGroupIsTheIndexOfMaxComputation() {
+		PackedCollection grid = pack(0.5, 0.9, -1.0, 0.9, 0.2, 0.1).reshape(shape(2, 3));
+		CollectionProducer x = cp(grid).traverse(0);
+		CollectionProducer top = indicesOfMax(x, 1);
+		CollectionProducer max = indexOfMax(x);
+
+		Assert.assertEquals(IndexOfMaxComputation.class, top.getClass());
+		Assert.assertNotNull(Signature.of(max));
+		Assert.assertEquals(Signature.of(max), Signature.of(top));
+		Assert.assertEquals(shape(max), shape(top));
+		Assert.assertEquals(1.0, top.evaluate().toDouble(0), 0.0);
+		Assert.assertEquals(1.0, max.evaluate().toDouble(0), 0.0);
+	}
+
+	/**
+	 * A collection traversed into several groups is a different request for the two methods:
+	 * {@code indexOfMax} searches each group, while {@code indicesOfMax(x, 1)} reads the whole
+	 * collection as one vector, so only the latter is reshaped first.
+	 */
+	@Test(timeout = 60000)
+	public void severalGroupsAreReadAsOneVector() {
+		PackedCollection grid = pack(0.5, 0.9, -1.0, 0.3, 0.2, 1.1).reshape(shape(2, 3));
+		CollectionProducer rows = cp(grid).traverse(1);
+
+		Assert.assertEquals(2, shape(indexOfMax(rows)).getTotalSize());
+		Assert.assertEquals(1, shape(indicesOfMax(rows, 1)).getTotalSize());
+		Assert.assertEquals(5.0, indicesOfMax(rows, 1).evaluate().toDouble(0), 0.0);
+	}
+
+	/**
+	 * Compares, on a fixed {@code (64, 64)} case read as one group, the program the shaped
+	 * request builds now (the search over the collection as it is) with the one it built before
+	 * (the search over a reshaped view of it): their kernel sizes and run times are logged, and
+	 * they choose the same position.
+	 */
+	@Test(timeout = 120000)
+	public void shapedProgramsCompared() {
+		PackedCollection grid = sin(integers(0, 64 * 64).multiply(1.37)).reshape(shape(64, 64)).evaluate();
+		CompilationMeasurement direct = measureProgram("indexOfMax/shaped",
+				indicesOfMax(cp(grid).traverse(0), 1), 20);
+		CompilationMeasurement reshaped = measureProgram("indexOfMax/reshaped",
+				indexOfMax(reshape(shape(64 * 64), cp(grid))), 20);
+		Assert.assertEquals(reshaped.getOutput().toDouble(0), direct.getOutput().toDouble(0), 0.0);
+	}
+
+	/**
+	 * Edge values of the top-k search, which the host-side {@code topK(double[], int)} for
+	 * host-computed values handles differently: negative infinities are chosen like any other
+	 * value, after every finite value, so exactly {@code k} distinct positions are always
+	 * returned, where the host search returns fewer. The order among equal infinities is not position order on every
+	 * backend (a kernel compiled with fast math does not compare infinities reliably), so only the
+	 * set of their positions is asserted.
+	 */
+	@Test(timeout = 60000)
+	public void negativeInfinitiesAreChosen() {
+		double ninf = Double.NEGATIVE_INFINITY;
+		PackedCollection values = pack(ninf, 0.5, ninf, -2.0);
+		double[] chosen = indicesOfMax(cp(values), 4).evaluate().toArray();
+		log("negative infinity positions=" + Arrays.toString(chosen));
+
+		Assert.assertEquals(1.0, chosen[0], 0.0);
+		Assert.assertEquals(3.0, chosen[1], 0.0);
+		Assert.assertEquals(2.0, chosen[2] + chosen[3], 0.0);
+		Assert.assertEquals(0.0, chosen[2] * chosen[3], 0.0);
+		assertPositions(indicesOfMax(cp(values), 1).evaluate(), 1);
 	}
 
 	/**

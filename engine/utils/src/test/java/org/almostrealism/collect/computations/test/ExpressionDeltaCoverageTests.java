@@ -420,9 +420,9 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	 * Tests the full Jacobian of the relu-like zero-branch conditional {@code x > 0 ? x : 0},
 	 * where the true branch is the differentiated input itself. Its derivative is the step function
 	 * (one where {@code x > 0}, zero elsewhere); a dropped mask makes it one everywhere. The
-	 * conditional form is used (rather than {@code greaterThan(x, 0, x, 0)}, which lowers to a
-	 * {@code GreaterThanCollection} that never builds a {@link io.almostrealism.expression.Mask})
-	 * so the masked-expression delta path is exercised.
+	 * conditional form is now the same {@code GreaterThanCollection} as {@code greaterThan}; the
+	 * masked-expression delta path of the expression selection it used to build is exercised by
+	 * {@link GreaterThanProgramTests#stepJacobiansAgree()}.
 	 */
 	@Test(timeout = 120000)
 	public void reluConditionalDelta() {

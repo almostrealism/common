@@ -232,6 +232,16 @@ public class ConvolutionModelTests extends TestSuiteBase implements ModelFeature
 	}
 
 	/**
+	 * Tests the input gradient of a padded convolution, whose padding is part of the layer: the
+	 * gradient is that of the unpadded input, so input positions near the border receive the
+	 * contributions of the output positions whose windows overlap the padding.
+	 */
+	@Test(timeout = 60000)
+	public void convGradientPadded() throws IOException {
+		convGradient("convGradientPadded", 2, 2, 4, 4, 3, 2, 1, false);
+	}
+
+	/**
 	 * Tests convolution gradient computation.
 	 */
 	public void convGradient(String name, int bs, int c, int h, int w, int convSize,
