@@ -358,8 +358,8 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 		// Optimizing ahead of compilation isolates the matrix product into its
 		// own kernel; embedding it would unroll the inner-product sums into
 		// every element of the generated expression
-		Process.optimized(a(cp(merged), cp(baseWeights).add(
-				matmul(cp(loraB).transpose(), cp(loraA).transpose()).multiply(c(scale))))).get().run();
+		Process.optimized(a(cp(merged), lowRankUpdate(cp(baseWeights),
+				cp(loraB).transpose(), cp(loraA).transpose(), scale))).get().run();
 		return merged;
 	}
 
