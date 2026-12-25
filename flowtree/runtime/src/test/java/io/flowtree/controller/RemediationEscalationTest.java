@@ -17,7 +17,7 @@
 package io.flowtree.controller;
 
 import io.flowtree.github.PullRequestEscalation;
-import io.flowtree.github.ReviewThread;
+import io.flowtree.jobs.ReviewThread;
 import io.flowtree.github.ReviewThreadListing;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
