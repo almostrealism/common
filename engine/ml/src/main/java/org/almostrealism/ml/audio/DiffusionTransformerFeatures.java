@@ -50,6 +50,12 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	String FOURIER_FEATURES_ASSET = "/pdsl/fourier_features.pdsl";
 
 	/**
+	 * The frequency shift of the geometric ladder of {@link #expoFourierFeatures(int, Producer, double,
+	 * double)}: the ladder spans {@code h - 1} steps from its lowest to its highest frequency.
+	 */
+	double EXPO_FOURIER_SHIFT = 1.0;
+
+	/**
 	 * Classpath location of the timestep-embedding composition asset. Its {@code timestep_embedding}
 	 * layer is the single definition of the {@code features -> silu_mlp} composition that
 	 * {@link #timestepEmbedding(int, int, Block, PackedCollection, PackedCollection, PackedCollection,
@@ -206,8 +212,10 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	/**
 	 * The geometric frequency ladder of {@link #expoFourierFeatures}: {@code outFeatures / 2}
 	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, as a
-	 * {@code [outFeatures / 2, 1]} column. It describes the ladder; the features of the ladder are
-	 * {@link #expoFourierFeatures(int, Producer, double, double)}, not a projection through it.
+	 * {@code [outFeatures / 2, 1]} column. It is {@code minFreq} times the
+	 * {@link #sinusoidalFrequencies(Producer, int, double, double) ladder} that
+	 * {@link #expoFourierFeatures(int, Producer, double, double)} takes its sinusoids over, so the
+	 * ladder has one definition.
 	 *
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     lowest frequency
@@ -218,11 +226,8 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		requireEvenFourierFeatures(outFeatures);
 
 		int half = outFeatures / 2;
-		double logMin = Math.log(minFreq);
-		double logMax = Math.log(maxFreq);
-		double logStep = half == 1 ? 0.0 : (logMax - logMin) / (half - 1);
-
-		return exp(integers(0, half).multiply(logStep).add(logMin)).reshape(half, 1);
+		return sinusoidalFrequencies(integers(0, half), outFeatures, EXPO_FOURIER_SHIFT, minFreq / maxFreq)
+				.multiply(minFreq).reshape(half, 1);
 	}
 
 	/**
@@ -237,6 +242,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * @return a block mapping {@code [batch, 1]} to {@code [batch, outFeatures]}
 	 */
 	default Block expoFourierFeatures(int batchSize, int outFeatures, double minFreq, double maxFreq) {
+		requireEvenFourierFeatures(outFeatures);
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
@@ -259,7 +265,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	default CollectionProducer expoFourierFeatures(int outFeatures, Producer<PackedCollection> input,
 												   double minFreq, double maxFreq) {
 		requireEvenFourierFeatures(outFeatures);
-		return sinusoidalPositions(input, outFeatures, true, 1.0,
+		return sinusoidalPositions(input, outFeatures, true, EXPO_FOURIER_SHIFT,
 				2.0 * Math.PI * minFreq, minFreq / maxFreq);
 	}
 

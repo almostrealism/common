@@ -118,6 +118,36 @@ public class ExpoFourierFeaturesTest extends TestSuiteBase implements DiffusionT
 	}
 
 	/**
+	 * Every Fourier feature entry point rejects an odd width, because each frequency contributes a
+	 * cosine and a sine, while the even width one below it is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void oddWidthIsRejectedByEveryEntryPoint() {
+		PackedCollection t = PackedCollection.of(0.3, 0.8).reshape(shape(2, 1));
+		PackedCollection weights = new PackedCollection(shape(1, 1));
+
+		assertRejectsOddWidth(() -> expoFourierFrequencies(3, 0.5, 100.0));
+		assertRejectsOddWidth(() -> expoFourierFeatures(3, cp(t), 0.5, 100.0));
+		assertRejectsOddWidth(() -> expoFourierFeatures(2, 3, 0.5, 100.0));
+		assertRejectsOddWidth(() -> fourierFeatures(2, 3, cp(t), weights));
+		assertRejectsOddWidth(() -> fourierFeatures(2, 1, 3, weights));
+
+		assertEquals(1, evaluate(expoFourierFrequencies(2, 0.5, 100.0)).getShape().getTotalSize());
+		assertEquals(4, evaluate(fourierFeatures(2, 2, cp(t), weights)).getShape().getTotalSize());
+	}
+
+	/**
+	 * Asserts that building a Fourier feature computation fails with an odd-width rejection.
+	 *
+	 * @param construction builds the computation
+	 */
+	private static void assertRejectsOddWidth(Runnable construction) {
+		IllegalArgumentException rejection = Assert.assertThrows(IllegalArgumentException.class,
+				construction::run);
+		Assert.assertEquals("Output features must be even for Fourier features", rejection.getMessage());
+	}
+
+	/**
 	 * Evaluates a producer at the test boundary.
 	 *
 	 * @param producer the producer to evaluate
