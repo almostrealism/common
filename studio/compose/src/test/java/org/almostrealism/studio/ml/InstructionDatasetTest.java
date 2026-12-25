@@ -181,6 +181,30 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The settings refuse a count, learning rate or length that is not positive, and a value
+	 * that is not a number, whether read from the command line or made directly.
+	 */
+	@Test(timeout = 60000)
+	public void settingsRefuseValuesThatAreNotPositive() {
+		String[][] refused = {
+				{"--rank", "0"}, {"--epochs", "-1"}, {"--layers", "0"}, {"--lr", "0"},
+				{"--seconds", "0"}, {"--seq-len", "0"}, {"--layers", "four"}
+		};
+		for (String[] option : refused) {
+			String[] args = {"dataset", "checkpoint", "adapter.pb", option[0], option[1]};
+			Assert.assertThrows(String.join(" ", option), IllegalArgumentException.class,
+					() -> InstructionTuningSettings.parse(args, 3));
+		}
+
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new InstructionTuningSettings(1, 1, -1.0, 1, 1e-4, 1.0, 1));
+		Assert.assertEquals(new InstructionTuningSettings(1, 1, 0.5, 1, 1e-3, 1.0, 64),
+				InstructionTuningSettings.parse(new String[] {"dataset", "checkpoint", "adapter.pb",
+						"--layers", "1", "--rank", "1", "--alpha", "0.5", "--epochs", "1", "--lr", "1e-3",
+						"--seconds", "1", "--seq-len", "64"}, 3));
+	}
+
+	/**
 	 * Held-out figures read back from their metrics are the figures written, and the metrics of a
 	 * tuning hold the figures before and after it and the last training loss.
 	 */
