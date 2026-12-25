@@ -27,6 +27,7 @@ import org.almostrealism.ml.StateDictionary;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -169,6 +170,8 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	 * @throws IOException              if a file cannot be read
 	 * @throws IllegalArgumentException if the neuron table is malformed, a tensor is missing, or
 	 *                                  the tensors disagree with the neuron table
+	 * @throws IllegalStateException    if the tensors were not loaded from exactly one file
+	 * @throws UncheckedIOException     if the tensors file cannot be read again for its digest
 	 */
 	public static NeuronConnectome load(File directory) throws IOException {
 		List<String> rows = Files.readAllLines(new File(directory, NEURONS_FILE).toPath(), StandardCharsets.UTF_8);

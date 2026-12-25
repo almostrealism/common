@@ -29,6 +29,7 @@ import org.junit.Test;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -248,6 +249,25 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 		} catch (IllegalStateException expectedFailure) {
 			Assert.assertTrue(expectedFailure.getMessage(), expectedFailure.getMessage().endsWith(" 2"));
 		}
+	}
+
+	/**
+	 * The digest is kept once computed, so a dictionary still gives the identity of the file it
+	 * loaded after that file is gone; asked for the first time when the file is gone, it fails
+	 * rather than giving no identity. A {@link StateDictionary#group} view was loaded from no file.
+	 */
+	@Test(timeout = 60000)
+	public void checksumIsKeptAndRequiresAReadableFile() throws IOException {
+		File dir = library(Precision.FP64);
+		StateDictionary asked = new StateDictionary(dir.getAbsolutePath());
+		StateDictionary unasked = new StateDictionary(dir.getAbsolutePath());
+		String checksum = asked.getChecksum();
+		Assert.assertEquals(64, checksum.length());
+		Assert.assertTrue(asked.group("first").getSourceFiles().isEmpty());
+
+		Files.delete(new File(dir, "weights.pb").toPath());
+		Assert.assertEquals(checksum, asked.getChecksum());
+		Assert.assertThrows(UncheckedIOException.class, unasked::getChecksum);
 	}
 
 	/**

@@ -499,8 +499,6 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 							   Allowance allowance) throws IOException {
 			long start = System.currentTimeMillis();
 			try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
-				Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
-						IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
 				ConnectomeNetwork network = network(connectome);
 				double rate = mn9Rate(connectome, network, key.poissonSeed(), label);
 				double seconds = (System.currentTimeMillis() - start) / 1000.0;
@@ -542,12 +540,17 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		}
 
 		/**
-		 * Creates the network of the experiment on a connectome, with the reference's synapse weight.
+		 * Creates the network of the experiment on a connectome, with the reference's synapse weight,
+		 * failing the test unless the stimulated indices are the reference's stimulated body ids in
+		 * that connectome. The provenance of a shuffle does not cover the order of its neurons, so a
+		 * run on a connectome that lists them differently would otherwise drive other neurons.
 		 *
 		 * @param connectome the connectome
 		 * @return the network, which the caller destroys
 		 */
 		private ConnectomeNetwork network(NeuronConnectome connectome) {
+			Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
+					IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
 			return new ConnectomeNetwork(connectome, null, synapseWeight, trials, RATE, 0, stimulated);
 		}
 
@@ -586,7 +589,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		double[] referenceActivity() throws IOException {
 			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
 				 StateDictionary brian = new StateDictionary(reference.getPath())) {
-				ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, synapseWeight, 1, RATE, 0, stimulated);
+				ConnectomeNetwork network = network(connectome);
 				try (PackedCollection activity = network.activity(cp(brian.get("rates"))).evaluate()) {
 					return logActivity("brian2Reference", activity.toArray(), referenceRate, 0.0);
 				} finally {

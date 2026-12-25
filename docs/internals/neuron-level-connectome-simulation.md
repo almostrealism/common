@@ -586,8 +586,11 @@ applies it to the Brian2 reference, real run 0 and the first shuffles of each mo
 with Poisson seed 0, and logs each summary (`activeNeurons=`, `activeUnstimulated=`,
 `meanActiveRate=`, `meanStimulatedRate=`, `mn9Rate=`). It fails unless the stimulated neurons fire
 in every run, the reference, the real run and every shuffle reach neurons beyond the stimulated
-ones, and every shuffle reaches fewer of them than the real run. `ConnectomeNetworkTest#activitySummarisesRates`
-checks the summary against the rates on the synthetic connectome.
+ones, and every shuffle reaches fewer of them than the real run. Those conditions were written after
+the runs below had been observed; unlike the bounds of the control, they were not fixed in advance.
+CI does not run this test, which needs the full datasets; what CI runs is
+`ConnectomeNetworkTest#activitySummarisesRates`, which checks the summary against the rates on the
+synthetic connectome.
 
 **Result: shuffled networks are not silent, but carry far less activity.** On the same Apple M5
 Ultra host (36 cores, FP32, `AR_HARDWARE_DRIVER` unset), about 130 s per run:
@@ -609,11 +612,12 @@ shuffle's few active neurons fire faster on average (about 46 Hz) than the real 
 0 of 100 result is therefore specific to MN9 in the sense the question asked: shuffled brains do
 carry activity, but the real wiring is what routes the sugar input to the much larger population
 that includes MN9. This is a sample of two shuffles of each mode; the full 100 of each were not
-summarised. To repeat it with more shuffles (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3):
+summarised. To repeat it with more shuffles of each mode (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3;
+at about 130 s per run, more than about 8 exceeds the test's 40-minute timeout):
 
 ```bash
 mvn test -pl studio/bioscience -Dtest='ConnectomeShuffleDatasetTest#shuffledActivityReport' \
-    -DargLine="-DAR_LONG_TESTS=enabled -DAR_SHUFFLE_ACTIVITY_SAMPLES=10"
+    -DargLine="-DAR_LONG_TESTS=enabled -DAR_SHUFFLE_ACTIVITY_SAMPLES=5"
 ```
 
 with `AR_FLYWIRE_630_CSR`, `AR_FLYWIRE_630_SHUFFLES` and `AR_FLYWIRE_BRIAN2_REFERENCE` naming the
