@@ -18,6 +18,7 @@ package org.almostrealism.studio.arrange;
 import org.almostrealism.music.arrange.ChannelSection;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.music.data.ChannelInfo;
 
 import java.util.List;
@@ -36,7 +37,11 @@ public class SceneSection implements Destroyable {
 	/** Length of this section in measures. */
 	private final int length;
 
-	/** Per-channel sections indexed by pattern channel number. */
+	/**
+	 * Per-channel sections indexed by pattern channel number, each supplied fresh for this
+	 * section by {@link #createSection}, and released with it.
+	 */
+	@Owned
 	private List<ChannelSection> channels;
 
 	/**
@@ -79,12 +84,5 @@ public class SceneSection implements Destroyable {
 	public static SceneSection createSection(int position, int length, int channels, Supplier<ChannelSection> supply) {
 		return new SceneSection(position, length, IntStream.range(0, channels)
 				.mapToObj(i -> supply.get()).collect(Collectors.toList()));
-	}
-
-	@Override
-	public void destroy() {
-		Destroyable.super.destroy();
-		Destroyable.destroy(channels);
-		channels = null;
 	}
 }
