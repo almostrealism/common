@@ -38,9 +38,14 @@ Has **no torch dependency**, so it and its tests run without PyTorch or model
 weights. It exposes:
 
 - `load_safetensors(path)` -> `dict[str, ndarray]` (upcasts bf16/fp16 -> fp32)
+- `load_checkpoint(path, keys)` -> the same from either format: a `.pth`, `.pt`, `.ckpt` or
+  `.bin` file goes to the restricted reader of `pytorch_checkpoint.py` below, any other to
+  `load_safetensors`. `extract(...)` uses it, so an extractor accepts both
 - `remap(state, rules)` -> applies an ordered list of `dict -> dict` rules; build
   them with `select_prefix`, `strip_prefix`, `rename_prefix`, `rename_regex`,
-  `rule(match, rename, transform)`, `fold_weight_norm`, and `check_shapes`
+  `rule(match, rename, transform)`, `fold_weight_norm`, and `check_shapes`.
+  `rename_weight_norm_parametrizations` gives the `parametrizations.weight.original0/1` names of
+  newer weight-normalized checkpoints the `weight_g/weight_v` names `fold_weight_norm` expects
 - `write_state_dictionary(state, out_dir)` / `read_state_dictionary(path)` -- the
   shared protobuf shard writer/reader (the torch-based extractors import the
   writer from here so there is a single implementation)
@@ -52,6 +57,25 @@ weights. It exposes:
 
 A concrete extractor is a thin config that declares its remap rules and calls
 `core.extract(...)` (see `extract_sa3_weights.py`).
+
+### pytorch_checkpoint.py (pickled checkpoints)
+
+Converts a pickled PyTorch checkpoint to a StateDictionary without PyTorch and without running
+anything the file contains. Ordinary unpickling calls whatever functions a file names; this reader
+resolves only the names a state dictionary of plain tensors needs, each to code of its own, and
+refuses a file that names anything else. It reads one local file and never uses the network.
+
+```bash
+# What is in the file, and under which key are the weights?
+python pytorch_checkpoint.py model.pth --list
+# Convert the weights nested under state_dict:
+python pytorch_checkpoint.py model.pth out/ --key state_dict --strip-prefix module. --fold-weight-norm
+```
+
+Tensors are written as `float32`, so an integer above 2^24 is rounded. Two kinds of file are
+refused although they may be harmless: one that pickles other objects beside the weights (training
+arguments, for example), and one in the container used before `torch.save` changed to zip archives.
+Save the state dictionary again, alone, with a current release.
 
 ### extract_sa3_weights.py
 
@@ -77,6 +101,8 @@ python extract_sa3_weights.py model.safetensors out_dir --target conditioner
 ```bash
 # Core + SA3 config tests (synthetic only; no torch, no weights):
 python -m pytest test_safetensors_extractor.py -v
+# Restricted reader for pickled checkpoints (synthetic files written by the tests):
+python -m pytest test_pytorch_checkpoint.py -v
 # Best-effort validation of the SA3 remap config against the REAL released key
 # set (fetches only the safetensors header, never the weights). Skips cleanly
 # when no Hugging Face token / network is available:

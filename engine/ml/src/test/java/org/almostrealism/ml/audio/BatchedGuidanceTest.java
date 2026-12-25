@@ -1,0 +1,272 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.ml.audio;
+
+import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.DiffusionTransformerWeightFixture;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.Map;
+import java.util.Random;
+import java.util.stream.IntStream;
+
+/**
+ * Tests that {@link DiffusionSampler} makes the two predictions of classifier-free guidance with
+ * one call when the model accepts a batch of both, and that the latent it reaches is the one two
+ * separate calls reach.
+ */
+public class BatchedGuidanceTest extends TestSuiteBase {
+
+	/** Channels of the sampled latent. */
+	private static final int CHANNELS = 2;
+
+	/** Positions of the sampled latent. */
+	private static final int LENGTH = 6;
+
+	/** Tokens of the cross-attention conditioning. */
+	private static final int TOKENS = 3;
+
+	/** Width of a cross-attention conditioning token. */
+	private static final int TOKEN_DIM = 8;
+
+	/** Width of the global conditioning. */
+	private static final int GLOBAL_DIM = 4;
+
+	/** Sampling steps of every run. */
+	private static final int STEPS = 3;
+
+	/** Tolerance between the batched and the separate predictions. */
+	private static final double TOLERANCE = 1e-5;
+
+	/**
+	 * Over a latent batch of two, whose entries have different conditioning, a model that accepts
+	 * the batch of four is called once per step and one that does not is called twice, with the
+	 * same result.
+	 */
+	@Test(timeout = 120000)
+	public void batchedPredictionsMatchSeparateOnes() {
+		int batch = 2;
+		PerEntryModel separate = new PerEntryModel(batch);
+		PerEntryModel together = new PerEntryModel(2 * batch);
+		PackedCollection expected = sample(separate, batch, conditioning(batch, 3), conditioning(batch, 5));
+		PackedCollection actual = sample(together, batch, conditioning(batch, 3), conditioning(batch, 5));
+
+		Assert.assertEquals(2 * STEPS, separate.calls);
+		Assert.assertEquals(STEPS, together.calls);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
+	}
+
+	/** A model that takes no conditioning at all receives none in the batch either. */
+	@Test(timeout = 120000)
+	public void absentConditioningStaysAbsent() {
+		PerEntryModel together = new PerEntryModel(2);
+		PackedCollection[] none = { null, null };
+		sample(together, 1, none, none);
+		Assert.assertEquals(STEPS, together.calls);
+	}
+
+	/**
+	 * Conditioning that cannot form one batch is rejected with the name of the input: a prompt of
+	 * another length than its negative, or an input given for only one of the predictions.
+	 */
+	@Test(timeout = 120000)
+	public void conditioningThatCannotFormABatchIsRejected() {
+		PackedCollection[] positive = conditioning(1, 3);
+		PackedCollection[] negative = conditioning(1, 5);
+		PackedCollection shorter = new PackedCollection(shape(1, TOKENS - 1, TOKEN_DIM));
+
+		assertRejected(positive, new PackedCollection[] { shorter, negative[1] }, "cross-attention conditioning");
+		assertRejected(positive, new PackedCollection[] { negative[0], null }, "global conditioning");
+	}
+
+	/**
+	 * A {@link DiffusionTransformer} built for a batch of two makes both predictions of a latent
+	 * with a batch of one in one call, with the result of the same weights built for a batch of
+	 * one. Its self-attention, cross-attention, prepended tokens and adaptive normalization thus
+	 * keep the entries of a batch apart.
+	 */
+	@Test(timeout = 300000)
+	public void transformerPredictsBothBranchesInOneBatch() {
+		DiffusionTransformerConfig config = new DiffusionTransformerConfig(
+				CHANNELS, 16, 2, 2, 1, TOKEN_DIM, GLOBAL_DIM, "rf_denoiser", LENGTH, TOKENS)
+				.withConditioningMode(ConditioningMode.ADALN)
+				.withMemoryTokens(2)
+				.withTimestepEncoding(TimestepEncoding.EXPO);
+		Map<String, PackedCollection> weights = new DiffusionTransformerWeightFixture().weights(config);
+		int batchSize = DiffusionTransformer.batchSize;
+
+		double[][] latents = new double[2][];
+		try {
+			for (int batch : new int[] { 1, 2 }) {
+				DiffusionTransformer.batchSize = batch;
+				DiffusionTransformer model = new DiffusionTransformer(config, new StateDictionary(weights));
+				Assert.assertTrue(model.supportsBatchSize(batch));
+				Assert.assertFalse(model.supportsBatchSize(3 - batch));
+				latents[batch - 1] = sample(model, 1, conditioning(1, 3), conditioning(1, 5)).toArray();
+			}
+		} finally {
+			DiffusionTransformer.batchSize = batchSize;
+		}
+
+		Assert.assertArrayEquals(latents[0], latents[1], TOLERANCE);
+
+		double[] unguided = unguided(config, weights);
+		double difference = IntStream.range(0, unguided.length)
+				.mapToDouble(i -> Math.abs(latents[1][i] - unguided[i])).max().orElseThrow();
+		Assert.assertTrue("guidance changed nothing", difference > 100 * TOLERANCE);
+	}
+
+	/**
+	 * Samples with the conditional prediction alone.
+	 *
+	 * @param config  the transformer configuration
+	 * @param weights the transformer weights
+	 * @return the values of the latent
+	 */
+	private double[] unguided(DiffusionTransformerConfig config, Map<String, PackedCollection> weights) {
+		PackedCollection[] positive = conditioning(1, 3);
+		return sampler(new DiffusionTransformer(config, new StateDictionary(weights)), 1)
+				.sample(42L, positive[0], positive[1]).toArray();
+	}
+
+	/**
+	 * Samples a latent with guidance.
+	 *
+	 * @param model    the model
+	 * @param batch    the batch size of the latent
+	 * @param positive the cross-attention and global conditioning
+	 * @param negative the negative cross-attention and global conditioning
+	 * @return the latent
+	 */
+	private PackedCollection sample(DiffusionModel model, int batch,
+									PackedCollection[] positive, PackedCollection[] negative) {
+		return sampler(model, batch)
+				.setGuidance(new ClassifierFreeGuidance(3.0), negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+	}
+
+	/**
+	 * A sampler without guidance.
+	 *
+	 * @param model the model
+	 * @param batch the batch size of the latent
+	 * @return the sampler
+	 */
+	private DiffusionSampler sampler(DiffusionModel model, int batch) {
+		return new DiffusionSampler(model, new PingPongSamplingStrategy(new LogSNRShift()),
+				1000, shape(batch, CHANNELS, LENGTH)).setNumInferenceSteps(STEPS).setVerbose(false);
+	}
+
+	/**
+	 * Random conditioning, different for every entry of the batch.
+	 *
+	 * @param batch the batch size
+	 * @param seed  the seed
+	 * @return the cross-attention and the global conditioning
+	 */
+	private PackedCollection[] conditioning(int batch, long seed) {
+		Random random = new Random(seed);
+		return new PackedCollection[] {
+				new PackedCollection(shape(batch, TOKENS, TOKEN_DIM)).randnFill(random),
+				new PackedCollection(shape(batch, GLOBAL_DIM)).randnFill(random) };
+	}
+
+	/**
+	 * Asserts that sampling rejects the conditioning, naming the input at fault.
+	 *
+	 * @param positive the cross-attention and global conditioning
+	 * @param negative the negative cross-attention and global conditioning
+	 * @param name     the input the message must name
+	 */
+	private void assertRejected(PackedCollection[] positive, PackedCollection[] negative, String name) {
+		try {
+			sample(new PerEntryModel(2), 1, positive, negative);
+			Assert.fail("The " + name + " cannot form a batch and should be rejected");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(name));
+		}
+	}
+
+	/**
+	 * A model of one batch size that predicts every entry from that entry's own inputs: the latent
+	 * scaled by one plus the timestep, plus the means of its two conditioning inputs. It returns
+	 * the same buffer from every call, as a compiled model does.
+	 */
+	private class PerEntryModel implements DiffusionModel {
+		/** The only batch size the model accepts. */
+		private final int batch;
+
+		/** The buffer every call returns. */
+		private final PackedCollection output;
+
+		/** Number of forward passes made. */
+		private int calls;
+
+		/**
+		 * Creates the model.
+		 *
+		 * @param batch the only batch size it accepts
+		 */
+		private PerEntryModel(int batch) {
+			this.batch = batch;
+			this.output = new PackedCollection(shape(batch, CHANNELS, LENGTH));
+		}
+
+		@Override
+		public boolean supportsBatchSize(int batchSize) { return batchSize == batch; }
+
+		@Override
+		public PackedCollection forward(PackedCollection x, PackedCollection t,
+										PackedCollection crossAttnCond, PackedCollection globalCond) {
+			calls++;
+			Assert.assertEquals(output.getShape().getTotalSize(), x.getShape().getTotalSize());
+			Assert.assertEquals(batch, t.getShape().getTotalSize());
+
+			int size = CHANNELS * LENGTH;
+			CollectionProducer scale = cp(t).reshape(shape(batch, 1)).repeat(1, size)
+					.reshape(shape(batch, size)).add(1.0);
+			CollectionProducer prediction = cp(x).reshape(shape(batch, size)).multiply(scale)
+					.add(entryMeans(crossAttnCond, size)).add(entryMeans(globalCond, size));
+
+			PackedCollection values = prediction.evaluate();
+			output.setFrom(0, values);
+			values.destroy();
+			return output;
+		}
+
+		/**
+		 * The mean of each entry of a conditioning input, repeated over that entry's latent values.
+		 *
+		 * @param conditioning the input, or null
+		 * @param size         the number of latent values in each entry
+		 * @return the {@code [batch, size]} means, zero if there is no input
+		 */
+		private CollectionProducer entryMeans(PackedCollection conditioning, int size) {
+			if (conditioning == null) return zeros(shape(batch, size));
+
+			TraversalPolicy shape = conditioning.getShape();
+			Assert.assertEquals(batch, shape.length(0));
+			return cp(conditioning).reshape(shape(batch, shape.getTotalSize() / batch)).traverse(1).mean()
+					.reshape(shape(batch, 1)).repeat(1, size).reshape(shape(batch, size));
+		}
+	}
+}

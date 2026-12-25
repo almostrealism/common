@@ -431,6 +431,11 @@ and the Java methods only create weights and build the asset layers:
   `c` at `(2i + p, 2j + q)` becomes channel `4c + 2p + q` at `(i, j)`) followed by a 1x1
   convolution. The methods create the convolution's randomly initialized `[dimOut, in, k, k]`
   weight and `[dimOut]` bias. The asset's `conv2d` rejects a map whose channel count is not `dim`.
+- `upsample(inputShape, height, width, weight, bias)` — the same upsampling with given weights,
+  ending at a given height and width (the `unet_upsample_to` layer). A strided downsampling
+  convolution rounds an odd size up, so a latent height of 102 passes through 51, 26 and 13; on the
+  way up each stage ends at the size of the encoder map it joins, 26, 51 and 102, as the reference
+  latent diffusion U-Nets do. Each size is double the input's or one less.
 
 ### AutoregressiveModel
 
@@ -804,6 +809,22 @@ value projections as well as the query projection. Differential attention
 the shared `sequenceAttentionArguments`, plus a per-head lambda, and builds a layer of the
 `differential_attention.pdsl` asset.
 
+A model whose queries, keys and values are already computed uses
+`SequenceAttentionFeatures.scaledDotProductAttention` directly instead of carrying an attention of
+its own. The queries are the block's input; the keys and values are either producers or blocks (as
+blocks, their projections are trained too). Two optional masks combine: `keyMask`
+`[batch, keys]` removes keys for every query, and `logitMask`, added to the scores, says which key
+each query may read. The logit mask has the shape `[batch, heads, queries, keys]` or trailing axes
+of it, such as one `[queries, keys]` mask for the whole batch. All of these take a batch
+of any size, as `sequenceAttention` and `sequenceCrossAttention` do.
+
+`windowedScaledDotProductAttention(batch, seqLen, heads, dimHead, before, after, k, v, keyMask)`
+lets each query read only the keys from `before` positions ahead of its own to `after` positions
+behind it. The result is that of full attention with the equivalent logit mask, but the scores are
+formed in blocks, each against the run of keys its queries can reach. Memory therefore grows with
+the sequence length times the window rather than with the square of the length, which is what lets a
+decoder with local attention process long clips.
+
 ### Conditioning Approach: Prepended Conditioning vs AdaLayerNorm
 
 `DiffusionTransformer` selects its conditioning scheme via `ConditioningMode`: `PREPEND` (the
@@ -905,6 +926,11 @@ The transformer and decoder are compiled once for the longest clip the instance 
 shorter request is generated at that length with the padding mask covering the requested duration
 plus headroom, then truncated. Classifier-free guidance is off by default and is enabled with
 `setGuidance(scale, negativePrompt)`, whose negative prompt is pre-tokenized ids.
+
+`DiffusionSampler` makes the two predictions of guidance with one model call when
+`DiffusionModel.supportsBatchSize` accepts twice the latent's batch, and with two calls otherwise.
+A compiled model accepts the one batch size it was built for, so a model built for twice the
+latent's batch gets batched guidance.
 
 `generate` takes pre-tokenized prompt ids. To generate directly from prompt text, supply a
 `Tokenizer` (the released models use a SentencePiece BPE tokenizer from

@@ -440,9 +440,10 @@ public class PackedCollectionEnumerate
 	}
 
 	/**
-	 * Returns the transpose of this enumeration applied to {@code values} when this
-	 * enumeration is a permutation (whose transpose is its inverse), or {@code null} when
-	 * it is not.
+	 * Returns the transpose of this enumeration applied to {@code values}: its inverse when
+	 * this enumeration is a permutation, the {@link #overlapAdd overlap-add} of the windows
+	 * when it takes windows of any other length and stride along one axis, or {@code null}
+	 * otherwise.
 	 *
 	 * <p>An enumeration with a window of length one and stride one along a single axis
 	 * {@code k} of the item, spanning every other axis whole, takes each element exactly
@@ -450,15 +451,16 @@ public class PackedCollectionEnumerate
 	 * {@code transpose()} is built). Its output is the leading dimensions, then the
 	 * length of axis {@code k}, then the item with axis {@code k} reduced to one; its
 	 * inverse moves that axis back, as a {@link CollectionPermute}. Any other
-	 * enumeration repeats or skips elements and has no inverse.</p>
+	 * enumeration repeats or skips elements and has no inverse, but it still has a
+	 * transpose, which adds up at each element the values of every window that holds it.</p>
 	 *
 	 * @param values a producer in the shape of this enumeration's output
-	 * @return {@code values} in the shape of the input, or {@code null}
+	 * @return the transpose, in the shape of the input, or {@code null}
 	 */
 	@Override
 	protected CollectionProducer transposeProjection(Producer<PackedCollection> values) {
 		int axis = permutedAxis();
-		if (axis < 0) return null;
+		if (axis < 0) return overlapAdd(values);
 
 		TraversalPolicy fullShape = Shape.requireShape("Enumerate", getInputs().get(1));
 		int prefix = traversalDepth;
@@ -481,6 +483,73 @@ public class PackedCollectionEnumerate
 	}
 
 	/**
+	 * Adds the windows of {@code values} back onto the axis they were taken along: element
+	 * {@code i} of that axis is the sum of every window element read from it, and zero where
+	 * no window reaches it.
+	 *
+	 * <p>Each window is divided into {@code size / stride} pieces, rounded up, of one stride
+	 * each, so piece {@code p} of window {@code n} belongs at stride {@code n + p} of the
+	 * axis. The pieces are arranged with one row for each {@code p} and one column for each
+	 * window, followed by {@code pieces} columns of zeros. Reading the same elements as rows
+	 * that are one column shorter moves row {@code p} along by {@code p}, which brings all the
+	 * pieces of a stride into one column, to be added by a single sum. The largest
+	 * intermediate holds {@code pieces * (count + pieces)} strides, and none is a
+	 * Jacobian.</p>
+	 *
+	 * @param values a producer in the shape of this enumeration's output
+	 * @return the sums in the shape of the input, or {@code null} when the windows are not
+	 *         taken along exactly one axis or their number is not fixed
+	 */
+	private CollectionProducer overlapAdd(Producer<PackedCollection> values) {
+		int axis = windowedAxis();
+		if (axis < 0 || !isFixedCount()) return null;
+
+		TraversalPolicy fullShape = Shape.requireShape("Enumerate", getInputs().get(1)).extentShape();
+		int count = getShape().length(traversalDepth);
+		int size = subsetShape.length(axis);
+		int stride = strideShape.length(axis);
+		int length = inputShape.length(axis);
+		int pieces = (size + stride - 1) / stride;
+		int strides = count + pieces - 1;
+
+		int before = 1;
+		for (int i = 0; i < axis; i++) before *= inputShape.length(i);
+		int after = inputShape.getTotalSize() / (before * length);
+		int leading = fullShape.getTotalSize() / inputShape.getTotalSize();
+		int rows = leading * before;
+
+		CollectionProducer sums = c(values)
+				.reshape(new TraversalPolicy(leading, count, before, size, after))
+				.permute(0, 2, 1, 3, 4)
+				.reshape(new TraversalPolicy(rows, count, size, after));
+		if (size < pieces * stride) {
+			sums = pad(new TraversalPolicy(rows, count, pieces * stride, after), sums, 0, 0, 0, 0);
+		}
+
+		if (pieces > 1) {
+			int width = stride * after;
+			sums = pad(new TraversalPolicy(rows, strides + 1, pieces, width),
+					sums.reshape(new TraversalPolicy(rows, count, pieces, width)), 0, 0, 0, 0)
+					.permute(0, 2, 1, 3)
+					.reshape(new TraversalPolicy(rows, pieces * (strides + 1), width));
+			sums = subset(new TraversalPolicy(rows, pieces * strides, width), sums, 0, 0, 0)
+					.reshape(new TraversalPolicy(rows, pieces, strides * width))
+					.permute(0, 2, 1)
+					.traverse(2).sum();
+		}
+
+		int covered = strides * stride;
+		sums = sums.reshape(new TraversalPolicy(rows, covered, after));
+		if (covered > length) {
+			sums = subset(new TraversalPolicy(rows, length, after), sums, 0, 0, 0);
+		} else if (covered < length) {
+			sums = pad(new TraversalPolicy(rows, length, after), sums, 0, 0, 0);
+		}
+
+		return sums.reshape(fullShape);
+	}
+
+	/**
 	 * Returns whether this enumeration is the transpose of a 2D collection: a
 	 * {@link #permutedAxis() permutation} of the whole collection, with no leading traversal
 	 * dimensions, that moves its second axis to the front. Its output is the transpose with a
@@ -500,6 +569,18 @@ public class PackedCollectionEnumerate
 	 * @return the permuted axis, or {@code -1}
 	 */
 	private int permutedAxis() {
+		int axis = windowedAxis();
+		return axis >= 0 && strideShape.length(axis) == 1 && subsetShape.length(axis) == 1 ? axis : -1;
+	}
+
+	/**
+	 * Returns the item axis this enumeration takes windows along while spanning every other
+	 * axis whole, or {@code -1} when it steps along several axes at once or along none, or
+	 * takes only part of another axis.
+	 *
+	 * @return the windowed axis, or {@code -1}
+	 */
+	private int windowedAxis() {
 		if (subsetShape == null || strideShape == null
 				|| subsetShape.getDimensions() != inputShape.getDimensions()
 				|| strideShape.getDimensions() != inputShape.getDimensions()) {
@@ -508,7 +589,7 @@ public class PackedCollectionEnumerate
 
 		int axis = -1;
 		for (int j = 0; j < inputShape.getDimensions(); j++) {
-			if (strideShape.length(j) == 1 && subsetShape.length(j) == 1 && axis < 0) {
+			if (strideShape.length(j) > 0 && axis < 0) {
 				axis = j;
 			} else if (strideShape.length(j) != 0 || subsetShape.length(j) != inputShape.length(j)) {
 				return -1;

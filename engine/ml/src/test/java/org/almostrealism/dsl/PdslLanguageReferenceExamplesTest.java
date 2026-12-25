@@ -224,7 +224,7 @@ public class PdslLanguageReferenceExamplesTest extends TestSuiteBase {
 		Set<String> names = new LinkedHashSet<>();
 		Matcher row = CATALOG_ROW.matcher(catalog);
 		while (row.find()) names.add(row.group(1));
-		Assert.assertEquals("primitives named in the extension catalog", 11, names.size());
+		Assert.assertEquals("primitives named in the extension catalog", 12, names.size());
 
 		Assert.assertFalse("an unknown name must not resolve", resolves("not_a_primitive"));
 		for (String name : names) {

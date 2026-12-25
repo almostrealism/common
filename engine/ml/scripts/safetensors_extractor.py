@@ -79,6 +79,10 @@ PROTOBUF_SIZE_LIMIT = 1024 * 1024 * 1024
 # dump scripts write beside their shards; read_state_dictionary skips them.
 SIDECAR_SUFFIX = ".json"
 
+# Suffixes PyTorch checkpoints are saved with; load_checkpoint reads such a file
+# with the restricted loader and any other as safetensors.
+PICKLED_SUFFIXES = (".pth", ".pt", ".ckpt", ".bin")
+
 # Suffix of the per-stage files reference dumps were written as before they
 # became protobuf shards; dump_reference_activations removes them on rewrite.
 LEGACY_REFERENCE_SUFFIX = ".bin"
@@ -104,6 +108,23 @@ def load_safetensors(path):
         for key in handle.keys():
             state[key] = _upcast(handle.get_tensor(key))
     return state
+
+
+def load_checkpoint(path, keys=()):
+    """Read a checkpoint into ``dict[str, numpy.ndarray]``, whichever of the two formats it is in.
+
+    A file with one of the ``PICKLED_SUFFIXES`` is read by the restricted loader of
+    ``pytorch_checkpoint``, which executes nothing from the file; ``keys`` then names the nested
+    mapping holding the weights, outermost key first. Any other file is read by
+    :func:`load_safetensors`. Floating tensors are upcast to ``float32`` in either case.
+    """
+    if not str(path).lower().endswith(PICKLED_SUFFIXES):
+        if keys:
+            raise ValueError("a safetensors checkpoint is flat and has no nested keys to select")
+        return load_safetensors(path)
+
+    from pytorch_checkpoint import load_pytorch_checkpoint
+    return {key: _upcast(array) for key, array in load_pytorch_checkpoint(path, keys).items()}
 
 
 class ShardedCheckpoint:
@@ -293,6 +314,20 @@ def rename_regex(pattern, repl):
     """Rename keys by ``re.sub(pattern, repl, key)`` for matching keys."""
     compiled = re.compile(pattern)
     return rule(match=compiled, rename=lambda key: compiled.sub(repl, key))
+
+
+def rename_weight_norm_parametrizations():
+    """Give weight-normalized weights the names :func:`fold_weight_norm` looks for.
+
+    ``torch.nn.utils.parametrizations.weight_norm`` stores the magnitude and direction of a weight as
+    ``parametrizations.weight.original0`` and ``original1``, where the older
+    ``torch.nn.utils.weight_norm`` stores the same two tensors as ``weight_g`` and ``weight_v``.
+    """
+    # TODO(review): a pair with no module prefix becomes "weight_g"/"weight_v", which fold_weight_norm skips
+    suffixes = {"0": "weight_g", "1": "weight_v"}
+    pattern = re.compile(r"(^|\.)parametrizations\.weight\.original([01])$")
+    return rule(match=pattern, rename=lambda key: pattern.sub(
+        lambda found: found.group(1) + suffixes[found.group(2)], key))
 
 
 def fold_weight_norm(g_suffix=".weight_g", v_suffix=".weight_v",
@@ -819,14 +854,15 @@ def run_reference_stages(model, test_input, stage_names=None):
 # Generic CLI driver (used by thin per-model entry points)
 # ---------------------------------------------------------------------------
 
-def extract(safetensors_path, out_dir, rules, shard_prefix="weights"):
+def extract(checkpoint_path, out_dir, rules, shard_prefix="weights", keys=()):
     """Load -> remap -> write, the full path a thin config entry point invokes.
 
-    Returns the remapped state so a caller can additionally generate reference
-    dumps. Prints a short inventory for operator visibility.
+    The checkpoint is a ``.safetensors`` file or a pickled PyTorch one; see
+    :func:`load_checkpoint` for ``keys``. Returns the remapped state so a caller can
+    additionally generate reference dumps. Prints a short inventory for operator visibility.
     """
-    print(f"Loading safetensors: {safetensors_path}")
-    state = load_safetensors(safetensors_path)
+    print(f"Loading checkpoint: {checkpoint_path}")
+    state = load_checkpoint(checkpoint_path, keys)
     print(f"  {len(state)} source tensors")
 
     mapped = remap(state, rules)

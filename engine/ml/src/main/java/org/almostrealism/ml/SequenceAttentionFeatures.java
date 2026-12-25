@@ -54,8 +54,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 
 	/**
 	 * Classpath location of the asset describing parallel (full-sequence) scaled dot-product
-	 * attention: the score layers ({@code sdpa_scores}, with soft-capped and causal forms) and the
-	 * {@code sdpa_context} layer that the {@link #scaledDotProductAttention} overloads build and the
+	 * attention: the score layers ({@code sdpa_scores}, with soft-capped, causal and logit-masked
+	 * forms) and the {@code sdpa_context} layer that the {@link #scaledDotProductAttention} overloads build and the
 	 * layers of {@link #SEQUENCE_ATTENTION_ASSET} call. It is the full-sequence counterpart of
 	 * {@link AttentionFeatures#ATTENTION_ASSET}'s autoregressive {@code attend} layer.
 	 */
@@ -230,7 +230,6 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @return Sequence attention block
 	 * @throws IllegalArgumentException if only one of {@code qNormWeight} and {@code kNormWeight}
 	 *                                  is supplied
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
 	default Block sequenceAttention(int batchSize, int seqLen, int dim, int heads,
 									PackedCollection toQkvWeight, PackedCollection toOutWeight,
@@ -282,7 +281,6 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @return the argument bindings, to be completed with the layer-specific arguments
 	 * @throws IllegalArgumentException if only one of {@code qNormWeight} and {@code kNormWeight}
 	 *                                  is supplied
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
 	default Map<String, Object> sequenceAttentionArguments(int batchSize, int seqLen, int dim, int heads,
 														   PackedCollection toQkvWeight,
@@ -295,9 +293,6 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 														   Producer<PackedCollection> keyMask) {
 		if ((qNormWeight == null) != (kNormWeight == null)) {
 			throw new IllegalArgumentException("QK-Norm requires both query and key weights");
-		}
-		if (batchSize != 1) {
-			throw new UnsupportedOperationException("Batches of more than 1 are not currently supported");
 		}
 
 		TraversalPolicy inputShape = shape(batchSize, seqLen, dim);
@@ -571,7 +566,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * {@code softmax(mask(softcap(Q Kᵀ / sqrt(d_k)))) V}, as the overload with a {@code causal} flag
 	 * builds it with causal masking off.
 	 *
-	 * @param batchSize batch dimension (must be 1)
+	 * @param batchSize batch dimension
 	 * @param querySeqLen sequence length for queries
 	 * @param contextSeqLen sequence length for context (keys/values)
 	 * @param heads number of attention heads
@@ -599,13 +594,10 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * large negative bias to the logits of masked keys, and causal masking to the logits of every key
 	 * after the query's own position, so those keys receive no attention.
 	 *
-	 * <p>The structure is not assembled here: one of the asset's score layers ({@code sdpa_scores}, or
-	 * its soft-capped, causal, or soft-capped and causal form) computes the attention weights and its
-	 * {@code sdpa_context} layer their weighted sum of values. This method binds the key and value
-	 * tensors and the mask, selects the score layer for the requested soft-cap and causal masking,
-	 * and chains the two halves. A missing mask is bound as an all-ones mask so the asset's key-mask
-	 * stage adds zero, which is how one asset body serves masked and unmasked callers. When a
-	 * receptor is supplied the attention weights are tapped to it between the two halves.</p>
+	 * <p>This is the {@link #scaledDotProductAttention(int, int, int, int, int, Producer, Producer,
+	 * Receptor, double, Producer, Producer) producer-valued overload} over the two tensors, with
+	 * {@link #causalLogitMask} as the logit mask when causal masking is requested, so the two build
+	 * the same computation.</p>
 	 *
 	 * <p>The keys and values enter the computation as constants, so no gradient flows to whatever
 	 * produced them. Attention that computes its keys and values in the same graph and trains them
@@ -613,7 +605,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * and {@link #sequenceCrossAttention} through the {@link Block}-valued
 	 * {@link #scaledDotProductAttention(int, int, int, int, int, Block, Block, Receptor) overload}.</p>
 	 *
-	 * @param batchSize batch dimension (must be 1)
+	 * @param batchSize batch dimension
 	 * @param querySeqLen sequence length for queries
 	 * @param contextSeqLen sequence length for context (keys/values)
 	 * @param heads number of attention heads
@@ -625,7 +617,6 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param keyMask per-key validity, shape {@code (batch, contextSeqLen)}, or {@code null}
 	 * @param causal whether query {@code i} may attend only to keys {@code j <= i}
 	 * @return Block computing the attention output
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
 	default Block scaledDotProductAttention(int batchSize, int querySeqLen, int contextSeqLen, int heads, int dimHead,
 											PackedCollection k, PackedCollection v,
@@ -633,7 +624,48 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 											double logitSoftcap, Producer<PackedCollection> keyMask,
 											boolean causal) {
 		return scaledDotProductAttention(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
-				(Object) k, (Object) v, attentionScores, logitSoftcap, keyMask, causal);
+				cp(k), cp(v), attentionScores, logitSoftcap, keyMask,
+				causal ? causalLogitMask(shape(batchSize, heads, querySeqLen, contextSeqLen)) : null);
+	}
+
+	/**
+	 * Builds scaled dot-product attention over keys and values that are computed by the graph, with an
+	 * additive mask of the query-key logits: {@code softmax(softcap(Q Kᵀ / sqrt(d_k)) + mask) V}. The
+	 * queries are the input of the block, so whatever stage precedes it computes them.
+	 *
+	 * <p>The logit mask is the general form of attention masking. It is added to the logits, so zero
+	 * leaves a query free to attend a key, {@link #MASKED_LOGIT_PENALTY -MASKED_LOGIT_PENALTY} removes
+	 * the key from that query's softmax, and any other value is a bias (a relative position bias, for
+	 * example). It may differ for every query, which the per-key {@code keyMask} cannot express; when
+	 * both are given, both apply. Causal masking is the mask {@link #causalLogitMask} builds.</p>
+	 *
+	 * <p>The producers are constants to the backward pass. Keys and values that train are computed by
+	 * blocks and given to the {@link #scaledDotProductAttention(int, int, int, int, int, Block, Block,
+	 * Receptor, double, Producer, Producer) block-valued overload}.</p>
+	 *
+	 * @param batchSize       batch dimension
+	 * @param querySeqLen     sequence length for queries
+	 * @param contextSeqLen   sequence length for context (keys/values)
+	 * @param heads           number of attention heads
+	 * @param dimHead         dimension per head
+	 * @param k               computed keys, shape {@code (batch, heads, contextSeqLen, dimHead)}
+	 * @param v               computed values, shape {@code (batch, heads, contextSeqLen, dimHead)}
+	 * @param attentionScores optional receptor to receive the attention weight matrix; may be null
+	 * @param logitSoftcap    the soft-cap applied to the scaled logits, or {@code 0} for none
+	 * @param keyMask         per-key validity, shape {@code (batch, contextSeqLen)}, or {@code null}
+	 * @param logitMask       values added to the logits, shape {@code (batch, heads, querySeqLen,
+	 *                        contextSeqLen)} or trailing axes of it such as {@code (querySeqLen,
+	 *                        contextSeqLen)}, which every batch entry and head then share; or
+	 *                        {@code null} for none
+	 * @return Block computing the attention output
+	 */
+	default Block scaledDotProductAttention(int batchSize, int querySeqLen, int contextSeqLen, int heads, int dimHead,
+											Producer<PackedCollection> k, Producer<PackedCollection> v,
+											Receptor<PackedCollection> attentionScores,
+											double logitSoftcap, Producer<PackedCollection> keyMask,
+											Producer<PackedCollection> logitMask) {
+		return scaledDotProductAttentionOver(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
+				k, v, attentionScores, logitSoftcap, keyMask, logitMask);
 	}
 
 	/**
@@ -651,7 +683,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * key and value projections of {@link #sequenceCrossAttention} train. Each block feeds one product;
 	 * pass a separate block for the keys and for the values.</p>
 	 *
-	 * @param batchSize batch dimension (must be 1)
+	 * @param batchSize batch dimension
 	 * @param querySeqLen sequence length for queries
 	 * @param contextSeqLen sequence length for context (keys/values)
 	 * @param heads number of attention heads
@@ -660,25 +692,59 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param v block producing the values, output shape {@code (batch, heads, contextSeqLen, dimHead)}
 	 * @param attentionScores Optional receptor to receive the attention weight matrix; may be null
 	 * @return Block computing the attention output
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
 	default Block scaledDotProductAttention(int batchSize, int querySeqLen, int contextSeqLen, int heads, int dimHead,
 											Block k, Block v,
 											Receptor<PackedCollection> attentionScores) {
 		return scaledDotProductAttention(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
-				(Object) k, (Object) v, attentionScores, 0.0, null, false);
+				k, v, attentionScores, 0.0, null, null);
+	}
+
+	/**
+	 * Builds scaled dot-product attention whose keys and values are computed by {@link Block}s in the
+	 * same graph, as the {@link #scaledDotProductAttention(int, int, int, int, int, Block, Block,
+	 * Receptor) shorter overload} does, with a soft-cap, a key mask and an additive mask of the
+	 * query-key logits. The backward pass reaches the blocks that computed the keys and values; the
+	 * masks are constants to it.
+	 *
+	 * @param batchSize       batch dimension
+	 * @param querySeqLen     sequence length for queries
+	 * @param contextSeqLen   sequence length for context (keys/values)
+	 * @param heads           number of attention heads
+	 * @param dimHead         dimension per head
+	 * @param k               block producing the keys, output shape
+	 *                        {@code (batch, heads, contextSeqLen, dimHead)}
+	 * @param v               block producing the values, output shape
+	 *                        {@code (batch, heads, contextSeqLen, dimHead)}
+	 * @param attentionScores optional receptor to receive the attention weight matrix; may be null
+	 * @param logitSoftcap    the soft-cap applied to the scaled logits, or {@code 0} for none
+	 * @param keyMask         per-key validity, shape {@code (batch, contextSeqLen)}, or {@code null}
+	 * @param logitMask       values added to the logits, shape {@code (batch, heads, querySeqLen,
+	 *                        contextSeqLen)} or trailing axes of it, or {@code null} for none
+	 * @return Block computing the attention output
+	 */
+	default Block scaledDotProductAttention(int batchSize, int querySeqLen, int contextSeqLen, int heads, int dimHead,
+											Block k, Block v,
+											Receptor<PackedCollection> attentionScores,
+											double logitSoftcap, Producer<PackedCollection> keyMask,
+											Producer<PackedCollection> logitMask) {
+		return scaledDotProductAttentionOver(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
+				k, v, attentionScores, logitSoftcap, keyMask, logitMask);
 	}
 
 	/**
 	 * Builds scaled dot-product attention from {@link #SDPA_ASSET}, binding the keys and values to the
-	 * asset's score and context products. The operand is either a {@link PackedCollection} (read as a
-	 * constant, so no gradient flows to it) or a {@link Block} whose output is the product's second
-	 * operand (so the backward pass reaches it); the asset's {@code scaled_dot_product} stage handles
-	 * the two uniformly, which is why a single builder serves both. The {@code k} and {@code v} operands
-	 * are typed {@link Object} for that reason — the method genuinely accepts either kind and treats
-	 * them the same — rather than to hide an unknown type.
+	 * asset's score and context products. The operand is a {@link Producer} (read as a constant, so no
+	 * gradient flows to it) or a {@link Block} whose output is the product's second operand (so the
+	 * backward pass reaches it); the asset's {@code scaled_dot_product} stage handles them uniformly,
+	 * which is why a single builder serves both.
 	 *
-	 * @param batchSize batch dimension (must be 1)
+	 * <p>One of the asset's score layers computes the attention weights and its {@code sdpa_context}
+	 * layer their weighted sum of values. A missing key mask is bound as an all-ones mask, which adds
+	 * zero to every score. When a receptor is supplied the attention weights are tapped to it between
+	 * the two halves.</p>
+	 *
+	 * @param batchSize batch dimension
 	 * @param querySeqLen sequence length for queries
 	 * @param contextSeqLen sequence length for context (keys/values)
 	 * @param heads number of attention heads
@@ -688,27 +754,24 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param attentionScores Optional receptor to receive the attention weight matrix; may be null
 	 * @param logitSoftcap the soft-cap applied to the scaled logits, or {@code 0} for none
 	 * @param keyMask per-key validity, shape {@code (batch, contextSeqLen)}, or {@code null}
-	 * @param causal whether query {@code i} may attend only to keys {@code j <= i}
+	 * @param logitMask values added to the logits, or {@code null} for none
+	 * @param <T> the kind of operand that holds the keys and the values
 	 * @return Block computing the attention output
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
-	private Block scaledDotProductAttention(int batchSize, int querySeqLen, int contextSeqLen, int heads, int dimHead,
-											Object k, Object v,
-											Receptor<PackedCollection> attentionScores,
-											double logitSoftcap, Producer<PackedCollection> keyMask,
-											boolean causal) {
-		if (batchSize != 1) {
-			throw new UnsupportedOperationException("Batches of more than 1 are not currently supported");
-		}
-
+	private <T> Block scaledDotProductAttentionOver(int batchSize, int querySeqLen, int contextSeqLen,
+													int heads, int dimHead, T k, T v,
+													Receptor<PackedCollection> attentionScores,
+													double logitSoftcap, Producer<PackedCollection> keyMask,
+													Producer<PackedCollection> logitMask) {
 		TraversalPolicy inputShape = shape(batchSize, heads, querySeqLen, dimHead);
 		Map<String, Object> scoresArgs = new HashMap<>();
 		scoresArgs.put("k", k);
 		scoresArgs.put("key_mask", keyMask != null ? keyMask : everyPositionValid(batchSize, contextSeqLen));
+		scoresArgs.put("logit_mask", logitMask);
 		scoresArgs.put("dim_head", dimHead);
 		scoresArgs.put("softcap", logitSoftcap);
 		String scoresLayer = "sdpa_scores" + (logitSoftcap > 0.0 ? "_softcapped" : "")
-				+ (causal ? "_causal" : "");
+				+ (logitMask != null ? "_masked" : "");
 
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parseResource(SDPA_ASSET);
@@ -729,6 +792,249 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	}
 
 	/**
+	 * Builds banded attention over keys and values computed by the graph: position {@code i} of the
+	 * sequence attends to the positions {@code i - before} to {@code i + after} that exist, and to no
+	 * other. The result is that of full attention with a mask removing every other key, but no score
+	 * of a removed key is stored: the memory used grows with {@code seqLen} times the window, where
+	 * full attention, masked or not, needs {@code seqLen * seqLen} scores for each head.
+	 *
+	 * <p>The structure is the {@code sdpa_windowed} layer of {@link #SDPA_ASSET}. The queries are cut
+	 * into blocks as long as the larger side of the window, and every block is attended as a batch
+	 * entry over the run of keys that covers the windows of its queries, with {@code sdpa_scores_masked}
+	 * and {@code sdpa_context}. Each query is then scored against at most three times the larger side
+	 * of its window. A window that reaches the whole sequence from every position is full attention,
+	 * and is built as such.</p>
+	 *
+	 * <p>The producers are constants to the backward pass; keys and values that train are given to the
+	 * {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Block, Block, Producer)
+	 * block-valued overload}.</p>
+	 *
+	 * @param batchSize batch dimension
+	 * @param seqLen    sequence length for queries, keys and values
+	 * @param heads     number of attention heads
+	 * @param dimHead   dimension per head
+	 * @param before    number of positions ahead of its own that a query attends to
+	 * @param after     number of positions following its own that a query attends to
+	 * @param k         computed keys, shape {@code (batch, heads, seqLen, dimHead)}
+	 * @param v         computed values, shape {@code (batch, heads, seqLen, dimHead)}
+	 * @param keyMask   per-key validity, shape {@code (batch, seqLen)}, or {@code null} for no masking;
+	 *                  a query needs at least one valid key in its window, as every softmax does
+	 * @return Block computing the attention output, shape {@code (batch, heads, seqLen, dimHead)}
+	 * @throws IllegalArgumentException if either side of the window is negative
+	 */
+	default Block windowedScaledDotProductAttention(int batchSize, int seqLen, int heads, int dimHead,
+													int before, int after,
+													Producer<PackedCollection> k, Producer<PackedCollection> v,
+													Producer<PackedCollection> keyMask) {
+		if (before >= seqLen - 1 && after >= seqLen - 1) {
+			return scaledDotProductAttention(batchSize, seqLen, seqLen, heads, dimHead,
+					k, v, null, 0.0, keyMask, null);
+		}
+
+		int lead = Math.min(before, seqLen - 1);
+		int trail = Math.min(after, seqLen - 1);
+		return windowedScaledDotProductAttentionOver(batchSize, seqLen, heads, dimHead, lead, trail,
+				attentionRuns(seqLen, lead, trail, k), attentionRuns(seqLen, lead, trail, v), keyMask);
+	}
+
+	/**
+	 * Builds banded attention whose keys and values are computed by {@link Block}s in the same graph,
+	 * so a backward pass reaches whatever computed them. It is otherwise the
+	 * {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Producer, Producer,
+	 * Producer) producer-valued overload}.
+	 *
+	 * @param batchSize batch dimension
+	 * @param seqLen    sequence length for queries, keys and values
+	 * @param heads     number of attention heads
+	 * @param dimHead   dimension per head
+	 * @param before    number of positions ahead of its own that a query attends to
+	 * @param after     number of positions following its own that a query attends to
+	 * @param k         block producing the keys, output shape {@code (batch, heads, seqLen, dimHead)}
+	 * @param v         block producing the values, output shape {@code (batch, heads, seqLen, dimHead)}
+	 * @param keyMask   per-key validity, shape {@code (batch, seqLen)}, or {@code null}
+	 * @return Block computing the attention output, shape {@code (batch, heads, seqLen, dimHead)}
+	 * @throws IllegalArgumentException if either side of the window is negative
+	 */
+	default Block windowedScaledDotProductAttention(int batchSize, int seqLen, int heads, int dimHead,
+													int before, int after, Block k, Block v,
+													Producer<PackedCollection> keyMask) {
+		if (before >= seqLen - 1 && after >= seqLen - 1) {
+			return scaledDotProductAttention(batchSize, seqLen, seqLen, heads, dimHead,
+					k, v, null, 0.0, keyMask, null);
+		}
+
+		int lead = Math.min(before, seqLen - 1);
+		int trail = Math.min(after, seqLen - 1);
+		return windowedScaledDotProductAttentionOver(batchSize, seqLen, heads, dimHead, lead, trail,
+				attentionRuns(seqLen, lead, trail, k), attentionRuns(seqLen, lead, trail, v), keyMask);
+	}
+
+	/**
+	 * Builds the {@code sdpa_windowed} layer of {@link #SDPA_ASSET} over the runs of keys and values
+	 * that its blocks of queries read, binding the two masks.
+	 *
+	 * @param batchSize batch dimension
+	 * @param seqLen    sequence length for queries, keys and values
+	 * @param heads     number of attention heads
+	 * @param dimHead   dimension per head
+	 * @param before    number of positions ahead of its own that a query attends to, below {@code seqLen}
+	 * @param after     number of positions following its own that a query attends to, below {@code seqLen}
+	 * @param k         the runs of keys, as {@code attentionRuns} cuts them for the same window
+	 * @param v         the runs of values, cut in the same way
+	 * @param keyMask   per-key validity, shape {@code (batch, seqLen)}, or {@code null}
+	 * @param <T>       the kind of operand that holds the runs
+	 * @return Block computing the attention output
+	 */
+	private <T> Block windowedScaledDotProductAttentionOver(int batchSize, int seqLen, int heads, int dimHead,
+															int before, int after, T k, T v,
+															Producer<PackedCollection> keyMask) {
+		int blockLength = attentionBlockLength(before, after);
+		int blocks = attentionBlockCount(seqLen, blockLength);
+		int contextLength = before + blockLength + after;
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("k", k);
+		args.put("v", v);
+		args.put("key_mask", sequenceWindows(blocks, contextLength, blockLength, before,
+				c(keyMask != null ? keyMask : everyPositionValid(batchSize, seqLen))
+						.reshape(batchSize, 1, seqLen, 1))
+				.reshape(batchSize * blocks, contextLength));
+		// Query i of a block has the keys of its window at positions i to i + before + after of the run
+		args.put("window_mask", bandedLogitMask(shape(1, blockLength, contextLength), 0, before + after)
+				.reshape(blockLength, contextLength));
+		args.put("batch", batchSize);
+		args.put("heads", heads);
+		args.put("seq_len", seqLen);
+		args.put("dim_head", dimHead);
+		args.put("blocks", blocks);
+		args.put("block_len", blockLength);
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SDPA_ASSET), "sdpa_windowed",
+				shape(batchSize, heads, seqLen, dimHead), args);
+	}
+
+	/**
+	 * The number of consecutive queries that banded attention scores together: the larger side of the
+	 * window, and at least one.
+	 *
+	 * @param before number of positions ahead of its own that a query attends to
+	 * @param after  number of positions following its own that a query attends to
+	 * @return the length of each block of queries
+	 * @throws IllegalArgumentException if either side of the window is negative
+	 */
+	private static int attentionBlockLength(int before, int after) {
+		if (before < 0 || after < 0) {
+			throw new IllegalArgumentException("An attention window cannot reach " + before
+					+ " positions back and " + after + " ahead");
+		}
+
+		return Math.max(1, Math.max(before, after));
+	}
+
+	/**
+	 * The number of blocks of queries that cover a sequence, the last of which may be partly filled.
+	 *
+	 * @param seqLen      the sequence length
+	 * @param blockLength the length of each block
+	 * @return the number of blocks
+	 */
+	private static int attentionBlockCount(int seqLen, int blockLength) {
+		return (seqLen + blockLength - 1) / blockLength;
+	}
+
+	/**
+	 * Cuts computed keys, or values, into the runs that the blocks of banded attention read: for each
+	 * block of queries, the positions covered by the windows of all of its queries.
+	 *
+	 * @param seqLen   the sequence length
+	 * @param before   number of positions ahead of its own that a query attends to
+	 * @param after    number of positions following its own that a query attends to
+	 * @param sequence the keys or values, shape {@code (batch, heads, seqLen, dimHead)}
+	 * @return a producer of the runs, one batch entry for each block
+	 * @throws IllegalArgumentException if either side of the window is negative
+	 */
+	private CollectionProducer attentionRuns(int seqLen, int before, int after,
+											 Producer<PackedCollection> sequence) {
+		int blockLength = attentionBlockLength(before, after);
+		return sequenceWindows(attentionBlockCount(seqLen, blockLength),
+				before + blockLength + after, blockLength, before, sequence);
+	}
+
+	/**
+	 * Continues the block that computes keys, or values, with the stage that cuts them into the runs
+	 * that the blocks of banded attention read, as the producer-valued overload does.
+	 *
+	 * @param seqLen   the sequence length
+	 * @param before   number of positions ahead of its own that a query attends to
+	 * @param after    number of positions following its own that a query attends to
+	 * @param sequence block producing the keys or values, output shape
+	 *                 {@code (batch, heads, seqLen, dimHead)}
+	 * @return a block computing the runs from the input of {@code sequence}
+	 * @throws IllegalArgumentException if either side of the window is negative
+	 */
+	private Block attentionRuns(int seqLen, int before, int after, Block sequence) {
+		int blockLength = attentionBlockLength(before, after);
+		SequentialBlock runs = new SequentialBlock(sequence.getInputShape());
+		runs.add(sequence);
+		runs.add(sequenceWindows(sequence.getOutputShape(), attentionBlockCount(seqLen, blockLength),
+				before + blockLength + after, blockLength, before));
+		return runs;
+	}
+
+	/**
+	 * Takes windows of a sequence laid out one row per head and makes them batch entries:
+	 * {@code (batch, heads, seqLen, dimHead)} becomes {@code (batch * windows, heads, size, dimHead)}.
+	 *
+	 * <p>Window {@code n} holds the {@code size} positions that begin at {@code n * stride - lead}.
+	 * The sequence is padded so that every window lies inside it, and the windows are those
+	 * {@link #enumerate(int, int, int, Producer)} takes. The last window must reach the end of the
+	 * sequence, so that no position is left out.</p>
+	 *
+	 * @param windows  the number of windows
+	 * @param size     the positions in each window
+	 * @param stride   the positions between the starts of consecutive windows
+	 * @param lead     the positions of the first window that precede the sequence
+	 * @param sequence the sequence
+	 * @return a producer of the windows, zero beyond either end of the sequence
+	 * @throws IllegalArgumentException if the arguments describe no windows, or windows that end
+	 *                                  before the sequence does
+	 */
+	default CollectionProducer sequenceWindows(int windows, int size, int stride, int lead,
+											   Producer<PackedCollection> sequence) {
+		TraversalPolicy shape = shape(sequence).extentShape();
+		int span = (windows - 1) * stride + size;
+		if (windows < 1 || size < 1 || stride < 1 || lead < 0 || span < lead + shape.length(2)) {
+			throw new IllegalArgumentException(windows + " windows of " + size + " every " + stride
+					+ " positions, led by " + lead + ", do not cover a sequence of " + shape.length(2));
+		}
+
+		CollectionProducer padded = pad(shape.replaceDimension(2, span), c(sequence).reshape(shape),
+				0, 0, lead, 0);
+		return padded.traverse(2).enumerate(2, size, stride)
+				.permute(0, 2, 1, 3, 4)
+				.reshape(shape.length(0) * windows, shape.length(1), size, shape.length(3));
+	}
+
+	/**
+	 * Creates the layer that takes the windows of a sequence, as
+	 * {@link #sequenceWindows(int, int, int, int, Producer)} does for a producer.
+	 *
+	 * @param inputShape the sequence shape, {@code (batch, heads, seqLen, dimHead)}
+	 * @param windows    the number of windows
+	 * @param size       the positions in each window
+	 * @param stride     the positions between the starts of consecutive windows
+	 * @param lead       the positions of the first window that precede the sequence
+	 * @return the layer
+	 */
+	default Block sequenceWindows(TraversalPolicy inputShape, int windows, int size, int stride, int lead) {
+		TraversalPolicy plain = inputShape.extentShape();
+		return layer("sequenceWindows", plain,
+				shape(plain.length(0) * windows, plain.length(1), size, plain.length(3)),
+				input -> sequenceWindows(windows, size, stride, lead, c(input).reshape(plain)));
+	}
+
+	/**
 	 * A validity mask that marks every position valid: ones of shape {@code (batch, length)}. Bound
 	 * in place of a mask the caller did not give, it leaves the values and the logits a mask stage of
 	 * an attention asset applies to unchanged, which is how a model whose attention masks only its
@@ -746,15 +1052,32 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * Builds the additive causal mask for attention logits of the given shape: zero where the key
 	 * index {@code j} is at most the query index {@code i}, and {@link #MASKED_LOGIT_PENALTY
 	 * -MASKED_LOGIT_PENALTY} where {@code j > i}, so a query receives no attention from later
-	 * keys. The mask depends on both indices, which is why it cannot be expressed as a per-key mask;
-	 * it is computed by comparing two index producers broadcast over the query and key axes, and is
-	 * the same for every batch and head. It is the mask the PDSL {@code sequence_causal_mask()} stage
-	 * adds to the scores of the causal attention layers of {@link #SDPA_ASSET}.
+	 * keys. It is the {@link #bandedLogitMask band} that ends at the query's own position, and the
+	 * mask the PDSL {@code sequence_causal_mask()} stage adds to the scores of the causal attention
+	 * layers of {@link #SDPA_ASSET}.
 	 *
 	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
 	 * @return a producer of the mask with shape {@code scoresShape}
 	 */
 	default CollectionProducer causalLogitMask(TraversalPolicy scoresShape) {
+		return bandedLogitMask(scoresShape, 1 - scoresShape.length(scoresShape.getDimensions() - 2), 0);
+	}
+
+	/**
+	 * Builds the additive mask that lets each query attend a band of keys: zero where the key index
+	 * {@code j} lies from {@code i + first} to {@code i + last} for query index {@code i}, and
+	 * {@link #MASKED_LOGIT_PENALTY -MASKED_LOGIT_PENALTY} elsewhere. The mask depends on both indices,
+	 * which is why it cannot be expressed as a per-key mask; it is computed by comparing two index
+	 * producers broadcast over the query and key axes, and is the same for every batch and head. A
+	 * side of the band that no key lies beyond takes no comparison.
+	 *
+	 * @param scoresShape the logit shape, whose first axis is the batch and whose last two are the
+	 *                    query and key positions
+	 * @param first       the first key of the band, relative to the query
+	 * @param last        the last key of the band, relative to the query
+	 * @return a producer of the mask with shape {@code scoresShape}
+	 */
+	default CollectionProducer bandedLogitMask(TraversalPolicy scoresShape, int first, int last) {
 		int queryAxis = scoresShape.getDimensions() - 2;
 		int keyAxis = scoresShape.getDimensions() - 1;
 		int batch = scoresShape.length(0);
@@ -762,6 +1085,17 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 				integers(0, scoresShape.length(queryAxis)).repeat(0, batch));
 		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
 				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
-		return greaterThan(keyIndex, queryIndex, c(-MASKED_LOGIT_PENALTY), c(0.0));
+
+		CollectionProducer mask = null;
+		if (last < scoresShape.length(keyAxis) - 1) {
+			mask = greaterThan(keyIndex, last == 0 ? queryIndex : queryIndex.add(c((double) last)),
+					c(-MASKED_LOGIT_PENALTY), c(0.0));
+		}
+		if (first > 1 - scoresShape.length(queryAxis)) {
+			mask = greaterThan(first == 0 ? queryIndex : queryIndex.add(c((double) first)), keyIndex,
+					c(-MASKED_LOGIT_PENALTY), mask == null ? c(0.0) : mask);
+		}
+
+		return mask == null ? zeros(scoresShape) : mask;
 	}
 }

@@ -1040,9 +1040,11 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			}
 
 			int repetitions = inputShape.getTotalSize() / addendShape.getTotalSize();
-			return layer("addBroadcast", inputShape, inputShape, input -> c(input).reshape(inputShape)
-					.add(c(addend).reshape(shape(addendShape.getTotalSize())).traverse(0)
-							.repeat(repetitions).reshape(inputShape)), requirements);
+			CollectionProducer repeated = repetitions == 1 ? c(addend).reshape(inputShape) :
+					c(addend).reshape(shape(addendShape.getTotalSize())).traverse(0)
+							.repeat(repetitions).reshape(inputShape);
+			return layer("addBroadcast", inputShape, inputShape,
+					input -> c(input).reshape(inputShape).add(repeated), requirements);
 		};
 	}
 

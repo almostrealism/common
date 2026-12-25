@@ -56,6 +56,23 @@ public interface DiffusionModel extends Destroyable {
 							 PackedCollection globalCond);
 
 	/**
+	 * Whether {@link #forward} accepts a batch of the given size: a latent, a timestep and
+	 * conditioning inputs whose first axis all have this length, each entry being predicted from
+	 * its own timestep and conditioning alone.
+	 *
+	 * <p>{@link DiffusionSampler} asks this to decide how to run classifier-free guidance. When the
+	 * model accepts twice the batch being sampled, the conditional and the unconditional prediction
+	 * of a step are made by one call; otherwise they are made by two. A model compiled for one batch
+	 * size accepts only that size, so building it for twice the sampled batch is how a caller
+	 * chooses batched guidance. The default accepts no batch size explicitly, which leaves guidance
+	 * to two calls.</p>
+	 *
+	 * @param batchSize the length of the first axis of every input
+	 * @return true if the model accepts inputs of that batch size
+	 */
+	default boolean supportsBatchSize(int batchSize) { return false; }
+
+	/**
 	 * Returns attention activations for visualization/analysis.
 	 *
 	 * @return Map of layer index to attention activations
