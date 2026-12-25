@@ -16,11 +16,20 @@
 
 package io.flowtree.jobs;
 
+import com.sun.net.httpserver.HttpServer;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -197,5 +206,41 @@ public class WorkspaceResolverTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void extractsWorkstreamIdNullReturnsNull() {
 		assertNull(WorkspaceResolver.extractWorkstreamId(null));
+	}
+
+	/**
+	 * Verifies that a post to the controller delivers the JSON body and returns whatever status
+	 * the controller answers, so each caller can decide what the status means.
+	 */
+	@Test(timeout = 30000)
+	public void postToControllerDeliversBodyAndReturnsStatus() throws IOException {
+		AtomicReference<String> received = new AtomicReference<>();
+		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/api/jobs/job-1/claim", exchange -> {
+			try (InputStream in = exchange.getRequestBody()) {
+				received.set(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+			}
+			exchange.sendResponseHeaders(HttpURLConnection.HTTP_CONFLICT, -1);
+			exchange.close();
+		});
+		server.start();
+		try {
+			String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/api/jobs/job-1/claim";
+			assertEquals(HttpURLConnection.HTTP_CONFLICT,
+					WorkspaceResolver.postToController(url, "{\"worker\":\"w\"}"));
+			assertEquals("{\"worker\":\"w\"}", received.get());
+		} finally {
+			server.stop(0);
+		}
+	}
+
+	/**
+	 * Verifies that a malformed controller URL is reported as an {@link IOException}, the same
+	 * failure an unreachable controller produces, rather than as an unchecked exception.
+	 */
+	@Test(timeout = 30000)
+	public void postToControllerRejectsMalformedUrl() {
+		assertThrows(IOException.class,
+				() -> WorkspaceResolver.postToController("http://bad host/claim", "{}"));
 	}
 }

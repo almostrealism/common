@@ -59,6 +59,29 @@ public class NodeStatusReportTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Whether a worker claims each start from the controller survives encoding, and a report from
+	 * a build that does not say so reads as unknown, which the controller treats as not claiming.
+	 */
+	@Test(timeout = 10000)
+	public void claimsStartsRoundTrips() {
+		Map<String, String> labels = Map.of("platform", "linux");
+		NodeStatusReport claiming = new NodeStatusReport(false, labels, 1, 1, Set.of("job-1"), Boolean.TRUE);
+		String fields = claiming.encode();
+		Assert.assertTrue(fields, fields.contains("claims:true"));
+		NodeStatusReport parsed = NodeStatusReport.parse("jobtime:0.0;activity:1.0;" + fields);
+		Assert.assertTrue(parsed.isClaimingStarts());
+		Assert.assertEquals(Integer.valueOf(1), parsed.freeSlots());
+		Assert.assertEquals(Set.of("job-1"), parsed.heldJobs());
+		Assert.assertTrue(claiming.toJson().get("claimsStarts").asBoolean());
+		Assert.assertTrue(NodeStatusReport.isReportField("claims:true"));
+
+		NodeStatusReport older = NodeStatusReport.parse("busy:false;labels:platform=linux");
+		Assert.assertTrue("a build that does not claim says nothing",
+				older.toJson().get("claimsStarts").isNull());
+		Assert.assertFalse("an unknown claim reads as not claiming", older.isClaimingStarts());
+	}
+
+	/**
 	 * A payload carrying only the legacy activity/job-time fields — what a node running an
 	 * older build sends — parses to no report, so the caller leaves the peer's status unknown.
 	 */
@@ -291,8 +314,9 @@ public class NodeStatusReportTest extends TestSuiteBase {
 	/**
 	 * Drives a full {@code ServerStatus} payload through {@link NodeGroupMessageHandler} and
 	 * asserts the parsed busy flag and labels land on the sending {@link NodeProxy}, so
-	 * {@link NodeProxy#getStatus()} reflects what the peer reported. The handler's status branch
-	 * does not touch its {@link NodeGroup}, so the group is unneeded here.
+	 * {@link NodeProxy#getStatus()} reflects what the peer reported. A handler built without a
+	 * {@link NodeGroup} still applies the report; it only skips the relay hand-off acknowledgement
+	 * that needs a group, which {@code NodeGroupTest} covers.
 	 */
 	@Test(timeout = 10000)
 	public void handlerAppliesReportedStatusToProxy() throws Exception {
@@ -353,7 +377,7 @@ public class NodeStatusReportTest extends TestSuiteBase {
 		Map<String, String> labels = new LinkedHashMap<>();
 		labels.put("platform", "linux");
 		NodeStatusReport report = new NodeStatusReport(true, labels, 1, 3,
-				List.of("job-a", "job-b"));
+				List.of("job-a", "job-b"), null);
 
 		String fields = report.encode();
 		Assert.assertEquals("busy:true;labels:platform=linux;slots:1/3;jobs:job-a,job-b", fields);
@@ -381,7 +405,7 @@ public class NodeStatusReportTest extends TestSuiteBase {
 				NodeStatusReport.parse("busy:false").heldJobs());
 
 		String unencodable = new NodeStatusReport(false, null, 1, 1,
-				List.of("ok", "bad,id")).encode();
+				List.of("ok", "bad,id"), null).encode();
 		Assert.assertFalse("an unencodable id withholds the list", unencodable.contains("jobs:"));
 
 		NodeStatusReport garbled = NodeStatusReport.parse("busy:true;slots:x/2");
@@ -390,10 +414,33 @@ public class NodeStatusReportTest extends TestSuiteBase {
 		Assert.assertNull(NodeStatusReport.unknown().hasFreeSlot());
 	}
 
+	/**
+	 * The startable slot count is the reported free slot count when there is one, even when it
+	 * disagrees with the busy flag; without it the busy flag counts as one slot or none; and a
+	 * report with neither is unknown.
+	 */
+	@Test(timeout = 10000)
+	public void startableSlotsPrefersFreeSlotsOverBusyFlag() {
+		Assert.assertEquals(Integer.valueOf(2),
+				new NodeStatusReport(true, null, 2, 4, List.of(), null).startableSlots());
+		Assert.assertEquals(Integer.valueOf(0),
+				new NodeStatusReport(false, null, 0, 4, List.of(), null).startableSlots());
+		Assert.assertEquals(Boolean.FALSE,
+				new NodeStatusReport(false, null, 0, 4, List.of(), null).hasFreeSlot());
+
+		Assert.assertEquals("an idle peer without slots can start one job",
+				Integer.valueOf(1), NodeStatusReport.parse("busy:false").startableSlots());
+		Assert.assertEquals("a busy peer without slots can start none",
+				Integer.valueOf(0), NodeStatusReport.parse("busy:true").startableSlots());
+		Assert.assertNull(NodeStatusReport.unknown().startableSlots());
+		Assert.assertNull("a garbled slots field with no busy flag is unknown",
+				NodeStatusReport.parse("slots:x/2;jobs:").startableSlots());
+	}
+
 	/** The JSON rendering carries the slots and held jobs, as null when unknown. */
 	@Test(timeout = 10000)
 	public void toJsonRendersSlotsAndHeldJobs() {
-		ObjectNode known = new NodeStatusReport(false, null, 0, 2, List.of("j1")).toJson();
+		ObjectNode known = new NodeStatusReport(false, null, 0, 2, List.of("j1"), null).toJson();
 		Assert.assertEquals(0, known.get("freeSlots").asInt());
 		Assert.assertEquals(2, known.get("slots").asInt());
 		Assert.assertEquals("j1", known.get("heldJobs").get(0).asText());

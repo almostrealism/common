@@ -147,6 +147,23 @@ public interface Job extends Runnable, KeyValueStore {
 	}
 
 	/**
+	 * Asks whoever dispatched this job whether this copy of it may start on
+	 * {@code worker}. A worker calls it just before running the job, so a job that
+	 * was offered to more than one worker starts on exactly one of them.
+	 *
+	 * <p>The default grants the start: a job that no dispatcher can offer twice
+	 * needs no permission. A job submitted through a controller overrides it to ask
+	 * that controller.</p>
+	 *
+	 * @param worker a description of the worker about to start the job, recorded
+	 *               by the dispatcher as the job's worker
+	 * @return whether the job may start, must be dropped, or must be asked about again
+	 */
+	default StartVerdict claimStart(String worker) {
+		return StartVerdict.GRANTED;
+	}
+
+	/**
 	 * Returns the id of the wire format this job should be serialized with. The
 	 * default is {@link StringJobCodec#FORMAT_ID}, so every job stays on the
 	 * historic {@code classname::key:=value} format unless it overrides this to

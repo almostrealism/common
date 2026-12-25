@@ -163,7 +163,7 @@ public class NodeLabelRoutingTest extends TestSuiteBase {
 
     /**
      * Verifies that {@link NodeGroup#findNodeForJob(Job)} falls back
-     * to {@code getLeastActiveNode()} when the job has no label
+     * to {@code getLeastLoadedNode()} when the job has no label
      * requirements.
      */
     @Test(timeout = 60000)

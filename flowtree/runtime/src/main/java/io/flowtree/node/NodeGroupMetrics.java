@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Predicate;
 
 /**
  * Computes aggregate performance and connectivity metrics over a
@@ -209,59 +210,52 @@ class NodeGroupMetrics {
 	}
 
 	/**
-	 * Returns the child {@link Node} with the lowest activity rating (least busy).
-	 * When several nodes share the minimum rating one is chosen at random.
-	 * Returns {@code null} if the collection is empty.
+	 * Returns the least loaded child {@link Node} ({@link Node#getLoad()}), choosing at random
+	 * among equally loaded ones. Returns {@code null} if the collection is empty.
 	 *
-	 * @return  Least-active node, or {@code null}.
+	 * @return  Least loaded node, or {@code null}.
 	 */
-	Node getLeastActiveNode() {
-		List<Node> candidates = new ArrayList<>();
-		double rating = -1.0;
-
-		synchronized (nodes) {
-			Iterator<Node> itr = nodes.iterator();
-			while (itr.hasNext()) {
-				Node next = itr.next();
-				double a = next.getActivityRating();
-				if (rating == -1.0 || rating > a) {
-					candidates.clear();
-					candidates.add(next);
-					rating = a;
-				} else if (a == rating) {
-					candidates.add(next);
-				}
-			}
-		}
-
-		if (candidates.isEmpty()) return null;
-		return candidates.get(Node.random.nextInt(candidates.size()));
+	Node getLeastLoadedNode() {
+		return leastLoaded(n -> true);
 	}
 
 	/**
-	 * Finds the least-active child {@link Node} whose labels satisfy the
-	 * required labels of the given job. Returns {@code null} if no child
-	 * qualifies.
+	 * Finds the least loaded child {@link Node} ({@link Node#getLoad()}) whose
+	 * labels satisfy the required labels of the given job, choosing at random
+	 * among equally loaded ones. An idle Node is therefore always preferred to
+	 * one running a job, so a job does not wait behind another job while a
+	 * sibling able to run it is free. Returns {@code null} if no child qualifies.
 	 *
 	 * @param j  The job whose required labels must be matched.
 	 * @return   The best-matching node, or {@code null}.
 	 */
 	Node findNodeForJob(Job j) {
 		Map<String, String> requirements = j.getRequiredLabels();
+		return leastLoaded(n -> n.satisfies(requirements));
+	}
+
+	/**
+	 * Returns the least loaded child {@link Node} accepted by {@code eligible}, choosing at random
+	 * among equally loaded ones — the one placement rule behind {@link #getLeastLoadedNode()} and
+	 * {@link #findNodeForJob(Job)}.
+	 *
+	 * @param eligible  which nodes may be chosen
+	 * @return  the chosen node, or {@code null} when none is eligible
+	 */
+	private Node leastLoaded(Predicate<Node> eligible) {
 		List<Node> candidates = new ArrayList<>();
-		double rating = -1.0;
+		int least = Integer.MAX_VALUE;
 
 		synchronized (nodes) {
 			for (Node n : nodes) {
-				if (n.satisfies(requirements)) {
-					double a = n.getActivityRating();
-					if (rating == -1.0 || rating > a) {
-						candidates.clear();
-						candidates.add(n);
-						rating = a;
-					} else if (a == rating) {
-						candidates.add(n);
-					}
+				if (!eligible.test(n)) continue;
+				int load = n.getLoad();
+				if (load < least) {
+					candidates.clear();
+					candidates.add(n);
+					least = load;
+				} else if (load == least) {
+					candidates.add(n);
 				}
 			}
 		}

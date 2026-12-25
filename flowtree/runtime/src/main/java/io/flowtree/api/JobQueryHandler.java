@@ -24,6 +24,7 @@ import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.jobs.StartClaim;
 import io.flowtree.jobs.ValidationRefusal;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
@@ -67,9 +68,6 @@ public final class JobQueryHandler {
 
     /** The path prefix of every per-workstream route. */
     private static final String WORKSTREAMS_PATH = "/api/workstreams/";
-
-    /** The path prefix of the single-job routes. */
-    private static final String JOBS_PATH = "/api/jobs/";
 
     /** The route suffix, under a workstream, listing its rescued jobs. */
     private static final String RESCUES_SUFFIX = "/rescues";
@@ -130,10 +128,10 @@ public final class JobQueryHandler {
             return listJobs(workstreamId(uri, "/jobs"), limit);
         }
         if ("/api/jobs/in-flight".equals(uri)) return statsHandler().handleInFlight();
-        if (uri.startsWith(JOBS_PATH) && uri.endsWith(RESCUE_PATCH_SUFFIX)) {
-            return rescuePatch(uri.substring(JOBS_PATH.length(), uri.length() - RESCUE_PATCH_SUFFIX.length()));
+        if (uri.startsWith(StartClaim.JOBS_PATH) && uri.endsWith(RESCUE_PATCH_SUFFIX)) {
+            return rescuePatch(uri.substring(StartClaim.JOBS_PATH.length(), uri.length() - RESCUE_PATCH_SUFFIX.length()));
         }
-        if (uri.startsWith(JOBS_PATH)) return getJob(uri.substring(JOBS_PATH.length()));
+        if (uri.startsWith(StartClaim.JOBS_PATH)) return getJob(uri.substring(StartClaim.JOBS_PATH.length()));
         return null;
     }
 

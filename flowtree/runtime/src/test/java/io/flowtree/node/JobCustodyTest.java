@@ -85,7 +85,7 @@ public class JobCustodyTest extends TestSuiteBase {
 	 * @return the status
 	 */
 	public static NodeStatusReport linuxWorker(boolean free, Set<String> jobs) {
-		return new NodeStatusReport(!free, LINUX, free ? 1 : 0, 1, jobs);
+		return new NodeStatusReport(!free, LINUX, free ? 1 : 0, 1, jobs, null);
 	}
 
 	/**
@@ -146,13 +146,39 @@ public class JobCustodyTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A worker whose only free slot was just promised to another job, in a hand-off its report
+	 * does not yet reflect, is not free: custody counts its slots as the relay does
+	 * ({@link RelayHandOffs#freeSlotsOf}), so a job queued behind that hand-off is waiting its
+	 * turn rather than reading as one the controller fails to dispatch.
+	 */
+	@Test(timeout = 30000)
+	public void slotTakenByAwaitedHandOffIsNotFree() throws Exception {
+		NodeGroup group = newGroup();
+		try {
+			connectPeer(group, 1001, linuxWorker(false, Set.of()));
+			NodeProxy idle = connectPeer(group, 1002, linuxWorker(true, Set.of()));
+			group.getHandOffs().record("job-sent", idle, Instant.now());
+			queueJob(group, "job-next");
+
+			Assert.assertEquals("the relay sees no free slot", Integer.valueOf(0),
+					group.getHandOffs().freeSlotsOf(idle));
+			JobCustody custody = JobCustody.of(group, "job-next", LINUX, Instant.now());
+			Assert.assertEquals(JobCustody.Place.CONTROLLER_QUEUE, custody.place());
+			Assert.assertEquals(JobCustody.Capacity.ALL_BUSY, custody.capacity());
+			Assert.assertTrue(custody.isWaitingItsTurn());
+		} finally {
+			group.stop();
+		}
+	}
+
 	/** A worker whose labels do not match is not counted as busy or free for the job. */
 	@Test(timeout = 30000)
 	public void queuedJobWithNoEligibleWorkerIsNotWaiting() throws Exception {
 		NodeGroup group = newGroup();
 		try {
 			connectPeer(group, 1001, new NodeStatusReport(true, Map.of("platform", "macos"),
-					0, 1, Set.of()));
+					0, 1, Set.of(), null));
 			group.addJob(new LabeledTestJob("job-linux", LINUX));
 
 			JobCustody custody = JobCustody.of(group, "job-linux", LINUX, Instant.now());

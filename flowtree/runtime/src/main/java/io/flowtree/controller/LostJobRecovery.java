@@ -19,8 +19,10 @@ package io.flowtree.controller;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -68,20 +70,26 @@ import org.almostrealism.io.ConsoleFeatures;
  *       past {@link #lostThreshold()}, as before.</li>
  * </ul>
  *
- * <h2>Why it escalates rather than re-dispatches</h2>
+ * <p>A held job is also escalated once a worker able to run it has reported a free
+ * slot, without the job starting, for {@link #FREE_WORKER_BOUND}, however young
+ * the job: such a job is not waiting its turn, and nothing else would surface it
+ * before the lost threshold.</p>
  *
- * <p>The tempting fix is to re-run a lost job automatically. That is only safe
- * when the controller can prove the job never left it, because starting a second
- * coding-agent session on the branch of a job a peer is already running is worse
- * than a job that merely runs late. The controller can make that proof at exactly
- * one moment: a restart, when nothing is in flight — and
- * {@code FlowTreeApiEndpoint.recoverPendingJobs()} already re-dispatches every
- * still-{@code SUBMITTED} job then. A job found nowhere in steady state may still
- * be in a worker the controller has lost sight of, so this scanner does not
- * re-dispatch either. It escalates each lost job exactly once — a workstream
+ * <h2>Offering a job again</h2>
+ *
+ * <p>Starting a second coding-agent session on the branch of a job a worker is
+ * already running is worse than a job that merely runs late, so a job is offered
+ * again only when that cannot happen: when every worker that may hold a copy
+ * claims each start from the controller ({@link io.flowtree.jobs.StartClaim}), which
+ * grants the first claim for a job and refuses the rest. With a re-offer action
+ * configured ({@link #setReoffer}), each scan offers again every job that
+ * {@linkplain JobCustody#isReofferable() can be offered again} — nothing holds it,
+ * or a worker able to run it is free while it waits — once its last offer is
+ * {@link #REOFFER_AFTER} old. A re-offered job is not escalated by that scan. A
+ * job that cannot safely be offered again is escalated exactly once — a workstream
  * message and an out-of-band alert, both naming the job, where it was last seen,
- * and the controller's view of the connected workers — and leaves the decision to
- * a human.</p>
+ * and the controller's view of the connected workers — and the decision is left to
+ * a human, who can withdraw it.</p>
  */
 public class LostJobRecovery implements ConsoleFeatures {
 
@@ -91,7 +99,21 @@ public class LostJobRecovery implements ConsoleFeatures {
 	 * job is surfaced minutes rather than hours after the threshold, rare enough
 	 * that the query cost is irrelevant.
 	 */
-	public static final Duration DEFAULT_SCAN_INTERVAL = Duration.ofMinutes(5);
+	public static final Duration DEFAULT_SCAN_INTERVAL = Duration.ofMinutes(1);
+
+	/**
+	 * How long after a job was last offered to a worker it may be offered again. Long
+	 * enough for the worker to report that it holds or has started the job
+	 * ({@link JobCustody#REPORT_SETTLE}), so a fresh hand-off is not mistaken for a
+	 * job the worker is sitting on.
+	 */
+	public static final Duration REOFFER_AFTER = Duration.ofMinutes(2);
+
+	/**
+	 * How long a held job may wait, while a worker able to run it reports a free
+	 * slot, before it is escalated.
+	 */
+	public static final Duration FREE_WORKER_BOUND = Duration.ofMinutes(15);
 
 	/** The store queried for pending jobs; {@code null} disables scanning. */
 	private final JobStatsStore statsStore;
@@ -132,6 +154,18 @@ public class LostJobRecovery implements ConsoleFeatures {
 
 	/** Job IDs the previous scan found held by no queue; see the class documentation. */
 	private Set<String> foundNowhere = new HashSet<>();
+
+	/** For each held job, since when scans have found a worker able to run it free. */
+	private Map<String, Instant> freeWorkerSince = new HashMap<>();
+
+	/** For each job this scanner offered again, when it last did. */
+	private final Map<String, Instant> reofferedAt = new HashMap<>();
+
+	/**
+	 * Offers a job again and says whether it did; {@code null} never offers a job
+	 * again. See the class documentation.
+	 */
+	private Predicate<String> reoffer;
 
 	/**
 	 * Job IDs already escalated, so each lost job raises exactly one notice and
@@ -189,7 +223,20 @@ public class LostJobRecovery implements ConsoleFeatures {
 	}
 
 	/**
-	 * Runs one scan: locates every pending job that has not already been escalated
+	 * Sets the action that offers a pending job again, given its job ID, and says
+	 * whether it did — typically re-dispatching the factory the controller persisted
+	 * for it. {@code null} disables re-offers.
+	 *
+	 * @param reoffer the re-offer action, or {@code null}
+	 */
+	public synchronized void setReoffer(Predicate<String> reoffer) {
+		this.reoffer = reoffer;
+	}
+
+	/**
+	 * Runs one scan: offers again every pending job that can safely be offered
+	 * again (see the class documentation), then locates every other pending job that
+	 * has not already been escalated
 	 * and is not merely waiting out a requested submission delay, and escalates the
 	 * ones the class documentation calls lost. A job whose location or escalation
 	 * fails is not recorded as escalated, so the next scan tries it again.
@@ -205,14 +252,19 @@ public class LostJobRecovery implements ConsoleFeatures {
 		if (statsStore == null) return raised;
 
 		Set<String> nowhere = new HashSet<>();
+		Map<String, Instant> free = new HashMap<>();
 		for (PendingJob job : statsStore.getPendingJobs(null)) {
 			String jobId = job.jobId();
-			if (jobId == null || escalated.contains(jobId)) continue;
+			if (jobId == null) continue;
 			if (dispatchDeferred != null && dispatchDeferred.test(jobId)) continue;
 
 			try {
 				JobCustody found = custody.apply(job);
-				if (!isLost(job, found, now, nowhere)) continue;
+				if (reofferIfDue(jobId, found, now) || escalated.contains(jobId)) continue;
+				if (found.capacity() == JobCustody.Capacity.WORKER_FREE) {
+					free.put(jobId, freeWorkerSince.getOrDefault(jobId, now));
+				}
+				if (!isLost(job, found, now, nowhere, free.get(jobId))) continue;
 				escalate(job, found, now);
 			} catch (RuntimeException e) {
 				warn("Lost-job escalation failed for jobId=" + jobId
@@ -224,7 +276,31 @@ public class LostJobRecovery implements ConsoleFeatures {
 			raised.add(jobId);
 		}
 		foundNowhere = nowhere;
+		freeWorkerSince = free;
 		return raised;
+	}
+
+	/**
+	 * Offers a job again when it can safely be offered again and its last offer is
+	 * at least {@link #REOFFER_AFTER} old.
+	 *
+	 * @param jobId  the job ID
+	 * @param found  where it is
+	 * @param now    the reference instant
+	 * @return {@code true} when the job was offered again
+	 */
+	private boolean reofferIfDue(String jobId, JobCustody found, Instant now) {
+		if (reoffer == null || !found.isReofferable()) return false;
+		Instant last = reofferedAt.get(jobId);
+		if (found.offeredAt() != null && (last == null || found.offeredAt().isAfter(last))) {
+			last = found.offeredAt();
+		}
+		if (last != null && last.plus(REOFFER_AFTER).isAfter(now)) return false;
+		if (!reoffer.test(jobId)) return false;
+
+		reofferedAt.put(jobId, now);
+		log("Offered job " + jobId + " again: " + found.reason());
+		return true;
 	}
 
 	/**
@@ -234,13 +310,16 @@ public class LostJobRecovery implements ConsoleFeatures {
 	 * @param found   where it is
 	 * @param now     the reference instant
 	 * @param nowhere receives the job's ID when no queue holds it, for the next scan
+	 * @param freeSince since when a worker able to run it has been free, or {@code null}
 	 * @return {@code true} when the job should be escalated
 	 */
-	private boolean isLost(PendingJob job, JobCustody found, Instant now, Set<String> nowhere) {
+	private boolean isLost(PendingJob job, JobCustody found, Instant now, Set<String> nowhere,
+						   Instant freeSince) {
 		if (found.place() == JobCustody.Place.NOWHERE) {
 			nowhere.add(job.jobId());
 			return foundNowhere.contains(job.jobId());
 		}
+		if (freeSince != null && !freeSince.plus(FREE_WORKER_BOUND).isAfter(now)) return true;
 		return job.isLost(lostThreshold, now) && !found.isWaitingItsTurn();
 	}
 

@@ -36,6 +36,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -93,6 +94,12 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * more work from peers.
 	 */
 	private double activityO = -0.2;
+
+	/** How often the run loop sends this group's status to the connected servers. */
+	public static final long STATUS_INTERVAL_MILLIS = 30000;
+
+	/** When this group last sent its status, in epoch milliseconds. */
+	private volatile long statusPublishedAt;
 
 	/**
 	 * Legacy single-factory job source. Tasks are now managed via {@link #tasks}
@@ -403,6 +410,62 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 		
 		return false;
 	}
+
+	/**
+	 * Returns this group's {@link Message#ServerStatus} message: its average job time and activity
+	 * rating, and its {@link NodeStatusReport routing status} — labels, busy flag, free and total
+	 * execution slots, the task ids of every job it holds, and that it claims each start
+	 * ({@link Job#claimStart(String)}).
+	 *
+	 * @return  the status message
+	 * @throws IOException  if the message cannot be built
+	 */
+	public Message getStatusMessage() throws IOException {
+		Set<String> held = new LinkedHashSet<>();
+		appendHeldTaskIds(held);
+		Message m = new Message(Message.ServerStatus, -1);
+		m.setString("jobtime:" + getAverageJobTime() + ";activity:" + getAverageActivityRating() + ";"
+				+ new NodeStatusReport(isWorking(), getLabels(), getFreeSlotCount(), this.nodes.size(),
+						held, Boolean.TRUE).encode());
+		return m;
+	}
+
+	/**
+	 * Sends this group's {@link #getStatusMessage() status} to every connected server, so the
+	 * controller always knows which workers have a free slot and which jobs each holds. Called
+	 * every {@link #STATUS_INTERVAL_MILLIS} by the run loop and whenever one of the group's nodes
+	 * starts or finishes a job, so a slot that frees up is offered work at once.
+	 *
+	 * <p>Not synchronized on the group: it is called from a worker thread as its job starts, and
+	 * a write to a slow peer must not hold the group's monitor, which {@link #addServer},
+	 * {@link #removeServer} and the dispatch paths need. {@link #getServers()} is a snapshot, and
+	 * each {@link NodeProxy#writeObject} serializes the writes to its own stream.</p>
+	 */
+	public void publishStatus() {
+		this.statusPublishedAt = System.currentTimeMillis();
+		for (NodeProxy server : getServers()) {
+			if (server == null || !server.isConnected()) continue;
+			try {
+				server.writeObject(getStatusMessage(), -1);
+			} catch (IOException ioe) {
+				warn("Could not send status to " + server + ": " + ioe.getMessage());
+			}
+		}
+	}
+
+	/** Publishes this group's status, now that one of its nodes has started a job. */
+	@Override
+	public void startedWorking() {
+		super.startedWorking();
+		publishStatus();
+	}
+
+	/** Publishes this group's status, now that one of its nodes has finished a job. */
+	@Override
+	public void stoppedWorking() {
+		super.stoppedWorking();
+		publishStatus();
+	}
 	
 	/**
 	 * Applies every entry in the supplied {@link Properties} object as a named
@@ -549,15 +612,15 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	public Node getLeastConnectedNode() { return this.metrics.getLeastConnectedNode(); }
 
 	/**
-	 * Returns the {@link Node} with the lowest activity rating.
+	 * Returns the least loaded {@link Node} ({@link Node#getLoad()}).
 	 *
-	 * @return  The {@link Node} with the lowest activity rating.
+	 * @return  The least loaded {@link Node}, or {@code null} when the group has none.
 	 */
-	public Node getLeastActiveNode() { return this.metrics.getLeastActiveNode(); }
+	public Node getLeastLoadedNode() { return this.metrics.getLeastLoadedNode(); }
 
 	/**
-	 * Finds the least active child Node whose labels satisfy the
-	 * job's required labels. Returns null if no child qualifies.
+	 * Finds the least loaded child Node ({@link Node#getLoad()}) whose labels
+	 * satisfy the job's required labels. Returns null if no child qualifies.
 	 *
 	 * @param j the job to match
 	 * @return a suitable Node, or null
@@ -846,23 +909,41 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	}
 	
 	/**
-	 * Sends a kill signal for the specified task to 
-	 * 
+	 * Removes the job {@code taskId} from every queue of this group — its accepted factories, its
+	 * own queue, its relay node and its worker nodes — without sending anything to its peers. A
+	 * copy a peer already holds is left to be refused when that peer claims its start
+	 * ({@link Job#claimStart(String)}).
+	 *
+	 * @param taskId  the job's task id
+	 * @return  whether any queue held it
+	 * @see #sendKill(String, int)
+	 */
+	@Override
+	public boolean withdraw(String taskId) {
+		if (taskId == null) return false;
+		boolean removed;
+		synchronized (this.tasks) {
+			removed = this.tasks.removeIf(f -> taskId.equals(f.getTaskId()));
+		}
+		removed |= super.withdraw(taskId);
+		removed |= this.relayNode.withdraw(taskId);
+		synchronized (this.nodes) {
+			for (Node n : this.nodes) removed |= n.withdraw(taskId);
+		}
+		return removed;
+	}
+
+	/**
+	 * Kills the specified task: {@linkplain #withdraw removes it from every queue of this group},
+	 * then has each worker node stop it and send the kill signal on to its peers.
+	 *
 	 * @param task  Task id to kill.
 	 * @param relay  Number of times to relay the signal.
 	 */
 	@Override
 	public void sendKill(String task, int relay) {
-		synchronized (this.tasks) {
-			Iterator itr = this.tasks.iterator();
-			while (itr.hasNext()) {
-				if (((JobFactory)itr.next()).getTaskId().equals(task)) {
-					itr.remove();
-					log("NodeGroup: Killed task " + task);
-				}
-			}
-		}
-		
+		if (withdraw(task)) log("Killed task " + task);
+
 		synchronized (this.nodes) {
 			Iterator itr = this.nodes.iterator();
 			while (itr.hasNext()) ((Node)itr.next()).sendKill(task, relay);
@@ -1342,6 +1423,10 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 			
 			if (j != null) {
 				routeJob(j);
+			}
+
+			if (System.currentTimeMillis() - this.statusPublishedAt >= STATUS_INTERVAL_MILLIS) {
+				publishStatus();
 			}
 
 			addJobs(defaultFactory);

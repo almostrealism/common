@@ -20,10 +20,12 @@ import io.flowtree.Server;
 import io.flowtree.fs.OutputServer;
 import io.flowtree.job.Job;
 import io.flowtree.job.JobFactory;
+import io.flowtree.job.StartVerdict;
 import io.flowtree.msg.Connection;
 import io.flowtree.msg.Message;
 import io.flowtree.msg.NodeProxy;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.HostFingerprint;
 import org.almostrealism.io.RSSFeed;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -40,7 +42,7 @@ import java.text.DecimalFormat;
 import java.text.NumberFormat;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
@@ -96,6 +98,9 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 
 	/** Longest an idle worker thread waits for a new job before re-checking failed jobs. */
 	private static final long IDLE_POLL_MILLIS = 5000;
+
+	/** How long a worker waits before claiming a job's start again after {@link StartVerdict#RETRY}. */
+	public static final long START_CLAIM_RETRY_MILLIS = 15000;
 
 	/** Formatter for decimal values (three decimal places) used in status output. */
 	protected NumberFormat dFormat = new DecimalFormat("#.000");
@@ -200,42 +205,28 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 */
 	private int maxJobs;
 
-	/** Maximum number of peer {@link Connection}s this node will maintain simultaneously. */
-	private final int maxPeers;
-
-	/**
-	 * Maximum number of failed job encodings to retain for retry.
-	 * A value of {@code 0} disables the failed-job retry mechanism.
-	 */
-	private int maxFailedJobs;
-
 	/**
 	 * Base relay probability ({@code relay}) and base connect probability ({@code connect})
 	 * used in the activity loop.  Both are values in [0.0, 1.0].
 	 */
 	private double relay, connect;
 
-	/** Set of active {@link Connection} objects representing peer nodes. */
-	private final Set peers;
+	/** The active {@link Connection}s to peer nodes. */
+	private final NodePeers peers;
 
-	/** Ordered queue of jobs waiting to be executed or relayed by this node. */
-	protected final List<Job> jobs;
+	/** Jobs waiting to be executed or relayed by this node, and failed jobs kept for retry. */
+	protected final NodeJobQueue jobs;
 
 	/** List of {@link ActivityListener} objects notified on state transitions. */
 	protected List listeners;
 
 	/**
-	 * List of encoded (String) job representations that failed during execution.
-	 * Jobs are decoded and retried when the queue is empty.
-	 * {@code null} when the failed-job retry mechanism is disabled.
-	 */
-	protected List failedJobs;
-
-	/**
 	 * {@code stop} signals the activity thread to exit its loop on the next iteration.
-	 * {@code working} is {@code true} while the worker thread is executing a job.
+	 * {@code working} is {@code true} while the worker thread is claiming or executing a job: a
+	 * job whose {@link #claimStart start claim} is being retried occupies the worker as fully as
+	 * a running one, so the node must not report a free slot for it.
 	 */
-	private boolean stop, working;
+	private volatile boolean stop, working;
 
 	/** Current sleep interval (milliseconds) used between activity-thread iterations. */
 	private int sleep;
@@ -369,10 +360,9 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 		this.parent = parent;
 		this.id = id;
 		this.maxJobs = maxJobs;
-		this.maxPeers = maxPeers;
-		
-		this.peers = new HashSet();
-		this.jobs = new ArrayList();
+
+		this.peers = new NodePeers(maxPeers);
+		this.jobs = new NodeJobQueue();
 		this.listeners = new ArrayList();
 
 		Client c = Client.getCurrentClient();
@@ -403,14 +393,18 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 							continue;
 						}
 
+						// The claim holds this worker's slot, so the node is not offered another job meanwhile.
+						Node.this.working = true;
+						if (!Node.this.claimStart(j)) {
+							Node.this.working = false;
+							continue;
+						}
+
 						long start = System.currentTimeMillis();
 
 						synchronized (Node.this.listeners) {
-							Node.this.working = true;
 							Node.this.startedWorking();
 						}
-
-						Node.this.working = true;
 
 						boolean complete = false;
 
@@ -431,16 +425,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 						}
 						
 						Node.this.working = false;
-						
-						synchronized (Node.this.listeners) {
-							Iterator itr = Node.this.listeners.iterator();
-							while (itr.hasNext()) ((ActivityListener)itr.next()).stoppedWorking();
-							
-							if (Node.this.parent != null) {
-								itr = Node.this.parent.listeners.iterator();
-								while (itr.hasNext()) ((ActivityListener)itr.next()).stoppedWorking();
-							}
-						}
+						Node.this.stoppedWorking();
 						
 						Node.this.totalJobs++;
 						
@@ -475,6 +460,46 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 		}
 		
 		this.setName("Node " + this.id);
+	}
+
+	/**
+	 * Asks whoever dispatched {@code j} for permission to start it here
+	 * ({@link Job#claimStart(String)}). A refused job has started elsewhere or was withdrawn, and
+	 * is dropped. A job whose claim could not be made is asked about again every
+	 * {@link #START_CLAIM_RETRY_MILLIS}, so it is neither started without permission nor
+	 * lost.
+	 *
+	 * <p>The controller grants a repeated claim by the worker it already granted, so a claim whose
+	 * answer was lost is not refused on the retry. The worker named in the claim is therefore
+	 * this process's {@linkplain HostFingerprint#node() host identity} — its host name and network
+	 * address, which tell apart containers that share a host name — with its process id and this
+	 * node's name, so that two workers are never mistaken for one another. For the same reason
+	 * the job stays with this worker between retries rather than going back to the queue: a queued job can be relayed,
+	 * and a peer's claim for a job this worker was granted is refused, which would leave the job
+	 * started with nothing running it. Only an interrupted wait returns it to the head of the
+	 * queue.</p>
+	 *
+	 * @param j  the job about to start
+	 * @return  {@code true} when the job may start now
+	 */
+	boolean claimStart(Job j) {
+		String worker = HostFingerprint.node() + "/" + ProcessHandle.current().pid() + "/" + getName();
+		StartVerdict verdict;
+		while ((verdict = j.claimStart(worker)) == StartVerdict.RETRY) {
+			try {
+				Thread.sleep(START_CLAIM_RETRY_MILLIS);
+			} catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+				requeueJobAtHead(j);
+				return false;
+			}
+		}
+
+		if (verdict == StartVerdict.REFUSED) {
+			displayMessage("Dropping job " + j.getTaskId() + ": it started elsewhere or was withdrawn");
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -536,15 +561,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  True if the NodeProxy is used, false otherwise.
 	 */
 	public boolean isConnected(NodeProxy p) {
-		Iterator itr = this.peers.iterator();
-		
-		while (itr.hasNext()) {
-			if (((Connection)itr.next()).getNodeProxy() == p) {
-				return true;
-			}
-		}
-		
-		return false;
+		return this.peers.usesProxy(p);
 	}
 	
 	/**
@@ -554,22 +571,9 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  True if the Connection object was added, false if it was rejected as a duplicate.
 	 */
 	public boolean connect(Connection c) {
-		if (this.peers.size() >= this.maxPeers) return false;
-		
-		Iterator itr = this.peers.iterator();
-		
-		while (itr.hasNext()) {
-			Connection pc = (Connection) itr.next();
-			
-			if (c.getRemoteNodeId() == pc.getRemoteNodeId() &&
-					c.getNodeProxy() == pc.getNodeProxy()) return false;
-		}
-		
+		if (!this.peers.add(c)) return false;
 		c.start();
-		this.peers.add(c);
-		
 		this.displayMessage("Established connection " + c);
-		
 		return true;
 	}
 	
@@ -580,20 +584,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  The number of connections dropped.
 	 */
 	public int disconnect(Connection c) {
-		int i = 0;
-		
-		synchronized (this.peers) {
-			Iterator itr = this.peers.iterator();
-			
-			while (itr.hasNext()) {
-				if (itr.next() == c) {
-					itr.remove();
-					i++;
-				}
-			}
-		}
-		
-		return i;
+		return this.peers.remove(c);
 	}
 	
 	/**
@@ -603,20 +594,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  The number of connections dropped.
 	 */
 	public int disconnect(NodeProxy p) {
-		int i = 0;
-		
-		synchronized (this.peers) {
-			Iterator itr = this.peers.iterator();
-			
-			while (itr.hasNext()) {
-				if (((Connection)itr.next()).getNodeProxy() == p) {
-					itr.remove();
-					i++;
-				}
-			}
-		}
-		
-		return i;
+		return this.peers.removeAll(p);
 	}
 	
 	/**
@@ -655,9 +633,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 *          stored by this Node object.
 	 */
 	public Connection[] getPeers() {
-		synchronized (this.peers) {
-			return (Connection[])this.peers.toArray(new Connection[0]);
-		}
+		return this.peers.toArray();
 	}
 
 	/**
@@ -682,9 +658,9 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	//      values to documentation.
 	public Object getObject(String key) {
 		if (key.equals("jobs")) {
-			return this.jobs;
+			return this.jobs.snapshot();
 		} else if (key.equals("failed")) {
-			return this.failedJobs;
+			return this.jobs.failedSnapshot();
 		} else if (key.equals("listeners")) {
 			return this.listeners;
 		} else if (key.equals("current")) {
@@ -709,7 +685,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 *
 	 * @return  The maximum number of peers that this Node object will maintain connections for.
 	 */
-	public int getMaxPeers() { return this.maxPeers; }
+	public int getMaxPeers() { return this.peers.max(); }
 	
 	/**
 	 * Sets the minimum number of jobs that should remain in the queue before
@@ -820,10 +796,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @param mfj  The maximum number of failed jobs to store.
 	 */
 	public void setMaxFailedJobs(int mfj) {
-		this.maxFailedJobs = mfj;
-		
-		if (this.maxFailedJobs > 0 && this.failedJobs == null)
-			this.failedJobs = new ArrayList();
+		this.jobs.setMaxFailed(mfj);
 	}
 	
 	/**
@@ -839,7 +812,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  [peers] / [max peers].
 	 */
 	public double getConnectivityRating() {
-		return ((double)this.peers.size()) / ((double)this.maxPeers);
+		return ((double)this.peers.size()) / ((double)this.peers.max());
 	}
 
 	/**
@@ -851,6 +824,16 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 		return 1 + (this.jobs.size() - this.minJobs) / (this.activityC * this.maxJobs);
 	}
 	
+	/**
+	 * Returns how many jobs this node holds: those queued, plus one while its worker is claiming
+	 * or running a job. A group places a job on the eligible node with the least load.
+	 *
+	 * @return  the load
+	 */
+	public int getLoad() {
+		return this.jobs.size() + (isWorking() ? 1 : 0);
+	}
+
 	/**
 	 * Returns the number of jobs that have been completed by this node.
 	 *
@@ -904,7 +887,8 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	}
 
 	/**
-	 * Returns true if this node is currently working on a job.
+	 * Returns true if this node is currently working on a job, which includes waiting for
+	 * permission to start one (see {@link #claimStart(Job)}).
 	 *
 	 * @return  True if this node is currently working on a job, false otherwise.
 	 */
@@ -923,23 +907,15 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  The index in the queue of the job added.
 	 */
 	public int addJob(Job j) {
-		int id = -1;
+		if (j == null) {
+			this.displayMessage("Rejecting null job.");
+			return -1;
+		}
 
-		synchronized (this.jobs) {
-			if (j == null) {
-				this.displayMessage("Rejecting null job.");
-				return -1;
-			} else if (this.jobs.contains(j)) {
-				this.displayMessage("Rejecting duplicate job " + j.getTaskId() + "--" + j);
-				return -1;
-			}
-
-			if (this.jobs.add(j))
-				id = this.jobs.size() - 1;
-			else
-				return id;
-
-			this.jobs.notifyAll();
+		int id = this.jobs.add(j);
+		if (id < 0) {
+			this.displayMessage("Rejecting duplicate job " + j.getTaskId() + "--" + j);
+			return -1;
 		}
 
 		startWorkerIfIdle();
@@ -950,13 +926,32 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	}
 
 	/**
+	 * Accepts a job a peer sent to this node. A worker node in a group hands it to the group,
+	 * which places it on the least loaded of its nodes able to run it, so a job sent to a node
+	 * that is busy does not wait behind that node's running job while a sibling is idle. A relay
+	 * node, which runs nothing, forwards it to its group's queue rather than queueing it itself,
+	 * which would let it bounce between relay nodes. A node with no group queues it.
+	 *
+	 * @param j  the job
+	 */
+	public void acceptJob(Job j) {
+		if (this.parent == null) {
+			addJob(j);
+		} else if (NodeLabelMatcher.isRelay(labels)) {
+			this.parent.addJob(j);
+		} else {
+			this.parent.routeJobFromHandler(j);
+		}
+	}
+
+	/**
 	 * Starts this node's worker thread when it exists, is idle, and this is not a
 	 * relay node. Shared by {@link #addJob(Job)} and {@link #requeueJobAtHead(Job)}
 	 * so a job that arrives on an idle worker — whether freshly queued or returned
 	 * after a failed relay — is executed rather than left for the next idle poll.
 	 */
 	private void startWorkerIfIdle() {
-		if (this.worker != null && !"relay".equals(labels.get("role"))) {
+		if (this.worker != null && !NodeLabelMatcher.isRelay(labels)) {
 			synchronized (this.worker) {
 				if (!this.working && !this.worker.isAlive()) this.worker.start();
 			}
@@ -973,10 +968,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 */
 	private void requeueJobAtHead(Job j) {
 		if (j == null) return;
-		synchronized (this.jobs) {
-			this.jobs.add(0, j);
-			this.jobs.notifyAll();
-		}
+		this.jobs.addFirst(j);
 		startWorkerIfIdle();
 	}
 
@@ -996,8 +988,34 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 */
 	boolean relayJobToPeer(Connection c) {
 		Job j = this.nextJob();
-		if (j == null) return false;
+		return j != null && sendToPeer(j, c);
+	}
 
+	/**
+	 * Sends the earliest queued job that a connected worker can start now to such a worker, as
+	 * {@link RelayDispatch} chooses; this is how a relay Node moves its queue. A job no worker
+	 * can start now stays queued in its place.
+	 *
+	 * @return {@code true} if a job was handed to a peer
+	 */
+	boolean dispatchQueued() {
+		if (this.parent == null) return false;
+
+		RelayDispatch dispatch = new RelayDispatch(this.parent.getHandOffs());
+		List<Connection> peers = Arrays.asList(getPeers());
+		RelayDispatch.Offer offer = this.jobs.takeOffer(dispatch, peers);
+		return offer != null && sendToPeer(prepareJob(offer.job()), offer.peer());
+	}
+
+	/**
+	 * Sends {@code j}, already taken from the queue, to {@code c}, returning it to the head of
+	 * the queue if the send fails; see {@link #relayJobToPeer(Connection)}.
+	 *
+	 * @param j  the job
+	 * @param c  the peer connection
+	 * @return {@code true} if the peer accepted the job
+	 */
+	private boolean sendToPeer(Job j, Connection c) {
 		String id = j.getTaskId();
 		String label = id != null ? id : j.getClass().getSimpleName();
 		this.displayMessage("Relaying job " + label + " to peer " + c);
@@ -1031,14 +1049,10 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * arrives while the worker is idle unexecuted for up to the full interval.
 	 */
 	private void awaitJob() {
-		synchronized (this.jobs) {
-			if (!this.jobs.isEmpty()) return;
-
-			try {
-				this.jobs.wait(IDLE_POLL_MILLIS);
-			} catch (InterruptedException ie) {
-				warn("Node " + this.id + ": " + ie);
-			}
+		try {
+			this.jobs.await(IDLE_POLL_MILLIS);
+		} catch (InterruptedException ie) {
+			warn("Node " + this.id + ": " + ie);
 		}
 	}
 
@@ -1051,15 +1065,8 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return  The number of failed jobs stored by this node. -1 if this node
 	 *          does not store failed jobs.
 	 */
-	protected synchronized int addFailedJob(String jobData) {
-		if (this.failedJobs == null) {
-			return -1;
-		} else {
-			this.failedJobs.add(jobData);
-			int s = this.failedJobs.size();
-			if (s > this.maxFailedJobs) this.failedJobs.remove(s - 1);
-			return this.failedJobs.size();
-		}
+	protected int addFailedJob(String jobData) {
+		return this.jobs.addFailed(jobData);
 	}
 	
 	/**
@@ -1072,19 +1079,8 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 *          and returned by this method.
 	 */
 	public Job nextJob() {
-		synchronized (this.jobs) {
-			if (this.jobs.size() > 0)
-				return prepareJob(this.jobs.remove(0));
-		}
-		
-		if (this.failedJobs == null) return null;
-		
-		synchronized (this.failedJobs) {
-			if (this.failedJobs.size() > 0)
-				return prepareJob(Server.instantiateJobClass((String) this.failedJobs.remove(0)));
-		}
-		
-		return null;
+		Job j = this.jobs.take();
+		return j == null ? null : prepareJob(j);
 	}
 
 	/**
@@ -1117,13 +1113,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @return {@code true} if such a job is in this node's queue
 	 */
 	public boolean hasJob(String taskId) {
-		if (taskId == null) return false;
-		synchronized (this.jobs) {
-			for (Job j : this.jobs) {
-				if (taskId.equals(j.getTaskId())) return true;
-			}
-		}
-		return false;
+		return this.jobs.contains(taskId);
 	}
 
 	/**
@@ -1133,17 +1123,24 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @param ids  receives the task ids; a job without one is skipped
 	 */
 	public void appendHeldTaskIds(Set<String> ids) {
-		synchronized (this.jobs) {
-			for (Job j : this.jobs) {
-				if (j.getTaskId() != null) ids.add(j.getTaskId());
-			}
-		}
+		this.jobs.appendTaskIds(ids);
 		Job running = this.currentJob;
 		if (running != null && running.getTaskId() != null) ids.add(running.getTaskId());
 	}
 
 	/**
-	 * Removes all queued jobs with the specified task ID from this node's queue
+	 * Removes every queued job with task id {@code taskId} from this node without telling its
+	 * peers; {@link #sendKill(String, int)} also sends the kill on.
+	 *
+	 * @param taskId  the task id
+	 * @return  whether any job was removed
+	 */
+	public boolean withdraw(String taskId) {
+		return this.jobs.removeTask(taskId);
+	}
+
+	/**
+	 * {@linkplain #withdraw Withdraws} the specified task from this node's queue
 	 * and broadcasts a {@link Message#Kill} message to all peer connections,
 	 * propagating the kill signal through the network up to {@code relay} hops.
 	 *
@@ -1151,10 +1148,8 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * @param relay the number of additional hops to relay the kill signal
 	 */
 	public void sendKill(String task, int relay) {
-		synchronized (this.jobs) {
-			this.jobs.removeIf(o -> o.getTaskId().equals(task));
-		}
-		
+		withdraw(task);
+
 		Connection[] p = this.getPeers();
 		
 		try {
@@ -1181,57 +1176,12 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 *          will be selected randomly without weighting.
 	 */
 	public Connection getRandomPeer() {
-		if (this.peers == null || this.peers.size() <= 0) return null;
-		
-		Connection[] c = (Connection[]) this.peers.toArray(new Connection[0]);
-		int index = -1;
-		
-		double r = Math.random();
-		
-		if (this.weightPeers) {
-			double[] w = new double[c.length];
-			double sum = 0.0;
-			
-			for (int i = 0; i < c.length; i++) {
-				w[i] = Math.max(0, 1 - c[i].getActivityRating());
-				sum += w[i];
-			}
-			
-			double t = 0.0;
-			
-			for (int i = 0; i < w.length; i++) {
-				w[i] = w[i] / sum;
-				t += w[i];
-				
-				if (r < t) {
-					if (this.verbose || this.parent.verbose)
-						this.displayMessage("Selected " + i + " = " + c[i] +
-											" with weight " + w[i] + " (" +
-											r + ", " + t + ")");
-					
-					return c[i];
-				}
-			}
-			
-			index = (int) (r * c.length);
-			
-			if (this.verbose || this.parent.verbose)
-				this.displayMessage("Selected " + index + " = " + c[index] +
-									" with sum = " + sum + " (" + r + ")");
-		} else {
-			index = (int) (r * c.length);
-			
-			if (this.verbose || this.parent.verbose)
-				this.displayMessage("Randomly selected " + index + " = " +
-									c[index] + " (" + r + ")");
-		}
-		
-		if (index >= 0)
-			return c[index];
-		else
-			return null;
+		Connection c = this.peers.random(this.weightPeers);
+		if (c != null && (this.verbose || (this.parent != null && this.parent.verbose)))
+			this.displayMessage("Selected peer " + c);
+		return c;
 	}
-	
+
 	/**
 	 * Sets the time waited between attempts to work and/or connect by this node.
 	 * 
@@ -1427,7 +1377,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 		// activity — they never execute jobs, so the activity
 		// rating is meaningless and would cause sleep to grow
 		// unboundedly. Keep sleep at minSleep for fast relay.
-		if ("relay".equals(n.labels.get("role"))) {
+		if (NodeLabelMatcher.isRelay(n.labels)) {
 			n.setSleep((int) n.minSleep);
 		} else {
 			double a = n.getActivityRating();
@@ -1481,8 +1431,9 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 *       via the parent {@link NodeGroup}.</li>
 	 *   <li>Probabilistically relays a job — either to a randomly selected peer
 	 *       or to the parent {@link NodeGroup}, depending on {@link #parentalRelayP}
-	 *       and peer availability.  Relay nodes always relay when jobs are present;
-	 *       worker nodes relay only when the queue exceeds {@link #minJobs}.</li>
+	 *       and peer availability.  A relay node sends the earliest queued job a
+	 *       connected worker can start now ({@link #dispatchQueued()}); worker nodes
+	 *       relay only when the queue exceeds {@link #minJobs}.</li>
 	 * </ol>
 	 * The loop exits when {@link #stop()} has been called.
 	 */
@@ -1503,11 +1454,11 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			
 			long start = System.currentTimeMillis();
 			
-			double r = this.connect * (1.0 - ((double)this.peers.size()) / this.maxPeers);
+			double r = this.connect * (1.0 - ((double)this.peers.size()) / this.peers.max());
 
 			this.statusRenderer.recordConnectSample(r);
 
-			if (this.parent != null && this.peers.size() < this.maxPeers && Math.random() < r) {
+			if (this.parent != null && this.peers.size() < this.peers.max() && Math.random() < r) {
 				Connection c = this.parent.getConnection(this.id);
 				
 				if (c != null) this.connect(c);
@@ -1516,11 +1467,10 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			r = 0.0;
 
 			int js = this.jobs.size();
-			boolean isRelay = "relay".equals(labels.get("role"));
+			boolean isRelay = NodeLabelMatcher.isRelay(labels);
 
 			if (isRelay) {
-				// Relay nodes always relay when jobs are present
-				r = js > 0 ? 1.0 : 0.0;
+				if (js > 0) dispatchQueued();
 			} else {
 				if (js > this.minJobs)
 					r = this.relay;
@@ -1528,7 +1478,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 					r = this.relay * 2.0;
 
 				r *= ((double) js) / (this.maxJobs - 1.0);
-				r += this.peerRelayC * (((double) this.peers.size()) / this.maxPeers);
+				r += this.peerRelayC * (((double) this.peers.size()) / this.peers.max());
 			}
 
 			this.statusRenderer.recordRelaySample(r);
@@ -1538,8 +1488,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			// jobs than a single worker thread can immediately absorb (> 1).
 			// This prevents eager relay-back to the controller by idle workers
 			// that received a job before their worker thread had a chance to run.
-			boolean shouldRelay = isRelay ? js > 0
-					: (js > this.minJobs && (this.working || js > 1));
+			boolean shouldRelay = !isRelay && js > this.minJobs && (this.working || js > 1);
 			r: if (shouldRelay && Math.random() < r) {
 				Connection c;
 
@@ -1575,7 +1524,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	@Override
 	public String toString() {
 		return "Network Node " + this.id + " -- " +
-				this.peers.size() + "(" + this.maxPeers + ")" + " peers  " +
+				this.peers.size() + "(" + this.peers.max() + ")" + " peers  " +
 				this.jobs.size() + "(" + this.maxJobs + ")" + " jobs in queue";
 	}
 }

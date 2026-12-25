@@ -47,6 +47,8 @@ is a thin orchestration facade that:
 | `workstream_list` | read | List all workstreams with capabilities |
 | `workstream_get_status` | read | Job stats for a workstream |
 | `workstream_get_job` | read | Fetch a specific job by id |
+| `dispatch_view` | read | Where every accepted job that has not started is waiting: each worker's slots, held jobs and claim support, the controller's queue, and each pending job's custody, capacity and whether it will be offered again; a workspace-scoped token sees only its own workspace's jobs |
+| `workstream_withdraw_job` | write | Withdraw a job that has not started (`CANCELLED`, with the requester and `reason` recorded); refused once it has started; for the owner or a dispatch-capable orchestrator, never a coding agent |
 | `workstream_submit_task` | submit | Submit a coding task prompt |
 | `workstream_register` | write | Register a new workstream |
 | `workstream_update_config` | write | Update workstream settings |

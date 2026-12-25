@@ -154,7 +154,7 @@ public class ServerTest extends ServerTestBase {
 	@Test(timeout = 60000)
 	public void statusMessageEncodesJobTimeAndActivity() throws IOException {
 		Server server = passiveServer();
-		Message m = server.getStatusMessage();
+		Message m = server.getNodeGroup().getStatusMessage();
 		String data = m.getData();
 
 		Assert.assertTrue("expected jobtime field, got: " + data, data.startsWith("jobtime:"));

@@ -73,7 +73,13 @@ class NodeGroupMessageHandler implements ConsoleFeatures {
 	/**
 	 * Constructs a handler bound to the given {@link NodeGroup}.
 	 *
-	 * @param group  The owning group; must not be {@code null}.
+	 * <p>A handler with no group only applies {@link Message#ServerStatus} reports to the
+	 * sending {@link NodeProxy}; it records no relay hand-off acknowledgement, since there
+	 * is no group whose hand-offs could be acknowledged. Every other message type needs the
+	 * group.</p>
+	 *
+	 * @param group  The owning group; {@code null} only for a handler used to apply status
+	 *               reports to proxies.
 	 */
 	NodeGroupMessageHandler(NodeGroup group) {
 		this.group = group;
@@ -279,6 +285,7 @@ class NodeGroupMessageHandler implements ConsoleFeatures {
 		NodeStatusReport report = NodeStatusReport.parse(m.getData());
 		if (report != null) {
 			p.setStatus(report);
+			if (group != null) group.getHandOffs().acknowledge(p, report.heldJobs());
 		}
 
 		return h;

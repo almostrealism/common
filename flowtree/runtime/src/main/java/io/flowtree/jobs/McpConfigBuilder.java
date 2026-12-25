@@ -123,6 +123,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
         new LinkedHashSet<>(Arrays.asList(
             "controller_health",
             "agent_options",
+            "dispatch_view",
             "send_message",
             "await_message",
             "mailbox_peek",
@@ -213,8 +214,9 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * summary into shared channels: both are orchestration decisions, not
      * agent work.</p>
      *
-     * <p>{@code workstream_withdraw_queued_job} and {@code workstream_release_held_job}
-     * decide whether a job waiting in a branch's queue runs, which is the owner's or an
+     * <p>{@code workstream_withdraw_job} ends a job that has not started, and
+     * {@code workstream_withdraw_queued_job} and {@code workstream_release_held_job}
+     * decide whether a job waiting in a branch's queue runs. Each is the owner's or an
      * orchestrator's decision, never a coding agent's; ar-manager also refuses them to a
      * job token whose workstream is not dispatch-capable.</p>
      */
@@ -260,6 +262,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
             "workspace_secret_render_file",
             "channel_update",
             "job_syndicate",
+            "workstream_withdraw_job",
             "workstream_withdraw_queued_job",
             "workstream_release_held_job"
         ))

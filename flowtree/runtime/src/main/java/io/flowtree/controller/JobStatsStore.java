@@ -16,6 +16,7 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.job.StartVerdict;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.CodingAgentJobEvent;
@@ -77,6 +78,10 @@ public class JobStatsStore extends ControllerDatabase {
      * {@link #breakdownRecorder} is.
      */
     private JobOutcomeRecords outcomeRecords;
+
+    /** Decides whether a job not yet finished may start or be cancelled; {@code null} while closed. */
+    private JobStartDecisions startDecisions;
+
     /**
      * Trigger reasons registered before the job_timing row exists, applied
      * on the next {@link #recordJobStarted} call. The completion-listener
@@ -128,6 +133,7 @@ public class JobStatsStore extends ControllerDatabase {
         windowStatsAggregator = new WindowStatsAggregator(connection());
         breakdownRecorder = new JobBreakdownRecorder(connection());
         outcomeRecords = new JobOutcomeRecords(connection());
+        startDecisions = new JobStartDecisions(connection());
     }
 
     /**
@@ -141,6 +147,7 @@ public class JobStatsStore extends ControllerDatabase {
         windowStatsAggregator = null;
         breakdownRecorder = null;
         outcomeRecords = null;
+        startDecisions = null;
     }
 
     /**
@@ -178,9 +185,7 @@ public class JobStatsStore extends ControllerDatabase {
         if (!isOpen() || jobId == null || jobId.isEmpty()) return;
         if (submittedAt == null) return;
 
-        String pendingReason = pendingTriggerReasons.get(jobId);
-        String triggerReason = (pendingReason != null && !pendingReason.isEmpty())
-                ? pendingReason : "manual";
+        String triggerReason = stagedTriggerReason(jobId);
 
         String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?)) "
             + "AS vals(jid, wid, sts, sta, dsc, tr, sby, rl) ON job_timing.job_id = vals.jid "
@@ -245,8 +250,9 @@ public class JobStatsStore extends ControllerDatabase {
      * clearing it, since a {@code STARTED} status event carries no node of its
      * own. When no row exists yet (a controller restart, or a started event that
      * arrives with no prior submission record) a fresh {@code STARTED} row is
-     * inserted. A second {@code STARTED} for an already-started job is a no-op, so
-     * a re-reported start never moves {@code started_at}.</p>
+     * inserted. A second {@code STARTED} for an already-started job never moves
+     * {@code started_at} or its node; it only fills in a description the row lacks,
+     * as one a {@linkplain #claimStart start claim} inserted does.</p>
      *
      * <p>This remains the path that carries worker node identity for a job that
      * does post a {@code status=STARTED} event. It is no longer the only way a
@@ -272,11 +278,16 @@ public class JobStatsStore extends ControllerDatabase {
 
         // COALESCE preserves a node a prior heartbeat recorded: a STARTED status
         // event carries no node, so vals.nd is null unless a caller supplies one.
-        String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?)) "
+        String sql = "MERGE INTO job_timing USING (VALUES(CAST(? AS VARCHAR(255)), "
+            + "CAST(? AS VARCHAR(255)), CAST(? AS VARCHAR(32)), CAST(? AS TIMESTAMP), "
+            + "CAST(? AS VARCHAR(1000)), CAST(? AS VARCHAR(64)), CAST(? AS VARCHAR(255)))) "
             + "AS vals(jid, wid, sts, sta, dsc, tr, nd) ON job_timing.job_id = vals.jid "
-            + "WHEN MATCHED AND job_timing.status = 'SUBMITTED' THEN "
-            + "UPDATE SET status = vals.sts, started_at = vals.sta, "
-            + "node = COALESCE(vals.nd, job_timing.node) "
+            + "WHEN MATCHED AND (job_timing.status = 'SUBMITTED' OR job_timing.status = 'STARTED') THEN "
+            + "UPDATE SET started_at = CASE WHEN job_timing.status = 'SUBMITTED' "
+            + "THEN vals.sta ELSE job_timing.started_at END, "
+            + "node = CASE WHEN job_timing.status = 'SUBMITTED' "
+            + "THEN COALESCE(vals.nd, job_timing.node) ELSE job_timing.node END, "
+            + "status = vals.sts, description = COALESCE(job_timing.description, vals.dsc) "
             + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, "
             + "description, trigger_reason, node) "
             + "VALUES (vals.jid, vals.wid, vals.sts, vals.sta, vals.dsc, vals.tr, vals.nd)";
@@ -293,6 +304,18 @@ public class JobStatsStore extends ControllerDatabase {
         } catch (SQLException e) {
             warn("Failed to record job started: " + e.getMessage());
         }
+    }
+
+    /**
+     * Returns the trigger reason {@linkplain #setTriggerReason staged} for a job whose row did
+     * not exist yet, or {@code "manual"} when none is staged; the reason stays staged.
+     *
+     * @param jobId  the job identifier
+     * @return  the reason to record when the job's row is inserted
+     */
+    private String stagedTriggerReason(String jobId) {
+        String pending = pendingTriggerReasons.get(jobId);
+        return pending != null && !pending.isEmpty() ? pending : "manual";
     }
 
     /**
@@ -964,18 +987,52 @@ public class JobStatsStore extends ControllerDatabase {
      *         no row, or the store is unavailable
      */
     public synchronized boolean cancelIfInFlight(String jobId, Instant cancelledAt, String reason) {
-        if (!isOpen() || jobId == null || cancelledAt == null) return false;
-        String sql = "UPDATE job_timing SET status = 'CANCELLED', completed_at = ?, error_message = ? "
-            + "WHERE job_id = ? AND completed_at IS NULL AND status IN ('SUBMITTED', 'STARTED')";
-        try (PreparedStatement ps = connection().prepareStatement(sql)) {
-            ps.setTimestamp(1, Timestamp.from(cancelledAt));
-            ps.setString(2, truncate(reason, 2000));
-            ps.setString(3, jobId);
-            return ps.executeUpdate() > 0;
-        } catch (SQLException e) {
-            warn("Failed to cancel job: " + e.getMessage());
-            return false;
-        }
+        return startDecisions != null
+                && startDecisions.cancelIf(jobId, cancelledAt, reason, JobStartDecisions.IN_FLIGHT);
+    }
+
+    /**
+     * Atomically withdraws a job no worker has started: moves a {@code SUBMITTED}
+     * row with no completion timestamp to {@code CANCELLED}. Because
+     * {@link #claimStart} moves the same row to {@code STARTED} under the same
+     * lock, a withdrawal and a start claim for one job cannot both succeed.
+     *
+     * @param jobId         the job identifier
+     * @param withdrawnAt   the withdrawal instant, recorded as the completion time
+     * @param reason        why the job was withdrawn, recorded as its error message
+     * @return {@code true} when this call withdrew the job; {@code false} when it
+     *         had started, had already ended, has no row, or the store is
+     *         unavailable
+     */
+    public synchronized boolean withdrawIfPending(String jobId, Instant withdrawnAt, String reason) {
+        return startDecisions != null
+                && startDecisions.cancelIf(jobId, withdrawnAt, reason, JobStartDecisions.PENDING);
+    }
+
+    /**
+     * Grants the first worker's claim to start a job and refuses every other
+     * worker's: moves a {@code SUBMITTED} row to {@code STARTED}, recording the
+     * worker, in one conditional merge. A job with no row is granted once, by
+     * inserting it as {@code STARTED} in {@code workstreamId}; with no workstream
+     * named, such a claim is refused. A repeated claim by the worker already
+     * granted (whose answer was lost) is granted again. A job that started on
+     * another worker, ended or was {@linkplain #withdrawIfPending withdrawn} is
+     * refused. The decision lives in the database, so it holds across a
+     * controller restart.
+     *
+     * @param jobId         the job identifier
+     * @param workstreamId  the job's workstream, recorded when the job has no row
+     * @param worker        the claiming worker, recorded as the job's node
+     * @param claimedAt     the start time recorded for the job
+     * @return {@link StartVerdict#GRANTED} when this worker may start the
+     *         job, {@link StartVerdict#REFUSED} when it must not, and
+     *         {@link StartVerdict#RETRY} when the store cannot decide
+     */
+    public synchronized StartVerdict claimStart(String jobId, String workstreamId, String worker,
+                                                Instant claimedAt) {
+        if (startDecisions == null || jobId == null || claimedAt == null) return StartVerdict.RETRY;
+        return startDecisions.claimStart(jobId, workstreamId, worker, claimedAt,
+                stagedTriggerReason(jobId));
     }
 
     /**

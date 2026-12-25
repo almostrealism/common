@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.TransientGitException;
 import io.flowtree.job.Job;
+import io.flowtree.job.StartVerdict;
 import io.flowtree.node.AutomaticLabel;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.HostFingerprint;
@@ -29,9 +30,6 @@ import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1135,6 +1133,20 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
+     * Asks the controller this job reports to whether it may start on {@code worker}
+     * ({@link StartClaim}), so a job offered to more than one worker starts on exactly
+     * one of them. A job with no workstream URL has no controller and is granted the
+     * start without asking.
+     *
+     * @param worker a description of the worker about to start the job
+     * @return the controller's verdict
+     */
+    @Override
+    public StartVerdict claimStart(String worker) {
+        return new StartClaim(getWorkstreamUrl(), getTaskId(), worker).request();
+    }
+
+    /**
      * Sets the workstream URL for this job.
      *
      * <p>The URL follows the pattern
@@ -1345,18 +1357,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     protected void postJson(String url, String json) {
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(10000);
-            conn.setDoOutput(true);
-
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(json.getBytes(StandardCharsets.UTF_8));
-            }
-
-            int responseCode = conn.getResponseCode();
+            int responseCode = WorkspaceResolver.postToController(url, json);
             if (responseCode < 200 || responseCode >= 300) {
                 warn("Post to " + url + " returned " + responseCode);
             }

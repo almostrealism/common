@@ -180,9 +180,11 @@ Metal, and ends asking for the same work to continue on a Mac.
   returning `busy` and `labels` as null for every Node, on 2026-12-20 (pull request #1404) and
   again on 2026-12-22.
   - The likely cause is in the code. A Node's status starts as `NodeStatusReport.unknown()`.
-    Only the message `Server.getStatusMessage()` builds replaces it, and that message is sent
-    only from the periodic ping thread in `NodeProxy`. The thread gives up when no current
-    `Client` is set, which workers do not appear to set.
+    Only the status message (now built by `NodeGroup.getStatusMessage()`) replaces it, and
+    that message was sent only from the periodic ping thread in `NodeProxy`. The thread gives
+    up when no current `Client` is set, which workers do not appear to set. The group now
+    publishes its status itself (`NodeGroup.publishStatus()`), on a timer and whenever one of
+    its Nodes starts or finishes a job.
   - In the same month, jobs bound for macOS waited up to about four hours to start, with no
     reason recorded. `PendingJob` has no field for one.
 - **Missing:** a reliable fleet status and a reason recorded for every waiting job. The

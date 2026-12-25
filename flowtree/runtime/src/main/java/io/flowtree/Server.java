@@ -35,7 +35,6 @@ import io.flowtree.msg.NodeProxy;
 import io.flowtree.node.Client;
 import io.flowtree.node.Node;
 import io.flowtree.node.NodeGroup;
-import io.flowtree.node.NodeStatusReport;
 import io.flowtree.www.TomcatNode;
 import org.almostrealism.auth.Login;
 import org.almostrealism.color.RGB;
@@ -59,7 +58,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -1009,26 +1007,6 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 		return this.group.getPeerActivityRatio();
 	}
 	
-	/**
-	 * Constructs a {@link Message} of type {@link Message#ServerStatus} containing
-	 * the current average job time and activity rating of this server's node group,
-	 * and its {@link NodeStatusReport routing status}: labels, busy flag, free and
-	 * total execution slots, and the task ids of every job it holds.
-	 *
-	 * @return  A {@link Message} encoding the server status.
-	 * @throws IOException  If an IO error occurs while building the message.
-	 */
-	public Message getStatusMessage() throws IOException {
-		Set<String> held = new LinkedHashSet<>();
-		this.group.appendHeldTaskIds(held);
-		String stat = "jobtime:" + this.group.getAverageJobTime()
-				+ ";activity:" + this.group.getAverageActivityRating()
-				+ ";" + new NodeStatusReport(this.group.isWorking(), this.group.getLabels(),
-						this.group.getFreeSlotCount(), this.group.getNodes().length, held).encode();
-		Message m = new Message(Message.ServerStatus, -1);
-		m.setString(stat);
-		return m;
-	}
 
 	/**
 	 * Sets the maximum number of resources to retain in the in-memory cache.

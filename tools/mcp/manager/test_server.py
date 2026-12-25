@@ -1356,6 +1356,8 @@ class TestToolRegistration(unittest.TestCase):
             "workstream_release_held_job",
             "workstream_context",
             "throughput_window",
+            "dispatch_view",
+            "workstream_withdraw_job",
             "memory_store",
             "send_message",
             "await_message",

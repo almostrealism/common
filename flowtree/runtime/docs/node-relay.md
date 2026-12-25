@@ -91,7 +91,7 @@ This takes a few seconds after the initial server connection.
 Jobs enter the system through `Server.addTask(JobFactory)`. The
 factory is added to `NodeGroup.tasks`. On each iteration of the
 NodeGroup run loop, `addJobs(factory)` calls `factory.nextJob()` to
-produce a `Job` and hands it to `getLeastActiveNode().addJob(job)`.
+produce a `Job` and hands it to `getLeastLoadedNode().addJob(job)`.
 
 ### 2. Queuing
 
@@ -121,32 +121,56 @@ queue. Before executing, it checks `this.satisfies(job.getRequiredLabels())`:
 
 The activity thread (separate from the worker thread) runs
 continuously on every Node. On each iteration, after handling
-connection establishment, it evaluates whether to relay a job:
+connection establishment, it moves queued jobs to peers. A relay Node
+and a worker Node do this differently.
 
-```
-if (jobs.size() > minJobs && random < relayProbability) {
-    Connection peer = getRandomPeer();
-    if (peer != null) {
-        Job j = nextJob();
-        peer.sendJob(j);  // sends via Message.Job over the NodeProxy
-    }
-}
-```
+**A relay Node** (`role:relay`, the controller's) dispatches through
+`Node.dispatchQueued()`, which asks `RelayDispatch` for the next offer:
+the *earliest* queued job that some connected worker can start now —
+one whose latest `NodeStatusReport` has the job's required labels and
+a free slot that no earlier hand-off has already taken
+(`RelayHandOffs.freeSlotsOf`). That job is removed from the queue and
+sent to such a worker, chosen at random among equally able ones.
 
-The relay probability increases with queue depth. Peer selection is
-optionally weighted by activity rating (less active peers are
-preferred). The relayed job arrives at the remote `NodeGroup` via
-`recievedMessage()`, which calls `routeJob()`. `routeJob()` finds a
-matching worker Node via `findNodeForJob()` and routes directly to it;
-if no local Node matches, the job is placed on the relay Node.
+A hand-off takes a slot only until the worker's status accounts for it.
+Every status report that arrives is passed to `RelayHandOffs.acknowledge`;
+a job the worker has once listed as held is no longer counted against its
+free slots, so when it finishes and drops out of the next report its slot
+is free again at once rather than after `REPORT_SETTLE`.
+
+- A job no worker can start now keeps its place, and a later job some
+  free worker can run is not held behind it.
+- A worker that reports no free slot is never sent a job. A job pushed
+  to a busy worker would wait behind that worker's running job,
+  however long it runs, while other workers sat idle.
+- A peer that has never reported a status (a build that does not
+  report one) is offered a job only when no reporting peer has the
+  job's labels.
+- A job the relay has handed off before (it has a hand-off in
+  `RelayHandOffs`) is being offered again: it goes only to a worker
+  that claims each start (see [Start claims](#start-claims)).
+
+**A worker Node** relays a queued job to a peer only when it cannot
+start it soon: when its queue holds more than `minJobs` jobs and it is
+either running a job or holding more than one. The relay probability
+increases with queue depth, and peer selection is optionally weighted
+by activity rating.
+
+The relayed job arrives at the remote Node's `Connection`, which hands
+it to `Node.acceptJob()`. On a worker host that routes it through the
+group (`routeJobFromHandler`), and `findNodeForJob()` chooses, among
+the Nodes whose labels match, one with the least load — queued jobs
+plus the job it is running — so a job does not queue behind a running
+session while an idle Node with the same labels waits. If no local
+Node matches, the job is placed on the relay Node.
 
 **Critical:** the relay Node's queue is fed exclusively by local
 worker Nodes (via `parent.addJob()` from the worker thread when labels
 do not match). Jobs arriving from the network must never re-enter the
 relay Node's queue — see [Relay-to-Relay Circuits](#relay-to-relay-circuits).
 
-On the remote (agent) side, the worker Node picks up the job,
-checks labels, finds a match, and executes it.
+On the remote (agent) side, the worker Node picks up the job, checks
+labels, claims the start from the controller, and executes it.
 
 ### 5. Complete Flow Diagram
 
@@ -168,18 +192,20 @@ relay Node (worker thread not started)
   │
   ▼
 relay Node activity thread
-  jobs.size() > minJobs? YES
-  getRandomPeer() → Connection to agent Node
-  peer.sendJob(job) ─────────────────→ NodeGroup.recievedMessage()
-                                          routeJob(job)
-                                            findNodeForJob() → agent Node
+  dispatchQueued(): earliest job a
+  free, eligible worker can start
+  peer.sendJob(job) ─────────────────→ Connection → acceptJob(job)
+                                          routeJobFromHandler(job)
+                                            findNodeForJob() → least
+                                            loaded matching Node
                                           agentNode.addJob(job)
                                           │
                                           ▼
                                         agent Node worker thread
                                           nextJob() → job
                                           satisfies()? YES
-                                          job.run()
+  POST /api/jobs/{id}/claim  ←───────── claim the start
+  200 (first claim) ─────────────────→  job.run()
 ```
 
 ## The Controller's Relay Node
@@ -201,15 +227,14 @@ requirements. This means:
   rejects jobs back into the queue.
 - **Jobs accumulate in the queue** until the relay Node establishes
   peer connections with agent Nodes.
-- **The activity thread relays them** to peers using the standard
-  relay loop.
+- **The activity thread dispatches them** to free, eligible workers
+  through `dispatchQueued()` (see [Relay](#4-relay)).
 
 The relay Node's worker thread is never started (the `addJob()`
 method skips worker startup for Nodes with `role:relay`). This means
 there is no contention between the worker and the relay loop — jobs
 enter the queue and stay there until the activity thread sends them
-to a peer. This uses exactly the same relay infrastructure that any
-Node uses when its queue exceeds `minJobs`.
+to a peer.
 
 ### Where an accepted job sits: `JobCustody`
 
@@ -240,9 +265,82 @@ classification, not the job's age alone:
 Every escalation includes the custody and the controller's view of each
 connected worker: labels, busy state, slots, held jobs and report age.
 `GET /api/agents` shows the same per-worker fields (`connected`, `reportedAt`,
-`freeSlots`, `slots`, `heldJobs`). A worker sends its status report only
-every `NodeProxy.pingFreq` messages, so shortly after a reconnect a worker may
-not have reported yet; its capacity is then unknown.
+`freeSlots`, `slots`, `heldJobs`, `claimsStarts`). Each worker host's
+`NodeGroup` publishes its status to every connected server every
+`STATUS_INTERVAL_MILLIS` (30 seconds) and whenever one of its Nodes starts or
+finishes a job; shortly after a reconnect a worker may not have reported yet,
+and its capacity is then unknown.
+
+A held job is also escalated once a worker able to run it has reported a free
+slot, without the job starting, for `LostJobRecovery.FREE_WORKER_BOUND`
+(15 minutes), however young the job.
+
+### Start claims
+
+Just before a worker Node runs a job, it asks the job for permission to start
+(`Job.claimStart(worker)`). A job no dispatcher can offer twice grants itself
+the start; a job submitted through a controller (`GitManagedJob`) posts
+`POST /api/jobs/{jobId}/claim` to the controller found from its workstream URL
+(`StartClaim`). The generic `Job` carries no controller URL. The controller moves the job from `SUBMITTED` to `STARTED` in
+one conditional write (`JobStatsStore.claimStart`), so it grants the first
+claim and answers `409` to a claim by any other worker, and to a job that was
+withdrawn or has ended; the worker then drops its copy. The claim names the
+job's workstream, read from the same URL, so a job the controller has no record
+of is recorded as started in its own workstream. A repeated claim by the
+worker already granted — its first answer was lost, so it asked again — is
+granted again without moving the recorded start, so the job is not left
+`STARTED` with nothing running it. The worker names itself by its host identity
+(`HostFingerprint.node()`: host name and network address), process id and Node
+name, so neither two worker processes on one host nor two containers sharing a
+host name are taken for the same worker. A controller configured without a job
+store grants every claim: nothing offers a job twice without the store, since
+both restart recovery and the re-offer start from its record of pending jobs.
+A `404` comes from a controller that
+predates claims and is read as leave to start; any other failure keeps the job
+on the worker that dequeued it, which claims it again every 15 seconds. The job
+does not go back to the queue meanwhile: a queued job can be relayed, and a
+peer's claim for a job whose first answer was lost would be refused, leaving it
+`STARTED` with nothing running it. While a claim is being made or retried
+the worker counts as working: it reports no free slot for that Node and a load
+of at least one, so the group and the controller do not hand it another job to
+wait behind the claim. Because the decision is
+in the database, it holds across a controller restart.
+
+That single decision is what makes it safe to offer a job to a second worker. A
+worker that claims its starts says so in its status report (`claims:true`).
+
+### Offering a job again
+
+Each scan of `LostJobRecovery` (every minute) offers a pending job to the
+workers again when `JobCustody.isReofferable()` and its last offer is at least
+`LostJobRecovery.REOFFER_AFTER` (2 minutes) old:
+
+- it sits with a worker that is busy (or has not reported since the hand-off)
+  while another worker able to run it has a free slot; or
+- no queue holds it, for example after the worker holding it restarted.
+
+In both cases every worker that may hold a copy must claim its starts;
+otherwise the job is not offered again and is escalated instead. The re-offer
+hands the factory persisted when the job was accepted (`PendingJobRecovery`)
+back to the controller's group, unless the group still holds the job.
+
+A job accepted before a controller restart is re-dispatched at startup
+(`FlowTreeApiEndpoint.recoverPendingJobs`). If a worker still holds it from
+before the restart, the start claim admits only one of the two copies.
+
+### Withdrawing a job, and the dispatch view
+
+`POST /api/jobs/{jobId}/withdraw` (`{"reason", "requestedBy"}`) ends a job that
+has not started as `CANCELLED`, recording who asked and why, and releases
+anything waiting on it. Once the job has started the controller refuses with
+`409`. The ar-manager tool `workstream_withdraw_job` is the supported way to
+call it; it is refused to a coding agent's session and is available to the
+owner and to a dispatch-capable (orchestrator) workstream.
+
+`GET /api/dispatch` (ar-manager `dispatch_view`) lists each connected worker
+with its reported slots, held jobs and claim support, the jobs still queued on
+the controller, and, for each pending job, its custody, capacity, reason, last
+offer and whether it can be offered again.
 
 ## Label-Based Routing
 
@@ -433,16 +531,16 @@ server connection. If jobs appear stuck on the controller:
    or connection messages).
 3. Verify `nodes.peers.max` is at least 1 (default: 10).
 
-### Relay Depends on Queue Exceeding minJobs
+### Worker Relay Depends on Queue Exceeding minJobs
 
-The relay loop only fires when `jobs.size() > minJobs`. The
+This applies to worker Nodes; a relay Node dispatches every queued job
+through `dispatchQueued()`. The relay loop only fires when
+`jobs.size() > minJobs`. The
 `minJobs` threshold is computed as `(int)(maxJobs * minJobP)`. With
 the defaults (`maxJobs=4`, `minJobP=0.4`), `minJobs` is 1 — meaning
-a single job in the queue will **not** trigger relay.
-
-For a relay Node that must forward every job, set `nodes.mjp=0.0`
-so that `minJobs` is 0 and any job in the queue triggers relay. The
-`FlowTreeController` does this automatically.
+a single job in the queue will **not** trigger relay. A worker
+also relays only while it is running a job or holding more than one,
+so a job it can start next is not sent away.
 
 ### The Worker Thread and Activity Thread Are Independent
 

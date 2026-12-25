@@ -82,8 +82,7 @@ import java.util.List;
  *       notified of connect, disconnect, and message-arrival events from the
  *       dedicated reader thread.</li>
  *   <li><strong>Periodic ping</strong> — every {@link #pingFreq} messages the proxy
- *       launches a background thread that measures round-trip latency and forwards
- *       the local server's status to the peer.</li>
+ *       launches a background thread that measures round-trip latency.</li>
  *   <li><strong>Auto-reconnect</strong> — up to three reconnection attempts are made
  *       after stream corruption or EOF before the proxy gives up and fires a final
  *       disconnect event.</li>
@@ -1132,7 +1131,9 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 	 * back immediately with sender ID {@code -2}.</p>
 	 *
 	 * <p>Every {@link #pingFreq} messages a background thread is launched to perform
-	 * a multi-ping sequence and send the local server's status to the peer.</p>
+	 * a multi-ping sequence. The local server's status is not sent from here: the
+	 * server's {@link io.flowtree.node.NodeGroup#publishStatus() group publishes it}
+	 * on its own schedule, which does not depend on how many messages arrive.</p>
 	 *
 	 * @param m         The received message to dispatch.
 	 * @param reciever  The receiver node ID encoded in the message header.
@@ -1202,25 +1203,6 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 					NodeProxy.this.println("Starting routine ping...", true);
 					NodeProxy.this.pingStat = NodeProxy.this.ping(500, 5000, 20);
 					NodeProxy.this.println("Finished routine ping.", true);
-					
-					t: try {
-						Client c = Client.getCurrentClient();
-						if (c == null) break t;
-						Server s = c.getServer();
-						if (s == null) break t;
-						
-						NodeProxy.this.println("Sending status...", true);
-						
-						Message m = s.getStatusMessage();
-						NodeProxy.this.writeObject(m, -1);
-						
-						NodeProxy.this.println("Finished sending status.", true);
-					} catch (IOException e) {
-						NodeProxy.this.warn("NodeProxy (" + NodeProxy.this +
-											"): IO error sending status (" +
-											e.getMessage() + ")", e);
-					}
-					
 					NodeProxy.this.lastPing = 1;
 					NodeProxy.this.pingThread = null;
 				}
