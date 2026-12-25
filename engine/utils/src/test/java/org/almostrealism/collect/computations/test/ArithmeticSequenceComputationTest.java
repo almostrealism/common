@@ -24,9 +24,13 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.ArithmeticSequenceComputation;
 import org.almostrealism.collect.computations.TraversableExpressionComputation;
 import org.almostrealism.hardware.DestinationEvaluable;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.Set;
 
 /**
  * Tests for {@link ArithmeticSequenceComputation} covering value correctness,
@@ -36,7 +40,7 @@ import org.junit.Test;
  *
  * @author Michael Murray
  */
-public class ArithmeticSequenceComputationTest extends TestSuiteBase {
+public class ArithmeticSequenceComputationTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	// -----------------------------------------------------------------------
 	// Value correctness — evaluated via the kernel pipeline
@@ -477,23 +481,55 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A destination for a count of sequences holds that many sequences of the sequence's shape,
-	 * and the evaluable refuses a destination whose length differs from one sequence.
+	 * The host evaluable sizes a destination exactly as the computation itself does, for a
+	 * fixed and for a dynamic count, so the two evaluables of one sequence cannot disagree on
+	 * a destination; and it refuses a destination whose length differs from one sequence.
 	 */
 	@Test(timeout = 30000)
-	public void createsBatchDestinationsAndRejectsMismatchedOnes() {
-		Evaluable<PackedCollection> sequence = new ArithmeticSequenceComputation(shape(6), true, 3.0, 2.0).get();
-		PackedCollection batch = (PackedCollection) sequence.createDestination(4);
-		PackedCollection shorter = new PackedCollection(5);
+	public void sizesDestinationsAsTheComputationDoes() {
+		for (boolean fixedCount : new boolean[] { true, false }) {
+			ArithmeticSequenceComputation computation =
+					new ArithmeticSequenceComputation(shape(6), fixedCount, 3.0, 2.0);
+			Evaluable<PackedCollection> sequence = computation.get();
 
-		try {
-			Assert.assertTrue(batch.getShape().toString(), shape(4, 6).equalsIgnoreAxis(batch.getShape()));
-			Assert.assertFalse(sequence.acceptsDestination(batch));
-			Assert.assertFalse(sequence.acceptsDestination(shorter));
-			Assert.assertFalse(sequence.acceptsDestination(null));
-		} finally {
-			batch.destroy();
-			shorter.destroy();
+			for (int len : new int[] { 6, 24 }) {
+				try (PackedCollection expected = computation.createDestination(len);
+					 PackedCollection actual = (PackedCollection) sequence.createDestination(len)) {
+					Assert.assertEquals("fixedCount=" + fixedCount + ", len=" + len,
+							expected.getShape(), actual.getShape());
+				}
+			}
+
+			try (PackedCollection own = (PackedCollection) sequence.createDestinationFor();
+				 PackedCollection batch = computation.createDestination(24);
+				 PackedCollection shorter = new PackedCollection(5)) {
+				Assert.assertEquals(computation.getShape(), own.getShape());
+				Assert.assertTrue(sequence.acceptsDestination(own));
+				Assert.assertEquals(!fixedCount, batch.getMemLength() != 6);
+				Assert.assertEquals(fixedCount, sequence.acceptsDestination(batch));
+				Assert.assertFalse(sequence.acceptsDestination(shorter));
+				Assert.assertFalse(sequence.acceptsDestination(null));
+			}
+		}
+	}
+
+	/**
+	 * When the destination is too short for the sequence, evaluating into it fails, and the
+	 * collection the values were generated in is still released rather than left to nobody.
+	 */
+	@Test(timeout = 30000)
+	public void releasesTheGeneratedValuesWhenTheCopyFails() {
+		Evaluable<PackedCollection> sequence = new ArithmeticSequenceComputation(shape(6), true, 3.0, 2.0).get();
+
+		try (PackedCollection shorter = new PackedCollection(5)) {
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+
+			try {
+				sequence.into(shorter).evaluate();
+				Assert.fail("A destination shorter than the sequence must be refused");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertEquals(0, allocatedSince(baseline));
+			}
 		}
 	}
 }
