@@ -589,6 +589,22 @@ public class SettledCiHandlerTest extends TestSuiteBase {
     }
 
     /**
+     * A pass that names its workstream but no branch is for the workstream's
+     * default branch, so that branch's test run is started when it is withheld.
+     */
+    @Test(timeout = 10000)
+    public void aWithheldReviewWithoutABranchIsForTheDefaultBranch() {
+        RecordingGitHub github = new RecordingGitHub();
+        Workstream ws = workstream("deployment:test");
+        ws.setDefaultBranch(BRANCH);
+
+        assertEquals("STARTED", handler(null, github, null).onReviewWithheld(
+                "{\"targetBranch\":\"\"" + SETTLES + "}", ws,
+                new RemediationBudgetGuard.Skip("already ran", true)));
+        assertEquals(List.of("almostrealism/common@" + BRANCH), github.deployed);
+    }
+
+    /**
      * A delayed submission for an older commit arrives after a newer one was
      * pushed. Its review settled, but the newer head's gates and review have not
      * run, so no repository's test run is started and the outcome says the

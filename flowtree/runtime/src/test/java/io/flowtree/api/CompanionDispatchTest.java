@@ -470,8 +470,7 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
 
     /** A dispatcher over {@code registry} whose pull-request lookup always answers {@code prs}. */
     private static CompanionDispatch dispatch(NotifierRegistry registry, List<PullRequest> prs) {
-        return new CompanionDispatch(registry, handler(registry, prs),
-                msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg));
+        return new CompanionDispatch(registry, handler(registry, prs));
     }
 
     /** A registration handler over {@code registry} whose pull-request lookup always answers {@code prs}. */

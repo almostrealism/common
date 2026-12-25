@@ -234,19 +234,19 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         };
         Function<RemediationTarget, String> message = target -> {
             Workstream ws = notifiers.workstreamFor(target.workstreamId());
-            return escalation.compose(ws == null ? null : target.repository(ws),
+            return escalation.compose(ws == null ? null : ws.repositoryNamed(target.repoUrl()),
                     ws == null ? null : ws.getDefaultBranch(),
                     ws == null ? null : ws.companions(target.repoUrl()), budget);
         };
         Function<RemediationTarget, PullRequestEscalation> pullRequest = target -> {
             Workstream ws = notifiers.workstreamFor(target.workstreamId());
             return ws == null ? PullRequestEscalation.NONE
-                    : escalation.pullRequest(target.repository(ws), ws.getDefaultBranch(),
+                    : escalation.pullRequest(ws.repositoryNamed(target.repoUrl()), ws.getDefaultBranch(),
                             ws.companions(target.repoUrl()));
         };
         ChangedFiles<RemediationTarget> changedFiles = (target, from, to) -> {
             Workstream ws = notifiers.workstreamFor(target.workstreamId());
-            return ws == null ? null : comparison.between(target.repository(ws), from, to);
+            return ws == null ? null : comparison.between(ws.repositoryNamed(target.repoUrl()), from, to);
         };
         return new RemediationBudgetGuard(store, budget, notifier, message, pullRequest, changedFiles);
     }

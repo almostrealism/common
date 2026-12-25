@@ -17,7 +17,6 @@
 package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.Response;
-import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.submission.SkippedSubmission;
@@ -48,7 +47,7 @@ import java.util.List;
  *       dependent-repository branch ({@link
  *       WorkstreamRegistrationHandler.Registration#matchedAsDependentRepo()})
  *       that declares its quality gates passed
- *       ({@link SettledCiHandler#declaresGatesPassed}), while the owner's primary repository may have an open pull request on
+ *       ({@link SettledCiHandler#declaresGatesPassed}), while the owner's primary repository has an open pull request on
  *       the branch, is skipped: that pull request's review loop covers both,
  *       and the response says so ({@code matchedAsDependentRepo}). When the
  *       owner's pull request cannot be looked up, nothing was decided: the
@@ -84,21 +83,16 @@ final class CompanionDispatch implements ConsoleFeatures {
     private final NotifierRegistry notifiers;
     /** The registration handler, which answers whether an owner has an open pull request. */
     private final WorkstreamRegistrationHandler registrations;
-    /** Builds the {@code 400} response for a refused submission. */
-    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Creates the dispatcher.
      *
      * @param notifiers     the workspace notifier registry
      * @param registrations the registration handler
-     * @param badRequest    builds the {@code 400} response for a refusal
      */
-    CompanionDispatch(NotifierRegistry notifiers, WorkstreamRegistrationHandler registrations,
-                      GitHubProxyHandler.ErrorResponder badRequest) {
+    CompanionDispatch(NotifierRegistry notifiers, WorkstreamRegistrationHandler registrations) {
         this.notifiers = notifiers;
         this.registrations = registrations;
-        this.badRequest = badRequest;
     }
 
     /**
@@ -124,7 +118,7 @@ final class CompanionDispatch implements ConsoleFeatures {
                     + String.join(", ", peers) + ", so its owner cannot be determined. No job was dispatched;"
                     + " archive the duplicate workstream(s) so that one owner remains.";
             log("Refusing submission: " + message);
-            return badRequest.respond(message);
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST, message);
         }
         if (!resolution.matchedAsDependentRepo()) return null;
 

@@ -131,30 +131,30 @@ final class JobTimingSchema {
 
     /**
      * ALTER TABLE statements to add new columns to existing databases, applied
-     * by {@link ControllerDatabase#addColumns}, which ignores the ones whose
-     * column already exists.
+     * by {@link ControllerDatabase#addColumns}. Each does nothing when its column
+     * already exists.
      */
     static final String[] MIGRATIONS = {
-        "ALTER TABLE job_timing ADD COLUMN subtype VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN session_error BOOLEAN",
-        "ALTER TABLE job_timing ADD COLUMN permission_denials INTEGER",
-        "ALTER TABLE job_timing ADD COLUMN target_branch VARCHAR(255)",
-        "ALTER TABLE job_timing ADD COLUMN commit_hash VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN pull_request_url VARCHAR(1000)",
-        "ALTER TABLE job_timing ADD COLUMN error_message VARCHAR(2000)",
-        "ALTER TABLE job_timing ADD COLUMN blocked_category VARCHAR(32)",
-        "ALTER TABLE job_timing ADD COLUMN blocked_detail VARCHAR(2000)",
-        "ALTER TABLE job_timing ADD COLUMN blocked_verified BOOLEAN",
-        "ALTER TABLE job_timing ADD COLUMN slack_message_ts VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN trigger_reason VARCHAR(64) DEFAULT 'manual'",
-        "ALTER TABLE job_timing ADD COLUMN heartbeat_at TIMESTAMP",
-        "ALTER TABLE job_timing ADD COLUMN phase VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN submitted_at TIMESTAMP",
-        "ALTER TABLE job_timing ADD COLUMN submitted_by VARCHAR(255)",
-        "ALTER TABLE job_timing ADD COLUMN required_labels VARCHAR(2000)",
-        "ALTER TABLE job_timing ADD COLUMN node VARCHAR(255)",
-        "ALTER TABLE job_timing ADD COLUMN rescue_ref VARCHAR(1000)",
-        "ALTER TABLE job_timing ADD COLUMN validation_refusal VARCHAR(8000)"
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS subtype VARCHAR(64)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS session_error BOOLEAN",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS permission_denials INTEGER",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS target_branch VARCHAR(255)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS commit_hash VARCHAR(64)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS pull_request_url VARCHAR(1000)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS error_message VARCHAR(2000)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS blocked_category VARCHAR(32)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS blocked_detail VARCHAR(2000)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS blocked_verified BOOLEAN",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS slack_message_ts VARCHAR(64)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS trigger_reason VARCHAR(64) DEFAULT 'manual'",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMP",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS phase VARCHAR(64)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMP",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS submitted_by VARCHAR(255)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS required_labels VARCHAR(2000)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS node VARCHAR(255)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS rescue_ref VARCHAR(1000)",
+        "ALTER TABLE job_timing ADD COLUMN IF NOT EXISTS validation_refusal VARCHAR(8000)"
     };
 
     /** DML statement that removes stale {@code STARTED} rows older than a given cutoff timestamp. */

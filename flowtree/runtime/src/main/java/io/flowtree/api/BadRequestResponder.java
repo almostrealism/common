@@ -47,10 +47,10 @@ public class BadRequestResponder implements GitHubProxyHandler.ErrorResponder {
     }
 
     /**
-     * Builds the same {@code {"ok":false,"error":"<message>"}} answer at another
-     * status, for a handler that ends a request with something other than a
+     * Builds the {@code {"ok":false,"error":"<message>"}} answer at any status,
+     * for a handler that also ends requests with something other than a
      * {@code 400} (a {@code 404}, or a {@code 503} when a dependency could not
-     * be reached), so every such answer is rendered here.
+     * be reached) and so renders all of its errors here.
      *
      * @param status  the HTTP status
      * @param message the human-readable reason the request was not served

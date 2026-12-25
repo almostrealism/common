@@ -75,4 +75,21 @@ public class SkippedSubmissionTest extends TestSuiteBase {
         assertEquals("q", json.get("queueId").asText());
         assertTrue(json.get("skipped").asBoolean());
     }
+
+    /**
+     * A single member is added by the same rule as a record: one the skip
+     * already has is kept, so no caller can turn a skip into something else.
+     *
+     * @throws IOException if the answer is not valid JSON
+     */
+    @Test(timeout = 10000)
+    public void aMemberTheSkipHasIsNotReplaced() throws IOException {
+        SkippedSubmission skip = new SkippedSubmission("covered").with("reason", "other")
+                .with("skipped", false).with("ok", List.of());
+        JsonNode json = MAPPER.readTree(skip.toJson());
+
+        assertEquals("covered", skip.reason());
+        assertTrue(json.get("skipped").asBoolean());
+        assertTrue(json.get("ok").asBoolean());
+    }
 }

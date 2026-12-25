@@ -16,6 +16,7 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.git.RepositoryUrl;
 import io.flowtree.workstream.Workstream;
 
 /**
@@ -31,23 +32,28 @@ import io.flowtree.workstream.Workstream;
  * which is keyed by both parts, and each is looked up, compared and reported on
  * in its own repository.</p>
  *
+ * <p>The repository is kept in its canonical form
+ * ({@link RepositoryUrl#getCanonicalUrl()}), so every spelling of its URL is one
+ * target and one record, whether or not the workstream lists the repository, and
+ * a workstream whose list is rewritten in another spelling keeps its records.
+ * {@link Workstream#repositoryNamed} gives the URL the workstream lists for it.</p>
+ *
  * @param workstreamId the workstream the pass runs on
- * @param repoUrl      the repository of the pull request, or {@code null} when it
- *                     is the workstream's own
+ * @param repoUrl      the canonical URL of the pull request's repository, or
+ *                     {@code null} when it is the workstream's own
  * @author Michael Murray
  */
 public record RemediationTarget(String workstreamId, String repoUrl) {
 
-    /** Creates a target, taking a blank repository to mean the workstream's own. */
+    /** Creates a target; a blank repository is the workstream's own, and any other is put in its canonical form. */
     public RemediationTarget {
-        if (repoUrl != null && repoUrl.isBlank()) repoUrl = null;
+        repoUrl = repoUrl == null || repoUrl.isBlank() ? null : new RepositoryUrl(repoUrl).getCanonicalUrl();
     }
 
     /**
      * Returns the pull request a submission for {@code repoUrl} on
-     * {@code workstream} works on. The repository is written as the workstream
-     * lists it ({@link Workstream#repositoryNamed}), so every form of its URL
-     * names one target. A workstream with no repository has one pull request.
+     * {@code workstream} works on. A workstream with no repository has one pull
+     * request.
      *
      * @param workstream the workstream the submission resolved to
      * @param repoUrl    the repository the submission names; {@code null} or blank
@@ -68,17 +74,6 @@ public record RemediationTarget(String workstreamId, String repoUrl) {
      */
     public boolean isUnknown() {
         return workstreamId == null || workstreamId.isEmpty();
-    }
-
-    /**
-     * Returns the repository the pull request is in, as the workstream names it
-     * ({@link Workstream#repositoryNamed}).
-     *
-     * @param workstream the workstream named by {@link #workstreamId()}
-     * @return the repository URL, or {@code null} when the workstream has none
-     */
-    public String repository(Workstream workstream) {
-        return workstream.repositoryNamed(repoUrl);
     }
 
     /** Returns the target as log messages name it: the workstream, and the repository when it is a companion's. */

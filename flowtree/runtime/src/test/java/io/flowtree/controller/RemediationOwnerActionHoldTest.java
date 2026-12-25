@@ -393,7 +393,7 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void ownerActionPingNamesTheCompanionRepository() {
-        String gadgets = "https://github.com/acme/gadgets.git";
+        String gadgets = "https://github.com/acme/gadgets";
         String companion = RemediationBudgetGuard.ownerActionMessage(new OwnerActionHold(
                 new RemediationTarget("ws", gadgets), "review", GATE, List.of(TEST_FILE), "c1"));
         String own = RemediationBudgetGuard.ownerActionMessage(

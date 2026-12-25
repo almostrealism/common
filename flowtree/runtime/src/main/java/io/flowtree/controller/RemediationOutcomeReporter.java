@@ -183,7 +183,7 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
         RemediationTarget target = pass.target();
         Workstream workstream = workstreams.apply(target.workstreamId());
         if (workstream == null) return;
-        String repoUrl = target.repository(workstream);
+        String repoUrl = workstream.repositoryNamed(target.repoUrl());
         String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         String branch = workstream.getDefaultBranch();
         if (ownerRepo == null || branch == null) return;

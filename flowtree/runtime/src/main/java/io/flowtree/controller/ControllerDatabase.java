@@ -93,20 +93,17 @@ public abstract class ControllerDatabase implements ConsoleFeatures {
     /**
      * Adds columns to an existing table, for a {@link #prepare()} that migrates a
      * database created before those columns were part of its {@code CREATE TABLE}.
-     * HSQLDB 2.x has no {@code IF NOT EXISTS} for {@code ADD COLUMN}, so each
-     * statement that fails, because the column is already there, is ignored.
+     * Each statement says {@code IF NOT EXISTS}, so it does nothing when the
+     * column is already there, and any failure is a real one: it leaves the
+     * database closed rather than open without a column its queries need.
      *
-     * @param alterStatements {@code ALTER TABLE ... ADD COLUMN ...} statements
-     * @throws SQLException when a statement cannot be created
+     * @param alterStatements {@code ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...} statements
+     * @throws SQLException when a column cannot be added
      */
     protected void addColumns(String... alterStatements) throws SQLException {
         try (Statement stmt = connection().createStatement()) {
             for (String statement : alterStatements) {
-                try {
-                    stmt.execute(statement);
-                } catch (SQLException alreadyPresent) {
-                    // The column already exists on a database created with it.
-                }
+                stmt.execute(statement);
             }
         }
     }

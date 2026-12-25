@@ -303,7 +303,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         if (!submitting.get()) throw new IllegalStateException("BranchQueue.admit outside BranchQueue.submit");
         if (!commits) {
             return JsonFieldExtractor.extractBoolean(body, QUEUE_ON_BRANCH) && releasing == null
-                    ? refusal("A shell-command job never commits, so it cannot collide on the branch and is not"
+                    ? BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                            "A shell-command job never commits, so it cannot collide on the branch and is not"
                             + " queued; submit it without " + QUEUE_ON_BRANCH) : null;
         }
         lock.lock();
@@ -316,11 +317,13 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         boolean concurrent = JsonFieldExtractor.extractBoolean(body, CONCURRENT_ON_BRANCH);
         String onAheadFailure = JsonFieldExtractor.extractString(body, ON_AHEAD_FAILURE);
         if (asked && concurrent) {
-            return refusal(QUEUE_ON_BRANCH + " runs the job after the branch's in-flight work and "
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    QUEUE_ON_BRANCH + " runs the job after the branch's in-flight work and "
                     + CONCURRENT_ON_BRANCH + " runs it beside that work; choose one");
         }
         if (onAheadFailure != null && !HOLD.equals(onAheadFailure) && !RUN_ANYWAY.equals(onAheadFailure)) {
-            return refusal(ON_AHEAD_FAILURE + " must be \"" + HOLD + "\" or \"" + RUN_ANYWAY + "\"");
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    ON_AHEAD_FAILURE + " must be \"" + HOLD + "\" or \"" + RUN_ANYWAY + "\"");
         }
         if (concurrent || branch == null || branch.isEmpty()) return null;
         String workstreamId = resolution.workstream().getWorkstreamId();
@@ -328,7 +331,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         JobStatsStore jobStore = jobs.get();
         if (queue == null || !queue.isOpen() || jobStore == null) {
             if (asked) {
-                return refusal(QUEUE_ON_BRANCH + " needs the controller's queue and job store, and"
+                return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                        QUEUE_ON_BRANCH + " needs the controller's queue and job store, and"
                         + " this controller has no data directory or no job store, so nothing can be queued");
             }
             return continuing.get() ? null : occupied(resolution, repoUrl, branch,
@@ -350,7 +354,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, ahead, queue.nextSeq(), false)
                 .withState(State.QUEUED, null, QueuedJob.CONTROLLER, Instant.now());
         if (!queue.save(entry)) {
-            return refusal("The controller could not record the queue entry, so the job was not accepted");
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    "The controller could not record the queue entry, so the job was not accepted");
         }
         log("Queued " + entry.queueId() + " on " + branch + " behind "
                 + (ahead != null ? "job " + ahead : waiting.size() + " queued entr" + (waiting.size() == 1 ? "y" : "ies")));
@@ -391,7 +396,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         long seq = waiting.isEmpty() ? queue.nextSeq() : waiting.get(0).seq() - 1;
         QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, inFlight.get(0).jobId(), seq, true);
         if (!queue.save(entry)) {
-            return refusal("The controller could not record the queue entry, so the re-run was not accepted");
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    "The controller could not record the queue entry, so the re-run was not accepted");
         }
         log("Queued continuation " + entry.queueId() + " on " + branch + " at the head of the queue, behind job "
                 + entry.aheadJobId());
@@ -837,12 +843,6 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         }
         json.put("ok", true);
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json", json.toString());
-    }
-
-    /** A 400 response refusing a submission. */
-    private static Response refusal(String error) {
-        return NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
-                "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(error) + "\"}");
     }
 
     /**

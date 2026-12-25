@@ -78,7 +78,7 @@ public class PendingJobRecovery extends ControllerDatabase {
 
     /** Adds the submission column to a database created before it existed. */
     private static final String ADD_SUBMIT_BODY =
-        "ALTER TABLE recoverable_job ADD COLUMN submit_body LONGVARCHAR";
+        "ALTER TABLE recoverable_job ADD COLUMN IF NOT EXISTS submit_body LONGVARCHAR";
 
     /**
      * Job ids this instance has already dispatched: those {@link #persist

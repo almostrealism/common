@@ -37,7 +37,9 @@ import java.util.List;
  * neither is the queueing of a submission that asked to queue, which got what it
  * asked for. Members are given as values, never as rendered
  * JSON, so no caller escapes or concatenates its own. Instances are immutable;
- * each {@code with} method returns an extended copy.</p>
+ * each {@code with} method returns an extended copy, and none replaces a member
+ * the skip already has, so an answer never loses its {@code skipped} or its
+ * {@code reason}.</p>
  */
 public final class SkippedSubmission {
 
@@ -76,7 +78,7 @@ public final class SkippedSubmission {
      * @return the extended skip
      */
     public SkippedSubmission with(String name, boolean value) {
-        return new SkippedSubmission(json.deepCopy().put(name, value));
+        return withAll(JsonFieldExtractor.MAPPER.createObjectNode().put(name, value));
     }
 
     /**
@@ -87,7 +89,7 @@ public final class SkippedSubmission {
      * @return the extended skip
      */
     public SkippedSubmission with(String name, String value) {
-        return new SkippedSubmission(json.deepCopy().put(name, value));
+        return withAll(JsonFieldExtractor.MAPPER.createObjectNode().put(name, value));
     }
 
     /**
@@ -98,10 +100,10 @@ public final class SkippedSubmission {
      * @return the extended skip
      */
     public SkippedSubmission with(String name, List<String> values) {
-        ObjectNode extended = json.deepCopy();
-        ArrayNode array = extended.putArray(name);
+        ObjectNode member = JsonFieldExtractor.MAPPER.createObjectNode();
+        ArrayNode array = member.putArray(name);
         values.forEach(value -> array.add(value));
-        return new SkippedSubmission(extended);
+        return withAll(member);
     }
 
     /**

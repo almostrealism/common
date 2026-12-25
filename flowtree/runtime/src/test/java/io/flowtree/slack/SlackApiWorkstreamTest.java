@@ -16,7 +16,9 @@
 
 package io.flowtree.slack;
 
+import com.sun.net.httpserver.HttpServer;
 import fi.iki.elonen.NanoHTTPD;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamConfig;
 import org.almostrealism.util.TestSuiteBase;
@@ -26,11 +28,13 @@ import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 
 import io.flowtree.api.FlowTreeApiEndpoint;
 
@@ -736,7 +740,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
      * (a review), {@code targetBranch:B} and {@code repoUrl}=Common, against a
      * controller holding only the downstream workstream that lists Common as a
      * dependent, declines to queue the job while the primary repository's pull
-     * request may be open (here GitHub cannot be asked, which counts as open).
+     * request is open (GitHub is a loopback stub that lists it).
      * It returns {@code skipped:true}, {@code matchedAsDependentRepo:true} and
      * the downstream {@code workstreamId}, and creates no workstream — the
      * companion-PR job must not review or commit to the wrong checkout.
@@ -751,7 +755,17 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
                 "git@github.com:almostrealism/common.git"));
         notifier.registerWorkstream(wsRings);
 
-        FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
+        HttpServer github = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        github.createContext("/", exchange -> {
+            byte[] listing = "[{\"number\":5,\"state\":\"open\"}]".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, listing.length);
+            exchange.getResponseBody().write(listing);
+            exchange.close();
+        });
+        github.start();
+        FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier, null,
+                new GitHubProxyHandler(Map.of("almostrealism", "tok"),
+                        "http://127.0.0.1:" + github.getAddress().getPort()));
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
 
         try {
@@ -776,6 +790,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
                             "git@github.com:almostrealism/common.git"));
         } finally {
             endpoint.stop();
+            github.stop(0);
         }
     }
 

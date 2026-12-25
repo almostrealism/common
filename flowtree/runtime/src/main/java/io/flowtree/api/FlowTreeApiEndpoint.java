@@ -374,13 +374,23 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     public FlowTreeApiEndpoint(int port, SlackNotifier primaryNotifier,
             Map<String, SlackNotifier> notifiersByWorkspace) {
+        this(port, primaryNotifier, notifiersByWorkspace, new GitHubProxyHandler(new HashMap<>()));
+    }
+
+    /**
+     * Creates a new API endpoint, as the constructor above does, that reaches GitHub through {@code github}.
+     *
+     * @param github the handler of every GitHub operation; {@link #setGithubOrgTokens} replaces its tokens
+     */
+    public FlowTreeApiEndpoint(int port, SlackNotifier primaryNotifier,
+            Map<String, SlackNotifier> notifiersByWorkspace, GitHubProxyHandler github) {
         super(port);
         setTempFileManagerFactory(RequestSpool::new);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
         this.memory = new MemoryIntegration(notifiers);
         this.registrations = new RegistrationEndpoints(notifiers, () -> tracker, bodyReader);
         notifiers.addCompletionListener(memory);
-        this.githubProxyHandler = new GitHubProxyHandler(githubOrgTokens);
+        this.githubProxyHandler = github;
         this.settledCiHandler = new SettledCiHandler(notifiers::workstreamFor, githubProxyHandler, bodyReader);
         this.runnerQueryHandler = new RunnerQueryHandler(new RunnerMonitor(githubProxyHandler), badRequest);
         this.autoPrPublisher = new AutoPullRequestPublisher(githubProxyHandler);
@@ -1040,8 +1050,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         // One owner per branch (see method javadoc). Before the git-identity
         // check — a submission refused here needs no identity.
-        Response companionAnswer = new CompanionDispatch(notifiers,
-                workstreamRegistrationHandler(), badRequest)
+        Response companionAnswer = new CompanionDispatch(notifiers, workstreamRegistrationHandler())
                 .decide(body, !shellJob, resolution, workstream.branchFor(targetBranch), bodyRepoUrl);
         if (companionAnswer != null) return companionAnswer;
 

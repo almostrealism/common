@@ -57,7 +57,7 @@ public class RemediationTargetTest extends TestSuiteBase {
                 RemediationTarget.of(new Workstream("ws-2", "C2", "#none"), COMPANION));
 
         Assert.assertEquals("a blank repository is the workstream's own", own, new RemediationTarget("ws-1", " "));
-        Assert.assertEquals(PRIMARY, own.repository(workstream()));
+        Assert.assertEquals(PRIMARY, workstream().repositoryNamed(own.repoUrl()));
         Assert.assertEquals(List.of(COMPANION), workstream().companions(own.repoUrl()));
     }
 
@@ -72,22 +72,34 @@ public class RemediationTargetTest extends TestSuiteBase {
         Assert.assertEquals(target, RemediationTarget.of(workstream(), "git@github.com:acme/gadgets.git"));
 
         Assert.assertEquals("ws-1", target.workstreamId());
-        Assert.assertEquals(COMPANION, target.repository(workstream()));
+        Assert.assertEquals(COMPANION, workstream().repositoryNamed(target.repoUrl()));
         Assert.assertEquals(List.of(PRIMARY), workstream().companions(target.repoUrl()));
     }
 
     /**
      * A repository the workstream does not list is still a pull request of its
-     * own: it is named as it was given, without surrounding blanks, and every
-     * repository the workstream lists is its companion.
+     * own, one for every spelling of its URL, and every repository the
+     * workstream lists is its companion.
      */
     @Test(timeout = 10000)
-    public void anUnlistedRepositoryIsNamedAsItWasGiven() {
-        String other = "https://github.com/acme/sprockets.git";
-        RemediationTarget target = RemediationTarget.of(workstream(), "  " + other + " ");
+    public void anUnlistedRepositoryIsOneTargetForEverySpelling() {
+        String other = "https://github.com/acme/sprockets";
+        RemediationTarget target = RemediationTarget.of(workstream(), "  " + other + ".git ");
+        Assert.assertEquals(target, RemediationTarget.of(workstream(), "git@github.com:acme/sprockets.git"));
         Assert.assertEquals("ws-1", target.workstreamId());
         Assert.assertEquals(other, target.repoUrl());
-        Assert.assertEquals(other, target.repository(workstream()));
+        Assert.assertEquals(other, workstream().repositoryNamed(target.repoUrl()));
         Assert.assertEquals(List.of(PRIMARY, COMPANION), workstream().companions(target.repoUrl()));
+    }
+
+    /** Listing a dependent repository in another spelling keeps the target, and so its record. */
+    @Test(timeout = 10000)
+    public void relistingARepositoryInAnotherSpellingKeepsItsTarget() {
+        String ssh = "git@github.com:acme/gadgets.git";
+        RemediationTarget before = RemediationTarget.of(workstream(), COMPANION);
+        Workstream relisted = workstream();
+        relisted.setDependentRepos(List.of(ssh));
+        Assert.assertEquals(before, RemediationTarget.of(relisted, COMPANION));
+        Assert.assertEquals(ssh, relisted.repositoryNamed(before.repoUrl()));
     }
 }

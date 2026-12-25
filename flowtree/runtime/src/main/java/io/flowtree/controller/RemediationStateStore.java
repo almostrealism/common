@@ -82,15 +82,15 @@ public class RemediationStateStore extends ControllerDatabase {
 
     /** Columns added after the table was first deployed, for databases created without them. */
     private static final String[] ADDED_COLUMNS = {
-        "ALTER TABLE pr_remediation ADD COLUMN last_dispatched_commit VARCHAR(64)",
-        "ALTER TABLE pr_remediation ADD COLUMN last_review_state VARCHAR(16000)",
-        "ALTER TABLE pr_remediation_job ADD COLUMN trigger_commit VARCHAR(64)",
-        "ALTER TABLE pr_remediation ADD COLUMN last_pass_settled BOOLEAN DEFAULT FALSE NOT NULL",
-        "ALTER TABLE pr_remediation ADD COLUMN last_dispatch_id VARCHAR(64)",
-        "ALTER TABLE pr_remediation_job ADD COLUMN dispatch_id VARCHAR(64)",
-        "ALTER TABLE pr_remediation_job ADD COLUMN pass_label VARCHAR(" + RemediationPass.LABEL_LIMIT + ")",
-        "ALTER TABLE pr_remediation_job ADD COLUMN repo_url VARCHAR(1000) DEFAULT '' NOT NULL",
-        "ALTER TABLE pr_owner_action_hold ADD COLUMN repo_url VARCHAR(1000) DEFAULT '' NOT NULL"
+        "ALTER TABLE pr_remediation ADD COLUMN IF NOT EXISTS last_dispatched_commit VARCHAR(64)",
+        "ALTER TABLE pr_remediation ADD COLUMN IF NOT EXISTS last_review_state VARCHAR(16000)",
+        "ALTER TABLE pr_remediation_job ADD COLUMN IF NOT EXISTS trigger_commit VARCHAR(64)",
+        "ALTER TABLE pr_remediation ADD COLUMN IF NOT EXISTS last_pass_settled BOOLEAN DEFAULT FALSE NOT NULL",
+        "ALTER TABLE pr_remediation ADD COLUMN IF NOT EXISTS last_dispatch_id VARCHAR(64)",
+        "ALTER TABLE pr_remediation_job ADD COLUMN IF NOT EXISTS dispatch_id VARCHAR(64)",
+        "ALTER TABLE pr_remediation_job ADD COLUMN IF NOT EXISTS pass_label VARCHAR(" + RemediationPass.LABEL_LIMIT + ")",
+        "ALTER TABLE pr_remediation_job ADD COLUMN IF NOT EXISTS repo_url VARCHAR(1000) DEFAULT '' NOT NULL",
+        "ALTER TABLE pr_owner_action_hold ADD COLUMN IF NOT EXISTS repo_url VARCHAR(1000) DEFAULT '' NOT NULL"
     };
 
     /**
