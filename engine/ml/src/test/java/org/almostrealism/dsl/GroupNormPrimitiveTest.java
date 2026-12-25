@@ -111,6 +111,26 @@ public class GroupNormPrimitiveTest extends TestSuiteBase implements ModelTestFe
 	}
 
 	/**
+	 * {@code norm} accepts a parameter per feature or per channel, where a channel count must divide
+	 * the features and be a multiple of the groups, and rejects any other count and fewer than one group.
+	 */
+	@Test(timeout = 60000)
+	public void normAcceptsOnlyPerFeatureOrPerChannelParameters() {
+		TraversalPolicy shape = shape(1, 12);
+		PackedCollection perFeature = new PackedCollection(shape(12)).fill(1.0);
+		PackedCollection perChannel = new PackedCollection(shape(6)).fill(1.0);
+		Assert.assertEquals(12, norm(shape, 12, 3, perFeature, perChannel, EPSILON, false).getOutputShape().getTotalSize());
+		Assert.assertEquals(12, norm(shape, 12, 3, null, null, EPSILON, false).getOutputShape().getTotalSize());
+
+		Assert.assertThrows("a count that does not divide the features", IllegalArgumentException.class,
+				() -> norm(shape, 12, 3, new PackedCollection(shape(5)), null, EPSILON, false));
+		Assert.assertThrows("a channel count that is not a multiple of the groups", IllegalArgumentException.class,
+				() -> norm(shape, 12, 3, null, new PackedCollection(shape(4)), EPSILON, false));
+		Assert.assertThrows("zero groups", IllegalArgumentException.class,
+				() -> norm(shape, 12, 0, perFeature, null, EPSILON, false));
+	}
+
+	/**
 	 * The weights, the biases and the input receive the gradients that central finite differences
 	 * of {@code L = sum(output * G)} imply, for a fixed output gradient {@code G}.
 	 */
