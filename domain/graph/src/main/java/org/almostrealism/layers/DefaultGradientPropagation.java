@@ -350,8 +350,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights[index]));
 		ParameterUpdate<PackedCollection> update = updates[index];
 		return regions.isComplete() && !regions.isEmpty() &&
-				regions.getRegions().stream().allMatch(region ->
-						region.isReadOnly() || (update != null && !update.isAppliedTo(region)));
+				regions.getRegions().stream().allMatch(region -> ParameterUpdate.isFrozen(update, region));
 	}
 
 	/**

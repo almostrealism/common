@@ -18,6 +18,7 @@ package org.almostrealism.layers.test;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.DefaultGradientPropagation;
 import org.almostrealism.layers.ParameterUpdate;
@@ -55,6 +56,37 @@ public class ParameterUpdateTest extends TestSuiteBase {
 		PackedCollection other = PackedCollection.of(4.0);
 		Assert.assertFalse(ParameterUpdate.disabled().isAppliedTo(weights));
 		Assert.assertFalse(ParameterUpdate.disabled().excluding(List.of(other)).isAppliedTo(weights));
+	}
+
+	/**
+	 * {@link ParameterUpdate#isFrozen} freezes read-only memory whatever the update answers,
+	 * including an update that claims to be applied to everything, and freezes writable memory
+	 * only when the update is not applied to it; with no update only read-only memory is frozen.
+	 */
+	@Test(timeout = 30000)
+	public void readOnlyMemoryIsFrozenWhateverTheUpdate() {
+		PackedCollection writable = PackedCollection.of(1.0, 2.0);
+		PackedCollection readOnly = new PackedCollection(2) {
+			@Override
+			public boolean isReadOnly() { return true; }
+		};
+
+		ParameterUpdate<PackedCollection> everything = new ParameterUpdate<>() {
+			@Override
+			public Supplier<Runnable> apply(String name, Producer<PackedCollection> w,
+											Producer<PackedCollection> gradient) {
+				return new OperationList();
+			}
+
+			@Override
+			public boolean isAppliedTo(MemoryData data) { return true; }
+		};
+
+		Assert.assertTrue(ParameterUpdate.isFrozen(everything, readOnly));
+		Assert.assertFalse(ParameterUpdate.isFrozen(everything, writable));
+		Assert.assertTrue(ParameterUpdate.isFrozen(ParameterUpdate.disabled(), writable));
+		Assert.assertTrue(ParameterUpdate.isFrozen(null, readOnly));
+		Assert.assertFalse(ParameterUpdate.isFrozen(null, writable));
 	}
 
 	/** A layer whose update is disabled treats its weight as frozen, and so forms no gradient for it. */

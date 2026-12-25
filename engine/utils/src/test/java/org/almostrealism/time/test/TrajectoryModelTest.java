@@ -20,10 +20,13 @@ import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
 import io.almostrealism.lifecycle.Setup;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.RatePopulation;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.TrajectoryModel;
 import org.almostrealism.optimize.MeanSquaredError;
@@ -404,6 +407,53 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		}
 
 		p.destroy();
+	}
+
+	/**
+	 * A parameter whose collection is read-only, as a weight mapped from a checkpoint is, gets no
+	 * accumulator, no gradient and no update even when the installed update overrides
+	 * {@link ParameterUpdate#isAppliedTo} to claim every collection; the other parameters train.
+	 */
+	@Test(timeout = 300000)
+	public void readOnlyParameterIsFrozenWhateverTheUpdate() {
+		Population p = new Population(61, true);
+		PackedCollection readOnlyWeights = new PackedCollection(p.weights.getShape()) {
+			@Override
+			public boolean isReadOnly() { return true; }
+		};
+		a(cp(readOnlyWeights), cp(p.weights)).get().run();
+		RatePopulation mapped = new RatePopulation(readOnlyWeights, p.scaleProducer, p.gain, p.bias,
+				p.tau, DT, RMAX);
+
+		Harness h = new Harness(mapped, 5, 5, identityReadout(mapped), 1);
+		ParameterUpdate<PackedCollection> capture = h.capture();
+		List<String> applied = new ArrayList<>();
+		h.model.setParameterUpdate(new ParameterUpdate<>() {
+			@Override
+			public Supplier<Runnable> apply(String name, Producer<PackedCollection> weights,
+											Producer<PackedCollection> gradient) {
+				applied.add(name);
+				return capture.apply(name, weights, gradient);
+			}
+
+			@Override
+			public boolean isAppliedTo(MemoryData data) { return true; }
+		});
+		h.loss();
+		h.backward();
+
+		Assert.assertEquals(List.of("gain", "bias"), applied);
+		Assert.assertEquals(2, h.model.getAdjoint().getTargets().size());
+		Assert.assertTrue(h.model.getAdjoint().getTargets().get(0).refersTo(cp(p.gain)));
+		Assert.assertTrue(h.model.getAdjoint().getTargets().get(1).refersTo(cp(p.bias)));
+		Assert.assertEquals(2, h.model.getAdjoint().getAccumulators().size());
+		for (double v : h.captured.get("weights").toArray()) Assert.assertEquals(0.0, v, 0.0);
+		double norm = 0.0;
+		for (double v : h.captured.get("bias").toArray()) norm += Math.abs(v);
+		Assert.assertTrue("bias gradient is zero", norm > 0.0);
+
+		h.destroy();
+		Try.runAll(List.of(mapped::destroy, readOnlyWeights::destroy, p::destroy));
 	}
 
 	/**

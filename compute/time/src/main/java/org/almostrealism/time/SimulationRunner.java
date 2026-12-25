@@ -525,7 +525,7 @@ public class SimulationRunner extends TemporalRunner {
 				}
 
 				for (Recording recording : recordings) {
-					if (recording.isBeforeStep() && recording.isDue(index)) {
+					if (recording.isDueBeforeStep(index)) {
 						pending = recording.write(pending);
 					}
 				}
@@ -534,7 +534,7 @@ public class SimulationRunner extends TemporalRunner {
 				stepCount++;
 
 				for (Recording recording : recordings) {
-					if (!recording.isBeforeStep() && recording.isDue(stepCount)) {
+					if (recording.isDueAfterStep(stepCount)) {
 						pending = recording.write(pending);
 					}
 				}
@@ -782,21 +782,23 @@ public class SimulationRunner extends TemporalRunner {
 		public int getInterval() { return interval; }
 
 		/**
-		 * Returns whether a sample is due at the given step boundary. For an after-step recording
-		 * the argument is the number of steps run so far, including the step just completed; for
-		 * a {@link #isBeforeStep() before-step} recording it is the index of the step about to run.
+		 * Returns whether a sample is due immediately before the step with the given index, after
+		 * the boundary inputs due there. A recording created by
+		 * {@link SimulationRunner#record(Producer, int, int)} never samples before a step.
 		 *
-		 * @param boundary the step boundary
-		 * @return true when {@code boundary} is a multiple of the interval
+		 * @param index the index of the step about to run
+		 * @return false
 		 */
-		protected boolean isDue(long boundary) { return boundary % interval == 0; }
+		public boolean isDueBeforeStep(long index) { return false; }
 
 		/**
-		 * Returns whether this recording samples before the step rather than after it.
+		 * Returns whether a sample is due immediately after a step, when {@code stepCount} steps
+		 * have run including that one: whenever {@code stepCount} is a multiple of the interval.
 		 *
-		 * @return false for a recording created by {@link SimulationRunner#record(Producer, int, int)}
+		 * @param stepCount the number of steps run so far, including the step just completed
+		 * @return true when {@code stepCount} is a multiple of the interval
 		 */
-		public boolean isBeforeStep() { return false; }
+		public boolean isDueAfterStep(long stepCount) { return stepCount % interval == 0; }
 
 		/** Returns the maximum number of samples. */
 		public int getCapacity() { return capacity; }
@@ -902,9 +904,24 @@ public class SimulationRunner extends TemporalRunner {
 			super(selected, interval, capacity, profile);
 		}
 
-		/** Returns true: this recording samples before the step. */
+		/**
+		 * Returns whether a sample is due before the step with the given index: whenever the index
+		 * is a multiple of the interval, so step 0 is sampled and row 0 is the initial condition.
+		 *
+		 * @param index the index of the step about to run
+		 * @return true when {@code index} is a multiple of the interval
+		 */
 		@Override
-		public boolean isBeforeStep() { return true; }
+		public boolean isDueBeforeStep(long index) { return index % getInterval() == 0; }
+
+		/**
+		 * Returns false: this recording never samples after a step.
+		 *
+		 * @param stepCount the number of steps run so far
+		 * @return false
+		 */
+		@Override
+		public boolean isDueAfterStep(long stepCount) { return false; }
 
 		/**
 		 * Returns the number of multiples of the interval in {@code [from, from + steps)}, the

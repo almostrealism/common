@@ -316,7 +316,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		List<Producer<PackedCollection>> targets = new ArrayList<>();
 		updates.forEach((name, update) -> {
 			PackedCollection parameter = parameters.get(name);
-			if (!parameter.isReadOnly() && update.isAppliedTo(parameter)) {
+			if (!ParameterUpdate.isFrozen(update, parameter)) {
 				trainable.add(name);
 				targets.add(cp(parameter));
 			}

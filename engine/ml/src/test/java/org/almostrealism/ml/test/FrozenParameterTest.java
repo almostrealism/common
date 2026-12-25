@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -101,6 +102,34 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 
 		Assert.assertTrue("read-only memory is frozen", propagation.isFrozen(0));
 		Assert.assertFalse("writable memory with no update is not frozen", propagation.isFrozen(1));
+	}
+
+	/**
+	 * A weight in read-only memory stays frozen once an update is installed, even an update that
+	 * overrides {@link ParameterUpdate#isAppliedTo} to claim every region of memory, while the
+	 * writable weight beside it trains.
+	 */
+	@Test(timeout = 60000)
+	public void readOnlyWeightIsFrozenWhateverTheUpdate() {
+		Producer<PackedCollection> mapped = p(readOnly(gaussian(shape(HIDDEN))));
+		Producer<PackedCollection> writable = p(gaussian(shape(HIDDEN)));
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("mapped",
+				in -> c(in).multiply(mapped).add(writable), Stream.of(mapped, writable));
+
+		ParameterUpdate<PackedCollection> scaled = ParameterUpdate.scaled(LEARNING_RATE);
+		propagation.setParameterUpdate(new ParameterUpdate<>() {
+			@Override
+			public Supplier<Runnable> apply(String name, Producer<PackedCollection> weights,
+											Producer<PackedCollection> gradient) {
+				return scaled.apply(name, weights, gradient);
+			}
+
+			@Override
+			public boolean isAppliedTo(MemoryData data) { return true; }
+		});
+
+		Assert.assertTrue("read-only memory is frozen whatever the update", propagation.isFrozen(0));
+		Assert.assertFalse("writable memory is trained", propagation.isFrozen(1));
 	}
 
 	/**

@@ -78,6 +78,22 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	}
 
 	/**
+	 * Returns whether memory a weight provides is frozen under the given update: it is
+	 * {@link MemoryData#isReadOnly() read-only}, whatever the update answers, or the update is
+	 * not {@link #isAppliedTo(MemoryData) applied to} it. This is the one definition every trainer
+	 * uses to decide that no gradient is formed for a weight and no update is applied to it. It is
+	 * static so that no update can override the read-only guard.
+	 *
+	 * @param update the update installed on the weight, or {@code null} when none is installed,
+	 *               in which case only read-only memory is frozen
+	 * @param data   a region of memory the weight provides
+	 * @return whether the memory is frozen
+	 */
+	static boolean isFrozen(ParameterUpdate<?> update, MemoryData data) {
+		return data.isReadOnly() || (update != null && !update.isAppliedTo(data));
+	}
+
+	/**
 	 * Returns an update that applies this one to every weight except the frozen ones: data that
 	 * is, or is a view at any depth of, an element of {@code frozen}. Freezing data therefore
 	 * freezes every view of it, while freezing a view leaves the rest of the memory it views

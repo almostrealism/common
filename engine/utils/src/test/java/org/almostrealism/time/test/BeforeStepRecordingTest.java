@@ -70,8 +70,10 @@ public class BeforeStepRecordingTest extends TestSuiteBase {
 		SimulationRunner runner = new SimulationRunner(new Accumulator(x, d), DT);
 		SimulationRunner.Recording before = runner.recordBeforeStep(cp(x), 1, steps);
 		SimulationRunner.Recording after = runner.record(cp(x), 1, steps);
-		Assert.assertTrue(before.isBeforeStep());
-		Assert.assertFalse(after.isBeforeStep());
+		Assert.assertTrue(before.isDueBeforeStep(0));
+		Assert.assertFalse(before.isDueAfterStep(1));
+		Assert.assertFalse(after.isDueBeforeStep(0));
+		Assert.assertTrue(after.isDueAfterStep(1));
 
 		runner.run(steps);
 
