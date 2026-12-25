@@ -26,9 +26,14 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
 /**
@@ -474,6 +479,45 @@ public class ContentIndexTest extends TestSuiteBase {
 				after + 1, index.getGeneration());
 		Assert.assertEquals(first, index.fileFor("id-a"));
 		Assert.assertEquals(List.of(first, second), index.filesFor("id-a"));
+	}
+
+	/**
+	 * Readers of the generation that race each other after a resolved file is
+	 * deleted all see it advanced: none of them can find the new answer already
+	 * remembered by another reader and still report the generation from before
+	 * the deletion.
+	 */
+	@Test(timeout = 60000)
+	public void concurrentReadersAllSeeADeletionAdvanceTheGeneration() throws Exception {
+		for (int round = 0; round < 50; round++) {
+			ContentIndex index = new ContentIndex();
+			File first = newFile();
+			File second = newFile();
+			index.put("id-a", first);
+			index.put("id-a", second);
+			Assert.assertEquals(first, index.fileFor("id-a"));
+			long derived = index.getGeneration();
+
+			Assert.assertTrue(first.delete());
+			int readers = 8;
+			CyclicBarrier start = new CyclicBarrier(readers);
+			ExecutorService executor = Executors.newFixedThreadPool(readers);
+			try {
+				List<Future<Long>> seen = new ArrayList<>();
+				for (int i = 0; i < readers; i++) {
+					seen.add(executor.submit(() -> {
+						start.await();
+						return index.getGeneration();
+					}));
+				}
+
+				for (Future<Long> generation : seen) {
+					Assert.assertEquals(derived + 1, generation.get().longValue());
+				}
+			} finally {
+				executor.shutdownNow();
+			}
+		}
 	}
 
 	/**

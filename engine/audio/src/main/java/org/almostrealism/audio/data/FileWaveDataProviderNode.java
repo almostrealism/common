@@ -24,7 +24,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
-import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collection;
 import java.util.Collections;
@@ -39,8 +39,9 @@ import java.util.stream.Stream;
  * file system. For directories, it provides child nodes; for WAV files, it supplies
  * a {@link FileWaveDataProvider} for accessing the audio data.</p>
  *
- * <p>A walk of the tree never follows a symbolic link (see {@link #getChildren()}),
- * so it stays under the root it starts from and cannot loop.</p>
+ * <p>A walk of the tree follows symbolic links, so a library may gather files kept
+ * elsewhere, but it never enters a directory it is already inside of (see
+ * {@link #getChildren()}), so a link cycle cannot make it loop.</p>
  *
  * <h2>Usage</h2>
  * <pre>{@code
@@ -63,13 +64,27 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 	/** The underlying file or directory this node represents. */
 	private final File file;
 
+	/** The directory node whose children include this one, or null for the root of a walk. */
+	private final FileWaveDataProviderNode parent;
+
 	/**
 	 * Creates a FileWaveDataProviderNode for the given file or directory.
 	 *
 	 * @param f the file or directory to represent
 	 */
 	public FileWaveDataProviderNode(File f) {
+		this(f, null);
+	}
+
+	/**
+	 * Creates a node for an entry of the directory represented by {@code parent}.
+	 *
+	 * @param f      the file or directory to represent
+	 * @param parent the node of the directory listing {@code f}, or null for a root
+	 */
+	private FileWaveDataProviderNode(File f, FileWaveDataProviderNode parent) {
 		this.file = f;
+		this.parent = parent;
 	}
 
 	@Override
@@ -92,15 +107,16 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Entries that are symbolic links (or other entries that are neither a
-	 * plain file nor a plain directory, such as a junction) are left out, whether
-	 * they lead to a directory or a file and wherever they point. Following one
-	 * could take the walk outside the root, indexing files that are not in the
-	 * library, or back to a directory it is already in, looping until the stack
-	 * is exhausted. Whatever a link inside the root points to that is also inside
-	 * the root is reached through its own path. Nothing found is changed: an
-	 * entry is only examined. A directory that cannot be listed has no children,
-	 * and an entry whose attributes cannot be read is left out.</p>
+	 * <p>Symbolic links (and junctions) are followed, wherever they lead, so a
+	 * library may gather files kept elsewhere; whoever trusts a file the walk found
+	 * must check where it actually lies. A directory the walk is already inside of,
+	 * reached again through a link, is left out, so a link cycle of any length
+	 * cannot make the walk loop. An entry that is neither a file nor a directory
+	 * once links are followed (a named pipe, a device, a link whose target is gone)
+	 * is left out, as is an entry whose attributes cannot be read or whose name the
+	 * platform cannot express as a path, so one such entry does not end the walk of
+	 * the rest. A directory that cannot be listed has no children. Nothing found is
+	 * changed: an entry is only examined.</p>
 	 */
 	@Override
 	public Collection<FileWaveDataProviderNode> getChildren() {
@@ -110,26 +126,30 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 		if (entries == null) return Collections.emptyList();
 
 		return Stream.of(entries)
-				.map(FileWaveDataProviderNode::new)
-				.filter(FileWaveDataProviderNode::isPlainEntry)
+				.map(entry -> new FileWaveDataProviderNode(entry, this))
+				.filter(FileWaveDataProviderNode::isVisitable)
 				.collect(Collectors.toList());
 	}
 
 	/**
-	 * Returns whether the entry this node represents is itself a regular file or a
-	 * directory, rather than a symbolic link or another kind of entry, without
-	 * following it. A junction reports itself as both a directory and another kind
-	 * of entry, so being a directory is not enough to be visited. An entry whose
-	 * attributes cannot be read, or whose name the platform cannot express as a
-	 * path, is not visited, so one such entry does not end the walk of the rest.
+	 * Returns whether a walk of the tree may visit this node: the entry, with links
+	 * followed, is a regular file, or is a directory that is not the same directory
+	 * as this node's parent or any directory above it in the walk.
 	 *
 	 * @return {@code true} if a walk of the tree may visit this node
 	 */
-	private boolean isPlainEntry() {
+	private boolean isVisitable() {
 		try {
-			BasicFileAttributes attributes = Files.readAttributes(file.toPath(),
-					BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-			return !attributes.isSymbolicLink() && !attributes.isOther();
+			Path path = file.toPath();
+			BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
+			if (attributes.isRegularFile()) return true;
+			if (!attributes.isDirectory()) return false;
+
+			for (FileWaveDataProviderNode above = parent; above != null; above = above.parent) {
+				if (Files.isSameFile(path, above.file.toPath())) return false;
+			}
+
+			return true;
 		} catch (IOException | InvalidPathException e) {
 			return false;
 		}

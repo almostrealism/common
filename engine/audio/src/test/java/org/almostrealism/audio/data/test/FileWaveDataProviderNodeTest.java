@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * Verifies {@link FileWaveDataProviderNode#isSupported(String)}, the single
@@ -107,16 +108,17 @@ public class FileWaveDataProviderNodeTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A walk of a library root never leaves it through a symbolic link and never
-	 * loops on one: a link to a directory outside the root, a link to a file outside
-	 * it, a link back to the root and a link from a subdirectory to its parent are
-	 * all left alone. The walk finds exactly the audio files that lie under the root,
-	 * once each, and nothing it passes is deleted or changed.
+	 * A walk of a library root follows symbolic links but never loops on one: a link
+	 * to a directory outside the root and a link to a file outside it are followed,
+	 * while a link back to the root and a link from a subdirectory to its parent are
+	 * not entered again. The walk finds the audio files under the root once each,
+	 * the outside file once through each link that reaches it, and nothing it passes
+	 * is deleted or changed.
 	 *
 	 * @throws IOException if the fixtures or links cannot be created
 	 */
 	@Test(timeout = 60000)
-	public void walkDoesNotFollowSymbolicLinks() throws IOException {
+	public void walkFollowsSymbolicLinksWithoutLooping() throws IOException {
 		Path base = Files.createTempDirectory("symlink-walk");
 		Path root = Files.createDirectories(base.resolve("library"));
 		Path sub = Files.createDirectories(root.resolve("sub"));
@@ -138,9 +140,12 @@ public class FileWaveDataProviderNodeTest extends TestSuiteBase {
 				.map(FileWaveDataProvider::getKey)
 				.sorted().toList();
 
-		Assert.assertEquals(List.of(
+		String outsidePath = outside.resolve("outside.flac").toFile().getCanonicalPath();
+		List<String> expected = Stream.of(
 				root.resolve("in-root.wav").toFile().getCanonicalPath(),
-				sub.resolve("in-sub.wav").toFile().getCanonicalPath()), found);
+				sub.resolve("in-sub.wav").toFile().getCanonicalPath(),
+				outsidePath, outsidePath).sorted().toList();
+		Assert.assertEquals(expected, found);
 
 		Assert.assertArrayEquals("a file reached through a link is left unchanged",
 				outsideBytes, Files.readAllBytes(outside.resolve("outside.flac")));
@@ -148,6 +153,35 @@ public class FileWaveDataProviderNodeTest extends TestSuiteBase {
 				root.resolve("loop"), sub.resolve("up"))) {
 			Assert.assertTrue("link left in place: " + link, Files.isSymbolicLink(link));
 		}
+	}
+
+	/**
+	 * A cycle through two sibling directories that link to each other ends as soon
+	 * as the walk would enter a directory it is already inside of: each directory is
+	 * entered once through its own path and once through the other's link, and the
+	 * audio file in each is found exactly that many times.
+	 *
+	 * @throws IOException if the fixtures or links cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void walkStopsAtCycleThroughSiblingLinks() throws IOException {
+		Path root = Files.createTempDirectory("sibling-cycle-walk");
+		Path a = Files.createDirectories(root.resolve("a"));
+		Path b = Files.createDirectories(root.resolve("b"));
+		AudioFormatFixtures.copy(AudioFormatFixtures.STEREO_WAV, a, "in-a.wav");
+		AudioFormatFixtures.copy(AudioFormatFixtures.STEREO_WAV, b, "in-b.wav");
+		Files.createSymbolicLink(a.resolve("to-b"), b);
+		Files.createSymbolicLink(b.resolve("to-a"), a);
+
+		List<String> found = new FileWaveDataProviderNode(root.toFile()).children()
+				.map(FileWaveDataProviderNode::get)
+				.filter(Objects::nonNull)
+				.map(FileWaveDataProvider::getKey)
+				.sorted().toList();
+
+		String inA = a.resolve("in-a.wav").toFile().getCanonicalPath();
+		String inB = b.resolve("in-b.wav").toFile().getCanonicalPath();
+		Assert.assertEquals(Stream.of(inA, inA, inB, inB).sorted().toList(), found);
 	}
 
 	/**

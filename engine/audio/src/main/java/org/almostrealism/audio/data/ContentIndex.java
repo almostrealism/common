@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -68,7 +70,7 @@ public class ContentIndex implements ContentGroups {
 	private volatile Snapshot snapshot;
 
 	/** How many times what a lookup returns has changed. */
-	private volatile long generation;
+	private final AtomicLong generation = new AtomicLong();
 
 	/**
 	 * What {@link #fileFor} last returned for each identifier looked up since the
@@ -107,8 +109,8 @@ public class ContentIndex implements ContentGroups {
 		Snapshot current = snapshot;
 		if (current == null || !current.paths().containsKey(identifier)) return null;
 
-		File file = current.resolve(identifier);
-		if (remember(identifier, file)) advance();
+		File file = resolve(current.paths(), identifier);
+		remember(identifier, file, false);
 		return file;
 	}
 
@@ -194,7 +196,7 @@ public class ContentIndex implements ContentGroups {
 
 		return current.paths().entrySet().stream()
 				.filter(e -> e.getValue().size() > 1)
-				.map(e -> new ContentGroup(e.getKey(), existing(e.getValue())
+				.map(e -> new ContentGroup(e.getKey(), existing(current.paths(), e.getKey())
 						.sorted(Comparator.comparing(File::getPath))
 						.toList()))
 				.filter(group -> group.files().size() > 1)
@@ -207,7 +209,7 @@ public class ContentIndex implements ContentGroups {
 		Snapshot current = snapshot;
 		if (current == null || identifier == null) return List.of();
 
-		return existing(current.files(identifier)).toList();
+		return existing(current.paths(), identifier).toList();
 	}
 
 	/**
@@ -227,11 +229,12 @@ public class ContentIndex implements ContentGroups {
 	 * Advances the generation because what a lookup returns has changed. This is
 	 * the only place the generation moves. A change to the entries
 	 * ({@link #publish}) also forgets the remembered lookups; a change noticed on
-	 * disk ({@link #fileFor}, {@link #noticeResolutionChanges}) does not, because
-	 * the remembered lookups then already hold the new answers.
+	 * disk ({@link #remember}) does not, because the remembered lookups then
+	 * already hold the new answers. It takes no lock, so it can be called while
+	 * {@link #resolved} is being updated.
 	 */
-	private synchronized void advance() {
-		this.generation++;
+	private void advance() {
+		generation.incrementAndGet();
 	}
 
 	/**
@@ -242,19 +245,20 @@ public class ContentIndex implements ContentGroups {
 	 */
 	private void noticeResolutionChanges() {
 		Snapshot current = snapshot;
-		boolean changed = false;
+		boolean advanced = false;
 
 		for (String identifier : resolved.keySet()) {
-			changed |= remember(identifier, current == null ? null : current.resolve(identifier));
+			advanced = remember(identifier, current == null ? null : resolve(current.paths(), identifier), advanced);
 		}
-
-		if (changed) advance();
 	}
 
 	/**
-	 * Remembers what a lookup of the identifier returns now, and reports whether that
-	 * differs from what was remembered for it. The caller {@link #advance() advances}
-	 * the generation, once for however many identifiers it checked.
+	 * Remembers what a lookup of the identifier returns now and, when that differs
+	 * from what was remembered for it, {@link #advance() advances} the generation
+	 * unless the caller already has. The advance happens within the same update of
+	 * {@link #resolved}, so a reader that sees the new answer remembered also sees
+	 * the generation it moved to: a concurrent {@link #getGeneration()} can never
+	 * find the change already remembered and report the generation from before it.
 	 *
 	 * <p>Racing a {@link #publish} can leave an answer from the entries it replaced
 	 * remembered. That can only advance the generation once more than was needed,
@@ -262,25 +266,44 @@ public class ContentIndex implements ContentGroups {
 	 *
 	 * @param identifier the content identifier
 	 * @param file       what it resolves to, or {@code null} for nothing
-	 * @return whether a different answer was remembered before
+	 * @param advanced   whether the caller has already advanced the generation for
+	 *                   a change it noticed in the same check
+	 * @return whether the generation has been advanced, by this call or before it
 	 */
-	private boolean remember(String identifier, File file) {
+	private boolean remember(String identifier, File file, boolean advanced) {
 		File answer = file == null ? UNRESOLVED : file;
-		File previous = resolved.put(identifier, answer);
-		return previous != null && !previous.equals(answer);
-	}
-
-	/** Returns those of the given recorded paths that still exist, in the same order. */
-	private static Stream<File> existing(List<File> files) {
-		return files.stream().filter(File::isFile);
+		AtomicBoolean moved = new AtomicBoolean(advanced);
+		resolved.compute(identifier, (id, previous) -> {
+			if (previous != null && !previous.equals(answer) && !moved.getAndSet(true)) advance();
+			return answer;
+		});
+		return moved.get();
 	}
 
 	/**
-	 * Returns the first of the given recorded paths that still exists, or {@code null}
-	 * if none does. This is the one definition of what an identifier resolves to.
+	 * Returns those of the paths recorded for the identifier that still exist, in
+	 * the order lookups try them.
+	 *
+	 * @param paths      every path recorded for each identifier
+	 * @param identifier the content identifier
+	 * @return the recorded paths that still exist
 	 */
-	private static File firstExisting(List<File> files) {
-		return existing(files).findFirst().orElse(null);
+	private static Stream<File> existing(Map<String, List<File>> paths, String identifier) {
+		return paths.getOrDefault(identifier, List.of()).stream().filter(File::isFile);
+	}
+
+	/**
+	 * Returns what a lookup of the identifier returns: the first path recorded for
+	 * it that still exists, or {@code null} if none does. This is the one definition
+	 * of what an identifier resolves to, for a published index and for one under
+	 * construction alike.
+	 *
+	 * @param paths      every path recorded for each identifier
+	 * @param identifier the content identifier
+	 * @return the file, or {@code null}
+	 */
+	private static File resolve(Map<String, List<File>> paths, String identifier) {
+		return existing(paths, identifier).findFirst().orElse(null);
 	}
 
 	/**
@@ -331,7 +354,7 @@ public class ContentIndex implements ContentGroups {
 	 */
 	public long getGeneration() {
 		if (!resolved.isEmpty()) noticeResolutionChanges();
-		return generation;
+		return generation.get();
 	}
 
 	/**
@@ -354,17 +377,7 @@ public class ContentIndex implements ContentGroups {
 	 * @param canonical the canonical form of each recorded path that was recorded
 	 *                  in another form
 	 */
-	private record Snapshot(Map<String, List<File>> paths, Map<File, File> canonical) {
-		/** Returns every path recorded for the identifier, whether or not it still exists. */
-		private List<File> files(String identifier) {
-			return paths.getOrDefault(identifier, List.of());
-		}
-
-		/** Returns what a lookup of the identifier returns, or {@code null} for nothing. */
-		private File resolve(String identifier) {
-			return firstExisting(files(identifier));
-		}
-	}
+	private record Snapshot(Map<String, List<File>> paths, Map<File, File> canonical) { }
 
 	/**
 	 * An index under construction, which replaces the index it was obtained from
@@ -487,7 +500,7 @@ public class ContentIndex implements ContentGroups {
 		private boolean place(String identifier, File file) {
 			Predicate<File> same = sameFile(file, rememberCanonical(file));
 			boolean moved = detach(same, identifier);
-			boolean replaced = firstExisting(paths.getOrDefault(identifier, List.of())) == null;
+			boolean replaced = resolve(paths, identifier) == null;
 			if (replaced) {
 				promote(identifier, file, same);
 			} else {
@@ -532,7 +545,7 @@ public class ContentIndex implements ContentGroups {
 				if (!same.test(current)) continue;
 
 				changed = true;
-				if (firstExisting(files) == null) paths.remove(identifier);
+				if (resolve(paths, identifier) == null) paths.remove(identifier);
 			}
 
 			return changed;
