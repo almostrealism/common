@@ -4,8 +4,10 @@ Written by `studio/bioscience/scripts/connectome_csr.py` in almostrealism/common
 
 ## Contents
 
-- `connectome.safetensors`: `row_offsets` I32 [11], `presynaptic` I32 [17], `weights` I32 [17],
-  `signs` I32 [10]. Rows are postsynaptic neurons; `weights` holds sign(pre) * count.
+- `connectome-tensors.json`: `row_offsets` [11], `presynaptic` [17], `weights` [17],
+  `signs` [10]. Rows are postsynaptic neurons; `weights` holds sign(pre) * count.
+  They are in the text layout, as integer arrays, which `NeuronConnectome` reads
+  when there is no `connectome.safetensors`.
 - `neurons.tsv`: body_id, type, superclass, class, transmitter, side per neuron, in index order.
 - `connectome.json`: dataset, filters, sign rule and totals.
 - `spot-checks.json`: selected neurons recomputed from the source table by body id.
@@ -24,4 +26,4 @@ Written by `studio/bioscience/scripts/connectome_csr.py` in almostrealism/common
 
 ## Command
 
-    python connectome_csr.py --dataset larva --source studio/bioscience/src/test/resources/connectome/larva-source --output studio/bioscience/src/test/resources/connectome/larva-fixture
+    python connectome_csr.py --dataset larva --source studio/bioscience/src/test/resources/connectome/larva-source --output studio/bioscience/src/test/resources/connectome/larva-fixture --text

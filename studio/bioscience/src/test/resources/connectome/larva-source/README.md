@@ -15,4 +15,7 @@ The converted fixture `../larva-fixture` is its output:
 
     python connectome_csr.py --dataset larva \
         --source studio/bioscience/src/test/resources/connectome/larva-source \
-        --output studio/bioscience/src/test/resources/connectome/larva-fixture
+        --output studio/bioscience/src/test/resources/connectome/larva-fixture --text
+
+`--text` writes the tensors as `connectome-tensors.json`, the text layout `NeuronConnectome` reads
+when there is no `connectome.safetensors`, so the fixture is committed as text.

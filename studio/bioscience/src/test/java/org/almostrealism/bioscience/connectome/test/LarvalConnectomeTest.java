@@ -20,7 +20,10 @@ import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * The larval connectome path on the committed fixture under
@@ -78,6 +81,68 @@ public class LarvalConnectomeTest extends LarvalConnectomeChecks {
 	@Test(timeout = 300000)
 	public void spiking() throws IOException {
 		assertSpikingRun(larvaFixture(), SENSORY, 50, 500);
+	}
+
+	/**
+	 * The fixture holds its tensors in the text layout, and the connectome's checksum is the
+	 * digest of that file as the script recorded it in {@code SHA256SUMS}.
+	 */
+	@Test(timeout = 120000)
+	public void textLayoutChecksum() throws IOException {
+		File fixture = larvaFixture();
+		Assert.assertFalse(new File(fixture, NeuronConnectome.TENSORS_FILE).exists());
+		String recorded = Files.readAllLines(new File(fixture, "SHA256SUMS").toPath()).stream()
+				.filter(line -> line.endsWith("  " + NeuronConnectome.TEXT_TENSORS_FILE))
+				.map(line -> line.split(" ")[0]).findFirst().orElseThrow();
+		try (NeuronConnectome connectome = NeuronConnectome.load(fixture)) {
+			assertEquals(recorded, connectome.getChecksum());
+		}
+	}
+
+	/** A text layout whose tensor holds a value that is not an integer is refused. */
+	@Test(timeout = 120000)
+	public void textLayoutRefusesNonInteger() throws IOException {
+		Path directory = Files.createTempDirectory("larva-text");
+		try {
+			Files.copy(new File(larvaFixture(), NeuronConnectome.NEURONS_FILE).toPath(),
+					directory.resolve(NeuronConnectome.NEURONS_FILE));
+			String tensors = Files.readString(new File(larvaFixture(), NeuronConnectome.TEXT_TENSORS_FILE).toPath());
+			Files.writeString(directory.resolve(NeuronConnectome.TEXT_TENSORS_FILE),
+					tensors.replace("\"weights\": [1,", "\"weights\": [1.5,"));
+			try {
+				NeuronConnectome.load(directory.toFile()).destroy();
+				Assert.fail("a fractional weight was accepted");
+			} catch (IllegalArgumentException e) {
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains("weights"));
+			}
+		} finally {
+			for (String name : new String[] { NeuronConnectome.NEURONS_FILE, NeuronConnectome.TEXT_TENSORS_FILE }) {
+				Files.deleteIfExists(directory.resolve(name));
+			}
+			Files.delete(directory);
+		}
+	}
+
+	/**
+	 * Requiring a converted connectome asks for the tensors file the loader reads, so a directory
+	 * in the text layout is found, and a directory holding neither layout fails rather than skips.
+	 */
+	@Test(timeout = 120000)
+	public void requireConnectomeFollowsLoader() throws IOException {
+		File fixture = larvaFixture();
+		assertEquals(new File(fixture, NeuronConnectome.TEXT_TENSORS_FILE), NeuronConnectome.tensorsFile(fixture));
+		assertEquals(fixture.getAbsoluteFile(),
+				requireConnectome("AR_LARVA_FIXTURE_UNSET", fixture.getPath()).getAbsoluteFile());
+
+		Path empty = Files.createTempDirectory("larva-empty");
+		try {
+			requireConnectome("AR_LARVA_FIXTURE_UNSET", empty.toString());
+			Assert.fail("a directory holding neither tensors layout was accepted");
+		} catch (AssertionError e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(NeuronConnectome.TEXT_TENSORS_FILE));
+		} finally {
+			Files.delete(empty);
+		}
 	}
 
 	/** The dense rate population runs on the fixture with its sensory neurons driven. */

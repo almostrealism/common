@@ -12,6 +12,7 @@ Run from the repository root with:
     python3 -m unittest discover -s studio/bioscience/scripts -p "test_*.py"
 """
 
+import json
 import os
 import shutil
 import sys
@@ -168,7 +169,7 @@ class AnnotationsTest(unittest.TestCase):
 class ConversionTest(unittest.TestCase):
     """The conversion of the source fixture is the committed larva-fixture, and validates."""
 
-    DATA_FILES = (connectome_csr.TENSORS_OUTPUT, connectome_csr.NEURONS_OUTPUT,
+    DATA_FILES = (connectome_csr.TEXT_TENSORS_OUTPUT, connectome_csr.NEURONS_OUTPUT,
                   connectome_csr.METADATA_OUTPUT, connectome_csr.SPOT_CHECKS_OUTPUT)
 
     def committed_sums(self):
@@ -177,10 +178,29 @@ class ConversionTest(unittest.TestCase):
 
     def test_reproduces_committed_fixture(self):
         with tempfile.TemporaryDirectory() as output:
-            connectome_csr.main(["--dataset", "larva", "--source", SOURCE, "--output", output])
+            connectome_csr.main(["--dataset", "larva", "--source", SOURCE, "--output", output, "--text"])
             committed = self.committed_sums()
             for name in self.DATA_FILES:
                 self.assertEqual(committed[name], connectome_csr.male_cns.sha256(os.path.join(output, name)), name)
+
+    def test_text_layout_holds_the_safetensors_tensors(self):
+        with tempfile.TemporaryDirectory() as root:
+            text, binary = os.path.join(root, "text"), os.path.join(root, "binary")
+            connectome_csr.main(["--dataset", "larva", "--source", SOURCE, "--output", text, "--text"])
+            connectome_csr.main(["--dataset", "larva", "--source", SOURCE, "--output", binary])
+            self.assertFalse(os.path.exists(os.path.join(text, connectome_csr.TENSORS_OUTPUT)))
+            with open(os.path.join(text, connectome_csr.TEXT_TENSORS_OUTPUT)) as source:
+                written = json.load(source)
+            stored = connectome_csr.male_cns.read_safetensors(os.path.join(binary, connectome_csr.TENSORS_OUTPUT))
+        self.assertEqual(["row_offsets", "presynaptic", "weights", "signs"], list(written))
+        for name, values in written.items():
+            self.assertEqual(stored[name].tolist(), values, name)
+
+    def test_text_layout_refuses_a_value_it_cannot_hold_exactly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, connectome_csr.TEXT_TENSORS_OUTPUT)
+            with self.assertRaises(SystemExit):
+                connectome_csr.write_text_tensors(path, [("weights", [1, -connectome_csr.male_cns.FP32_EXACT_LIMIT])])
 
     def test_signs_and_annotations(self):
         dataset = connectome_csr.read_larva(SOURCE)

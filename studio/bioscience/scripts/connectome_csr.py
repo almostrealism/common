@@ -52,7 +52,10 @@ The output directory receives:
 
 - ``connectome.safetensors`` with ``row_offsets`` (I32, [N + 1]),
   ``presynaptic`` (I32, [E], the column of each entry), ``weights`` (I32, [E],
-  the signed synapse count of each entry) and ``signs`` (I32, [N]);
+  the signed synapse count of each entry) and ``signs`` (I32, [N]); with
+  ``--text``, ``connectome-tensors.json`` instead, a JSON object holding the
+  same four tensors as integer arrays, for a connectome small enough to commit
+  as text (``NeuronConnectome`` reads it when there is no safetensors file);
 - ``neurons.tsv``, a header line then ``body_id``, ``type``, ``superclass``,
   ``class``, ``transmitter`` and ``side`` per neuron in index order (empty when
   the dataset does not annotate it). The side is "L", "R" or "M": for MaleCNS
@@ -79,6 +82,7 @@ import larva  # noqa: E402
 import male_cns  # noqa: E402
 
 TENSORS_OUTPUT = "connectome.safetensors"
+TEXT_TENSORS_OUTPUT = "connectome-tensors.json"
 NEURONS_OUTPUT = "neurons.tsv"
 METADATA_OUTPUT = "connectome.json"
 SPOT_CHECKS_OUTPUT = "spot-checks.json"
@@ -419,8 +423,29 @@ def spot_checks(dataset, row_offsets, columns, values):
     return checks
 
 
-def write_readme(path, dataset, metadata, source_sums, command):
+def write_text_tensors(path, arrays):
+    """Writes tensors in the text layout: one JSON object of integer arrays.
+
+    Args:
+        path: the output file.
+        arrays: a list of ``(name, values)``, written in order; every value
+            must be an integer whose magnitude is below
+            ``male_cns.FP32_EXACT_LIMIT``, which the reader stages exactly.
+
+    Raises:
+        SystemExit: if a value is out of that range.
+    """
+    tensors = {name: [int(v) for v in values] for name, values in arrays}
+    if any(abs(v) >= male_cns.FP32_EXACT_LIMIT for values in tensors.values() for v in values):
+        raise SystemExit("a value is too large for the text layout")
+    with open(path, "w") as out:
+        json.dump(tensors, out)
+        out.write("\n")
+
+
+def write_readme(path, dataset, metadata, source_sums, command, text=False):
     """Writes the output README recording provenance, construction and totals."""
+    dtype = "" if text else " I32"
     lines = [
         "# %s connectome in compressed sparse rows" % dataset.name,
         "",
@@ -428,13 +453,17 @@ def write_readme(path, dataset, metadata, source_sums, command):
         "",
         "## Contents",
         "",
-        "- `%s`: `row_offsets` I32 [%d], `presynaptic` I32 [%d], `weights` I32 [%d],"
-        % (TENSORS_OUTPUT, metadata["neurons"] + 1, metadata["edges"], metadata["edges"]),
-        "  `signs` I32 [%d]. Rows are postsynaptic neurons; `weights` holds sign(pre) * count."
-        % metadata["neurons"],
+        "- `%s`: `row_offsets`%s [%d], `presynaptic`%s [%d], `weights`%s [%d],"
+        % (TEXT_TENSORS_OUTPUT if text else TENSORS_OUTPUT, dtype, metadata["neurons"] + 1,
+           dtype, metadata["edges"], dtype, metadata["edges"]),
+        "  `signs`%s [%d]. Rows are postsynaptic neurons; `weights` holds sign(pre) * count."
+        % (dtype, metadata["neurons"]),
         "- `%s`: %s per neuron, in index order." % (NEURONS_OUTPUT, ", ".join(NEURON_COLUMNS)),
         "- `%s`: dataset, filters, sign rule and totals." % METADATA_OUTPUT,
     ]
+    if text:
+        lines[-2:-2] = ["  They are in the text layout, as integer arrays, which `NeuronConnectome` reads",
+                        "  when there is no `%s`." % TENSORS_OUTPUT]
     if "shuffle" not in metadata:
         lines += ["- `%s`: selected neurons recomputed from the source table by body id." % SPOT_CHECKS_OUTPUT]
     lines += [
@@ -467,7 +496,7 @@ def write_readme(path, dataset, metadata, source_sums, command):
         out.write("\n".join(lines))
 
 
-def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed=None):
+def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed=None, text=False):
     """Writes the compressed rows, neuron table, metadata and spot checks.
 
     The spot checks are always made against the unshuffled rows; for a
@@ -482,6 +511,8 @@ def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed
         shuffle: a ``connectome_shuffle.MODES`` mode to write a shuffled
             control, or None for the connectome itself.
         seed: the seed of the shuffle; required with ``shuffle``.
+        text: write the tensors in the text layout, ``TEXT_TENSORS_OUTPUT``,
+            instead of ``TENSORS_OUTPUT``.
 
     Returns:
         The metadata written to ``connectome.json``.
@@ -537,24 +568,26 @@ def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed
         metadata["spot_checks"] = "made on the connectome before shuffling; not written"
 
     os.makedirs(output, exist_ok=record is None)
-    male_cns.write_safetensors(os.path.join(output, TENSORS_OUTPUT), [
-        ("row_offsets", "I32", row_offsets),
-        ("presynaptic", "I32", columns),
-        ("weights", "I32", values),
-        ("signs", "I32", dataset.signs),
-    ])
+    tensors = [("row_offsets", row_offsets), ("presynaptic", columns), ("weights", values),
+               ("signs", dataset.signs)]
+    tensors_output = TEXT_TENSORS_OUTPUT if text else TENSORS_OUTPUT
+    if text:
+        write_text_tensors(os.path.join(output, tensors_output), tensors)
+    else:
+        male_cns.write_safetensors(os.path.join(output, tensors_output),
+                                   [(name, "I32", array) for name, array in tensors])
     with open(os.path.join(output, NEURONS_OUTPUT), "w") as out:
         out.write("\t".join(NEURON_COLUMNS) + "\n")
         out.write("".join("%d\t%s\n" % (int(b), "\t".join(a))
                           for b, a in zip(dataset.body_ids, dataset.annotations)))
     with open(os.path.join(output, METADATA_OUTPUT), "w") as out:
         json.dump(metadata, out, indent=1)
-    outputs = [TENSORS_OUTPUT, NEURONS_OUTPUT, METADATA_OUTPUT, "README.md"]
+    outputs = [tensors_output, NEURONS_OUTPUT, METADATA_OUTPUT, "README.md"]
     if record is None:
         with open(os.path.join(output, SPOT_CHECKS_OUTPUT), "w") as out:
             json.dump(checks, out, indent=1)
         outputs.insert(3, SPOT_CHECKS_OUTPUT)
-    write_readme(os.path.join(output, "README.md"), dataset, metadata, source_sums, command)
+    write_readme(os.path.join(output, "README.md"), dataset, metadata, source_sums, command, text)
 
     with open(os.path.join(output, "SHA256SUMS"), "w") as out:
         out.write("".join("%s  %s\n" % (male_cns.sha256(os.path.join(output, name)), name)
@@ -598,6 +631,8 @@ def main(argv=None):
     parser.add_argument("--shuffle", choices=connectome_shuffle.MODES,
                         help="write a shuffled control of this mode to a new directory")
     parser.add_argument("--seed", type=int, help="the seed of the shuffle")
+    parser.add_argument("--text", action="store_true",
+                        help="write the tensors as JSON integer arrays, for a connectome committed as text")
     args = parser.parse_args(argv)
     if (args.shuffle is None) != (args.seed is None):
         parser.error("--shuffle and --seed are given together")
@@ -617,7 +652,8 @@ def main(argv=None):
 
     source_sums = male_cns.source_checksums(args.source, dataset.sources) if dataset.sources else {}
     command = "python " + " ".join([os.path.basename(__file__)] + (argv or sys.argv[1:]))
-    metadata = convert(dataset, args.output, args.min_count, source_sums, command, args.shuffle, args.seed)
+    metadata = convert(dataset, args.output, args.min_count, source_sums, command, args.shuffle, args.seed,
+                       args.text)
     print(json.dumps({k: v for k, v in metadata.items() if k != "source_sha256"}))
 
 

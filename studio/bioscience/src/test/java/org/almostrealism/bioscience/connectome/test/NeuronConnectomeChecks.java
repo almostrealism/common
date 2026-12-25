@@ -22,6 +22,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
 
@@ -32,6 +33,8 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
@@ -98,14 +101,17 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	 * Returns the directory of a converted connectome kept outside the repository, requiring it
 	 * on every host: a test that asks for a full dataset runs only when someone asks for it (they
 	 * are long-running and excluded from the pipeline profile), so its absence is an error, never
-	 * a skip.
+	 * a skip. The file required is the one {@link NeuronConnectome#load(File)} reads the tensors
+	 * from ({@link NeuronConnectome#tensorsFile(File)}), so a dataset converted in either layout is
+	 * found, and the failure names the text layout's file when neither is present.
 	 *
 	 * @param property         the property or environment variable naming the directory
 	 * @param defaultDirectory the directory used when it is not set
 	 * @return the directory
 	 */
 	protected File requireConnectome(String property, String defaultDirectory) {
-		return requireResourceIn(property, defaultDirectory, NeuronConnectome.TENSORS_FILE,
+		File directory = new File(SystemUtils.getProperty(property, defaultDirectory));
+		return requireResourceIn(property, defaultDirectory, NeuronConnectome.tensorsFile(directory).getName(),
 				ComputeRequirement.GPU, ComputeRequirement.CPU);
 	}
 
@@ -150,12 +156,13 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	 * Returns the directory of the committed larval fixture, written by
 	 * {@code connectome_csr.py --dataset larva} from the hand-made source fixture under
 	 * {@code src/test/resources/connectome/larva-source}, which is in the layout of the larval
-	 * dataset but holds none of its data.
+	 * dataset but holds none of its data. It is small enough to hold its tensors in the text layout
+	 * ({@code --text}), {@link NeuronConnectome#TEXT_TENSORS_FILE}.
 	 *
 	 * @return the directory
 	 */
 	protected File larvaFixture() {
-		return resourceDirectory("/connectome/larva-fixture/" + NeuronConnectome.TENSORS_FILE);
+		return resourceDirectory("/connectome/larva-fixture/" + NeuronConnectome.TEXT_TENSORS_FILE);
 	}
 
 	/**
@@ -235,6 +242,34 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	}
 
 	/**
+	 * Reads the compressed rows of a connectome directory on the host, independently of
+	 * {@link NeuronConnectome}: through a separate {@link StateDictionary} over
+	 * {@link NeuronConnectome#TENSORS_FILE}, or, when there is none, by parsing the text layout's
+	 * {@link NeuronConnectome#TEXT_TENSORS_FILE}.
+	 *
+	 * @param directory the connectome directory
+	 * @return {@code row_offsets}, {@code presynaptic} and {@code weights}, by name
+	 * @throws IOException if a file cannot be read
+	 */
+	protected static Map<String, int[]> rawTensors(File directory) throws IOException {
+		String[] names = { "row_offsets", "presynaptic", "weights" };
+		Map<String, int[]> tensors = new HashMap<>();
+		if (new File(directory, NeuronConnectome.TENSORS_FILE).exists()) {
+			try (StateDictionary raw = new StateDictionary(directory.getPath())) {
+				for (String name : names) tensors.put(name, raw.require(name).toIntArray());
+			}
+		} else {
+			JsonNode text = json(directory, NeuronConnectome.TEXT_TENSORS_FILE);
+			for (String name : names) {
+				tensors.put(name, StreamSupport.stream(text.get(name).spliterator(), false)
+						.mapToInt(JsonNode::asInt).toArray());
+			}
+		}
+
+		return tensors;
+	}
+
+	/**
 	 * Checks the loaded neuron and edge counts and the synapse and inhibitory-edge totals of the
 	 * stored entries against {@code connectome.json}.
 	 *
@@ -244,12 +279,11 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	protected void assertTotals(File directory) throws IOException {
 		JsonNode metadata = json(directory, METADATA_FILE);
 
-		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
-			 StateDictionary raw = new StateDictionary(directory.getPath())) {
+		try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
 			assertEquals(metadata.get("neurons").asInt(), connectome.getNeuronCount());
 			assertEquals(metadata.get("edges").asInt(), connectome.getEdgeCount());
 
-			int[] weights = raw.require("weights").toIntArray();
+			int[] weights = rawTensors(directory).get("weights");
 			assertEquals(metadata.get("synapses").asLong(),
 					IntStream.of(weights).mapToLong(Math::abs).sum());
 			assertEquals(metadata.get("inhibitory_edges").asLong(),
@@ -273,11 +307,11 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 		JsonNode checks = json(directory, SPOT_CHECKS_FILE);
 		assertTrue(checks.size() > 0);
 
-		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
-			 StateDictionary raw = new StateDictionary(directory.getPath())) {
-			int[] offsets = raw.require("row_offsets").toIntArray();
-			int[] presynaptic = raw.require("presynaptic").toIntArray();
-			int[] weights = raw.require("weights").toIntArray();
+		try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+			Map<String, int[]> raw = rawTensors(directory);
+			int[] offsets = raw.get("row_offsets");
+			int[] presynaptic = raw.get("presynaptic");
+			int[] weights = raw.get("weights");
 			double[] signs = connectome.getSigns().toArray();
 
 			for (JsonNode element : checks) {

@@ -244,7 +244,9 @@ checks the totals and spot checks and runs one spiking (`ConnectomeNetwork`) and
 (`RatePopulation`) run, logging `perStepMicros=` and `simulatedPerWallSecond=` for each.
 
 The committed `src/test/resources/connectome/larva-source` is a hand-made ten-neuron source in the
-same layout, holding none of the real data, and `larva-fixture` is its conversion;
+same layout, holding none of the real data, and `larva-fixture` is its conversion, written with
+`--text` so that its tensors are the text layout `connectome-tensors.json` (JSON integer arrays,
+which `NeuronConnectome.load` reads when a directory has no `connectome.safetensors`);
 `scripts/test_larva.py` requires the conversion to reproduce the committed fixture and exercises
 every rejection above, and `LarvalConnectomeTest` runs the same Java checks and runs on it in CI.
 
