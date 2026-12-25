@@ -89,9 +89,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * @return a block that performs the Fourier feature projection
 	 */
 	default Block fourierFeatures(int batchSize, int inFeatures, int outFeatures, PackedCollection learnedWeights) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
+		requireEvenFourierFeatures(outFeatures);
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("batch", batchSize);
@@ -115,6 +113,10 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * {@link NumberConditioner}.
 	 * </p>
 	 *
+	 * <p>The frequency matrix is the learned one. A fixed geometric ladder is not passed here: it is
+	 * {@link #expoFourierFeatures(int, Producer, double, double)}, so that one request for it builds
+	 * one computation.</p>
+	 *
 	 * @param batchSize      batch dimension
 	 * @param outFeatures    number of output features; must be even for sin/cos pairs
 	 * @param input          the scalar input producer of shape {@code [batchSize, inFeatures]}
@@ -123,29 +125,10 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 */
 	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
 											   Producer<PackedCollection> input, PackedCollection learnedWeights) {
-		return fourierFeatures(batchSize, outFeatures, input, cp(learnedWeights));
-	}
-
-	/**
-	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer, so that
-	 * a computed (rather than learned) frequency ladder can drive it without leaving the graph.
-	 *
-	 * @param batchSize   batch dimension
-	 * @param outFeatures number of output features; must be even for sin/cos pairs
-	 * @param input       the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param frequencies the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @return a producer of the Fourier feature projection
-	 */
-	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
-											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies) {
-		// Output dim should be even for sin/cos pairs
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
+		requireEvenFourierFeatures(outFeatures);
 
 		CollectionProducer values = c(input);
-		CollectionProducer weights = c(frequencies);
+		CollectionProducer weights = cp(learnedWeights);
 
 		CollectionProducer f = multiply(
 				c(2.0 * Math.PI),
@@ -221,9 +204,10 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * The geometric frequency ladder of {@link #expoFourierFeatures} as a matrix: {@code outFeatures / 2}
-	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, in the
-	 * {@code [outFeatures / 2, 1]} layout of the learned matrix {@link #fourierFeatures} takes.
+	 * The geometric frequency ladder of {@link #expoFourierFeatures}: {@code outFeatures / 2}
+	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, as a
+	 * {@code [outFeatures / 2, 1]} column. It describes the ladder; the features of the ladder are
+	 * {@link #expoFourierFeatures(int, Producer, double, double)}, not a projection through it.
 	 *
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     lowest frequency
@@ -231,9 +215,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * @return a producer of the frequency matrix
 	 */
 	default CollectionProducer expoFourierFrequencies(int outFeatures, double minFreq, double maxFreq) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
+		requireEvenFourierFeatures(outFeatures);
 
 		int half = outFeatures / 2;
 		double logMin = Math.log(minFreq);
@@ -276,12 +258,22 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 */
 	default CollectionProducer expoFourierFeatures(int outFeatures, Producer<PackedCollection> input,
 												   double minFreq, double maxFreq) {
+		requireEvenFourierFeatures(outFeatures);
+		return sinusoidalPositions(input, outFeatures, true, 1.0,
+				2.0 * Math.PI * minFreq, minFreq / maxFreq);
+	}
+
+	/**
+	 * Rejects an odd number of Fourier features: each frequency contributes a cosine and a sine, so
+	 * the width of every Fourier feature embedding is even.
+	 *
+	 * @param outFeatures the number of output features
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
+	 */
+	private static void requireEvenFourierFeatures(int outFeatures) {
 		if (outFeatures % 2 != 0) {
 			throw new IllegalArgumentException("Output features must be even for Fourier features");
 		}
-
-		return sinusoidalPositions(input, outFeatures, true, 1.0,
-				2.0 * Math.PI * minFreq, minFreq / maxFreq);
 	}
 
 	/**
