@@ -242,7 +242,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 				.divide(sqrtAlphaBar);
 
 		// Clip x0 prediction to [-10, 10]
-		CollectionProducer x0Clamped = min(max(x0Pred, c(-10.0)), c(10.0));
+		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
 
 		// mean = coef1 * x0_pred + coef2 * xt
 		CollectionProducer mean = x0Clamped.multiply(coef1).add(cp(xt).multiply(coef2));
@@ -257,28 +257,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	}
 
 	/**
-	 * Performs DDIM deterministic sampling step.
-	 *
-	 * <p>DDIM allows faster sampling with fewer steps while maintaining quality.</p>
-	 *
-	 * <p>Returns a {@link CollectionProducer} for GPU-accelerated computation.
-	 * Caller decides when to materialize with {@code .evaluate()}.</p>
-	 *
-	 * @param xt Current noisy sample
-	 * @param predictedNoise Model's noise prediction
-	 * @param t Current timestep
-	 * @param tPrev Previous timestep (can skip steps)
-	 * @param eta DDIM stochasticity parameter (0 = deterministic, 1 = DDPM)
-	 * @param noise Pre-sampled noise for stochastic step (may be null for deterministic)
-	 * @return Producer for the denoised sample
-	 */
-	public CollectionProducer stepDDIM(PackedCollection xt, PackedCollection predictedNoise,
-									   int t, int tPrev, double eta, PackedCollection noise) {
-		return stepDDIM(xt, predictedNoise, t, tPrev, eta, noise, PredictionType.EPSILON);
-	}
-
-	/**
-	 * Performs a DDIM sampling step for a model of the given {@link PredictionType}.
+	 * Performs a DDIM sampling step for a model of the given {@link PredictionType}
+	 * ({@link PredictionType#EPSILON} for a model that predicts the noise). DDIM allows faster
+	 * sampling with fewer steps while maintaining quality.
 	 *
 	 * <p>The model output is first converted to a clean-sample estimate {@code x0} and a noise
 	 * estimate {@code eps}, with {@code a = sqrt(alphaBar[t])} and {@code b = sqrt(1 - alphaBar[t])}:</p>
@@ -321,7 +302,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		CollectionProducer x0Pred = prediction.cleanSample(xt, modelOutput, sqrtAlphaBar, sqrtOneMinusAlphaBar);
 		CollectionProducer epsPred = prediction.noise(xt, modelOutput, sqrtAlphaBar, sqrtOneMinusAlphaBar);
 
-		CollectionProducer x0Clamped = min(max(x0Pred, c(-10.0)), c(10.0));
+		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
 		CollectionProducer result = x0Clamped.multiply(sqrtAlphaBarPrev).add(epsPred.multiply(directionCoef));
 
 		// Add noise if eta > 0
@@ -363,24 +344,12 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	}
 
 	/**
-	 * Creates timestep indices for DDIM sampling with fewer steps, evenly spaced from
-	 * the last (highest-noise) training timestep down to zero. A single inference step
-	 * samples at the highest-noise timestep alone, since sampling must begin from pure
-	 * noise.
-	 *
-	 * @param numInferenceSteps Number of steps for inference (e.g., 50); at least one
-	 * @return Array of timestep indices, in descending order
-	 * @throws IllegalArgumentException if {@code numInferenceSteps} is less than one
-	 */
-	public int[] getDDIMTimesteps(int numInferenceSteps) {
-		return getDDIMTimesteps(numInferenceSteps, TimestepSpacing.LINSPACE, 0);
-	}
-
-	/**
 	 * Creates timestep indices for DDIM sampling with the given spacing, each shifted by
-	 * {@code stepsOffset}, in descending order. {@link TimestepSpacing#LINSPACE} is the schedule
-	 * {@link #getDDIMTimesteps(int)} returns; {@link TimestepSpacing#LEADING} with an offset of one
-	 * is the schedule of the latent diffusion family.
+	 * {@code stepsOffset}, in descending order. {@link TimestepSpacing#LINSPACE} with no offset
+	 * spaces the steps evenly from the last (highest-noise) training timestep down to zero, and a
+	 * single inference step samples at the highest-noise timestep alone, since sampling must begin
+	 * from pure noise; {@link TimestepSpacing#LEADING} with an offset of one is the schedule of the
+	 * latent diffusion family.
 	 *
 	 * @param numInferenceSteps Number of steps for inference; at least one and at most the number
 	 *                          of training timesteps

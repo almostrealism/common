@@ -24,43 +24,44 @@ import java.util.function.Consumer;
 
 /**
  * A {@link ProjectionFactory} that wraps targeted projections with a trainable adapter of one
- * {@link LoRAVariant} form (DoRA over rows or columns, BoRA, or LoRA-XS), as a
+ * {@link LowRankAdapter.Type} form other than plain LoRA (DoRA over rows or columns, BoRA, or
+ * LoRA-XS), as a
  * {@link LoRAVariantLinear}, and delegates every other projection to a fallback factory.
  *
- * @see ProjectionFactory#loraVariant(AdapterConfig, LoRAVariant, java.util.List)
+ * @see ProjectionFactory#loraVariant(AdapterConfig, LowRankAdapter.Type, java.util.List)
  * @see LoRAProjectionFactory
  */
 public class LoRAVariantProjectionFactory extends AdapterProjectionFactory<LoRAVariantLinear> {
 
 	/** The form of every adapter this factory creates. */
-	private final LoRAVariant variant;
+	private final LowRankAdapter.Type type;
 
 	/**
 	 * Creates the factory.
 	 *
 	 * @param config Adapter configuration specifying which layers to wrap, and the rank and alpha;
 	 *               may be {@code null} to never adapt
-	 * @param variant The form of every adapter created
+	 * @param type The form of every adapter created
 	 * @param registry Receives each {@link LoRAVariantLinear} this factory creates; required
 	 * @param fallback Factory used for untargeted projections; required
-	 * @throws NullPointerException if {@code variant}, {@code registry} or {@code fallback} is {@code null}
+	 * @throws NullPointerException if {@code type}, {@code registry} or {@code fallback} is {@code null}
 	 */
-	public LoRAVariantProjectionFactory(AdapterConfig config, LoRAVariant variant,
+	public LoRAVariantProjectionFactory(AdapterConfig config, LowRankAdapter.Type type,
 										Consumer<LoRAVariantLinear> registry, ProjectionFactory fallback) {
 		super(config, registry, fallback);
-		this.variant = Objects.requireNonNull(variant, "variant");
+		this.type = Objects.requireNonNull(type, "type");
 	}
 
 	/**
 	 * Returns the form of every adapter this factory creates.
 	 *
-	 * @return the variant
+	 * @return the type
 	 */
-	public LoRAVariant getVariant() { return variant; }
+	public LowRankAdapter.Type getType() { return type; }
 
 	@Override
 	protected LoRAVariantLinear adapt(TraversalPolicy inputShape, PackedCollection weights, PackedCollection bias) {
-		return new LoRAVariantLinear(inputShape, weights, bias, variant,
+		return new LoRAVariantLinear(inputShape, weights, bias, type,
 				getConfig().getRank(), getConfig().getAlpha());
 	}
 }

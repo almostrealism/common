@@ -74,13 +74,14 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 	public void ddimTimesteps() {
 		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000, new Random(1));
 
-		Assert.assertArrayEquals(new int[] { 999 }, scheduler.getDDIMTimesteps(1));
-		Assert.assertArrayEquals(new int[] { 999, 0 }, scheduler.getDDIMTimesteps(2));
-		Assert.assertArrayEquals(new int[] { 999, 749, 500, 250, 0 }, scheduler.getDDIMTimesteps(5));
+		Assert.assertArrayEquals(new int[] { 999 }, scheduler.getDDIMTimesteps(1, TimestepSpacing.LINSPACE, 0));
+		Assert.assertArrayEquals(new int[] { 999, 0 }, scheduler.getDDIMTimesteps(2, TimestepSpacing.LINSPACE, 0));
+		Assert.assertArrayEquals(new int[] { 999, 749, 500, 250, 0 },
+				scheduler.getDDIMTimesteps(5, TimestepSpacing.LINSPACE, 0));
 
 		for (int invalid : new int[] { 0, -3 }) {
 			try {
-				scheduler.getDDIMTimesteps(invalid);
+				scheduler.getDDIMTimesteps(invalid, TimestepSpacing.LINSPACE, 0);
 				Assert.fail("getDDIMTimesteps(" + invalid + ") must be rejected");
 			} catch (IllegalArgumentException expected) {
 				Assert.assertNotNull(expected.getMessage());
@@ -162,7 +163,7 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 				scheduler.getDDIMTimesteps(10, TimestepSpacing.LEADING, 1));
 		Assert.assertArrayEquals(new int[] { 999, 899, 799, 699, 599, 499, 399, 299, 199, 99 },
 				scheduler.getDDIMTimesteps(10, TimestepSpacing.TRAILING, 0));
-		Assert.assertArrayEquals(scheduler.getDDIMTimesteps(5),
+		Assert.assertArrayEquals(new int[] { 999, 749, 500, 250, 0 },
 				scheduler.getDDIMTimesteps(5, TimestepSpacing.LINSPACE, 0));
 
 		try {

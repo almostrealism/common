@@ -838,20 +838,20 @@ public interface CollectionCreationFeatures extends CollectionTraversalFeatures 
 	/**
 	 * Creates a producer that generates a linearly spaced sequence of {@code steps} values
 	 * from {@code start} to {@code end} (inclusive). The spacing between consecutive values
-	 * is {@code (end - start) / (steps - 1)}.
+	 * is {@code (end - start) / (steps - 1)}; a sequence of one value holds {@code start} alone.
 	 *
 	 * @param start the first value in the sequence
 	 * @param end   the last value in the sequence
-	 * @param steps the number of evenly spaced values to produce; must be at least 2
+	 * @param steps the number of evenly spaced values to produce; must be at least 1
 	 * @return a {@link CollectionProducer} generating the linear sequence
-	 * @throws IllegalArgumentException if {@code steps} is less than 2
+	 * @throws IllegalArgumentException if {@code steps} is less than 1
 	 */
 	default CollectionProducer linear(double start, double end, int steps) {
-		if (steps < 2) {
-			throw new IllegalArgumentException();
+		if (steps < 1) {
+			throw new IllegalArgumentException("A linear sequence needs at least one value, was " + steps);
 		}
 
-		double step = (end - start) / (steps - 1);
+		double step = steps > 1 ? (end - start) / (steps - 1) : 0.0;
 		return integers(0, steps).multiply(c(step)).add(c(start));
 	}
 }

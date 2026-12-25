@@ -19,6 +19,7 @@ package org.almostrealism.ml.diffusion;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.audio.DistributionShift;
 
 /**
  * Deterministic Euler integration of a flow-matching (rectified flow) velocity field:
@@ -70,21 +71,23 @@ public class FlowMatchingEulerSamplingStrategy implements SamplingStrategy, Code
 
 	/**
 	 * Returns the uniform grid of {@code numInferenceSteps + 1} times from the noise time to the
-	 * clean time.
+	 * clean time: the {@link DistributionShift#identity() unwarped} rectified-flow schedule, which
+	 * runs from one to zero, mapped onto this strategy's time convention.
 	 */
 	@Override
 	public double[] getTimesteps(int numSteps, int numInferenceSteps) {
-		double[] timesteps = new double[numInferenceSteps + 1];
-		for (int i = 0; i <= numInferenceSteps; i++) {
-			timesteps[i] = noiseTime + (cleanTime - noiseTime) * i / numInferenceSteps;
+		double[] timesteps = DistributionShift.identity().schedule(numInferenceSteps, 1.0, 0);
+		for (int i = 0; i < timesteps.length; i++) {
+			timesteps[i] = cleanTime + (noiseTime - cleanTime) * timesteps[i];
 		}
 		return timesteps;
 	}
 
+	/** The step of a single time for the whole latent: the per-element step at that time. */
 	@Override
 	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
 								   double t, double tPrev, PackedCollection noise) {
-		return cp(x).add(cp(modelOutput).multiply(tPrev - t));
+		return step(x, modelOutput, c(t), c(tPrev), noise);
 	}
 
 	@Override

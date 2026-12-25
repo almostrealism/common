@@ -113,20 +113,14 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 		return timesteps;
 	}
 
+	/**
+	 * The step of a single time for the whole latent: the per-element step at that time, with no
+	 * noise injected at the final step (where {@code tPrev} is zero).
+	 */
 	@Override
 	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
 									  double t, double tPrev, PackedCollection noise) {
-		// GPU-accelerated computation (caller decides when to evaluate):
-		// denoised = x - t * modelOutput
-		// result = (1 - tPrev) * denoised + tPrev * noise
-		CollectionProducer denoised = cp(x).subtract(cp(modelOutput).multiply(t));
-
-		if (noise != null && tPrev > 0) {
-			return denoised.multiply(1.0 - tPrev).add(cp(noise).multiply(tPrev));
-		} else {
-			// No noise injection at final step
-			return denoised;
-		}
+		return step(x, modelOutput, c(t), c(tPrev), tPrev > 0 ? noise : null);
 	}
 
 	/**

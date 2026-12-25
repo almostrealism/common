@@ -21,8 +21,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.LayerFeatures;
-import org.almostrealism.layers.LoRAVariant;
 import org.almostrealism.layers.LoRAVariantLinear;
+import org.almostrealism.layers.LowRankAdapter;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.model.CompiledModel;
@@ -59,8 +59,9 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 	private static final double ALPHA = 4.0;
 
 	/** The forms the task requires: DoRA over rows and columns, BoRA and LoRA-XS. */
-	private static final LoRAVariant[] VARIANTS = {
-			LoRAVariant.DORA_ROWS, LoRAVariant.DORA_COLUMNS, LoRAVariant.BORA, LoRAVariant.LORA_XS
+	private static final LowRankAdapter.Type[] VARIANTS = {
+			LowRankAdapter.Type.DORA_ROWS, LowRankAdapter.Type.DORA_COLS, LowRankAdapter.Type.BORA,
+			LowRankAdapter.Type.LORA_XS
 	};
 
 	/** Deterministic random source for the synthetic weights and inputs. */
@@ -99,7 +100,7 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 		CompiledModel baseCompiled = baseModel.compile();
 		double[] expected = baseCompiled.forward(input).toArray(0, ROWS * OUT);
 
-		for (LoRAVariant variant : VARIANTS) {
+		for (LowRankAdapter.Type variant : VARIANTS) {
 			LoRAVariantLinear layer = new LoRAVariantLinear(inputShape, base, bias, variant, RANK, ALPHA);
 			Model model = new Model(inputShape);
 			model.add(layer);
@@ -132,7 +133,7 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 		PackedCollection bias = gaussian(shape(OUT), 0.1);
 		PackedCollection input = gaussian(inputShape, 1.0);
 
-		for (LoRAVariant variant : VARIANTS) {
+		for (LowRankAdapter.Type variant : VARIANTS) {
 			LoRAVariantLinear layer = new LoRAVariantLinear(inputShape, base, bias, variant, RANK, ALPHA);
 			train(layer);
 
@@ -172,7 +173,7 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 		double[] biasBefore = bias.toArray(0, OUT);
 		double[] g = upstream.toArray(0, ROWS * OUT);
 
-		for (LoRAVariant variant : VARIANTS) {
+		for (LowRankAdapter.Type variant : VARIANTS) {
 			LoRAVariantLinear layer = new LoRAVariantLinear(inputShape, base, bias, variant, RANK, ALPHA);
 			train(layer);
 
@@ -210,7 +211,7 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 		AdapterConfig config = new AdapterConfig().rank(RANK).alpha(ALPHA)
 				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV);
 
-		for (LoRAVariant variant : VARIANTS) {
+		for (LowRankAdapter.Type variant : VARIANTS) {
 			List<LoRAVariantLinear> layers = new ArrayList<>();
 			ProjectionFactory factory = ProjectionFactory.loraVariant(config, variant, layers);
 
@@ -223,8 +224,8 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 
 			LoRAVariantLinear adapter = layers.get(0);
 			Assert.assertSame(base, adapter.getBaseWeights());
-			Assert.assertEquals(variant, adapter.getVariant());
-			Assert.assertEquals(RANK, adapter.getRank());
+			Assert.assertEquals(variant, adapter.getAdapter().getType());
+			Assert.assertEquals(RANK, adapter.getAdapter().getRank());
 			Assert.assertFalse(adapter.getWeights().contains(base));
 
 			adapter.destroy();
@@ -239,11 +240,9 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 	 * @param layer the adapter layer
 	 */
 	private void train(LoRAVariantLinear layer) {
-		if (layer.getCore() != null) {
-			randn(layer.getCore().getShape(), random).multiply(0.5).into(layer.getCore().traverseEach()).evaluate();
-		} else {
-			randn(layer.getUp().getShape(), random).multiply(0.5).into(layer.getUp().traverseEach()).evaluate();
-		}
+		LowRankAdapter adapter = layer.getAdapter();
+		PackedCollection trained = adapter.getCore() != null ? adapter.getCore() : adapter.getUp();
+		randn(trained.getShape(), random).multiply(0.5).into(trained.traverseEach()).evaluate();
 	}
 
 	/**
@@ -254,9 +253,10 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 	 */
 	private double[][] referenceAdaptedWeight(LoRAVariantLinear layer) {
 		double[] w = layer.getBaseWeights().toArray(0, OUT * IN);
-		double[] down = layer.getDown().toArray(0, RANK * IN);
-		double[] up = layer.getUp().toArray(0, OUT * RANK);
-		double[] core = layer.getCore() == null ? null : layer.getCore().toArray(0, RANK * RANK);
+		LowRankAdapter adapter = layer.getAdapter();
+		double[] down = adapter.getDown().toArray(0, RANK * IN);
+		double[] up = adapter.getUp().toArray(0, OUT * RANK);
+		double[] core = adapter.getCore() == null ? null : adapter.getCore().toArray(0, RANK * RANK);
 		double scale = ALPHA / RANK;
 
 		double[][] v = new double[OUT][IN];
@@ -275,22 +275,22 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 			}
 		}
 
-		if (layer.getRowMagnitude() != null) {
-			double[] m = layer.getRowMagnitude().toArray(0, OUT);
+		if (adapter.getRowMagnitude() != null) {
+			double[] m = adapter.getRowMagnitude().toArray(0, OUT);
 			for (int o = 0; o < OUT; o++) {
 				double norm = 0.0;
 				for (int i = 0; i < IN; i++) norm += v[o][i] * v[o][i];
-				double factor = m[o] / (Math.sqrt(norm) + LoRAVariantLinear.EPSILON);
+				double factor = m[o] / (Math.sqrt(norm) + LowRankAdapter.EPSILON);
 				for (int i = 0; i < IN; i++) v[o][i] *= factor;
 			}
 		}
 
-		if (layer.getColumnMagnitude() != null) {
-			double[] m = layer.getColumnMagnitude().toArray(0, IN);
+		if (adapter.getColumnMagnitude() != null) {
+			double[] m = adapter.getColumnMagnitude().toArray(0, IN);
 			for (int i = 0; i < IN; i++) {
 				double norm = 0.0;
 				for (int o = 0; o < OUT; o++) norm += v[o][i] * v[o][i];
-				double factor = m[i] / (Math.sqrt(norm) + LoRAVariantLinear.EPSILON);
+				double factor = m[i] / (Math.sqrt(norm) + LowRankAdapter.EPSILON);
 				for (int o = 0; o < OUT; o++) v[o][i] *= factor;
 			}
 		}

@@ -42,7 +42,7 @@ public enum BetaSchedule implements CodeFeatures {
 	LINEAR {
 		@Override
 		protected CollectionProducer betas(int steps, double betaStart, double betaEnd) {
-			return interpolation(steps, betaStart, betaEnd);
+			return linear(betaStart, betaEnd, steps);
 		}
 	},
 
@@ -50,7 +50,7 @@ public enum BetaSchedule implements CodeFeatures {
 	SCALED_LINEAR {
 		@Override
 		protected CollectionProducer betas(int steps, double betaStart, double betaEnd) {
-			CollectionProducer roots = interpolation(steps, Math.sqrt(betaStart), Math.sqrt(betaEnd));
+			CollectionProducer roots = linear(Math.sqrt(betaStart), Math.sqrt(betaEnd), steps);
 			return roots.multiply(roots);
 		}
 	},
@@ -70,8 +70,7 @@ public enum BetaSchedule implements CodeFeatures {
 			CollectionProducer f = cos(integers(1, steps + 1)
 					.divide(c((double) steps)).add(c(s)).divide(c(1 + s)).multiply(c(Math.PI / 2)));
 			CollectionProducer alphaBar = f.multiply(f);
-			return greaterThan(alphaBar, c(0.9999), c(0.9999),
-					greaterThan(alphaBar, c(0.0001), alphaBar, c(0.0001)));
+			return bound(alphaBar, 0.0001, 0.9999);
 		}
 
 		/** Divides the cumulative alphas by the same schedule shifted one position, with a leading one. */
@@ -132,18 +131,5 @@ public enum BetaSchedule implements CodeFeatures {
 	 */
 	public CollectionProducer alphasCumprod(int steps, double betaStart, double betaEnd) {
 		return cumulativeProduct(alphas(steps, betaStart, betaEnd), false);
-	}
-
-	/**
-	 * Values rising linearly from {@code start} at the first timestep to {@code end} at the last.
-	 *
-	 * @param steps the number of training timesteps
-	 * @param start the first value
-	 * @param end the last value
-	 * @return a producer of the {@code steps} values
-	 */
-	protected CollectionProducer interpolation(int steps, double start, double end) {
-		double increment = steps > 1 ? (end - start) / (steps - 1) : 0.0;
-		return integers(0, steps).multiply(c(increment)).add(c(start));
 	}
 }
