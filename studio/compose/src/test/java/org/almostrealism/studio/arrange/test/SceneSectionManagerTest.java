@@ -230,6 +230,38 @@ public class SceneSectionManagerTest extends TestSuiteBase {
 		Assert.assertEquals(List.of(8, 4), lengths(manager));
 	}
 
+	/**
+	 * After {@link SceneSectionManager#destroy()}, a section added to the same manager reports,
+	 * and is resized from, its own genes: the destroyed sections' factories must not linger at
+	 * the indices the new sections take.
+	 */
+	@Test(timeout = 120000)
+	public void sectionsAddedAfterDestroyUseTheirOwnGenes() {
+		SceneSectionManager manager = manager(2);
+		manager.addSection(0, 4);
+		manager.addSection(4, 4);
+		List<Chromosome<PackedCollection>> destroyedGenes = manager.getGenes(0);
+
+		manager.destroy();
+		Assert.assertTrue("destroy removes every section", manager.getSections().isEmpty());
+
+		manager.addSection(0, 2);
+		List<Chromosome<PackedCollection>> genes = manager.getGenes(0);
+		for (int g = 0; g < genes.size(); g++) {
+			Assert.assertNotSame("genes " + g + " belong to the new section, not a destroyed one",
+					destroyedGenes.get(g), genes.get(g));
+		}
+
+		manager.resizeSection(0, 6);
+		Assert.assertEquals(List.of(6), lengths(manager));
+		for (int g = 0; g < genes.size(); g++) {
+			Assert.assertSame("the resize keeps the new section's genes " + g,
+					genes.get(g), manager.getGenes(0).get(g));
+		}
+		Assert.assertEquals("the resized section's channel section has its new length",
+				6, manager.getChannelSections(new ChannelInfo(0)).get(0).getLength());
+	}
+
 	/** Asserts that the given resize is refused with an {@link IllegalArgumentException}. */
 	private static void assertRefused(Runnable resize) {
 		try {

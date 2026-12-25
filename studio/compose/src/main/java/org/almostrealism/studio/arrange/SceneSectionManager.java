@@ -220,5 +220,9 @@ public class SceneSectionManager implements Setup, Destroyable {
 		Destroyable.super.destroy();
 		sections.forEach(SceneSection::destroy);
 		sections.clear();
+		// Keep the factories parallel to the sections, so a section added afterwards is
+		// resized from, and reports the genes of, its own factory rather than a stale one.
+		factories.forEach(DefaultChannelSectionFactory::destroy);
+		factories.clear();
 	}
 }
