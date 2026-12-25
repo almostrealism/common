@@ -1350,6 +1350,21 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
+	 * Adds to {@code roots} the root of every {@link Expression} tree this scope holds itself,
+	 * not counting its children: what each declaration and then each statement
+	 * {@link Statement#appendExpressionRoots(List) contributes}, then every method. A subclass that
+	 * holds other expressions adds them too, as {@link Cases} and {@link Repeated} do.
+	 *
+	 * @param roots the list to add the expression roots to
+	 * @see ScopeExpressionCollector#collect(Scope)
+	 */
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		getVariables().stream().filter(Objects::nonNull).forEach(v -> v.appendExpressionRoots(roots));
+		getStatements().stream().filter(Objects::nonNull).forEach(s -> s.appendExpressionRoots(roots));
+		getMethods().stream().filter(Objects::nonNull).forEach(roots::add);
+	}
+
+	/**
 	 * Returns the {@link Index} of every loop in this scope and its descendants, in traversal
 	 * order.
 	 *
