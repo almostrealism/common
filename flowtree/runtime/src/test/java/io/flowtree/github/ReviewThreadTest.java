@@ -82,6 +82,8 @@ public class ReviewThreadTest extends TestSuiteBase {
             comment.put("path", "A.java");
             comment.put("body", comments.get(i).path("body").asText());
             comment.putObject("author").put("login", comments.get(i).path("author").asText());
+            JsonNode association = comments.get(i).path("association");
+            if (association.isTextual()) comment.put("authorAssociation", association.textValue());
             if (i == 0) roots.add(comment);
             if (i == comments.size() - 1) latest.add(comment);
         }
@@ -117,12 +119,12 @@ public class ReviewThreadTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void ownerFollowUpIsWaitingAndNamedInTheActivity() {
         ReviewThread thread = new ReviewThread(false, 2, "A.java", 3, "root", "owner", "Fix this.",
-                "follow-up", "And this too.");
+                "follow-up", "And this too.", "OWNER");
         assertTrue(thread.isWaiting());
         assertEquals(Set.of("root", "follow-up"), thread.activityIdentifiers());
 
         ReviewThread answered = new ReviewThread(false, 3, "A.java", 3, "root", "owner", "Fix this.",
-                "reply", "Done. " + ReviewThread.AGENT_REPLY_MARKER);
+                "reply", "Done. " + ReviewThread.AGENT_REPLY_MARKER, "OWNER");
         assertFalse(answered.isWaiting());
         assertEquals(Set.of("root"), answered.activityIdentifiers());
     }
@@ -187,13 +189,13 @@ public class ReviewThreadTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void quotingTheMarkerDoesNotAnswerAThread() {
         ReviewThread quoted = new ReviewThread(false, 2, "A.java", 3, "root", "owner", "Fix this.",
-                "follow-up", "Why is " + ReviewThread.AGENT_REPLY_MARKER + " here? Still broken.");
+                "follow-up", "Why is " + ReviewThread.AGENT_REPLY_MARKER + " here? Still broken.", "OWNER");
         assertFalse(quoted.isAnswered());
         assertTrue(quoted.isWaiting());
         assertEquals(Set.of("root", "follow-up"), quoted.activityIdentifiers());
 
         ReviewThread trailing = new ReviewThread(false, 2, "A.java", 3, "root", "owner", "Fix this.",
-                "reply", "Fixed.\n\n" + ReviewThread.AGENT_REPLY_MARKER + "\n  ");
+                "reply", "Fixed.\n\n" + ReviewThread.AGENT_REPLY_MARKER + "\n  ", "OWNER");
         assertTrue(trailing.isAnswered());
         assertFalse(trailing.isWaiting());
     }
@@ -201,8 +203,8 @@ public class ReviewThreadTest extends TestSuiteBase {
     /** CodeRabbit's threads are never ones an agent is expected to answer. */
     @Test(timeout = 10000)
     public void codeRabbitThreadsExpectNoReply() {
-        assertFalse(new ReviewThread(false, 1, "A.java", 1, "u", "coderabbitai[bot]", "b", "u", "b")
+        assertFalse(new ReviewThread(false, 1, "A.java", 1, "u", "coderabbitai[bot]", "b", "u", "b", "")
                 .expectsReply());
-        assertTrue(new ReviewThread(false, 1, "A.java", 1, "u", "owner", "b", "u", "b").expectsReply());
+        assertTrue(new ReviewThread(false, 1, "A.java", 1, "u", "owner", "b", "u", "b", "").expectsReply());
     }
 }

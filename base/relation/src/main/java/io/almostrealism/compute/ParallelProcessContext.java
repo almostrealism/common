@@ -227,7 +227,7 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 		ParallelProcessContext result = new ParallelProcessContext(getDepth(), parallelism,
 				aggregationCount, accumulateExpansionWidth(expansionWidth, width), fixed);
 		result.inheritedExpansionWidth = expansionWidth;
-		result.inheritReaders(this);
+		result.inheritPass(this);
 		return result;
 	}
 
@@ -293,7 +293,7 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 		if (ctx instanceof ParallelProcessContext) return (ParallelProcessContext) ctx;
 
 		ParallelProcessContext result = new ParallelProcessContext(ctx.getDepth(), 1, 1, 1, true);
-		result.inheritReaders(ctx);
+		result.inheritPass(ctx);
 		return result;
 	}
 
@@ -387,7 +387,7 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 				accumulateExpansionWidth(inheritedExpansionWidth, Process.expansionWidth(c)),
 				c.isFixedCount());
 		result.inheritedExpansionWidth = Math.max(1L, inheritedExpansionWidth);
-		result.inheritReaders(ctx);
+		result.inheritPass(ctx);
 		return result;
 	}
 }
