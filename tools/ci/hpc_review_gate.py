@@ -402,8 +402,14 @@ def diff_added_lines(diff):
     appears in the diff as ``+++i; ...`` and is still an added line. Inside a hunk
     every line starts with `` ``, ``+``, ``-`` or ``\\``, so ``diff `` at the start
     of a line can only open the next file's header.
+
+    Known divergence, tracked as a backlog task in the tracker: the in-job
+    review's ``ChangedClassReviewRule.addedLines`` (flowtree/runtime) still drops
+    every line starting with ``+++``, so this gate can flag a class whose only
+    flagged call sits on such a line although the in-job review never saw it.
+    Harmless while the gate only reports; the Java method must match this one
+    before ``HPC_REVIEW_GATE_ENFORCE`` is turned on.
     """
-    # TODO(review): ChangedClassReviewRule.addedLines still drops "+++" lines, so this can flag what the job never reviews.
     added = []
     in_hunk = False
     for line in diff.split("\n"):
