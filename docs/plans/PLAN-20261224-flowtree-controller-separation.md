@@ -1780,13 +1780,16 @@ given for each.
    - If they move in step 2:
      - the companion branch carries item 3 (`deploy.yaml` and the `analysis.yaml`
        image-input list accept either path);
-     - step 2 also edits `flowtree/runtime/test-rebuild.sh`, `tools/mcp/manager/setup.sh`,
-       `tools/tests/test_native_access_launchers.py`, `.gitignore`, a `FlowTreeController`
-       error message, the `CiPromptScript` javadoc, a `tools/mcp/memory/Dockerfile`
-       comment, and the deployment documentation (`docs/ci/deployment.md`,
-       `docs/tutorials/08-flowtree-stack-setup.html` and `09-workspace-secrets.html`,
-       `flowtree/docs/operations/`, the runtime README, `docs/coding-agent.md`,
-       `docs/memory-channels.md`, READMEs under `tools/`).
+     - step 2 also edits `flowtree/runtime/rebuild.sh` (its `COMPOSE_ENV_FILE` default
+       and `CONTROLLER_COMPOSE` name the compose directory; the `-pl` edit listed under
+       step 2 is needed either way), `flowtree/runtime/test-rebuild.sh`,
+       `tools/mcp/manager/setup.sh`, `tools/tests/test_native_access_launchers.py`,
+       `.gitignore`, a `FlowTreeController` error message, the `CiPromptScript` javadoc,
+       a `tools/mcp/memory/Dockerfile` comment, and the deployment documentation
+       (`docs/ci/deployment.md`, `docs/tutorials/08-flowtree-stack-setup.html` and
+       `09-workspace-secrets.html`, `flowtree/docs/operations/`, the runtime README,
+       `flowtree/runtime/docs/coding-agent.md` and `memory-channels.md`, READMEs under
+       `tools/`).
        `git grep -e 'flowtree/runtime/controller' -e 'start-controller'` lists them.
    - If they stay, step 2 is a Java-and-pom move, and the controller module's deploy
      files live in the runtime's directory for a while.
