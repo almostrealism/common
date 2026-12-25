@@ -1030,8 +1030,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         // Explicit ID, then branch/repo, then path ID, then (createWorkstreamIfMissing)
         // registration; see WorkstreamRegistrationHandler#resolveOrRegister.
-        String targetBranch = JsonFieldExtractor.extractString(body, "targetBranch");
-        String bodyRepoUrl = JsonFieldExtractor.extractString(body, "repoUrl");
+        String targetBranch = JsonFieldExtractor.extractNonEmptyString(body, "targetBranch");
+        String bodyRepoUrl = JsonFieldExtractor.extractNonEmptyString(body, "repoUrl");
         WorkstreamRegistrationHandler.Registration resolution = workstreamRegistrationHandler()
                 .resolveOrRegister(body, targetBranch, bodyRepoUrl, pathWorkstreamId,
                         JsonFieldExtractor.extractBoolean(body, "createWorkstreamIfMissing"));
@@ -1098,12 +1098,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (testLimitsRejection != null) return testLimitsRejection;
         // Start now, or wait behind the branch's in-flight work; see BranchQueue.
         Response queued;
+        BranchSubmissionGate.Target target = BranchSubmissionGate.Target.of(workstream, bodyRepoUrl, targetBranch);
         try {
-            queued = branchQueue.admit(body, !shellJob, workstreamId,
-                    bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
-                    targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
+            queued = branchQueue.admit(body, !shellJob, workstreamId, target.repoUrl(), target.branch());
         } catch (JobStateUnavailableException e) {
-            BranchSubmissionGate.Refusal refusal = branchGate.unknown(workstream, bodyRepoUrl, targetBranch, e);
+            BranchSubmissionGate.Refusal refusal = branchGate.unknown(target, e);
             return skippedResponse(refusal.reason(), refusal.responseFields());
         }
         if (queued != null) return queued;
@@ -1119,7 +1118,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         // One job in flight per branch, decided before any guard below records anything.
         if (!shellJob) {
-            BranchSubmissionGate.Refusal refusal = branchGate.check(workstream, bodyRepoUrl, targetBranch,
+            BranchSubmissionGate.Refusal refusal = branchGate.check(target,
                     JsonFieldExtractor.extractBoolean(body, BranchQueue.CONCURRENT_ON_BRANCH));
             if (refusal != null) {
                 log("Refused job submission on workstream " + workstreamId + ": " + refusal.reason());

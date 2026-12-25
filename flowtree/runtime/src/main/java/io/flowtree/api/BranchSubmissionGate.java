@@ -103,23 +103,18 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      * queue lock it holds is what makes this check and the job's recorded
      * {@code SUBMITTED} row one step.
      *
-     * @param workstream         the workstream the submission resolved to
-     * @param repoUrl            the repository the submission names, or
-     *                           {@code null} for the workstream's own
-     * @param targetBranch       the branch the submission names, or
-     *                           {@code null} for the workstream's own
+     * @param target             the submission's target ({@link Target#of})
      * @param concurrentOnBranch the submission's explicit choice to run
      *                           beside a job in flight on the branch
      * @return the refusal, or {@code null} when the job may start
      */
-    public Refusal check(Workstream workstream, String repoUrl, String targetBranch, boolean concurrentOnBranch) {
+    Refusal check(Target target, boolean concurrentOnBranch) {
         if (concurrentOnBranch) return null;
-        Target target = Target.of(workstream, repoUrl, targetBranch);
         List<BlockingJob> blocking;
         try {
-            blocking = overlapping(target, workstream);
+            blocking = overlapping(target);
         } catch (JobStateUnavailableException e) {
-            return unknown(workstream, repoUrl, targetBranch, e);
+            return unknown(target, e);
         }
         if (blocking.isEmpty()) return null;
         StringBuilder reason = new StringBuilder(target.describe()).append(" work is already in flight on it:");
@@ -139,16 +134,13 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      * it waits. The failure that was seen is the answer: unknown is not "none",
      * and the store is not asked again in the hope of a different reply.
      *
-     * @param workstream   the workstream the submission resolved to
-     * @param repoUrl      the repository the submission names, or {@code null} for the workstream's own
-     * @param targetBranch the branch the submission names, or {@code null} for the workstream's own
-     * @param failure      why the jobs in flight could not be read
+     * @param target  the submission's target ({@link Target#of})
+     * @param failure why the jobs in flight could not be read
      * @return the {@link #JOB_STATE_UNKNOWN} refusal
      */
-    public Refusal unknown(Workstream workstream, String repoUrl, String targetBranch,
-                           JobStateUnavailableException failure) {
+    Refusal unknown(Target target, JobStateUnavailableException failure) {
         warn("Refusing a submission: " + failure.getMessage());
-        return new Refusal(JOB_STATE_UNKNOWN, Target.of(workstream, repoUrl, targetBranch).describe()
+        return new Refusal(JOB_STATE_UNKNOWN, target.describe()
                 + " whether a job is in flight on it cannot be determined (" + failure.getMessage()
                 + "). Unknown is not \"none\"; submit again once the controller's job record can be read.",
                 List.of());
@@ -173,22 +165,21 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
         Target target = workstream != null ? Target.of(workstream, repoUrl, branch)
                 : new Target(workstreamId, null, repoUrl, branch);
-        return overlapping(target, workstream);
+        return overlapping(target);
     }
 
     /**
-     * Finds the jobs in flight, on any registered workstream or on
-     * {@code own}, whose target overlaps {@code target}.
+     * Finds the jobs in flight, on any registered workstream or on the
+     * target's own workstream, whose target overlaps {@code target}.
      *
-     * @param target the job being decided on
-     * @param own    the workstream that job runs on, which may not be registered yet;
-     *               {@code null} when it is unknown
+     * @param target the job being decided on; its workstream may not be
+     *               registered yet, and is {@code null} when it is unknown
      * @return the overlapping jobs
      * @throws JobStateUnavailableException when a workstream's jobs cannot be listed
      */
-    private List<BlockingJob> overlapping(Target target, Workstream own) {
+    private List<BlockingJob> overlapping(Target target) {
         Map<String, Workstream> workstreams = new LinkedHashMap<>(notifiers.allWorkstreams());
-        if (own != null) workstreams.putIfAbsent(target.workstreamId(), own);
+        if (target.workstream() != null) workstreams.putIfAbsent(target.workstreamId(), target.workstream());
         List<BlockingJob> blocking = new ArrayList<>();
         for (Workstream workstream : workstreams.values()) {
             String workstreamId = workstream.getWorkstreamId();
@@ -250,13 +241,13 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
          * not name to the workstream's own repository and branch.
          *
          * @param workstream the workstream the job runs on
-         * @param repoUrl    the repository the job names, or {@code null}
+         * @param repoUrl    the repository the job names, or {@code null} or empty
          * @param branch     the branch the job names, or {@code null} or empty
          * @return the target
          */
         static Target of(Workstream workstream, String repoUrl, String branch) {
             return new Target(workstream.getWorkstreamId(), workstream,
-                    repoUrl != null ? repoUrl : workstream.getRepoUrl(),
+                    repoUrl != null && !repoUrl.isEmpty() ? repoUrl : workstream.getRepoUrl(),
                     branch != null && !branch.isEmpty() ? branch : workstream.getDefaultBranch());
         }
 
@@ -330,7 +321,8 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
          * @return the JSON fields
          */
         public String responseFields() {
-            StringBuilder json = new StringBuilder(",\"refusal\":\"" + code + "\",\"blockingJobs\":[");
+            StringBuilder json = new StringBuilder(",\"refusal\":\"" + JsonFieldExtractor.escapeJson(code)
+                    + "\",\"blockingJobs\":[");
             for (int i = 0; i < blockingJobs.size(); i++) {
                 if (i > 0) json.append(',');
                 json.append("{\"jobId\":\"").append(JsonFieldExtractor.escapeJson(blockingJobs.get(i).jobId()))

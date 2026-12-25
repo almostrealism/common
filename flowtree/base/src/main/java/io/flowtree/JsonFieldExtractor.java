@@ -206,6 +206,22 @@ public final class JsonFieldExtractor {
 	}
 
 	/**
+	 * Extracts a string field that names something, where an empty value names
+	 * nothing: an empty string reads as absent, exactly like a missing field or
+	 * an explicit {@code null}, so every consumer of the value sees one form of
+	 * "not given" and applies its default.
+	 *
+	 * @param json  the JSON string
+	 * @param field the field name
+	 * @return the non-empty string value, or {@code null} when the field is
+	 *         absent, {@code null} or empty
+	 */
+	public static String extractNonEmptyString(String json, String field) {
+		String value = extractString(json, field);
+		return value == null || value.isEmpty() ? null : value;
+	}
+
+	/**
 	 * Extracts a string field from a JSON object, rejecting a value that is not
 	 * a JSON string.
 	 *

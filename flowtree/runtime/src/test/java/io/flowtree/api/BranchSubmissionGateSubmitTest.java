@@ -336,6 +336,42 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A submission that sends an empty repository URL names no repository, so
+     * it is judged by its workstream's own: a job in flight on another
+     * workstream registered on that repository branch still blocks it.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void emptyRepositoryUrlIsJudgedByTheWorkstreamRepository() throws IOException {
+        register("ws-twin", REPO, BRANCH, null);
+        store.recordJobStarted("job-twin", "ws-twin", "twin work", Instant.now());
+
+        JsonNode refused = submit("{\"prompt\":\"work\",\"workstreamId\":\"" + WORKSTREAM_ID
+                + "\",\"repoUrl\":\"\"}");
+        assertFalse(refused.toString(), refused.hasNonNull("jobId"));
+        Assert.assertEquals(refused.toString(), "collision", refused.path("refusal").asText());
+        assertTrue(refused.path("reason").asText().contains("job-twin"));
+        assertTrue(server.queued.isEmpty());
+    }
+
+    /**
+     * A submission that sends an empty repository URL and an empty target
+     * branch names neither, so the accepted job records its workstream's own
+     * repository and branch, never the empty strings.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void emptyRepositoryAndBranchRecordTheWorkstreamDefaults() throws IOException {
+        String jobId = submit("{\"prompt\":\"work\",\"workstreamId\":\"" + WORKSTREAM_ID
+                + "\",\"repoUrl\":\"\",\"targetBranch\":\"\"}").path("jobId").asText();
+        assertFalse(jobId.isEmpty());
+        Assert.assertEquals(REPO, store.getJobRecord(jobId).repoUrl());
+        Assert.assertEquals(BRANCH, store.getJobRecord(jobId).event().getTargetBranch());
+    }
+
+    /**
      * A job on another branch of the repository does not block.
      *
      * @throws IOException if a request fails

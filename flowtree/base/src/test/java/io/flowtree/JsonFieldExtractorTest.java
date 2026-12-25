@@ -55,6 +55,20 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An empty string, a missing field and an explicit {@code null} all read as
+	 * absent through {@link JsonFieldExtractor#extractNonEmptyString}, while a
+	 * non-empty value is returned as {@code extractString} reads it.
+	 */
+	@Test(timeout = 10000)
+	public void nonEmptyStringReadsEmptyAsAbsent() {
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":\"\"}", "repoUrl"));
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":null}", "repoUrl"));
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"other\":\"x\"}", "repoUrl"));
+		Assert.assertEquals("https://example.com/r.git",
+				JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":\"https:\\/\\/example.com\\/r.git\"}", "repoUrl"));
+	}
+
+	/**
 	 * The array decoder and the scalar decoder must agree on the same value.
 	 * {@code extractString} decodes {@code \/}, {@code \b}, and {@code \f}; the
 	 * array decoder must decode them identically rather than leaving stray
