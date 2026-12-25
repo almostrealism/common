@@ -21,6 +21,7 @@ import org.almostrealism.audio.notes.NoteAudio;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import io.almostrealism.relation.Validity;
 import io.almostrealism.uml.Named;
 import org.almostrealism.audio.tone.KeyboardTuned;
 import org.almostrealism.audio.tone.KeyboardTuning;
@@ -89,6 +90,21 @@ public interface NoteAudioSource extends KeyboardTuned, Named {
 				.map(SimplePatternNote::new)
 				.map(PatternNoteAudio.class::cast)
 				.toList();
+	}
+
+	/**
+	 * Returns the pattern notes of this source that a render can play: those of
+	 * {@link #getPatternNotes()} that are {@link Validity#valid valid}. A
+	 * {@link NoteAudioChoice} offers its sources' valid pattern notes, in source order,
+	 * as the list its note selections resolve against
+	 * (see {@link NoteAudioChoice#getValidPatternNotes()}), so a source with none adds
+	 * nothing to that list.
+	 *
+	 * @return the valid pattern notes
+	 */
+	@JsonIgnore
+	default List<PatternNoteAudio> getValidPatternNotes() {
+		return getPatternNotes().stream().filter(Validity::valid).toList();
 	}
 
 	/** Returns all raw notes available from this source. */

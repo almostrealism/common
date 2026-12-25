@@ -30,9 +30,9 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Tests {@link NoteAudioChoice#replaceSource} and {@link NoteAudioChoice#removeSources}:
- * the choice that drops a source keeps the rest of its list as it was and releases the
- * dropped source's cached audio.
+ * Tests {@link NoteAudioChoice#replaceSource}, {@link NoteAudioChoice#removeSources} and
+ * {@link NoteAudioChoice#releaseCachedAudio}: the choice that drops a source keeps the rest
+ * of its list as it was and releases the dropped source's cached audio.
  */
 public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 
@@ -105,5 +105,18 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		Assert.assertEquals(1, first.released.get());
 		Assert.assertEquals(1, last.released.get());
 		Assert.assertEquals(0, middle.released.get() + absent.released.get());
+	}
+
+	/** Releasing a whole choice releases every source once and keeps them all in it. */
+	@Test(timeout = 10000)
+	public void releaseCachedAudioReleasesEverySource() {
+		CountingSource first = new CountingSource("/a.wav");
+		CountingSource last = new CountingSource("/b.wav");
+		NoteAudioChoice choice = choice(first, last);
+
+		choice.releaseCachedAudio();
+		Assert.assertEquals(List.of(first, last), choice.getSources());
+		Assert.assertEquals(1, first.released.get());
+		Assert.assertEquals(1, last.released.get());
 	}
 }

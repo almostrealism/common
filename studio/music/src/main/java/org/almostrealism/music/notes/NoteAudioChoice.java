@@ -296,6 +296,17 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	}
 
 	/**
+	 * Releases the cached audio of every source of this choice, for an owner that
+	 * drops the whole choice (a category removed from its scene): once the choice is
+	 * in no scene, nothing that tears a scene down reaches its sources. Like
+	 * {@link #removeSources(Collection)}, this only releases audio already loaded, and
+	 * the notes stay usable.
+	 */
+	public void releaseCachedAudio() {
+		if (sources != null) sources.forEach(NoteAudioChoice::release);
+	}
+
+	/**
 	 * Releases the cached audio of a source this choice no longer holds.
 	 *
 	 * @param source the source taken out
@@ -437,14 +448,16 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns all valid pattern notes from all sources.
+	 * Returns all valid pattern notes from all sources, source by source
+	 * (see {@link NoteAudioSource#getValidPatternNotes()}).
 	 *
 	 * @return a list of valid pattern notes
 	 */
 	@JsonIgnore
 	public List<PatternNoteAudio> getValidPatternNotes() {
-		return getAllPatternNotes().stream()
-				.filter(Validity::valid)
+		return getSources().stream()
+				.map(NoteAudioSource::getValidPatternNotes)
+				.flatMap(List::stream)
 				.collect(Collectors.toList());
 	}
 
