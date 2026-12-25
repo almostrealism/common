@@ -520,6 +520,10 @@ message KeySignatureEvent {
 // Pattern model, mapped to and from Java by PatternElementPersistence.
 message PatternData {
   repeated PatternElementData elements = 1;
+
+  // The length the pattern was written for, in measures, which the elements alone do
+  // not give (a pattern may end in rests). 0 when it is not known.
+  double measures = 2;
 }
 
 // One layer of a pattern (the Java PatternLayer): the elements of the layer, the
