@@ -894,18 +894,19 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * argument then moves to a thread of its own as described above, and is the root of a pass
 	 * there.</p>
 	 *
-	 * <p>A snapshot describes the arguments of the factory that prepared it. When the instructions
-	 * of the operation have been evicted since, this factory has replaced that one and may bind its
-	 * arguments differently, so the same output and arguments are prepared again.</p>
+	 * <p>A snapshot describes the arguments of the factory that prepared it, so it is constructed
+	 * only by that factory. A pass retains the instructions of every factory it prepares a snapshot
+	 * with until it ends, so that the factory is not replaced in the meantime.</p>
 	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
 	 * @return the fully configured process details ready for execution
+	 * @throws IllegalArgumentException if the snapshot was prepared by another factory
 	 */
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
 		if (prepared.factory != this) {
-			return construct(prepare(prepared.output, prepared.args), dependsOn);
+			throw new IllegalArgumentException("Arguments prepared by another factory");
 		} else if (prepared.results != null || Hardware.getLocalHardware().isAsync() && isExecutorThread.getAsBoolean()) {
 			return constructDetails(prepared, dependsOn);
 		}

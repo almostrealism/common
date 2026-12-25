@@ -738,23 +738,19 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	}
 
 	/**
-	 * Returns the {@link ProcessDetailsFactory} for this operation, first obtaining the compiled
-	 * instructions its arguments are bound from if this operation does not have them, or if they
-	 * have been evicted.
+	 * Retains the compiled instructions the arguments of this operation are bound from, first
+	 * obtaining them if this operation does not have them or if they have been evicted, so that the
+	 * {@link #getDetailsFactory() details factory} is not replaced until a matching
+	 * {@link InstructionSetManager#releaseAfterDispatch()}. An {@link EvaluationPass} retains every
+	 * kernel it reads the factory of for as long as the pass lasts, so that each invocation it
+	 * prepares with a factory is constructed by that same factory.
 	 *
-	 * @return The process details factory
+	 * @return the retained manager, which the caller releases
 	 * @throws UnsupportedOperationException if the operation was not compiled
 	 */
-	synchronized ProcessDetailsFactory<?> loadDetailsFactory() {
+	synchronized InstructionSetManager<?> retainForEvaluation() {
 		requireLiveContext();
-
-		InstructionSetManager<?> manager = retainInstructions();
-
-		try {
-			return getDetailsFactory();
-		} finally {
-			manager.releaseAfterDispatch();
-		}
+		return retainInstructions();
 	}
 
 	/**
@@ -957,7 +953,8 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * {@link EvaluationPass} may have evaluated, exactly as
 	 * {@link #apply(MemoryBank, Object[], Semaphore)} applies it to arguments it prepares itself.
 	 *
-	 * @param prepared  the arguments, prepared by the {@link #loadDetailsFactory() details factory}
+	 * @param prepared  the arguments, prepared by the {@link #getDetailsFactory() details factory}
+	 *                  while its instructions were {@link #retainForEvaluation() retained}
 	 * @param dependsOn the prior operation's completion to chain on, or null
 	 * @return process details containing execution state and the completion semaphore
 	 * @throws UnsupportedOperationException if the operation was not compiled

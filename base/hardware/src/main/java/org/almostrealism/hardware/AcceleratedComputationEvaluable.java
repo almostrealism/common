@@ -26,6 +26,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.hardware.instructions.ComputableInstructionSetManager;
+import org.almostrealism.hardware.instructions.InstructionSetManager;
 import org.almostrealism.hardware.instructions.ScopeInstructionsManager;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
@@ -427,9 +428,9 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 
 	/** {@inheritDoc} The kernel is compiled first if it has not been ({@link #confirmLoad()}). */
 	@Override
-	synchronized ProcessDetailsFactory<?> loadDetailsFactory() {
+	synchronized InstructionSetManager<?> retainForEvaluation() {
 		confirmLoad();
-		return super.loadDetailsFactory();
+		return super.retainForEvaluation();
 	}
 
 	/**

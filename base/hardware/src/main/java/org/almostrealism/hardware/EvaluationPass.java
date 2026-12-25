@@ -24,6 +24,7 @@ import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.ProcessDetailsFactory.DestinationSlot;
 import org.almostrealism.hardware.ProcessDetailsFactory.PreparedArguments;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.instructions.InstructionSetManager;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
 import java.util.ArrayDeque;
@@ -60,6 +61,13 @@ import java.util.Map;
  * {@link Evaluable#createDestinationFor(Object...)} provides no destination allocates its own
  * output, as it does when it is evaluated by itself, and that output is shared all the same.</p>
  *
+ * <h2>Instructions</h2>
+ * <p>The factory of every kernel beneath the root is read while the readers are counted and used
+ * again when the kernel is issued. The instructions each factory is bound from are therefore
+ * {@link AcceleratedOperation#retainForEvaluation() retained} from the moment it is read until the
+ * pass is {@link #close() closed}, so an eviction during the pass is deferred and every kernel is
+ * constructed by the factory that prepared its arguments.</p>
+ *
  * <h2>What is not part of a pass</h2>
  * <p>An argument that is not the result of a compiled kernel is left to the kernel that reads it,
  * as is one whose evaluable is replaced with a host evaluation. If such an argument evaluates
@@ -78,8 +86,10 @@ class EvaluationPass implements AutoCloseable {
 
 	/** The number of kernel arguments that read each kernel. */
 	private final Map<Evaluable<?>, Integer> readers;
-	/** The factory loaded for each kernel while its readers were counted, so it is loaded once. */
+	/** The factory read for each kernel while its readers were counted, so it is read once. */
 	private final Map<AcceleratedComputationEvaluable<?>, ProcessDetailsFactory<?>> factories;
+	/** The instructions retained for the factories, which are released when the pass is closed. */
+	private final List<InstructionSetManager<?>> retained;
 	/** The results of each kernel, which differ in the form of their destination. */
 	private final Map<Evaluable<?>, List<SharedResult>> results;
 	/** The result last found for each evaluable a kernel is read through, by requested size. */
@@ -98,6 +108,7 @@ class EvaluationPass implements AutoCloseable {
 		this.dependsOn = dependsOn;
 		this.readers = new IdentityHashMap<>();
 		this.factories = new IdentityHashMap<>();
+		this.retained = new ArrayList<>();
 		this.results = new IdentityHashMap<>();
 		this.found = new IdentityHashMap<>();
 		this.uses = new ArrayList<>();
@@ -107,7 +118,7 @@ class EvaluationPass implements AutoCloseable {
 	 * Issues every kernel beneath the given one, after the kernels it reads.
 	 *
 	 * <p>The readers are counted again for every evaluation, because nothing is shared between
-	 * passes. Counting visits each kernel beneath the root once and loads its factory, which is
+	 * passes. Counting visits each kernel beneath the root once and reads its factory, which is
 	 * then reused when the kernel is issued; a root with no kernel arguments ends the pass after
 	 * its own arguments are examined.</p>
 	 *
@@ -141,7 +152,7 @@ class EvaluationPass implements AutoCloseable {
 
 	/**
 	 * Counts the arguments that read each kernel beneath the given one, visiting each kernel once
-	 * and recording the factory loaded for it.
+	 * and recording its factory, whose instructions are retained until the pass is closed.
 	 *
 	 * @param root the factory for the outermost kernel
 	 */
@@ -156,7 +167,8 @@ class EvaluationPass implements AutoCloseable {
 				AcceleratedComputationEvaluable<?> kernel = factory.getArgumentKernel(i);
 				if (kernel == null || readers.merge(kernel, 1, Integer::sum) > 1) continue;
 
-				ProcessDetailsFactory<?> provider = kernel.loadDetailsFactory();
+				retained.add(kernel.retainForEvaluation());
+				ProcessDetailsFactory<?> provider = kernel.getDetailsFactory();
 				factories.put(kernel, provider);
 				pending.push(provider);
 			}
@@ -165,12 +177,19 @@ class EvaluationPass implements AutoCloseable {
 
 	/**
 	 * Ends the pass. A result that no kernel will read any more, because the pass or the
-	 * construction it was performed for has failed, is destroyed once it is complete.
+	 * construction it was performed for has failed, is destroyed once it is complete. The
+	 * instructions retained for the pass are released; each kernel that was issued retains its own
+	 * until it completes.
 	 */
 	@Override
 	public void close() {
-		uses.forEach(Argument::abandon);
-		results.values().forEach(forms -> forms.forEach(SharedResult::seal));
+		try {
+			uses.forEach(Argument::abandon);
+			results.values().forEach(forms -> forms.forEach(SharedResult::seal));
+		} finally {
+			retained.forEach(InstructionSetManager::releaseAfterDispatch);
+			retained.clear();
+		}
 	}
 
 	/** A kernel whose arguments are being resolved. */
@@ -242,7 +261,6 @@ class EvaluationPass implements AutoCloseable {
 			use(index, evaluable, provided);
 
 			ProcessDetailsFactory<?> provider = factories.get(source);
-			if (provider == null) provider = source.loadDetailsFactory();
 			return new Kernel(provider, provided.prepare(provider, args), source, provided);
 		}
 

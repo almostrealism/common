@@ -358,7 +358,9 @@ merged.
 - An evaluation dispatches each isolated kernel once. `EvaluationPass` finds the kernels beneath
   the one being evaluated, dispatches them in dependency order without recursion, and gives each
   result to every reader that needs it in the same form. It releases the result after the last of
-  them, and keeps nothing for the next evaluation.
+  them, and keeps nothing for the next evaluation. The instructions of every kernel the pass reads
+  stay retained until the pass ends, so an eviction cannot replace a kernel's argument bindings
+  between the time its arguments are prepared and the time it is dispatched.
 
 Some operations still repeat work for a node that is shared:
 
