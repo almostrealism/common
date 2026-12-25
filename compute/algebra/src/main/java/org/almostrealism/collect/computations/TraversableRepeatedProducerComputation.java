@@ -89,7 +89,24 @@ public abstract class TraversableRepeatedProducerComputation
 	@SafeVarargs
 	protected TraversableRepeatedProducerComputation(String name, TraversalPolicy shape, int count,
 													 Producer<PackedCollection>... arguments) {
-		super(name, shape, count, arguments);
+		this(name, shape, 1, count, arguments);
+	}
+
+	/**
+	 * Constructs a repeated computation with a fixed number of iterations, in which each work
+	 * item writes the given number of output elements.
+	 *
+	 * @param name      the name of the operation, which participates in its signature
+	 * @param shape     the {@link TraversalPolicy} of the output
+	 * @param size      the number of output elements each work item writes
+	 * @param count     the number of iterations, which may trigger isolation as
+	 *                  {@link #isolationCountThreshold} describes
+	 * @param arguments the inputs of the computation
+	 */
+	@SafeVarargs
+	protected TraversableRepeatedProducerComputation(String name, TraversalPolicy shape, int size, int count,
+													 Producer<PackedCollection>... arguments) {
+		super(name, shape, size, count, arguments);
 		this.count = count;
 	}
 

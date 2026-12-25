@@ -101,6 +101,8 @@ final class InFlightSubmissionGuard {
      * on its workstream, or {@code null} when the submission may proceed.
      *
      * @param body          the request body
+     * @param startedAfter  the body's stale-submission timestamp, or {@code null} when absent;
+     *                      read by the caller so the submit endpoint is where the key is consumed
      * @param workstreamId  the resolved workstream
      * @param store         the job stats store, or {@code null} when none is configured
      * @param notifiers     the notifiers, for the stale-submission guard
@@ -108,19 +110,18 @@ final class InFlightSubmissionGuard {
      * @param errorResponse builds an error response from a message
      * @return a skip or error response, or {@code null} to continue
      */
-    Response check(String body, String workstreamId, JobStatsStore store, NotifierRegistry notifiers,
-                   Consumer<String> log, Function<String, Response> errorResponse) {
-        String startedAfterStr = JsonFieldExtractor.extractString(body, "startedAfter");
-        if (startedAfterStr != null && !startedAfterStr.isEmpty()) {
+    Response check(String body, String startedAfter, String workstreamId, JobStatsStore store,
+                   NotifierRegistry notifiers, Consumer<String> log, Function<String, Response> errorResponse) {
+        if (startedAfter != null && !startedAfter.isEmpty()) {
             try {
-                long startedAfter = Long.parseLong(startedAfterStr);
-                if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfter)) {
+                long startedAfterMillis = Long.parseLong(startedAfter);
+                if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfterMillis)) {
                     log.accept("Skipping job submission — newer job exists on workstream "
-                            + workstreamId + " (startedAfter=" + startedAfter + ")");
+                            + workstreamId + " (startedAfter=" + startedAfterMillis + ")");
                     return skipped("Newer job exists on this workstream", null);
                 }
             } catch (NumberFormatException e) {
-                log.accept("Invalid startedAfter value: " + startedAfterStr);
+                log.accept("Invalid startedAfter value: " + startedAfter);
             }
         }
         if (!refusesIfInFlight(body)) return null;

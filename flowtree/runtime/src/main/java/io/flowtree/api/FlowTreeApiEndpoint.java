@@ -1073,8 +1073,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         // Skip a stale submission (a newer job exists: startedAfter) or, when the body sets
         // refuseIfInFlight, one whose workstream already has a job pending or running.
-        Response inFlightSkip = inFlightGuard.check(body, workstreamId, statsQueryHandler.store(), notifiers,
-                this::log, badRequest::respond);
+        Response inFlightSkip = inFlightGuard.check(body, JsonFieldExtractor.extractString(body, "startedAfter"),
+                workstreamId, statsQueryHandler.store(), notifiers, this::log, badRequest::respond);
         if (inFlightSkip != null) return inFlightSkip;
         // No bypass exists for any of these checks; see TestExecutionLimitsSubmissionValidator.
         Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest, console()).validate(

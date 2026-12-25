@@ -250,24 +250,65 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		return deltaUnlessTarget(target, delta);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A floating-point sum is flattened in place: each nested sum is replaced by its own
+	 * terms at the position it occupied, so the terms are added in the order they were written.
+	 * An integer sum lists the terms of its nested sums first, since integer addition gives the
+	 * same value in any order.</p>
+	 */
 	@Override
 	public List<Expression<?>> flatten() {
 		List<Expression<?>> flat = super.flatten();
-
-		List<Expression<?>> terms = flat.stream()
-				.filter(e -> e instanceof Sum)
-				.flatMap(e -> e.flatten().stream())
-				.collect(Collectors.toList());
-
-		if (terms.size() == 0) return flat;
+		if (flat.stream().noneMatch(e -> e instanceof Sum)) return flat;
 
 		List<Expression<?>> children = new ArrayList<>();
-		terms.forEach(children::add);
+
+		if (isFP()) {
+			for (Expression<?> e : flat) {
+				if (e instanceof Sum) {
+					children.addAll(e.flatten());
+				} else {
+					children.add(e);
+				}
+			}
+
+			return children;
+		}
+
+		flat.stream()
+				.filter(e -> e instanceof Sum)
+				.flatMap(e -> e.flatten().stream())
+				.forEach(children::add);
 		children.addAll(flat.stream()
 				.filter(e -> !(e instanceof Sum))
 				.collect(Collectors.toList()));
-
 		return children;
+	}
+
+	/**
+	 * Returns the terms of a sum in the order it adds them.
+	 *
+	 * <p>Integer addition is associative, so the terms of an integer sum are put in
+	 * {@link Expression#depthOrder() depth order}, which gives sums of the same terms one form.
+	 * Floating-point addition is not: each partial sum is rounded, so a different order is a
+	 * different value. Two sums of the same values whose terms are indexed through differently
+	 * shaped expressions (the same element of a fused product read once directly and once
+	 * through a repeat, for example) would otherwise be sorted differently and could compare
+	 * unequal. Floating-point terms therefore keep the order they were written in.</p>
+	 *
+	 * <p>A consequence is that floating-point sums have no canonical form: {@code a + b} and
+	 * {@code b + a} are different trees, so they are neither shared by the expression cache
+	 * nor rendered as the same kernel source.</p>
+	 *
+	 * @param terms the terms of the sum
+	 * @param fp    whether the sum is computed in floating-point arithmetic
+	 * @return the terms in the order the sum adds them
+	 */
+	private static List<Expression<?>> additionOrder(List<Expression<?>> terms, boolean fp) {
+		if (fp) return terms;
+		return terms.stream().sorted(depthOrder()).collect(Collectors.toList());
 	}
 
 	@Override
@@ -275,8 +316,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		Expression<?> simple = super.simplify(context, depth);
 		if (!(simple instanceof Sum)) return simple;
 
-		List<Expression<?>> children = simple.flatten().stream()
-				.sorted(depthOrder()).collect(Collectors.toList());
+		List<Expression<?>> children = additionOrder(simple.flatten(), simple.isFP());
 
 		if (context.getTraversalProvider() != null &&
 				children.stream().allMatch(Expression::isSingleIndexMasked)) {
@@ -619,16 +659,20 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				}
 			}
 
-			// Add all the non-zero terms as operands
+			// The combined terms come first, where they were taken from, so a sum wider
+			// than the extraction width keeps its order instead of being rotated
+			List<Expression<?>> remaining = new ArrayList<>(operands);
+			operands.clear();
 			combinedOperands.stream()
 					.filter(e -> e.doubleValue().orElse(1.0) != 0.0)
 					.forEach(operands::add);
+			operands.addAll(remaining);
 		}
 
 		if (operands.isEmpty()) return (Expression) new IntegerConstant(0);
 		if (operands.size() == 1) return (Expression) operands.get(0);
 
-		return (Expression) new Sum(operands.stream().sorted(depthOrder()).collect(Collectors.toList()));
+		return (Expression) new Sum(additionOrder(operands, fp));
 	}
 
 	/**
