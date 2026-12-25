@@ -128,6 +128,21 @@ public interface Evaluable<T> extends Computable {
 	}
 
 	/**
+	 * Returns true when a reader that runs over a number of elements evaluates this evaluable
+	 * {@link #into(Object) into} a destination of that number, which this evaluable
+	 * {@link #createDestination(int) creates}, rather than evaluating it as it is or into the
+	 * destination {@link #createDestinationFor(Object...)} provides. That is the case for a
+	 * kernel, whose result depends on the size it is run with.
+	 *
+	 * <p>The default returns {@code false}: the evaluable determines the size of its own result.</p>
+	 *
+	 * @return whether the size of the result is chosen by the reader
+	 */
+	default boolean isSizedByReader() {
+		return false;
+	}
+
+	/**
 	 * Returns the evaluable that writes into a destination given to {@link #into(Object)}. An
 	 * evaluable that presents the result of another one, adapting the destination it is given and
 	 * the result it delivers, returns the destination operation of that other evaluable; its views

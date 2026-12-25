@@ -29,7 +29,6 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
-import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.MemoryDataDestination;
@@ -228,6 +227,7 @@ import java.util.stream.Stream;
  * @see ProcessArgumentEvaluator
  * @see MemoryReplacementManager
  */
+// TODO(review): over 1500 lines after this branch; extract PreparedArguments/DestinationSlot into their own files
 public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetails>, Countable, ConsoleFeatures {
 	/** If true, infer kernel size from the first MemoryBank argument when not derivable from output. Pending removal. */
 	public static boolean enableArgumentKernelSize = true;
@@ -1225,18 +1225,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 		/**
 		 * Returns whether the argument for a slot is evaluated into a destination of the kernel
-		 * size, as opposed to one whose size its own evaluable determines. An evaluable that is not
-		 * a kernel, or which is evaluated on the host, does not support being evaluated for a
-		 * particular size.
+		 * size, as opposed to one whose size its own evaluable determines, as the evaluable reports
+		 * with {@link Evaluable#isSizedByReader()}.
 		 *
 		 * @param index the argument slot
 		 * @return true if the destination has the kernel size
 		 */
-		boolean isSized(int index) {
-			Evaluable<?> evaluable = kernelArgEvaluables[index];
-			return evaluable instanceof HardwareEvaluable ?
-					((HardwareEvaluable<?>) evaluable).isKernel() : evaluable instanceof MemoryDataDestination;
-		}
+		boolean isSized(int index) { return kernelArgEvaluables[index].isSizedByReader(); }
 
 		/** Returns the kernel size for the invocation. */
 		int getKernelSize() { return Math.toIntExact(kernelSize); }

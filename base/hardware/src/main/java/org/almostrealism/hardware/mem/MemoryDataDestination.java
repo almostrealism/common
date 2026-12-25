@@ -102,6 +102,15 @@ public class MemoryDataDestination<T extends MemoryData> implements Evaluable<T>
 	}
 
 	/**
+	 * Always {@code true}: a destination is not computed, so it is best created with the size of
+	 * the invocation that reads it.
+	 */
+	@Override
+	public boolean isSizedByReader() {
+		return true;
+	}
+
+	/**
 	 * Returns a {@link FixedEvaluable} whose value is {@code destination} itself. Because the
 	 * handle is fixed, kernel argument preparation binds the destination directly as a resolved
 	 * argument of the invocation rather than requesting it asynchronously.

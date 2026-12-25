@@ -293,11 +293,13 @@ public class HardwareEvaluable<T> implements
 	}
 
 	/**
-	 * Returns true if this evaluable executes as a GPU/hardware kernel.
+	 * Returns true if this evaluable executes as a GPU/hardware kernel, whose result has the size
+	 * its reader runs it with.
 	 *
 	 * @return True if kernel-based execution is used
 	 */
-	public boolean isKernel() { return isKernel; }
+	@Override
+	public boolean isSizedByReader() { return isKernel; }
 
 	/**
 	 * Returns the destination processor that transforms the output memory bank before dispatch.
