@@ -79,6 +79,21 @@ class RulesTest(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             gate.load_rules(changed)
 
+    def test_string_literal_escapes_are_decoded(self):
+        rules = gate.load_rules(self.source.replace(
+            'READ_MARK = ', 'READ_MARK = "a\\\\b\\"c" + ', 1))
+        self.assertTrue(rules["strings"]["READ_MARK"].startswith('a\\b"c'))
+
+    def test_an_unsupported_escape_is_refused(self):
+        with self.assertRaisesRegex(gate.GateError, "unsupported escape"):
+            gate.load_rules(self.source.replace('READ_MARK = ', 'READ_MARK = "\\u0041" + ', 1))
+
+    def test_a_source_ending_inside_a_literal_is_refused(self):
+        for tail in ('"abc', '"abc\\'):
+            with self.subTest(tail=tail):
+                with self.assertRaisesRegex(gate.GateError, "unterminated"):
+                    gate.load_rules("private static final String READ_MARK = " + tail)
+
     def test_a_changed_limit_is_read_not_assumed(self):
         changed = self.source.replace("LOOP_REACH = 3;", "LOOP_REACH = 0;")
         risk = gate.RiskGate(gate.load_rules(changed))

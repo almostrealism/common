@@ -132,6 +132,8 @@ def _java_string(source, start):
         if c == '"':
             return "".join(value), i + 1
         if c == "\\":
+            if i + 1 >= len(source):
+                break
             nxt = source[i + 1]
             if nxt not in _JAVA_ESCAPES:
                 raise GateError("unsupported escape \\" + nxt + " in a rules string literal")
