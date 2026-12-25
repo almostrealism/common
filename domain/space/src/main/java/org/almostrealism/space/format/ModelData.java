@@ -144,7 +144,12 @@ public class ModelData {
 		if (encoding == XMLEncoding) {
 			XMLDecoder decoder = new XMLDecoder(in);
 			decoder.setExceptionListener(listener);
-			return (ShadableSurface) decoder.readObject();
+			ShadableSurface surface = (ShadableSurface) decoder.readObject();
+			if (surface == null) {
+				throw new IllegalArgumentException("No surface was decoded from the data");
+			}
+
+			return surface;
 		}
 
 		ShadableSurface[] surfaces = decodeScene(in, encoding, listener, s).getSurfaces();

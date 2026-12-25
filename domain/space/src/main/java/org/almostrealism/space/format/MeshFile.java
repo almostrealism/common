@@ -131,7 +131,6 @@ public class MeshFile implements MeshSource, ShadableSurfaceWrapper, ShadableSur
 				throw new UncheckedIOException("Unable to load mesh data from " + this.name, ioe);
 			}
 
-			// TODO(review): an XML file decoding to null reaches surface.getClass() below and throws an NPE instead of this message.
 			if (!(surface instanceof Triangulatable)) {
 				throw new IllegalArgumentException(this.name + " holds a "
 						+ surface.getClass().getSimpleName() + ", which cannot be triangulated into a mesh");

@@ -55,6 +55,9 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 	/** The two triangles that cover {@link #SQUARE}. */
 	private static final int[][] SQUARE_TRIANGLES = {{0, 1, 2}, {0, 2, 3}};
 
+	/** Java Beans XML whose root object is {@code null}. */
+	private static final String NULL_XML = "<java version=\"1.0\"><null/></java>";
+
 	/**
 	 * Returns the unit square as a list-based mesh.
 	 *
@@ -366,6 +369,36 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 	public void decodeSurfaceEmptySceneThrows() {
 		Assert.assertThrows(IllegalArgumentException.class, () -> ModelData.decodeSurface(
 				new ByteArrayInputStream(new byte[0]), ModelData.RAWEncoding, null, null));
+	}
+
+	/** Decoding a surface from XML whose root object is null is rejected instead of returning null. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceNullXmlThrows() {
+		IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+				() -> ModelData.decodeSurface(stream(NULL_XML), ModelData.XMLEncoding, null, null));
+		Assert.assertEquals("No surface was decoded from the data", e.getMessage());
+	}
+
+	/** Decoding a surface from XML returns the surface the XML holds. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceXmlReturnsSurface() throws IOException {
+		ShadableSurface s = ModelData.decodeSurface(stream(
+				"<java version=\"1.0\"><object class=\"org.almostrealism.space.Mesh\"/></java>"),
+				ModelData.XMLEncoding, null, null);
+		Assert.assertTrue(s instanceof Mesh);
+	}
+
+	/** A mesh file holding XML that decodes to null reports it with an exception, not an NPE. */
+	@Test(timeout = 60000)
+	public void meshFileNullXmlThrows() throws IOException {
+		File file = File.createTempFile("mesh", ".xml");
+		file.deleteOnExit();
+		Files.write(file.toPath(), NULL_XML.getBytes(StandardCharsets.UTF_8));
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(ModelData.XMLEncoding);
+		Assert.assertThrows(IllegalArgumentException.class, f::getSurface);
 	}
 
 	/** Triangulating a triangle gives a one-triangle mesh over its three vertices. */
