@@ -1626,7 +1626,12 @@ where it runs:
      `getResource(internalConfig)` in `cli/FlowTreeCliServer.main`). In `javap` output
      they look like the five above, so either they join the allowlist or the check
      tells a class-loader `getResource(...)` URL apart from one built with `new URL(...)`.
-     <!-- TODO(review): Step 0+1 leaves `cli` out of scope until step 3, and PlatformIndependenceTest's HTTP allowlist has no cli/FlowTreeCliServer entry; reconcile "five" with that. -->
+     Step 0+1 scans only the packages `msg`, `node`, `fs`, `behavior`, `scheduler`,
+     `www` and `aws` plus the `Server*` classes, so `cli` is not checked yet: of the five
+     loads, the four outside `cli` are allowed there, and the allowlist is keyed by class
+     (`Server`, `node/Client`, `fs/DistributedResource`), one entry each. The
+     `cli/FlowTreeCliServer.main` load and the two `cli` class-path reads join the
+     allowlist (or are told apart) when step 3 widens the check to the whole module.
      The HTTP-client ban includes the client the runtime receives through `ar-utils-http`
      (`org.almostrealism.event.DefaultHttpEventDelivery`, A1): the runtime keeps that
      dependency for `org.almostrealism.auth.Login`, so the reference check, not the
