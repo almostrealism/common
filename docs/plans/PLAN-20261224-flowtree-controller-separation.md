@@ -1048,7 +1048,8 @@ after the moves:**
     this revision. It keeps steps 2 and 3 possible: a job class that reached into the
     controller again would recreate the cycle step 2 must avoid.
   - **Strings and HTTP clients in the platform packages,** as B3 item 2 lists them.
-    - The allowlist is the five `URL.openStream` loads and the AWS SDK clients.
+    - The allowlist is the five `new URL(...).openStream()` loads and the AWS SDK clients,
+      plus the two class-path resource reads unless the check tells them apart (B3 item 2).
     - These entries are permanent and not part of the ratchet: none of them names a
       controller.
   - **Names.** No field or method declared in the platform packages or in
@@ -1611,8 +1612,12 @@ where it runs:
      the AWS SDK clients (`Server`,
      `aws/Encryptor`, `aws/KMSEngine`, `aws/CognitoLogin`). None of them names a
      controller, and without them on the allowlist the check would fail on the Step 0+1
-     tree.
-     That includes the HTTP client the runtime receives through `ar-utils-http`
+     tree. Two more calls of `URL.openStream` read class-path resources
+     (`getResource("node.conf")` in `cli/FlowTreeCliCommands.configHelp` and
+     `getResource(internalConfig)` in `cli/FlowTreeCliServer.main`). In `javap` output
+     they look like the five above, so either they join the allowlist or the check
+     tells a class-loader `getResource(...)` URL apart from one built with `new URL(...)`.
+     The HTTP-client ban includes the client the runtime receives through `ar-utils-http`
      (`org.almostrealism.event.DefaultHttpEventDelivery`, A1): the runtime keeps that
      dependency for `org.almostrealism.auth.Login`, so the reference check, not the
      dependency ban, has to keep the client out.
