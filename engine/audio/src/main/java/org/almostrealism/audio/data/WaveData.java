@@ -667,10 +667,10 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * Returns at most the first {@code maxFrames} frames of {@link #mono(int) this audio mixed
 	 * down to one channel at the given sample rate}, without converting the rest of it: only the
 	 * source frames those output frames are computed from, plus the half of the
-	 * {@linkplain TemporalFeatures#resamplingTaps resampling taps} that reach past the last of them, are mixed down
-	 * and resampled. The frames kept
-	 * are therefore the same as the beginning of {@link #mono(int)}, while the cost of a long
-	 * recording is bounded by {@code maxFrames} rather than by its length.
+	 * {@linkplain TemporalFeatures#resamplingTaps resampling taps} that reach past the last of them,
+	 * are mixed down and resampled. The frames kept are therefore the same as the beginning of
+	 * {@link #mono(int)}, while the cost of a long recording is bounded by {@code maxFrames} rather
+	 * than by its length.
 	 *
 	 * <p>Mono audio already at the given rate and no longer than {@code maxFrames} is returned
 	 * itself; any other result is a new {@link WaveData} the caller owns.</p>

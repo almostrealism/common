@@ -42,16 +42,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <h2>Tolerance</h2>
  * <p>Both paths perform the same arithmetic on the same frames, except that the whole-signal path
- * sums the wrapped phase deviation of a bin from the start of the signal (or its last onset) while
- * the block path restarts that sum at every block from the wrapped phase it carried. The results
- * agree modulo {@code 2*pi} exactly, so the difference is the rounding of a sum that grows to about
- * {@code pi} per frame at most: {@code n * pi * eps} radians after {@code n} frames, about
- * {@code 1e-13} in double precision for a few hundred frames, and the same order of amplitude error
- * at unit magnitude. The asserted bound of {@code 1e-9} (or {@code 1e-3} on a single-precision
- * backend, where {@code eps} is {@code 1e-7} and a few hundred radians of sum lose {@code 1e-5}) is
- * several orders of magnitude above that and far below any audible or structural difference: a
- * dropped or doubled frame, a phase restarted at the wrong frame, or a lost overlap-add tail all
- * produce errors of order one.</p>
+ * scans the phase of a bin from the start of the signal (or its last onset) while the block path
+ * restarts that scan at every block from the wrapped phase it carried. The scan works in turns and
+ * sums only integers along the frame axis (see {@link ResynthesisFeatures#phaseVocoderPhase}), so
+ * the two results agree modulo one turn exactly and each phase is rounded a fixed few times however
+ * far it lies from where its scan started: the difference is a few {@code eps} turns, about
+ * {@code 1e-15} in double precision, and the same order of amplitude error at unit magnitude. The
+ * asserted bound of {@code 1e-9} (or {@code 1e-3} on a single-precision backend, where {@code eps}
+ * is {@code 1e-7}) is several orders of magnitude above that and far below any audible or
+ * structural difference: a dropped or doubled frame, a phase restarted at the wrong frame, or a lost
+ * overlap-add tail all produce errors of order one.</p>
  */
 public class StreamingPhaseVocoderTest extends TestSuiteBase implements ResynthesisFeatures {
 

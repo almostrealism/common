@@ -20,6 +20,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.TemporalFeatures;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -183,6 +184,38 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 		for (int i = 0; i < expected.length; i++) {
 			assertEquals("Polar entry " + i, expected[i], result.toDouble(i), 1e-5);
 		}
+	}
+
+	/**
+	 * Tests that {@code polarMagnitude} and {@code polarPhase} read the first and second value of
+	 * each [magnitude, phase] pair, dropping the last dimension (to {@code [1]} for a single pair),
+	 * and that both refuse data whose last dimension is not a pair.
+	 */
+	@Test(timeout = 30000)
+	public void testPolarComponents() {
+		PackedCollection polar = pack(5.0, 0.25, 2.0, -1.5, 1.0, 3.0, 0.0, 0.0).reshape(shape(2, 2, 2));
+
+		PackedCollection magnitude = polarMagnitude(cp(polar)).evaluate();
+		PackedCollection phase = polarPhase(cp(polar)).evaluate();
+		assertTrue("Shape " + magnitude.getShape(), magnitude.getShape().equalsIgnoreAxis(shape(2, 2)));
+		assertTrue("Shape " + phase.getShape(), phase.getShape().equalsIgnoreAxis(shape(2, 2)));
+
+		double[] magnitudes = {5.0, 2.0, 1.0, 0.0};
+		double[] phases = {0.25, -1.5, 3.0, 0.0};
+		for (int i = 0; i < magnitudes.length; i++) {
+			assertEquals("Magnitude " + i, magnitudes[i], magnitude.toDouble(i), TOLERANCE);
+			assertEquals("Phase " + i, phases[i], phase.toDouble(i), TOLERANCE);
+		}
+
+		PackedCollection single = pack(4.0, -0.5);
+		PackedCollection singlePhase = polarPhase(cp(single)).evaluate();
+		assertEquals(1, singlePhase.getShape().getTotalSize());
+		assertEquals(-0.5, singlePhase.toDouble(0), TOLERANCE);
+		assertEquals(4.0, polarMagnitude(cp(single)).evaluate().toDouble(0), TOLERANCE);
+
+		PackedCollection triples = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		Assert.assertThrows(IllegalArgumentException.class, () -> polarMagnitude(cp(triples)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> polarPhase(cp(triples)));
 	}
 
 	/**
