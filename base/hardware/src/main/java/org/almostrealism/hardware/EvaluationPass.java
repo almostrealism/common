@@ -23,7 +23,6 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.ProcessDetailsFactory.DestinationSlot;
 import org.almostrealism.hardware.ProcessDetailsFactory.PreparedArguments;
-import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.instructions.InstructionSetManager;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
@@ -380,9 +379,7 @@ class EvaluationPass implements AutoCloseable {
 				provided = this.memory;
 			}
 
-			this.destination = provided != null && evaluable instanceof HardwareEvaluable ?
-					((HardwareEvaluable<?>) evaluable).viewDestination((MemoryBank<?>) provided) :
-					(MemoryBank<?>) provided;
+			this.destination = provided == null ? null : (MemoryBank<?>) evaluable.viewDestination(provided);
 			this.expected = expected;
 		}
 
@@ -443,8 +440,7 @@ class EvaluationPass implements AutoCloseable {
 		 *                  of its own
 		 */
 		private void deliverTo(AcceleratedProcessDetails details, int index, Evaluable<?> evaluable) {
-			details.result(index, evaluable instanceof HardwareEvaluable ?
-					((HardwareEvaluable) evaluable).viewResult(value) : value, completion);
+			details.result(index, ((Evaluable) evaluable).viewResult(value), completion);
 		}
 
 		/**

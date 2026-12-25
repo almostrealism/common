@@ -393,38 +393,36 @@ public class HardwareEvaluable<T> implements
 	 *
 	 * @return the innermost kernel, or null when a short-circuit is set
 	 */
+	@Override
 	public Evaluable<?> getDestinationOperation() {
-		if (shortCircuit != null) return null;
-
-		Evaluable<T> ev = getKernel().getValue();
-		return ev instanceof HardwareEvaluable<?> ? ((HardwareEvaluable<?>) ev).getDestinationOperation() : ev;
+		return shortCircuit != null ? null : getKernel().getValue().getDestinationOperation();
 	}
 
 	/**
 	 * Returns the form of a destination in which {@link #withDestination(MemoryBank)} hands it to
 	 * the {@link #getDestinationOperation() destination operation}: its view under the
-	 * destination processor of this and of every nested {@link HardwareEvaluable}.
+	 * destination processor of this evaluable and then under the view of its kernel.
 	 *
 	 * @param destination the destination
-	 * @return the memory bank the operation writes into
+	 * @return the destination the operation writes into
 	 */
-	public MemoryBank<?> viewDestination(MemoryBank<?> destination) {
-		MemoryBank<?> view = processDestination(destination);
-		Evaluable<T> ev = getKernel().getValue();
-		return ev instanceof HardwareEvaluable<?> ? ((HardwareEvaluable<?>) ev).viewDestination(view) : view;
+	@Override
+	public Object viewDestination(Object destination) {
+		Object view = destination instanceof MemoryBank ? processDestination((MemoryBank<?>) destination) : destination;
+		return getKernel().getValue().viewDestination(view);
 	}
 
 	/**
 	 * Returns the result this evaluable delivers when the {@link #getDestinationOperation()
-	 * destination operation} delivers the given one: its view under the result processor of every
-	 * nested {@link HardwareEvaluable} and of this one. The contents are not read.
+	 * destination operation} delivers the given one: its view under the view of its kernel and
+	 * then under the result processor of this evaluable. The contents are not read.
 	 *
 	 * @param result the result of the destination operation
 	 * @return the result, as this evaluable presents it
 	 */
+	@Override
 	public T viewResult(T result) {
-		Evaluable<T> ev = getKernel().getValue();
-		return processResult(ev instanceof HardwareEvaluable<?> ? ((HardwareEvaluable<T>) ev).viewResult(result) : result);
+		return processResult(getKernel().getValue().viewResult(result));
 	}
 
 	/**

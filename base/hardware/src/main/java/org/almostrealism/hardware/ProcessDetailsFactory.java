@@ -671,8 +671,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (index == outputArgIndex) return null;
 
 		Evaluable<?> evaluable = getComputedArgument(index);
-		Evaluable<?> kernel = evaluable instanceof HardwareEvaluable ?
-				((HardwareEvaluable<?>) evaluable).getDestinationOperation() : evaluable;
+		Evaluable<?> kernel = evaluable == null ? null : evaluable.getDestinationOperation();
 		return kernel instanceof AcceleratedComputationEvaluable ?
 				(AcceleratedComputationEvaluable<?>) kernel : null;
 	}
