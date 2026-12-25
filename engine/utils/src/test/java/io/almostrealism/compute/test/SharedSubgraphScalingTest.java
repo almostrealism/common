@@ -68,6 +68,9 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	/** The height of the call stack at the highest dispatch since the last {@link #measure}. */
 	private int stackHeight;
 
+	/** Performed once, at the next dispatch, and then cleared; null when nothing is pending. */
+	private Runnable atNextDispatch;
+
 	/** Observes the kernels dispatched by each test. */
 	@Before
 	public void installListener() {
@@ -85,6 +88,10 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	public synchronized void dispatched(OperationMetadata metadata, boolean aggregating) {
 		dispatches++;
 		stackHeight = Math.max(stackHeight, Thread.currentThread().getStackTrace().length);
+
+		Runnable action = atNextDispatch;
+		atNextDispatch = null;
+		if (action != null) action.run();
 	}
 
 	/**
@@ -250,6 +257,47 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 			});
 			assertVisits(counts, Visit.DESTROY, depth, 12);
 		}
+	}
+
+	/**
+	 * Every compiled instruction set is evicted while the first kernel of an evaluation is being
+	 * dispatched, after the arguments of the kernels above it were prepared with the factories of
+	 * those instructions. The pass holds the instructions of every kernel it reads until it ends,
+	 * so the eviction is deferred, each kernel is still constructed by the factory that prepared its
+	 * arguments, and the next evaluation compiles the graph again.
+	 */
+	@Test(timeout = 120000)
+	public void evictionDuringEvaluationIsDeferredUntilThePassEnds() {
+		int depth = 4;
+		PackedCollection one = new PackedCollection(shape(SIZE)).fill(1.0);
+		Producer<PackedCollection> level = cp(one);
+		for (int i = 0; i < depth; i++) {
+			level = new CountedAddComputation(new TraversalCounts(), true, shape(SIZE), level, cp(one));
+		}
+
+		Evaluable<PackedCollection> evaluable =
+				((Producer<PackedCollection>) ((Process<?, ?>) level).optimize()).get();
+		assertElements(depth + 1, evaluable.evaluate());
+
+		TraversalCounts counts = new TraversalCounts();
+		boolean[] evicted = {false};
+		atNextDispatch = () -> {
+			Hardware.getLocalHardware().getComputer().evictAllInstructions();
+			evicted[0] = true;
+		};
+
+		try {
+			assertElements(depth + 1, measure("evict during evaluation", counts, evaluable::evaluate));
+		} finally {
+			atNextDispatch = null;
+		}
+
+		Assert.assertTrue("No kernel was dispatched", evicted[0]);
+		Assert.assertEquals(depth, dispatches);
+
+		one.fill(2.0);
+		assertElements(2.0 * (depth + 1), measure("evaluate after eviction", counts, evaluable::evaluate));
+		Assert.assertEquals(depth, dispatches);
 	}
 
 	/**
