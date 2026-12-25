@@ -8,7 +8,7 @@
 # install.sh and configured with a typed node list (nodes.<i>.kind=native,
 # docker or colima; see the nodes.properties.example beside each installer).
 # A docker or colima Node starts one container per job from this image; the
-# image's entrypoint runs a single CodingAgentJobWorker, which reads the
+# image's entrypoint runs a single JobWorker, which reads the
 # encoded job from standard input, runs it and exits. The installers build
 # the image into each container Node's own daemon; rebuild.sh --agents builds
 # it here to prove it builds, and removes the flowtree-agent-N Server
