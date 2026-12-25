@@ -207,7 +207,7 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	@Test(timeout = 60000)
 	public void hiddenReadIsRefused() {
 		PackedCollection time = memoryOf(timeEmbedding());
-		main().add(layer("hidden",shape(SIZE), shape(SIZE),
+		main().add(layer("hidden", shape(SIZE), shape(SIZE),
 				in -> c(in).multiply(func(shape(SIZE), args -> time.range(shape(SIZE))))));
 		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
 	}
@@ -216,7 +216,7 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	@Test(timeout = 60000)
 	public void repeatedViewIsRefused() {
 		PackedCollection time = memoryOf(timeEmbedding());
-		PackedCollection repeated =new PackedCollection(shape(SIZE), 0,
+		PackedCollection repeated = new PackedCollection(shape(SIZE), 0,
 				time.range(shape(1), 0), 0, new RepeatTraversalOrdering(1));
 		main().add(layer("repeated", shape(SIZE), shape(SIZE), in -> c(in).multiply(cp(repeated))));
 		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
