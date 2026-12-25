@@ -122,6 +122,35 @@ public class PatternElementTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link PatternElement#measuresSpanned} answers a very large repeat count without
+	 * listing its repetitions, saturates rather than wrapping, takes the first
+	 * repetition when the spacing is negative, and counts positions before zero as
+	 * measure zero.
+	 */
+	@Test(timeout = 10000)
+	public void measuresSpannedHandlesExtremeRepetitions() {
+		PatternElement huge = new PatternElement(new HashMap<>(), 0.0);
+		huge.setRepeatCount(1_000_000_000);
+		huge.setRepeatDuration(1.0);
+		Assert.assertEquals("last repetition starts at 999999999",
+				1_000_000_000, PatternElement.measuresSpanned(List.of(huge)));
+
+		huge.setRepeatDuration(1e12);
+		Assert.assertEquals("a count beyond int saturates",
+				Integer.MAX_VALUE, PatternElement.measuresSpanned(List.of(huge)));
+
+		PatternElement backwards = new PatternElement(new HashMap<>(), 3.5);
+		backwards.setRepeatCount(4);
+		backwards.setRepeatDuration(-1.0);
+		Assert.assertEquals("negative spacing: the first repetition is latest",
+				4, PatternElement.measuresSpanned(List.of(backwards)));
+
+		PatternElement early = new PatternElement(new HashMap<>(), -2.0);
+		Assert.assertEquals("a position before zero is measure zero",
+				1, PatternElement.measuresSpanned(List.of(early)));
+	}
+
+	/**
 	 * {@link PatternElement#isPresent} uses a half-open interval and considers every
 	 * repetition, not just the first position.
 	 */
