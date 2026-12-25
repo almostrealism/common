@@ -1093,7 +1093,7 @@ fi
 # ── Agent worker image ─────────────────────────────────────────────
 #
 # The image is what a host Server's docker/colima Node starts once per job;
-# its entrypoint runs one CodingAgentJobWorker and exits. Building it here
+# its entrypoint runs one JobWorker and exits. Building it here
 # proves it builds (the rehearsal relies on this) before anything running is
 # replaced. No agent credentials are needed: no agent runs on this daemon.
 

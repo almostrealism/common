@@ -1,5 +1,5 @@
 # FlowTree agent worker — the image a host Server's docker/colima Node starts
-# once per job. Its entrypoint runs one CodingAgentJobWorker, which reads the
+# once per job. Its entrypoint runs one JobWorker, which reads the
 # encoded job from standard input, runs it (Claude Code CLI and the rest of
 # the development environment below), reports the result and exits. It never
 # runs a FlowTree Server.

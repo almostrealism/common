@@ -39,7 +39,14 @@
  *   <li>{@code io.flowtree.fs} — distributed filesystem and resource distribution.</li>
  *   <li>{@code io.flowtree.job} — job and task factory interfaces.</li>
  *   <li>{@code io.flowtree.msg} — wire protocol messages.</li>
- *   <li>{@code io.flowtree.jobs} — built-in job implementations (e.g. Claude Code jobs).</li>
+ *   <li>{@code io.flowtree.jobs} — job implementations that run on the platform
+ *       (e.g. coding-agent jobs).</li>
  * </ul>
+ *
+ * <p>The platform ({@code Server*}, {@code node}, {@code msg}, {@code fs},
+ * {@code behavior}, {@code scheduler}, {@code www} and {@code aws}) runs any
+ * job and does not depend on a controller or on any particular job. Only a job
+ * implementation may talk to a controller. {@code PlatformIndependenceTest}
+ * enforces this.</p>
  */
 package io.flowtree;

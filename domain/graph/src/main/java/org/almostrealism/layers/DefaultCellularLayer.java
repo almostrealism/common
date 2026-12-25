@@ -56,14 +56,6 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learning, Tracking, Nameable {
-	/**
-	 * Flag to enable memory-copy-based input/output recording.
-	 * When false (the default), assignment-based recording is used instead, so that
-	 * layer outputs are recorded with a kernel assignment rather than a host-side
-	 * {@code MemoryDataCopy}, avoiding extra commits per training step.
-	 */
-	public static boolean enableMemoryDataCopy = false;
-
 	/** The expected input shape, set during {@link #init(TraversalPolicy, boolean, boolean)}. */
 	private TraversalPolicy inputShape;
 
@@ -234,13 +226,12 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * the entry cell copies each incoming value before forwarding it. If neither is requested
 	 * the method returns immediately without allocating buffers.</p>
 	 *
-	 * <p>With assignment-based recording the input record is a computation, and a list of
-	 * computations with one count is compiled into a single kernel whose threads run the record
-	 * and the forward computation together. A forward computation that read the recorded buffer
-	 * at an element another thread writes (a softmax reads every element) would then race with
-	 * the record, so the forward cell is given the incoming value itself and the record is only
-	 * kept for the backward pass. A memory-copy record completes before the forward computation
-	 * starts, so the forward cell reads the recorded buffer in that mode.</p>
+	 * <p>Inputs and outputs are recorded with kernel assignments. The input record is a
+	 * computation, and a list of computations with one count is compiled into a single kernel
+	 * whose threads run the record and the forward computation together. A forward computation
+	 * that read the recorded buffer at an element another thread writes (a softmax reads every
+	 * element) would then race with the record, so the forward cell is given the incoming value
+	 * itself and the record is only kept for the backward pass.</p>
 	 *
 	 * @param inputShape    the expected shape of data arriving at this layer's forward cell
 	 * @param inputTracking whether to capture the forward-pass input in a buffer
@@ -288,14 +279,14 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 			OperationList op = new OperationList(DefaultCellularLayer.this.getName() + " layer (Entry)");
 			op.add(into(DefaultCellularLayer.this.getName() + " layer (Input Record)", in, p(input),
-					enableMemoryDataCopy, getComputeRequirements()));
+					false, getComputeRequirements()));
 			if (HardwareFeatures.outputMonitoring) {
 				op.add(new MonitorReceptor(DefaultCellularLayer.this.getName() + " layer (Input Monitor)",
 						getInputShape(), getOutputShape())
 						.push(p(input)));
 			}
 
-			op.add(next.push(enableMemoryDataCopy ? p(input) : in));
+			op.add(next.push(in));
 			return op;
 		}
 	}
@@ -379,7 +370,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 */
 	private Supplier<Runnable> output(Producer<PackedCollection> in, Producer<PackedCollection> out) {
 		Supplier<Runnable> o = into(getName() + " layer " +
-				getInputShape() + "->" + getOutputShape(), in, out, enableMemoryDataCopy,
+				getInputShape() + "->" + getOutputShape(), in, out, false,
 				getComputeRequirements());
 		if (getMonitor() == null) {
 			return o;

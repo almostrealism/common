@@ -27,10 +27,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Verifies the layer recording mode {@link DefaultCellularLayer} uses by default.
- * Assignment-based recording is the default, so a model compiled without touching
- * {@link DefaultCellularLayer#enableMemoryDataCopy} must record each layer's input
- * and output with kernel assignments and still produce the correct forward output
+ * Verifies assignment-based layer recording in {@link DefaultCellularLayer}. A model
+ * compiled with backpropagation records each layer's input and output with kernel
+ * assignments and must still produce the correct forward output
  * on every pass. That includes the passes after the first, where a stale recorded
  * input would show up as a one-pass lag. The recorded input also feeds the backward
  * pass, so the training tests check that each step's parameter update is computed
@@ -69,11 +68,36 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 			{ 1.0, 2.0, 3.0, 4.0 }, { -1.0, 0.5, 0.0, 2.0 }, { 10.0, -3.0, 1.0, 1.0 } };
 
 	/**
-	 * Copy-based recording is opt-in: the default is assignment-based recording.
+	 * Layer recording is assignment-based: after each forward pass of a {@code dense(2, 1)}
+	 * layer compiled with backpropagation, the layer's recorded input holds that pass's input
+	 * and its recorded output holds that pass's output.
 	 */
 	@Test(timeout = 30000)
-	public void assignmentRecordingIsDefault() {
-		Assert.assertFalse(DefaultCellularLayer.enableMemoryDataCopy);
+	public void assignmentRecordingRecordsEachPass() {
+		try (PackedCollection weightValues = pack(0.5, -0.25);
+			 PackedCollection bias = pack(0.1)) {
+			DefaultCellularLayer layer = (DefaultCellularLayer)
+					dense(weightValues.reshape(shape(1, 2)), bias).apply(shape(2));
+
+			Model model = new Model(shape(2));
+			model.add(layer);
+			layer.retainOutput();
+			CompiledModel compiled = model.compile(true);
+
+			try (PackedCollection input = new PackedCollection(shape(2))) {
+				for (int i = 0; i < INPUTS.length; i++) {
+					input.set(0, INPUTS[i]);
+					compiled.forward(input);
+
+					Assert.assertArrayEquals("pass " + (i + 1) + " input",
+							INPUTS[i], layer.getInput().toArray(), 1e-5);
+					Assert.assertEquals("pass " + (i + 1) + " output",
+							EXPECTED[i], layer.getOutput().toDouble(0), 1e-5);
+				}
+			} finally {
+				compiled.destroy();
+			}
+		}
 	}
 
 	/**
@@ -90,26 +114,16 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
-	 * Copy-based recording, still available through the flag, produces the same
-	 * forward outputs as the default assignment-based recording.
+	 * A model compiled with backpropagation, which records each layer's input, produces the
+	 * same forward outputs as the same model compiled for inference, which records no input.
 	 */
 	@Test(timeout = 120000)
-	public void copyRecordingMatchesDefault() {
-		double[] assignment = denseForward();
+	public void inputRecordingMatchesInference() {
+		double[] recorded = denseForward();
+		double[] inference = column(runDense(false, false));
 
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = true;
-
-		double[] copy;
-
-		try {
-			copy = denseForward();
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
-
-		Assert.assertArrayEquals(assignment, copy, 1e-5);
-		Assert.assertArrayEquals(EXPECTED, copy, 1e-5);
+		Assert.assertArrayEquals(recorded, inference, 1e-5);
+		Assert.assertArrayEquals(EXPECTED, inference, 1e-5);
 	}
 
 	/**
@@ -131,26 +145,23 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
-	 * Copy-based recording, still available through the flag, follows the same training
-	 * trajectory as the default assignment-based recording.
+	 * Every forward output of the training trajectory equals the output of a separately
+	 * compiled inference model given the weights and bias the training model held before that
+	 * step, so the training model's forward pass never reads a stale recorded input or a
+	 * parameter update that has not yet been applied.
 	 */
 	@Test(timeout = 120000)
-	public void copyRecordingTrainingMatchesDefault() {
-		double[][] assignment = denseTraining();
+	public void trainingForwardMatchesInference() {
+		double[][] steps = denseTraining();
 
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = true;
-
-		double[][] copy;
-
-		try {
-			copy = denseTraining();
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+		double[] weights = { 0.5, -0.25 };
+		double bias = 0.1;
 
 		for (int i = 0; i < INPUTS.length; i++) {
-			Assert.assertArrayEquals("step " + (i + 1), assignment[i], copy[i], 1e-5);
+			double expected = inferDense(weights, bias, INPUTS[i]);
+			Assert.assertEquals("step " + (i + 1), expected, steps[i][0], 1e-5);
+			weights = new double[] { steps[i][1], steps[i][2] };
+			bias = steps[i][3];
 		}
 	}
 
@@ -176,26 +187,16 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
-	 * Copy-based recording, still available through the flag, produces the same composed
-	 * outputs as the default assignment-based recording.
+	 * The composed model compiled with backpropagation, which records its layers' inputs,
+	 * produces the same outputs as the same model compiled for inference.
 	 */
 	@Test(timeout = 120000)
-	public void copyRecordingComposedMatchesDefault() {
-		double[][] assignment = composedForward();
-
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = true;
-
-		double[][] copy;
-
-		try {
-			copy = composedForward();
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+	public void composedRecordingMatchesInference() {
+		double[][] recorded = composedForward();
+		double[][] inference = composedForward(false);
 
 		for (int i = 0; i < AUX_INPUTS.length; i++) {
-			Assert.assertArrayEquals("pass " + (i + 1), assignment[i], copy[i], 1e-5);
+			Assert.assertArrayEquals("pass " + (i + 1), recorded[i], inference[i], 1e-5);
 		}
 	}
 
@@ -217,27 +218,17 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
-	 * Copy-based recording, still available through the flag, produces the same outputs for a
-	 * layer reading other elements of the previous layer's output record as the default
-	 * assignment-based recording.
+	 * The two-layer model whose second layer reads other elements of the first layer's output
+	 * record produces the same outputs when compiled with backpropagation as when compiled for
+	 * inference.
 	 */
 	@Test(timeout = 120000)
-	public void copyRecordingDownstreamMatchesDefault() {
-		double[][] assignment = swapHalvesForward();
-
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = true;
-
-		double[][] copy;
-
-		try {
-			copy = swapHalvesForward();
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+	public void downstreamRecordingMatchesInference() {
+		double[][] recorded = swapHalvesForward();
+		double[][] inference = swapHalvesForward(false);
 
 		for (int i = 0; i < AUX_INPUTS.length; i++) {
-			Assert.assertArrayEquals("pass " + (i + 1), assignment[i], copy[i], 1e-5);
+			Assert.assertArrayEquals("pass " + (i + 1), recorded[i], inference[i], 1e-5);
 		}
 	}
 
@@ -249,6 +240,17 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	 * @return the forward output of each pass, in order
 	 */
 	private double[][] swapHalvesForward() {
+		return swapHalvesForward(true);
+	}
+
+	/**
+	 * Runs the two-layer model of {@link #swapHalvesForward()}, compiled with or without
+	 * backpropagation.
+	 *
+	 * @param backprop whether to compile with backpropagation, which records layer inputs
+	 * @return the forward output of each pass, in order
+	 */
+	private double[][] swapHalvesForward(boolean backprop) {
 		int size = 4;
 		int half = size / 2;
 
@@ -257,7 +259,7 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 		model.add(layer("swap halves", shape(size), shape(size),
 				in -> concat(subset(shape(half), in, half), subset(shape(half), in, 0))));
 
-		CompiledModel compiled = model.compile(true);
+		CompiledModel compiled = model.compile(backprop);
 
 		try (PackedCollection input = new PackedCollection(shape(size))) {
 			double[][] results = new double[AUX_INPUTS.length][];
@@ -282,6 +284,17 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	 * @return the forward output of each pass, in order
 	 */
 	private double[][] composedForward() {
+		return composedForward(true);
+	}
+
+	/**
+	 * Runs the composed model of {@link #composedForward()}, compiled with or without
+	 * backpropagation.
+	 *
+	 * @param backprop whether to compile with backpropagation, which records layer inputs
+	 * @return the forward output of each pass, in order
+	 */
+	private double[][] composedForward(boolean backprop) {
 		int size = COMPOSED_INPUT.length;
 
 		Model model = new Model(shape(size));
@@ -293,7 +306,7 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 		model.add(compose("aux sum", branch,
 				(in, other) -> add(in, repeat(size, sum(other)).reshape(size))));
 
-		CompiledModel compiled = model.compile(true);
+		CompiledModel compiled = model.compile(backprop);
 
 		try (PackedCollection input = new PackedCollection(shape(size));
 			 PackedCollection aux = new PackedCollection(shape(size))) {
@@ -313,21 +326,58 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 
 	/**
 	 * Compiles a {@code dense(2, 1)} model with weights (0.5, -0.25) and bias 0.1
-	 * with backpropagation (the configuration that records layer inputs) under the
-	 * current recording mode and runs one forward pass per row of
-	 * {@link #INPUTS}, reusing the same input buffer for every pass.
+	 * with backpropagation (the configuration that records layer inputs) and runs one
+	 * forward pass per row of {@link #INPUTS}, reusing the same input buffer for every pass.
 	 *
 	 * @return the forward output of each pass, in order
 	 */
 	private double[] denseForward() {
-		double[][] steps = runDense(false);
-		double[] results = new double[steps.length];
+		return column(runDense(false, true));
+	}
 
-		for (int i = 0; i < steps.length; i++) {
-			results[i] = steps[i][0];
+	/**
+	 * Returns the first value of each row.
+	 *
+	 * @param rows rows as returned by {@link #runDense(boolean, boolean)}
+	 * @return the forward output of each pass, in order
+	 */
+	private static double[] column(double[][] rows) {
+		double[] results = new double[rows.length];
+
+		for (int i = 0; i < rows.length; i++) {
+			results[i] = rows[i][0];
 		}
 
 		return results;
+	}
+
+	/**
+	 * Compiles a {@code dense(2, 1)} model for inference with the given weights and bias and
+	 * runs one forward pass of the given input.
+	 *
+	 * @param weights the weights {@code (w0, w1)}
+	 * @param bias    the bias
+	 * @param in      the two input values
+	 * @return the forward output
+	 */
+	private double inferDense(double[] weights, double bias, double[] in) {
+		try (PackedCollection weightValues = new PackedCollection(shape(2));
+			 PackedCollection biasValue = pack(bias);
+			 PackedCollection input = new PackedCollection(shape(2))) {
+			weightValues.set(0, weights);
+			input.set(0, in);
+
+			Model model = new Model(shape(2));
+			model.add(dense(weightValues.reshape(shape(1, 2)), biasValue));
+
+			CompiledModel compiled = model.compile(false);
+
+			try {
+				return compiled.forward(input).toDouble(0);
+			} finally {
+				compiled.destroy();
+			}
+		}
 	}
 
 	/**
@@ -338,19 +388,20 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	 * @return for each step, the forward output followed by the updated (w0, w1, b)
 	 */
 	private double[][] denseTraining() {
-		return runDense(true);
+		return runDense(true, true);
 	}
 
 	/**
-	 * Builds and compiles the fixed {@code dense(2, 1)} model under the current recording
-	 * mode and runs one pass per row of {@link #INPUTS}, reusing the same input buffer for
-	 * every pass and, when {@code train} is set, back-propagating an output gradient of 1.0
-	 * after each forward pass.
+	 * Builds and compiles the fixed {@code dense(2, 1)} model and runs one pass per row of
+	 * {@link #INPUTS}, reusing the same input buffer for every pass and, when {@code train} is
+	 * set, back-propagating an output gradient of 1.0 after each forward pass.
 	 *
-	 * @param train whether each forward pass is followed by a backward pass
+	 * @param train    whether each forward pass is followed by a backward pass
+	 * @param backprop whether to compile with backpropagation, which records layer inputs;
+	 *                 required when {@code train} is set
 	 * @return for each pass, the forward output followed by the weights and bias read after it
 	 */
-	private double[][] runDense(boolean train) {
+	private double[][] runDense(boolean train, boolean backprop) {
 		try (PackedCollection weightValues = pack(0.5, -0.25);
 			 PackedCollection bias = pack(0.1)) {
 			PackedCollection weights = weightValues.reshape(shape(1, 2));
@@ -358,7 +409,7 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 			Model model = new Model(shape(2), LEARNING_RATE);
 			model.add(dense(weights, bias));
 
-			CompiledModel compiled = model.compile(true);
+			CompiledModel compiled = model.compile(backprop);
 
 			try (PackedCollection input = new PackedCollection(shape(2));
 				 PackedCollection gradient = pack(1.0)) {
