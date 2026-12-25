@@ -19,6 +19,7 @@ package org.almostrealism.audio;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.time.TemporalFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -27,15 +28,15 @@ import org.junit.Test;
 /**
  * Verifies the layer-merge stage of {@link BatchedSignalChainFactory#merged} in both of its
  * forms (with per-layer envelopes, as the SSS chain uses it, and with {@code null} envelopes,
- * as the percussion chain uses it), its refusal of an empty layer list, the padded row
- * length the filter stage reads, and the batched resample's note-row split for a target length
- * whose reciprocal is inexact.
+ * as the percussion chain uses it), its refusal of an empty layer list, the filter stage's
+ * per-row boundaries, and the batched resample's note-row split for a target length whose
+ * reciprocal is inexact.
  *
  * <p>The fixture is two notes with two layers each, {@code sourceLength} 5 and
  * {@code targetLength} 4. Layer A reads both notes at ratio 1; layer B reads both notes at
  * ratio 0.5, so its rows are linearly interpolated at half-frame positions.</p>
  */
-public class BatchedSignalChainFactoryTest extends TestSuiteBase {
+public class BatchedSignalChainFactoryTest extends TestSuiteBase implements TemporalFeatures {
 
 	/** Notes per batch in the fixture. */
 	private static final int N = 2;
@@ -145,14 +146,39 @@ public class BatchedSignalChainFactoryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The padded row is the target length plus {@code filterOrder/2} zeros on each side, so
-	 * an odd filter order pads as its even predecessor does and a zero order adds no padding.
+	 * The filter stage filters each note's row as its own signal: a silent note next to a loud
+	 * one stays silent, because the FIR window never reads past its own row, and every row equals
+	 * the per-note low-pass of that row alone. The volume envelope is unity, so the output is the
+	 * filter output itself.
 	 */
-	@Test(timeout = 10000)
-	public void paddedRowLengthAddsHalfTheFilterOrderOnEachSide() {
-		Assert.assertEquals(TARGET_LENGTH, factory(0).getPaddedRowLength());
-		Assert.assertEquals(TARGET_LENGTH + 2, factory(2).getPaddedRowLength());
-		Assert.assertEquals(TARGET_LENGTH + 2, factory(3).getPaddedRowLength());
-		Assert.assertEquals(TARGET_LENGTH + 40, factory(40).getPaddedRowLength());
+	@Test(timeout = 120000)
+	@TestDepth(1)
+	public void filterVolumeFiltersEachRowIndependently() {
+		int notes = 3;
+		int targetLength = 64;
+		int filterOrder = 8;
+		int total = notes * targetLength;
+
+		PackedCollection noise = randn(shape(notes - 1, targetLength)).evaluate();
+		PackedCollection audio = concat(zeros(shape(1, targetLength)), cp(noise)).evaluate()
+				.reshape(shape(notes, targetLength));
+		PackedCollection cutoff = integers(0, total).multiply(20.0).add(2000.0).evaluate();
+		PackedCollection volume = integers(0, total).multiply(0.0).add(1.0).evaluate();
+
+		BatchedSignalChainFactory chain = new BatchedSignalChainFactory(notes, targetLength, targetLength,
+				OutputLine.sampleRate, filterOrder);
+		PackedCollection out = chain.filterVolume(cp(audio), cp(cutoff).reshape(shape(notes, targetLength)),
+				cp(volume).reshape(shape(notes, targetLength))).evaluate();
+
+		for (int note = 0; note < notes; note++) {
+			PackedCollection row = audio.range(shape(targetLength), note * targetLength);
+			PackedCollection rowCutoff = cutoff.range(shape(targetLength), note * targetLength);
+			PackedCollection expected = lowPass(traverseEach(cp(row)), cp(rowCutoff),
+					OutputLine.sampleRate, filterOrder).evaluate();
+			for (int i = 0; i < targetLength; i++) {
+				Assert.assertEquals("note " + note + " frame " + i,
+						expected.toDouble(i), out.toDouble(note * targetLength + i), 1e-5);
+			}
+		}
 	}
 }

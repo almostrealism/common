@@ -229,12 +229,13 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 	/**
 	 * Number of independent channels in the input signal. With more than one channel,
 	 * the input is treated as {@code [channels, rowSize]} rows that are each convolved
-	 * independently (no bleed across row boundaries) using that row's coefficient set.
+	 * independently (no bleed across row boundaries) using that row's coefficient set, or,
+	 * for a {@link #perSampleTimeVarying per-sample} bank, each output sample's own row.
 	 */
 	private final int channels;
 
 	/**
-	 * Whether this is a single-channel <em>time-varying</em> filter: a per-sample
+	 * Whether this is a <em>time-varying</em> filter: a per-sample
 	 * {@code [samples, taps]} coefficient bank with one row per output sample. In this mode
 	 * {@link #getScope} reads both the input series and the coefficient bank {@code filterOrder + 1}
 	 * times per output sample, by a runtime window index, inside the convolution loop. When the
@@ -267,9 +268,10 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 	 * single-channel form does at the start and end of the signal). The whole bank
 	 * runs as one kernel.</p>
 	 *
-	 * <p>With a single channel and a multi-dimensional coefficient bank (a time-varying
-	 * {@code [samples, taps]} filter), the tap count is the bank's trailing dimension,
-	 * whatever traversal axis the bank carries.</p>
+	 * <p>With a multi-dimensional coefficient bank holding one row per output sample (a
+	 * time-varying {@code [samples, taps]} filter), output sample {@code s} is convolved with
+	 * row {@code s} and the tap count is the bank's trailing dimension, whatever traversal axis
+	 * the bank carries. With more than one channel, its window is still clamped to the row.</p>
 	 *
 	 * @param shape The output shape (typically matches series shape)
 	 * @param series Producer providing the input signal
@@ -295,12 +297,17 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 		}
 
 		this.channels = channels;
+		this.perSampleTimeVarying = coeffShape.getDimensions() > 1
+				&& coeffShape.lengthLong(0) == shape.getTotalSizeLong();
 
-		if (channels > 1) {
-			if (shape.getTotalSizeLong() % channels != 0) {
-				throw new IllegalArgumentException("Series of size " + shape.getTotalSizeLong()
-						+ " does not divide into " + channels + " channels");
-			}
+		if (channels > 1 && shape.getTotalSizeLong() % channels != 0) {
+			throw new IllegalArgumentException("Series of size " + shape.getTotalSizeLong()
+					+ " does not divide into " + channels + " channels");
+		}
+
+		if (perSampleTimeVarying) {
+			this.filterOrder = coeffShape.length(coeffShape.getDimensions() - 1) - 1;
+		} else if (channels > 1) {
 			long coeffTotal = coeffShape.getTotalSizeLong();
 			if (coeffTotal % channels != 0) {
 				throw new IllegalArgumentException("Coefficients of size " + coeffTotal
@@ -312,9 +319,6 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 		} else {
 			this.filterOrder = coeffShape.getSize() - 1;
 		}
-
-		this.perSampleTimeVarying = channels == 1 && coeffShape.getDimensions() > 1
-				&& coeffShape.lengthLong(0) == shape.getTotalSizeLong();
 	}
 
 	/**
@@ -358,8 +362,9 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 					// flat [channels * taps] coefficient declarations work.
 					Expression offset = body.declareInteger("offset",
 							pos.add(i.subtract(e(filterOrder / 2))));
-					Expression coeff = coefficients.getValueAt(
-							row.multiply(e(filterOrder + 1)).add(i));
+					Expression coeff = perSampleTimeVarying ?
+							coefficients.getValue(kernel(), i) :
+							coefficients.getValueAt(row.multiply(e(filterOrder + 1)).add(i));
 
 					body.addCase(offset.greaterThanOrEqual(e(0)).and(offset.lessThan(e(rowSize))),
 							result.assign(result.add(input.getValueAt(index).multiply(coeff))));
@@ -392,7 +397,7 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 	 * Optimizes a child of this filter, materializing the repeatedly-read inputs of a
 	 * {@link #perSampleTimeVarying time-varying} filter at a kernel boundary.
 	 *
-	 * <p>The single-channel time-varying convolution reads its input series and its
+	 * <p>The time-varying convolution reads its input series and its
 	 * {@code [samples, taps]} coefficient bank {@code filterOrder + 1} times per output sample,
 	 * by a runtime window index, inside the convolution loop. Left inline, a series or bank that
 	 * is a composite producer (rather than a materialized buffer) is re-evaluated once per tap —
@@ -462,7 +467,8 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 	 *   <li>a {@code [samples, taps]} bank with one row per sample of the series — a
 	 *       time-varying filter, output sample {@code s} convolved with row {@code s}
 	 *       (a per-sample cutoff envelope, as {@code lowPassCoefficients} produces for a
-	 *       cutoff curve);</li>
+	 *       cutoff curve); a multi-dimensional series is filtered row by row, each row of its
+	 *       trailing axis being an independent channel the window never reads past;</li>
 	 *   <li>a {@code [channels, taps]} bank with fewer rows than samples — the series is
 	 *       that many contiguous rows, each convolved independently with its own row.</li>
 	 * </ul>
@@ -480,7 +486,12 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 		TraversalPolicy coeffShape = CollectionFeatures.getInstance().shape(coefficients);
 		boolean perSample = coeffShape.getDimensions() > 1
 				&& coeffShape.lengthLong(0) == shape.getTotalSizeLong();
-		int channels = coeffShape.getDimensions() <= 1 || perSample ? 1 : coeffShape.length(0);
+		int channels;
+		if (perSample) {
+			channels = Math.toIntExact(shape.getTotalSizeLong() / shape.length(shape.getDimensions() - 1));
+		} else {
+			channels = coeffShape.getDimensions() <= 1 ? 1 : coeffShape.length(0);
+		}
 
 		return new MultiOrderFilter(shape.traverseEach(), series, coefficients, channels);
 	}

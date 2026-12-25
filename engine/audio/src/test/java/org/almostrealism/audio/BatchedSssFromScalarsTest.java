@@ -118,7 +118,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 
 	/**
 	 * Verifies the production compile-once {@link BatchedPatternRenderer#sssDispatch}, which
-	 * materializes the merged padded audio and the padded cutoff curve into renderer-owned
+	 * materializes the merged audio and the cutoff curve into renderer-owned
 	 * buffers and runs the per-sample FIR over those buffers. The dispatch is driven exactly as
 	 * the pattern renderer drives it, through its bound source and scalar buffers, and on two
 	 * consecutive ticks with different data: each window must match the double-precision
@@ -134,11 +134,10 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 
 		try {
 			renderer.sssDispatch(LAYERS);
-			PackedCollection paddedAudio = renderer.getSssPaddedAudio();
-			PackedCollection paddedCutoff = renderer.getSssPaddedCutoff();
-			int paddedRow = TARGET_LENGTH + FILTER_ORDER;
-			Assert.assertEquals(N * paddedRow, paddedAudio.getMemLength());
-			Assert.assertEquals(N * paddedRow, paddedCutoff.getMemLength());
+			PackedCollection mergedAudio = renderer.getSssMergedAudio();
+			PackedCollection cutoff = renderer.getSssCutoff();
+			Assert.assertEquals(N * TARGET_LENGTH, mergedAudio.getMemLength());
+			Assert.assertEquals(N * TARGET_LENGTH, cutoff.getMemLength());
 
 			for (int tick = 0; tick < 2; tick++) {
 				PackedCollection[] sources = new PackedCollection[LAYERS];
@@ -159,14 +158,14 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 				double[] expected = referenceWindow(sources, ratios, layerEnvParams,
 						filterAdsr, volumeAdsr, destOffsets, TARGET_LENGTH);
 				assertMatchesReference("Production dispatch, tick " + tick, expected, window);
-				assertPaddedRows(paddedAudio.toArray(), paddedRow);
-				assertPaddedRows(paddedCutoff.toArray(), paddedRow);
+				assertRowsWritten(mergedAudio.toArray());
+				assertRowsWritten(cutoff.toArray());
 			}
 
 			renderer.destroy();
-			Assert.assertTrue("materialized audio must be released", paddedAudio.isDestroyed());
-			Assert.assertTrue("materialized cutoff must be released", paddedCutoff.isDestroyed());
-			Assert.assertNull(renderer.getSssPaddedAudio());
+			Assert.assertTrue("materialized audio must be released", mergedAudio.isDestroyed());
+			Assert.assertTrue("materialized cutoff must be released", cutoff.isDestroyed());
+			Assert.assertNull(renderer.getSssMergedAudio());
 		} finally {
 			renderer.destroy();
 		}
@@ -199,24 +198,20 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 	}
 
 	/**
-	 * Asserts that a materialized padded buffer holds zeros in every note's pad zones and a
-	 * non-silent signal between them, so the FIR stage read a materialized input rather than
-	 * an untouched buffer.
+	 * Asserts that a materialized {@code [N * TARGET_LENGTH]} buffer holds one row per note and
+	 * that every note's row carries a non-silent signal, so the FIR stage read a materialized
+	 * input for every note rather than an untouched buffer.
 	 */
-	private void assertPaddedRows(double[] padded, int paddedRow) {
-		int half = FILTER_ORDER / 2;
-		double energy = 0.0;
+	private void assertRowsWritten(double[] rows) {
+		Assert.assertEquals("materialized buffer length", N * TARGET_LENGTH, rows.length);
 		for (int n = 0; n < N; n++) {
-			for (int i = 0; i < paddedRow; i++) {
-				double v = padded[n * paddedRow + i];
-				if (i < half || i >= half + TARGET_LENGTH) {
-					Assert.assertEquals("pad zone of note " + n + " at " + i, 0.0, v, 0.0);
-				} else {
-					energy += v * v;
-				}
+			double energy = 0.0;
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				double v = rows[n * TARGET_LENGTH + i];
+				energy += v * v;
 			}
+			Assert.assertTrue("materialized row of note " + n + " is silent", energy > 0.0);
 		}
-		Assert.assertTrue("materialized buffer is silent", energy > 0.0);
 	}
 
 	/**

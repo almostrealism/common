@@ -188,11 +188,9 @@ public class CollectionSumComputation extends AggregatedProducerComputation {
 	}
 
 	/**
-	 * Returns a sum over the same input with the requested loop replacement setting.
-	 * {@code BatchedSignalChainFactory} relies on {@code withReplaceLoop(false)} to disable the
-	 * always-failing gather probe on overlapping batched pattern windows, so the sum must
-	 * rebuild its own concrete type (preserving its {@code deltaDependent} override) rather
-	 * than fall back to a raw aggregation.
+	 * Returns a sum over the same input with the requested loop replacement setting. The sum
+	 * rebuilds its own concrete type (preserving its {@code deltaDependent} override) rather
+	 * than falling back to a raw aggregation.
 	 *
 	 * @param replaceLoop the requested loop replacement setting
 	 * @return this computation when the setting already matches, otherwise a new

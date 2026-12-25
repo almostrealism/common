@@ -40,7 +40,7 @@ import java.util.List;
  *   <li><b>Resample</b> — per-row linear interpolation gather from
  *       {@code [N, sourceLength]} source using {@code [N]} pitch ratios →
  *       {@code [N, targetLength]}</li>
- *   <li><b>Filter envelope</b> — padded-row FIR low-pass with per-sample
+ *   <li><b>Filter envelope</b> — per-row FIR low-pass with per-sample
  *       per-row cutoff → {@code [N, targetLength]}</li>
  *   <li><b>Volume envelope</b> — element-wise multiply by per-row gain
  *       curves → {@code [N, targetLength]}</li>
@@ -142,8 +142,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		releases.add(() -> Destroyable.destroy(percScalars));
 		releases.add(() -> Destroyable.destroy(window));
 		releases.add(() -> Destroyable.destroy(sssStages));
-		releases.add(() -> Destroyable.destroy(sssPaddedAudio));
-		releases.add(() -> Destroyable.destroy(sssPaddedCutoff));
+		releases.add(() -> Destroyable.destroy(sssMergedAudio));
+		releases.add(() -> Destroyable.destroy(sssCutoff));
 		releases.add(() -> Destroyable.destroy(sssOutput));
 		releases.add(() -> Destroyable.destroy(percDispatchDry));
 		releases.add(() -> Destroyable.destroy(percDispatchWet));
@@ -158,8 +158,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			window = null;
 			sssDispatch = null;
 			sssStages = null;
-			sssPaddedAudio = null;
-			sssPaddedCutoff = null;
+			sssMergedAudio = null;
+			sssCutoff = null;
 			sssOutput = null;
 			percDispatchDry = null;
 			percDispatchWet = null;
@@ -262,17 +262,17 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	private Evaluable<PackedCollection> sssDispatch;
 
 	/**
-	 * Compile-once SSS stages: the materialize stage, which writes {@link #sssPaddedAudio} and
-	 * {@link #sssPaddedCutoff}, followed by the filter-and-place stage, which reads them and writes
+	 * Compile-once SSS stages: the materialize stage, which writes {@link #sssMergedAudio} and
+	 * {@link #sssCutoff}, followed by the filter-and-place stage, which reads them and writes
 	 * {@link #sssOutput}.
 	 */
 	private Runnable sssStages;
 
-	/** Renderer-owned merged, padded SSS audio read by the FIR stage, {@code [n * (targetLength + filterOrder)]}. */
-	private PackedCollection sssPaddedAudio;
+	/** Renderer-owned merged SSS audio read by the FIR stage, {@code [n * targetLength]}. */
+	private PackedCollection sssMergedAudio;
 
-	/** Renderer-owned padded per-sample filter cutoff read by the FIR stage, same shape as {@link #sssPaddedAudio}. */
-	private PackedCollection sssPaddedCutoff;
+	/** Renderer-owned per-sample filter cutoff read by the FIR stage, same shape as {@link #sssMergedAudio}. */
+	private PackedCollection sssCutoff;
 
 	/** Renderer-owned placed SSS window written by the filter-and-place stage, {@code [targetLength]}. */
 	private PackedCollection sssOutput;
@@ -414,12 +414,12 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * dispatched as its own kernel in order, forming two logical phases:</p>
 	 * <ol>
 	 *   <li><b>Materialize</b> (two assignments) — the resampled, layer-enveloped sources are
-	 *       summed and padded by {@code filterOrder / 2} zeros per note into
-	 *       {@link #getSssPaddedAudio()}; then the filter-envelope cutoff curve is padded into
-	 *       {@link #getSssPaddedCutoff()}.</li>
+	 *       summed per note into {@link #getSssMergedAudio()}; then the filter-envelope cutoff
+	 *       curve is written into {@link #getSssCutoff()}.</li>
 	 *   <li><b>Filter and place</b> (one assignment) — the per-sample time-varying
 	 *       {@link org.almostrealism.time.computations.MultiOrderFilter} reads those two buffers,
-	 *       the volume envelope is applied, and the notes are scattered into the window.</li>
+	 *       filtering each note's row as its own channel, the volume envelope is applied, and the
+	 *       notes are scattered into the window.</li>
 	 * </ol>
 	 *
 	 * <p>The per-sample FIR reads its series and its cutoff {@code filterOrder + 1} times per
@@ -428,7 +428,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * so each output sample paid for that chain once per tap; reading materialized buffers, it
 	 * pays for it once. The buffers are allocated once per renderer, reused every tick and
 	 * released by {@link #destroy()}, so the extra memory is bounded at
-	 * {@code 2 * n * (targetLength + filterOrder)} values.</p>
+	 * {@code 2 * n * targetLength} values.</p>
 	 *
 	 * <p>The list is an ordinary {@link OperationList}: its members have different counts, so
 	 * {@code get()} dispatches them in order, and whether it is routed through
@@ -463,24 +463,24 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssDestOffsets = sssScalars.traverse(1).get(sssDestOffsetColumn());
 			sssSamplingOffsets = sssScalars.traverse(1).get(sssSamplingOffsetColumn());
 
-			int paddedTotal = n * chain.getPaddedRowLength();
-			sssPaddedAudio = new PackedCollection(paddedTotal);
-			sssPaddedCutoff = new PackedCollection(paddedTotal);
+			sssMergedAudio = new PackedCollection(n * targetLength);
+			sssCutoff = new PackedCollection(n * targetLength);
 			PackedCollection output = new PackedCollection(targetLength);
 			sssOutput = output;
 
 			CollectionProducer merged2D = chain.merged(sssSources.getLayers(), sssRatios,
 					chain.getEnvelopeCurves().layerEnvelopeCurves(sssLayerEnv, sssSamplingOffsets),
 					sssSamplingOffsets, sssSourceOffsets);
-			CollectionProducer voiced2D = chain.filterVolumePadded(cp(sssPaddedAudio), cp(sssPaddedCutoff),
+			CollectionProducer voiced2D = chain.filterVolume(cp(sssMergedAudio), cp(sssCutoff),
 					chain.getEnvelopeCurves().volumeEnvelopeCurve(sssVolumeAdsr, sssSamplingOffsets));
 			CollectionProducer placed = chain.sumRowsAtOffsets(voiced2D.reshape(shape(n * targetLength)),
 					sssDestOffsets, n, targetLength, targetLength);
 
 			OperationList stages = new OperationList("sssDispatch");
-			stages.add(a(traverseEach(cp(sssPaddedAudio)), chain.padFlat(merged2D)));
-			stages.add(a(traverseEach(cp(sssPaddedCutoff)),
-					chain.padFlat(chain.getEnvelopeCurves().filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
+			stages.add(a(traverseEach(cp(sssMergedAudio)), merged2D.reshape(shape(n * targetLength))));
+			stages.add(a(traverseEach(cp(sssCutoff)),
+					chain.getEnvelopeCurves().filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets)
+							.reshape(shape(n * targetLength))));
 			stages.add(a(traverseEach(cp(output)), placed));
 
 			sssStages = stages.get();
@@ -490,23 +490,22 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	}
 
 	/**
-	 * Returns the renderer-owned buffer the SSS dispatch materializes its merged, padded audio
-	 * into before filtering, {@code [n * (targetLength + filterOrder)]}: each note's row is the
-	 * sum of its resampled, layer-enveloped sources with {@code filterOrder / 2} zeros on each
-	 * side. {@code null} until {@link #sssDispatch} has been built.
+	 * Returns the renderer-owned buffer the SSS dispatch materializes its merged audio into
+	 * before filtering, {@code [n * targetLength]}: each note's row is the sum of its resampled,
+	 * layer-enveloped sources. {@code null} until {@link #sssDispatch} has been built.
 	 *
 	 * @return the materialized FIR input series
 	 */
-	public PackedCollection getSssPaddedAudio() { return sssPaddedAudio; }
+	public PackedCollection getSssMergedAudio() { return sssMergedAudio; }
 
 	/**
-	 * Returns the renderer-owned buffer the SSS dispatch materializes its padded per-sample
-	 * filter cutoff (in Hz) into before filtering, laid out as {@link #getSssPaddedAudio()}.
+	 * Returns the renderer-owned buffer the SSS dispatch materializes its per-sample
+	 * filter cutoff (in Hz) into before filtering, laid out as {@link #getSssMergedAudio()}.
 	 * {@code null} until {@link #sssDispatch} has been built.
 	 *
 	 * @return the materialized FIR cutoff curve
 	 */
-	public PackedCollection getSssPaddedCutoff() { return sssPaddedCutoff; }
+	public PackedCollection getSssCutoff() { return sssCutoff; }
 
 	/** Returns the bound per-layer source buffers for the SSS dispatch. */
 	public PackedCollection[] getSssSources() { return sssSources == null ? null : sssSources.getLayers(); }
@@ -847,11 +846,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 *   <li><b>Resample</b> — per-row linear interpolation gather from the
 	 *       flattened {@code batchedSource} using {@code ratios[N]} →
 	 *       intermediate {@code [N, targetLength]}</li>
-	 *   <li><b>Filter envelope</b> — each row of the resampled audio is padded
-	 *       by {@code filterOrder/2} zeros on each side, the batch is flattened,
-	 *       a single {@code lowPass} call with the matching flattened
-	 *       {@code filterCutoffs} is applied, and the pad zones are trimmed →
-	 *       {@code [N, targetLength]}</li>
+	 *   <li><b>Filter envelope</b> — a single {@code lowPass} call with the
+	 *       matching per-sample {@code filterCutoffs} filters each row of the
+	 *       resampled audio as its own channel → {@code [N, targetLength]}</li>
 	 *   <li><b>Volume envelope</b> — element-wise multiply by the flattened
 	 *       {@code volumeEnvelopes} → {@code [N, targetLength]}</li>
 	 *   <li><b>Accumulate-reduce</b> — permute to {@code [targetLength, N]}

@@ -21,7 +21,6 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.AggregatedProducerComputation;
 import org.almostrealism.time.TemporalFeatures;
 
 /**
@@ -33,8 +32,8 @@ import org.almostrealism.time.TemporalFeatures;
  *       {@code [n, sourceLength]} sources using per-note pitch ratios</li>
  *   <li><b>Layer merge</b> ({@link #merged}) — per-layer resample times per-layer envelope,
  *       summed over the layers</li>
- *   <li><b>Filter and volume envelope</b> ({@link #filterVolume}, {@link #filterVolumePadded})
- *       — padded-row FIR low-pass with a per-sample cutoff, then the per-sample volume gain</li>
+ *   <li><b>Filter and volume envelope</b> ({@link #filterVolume}) — per-row FIR low-pass with a
+ *       per-sample cutoff, then the per-sample volume gain</li>
  *   <li><b>Accumulate</b> ({@link #reduceAligned}, {@link #sumRowsAtOffsets}) — sum over the note
  *       axis, either aligned or placed at per-note destination offsets</li>
  * </ol>
@@ -65,9 +64,6 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	/** FIR filter order used by the filter envelope stage. */
 	private final int filterOrder;
 
-	/** Half the filter order; the per-row padding of the filter stage. */
-	private final int padHalf;
-
 	/** Generates the batched ADSR envelope curves for this factory's shape. */
 	private final BatchedEnvelopeCurveFactory envelopeCurves;
 
@@ -87,7 +83,6 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 		this.targetLength = targetLength;
 		this.sampleRate = sampleRate;
 		this.filterOrder = filterOrder;
-		this.padHalf = filterOrder / 2;
 		this.envelopeCurves = new BatchedEnvelopeCurveFactory(n, targetLength, sampleRate);
 	}
 
@@ -98,14 +93,6 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 * @return the envelope-curve factory
 	 */
 	public BatchedEnvelopeCurveFactory getEnvelopeCurves() { return envelopeCurves; }
-
-	/**
-	 * Returns the length of one padded row read by the filter stage,
-	 * {@code targetLength + filterOrder} (rounded down to an even pad).
-	 *
-	 * @return the padded row length in samples
-	 */
-	public int getPaddedRowLength() { return targetLength + 2 * padHalf; }
 
 	/**
 	 * Builds a single-note linear-resample producer that maps a {@code [sourceLength]} source
@@ -150,16 +137,13 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 		CollectionProducer srcPos = sampleIdx.multiply(perNoteRatio);
 		CollectionProducer fPos = floor(srcPos);
 		CollectionProducer frac = srcPos.subtract(fPos);
-		// Absolute indices within the flat [N * sourceLength] buffer; a row may begin past raw frame 0
-		CollectionProducer sourceBaseIdx = noteIdx.multiply(c((double) sourceLength));
-		if (sourceOffsets != null) {
-			sourceBaseIdx = sourceBaseIdx.subtract(c(shape(totalSamples), cp(sourceOffsets), noteIdx));
-		}
-		CollectionProducer srcIdx0 = sourceBaseIdx.add(fPos);
-		CollectionProducer srcIdx1 = sourceBaseIdx.add(fPos.add(c(1.0)));
-		CollectionProducer flatSource = cp(source).reshape(shape(n * sourceLength));
-		CollectionProducer batchedS0 = c(shape(totalSamples), flatSource, srcIdx0);
-		CollectionProducer batchedS1 = c(shape(totalSamples), flatSource, srcIdx1);
+		// Position within the note's source row, which may begin past raw frame 0
+		CollectionProducer rowPos = sourceOffsets == null ? fPos
+				: fPos.subtract(c(shape(totalSamples), cp(sourceOffsets), noteIdx));
+		TraversalPolicy sourceShape = shape(n, sourceLength);
+		CollectionProducer batchedS0 = c(shape(totalSamples), cp(source), sourceShape, noteIdx, rowPos);
+		CollectionProducer batchedS1 =
+				c(shape(totalSamples), cp(source), sourceShape, noteIdx, rowPos.add(c(1.0)));
 		return batchedS0.add(frac.multiply(batchedS1.subtract(batchedS0)));
 	}
 
@@ -228,59 +212,24 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	}
 
 	/**
-	 * Padded-row FIR filter envelope followed by the element-wise volume envelope, applied to
-	 * an already-merged {@code [n, targetLength]} audio signal. Each row is padded by
-	 * {@code filterOrder/2} zeros on each side so FIR boundary reads at row transitions land in
-	 * padding rather than adjacent-note audio; the pad zones are trimmed afterward.
+	 * Per-row FIR filter envelope followed by the element-wise volume envelope, applied to an
+	 * already-merged {@code [n, targetLength]} audio signal. The per-sample low-pass filters each
+	 * note's row as an independent channel, so its window never reads an adjacent note's audio.
 	 *
 	 * @param audio2D         merged per-note audio, shape {@code [n, targetLength]}
-	 * @param filterCutoffs2D per-note per-sample cutoff envelopes, shape {@code [n, targetLength]}
+	 * @param filterCutoffs2D per-note per-sample cutoff envelopes in Hz, shape {@code [n, targetLength]}
 	 * @param volumeEnv2D     per-note per-sample volume gain envelopes, shape {@code [n, targetLength]}
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
 	 */
 	public CollectionProducer filterVolume(CollectionProducer audio2D,
 										   CollectionProducer filterCutoffs2D,
 										   CollectionProducer volumeEnv2D) {
-		return filterVolumePadded(padFlat(audio2D), padFlat(filterCutoffs2D), volumeEnv2D);
-	}
-
-	/**
-	 * Pads each {@code [targetLength]} row of a {@code [n, targetLength]} producer by
-	 * {@code filterOrder/2} zeros on each side and flattens the result, the layout the
-	 * per-sample FIR of {@link #filterVolumePadded} reads.
-	 *
-	 * @param rows2D per-note rows, shape {@code [n, targetLength]}
-	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * paddedRowLength]}
-	 *         (see {@link #getPaddedRowLength()})
-	 */
-	public CollectionProducer padFlat(CollectionProducer rows2D) {
-		return pad(rows2D, 0, padHalf).reshape(shape(n * getPaddedRowLength()));
-	}
-
-	/**
-	 * Filter and volume envelope over already padded, flattened inputs (see {@link #padFlat}):
-	 * the per-sample FIR low-pass of {@code flatPaddedAudio} with the cutoff
-	 * {@code flatPaddedCutoff}, trimmed of its pad zones, then multiplied by the volume envelope.
-	 *
-	 * @param flatPaddedAudio  padded merged audio, flat shape {@code [n * paddedRowLength]}
-	 *                         (see {@link #getPaddedRowLength()})
-	 * @param flatPaddedCutoff padded per-sample cutoff in Hz, same shape as {@code flatPaddedAudio}
-	 * @param volumeEnv2D      per-note per-sample volume gain envelopes, shape {@code [n, targetLength]}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	public CollectionProducer filterVolumePadded(CollectionProducer flatPaddedAudio,
-												 CollectionProducer flatPaddedCutoff,
-												 CollectionProducer volumeEnv2D) {
 		int totalSamples = n * targetLength;
 
-		CollectionProducer filtered =
-				c(lowPass(traverseEach(flatPaddedAudio), flatPaddedCutoff, sampleRate, filterOrder));
-		CollectionProducer filtered2D = filtered.reshape(shape(n, getPaddedRowLength()));
-		CollectionProducer trimmed = subset(shape(n, targetLength), filtered2D, 0, padHalf);
-
-		CollectionProducer flatTrimmed = trimmed.reshape(shape(totalSamples));
-		CollectionProducer flatVolumeEnv = volumeEnv2D.reshape(shape(totalSamples));
-		CollectionProducer voiced = flatTrimmed.multiply(flatVolumeEnv);
+		CollectionProducer filtered = c(lowPass(audio2D.reshape(shape(n, targetLength)),
+				filterCutoffs2D.reshape(shape(totalSamples)), sampleRate, filterOrder));
+		CollectionProducer voiced = filtered.reshape(shape(totalSamples))
+				.multiply(volumeEnv2D.reshape(shape(totalSamples)));
 		return voiced.reshape(shape(n, targetLength));
 	}
 
@@ -293,7 +242,7 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [targetLength]}
 	 */
 	public CollectionProducer reduceAligned(CollectionProducer voiced2D) {
-		return sumNoteAxis(permute(voiced2D, 1, 0), targetLength);
+		return permute(voiced2D, 1, 0).traverse(1).sum().reshape(shape(targetLength));
 	}
 
 	/**
@@ -345,36 +294,14 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 		// Clamp the row position into range so the gather index is always valid;
 		// the mask zeroes any out-of-range contribution.
 		CollectionProducer clampedLocal = bound(localIdx, 0.0, (double) (rowLength - 1));
-		CollectionProducer flatRowIdx =
-				noteIdx.multiply(c((double) rowLength)).add(clampedLocal);
 
-		CollectionProducer gathered = c(shape(total), flatRows, flatRowIdx);
+		CollectionProducer gathered =
+				c(shape(total), flatRows, shape(noteCount, rowLength), noteIdx, clampedLocal);
 		CollectionProducer contribution = gathered.multiply(mask);
 
 		// Sum the note axis: [noteCount, windowWidth] → [windowWidth, noteCount]
 		// → reduce → [windowWidth].
 		CollectionProducer rows2D = contribution.reshape(shape(noteCount, windowWidth));
-		return sumNoteAxis(permute(rows2D, 1, 0), windowWidth);
-	}
-
-	/**
-	 * Sums the note axis of a permuted {@code [width, n]} producer without the aggregation
-	 * gather-collapse probe. Batched pattern windows sum genuinely overlapping per-note rows —
-	 * more than one note can contribute to any output frame — so the {@code uniqueNonZeroOffset}
-	 * analysis triggered by {@link AggregatedProducerComputation#withReplaceLoop(boolean) replaceLoop}
-	 * can never identify a unique contributor here. On these deep fused chains that
-	 * always-failing analysis dominated first-compile wall time (14-29&nbsp;s per kernel shape),
-	 * so it is disabled before compilation.
-	 *
-	 * @param permuted the {@code [width, n]} producer whose second axis is summed
-	 * @param width    the output width in frames
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [width]}
-	 */
-	private CollectionProducer sumNoteAxis(CollectionProducer permuted, int width) {
-		CollectionProducer summed = permuted.traverse(1).sum();
-		if (summed instanceof AggregatedProducerComputation aggregation) {
-			summed = aggregation.withReplaceLoop(false);
-		}
-		return summed.reshape(shape(width));
+		return permute(rows2D, 1, 0).traverse(1).sum().reshape(shape(windowWidth));
 	}
 }
