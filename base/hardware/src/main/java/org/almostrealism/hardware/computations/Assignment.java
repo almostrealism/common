@@ -450,9 +450,27 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	/**
 	 * Returns a runnable that performs the assignment operation.
 	 *
-	 * <p>Attempts short-circuit optimization using {@link DestinationEvaluable} when the
-	 * value is an {@link AcceleratedOperation} or {@link Provider}. Falls back to
-	 * standard scope compilation when shapes don't match or aggregation would cause issues.</p>
+	 * <p>The assignment is compiled into a kernel, which writes each element of the value
+	 * through the destination's mapping and batches with the surrounding work on the backend.
+	 * The exception is a destination that is a {@link Provider} of memory, which
+	 * {@link #getDirect()} may write without compiling this assignment; see that method for
+	 * when it does.</p>
+	 *
+	 * @return a runnable that executes the assignment
+	 */
+	@Override
+	public Runnable get() {
+		Runnable direct = Computable.provider(getInputs().get(0)) ? getDirect() : null;
+		return direct == null ? super.get() : direct;
+	}
+
+	/**
+	 * Returns a runnable that writes the value into the memory of a {@link Provider} destination
+	 * without compiling this assignment, or null when the assignment must be compiled.
+	 *
+	 * <p>Uses {@link DestinationEvaluable} when the value is an {@link AcceleratedOperation},
+	 * and a {@link Runner} copy when it is a {@link Provider}. Returns null, so that the
+	 * assignment is compiled, when shapes don't match or no direct route applies.</p>
 	 *
 	 * <p>A value whose {@link Producer#getMatchRoot() match root} is {@link Isolated}, such as a
 	 * reshape of an isolated computation, is evaluated as its own dispatch whatever the
@@ -479,10 +497,15 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * writes them in, so it is compiled with the assignment, which reads it through that
 	 * ordering. A traversal is regular: it changes only the axis, never the layout.</p>
 	 *
-	 * @return a runnable that executes the assignment
+	 * <p>A destination that is not a provider, such as a dynamically indexed view, is never
+	 * written this way: evaluating it would produce a temporary rather than the memory it views.
+	 * {@link #get()} therefore consults this method only for a provider destination, whose memory
+	 * is read with {@link Provider#valueOf(Supplier, Class)} without evaluating anything; a provider
+	 * whose value is not a {@link MemoryBank} is compiled with the assignment.</p>
+	 *
+	 * @return a runnable that writes the destination directly, or null to compile the assignment
 	 */
-	@Override
-	public Runnable get() {
+	private Runnable getDirect() {
 		Supplier<Evaluable<? extends T>> out = getInputs().get(0);
 		Supplier<Evaluable<? extends T>> in = getInputs().get(1);
 
@@ -490,61 +513,49 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 			TraversalPolicy inShape = ((Shape<?>) in).getShape();
 			TraversalPolicy outShape = ((Shape<?>) out).getShape();
 
+			// A mismatch would need an Evaluable that, for example, repeats one value many times
 			if (inShape.getTotalSizeLong() != outShape.getTotalSizeLong() ||
 				inShape.getCountLong() != outShape.getCountLong()) {
-				// There are some cases where it makes sense to just generate a Scope
-				// here, because (for example) the alternative might be to provide an
-				// Evaluable that repeats the same value many times over
-				return super.get();
+				return null;
 			}
 		}
 
 		if (in instanceof Shape && !((Shape<?>) in).getShape().isRegular()) {
-			return super.get();
+			return null;
+		}
+
+		MemoryBank destination = Provider.valueOf(out, MemoryBank.class);
+
+		if (destination == null || !destination.isRegularLayout()) {
+			return null;
 		}
 
 		Evaluable<?> ev = in.get();
 
-		// If the destination is a provider, there are many optimization
-		// options beyond compiling the Assignment Scope into a kernel
-		if (Computable.provider(out)) {
-			MemoryBank destination = (MemoryBank) out.get().evaluate();
-
-			if (!destination.isRegularLayout()) {
-				return super.get();
-			}
-
-			if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Isolated &&
-					ev instanceof HardwareEvaluable<?> &&
-					((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
-					((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
-				Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
-				return target instanceof Runnable ? (Runnable) target : target::evaluate;
-			}
-
-			if (ev instanceof HardwareEvaluable<?>) {
-				ev = ((HardwareEvaluable<?>) ev).getKernel().getValue();
-			}
-
-			// Provider-to-provider assignment is a plain memory copy; see Runner
-			if (ev instanceof Provider<?>) {
-				return new Runner(Hardware.getLocalHardware().getComputer().getContext(this),
-						(Supplier) out, (Supplier) in);
-			}
-
-			// An AcceleratedOperation source still uses DestinationEvaluable.
-			if (ev instanceof AcceleratedOperation<?>) {
-				return new DestinationEvaluable(ev, destination);
-			}
-
-			return super.get();
+		if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Isolated &&
+				ev instanceof HardwareEvaluable<?> &&
+				((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
+				((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
+			Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
+			return target instanceof Runnable ? (Runnable) target : target::evaluate;
 		}
 
-		// TODO  It would be preferable to always use DestinationEvaluable, but it
-		// TODO  handles the evaluation of Producers which do not directly support
-		// TODO  kernel evaluation differently than ProcessDetailsFactory (which is
-		// TODO  sometimes not ideal - see DestinationEvaluable.evaluate)
-		return super.get();
+		if (ev instanceof HardwareEvaluable<?>) {
+			ev = ((HardwareEvaluable<?>) ev).getKernel().getValue();
+		}
+
+		// Provider-to-provider assignment is a plain memory copy; see Runner
+		if (ev instanceof Provider<?>) {
+			return new Runner(Hardware.getLocalHardware().getComputer().getContext(this),
+					(Supplier) out, (Supplier) in);
+		}
+
+		// An AcceleratedOperation source still uses DestinationEvaluable.
+		if (ev instanceof AcceleratedOperation<?>) {
+			return new DestinationEvaluable(ev, destination);
+		}
+
+		return null;
 	}
 
 	/**

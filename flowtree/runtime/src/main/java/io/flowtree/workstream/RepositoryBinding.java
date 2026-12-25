@@ -19,12 +19,13 @@ package io.flowtree.workstream;
 import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
+import java.util.function.BiFunction;
 
 /**
  * The set of git repositories a {@link Workstream} is bound to: the primary
@@ -71,6 +72,57 @@ final class RepositoryBinding implements ConsoleFeatures {
      */
     void setRepoUrl(String repoUrl) {
         this.repoUrl = repoUrl;
+    }
+
+    /**
+     * Returns the GitHub {@code owner/repo} slug of the primary repository; see
+     * {@link RepositoryUrl#getGitHubSlug()}.
+     *
+     * @return the slug, or {@code null} when the repository is unset or is not
+     *         hosted on {@code github.com}
+     */
+    String getGitHubSlug() {
+        return new RepositoryUrl(repoUrl).getGitHubSlug();
+    }
+
+    /**
+     * Lists the open pull requests of {@code branch} in the primary repository
+     * and in every dependent repository, since a workstream's branch is carried
+     * into each of them.
+     *
+     * <p>The answer is all or nothing: when any repository cannot be checked
+     * (it is not a GitHub repository, its pull requests cannot be listed, the
+     * listing fills a whole {@link GitHubProxyHandler#PULL_REQUEST_PAGE_SIZE page}
+     * and so may have left an open one on a later page, or a listed pull
+     * request's state cannot be read) the result is {@code null},
+     * never a partial list that would read as "nothing else open".</p>
+     *
+     * @param branch       the branch whose pull requests to list
+     * @param pullRequests lists the pull requests of {@code (owner/repo, branch)},
+     *                     as {@link GitHubProxyHandler#listPullRequestsForBranch}
+     *                     does, returning {@code null} when GitHub could not be asked
+     * @return the open pull requests, empty when every repository is known to
+     *         have none, or {@code null} when any repository could not be checked
+     */
+    List<PullRequest> openPullRequests(String branch,
+                                       BiFunction<String, String, List<PullRequest>> pullRequests) {
+        if (branch == null || branch.isEmpty()) return null;
+        List<String> repositories = new ArrayList<>();
+        repositories.add(repoUrl);
+        if (dependentRepos != null) repositories.addAll(dependentRepos);
+
+        List<PullRequest> open = new ArrayList<>();
+        for (String repository : repositories) {
+            String ownerRepo = new RepositoryUrl(repository).getGitHubSlug();
+            if (ownerRepo == null) return null;
+            List<PullRequest> listed = pullRequests.apply(ownerRepo, branch);
+            if (listed == null || listed.size() >= GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE) return null;
+            for (PullRequest pr : listed) {
+                if (!pr.hasReadableState()) return null;
+                if (pr.isOpen()) open.add(pr);
+            }
+        }
+        return open;
     }
 
     /**
@@ -222,7 +274,7 @@ final class RepositoryBinding implements ConsoleFeatures {
         StringJoiner heads = new StringJoiner(",");
         if (dependentRepos != null) {
             for (String dependent : dependentRepos) {
-                String ownerRepo = GitHubProxyHandler.extractOwnerRepo(dependent);
+                String ownerRepo = new RepositoryUrl(dependent).getGitHubSlug();
                 if (ownerRepo == null) {
                     warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
                             + " not started: the dependent repository " + dependent
@@ -276,7 +328,7 @@ final class RepositoryBinding implements ConsoleFeatures {
     private CiTrigger.Outcome startSettledCiForRepo(GitHubProxyHandler github, String repoUrl,
                                                     String githubOrg, String branch, String companions,
                                                     String expectedHead) {
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null) {
             return null;
         }

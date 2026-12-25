@@ -28,7 +28,7 @@ import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;
 
@@ -285,7 +285,7 @@ final class WorkstreamListing {
                                                 boolean includeLifecycle,
                                                 int idleDays) {
         StringBuilder extras = new StringBuilder();
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+        String ownerRepo = ws.getGitHubSlug();
         String branch = ws.getDefaultBranch();
         List<JsonNode> branchPrs = PULL_REQUESTS.pullRequests(ownerRepo, branch);
 

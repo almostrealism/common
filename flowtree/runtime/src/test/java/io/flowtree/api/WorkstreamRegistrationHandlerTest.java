@@ -19,7 +19,7 @@ package io.flowtree.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
@@ -141,7 +141,7 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         return new WorkstreamRegistrationHandler(notifiers, Collections.emptyMap(), null,
                 session -> "", msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{\"error\":\"" + msg + "\"}"),
-                msg -> { }, lookup);
+                lookup);
     }
 
     /**
