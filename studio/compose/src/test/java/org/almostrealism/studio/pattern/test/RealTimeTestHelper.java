@@ -69,7 +69,8 @@ public class RealTimeTestHelper implements CellFeatures, RGBFeatures, ConsoleFea
 	/** Curated sample library location; see {@link AudioSceneTestBase#SAMPLES_PATH}. */
 	public static final String SAMPLES_PATH = AudioSceneTestBase.SAMPLES_PATH;
 
-	/** Path to the Library directory (ringsdesktop). */
+	/** Path to the Library directory (of a client application checkout). */
+	// TODO(review): the path literal still names the private checkout; resolve it from configuration
 	public static final String LIBRARY_PATH = "../../ringsdesktop/Library";
 
 	/** Sample rate used for all tests. */

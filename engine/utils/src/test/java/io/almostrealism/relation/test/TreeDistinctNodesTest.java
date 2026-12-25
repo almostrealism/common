@@ -21,6 +21,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -103,5 +104,30 @@ public class TreeDistinctNodesTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void sharedTreeIsCountedByNodeNotByPath() {
 		Assert.assertEquals(61, Labelled.sharedChain(60).countDistinctNodes());
+	}
+
+	/**
+	 * {@link Tree#countDistinctInstances(Collection)} counts node objects by identity across
+	 * several roots: equal but separate objects are counted separately, an object shared by two
+	 * roots is counted once, and a {@code null} root is skipped.
+	 */
+	@Test(timeout = 10000)
+	public void distinctInstancesAreCountedByIdentityAcrossRoots() {
+		Labelled leaf = new Labelled("leaf", List.of());
+		Labelled equalLeaf = new Labelled("leaf", List.of());
+		Labelled middle = new Labelled("middle", List.of(leaf, equalLeaf));
+		Labelled root = new Labelled("root", List.of(middle, middle, leaf));
+		Labelled other = new Labelled("other", List.of(middle));
+
+		Assert.assertEquals(4, Tree.countDistinctInstances(List.of(root)));
+		Assert.assertEquals(5, Tree.countDistinctInstances(Arrays.asList(root, other, null, root)));
+		Assert.assertEquals(0, Tree.countDistinctInstances(List.of()));
+	}
+
+	/** A shared chain is counted by visiting each node object once, from every root. */
+	@Test(timeout = 10000)
+	public void sharedTreeInstancesAreCountedByNodeNotByPath() {
+		Labelled chain = Labelled.sharedChain(60);
+		Assert.assertEquals(61, Tree.countDistinctInstances(List.of(chain, chain)));
 	}
 }

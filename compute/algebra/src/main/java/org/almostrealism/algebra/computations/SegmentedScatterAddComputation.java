@@ -203,8 +203,7 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 			throw new IllegalArgumentException("Cannot scatter the entries of " + matrixShape);
 		}
 
-		TraversalOrdering order = matrixShape.getOrder();
-		if (order == null || order.segments(matrixShape.length(1)).isEmpty()) {
+		if (matrixShape.rowSegments().isEmpty()) {
 			throw new IllegalArgumentException("The ordering of " + matrixShape + " does not enumerate its rows");
 		}
 

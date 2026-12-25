@@ -180,8 +180,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 			throw new IllegalArgumentException("Cannot multiply " + matrixShape + " by " + width + " columns");
 		}
 
-		TraversalOrdering order = matrixShape.getOrder();
-		if (order == null || order.segments(matrixShape.length(1)).isEmpty()) {
+		if (matrixShape.rowSegments().isEmpty()) {
 			throw new IllegalArgumentException("The ordering of " + matrixShape + " does not enumerate its rows");
 		}
 

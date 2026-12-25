@@ -217,7 +217,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			} else {
 				Bytes data = heap.allocate(length);
 				setDelegate(data.getDelegate(), data.getDelegateOffset(), data.getMemOrdering());
-				MemoryData.setMem(getMem(), getOffset(), new double[length], 0, length);
+				getMem().set(getOffset(), new double[length], 0, length);
 			}
 		}
 	}
@@ -424,7 +424,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 *                                  beyond the underlying storage
 	 */
 	public void setMem(int offset, double value) {
-		MemoryData.setMem(getMem(), memoryIndex(offset), new double[] { value }, 0, 1);
+		getMem().set(memoryIndex(offset), new double[] { value }, 0, 1);
 	}
 
 	/**
@@ -437,7 +437,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * @param value Value to write
 	 */
 	public void setMem(int offset, float value) {
-		MemoryData.setMem(getMem(), memoryIndex(offset), new float[] { value }, 0, 1);
+		getMem().set(memoryIndex(offset), new float[] { value }, 0, 1);
 	}
 
 	/**
@@ -481,7 +481,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		Memory memory = getMem();
 		double[] region = memory.toArray(first, span);
 		IntStream.range(0, stored.length).forEach(k -> region[indices[k] - first] = values.applyAsDouble(stored[k]));
-		MemoryData.setMem(memory, first, region, 0, span);
+		memory.set(first, region, 0, span);
 	}
 
 	/**
@@ -591,7 +591,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			throw new IllegalArgumentException("Array extends beyond the length of the underlying storage");
 		}
 
-		MemoryData.setMem(getMem(), getOffset() + offset, source, 0, source.length);
+		getMem().set(getOffset() + offset, source, 0, source.length);
 	}
 
 	/**
@@ -610,7 +610,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			return;
 		}
 
-		MemoryData.setMem(getMem(), getOffset(), source, 0, source.length);
+		getMem().set(getOffset(), source, 0, source.length);
 	}
 
 	public Heap getDefaultDelegate() { return null; }

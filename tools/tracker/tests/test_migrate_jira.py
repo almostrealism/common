@@ -142,7 +142,7 @@ class TestMigrate(unittest.TestCase):
                 "Issue Key": "PROJ-1",
                 "Summary": "Add OAuth support",
                 "Description": "Details here",
-                "Project Name": "Rings",
+                "Project Name": "Studio",
                 "Fix Version/s": "0.38",
                 "Status": "Done",
                 "Priority": "High",
@@ -166,7 +166,7 @@ class TestMigrate(unittest.TestCase):
                 "Issue Key": "PROJ-2",
                 "Summary": "Weird priority",
                 "Description": "",
-                "Project Name": "Rings",
+                "Project Name": "Studio",
                 "Fix Version/s": "",
                 "Status": "Open",
                 "Priority": "Showstopper",
@@ -280,11 +280,11 @@ class TestMigrate(unittest.TestCase):
         """
         rows = [
             {
-                "Issue key": "RINGS-350",
+                "Issue key": "STUDIO-350",
                 "Summary": "Realtime pattern generation",
                 "Description": "...",
-                "Project Name": "Rings",
-                "Fix versions": "Rings 0.38",
+                "Project Name": "Studio",
+                "Fix versions": "Studio 0.38",
                 "Status": "In Progress",
                 "Priority": "High",
                 "Issue Type": "Story",
@@ -320,7 +320,7 @@ class TestMigrate(unittest.TestCase):
             len(release_calls), 1,
             f"expected one release POST, got {release_calls}",
         )
-        self.assertEqual(release_calls[0][1]["name"], "Rings 0.38")
+        self.assertEqual(release_calls[0][1]["name"], "Studio 0.38")
 
     def test_default_project_name_used_when_csv_lacks_column(self):
         rows = [
@@ -349,10 +349,10 @@ class TestMigrate(unittest.TestCase):
     def test_workstream_map_resolves_prefix(self):
         rows = [
             {
-                "Issue Key": "RINGS-42",
-                "Summary": "Task in Rings",
+                "Issue Key": "STUDIO-42",
+                "Summary": "Task in Studio",
                 "Description": "",
-                "Project Name": "Rings",
+                "Project Name": "Studio",
                 "Fix Version/s": "",
                 "Status": "Open",
                 "Created": "",
@@ -366,14 +366,14 @@ class TestMigrate(unittest.TestCase):
             tracker_url="http://localhost:8030",
             token=None,
             dry_run=True,
-            workstream_map={"RINGS-": "ws-rings-123"},
+            workstream_map={"STUDIO-": "ws-studio-123"},
         )
         os.unlink(csv_path)
 
     def test_idempotent_uuids(self):
         """Same issue key always produces same task UUID."""
-        uid1 = _jira_id_to_uuid("RINGS-42")
-        uid2 = _jira_id_to_uuid("RINGS-42")
+        uid1 = _jira_id_to_uuid("STUDIO-42")
+        uid2 = _jira_id_to_uuid("STUDIO-42")
         self.assertEqual(uid1, uid2)
 
 

@@ -590,12 +590,12 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void testApiRegisterReusesDependentRepoWorkstream() throws Exception {
         SlackNotifier notifier = new SlackNotifier(null);
-        Workstream wsRings = new Workstream("C_RINGS", "#w-shared");
-        wsRings.setDefaultBranch("feature/shared");
-        wsRings.setRepoUrl("git@github.com:almostrealism/ringsdesktop.git");
-        wsRings.setDependentRepos(List.of(
+        Workstream wsApp = new Workstream("C_APP", "#w-shared");
+        wsApp.setDefaultBranch("feature/shared");
+        wsApp.setRepoUrl("git@github.com:almostrealism/downstream-app.git");
+        wsApp.setDependentRepos(List.of(
                 "https://github.com/almostrealism/common.git"));
-        notifier.registerWorkstream(wsRings);
+        notifier.registerWorkstream(wsApp);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
@@ -621,7 +621,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
             assertTrue("dependent-repo match must be flagged; response: " + response,
                     response.contains("\"matchedAsDependentRepo\":true"));
             assertTrue("must return the owning workstream id; response: " + response,
-                    response.contains("\"workstreamId\":\"" + wsRings.getWorkstreamId() + "\""));
+                    response.contains("\"workstreamId\":\"" + wsApp.getWorkstreamId() + "\""));
 
             assertEquals("no new workstream must be created",
                     1, notifier.getWorkstreams().size());
@@ -687,13 +687,13 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void testApiRegisterArchivedDependentRepoStillCreates() throws Exception {
         SlackNotifier notifier = new SlackNotifier(null);
-        Workstream wsRings = new Workstream("C_RINGS", "#w-shared");
-        wsRings.setDefaultBranch("feature/shared");
-        wsRings.setRepoUrl("git@github.com:almostrealism/ringsdesktop.git");
-        wsRings.setDependentRepos(List.of(
+        Workstream wsApp = new Workstream("C_APP", "#w-shared");
+        wsApp.setDefaultBranch("feature/shared");
+        wsApp.setRepoUrl("git@github.com:almostrealism/downstream-app.git");
+        wsApp.setDependentRepos(List.of(
                 "git@github.com:almostrealism/common.git"));
-        wsRings.setArchived(true);
-        notifier.registerWorkstream(wsRings);
+        wsApp.setArchived(true);
+        notifier.registerWorkstream(wsApp);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
@@ -721,7 +721,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
             Workstream created = notifier.findWorkstreamByBranchAndRepo("feature/shared",
                     "git@github.com:almostrealism/common.git");
             assertNotNull("a fresh workstream tracking Common must be created", created);
-            assertNotSame("the new workstream is not the archived one", wsRings, created);
+            assertNotSame("the new workstream is not the archived one", wsApp, created);
         } finally {
             endpoint.stop();
         }
@@ -739,12 +739,12 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void testApiSubmitDependentRepoMatchSkipsJob() throws Exception {
         SlackNotifier notifier = new SlackNotifier(null);
-        Workstream wsRings = new Workstream("C_RINGS", "#w-shared");
-        wsRings.setDefaultBranch("feature/shared");
-        wsRings.setRepoUrl("git@github.com:almostrealism/ringsdesktop.git");
-        wsRings.setDependentRepos(List.of(
+        Workstream wsApp = new Workstream("C_APP", "#w-shared");
+        wsApp.setDefaultBranch("feature/shared");
+        wsApp.setRepoUrl("git@github.com:almostrealism/downstream-app.git");
+        wsApp.setDependentRepos(List.of(
                 "git@github.com:almostrealism/common.git"));
-        notifier.registerWorkstream(wsRings);
+        notifier.registerWorkstream(wsApp);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
@@ -762,7 +762,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
             assertTrue("the skip must flag the dependent-repo match; response: " + response,
                     response.contains("\"matchedAsDependentRepo\":true"));
             assertTrue("the skip must name the owning workstream; response: " + response,
-                    response.contains("\"workstreamId\":\"" + wsRings.getWorkstreamId() + "\""));
+                    response.contains("\"workstreamId\":\"" + wsApp.getWorkstreamId() + "\""));
 
             assertEquals("no workstream must be created for Common",
                     1, notifier.getWorkstreams().size());
@@ -787,10 +787,10 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
         wsCommon.setRepoUrl("git@github.com:almostrealism/common.git");
         notifier.registerWorkstream(wsCommon);
 
-        Workstream wsRings = new Workstream("C_RINGS", "#w-audio-prototypes-rings");
-        wsRings.setDefaultBranch("feature/audio-prototypes");
-        wsRings.setRepoUrl("git@github.com:almostrealism/ringsdesktop.git");
-        notifier.registerWorkstream(wsRings);
+        Workstream wsApp = new Workstream("C_APP", "#w-audio-prototypes-app");
+        wsApp.setDefaultBranch("feature/audio-prototypes");
+        wsApp.setRepoUrl("git@github.com:almostrealism/downstream-app.git");
+        notifier.registerWorkstream(wsApp);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
@@ -816,7 +816,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
             assertTrue("Error should name the branch involved",
                     error.contains("feature/audio-prototypes"));
             assertTrue("Error should mention both repositories",
-                    error.contains("common") && error.contains("ringsdesktop"));
+                    error.contains("common") && error.contains("downstream-app"));
         } finally {
             endpoint.stop();
         }
@@ -834,10 +834,10 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
         wsCommon.setRepoUrl("git@github.com:almostrealism/common.git");
         notifier.registerWorkstream(wsCommon);
 
-        Workstream wsRings = new Workstream("C_RINGS", "#w-audio-prototypes-rings");
-        wsRings.setDefaultBranch("feature/audio-prototypes");
-        wsRings.setRepoUrl("git@github.com:almostrealism/ringsdesktop.git");
-        notifier.registerWorkstream(wsRings);
+        Workstream wsApp = new Workstream("C_APP", "#w-audio-prototypes-app");
+        wsApp.setDefaultBranch("feature/audio-prototypes");
+        wsApp.setRepoUrl("git@github.com:almostrealism/downstream-app.git");
+        notifier.registerWorkstream(wsApp);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
@@ -888,7 +888,7 @@ public class SlackApiWorkstreamTest extends TestSuiteBase {
             int port = endpoint.getListeningPort();
             String body = "{\"prompt\":\"Do something\","
                     + "\"targetBranch\":\"feature/audio-prototypes\","
-                    + "\"repoUrl\":\"git@github.com:almostrealism/ringsdesktop.git\"}";
+                    + "\"repoUrl\":\"git@github.com:almostrealism/downstream-app.git\"}";
 
             HttpURLConnection conn = (HttpURLConnection) new URL(
                     "http://localhost:" + port + "/api/submit").openConnection();

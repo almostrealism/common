@@ -36,7 +36,7 @@ import java.nio.ByteOrder;
 /**
  * Utility methods for creating and managing Java Sound API audio lines and converting
  * between {@link PackedCollection} audio data and byte-level audio formats.
- * This class bridges the Rings audio framework with the Java Sound API, handling
+ * This class bridges the audio framework with the Java Sound API, handling
  * format conversion, endianness, and sample encoding (PCM signed/unsigned, 8/16/24/32-bit).
  * <p>
  * Key capabilities include:

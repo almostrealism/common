@@ -137,9 +137,9 @@ class TestMentions(unittest.TestCase):
         # does contain still resolves as present; a missing file under a
         # real top-level directory is still absent.
         result = classify_mentions(
-            ["ringsdesktop/docs/planning/feature.md", "other-repo/config.yaml",
+            ["downstream-app/docs/planning/feature.md", "other-repo/config.yaml",
              "ci/check.sh", "tools/ci/gone.sh"], self.index)
-        self.assertNotIn("ringsdesktop/docs/planning/feature.md",
+        self.assertNotIn("downstream-app/docs/planning/feature.md",
                          result["present"] + result["absent"])
         self.assertNotIn("other-repo/config.yaml",
                          result["present"] + result["absent"])

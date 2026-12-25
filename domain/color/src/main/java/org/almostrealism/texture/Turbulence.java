@@ -30,7 +30,7 @@ package org.almostrealism.texture;
  * @see IntensityMap
  * @author Michael Murray
  */
-// TODO  Move to rings
+// TODO  Move to a downstream application
 public class Turbulence implements IntensityMap {
 	/** The base noise function whose octaves are summed. */
 	private final Noise noise;

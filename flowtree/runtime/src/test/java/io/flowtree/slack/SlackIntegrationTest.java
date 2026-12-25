@@ -1018,7 +1018,7 @@ public class SlackIntegrationTest extends TestSuiteBase {
     public void testFindWorkstreamByBranch() {
         SlackNotifier notifier = new SlackNotifier(null);
 
-        Workstream ws1 = new Workstream("ws-rings", "C_RINGS", "#rings");
+        Workstream ws1 = new Workstream("ws-app", "C_APP", "#app");
         ws1.setDefaultBranch("feature/new-decoder");
 
         Workstream ws2 = new Workstream("ws-common", "C_COMMON", "#common");
@@ -1063,14 +1063,14 @@ public class SlackIntegrationTest extends TestSuiteBase {
         notifier.registerWorkstream(pipelineWs);
 
         // Register a richer workstream that matches a specific branch
-        Workstream ringsWs = new Workstream("ws-rings", "C_RINGS", "#rings");
-        ringsWs.setDefaultBranch("feature/new-decoder");
-        ringsWs.setAllowedTools("Read,Edit,Write,Bash,Glob,Grep");
-        ringsWs.setMaxBudgetUsd(25.0);
-        ringsWs.setMaxTurns(100);
-        ringsWs.setGitUserName("Test Bot");
-        ringsWs.setGitUserEmail("test@example.com");
-        notifier.registerWorkstream(ringsWs);
+        Workstream appWs = new Workstream("ws-app", "C_APP", "#app");
+        appWs.setDefaultBranch("feature/new-decoder");
+        appWs.setAllowedTools("Read,Edit,Write,Bash,Glob,Grep");
+        appWs.setMaxBudgetUsd(25.0);
+        appWs.setMaxTurns(100);
+        appWs.setGitUserName("Test Bot");
+        appWs.setGitUserEmail("test@example.com");
+        notifier.registerWorkstream(appWs);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         // No server set - we only test up to the "No FlowTree server" error
@@ -1081,7 +1081,7 @@ public class SlackIntegrationTest extends TestSuiteBase {
         try {
             int port = endpoint.getListeningPort();
 
-            // Case 1: targetBranch matches ws-rings, should resolve to ws-rings
+            // Case 1: targetBranch matches ws-app, should resolve to ws-app
             // even though the URL path points to ws-pipeline
             String body1 = "{\"prompt\":\"Review the code\",\"targetBranch\":\"feature/new-decoder\"}";
             HttpURLConnection conn1 = (HttpURLConnection) new URL(
@@ -1117,7 +1117,7 @@ public class SlackIntegrationTest extends TestSuiteBase {
             String body3 = "{\"prompt\":\"Review the code\",\"targetBranch\":\"feature/new-decoder\","
                 + "\"workstreamId\":\"ws-pipeline\"}";
             HttpURLConnection conn3 = (HttpURLConnection) new URL(
-                    "http://localhost:" + port + "/api/workstreams/ws-rings/submit").openConnection();
+                    "http://localhost:" + port + "/api/workstreams/ws-app/submit").openConnection();
             conn3.setRequestMethod("POST");
             conn3.setDoOutput(true);
             conn3.setRequestProperty("Content-Type", "application/json");

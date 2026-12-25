@@ -1065,7 +1065,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 		}
 
 		if (getDelegate() == null) {
-			setFrom(getMem(), getOffset() + offset, src, srcOffset, length);
+			getMem().set(getOffset() + offset, src.getMem(), src.getOffset() + srcOffset, length);
 		} else {
 			getDelegate().setFrom(getDelegateOffset() + offset, src, srcOffset, length);
 		}
@@ -1081,7 +1081,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 */
 	default void getMem(int sOffset, float out[], int oOffset, int length) {
 		if (getDelegate() == null) {
-			getMem(getMem(), getOffset() + sOffset, out, oOffset, length);
+			getMem().get(getOffset() + sOffset, out, oOffset, length);
 		} else {
 			getDelegate().getMem(getDelegateOffset() + sOffset, out, oOffset, length);
 		}
@@ -1097,89 +1097,9 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 */
 	default void getMem(int sOffset, double out[], int oOffset, int length) {
 		if (getDelegate() == null) {
-			getMem(getMem(), getOffset() + sOffset, out, oOffset, length);
+			getMem().get(getOffset() + sOffset, out, oOffset, length);
 		} else {
 			getDelegate().getMem(getDelegateOffset() + sOffset, out, oOffset, length);
 		}
-	}
-
-	/**
-	 * Low-level method to write float array data directly to {@link Memory}.
-	 *
-	 * <p>Delegates to the memory's {@link io.almostrealism.code.MemoryProvider} for the actual write.
-	 * This is used internally by the default {@link #setMem} methods.</p>
-	 *
-	 * @param mem Target memory
-	 * @param offset Starting offset in memory
-	 * @param source Source float array
-	 * @param srcOffset Starting index in source array
-	 * @param length Number of elements to write
-	 */
-	static void setMem(Memory mem, int offset, float[] source, int srcOffset, int length) {
-		mem.getProvider().setMem(mem, offset, source, srcOffset, length);
-	}
-
-	/**
-	 * Low-level method to write double array data directly to {@link Memory}.
-	 *
-	 * <p>Delegates to the memory's {@link io.almostrealism.code.MemoryProvider} for the actual write.
-	 * This is used internally by the default {@link #setMem} methods.</p>
-	 *
-	 * @param mem Target memory
-	 * @param offset Starting offset in memory
-	 * @param source Source double array
-	 * @param srcOffset Starting index in source array
-	 * @param length Number of elements to write
-	 */
-	static void setMem(Memory mem, int offset, double[] source, int srcOffset, int length) {
-		mem.getProvider().setMem(mem, offset, source, srcOffset, length);
-	}
-
-	/**
-	 * Low-level method to copy data between {@link Memory} objects.
-	 *
-	 * <p>Delegates to the memory's {@link io.almostrealism.code.MemoryProvider} for the actual copy.
-	 * This is used internally by the default {@link #setFrom} methods.</p>
-	 *
-	 * @param mem Target memory
-	 * @param offset Starting offset in target memory
-	 * @param src Source memory data
-	 * @param srcOffset Starting offset in source memory
-	 * @param length Number of elements to copy
-	 */
-	static void setFrom(Memory mem, int offset, MemoryData src, int srcOffset, int length) {
-		mem.getProvider().setMem(mem, offset, src.getMem(), src.getOffset() + srcOffset, length);
-	}
-
-	/**
-	 * Low-level method to read data from {@link Memory} into a float array.
-	 *
-	 * <p>Delegates to the memory's {@link io.almostrealism.code.MemoryProvider} for the actual read.
-	 * This is used internally by the default {@link #getMem} methods.</p>
-	 *
-	 * @param mem Source memory
-	 * @param sOffset Starting offset in source memory
-	 * @param out Destination float array
-	 * @param oOffset Starting index in destination array
-	 * @param length Number of elements to read
-	 */
-	static void getMem(Memory mem, int sOffset, float out[], int oOffset, int length) {
-		mem.getProvider().getMem(mem, sOffset, out, oOffset, length);
-	}
-
-	/**
-	 * Low-level method to read data from {@link Memory} into a double array.
-	 *
-	 * <p>Delegates to the memory's {@link io.almostrealism.code.MemoryProvider} for the actual read.
-	 * This is used internally by the default {@link #getMem} methods.</p>
-	 *
-	 * @param mem Source memory
-	 * @param sOffset Starting offset in source memory
-	 * @param out Destination double array
-	 * @param oOffset Starting index in destination array
-	 * @param length Number of elements to read
-	 */
-	static void getMem(Memory mem, int sOffset, double out[], int oOffset, int length) {
-		mem.getProvider().getMem(mem, sOffset, out, oOffset, length);
 	}
 }

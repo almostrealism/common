@@ -52,7 +52,64 @@ public interface Memory {
 	 * @param values the values to write
 	 */
 	default void set(int offset, double... values) {
-		getProvider().setMem(this, offset, values, 0, values.length);
+		set(offset, values, 0, values.length);
+	}
+
+	/**
+	 * Writes {@code length} values of the given array, starting at {@code srcOffset}, into this
+	 * memory region starting at the specified offset. This is the host-to-device write primitive
+	 * through which every bulk write into this memory reaches its {@link MemoryProvider}.
+	 *
+	 * @param offset    the starting position in this memory region
+	 * @param source    the values to write
+	 * @param srcOffset the starting position in {@code source}
+	 * @param length    the number of values to write
+	 */
+	default void set(int offset, double[] source, int srcOffset, int length) {
+		getProvider().setMem(this, offset, source, srcOffset, length);
+	}
+
+	/**
+	 * Writes {@code length} values of the given array, starting at {@code srcOffset}, into this
+	 * memory region starting at the specified offset.
+	 *
+	 * @param offset    the starting position in this memory region
+	 * @param source    the values to write
+	 * @param srcOffset the starting position in {@code source}
+	 * @param length    the number of values to write
+	 * @see #set(int, double[], int, int)
+	 */
+	default void set(int offset, float[] source, int srcOffset, int length) {
+		getProvider().setMem(this, offset, source, srcOffset, length);
+	}
+
+	/**
+	 * Copies {@code length} values of another memory region, starting at {@code srcOffset}, into
+	 * this memory region starting at the specified offset. The copy is performed by this
+	 * region's {@link MemoryProvider}, which may read the source without passing it through
+	 * the host.
+	 *
+	 * @param offset    the starting position in this memory region
+	 * @param source    the memory to copy from
+	 * @param srcOffset the starting position in {@code source}
+	 * @param length    the number of values to copy
+	 */
+	default void set(int offset, Memory source, int srcOffset, int length) {
+		getProvider().setMem(this, offset, source, srcOffset, length);
+	}
+
+	/**
+	 * Reads {@code length} values from this memory region, starting at the specified
+	 * offset, into an existing array.
+	 *
+	 * @param offset    the starting position in this memory region
+	 * @param out       the array to read into
+	 * @param outOffset the starting position in {@code out}
+	 * @param length    the number of values to read
+	 * @see #get(int, double[], int, int)
+	 */
+	default void get(int offset, float[] out, int outOffset, int length) {
+		getProvider().getMem(this, offset, out, outOffset, length);
 	}
 
 	/**

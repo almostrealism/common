@@ -24,6 +24,7 @@ import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.graph.CellAdapter;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationList;
@@ -259,27 +260,61 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		this.input = inputTracking ? new PackedCollection(inputShape) : null;
 		this.outputTracking = outputTracking;
 
-		this.entry = Cell.of((in, next) -> {
-			if (this.input == null) {
-				return next.push(in);
-			} else {
-				OperationList op = new OperationList(getName() + " layer (Entry)");
-				op.add(into(getName() + " layer (Input Record)", in, p(input),
-						enableMemoryDataCopy, getComputeRequirements()));
-				if (HardwareFeatures.outputMonitoring) {
-					op.add(new MonitorReceptor(getName() + " layer (Input Monitor)",
-							getInputShape(), getOutputShape())
-							.push(p(input)));
-				}
-
-				op.add(next.push(enableMemoryDataCopy ? p(input) : in));
-				return op;
-			}
-		});
+		this.entry = new EntryCell();
 		this.entry.setReceptor(forward);
 
-		this.exit = Cell.of((in, next) -> output(in, p(outputForPush())));
+		this.exit = new ExitCell();
 		this.forward.setReceptor(exit);
+	}
+
+	/**
+	 * The first cell of this layer's pipeline: it records the incoming value in the input buffer
+	 * while input tracking is enabled, and forwards the value to the forward cell. Whether to
+	 * record is decided on every push from the current input buffer, so that
+	 * {@link #setInputTracking(boolean)} takes effect without rebuilding the pipeline.
+	 */
+	private class EntryCell extends CellAdapter<PackedCollection> {
+		/**
+		 * Forwards the incoming value to the forward cell, first recording it in the input buffer
+		 * when input tracking is enabled (see {@link #init(TraversalPolicy, boolean, boolean)}).
+		 *
+		 * @param in the incoming value
+		 * @return the operation that records and forwards the value
+		 */
+		@Override
+		public Supplier<Runnable> push(Producer<PackedCollection> in) {
+			Receptor<PackedCollection> next = getReceptor();
+			if (input == null) return next.push(in);
+
+			OperationList op = new OperationList(DefaultCellularLayer.this.getName() + " layer (Entry)");
+			op.add(into(DefaultCellularLayer.this.getName() + " layer (Input Record)", in, p(input),
+					enableMemoryDataCopy, getComputeRequirements()));
+			if (HardwareFeatures.outputMonitoring) {
+				op.add(new MonitorReceptor(DefaultCellularLayer.this.getName() + " layer (Input Monitor)",
+						getInputShape(), getOutputShape())
+						.push(p(input)));
+			}
+
+			op.add(next.push(enableMemoryDataCopy ? p(input) : in));
+			return op;
+		}
+	}
+
+	/**
+	 * The last cell of this layer's pipeline: it records the forward cell's result in the output
+	 * buffer, which is where the layer's output is read from.
+	 */
+	private class ExitCell extends CellAdapter<PackedCollection> {
+		/**
+		 * Records the forward cell's result in the output buffer.
+		 *
+		 * @param in the forward cell's result
+		 * @return the operation that records the result
+		 */
+		@Override
+		public Supplier<Runnable> push(Producer<PackedCollection> in) {
+			return output(in, p(outputForPush()));
+		}
 	}
 
 	/**

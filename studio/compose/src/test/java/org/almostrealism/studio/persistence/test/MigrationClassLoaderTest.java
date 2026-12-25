@@ -185,7 +185,7 @@ public class MigrationClassLoaderTest extends TestSuiteBase {
 
 	/**
 	 * Verifies that the class name migration in networks.xml content is applied correctly.
-	 * Full deserialization requires the ringsdesktop classpath, so this test only checks
+	 * Full deserialization requires a client application's classpath, so this test only checks
 	 * that the content transformation is correct.
 	 */
 	@Test(timeout = 120000)

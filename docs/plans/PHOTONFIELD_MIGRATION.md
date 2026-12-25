@@ -5,10 +5,10 @@ closed:
 tracker: []
 ---
 
-# Migrating the rings `photonfield` module into common
+# Migrating the downstream `photonfield` module into common
 
-**Scope:** the `photonfield` module of the rings repository (`ar-photonfield`), 42 main classes and
-4 tests. It follows the `raytracer` migration (`RINGS_RAYTRACER_MIGRATION.md`) under the same rule:
+**Scope:** the `photonfield` module of the downstream application repository (`ar-photonfield`), 42 main classes and
+4 tests. It follows the `raytracer` migration (`RAYTRACER_MIGRATION.md`) under the same rule:
 library code moves to common; UI, demos and one-offs stay.
 
 `photonfield` is mostly the Swing editor for the photon-absorber simulator. None of it is on the
@@ -27,9 +27,9 @@ relevant to ferrofluid is the reflection and refraction render test.
 | `PhotonFieldAnimation` | Move to `ar-render`, package `org.almostrealism.render` | **Done** |
 | `CausticTest` | Port to `ReflectionRefractionRenderTest` in `engine/render` | **Done** |
 | `LampTest` | Delete: its only line was commented out | **Done** |
-| UI: `photon/ui`, `photon/ui/load`, `photon/xml` | Stay in rings | — |
-| Demos: `BlackBodyExperiment`, `HarmonicAbsorberExperiment`, `TestRoom`, `RandomLights` | Stay in rings | — |
-| Distributed jobs: `PhotonFieldJob`, `PhotonFieldServer`, `ExtractImageClient`, `DefaultSceneLoader`, and `FileLoader` | Stay in rings, deferred with raytracer's group 2 | — |
+| UI: `photon/ui`, `photon/ui/load`, `photon/xml` | Stay in the downstream repository | — |
+| Demos: `BlackBodyExperiment`, `HarmonicAbsorberExperiment`, `TestRoom`, `RandomLights` | Stay in the downstream repository | — |
+| Distributed jobs: `PhotonFieldJob`, `PhotonFieldServer`, `ExtractImageClient`, `DefaultSceneLoader`, and `FileLoader` | Stay in the downstream repository, deferred with raytracer's group 2 | — |
 
 The distributions need `Length` and `CodeFeatures`, which are above `ar-stats`, so they live in
 `ar-space` rather than beside `SphericalProbabilityDistribution`. The package is new instead of a
@@ -101,11 +101,11 @@ over a lit diffuse floor, and the test asserts that its disc is not entirely bla
 - **Refraction:** `GeneratedColorProducer.getShape` throws a `ClassCastException` casting the
   lambda that `RefractionShader` returns to `Shape`.
 
-The rings test it replaces also added its `ReflectionShader` and then cleared the shaders, so it
+The downstream repository's test it replaces also added its `ReflectionShader` and then cleared the shaders, so it
 never rendered a reflection.
 
 ## After photonfield
 
-The other rings modules hold nothing for ferrofluid. `gl` is a JOGL fixed-function renderer
+The other downstream repository modules hold nothing for ferrofluid. `gl` is a JOGL fixed-function renderer
 with stub GLSL support; `GLSL_RENDER_OPTION.md` records GLSL-style per-pixel rendering as an
 option for the ferrofluid work, and explains why none of `gl` would be moved for it.

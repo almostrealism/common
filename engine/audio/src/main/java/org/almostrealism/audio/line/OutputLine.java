@@ -25,7 +25,7 @@ import java.util.function.Supplier;
 
 /**
  * An audio output line for writing audio data to a destination (e.g., speakers, headphones, file).
- * This is the primary interface for all audio output operations in the Rings framework.
+ * This is the primary interface for all audio output operations in the audio framework.
  * <p>
  * Implementations should handle the conversion of {@link PackedCollection} audio data
  * to the appropriate output format and manage buffering for real-time or offline rendering.

@@ -26,22 +26,22 @@ class TestProjects(unittest.TestCase):
         os.unlink(self.db_path)
 
     def test_create_and_get(self):
-        p = self.store.create_project("Rings")
+        p = self.store.create_project("Studio")
         self.assertIsNotNone(p["id"])
-        self.assertEqual(p["name"], "Rings")
+        self.assertEqual(p["name"], "Studio")
         fetched = self.store.get_project(p["id"])
-        self.assertEqual(fetched["name"], "Rings")
+        self.assertEqual(fetched["name"], "Studio")
 
     def test_list_empty(self):
         self.assertEqual(self.store.list_projects(), [])
 
     def test_list_multiple(self):
-        self.store.create_project("Rings")
+        self.store.create_project("Studio")
         self.store.create_project("Flowtree")
         projects = self.store.list_projects()
         self.assertEqual(len(projects), 2)
         names = [p["name"] for p in projects]
-        self.assertIn("Rings", names)
+        self.assertIn("Studio", names)
 
     def test_update(self):
         p = self.store.create_project("Old")
@@ -62,7 +62,7 @@ class TestReleases(unittest.TestCase):
 
     def setUp(self):
         self.store, self.db_path = _make_store()
-        self.project = self.store.create_project("Rings")
+        self.project = self.store.create_project("Studio")
 
     def tearDown(self):
         self.store.close()
@@ -94,7 +94,7 @@ class TestTasks(unittest.TestCase):
 
     def setUp(self):
         self.store, self.db_path = _make_store()
-        self.project = self.store.create_project("Rings")
+        self.project = self.store.create_project("Studio")
 
     def tearDown(self):
         self.store.close()
@@ -317,7 +317,7 @@ class TestArtifacts(unittest.TestCase):
 
     def setUp(self):
         self.store, self.db_path = _make_store()
-        self.project = self.store.create_project("Rings", workspace_id="W1")
+        self.project = self.store.create_project("Studio", workspace_id="W1")
         self.task = self.store.create_task("Task", project_id=self.project["id"])
 
     def tearDown(self):

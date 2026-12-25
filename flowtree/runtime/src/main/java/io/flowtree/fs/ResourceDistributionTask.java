@@ -49,14 +49,14 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * A ResourceDistributionTask object maintains a collection of Job instances that are cycled
- * into the queue of a running Rings client as necessary for moving chunks of data (from
+ * into the queue of a running FlowTree client as necessary for moving chunks of data (from
  * DistributedResource objects that have been loaded) to peer machines.
  * These Job instances (ResourceDistributionJob) are designed to select the least
  * recently/frequently accessed pieces of data and move them to peer computers.
  * ResourceDistributionTask also implements the OutputHandler interface. When a
  * ResourceDistributionJob instance is used to move stored data to a peer node this
  * OutputHandler instance on the remote machine is used to commit the data using what
- * ever storage method is configured for the Rings client and also to retrieve the
+ * ever storage method is configured for the FlowTree client and also to retrieve the
  * data when it is requested by a ResourceDistributionJob for transmitting to a remote
  * client. The storage method could be a relational database using DefaultOutputHandler,
  * a collection of data files in a local directory or any other way of storing information 
