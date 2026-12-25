@@ -114,4 +114,55 @@ public class PullRequestTest extends TestSuiteBase {
         assertNull(new PullRequest(mapper.readTree("{\"updated_at\":\"\"}")).updatedAt());
         assertNull(new PullRequest(mapper.readTree("{\"updated_at\":\"yesterday\"}")).updatedAt());
     }
+
+    /**
+     * {@link PullRequest#hasReadableState()} accepts only {@code open} and
+     * {@code closed}, exactly as GitHub spells them; an absent, {@code null},
+     * empty, differently cased or unknown state is unreadable, and such a pull
+     * request is neither open nor finished.
+     */
+    @Test(timeout = 30000)
+    public void hasReadableStateAcceptsOnlyOpenAndClosed() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        PullRequest open = new PullRequest(mapper.readTree("{\"state\":\"open\"}"));
+        assertTrue(open.hasReadableState());
+        assertTrue(open.isOpen());
+        assertTrue(new PullRequest(mapper.readTree(
+                "{\"state\":\"closed\",\"merged_at\":\"2026-01-01T00:00:00Z\"}")).hasReadableState());
+        assertTrue(new PullRequest(mapper.readTree(
+                "{\"state\":\"closed\",\"merged_at\":null}")).hasReadableState());
+
+        for (String json : new String[] {"{}", "{\"state\":null}", "{\"state\":\"\"}",
+                "{\"state\":\"OPEN\"}", "{\"state\":\"draft\"}", "{\"state\":1}"}) {
+            PullRequest unreadable = new PullRequest(mapper.readTree(json));
+            assertFalse(json, unreadable.hasReadableState());
+            assertFalse(json, unreadable.isOpen());
+        }
+    }
+
+    /**
+     * A pull request is the same as another only when both carry the same
+     * number in the same repository, read from their HTML URLs; the same
+     * number in another repository is a different pull request.
+     */
+    @Test(timeout = 30000)
+    public void isSamePullRequestComparesRepositoryAndNumber() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        PullRequest listed = new PullRequest(mapper.readTree(
+                "{\"number\":42,\"state\":\"open\",\"html_url\":\"https://github.com/acme/app/pull/42\"}"));
+        PullRequest event = new PullRequest(mapper.readTree(
+                "{\"number\":42,\"merged\":true,\"html_url\":\"https://github.com/Acme/App/pull/42\"}"));
+        PullRequest companion = new PullRequest(mapper.readTree(
+                "{\"number\":42,\"html_url\":\"https://github.com/acme/companion/pull/42\"}"));
+        PullRequest other = new PullRequest(mapper.readTree(
+                "{\"number\":43,\"html_url\":\"https://github.com/acme/app/pull/43\"}"));
+        PullRequest noUrl = new PullRequest(mapper.readTree("{\"number\":42}"));
+
+        assertTrue(listed.isSamePullRequest(event));
+        assertTrue(event.isSamePullRequest(listed));
+        assertFalse(listed.isSamePullRequest(companion));
+        assertFalse(listed.isSamePullRequest(other));
+        assertFalse(listed.isSamePullRequest(null));
+        assertFalse(noUrl.isSamePullRequest(noUrl));
+    }
 }
