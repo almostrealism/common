@@ -19,8 +19,10 @@ package org.almostrealism.hardware;
 import org.almostrealism.hardware.mem.Heap;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Map;
 import java.util.stream.Stream;
 
 /**
@@ -34,12 +36,17 @@ import java.util.stream.Stream;
  * factory supersedes its snapshot ({@link #release()}), the live values are <em>retired</em>:
  * no later invocation binds them, but one that already did may still be running, possibly as
  * an asynchronous kernel that has not finished. A retired value is therefore destroyed only once
- * no invocation that {@link #begin began} is still in flight, so that a release, from whichever
- * thread, never destroys memory a kernel is reading.</p>
+ * no {@link Invocation} in flight reads it, so that a release, from whichever thread, never
+ * destroys memory a kernel is reading.</p>
  *
- * <p>An invocation is in flight from {@link #begin} until the {@link Runnable} it returns is run,
- * which the factory arranges to happen when the invocation's completion settles, when its
- * dispatch will never be issued, or when its construction fails.</p>
+ * <p>An invocation is in flight from {@link #begin} until {@link Invocation#end()}, which the
+ * factory arranges to happen when the invocation's completion settles, when its dispatch will
+ * never be issued, or when its construction fails. Until it has {@link Invocation#bind bound}
+ * its values it may still bind any value this holds, so no retired value is destroyed while an
+ * invocation is choosing what to bind; once it has bound them, it keeps only those. A retired
+ * value is destroyed as soon as no invocation in flight bound it, however many other
+ * invocations of the operation overlap, so an operation that is never idle does not keep
+ * every value it ever retired.</p>
  *
  * <p>The window this covers starts when an invocation binds the values, before its arguments
  * are evaluated and its kernel is dispatched. {@link org.almostrealism.hardware.mem.KernelMemoryGuard},
@@ -51,11 +58,14 @@ public class CachedConstants {
 	/** The values the factory's prepared snapshot may still carry over. */
 	private final List<MemoryData> live = new ArrayList<>();
 
-	/** Values no later invocation binds, waiting for the invocations in flight to finish. */
+	/** Values no later invocation binds, waiting for the invocations that bound them to finish. */
 	private final List<MemoryData> retired = new ArrayList<>();
 
-	/** The number of invocations that bound values and have not finished. */
-	private int invocations;
+	/** For each value bound by an invocation in flight, the number of such invocations. */
+	private final Map<MemoryData, Integer> readers = new IdentityHashMap<>();
+
+	/** The number of invocations in flight that have not bound their values yet. */
+	private int unbound;
 
 	/**
 	 * Records a value the factory has just evaluated for a constant argument.
@@ -67,24 +77,20 @@ public class CachedConstants {
 	}
 
 	/**
-	 * Begins an invocation that will read constant values of the factory. While it is in
-	 * flight no value this holds is destroyed, including a value added after it began, so
-	 * the invocation can check with {@link #holdsAll} that the values it is about to bind are
-	 * still available, and prepare them again once if they are not, knowing that what it
-	 * prepares will not be destroyed before it ends.
+	 * Begins an invocation that will read constant values of the factory. Until it
+	 * {@link Invocation#bind binds} its values no value this holds is destroyed, including a
+	 * value added after it began, so the invocation can check with {@link #holdsAll} that the
+	 * values it is about to bind are still available, and prepare them again once if they are
+	 * not, knowing that what it prepares will not be destroyed before it binds it.
 	 *
-	 * @return the action that ends the invocation, which may be run more than once and acts
-	 *         only the first time
+	 * @return the invocation, to be bound and then ended
 	 */
-	public Runnable begin() {
+	public Invocation begin() {
 		synchronized (this) {
-			invocations++;
+			unbound++;
 		}
 
-		AtomicBoolean ended = new AtomicBoolean();
-		return () -> {
-			if (ended.compareAndSet(false, true)) end();
-		};
+		return new Invocation();
 	}
 
 	/**
@@ -103,8 +109,8 @@ public class CachedConstants {
 
 	/**
 	 * Retires every live value, because the snapshot that could carry it over has been
-	 * superseded, and destroys the retired values now if no invocation is in flight; otherwise
-	 * the last invocation to finish destroys them.
+	 * superseded, and destroys each retired value that no invocation in flight reads now;
+	 * the others are destroyed when the last invocation reading them ends.
 	 */
 	public void release() {
 		List<MemoryData> destroyed;
@@ -112,35 +118,33 @@ public class CachedConstants {
 		synchronized (this) {
 			retired.addAll(live);
 			live.clear();
-			destroyed = takeRetiredWhenIdle();
-		}
-
-		destroyed.forEach(MemoryData::destroy);
-	}
-
-	/** Ends an invocation begun by {@link #begin}, destroying the retired values if it was the last. */
-	private void end() {
-		List<MemoryData> destroyed;
-
-		synchronized (this) {
-			invocations--;
-			destroyed = takeRetiredWhenIdle();
+			destroyed = takeUnread();
 		}
 
 		destroyed.forEach(MemoryData::destroy);
 	}
 
 	/**
-	 * Removes and returns the retired values when no invocation is in flight. Must be called
+	 * Removes and returns the retired values no invocation in flight reads. Must be called
 	 * while holding this monitor.
 	 *
-	 * @return the values to destroy, which is empty while an invocation is in flight
+	 * @return the values to destroy, which is empty while an invocation has not bound its values
 	 */
-	private List<MemoryData> takeRetiredWhenIdle() {
-		if (invocations > 0 || retired.isEmpty()) return List.of();
+	private List<MemoryData> takeUnread() {
+		if (unbound > 0 || retired.isEmpty()) return List.of();
 
-		List<MemoryData> taken = new ArrayList<>(retired);
-		retired.clear();
+		List<MemoryData> taken = new ArrayList<>();
+		Iterator<MemoryData> values = retired.iterator();
+
+		while (values.hasNext()) {
+			MemoryData value = values.next();
+
+			if (!readers.containsKey(value)) {
+				taken.add(value);
+				values.remove();
+			}
+		}
+
 		return taken;
 	}
 
@@ -153,5 +157,70 @@ public class CachedConstants {
 	 */
 	private boolean holds(MemoryData value) {
 		return Stream.concat(live.stream(), retired.stream()).anyMatch(v -> v == value);
+	}
+
+	/**
+	 * One invocation of the operation, from {@link #begin} until {@link #end}: it first reads
+	 * every value the {@link CachedConstants} hold, then, once {@link #bind bound}, only the
+	 * values it binds.
+	 */
+	public final class Invocation {
+		/** The values this invocation bound, or null until it binds them. */
+		private List<MemoryData> bound;
+
+		/** Whether this invocation has ended. */
+		private boolean ended;
+
+		/** Creates an invocation; see {@link CachedConstants#begin()}. */
+		private Invocation() { }
+
+		/**
+		 * Records the constant values this invocation binds, which must be held by the
+		 * {@link CachedConstants} (see {@link CachedConstants#holdsAll}), so that until it ends
+		 * only those are kept for it, and destroys the retired values nothing else reads.
+		 *
+		 * @param values the values this invocation binds
+		 * @throws IllegalStateException if this invocation has already bound its values or ended
+		 */
+		public void bind(List<MemoryData> values) {
+			List<MemoryData> destroyed;
+
+			synchronized (CachedConstants.this) {
+				if (bound != null || ended) {
+					throw new IllegalStateException("The invocation has already bound its values");
+				}
+
+				bound = List.copyOf(values);
+				bound.forEach(value -> readers.merge(value, 1, Integer::sum));
+				unbound--;
+				destroyed = takeUnread();
+			}
+
+			destroyed.forEach(MemoryData::destroy);
+		}
+
+		/**
+		 * Ends this invocation, destroying each retired value no other invocation in flight
+		 * reads. Ending it again does nothing.
+		 */
+		public void end() {
+			List<MemoryData> destroyed;
+
+			synchronized (CachedConstants.this) {
+				if (ended) return;
+				ended = true;
+
+				if (bound == null) {
+					unbound--;
+				} else {
+					bound.forEach(value -> readers.computeIfPresent(value,
+							(v, count) -> count > 1 ? count - 1 : null));
+				}
+
+				destroyed = takeUnread();
+			}
+
+			destroyed.forEach(MemoryData::destroy);
+		}
 	}
 }

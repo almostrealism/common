@@ -24,6 +24,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ProcessDetailsFactory;
+import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestFeatures;
@@ -146,23 +147,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		List<PackedCollection> outputs = new ArrayList<>();
 
 		try {
-			factory.setEvaluator(new ProcessArgumentEvaluator() {
-				@Override
-				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
-					lookups.incrementAndGet();
-					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
-					return new Evaluable<Multiple<V>>() {
-						@Override
-						public Multiple<V> evaluate(Object... args) {
-							evaluations.incrementAndGet();
-							return evaluable.evaluate(args);
-						}
-
-						@Override
-						public boolean isConstant() { return true; }
-					};
-				}
-			});
+			factory.setEvaluator(constantEvaluator(original, lookups, evaluations));
 
 			factory.init(output(outputs, size), new Object[0]);
 			int firstLookups = lookups.get();
@@ -181,6 +166,86 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			a.destroy();
 			b.destroy();
 		}
+	}
+
+	/**
+	 * Constructing from the prepared snapshot after its constant values were released, as a
+	 * single evaluation of a shared operation releases them, evaluates the constants again
+	 * and binds the output the snapshot was prepared for, rather than binding the released
+	 * snapshot, which holds no values.
+	 */
+	@Test(timeout = 120000)
+	public void constructAfterReleaseEvaluatesConstantsAgain() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		AtomicInteger evaluations = new AtomicInteger();
+		List<PackedCollection> outputs = new ArrayList<>();
+		List<AcceleratedProcessDetails> details = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(constantEvaluator(original, new AtomicInteger(), evaluations));
+
+			PackedCollection output = output(outputs, size);
+			factory.init(output, new Object[0]);
+			int cached = evaluations.get();
+			assertTrue("the operation reads no argument through its evaluator", cached > 0);
+
+			details.add(factory.construct());
+			int perConstruction = evaluations.get() - cached;
+
+			factory.releaseConstants();
+			int beforeRelease = evaluations.get();
+			details.add(factory.construct());
+
+			assertEquals("every released constant must be evaluated again",
+					cached + perConstruction, evaluations.get() - beforeRelease);
+			Assert.assertSame(output, details.get(1).getOutputArgument());
+		} finally {
+			details.forEach(AcceleratedProcessDetails::destroy);
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * Returns an evaluator that resolves each argument as {@code original} does and reports it
+	 * as a constant, counting the lookups and the evaluations so that they are observable.
+	 *
+	 * @param original    the evaluator to resolve arguments with
+	 * @param lookups     incremented for each argument resolved
+	 * @param evaluations incremented for each evaluation of a resolved argument
+	 * @return the counting evaluator
+	 */
+	private ProcessArgumentEvaluator constantEvaluator(ProcessArgumentEvaluator original,
+													   AtomicInteger lookups, AtomicInteger evaluations) {
+		return new ProcessArgumentEvaluator() {
+			@Override
+			public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+				lookups.incrementAndGet();
+				Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+				return new Evaluable<Multiple<V>>() {
+					@Override
+					public Multiple<V> evaluate(Object... args) {
+						evaluations.incrementAndGet();
+						return evaluable.evaluate(args);
+					}
+
+					@Override
+					public boolean isConstant() { return true; }
+				};
+			}
+		};
 	}
 
 	/**

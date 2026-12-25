@@ -16,27 +16,23 @@
 
 package org.almostrealism.graph.model.test;
 
-import io.almostrealism.code.Memory;
-import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Set;
 
 /**
  * Verifies that repeated inference through a {@link CompiledModel} does not keep the memory of
  * earlier passes alive: once the inputs of finished passes are released and a collection has run,
  * the native memory in use must not grow with the number of passes.
  */
-public class CompiledModelForwardMemoryTest extends TestSuiteBase {
+public class CompiledModelForwardMemoryTest extends TestSuiteBase implements AllocationTestFeatures {
 	/** Size of the model input, large enough that a retained per-pass buffer is measurable. */
 	private static final int INPUT_SIZE = 16384;
 
@@ -101,19 +97,13 @@ public class CompiledModelForwardMemoryTest extends TestSuiteBase {
 	/** Returns the number of live native blocks across all providers, after collecting garbage. */
 	private int liveBlocks() {
 		collect();
-		int count = 0;
-		for (HardwareMemoryProvider<?> provider : providers()) count += provider.getAllocatedCount();
-		return count;
+		return allocatedBlocks().size();
 	}
 
 	/** Returns the number of live native bytes across all providers, after collecting garbage. */
 	private long liveBytes() {
 		collect();
-		long bytes = 0;
-		for (HardwareMemoryProvider<?> provider : providers()) {
-			bytes += provider.getAllocated().stream().mapToLong(r -> r.getSize()).sum();
-		}
-		return bytes;
+		return allocatedSince(Set.of());
 	}
 
 	/** Requests several collections, giving released memory time to be returned. */
@@ -126,15 +116,5 @@ public class CompiledModelForwardMemoryTest extends TestSuiteBase {
 				Thread.currentThread().interrupt();
 			}
 		}
-	}
-
-	/** Returns the hardware memory providers of the local hardware. */
-	private List<HardwareMemoryProvider<?>> providers() {
-		List<HardwareMemoryProvider<?>> result = new ArrayList<>();
-		for (MemoryProvider<? extends Memory> provider :
-				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
-			if (provider instanceof HardwareMemoryProvider) result.add((HardwareMemoryProvider<?>) provider);
-		}
-		return result;
 	}
 }

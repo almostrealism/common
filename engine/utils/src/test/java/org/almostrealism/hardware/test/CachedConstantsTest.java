@@ -22,6 +22,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -53,25 +54,31 @@ public class CachedConstantsTest extends TestSuiteBase {
 		constants.add(value);
 
 		assertTrue(constants.holdsAll(List.of(value)));
-		Runnable first = constants.begin();
-		Runnable second = constants.begin();
+		CachedConstants.Invocation first = constants.begin();
+		first.bind(List.of(value));
+		CachedConstants.Invocation second = constants.begin();
+		second.bind(List.of(value));
 
 		constants.release();
 		assertFalse("a value bound by an invocation in flight must survive the release",
 				value.isDestroyed());
 
-		first.run();
-		first.run();
+		first.end();
+		first.end();
 		assertFalse("the value must survive until every invocation that bound it has ended",
 				value.isDestroyed());
 
 		assertTrue("a retired value that is not destroyed yet may still be bound",
 				constants.holdsAll(List.of(value)));
-		Runnable third = constants.begin();
-		second.run();
+		CachedConstants.Invocation third = constants.begin();
+		second.end();
+		assertFalse("an invocation that has not bound its values keeps every value",
+				value.isDestroyed());
+
+		third.bind(List.of(value));
 		assertFalse(value.isDestroyed());
 
-		third.run();
+		third.end();
 		assertTrue("the last invocation to end must destroy the released value", value.isDestroyed());
 	}
 
@@ -82,8 +89,9 @@ public class CachedConstantsTest extends TestSuiteBase {
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
-		Runnable invocation = constants.begin();
-		invocation.run();
+		CachedConstants.Invocation invocation = constants.begin();
+		invocation.bind(List.of(value));
+		invocation.end();
 		assertFalse("a value the snapshot can still carry over must not be destroyed",
 				value.isDestroyed());
 
@@ -98,7 +106,7 @@ public class CachedConstantsTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void valueAddedDuringInvocationSurvivesRelease() {
 		CachedConstants constants = new CachedConstants();
-		Runnable invocation = constants.begin();
+		CachedConstants.Invocation invocation = constants.begin();
 
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
@@ -107,8 +115,50 @@ public class CachedConstantsTest extends TestSuiteBase {
 				value.isDestroyed());
 		assertTrue(constants.holdsAll(List.of(value)));
 
-		invocation.run();
+		invocation.bind(List.of(value));
+		assertFalse("a value the invocation bound must survive until it ends", value.isDestroyed());
+
+		invocation.end();
 		assertTrue(value.isDestroyed());
+	}
+
+	/**
+	 * A retired value is destroyed once the invocations that bound it end, even while another
+	 * invocation of the operation that bound a different value is still in flight, so an
+	 * operation whose invocations always overlap does not keep every value it retired.
+	 */
+	@Test(timeout = 30000)
+	public void overlappingInvocationsDoNotKeepValuesTheyDidNotBind() {
+		CachedConstants constants = new CachedConstants();
+		PackedCollection first = new PackedCollection(4);
+		constants.add(first);
+
+		CachedConstants.Invocation running = constants.begin();
+		running.bind(List.of(first));
+		constants.release();
+
+		List<PackedCollection> later = new ArrayList<>();
+
+		for (int i = 0; i < 4; i++) {
+			PackedCollection value = new PackedCollection(4);
+			later.add(value);
+			constants.add(value);
+
+			CachedConstants.Invocation invocation = constants.begin();
+			invocation.bind(List.of(value));
+			constants.release();
+			assertFalse("a value bound by an invocation in flight must survive the release",
+					value.isDestroyed());
+
+			invocation.end();
+			assertTrue("a retired value no invocation in flight bound must be destroyed",
+					value.isDestroyed());
+		}
+
+		assertFalse("the value of the invocation still in flight must survive", first.isDestroyed());
+		running.end();
+		assertTrue(first.isDestroyed());
+		assertTrue(later.stream().allMatch(PackedCollection::isDestroyed));
 	}
 
 	/**

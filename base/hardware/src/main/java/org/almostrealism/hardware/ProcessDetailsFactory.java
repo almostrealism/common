@@ -737,7 +737,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/**
 	 * Constructs an {@link AcceleratedProcessDetails} from the most recently
 	 * prepared arguments, ordering dispatch-backed argument evaluations after
-	 * the given completion.
+	 * the given completion. When the constant values of that snapshot have been
+	 * {@link #releaseConstants() released} since, the snapshot is prepared again for the
+	 * same output and arguments first, since a snapshot without its values cannot be bound.
 	 *
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
@@ -751,7 +753,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			throw new IllegalStateException("No arguments have been prepared");
 		}
 
-		return construct(current, dependsOn);
+		return construct(prepare(current, current.output, current.args), dependsOn);
 	}
 
 	/**
@@ -865,8 +867,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 *
 	 * <p>The constant values the snapshot binds are kept from being destroyed until the
 	 * invocation finishes (see {@link CachedConstants}): the invocation {@link
-	 * CachedConstants#begin() begins} before anything is bound, and the action that ends it is
-	 * registered with the details as a {@link AcceleratedProcessDetails#addCompletionLease
+	 * CachedConstants#begin() begins} before anything is bound, {@link
+	 * CachedConstants.Invocation#bind binds} the values of the snapshot it settles on, and the
+	 * action that ends it is registered with the details as a {@link AcceleratedProcessDetails#addCompletionLease
 	 * completion lease}, which runs when their completion settles, and as a handler for a
 	 * dispatch that is never issued; a construction that fails runs it at once. A snapshot
 	 * holding a value that was destroyed before the invocation began, by a release or by
@@ -881,14 +884,15 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
 		if (prepared.getConstants().isEmpty()) return construct(prepared, null, dependsOn);
 
-		Runnable end = constants.begin();
+		CachedConstants.Invocation invocation = constants.begin();
 
 		try {
 			PreparedArguments bound = constants.holdsAll(prepared.getConstants()) ? prepared
 					: prepare(prepared.withoutConstants(), prepared.output, prepared.args);
-			return construct(bound, end, dependsOn);
+			invocation.bind(bound.getConstants());
+			return construct(bound, invocation::end, dependsOn);
 		} catch (RuntimeException | Error e) {
-			end.run();
+			invocation.end();
 			throw e;
 		}
 	}
@@ -899,6 +903,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param end the action that ends the invocation begun with {@link CachedConstants#begin()},
+	 *            which may be run more than once and acts only the first time,
 	 *            or {@code null} when the snapshot binds no constant value
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency

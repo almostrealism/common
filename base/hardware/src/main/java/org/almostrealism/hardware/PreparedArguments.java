@@ -28,18 +28,17 @@ import java.util.stream.IntStream;
  * Immutable snapshot of the argument state prepared for one combination of
  * output and positional arguments.
  *
- * <p>An instance is only created once every argument slot has been fully
- * resolved, so any consumer can rely on the invariant that each slot holds
- * either a pre-resolved {@link MemoryData} in {@link #kernelArgs} or an
- * {@link Evaluable} in {@link #kernelArgEvaluables} (slots whose argument
- * variable is absent hold the pre-resolved null). Because the snapshot is
- * immutable, a construction that overlaps with the preparation of different
- * arguments — from another thread, or from an argument evaluation that
- * reenters the same operation — always observes consistent state.</p>
- *
- * <p>The one exception is the snapshot {@link #withoutConstants()} returns, which holds
- * only evaluables and never {@link #matches matches} an invocation, so no invocation uses
- * it; a preparation only carries its evaluables over.</p>
+ * <p>A snapshot is either <em>complete</em> or <em>released</em>. A complete snapshot,
+ * the only kind a preparation returns and an invocation is constructed from, has every
+ * argument slot fully resolved: each slot holds either a pre-resolved {@link MemoryData}
+ * in {@link #kernelArgs} or an {@link Evaluable} in {@link #kernelArgEvaluables} (slots
+ * whose argument variable is absent hold the pre-resolved null). A released snapshot,
+ * which {@link #withoutConstants()} returns once the constant values of a complete one are
+ * released, keeps only the evaluables; it never {@link #matches matches} an invocation, so
+ * the next preparation starts from it, carrying its evaluables over and resolving every
+ * value again. Because the snapshot is immutable, a construction that overlaps with the
+ * preparation of different arguments — from another thread, or from an argument
+ * evaluation that reenters the same operation — always observes consistent state.</p>
  */
 class PreparedArguments {
 	/** The output {@link MemoryBank} this snapshot was prepared for. */
