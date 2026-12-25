@@ -920,4 +920,70 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 			// expected
 		}
 	}
+
+	/**
+	 * A run of several cycles in one go, as a person starts with "run three cycles":
+	 * the best network of any cycle must still be there at the end, and the population
+	 * must keep the size it started with rather than dwindle (each pair breeds about one
+	 * child) or grow to the shared default {@link PopulationOptimizer#popSize}.
+	 *
+	 * <p>Children score what the cycle gives them: the first cycle breeds the best
+	 * network of the run (0.9), and the later cycles breed weaker ones, so a run that
+	 * dropped the top network would end below the best score it reached. Fresh genomes
+	 * score zero. The shared {@code popSize} is left at a value far above the
+	 * population, as it is in the application, so only the per-optimizer target can
+	 * hold the size steady.</p>
+	 */
+	@Test(timeout = 60_000)
+	public void multiCycleRunKeepsTheBestNetworkAndThePopulationSize() {
+		int popSize = PopulationOptimizer.popSize;
+		int maxChildren = PopulationOptimizer.maxChildren;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.popSize = 100;
+			PopulationOptimizer.maxChildren = 110;
+			PopulationOptimizer.enableBreeding = true;
+
+			List<Genome<PackedCollection>> start = new ArrayList<>();
+			for (double score : new double[] { 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05 }) {
+				start.add(genome(score, start.size(), 0.0));
+			}
+
+			double[] childScores = { 0.9, 0.7, 0.3 };
+			AtomicInteger cycle = new AtomicInteger();
+			AtomicInteger unique = new AtomicInteger();
+			Supplier<GenomeBreeder<PackedCollection>> breeder = () ->
+					(GenomeBreeder<PackedCollection>) (g1, g2) ->
+							genome(childScores[cycle.get()], unique.incrementAndGet(), 1.0);
+			Supplier<Supplier<Genome<PackedCollection>>> generator = () ->
+					() -> genome(0.0, -unique.incrementAndGet(), 2.0);
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					new PopulationOptimizer<>(new ScoredPopulation(new ArrayList<>(start)), ScoredHealth::new,
+							ScoredPopulation::new, breeder, generator);
+			optimizer.setEliteCount(1);
+			optimizer.setTargetPopulationSize(start.size());
+			optimizer.getHealthComputation();
+			optimizer.getGenerator();
+
+			double bestSeen = 0.0;
+			for (int i = 0; i < childScores.length; i++) {
+				cycle.set(i);
+				optimizer.iterate();
+				bestSeen = Math.max(bestSeen, optimizer.getMaxScore());
+
+				Assert.assertEquals("cycle " + (i + 1) + " kept the population's size",
+						start.size(), optimizer.getPopulation().size());
+				Assert.assertEquals("cycle " + (i + 1) + " kept the best network of the run",
+						bestSeen, optimizer.getMaxScore(), 1e-6);
+			}
+
+			Assert.assertEquals("the run ends with the best network it reached", 0.9, bestSeen, 1e-6);
+		} finally {
+			PopulationOptimizer.popSize = popSize;
+			PopulationOptimizer.maxChildren = maxChildren;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
 }

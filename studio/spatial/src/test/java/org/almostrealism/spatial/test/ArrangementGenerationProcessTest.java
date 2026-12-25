@@ -312,6 +312,42 @@ public class ArrangementGenerationProcessTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A run keeps the population at the size it starts with: {@code prepare} gives the
+	 * optimizer the number of saved records as its target size, so the cycles of a
+	 * multi-cycle run neither shrink the population nor grow it to the shared default.
+	 *
+	 * @throws Exception if the process cannot be prepared
+	 */
+	@Test(timeout = 120_000)
+	public void prepareKeepsThePopulationAtItsCurrentSize() throws Exception {
+		new File("results").mkdirs();
+		File networksFile = new File("results/process-target-size-records.xml");
+		networksFile.delete();
+		new File(AudioSceneOptimizer.POPULATION_FILE).delete();
+
+		AudioScene<?> scene = new AudioScene<>(120.0, 2, 2, OutputLine.sampleRate);
+		scene.getGenerationManager().setSettings(new GenerationManager.Settings());
+
+		ArrangementGenerationProcess process =
+				new ArrangementGenerationProcess(networksFile.getPath());
+
+		try {
+			process.setNetworks(List.of(
+					new GenomicNetwork(0, new ProjectedGenome(PackedCollection.of(0.1, 0.2, 0.3))),
+					new GenomicNetwork(1, new ProjectedGenome(PackedCollection.of(0.4, 0.5, 0.6))),
+					new GenomicNetwork(2, new ProjectedGenome(PackedCollection.of(0.7, 0.8, 0.9)))));
+			process.prepare(scene, 3);
+
+			Assert.assertEquals("the run keeps the three networks it starts with",
+					3, process.getOptimizer().getTargetPopulationSize());
+			Assert.assertEquals(ArrangementGenerationProcess.DEFAULT_ELITE_COUNT,
+					process.getOptimizer().getEliteCount());
+		} finally {
+			process.destroy();
+		}
+	}
+
+	/**
 	 * With breeding disabled, {@link PopulationOptimizer#iterate()} never reaches the
 	 * breeding-complete hook, so the records must still be brought into step with the
 	 * loaded population when the iteration begins. Stale records from a previous

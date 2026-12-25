@@ -420,7 +420,12 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 	 * Persists the current records, then builds an optimizer over a clone of the
 	 * given scene and wires score delivery, error, and cycle callbacks. The
 	 * optimizer carries {@link #getEliteCount()} top-scoring networks unchanged into
-	 * each cycle, so the best networks are not discarded by a cycle. The optimizer is
+	 * each cycle, so the best networks are not discarded by a cycle, and keeps the
+	 * population at the size it has now (the number of saved records with a genome)
+	 * through every cycle of the run: breeding yields fewer children than parents, so
+	 * without a target the population would dwindle cycle by cycle, and the shared
+	 * default target ({@link org.almostrealism.optimize.PopulationOptimizer#popSize}) is
+	 * far larger than the populations these runs evolve. The optimizer is
 	 * available from {@link #getOptimizer()} for configuration before {@link #run()}.
 	 *
 	 * <p>Finally calls {@code optimizer.init()} to wire the master output file
@@ -446,13 +451,14 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 	 * @throws IOException if the records cannot be persisted
 	 */
 	public void prepare(AudioScene<?> scene, int cycles) throws IOException {
-		saveNetworks();
+		int populationSize = saveNetworks();
 
 		releaseRun();
 
 		localScene = scene.clone();
 		optimizer = AudioSceneOptimizer.build(localScene, cycles);
 		optimizer.setEliteCount(eliteCount);
+		optimizer.setTargetPopulationSize(populationSize);
 		if (waveDetailsProcessor != null)
 			optimizer.setWaveDetailsProcessor(waveDetailsProcessor);
 		optimizer.setHealthListener(this::attachScore);
@@ -711,9 +717,11 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 	 * population file that {@link AudioSceneOptimizer} reads its population from,
 	 * so the next run evaluates the genomes these records describe.
 	 *
+	 * @return how many genomes were written to the population file, which is the size of
+	 *         the population the next run starts from
 	 * @throws IOException if the records cannot be written
 	 */
-	public void saveNetworks() throws IOException {
+	public int saveNetworks() throws IOException {
 		List<GenomicNetwork> saved = getNetworks();
 
 		try (FileOutputStream out = new FileOutputStream(networksFile);
@@ -721,11 +729,12 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 			enc.writeObject(new ArrayList<>(saved));
 		}
 
-		AudioScenePopulation.store(saved.stream()
-						.map(GenomicNetwork::getGenome)
-						.filter(Objects::nonNull)
-						.collect(Collectors.toList()),
-				new FileOutputStream(AudioSceneOptimizer.POPULATION_FILE));
+		List<Genome<PackedCollection>> genomes = saved.stream()
+				.map(GenomicNetwork::getGenome)
+				.filter(Objects::nonNull)
+				.collect(Collectors.toList());
+		AudioScenePopulation.store(genomes, new FileOutputStream(AudioSceneOptimizer.POPULATION_FILE));
+		return genomes.size();
 	}
 
 	@Override
