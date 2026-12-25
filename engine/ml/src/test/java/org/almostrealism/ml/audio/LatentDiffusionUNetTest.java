@@ -231,10 +231,11 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	 * U-Net on the 8x256x16 latent of 10.24 seconds of audio, 16 context tokens): the time to build
 	 * and compile it, the distinct kernels compiled and the kernels dispatched by one step, the time
 	 * of the first and of a second step, and the device memory held after compilation and after
-	 * the step. The weights are the network's own zero-initialized buffers, which the measurement
-	 * does not depend on. The output
-	 * must have the latent's shape and be finite. The weights alone take 3.5 GB of device memory,
-	 * so the measurement runs only where long-running, high-memory tests are enabled.
+	 * the step. The weights are seeded synthetic values under the published names
+	 * ({@link LatentDiffusionUNetWeightFixture}), so the full-size network computes on non-zero
+	 * activations and the output, which must have the latent's shape, must be finite and must not
+	 * vanish. The weights alone take 3.5 GB of device memory, so the measurement runs only where
+	 * long-running, high-memory tests are enabled.
 	 *
 	 * @throws IOException if the profile cannot be saved
 	 */
@@ -244,7 +245,8 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	public void tangoDenoisingStepMeasurement() throws IOException {
 		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.tango(16);
 		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("tango_unet_step"));
-		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, null);
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED)));
 
 		DataContext<?> data = Hardware.getLocalHardware().getDataContext();
 		try {
@@ -280,6 +282,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 
 			Assert.assertEquals(unet.getLatentShape().getTotalSize(), output.length);
 			for (double v : output) Assert.assertTrue("output must be finite", Double.isFinite(v));
+			Assert.assertTrue("output must not vanish", maxAbs(output) > SENSITIVITY);
 		} finally {
 			Hardware.getLocalHardware().clearProfile();
 			unet.destroy();

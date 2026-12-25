@@ -68,8 +68,7 @@ import java.util.Set;
  * {@code down_blocks.0.attentions.0.transformer_blocks.0.attn2.to_k.weight}, ...); a checkpoint that
  * stores the U-Net under a prefix is passed as its {@link StateDictionary#group(String) group}. Every
  * weight is checked against the shape the configuration implies, and {@link #compile} rejects a
- * dictionary holding a weight the network does not use. Without a dictionary the weights are
- * allocated empty, for measurement.</p>
+ * dictionary holding a weight the network does not use.</p>
  *
  * <p>Each skip connection is a {@link SequentialBlock#branch() branch} of the encoder half that the
  * decoder half {@link #concat(int, Block, io.almostrealism.compute.ComputeRequirement...) joins}
@@ -86,14 +85,11 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	/** The architecture. */
 	private final LatentDiffusionUNetConfig config;
 
-	/** The weights, or {@code null} to allocate empty ones. */
+	/** The weights. */
 	private final StateDictionary stateDictionary;
 
 	/** The weights of {@link #stateDictionary} the network has not read yet. */
 	private final Set<String> unusedWeights;
-
-	/** The collections this model allocated and releases on {@link #destroy()}. */
-	private final List<PackedCollection> allocated;
 
 	/** The shape of every skip connection, in the order the encoder half saves them. */
 	private final List<TraversalPolicy> skipShapes;
@@ -135,7 +131,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 *
 	 * @param config          the architecture
 	 * @param stateDictionary the weights under the module's own names, which this U-Net takes over
-	 *                        and destroys with itself, or {@code null} to allocate empty weights
+	 *                        and destroys with itself
 	 */
 	public LatentDiffusionUNet(LatentDiffusionUNetConfig config, StateDictionary stateDictionary) {
 		this(config, stateDictionary, null);
@@ -149,13 +145,18 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 *
 	 * @param config          the architecture
 	 * @param stateDictionary the weights under the module's own names, which this U-Net takes over
-	 *                        and destroys with itself, or {@code null} to allocate empty weights
+	 *                        and destroys with itself
 	 * @param contextMask     one for every token the text encoder produced and zero for every padding
 	 *                        token, {@code [1, contextLength]}, or {@code null} when every token is valid
-	 * @throws IllegalArgumentException if the mask does not hold one value per context token
+	 * @throws IllegalArgumentException if there is no dictionary, or the mask does not hold one value
+	 *                                  per context token
 	 */
 	public LatentDiffusionUNet(LatentDiffusionUNetConfig config, StateDictionary stateDictionary,
 							   PackedCollection contextMask) {
+		if (stateDictionary == null) {
+			throw new IllegalArgumentException("The U-Net requires a StateDictionary of its weights");
+		}
+
 		if (contextMask != null && contextMask.getShape().getTotalSize() != config.getContextLength()) {
 			throw new IllegalArgumentException("The context mask must hold " + config.getContextLength()
 					+ " values, not " + contextMask.getShape().getTotalSize());
@@ -164,13 +165,9 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		this.config = config;
 		this.contextMask = contextMask;
 		this.stateDictionary = stateDictionary;
-		this.unusedWeights = new HashSet<>();
-		this.allocated = new ArrayList<>();
+		this.unusedWeights = new HashSet<>(stateDictionary.keySet());
 		this.skipShapes = new ArrayList<>();
 		this.levelShapes = new ArrayList<>();
-		if (stateDictionary != null) {
-			unusedWeights.addAll(stateDictionary.keySet());
-		}
 	}
 
 	/**
@@ -500,20 +497,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	}
 
 	/**
-	 * Allocates a collection this model owns and releases on {@link #destroy()}.
-	 *
-	 * @param shape the shape
-	 * @return the collection
-	 */
-	private PackedCollection buffer(TraversalPolicy shape) {
-		PackedCollection collection = new PackedCollection(shape(shape.extent()));
-		allocated.add(collection);
-		return collection;
-	}
-
-	/**
 	 * Reads a weight from the dictionary under its published name, checking that it holds the
-	 * shape the configuration implies, or allocates an empty one when there is no dictionary.
+	 * shape the configuration implies.
 	 *
 	 * @param key  the weight's name
 	 * @param dims the expected shape
@@ -522,12 +507,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 * @see StateDictionary#require(String, TraversalPolicy)
 	 */
 	private PackedCollection weight(String key, int... dims) {
-		TraversalPolicy expected = shape(dims);
-		if (stateDictionary == null) {
-			return buffer(expected);
-		}
-
-		PackedCollection weight = stateDictionary.require(key, expected);
+		PackedCollection weight = stateDictionary.require(key, shape(dims));
 		unusedWeights.remove(key);
 		return weight;
 	}
@@ -556,11 +536,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 			model = null;
 		}
 
-		allocated.forEach(PackedCollection::destroy);
-		allocated.clear();
-
-		if (stateDictionary != null) {
-			stateDictionary.destroy();
-		}
+		stateDictionary.destroy();
 	}
 }

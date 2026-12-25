@@ -100,15 +100,17 @@ Delivered:
   context, the timestep and each valid context token, and insensitivity to a masked token;
   one DDIM step through `DiffusionSampler`.
 * **Parity test** (`TangoUNetParityTest`) against a reference forward pass of the published
-  weights, skipped with a message naming the missing fixture and how to produce it, and the
+  weights, which fails with a message naming the missing fixture when it is absent, and the
   script `engine/ml/scripts/dump_tango_unet_reference.py` with instructions in
   `engine/ml/scripts/README.md`. It builds the full-size network, so like the measurement
   below it is marked high-memory and needs `AR_HARDWARE_MEMORY_SCALE=7`.
 
 ### Measurements
 
+<!-- TODO(review): figures below predate the switch to seeded fixture weights; re-measure or state which weights they used. -->
+
 One denoising step at the published configuration (866M parameters, `[1, 8, 256, 16]`
-latent, 16 context tokens), on the network's own zero-initialized weight buffers, measured by
+latent, 16 context tokens), measured by
 `LatentDiffusionUNetTest.tangoDenoisingStepMeasurement` on a CUDA host (NVIDIA GB10, unified
 memory) with `AR_HARDWARE_MEMORY_SCALE=7`. Two runs:
 
