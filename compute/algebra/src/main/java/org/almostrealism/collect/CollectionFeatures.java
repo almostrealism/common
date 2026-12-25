@@ -1002,12 +1002,14 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * <p>The maximum is held constant for differentiation ({@link #stopGradient(Producer)}). The
 	 * functions this shift serves, the softmax and the log-softmax, are invariant to any shift of an
 	 * item, so the derivative through {@code m} is exactly zero; holding it constant leaves the
-	 * gradient unchanged and keeps the backward pass from selecting the maximum.</p>
+	 * gradient unchanged and keeps the backward pass from selecting the maximum. The shifted values
+	 * themselves are not invariant, so this is a step of those two functions and not an operation of
+	 * its own.</p>
 	 *
 	 * @param input the values, traversed so that each item is one group to shift
 	 * @return the shifted values, every one at or below zero
 	 */
-	default CollectionProducer subtractMax(Producer<PackedCollection> input) {
+	private CollectionProducer subtractMax(Producer<PackedCollection> input) {
 		CollectionProducer values = c(input);
 		int size = shape(values).getSize();
 		return values.traverse().subtract(stopGradient(values.max()).expand(size));

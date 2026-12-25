@@ -1,0 +1,276 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.graph.model.test;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.model.Block;
+import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.GradientRecorder;
+import org.almostrealism.util.ModelTestFeatures;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * Compares the gradients of the weights of an embedding with finite differences, where the embedding
+ * is an auxiliary input of the model whose output the main chain does not receive from a cell but
+ * reads from the memory it was captured in, as a diffusion model reads its timestep embedding.
+ *
+ * <p>The embedding is {@code W2 silu(W1 t)}. The only route from the loss to {@code W1} and {@code W2}
+ * is through the captured memory, so a layer that reads it without reporting a gradient for it leaves
+ * its share out of both. Every weight has a different number of values, which identifies its gradient,
+ * and every check runs the backward pass twice, so that nothing may be left over from the first.</p>
+ */
+public class CapturedInputGradientTest extends TestSuiteBase implements ModelTestFeatures {
+	/** Width of the main chain and of the embedding. */
+	private static final int SIZE = 3;
+
+	/** Width of the embedding's input. */
+	private static final int TIME = 2;
+
+	/** Width of the embedding's hidden layer. */
+	private static final int HIDDEN = 5;
+
+	/** Step of the finite differences. */
+	private static final double EPSILON = 1e-2;
+
+	/** Largest difference from the finite differences, relative to the largest gradient value. */
+	private static final double TOLERANCE = 2e-3;
+
+	/** The magnitude the largest gradient value must exceed. */
+	private static final double MINIMUM = 1e-2;
+
+	/** The source of every value. */
+	private final Random random = new Random(17);
+
+	/** Records the gradient of every weight of the model. */
+	private final GradientRecorder recorder = new GradientRecorder();
+
+	/** The model, which begins with a dense layer so that a weight precedes every reader. */
+	private final Model model = new Model(shape(SIZE), recorder);
+
+	/** The weights to check, by name. */
+	private final Map<String, PackedCollection> weights = new LinkedHashMap<>();
+
+	/** One layer multiplies by the embedding. */
+	@Test(timeout = 5 * 60000)
+	public void singleReader() {
+		PackedCollection time = timeEmbedding();
+		SequentialBlock main = main();
+		main.add(scale(time));
+		assertGradients();
+	}
+
+	/** Several layers read the embedding, one of them through a nonlinearity and one through a view. */
+	@Test(timeout = 5 * 60000)
+	public void severalReaders() {
+		PackedCollection time = timeEmbedding();
+		SequentialBlock main = main();
+		main.add(scale(time));
+		main.add(layer("shift", shape(SIZE), shape(SIZE),
+				in -> c(in).add(cp(time.range(shape(1, SIZE))).reshape(SIZE))));
+		main.add(layer("gate", shape(SIZE), shape(SIZE), in -> c(in).multiply(sigmoid(cp(time)))));
+		assertGradients();
+	}
+
+	/** The embedding is placed in front of the sequence, and a layer after it mixes the positions. */
+	@Test(timeout = 5 * 60000)
+	public void prependedToken() {
+		PackedCollection time = timeEmbedding();
+		SequentialBlock main = main();
+		main.reshape(1, SIZE);
+		main.add(layer("prepend", shape(1, SIZE), shape(2, SIZE),
+				in -> concat(0, cp(time).reshape(1, SIZE), c(in))));
+		main.reshape(2 * SIZE);
+		main.add(dense(weight("mix", SIZE + 1, 2 * SIZE)));
+		assertGradients();
+	}
+
+	/** The layer that reads the embedding also has a weight, whose gradient depends on the embedding. */
+	@Test(timeout = 5 * 60000)
+	public void readerWithWeight() {
+		PackedCollection time = timeEmbedding();
+		PackedCollection factor = weight("factor", SIZE);
+		SequentialBlock main = main();
+		main.add(layer("weighted", shape(SIZE), shape(SIZE),
+				in -> c(in).multiply(cp(factor)).multiply(cp(time)), List.of(factor)));
+		assertGradients();
+	}
+
+	/** Two layers of a residual path read the embedding. */
+	@Test(timeout = 5 * 60000)
+	public void readersOnBranches() {
+		PackedCollection time = timeEmbedding();
+		SequentialBlock main = main();
+		SequentialBlock path = new SequentialBlock(shape(SIZE));
+		path.add(scale(time));
+		path.add(scale(time));
+		main.add(residual(path));
+		main.add(scale(time));
+		assertGradients();
+	}
+
+	/**
+	 * A composed layer reads the embedding besides its two operands. Its backward pass differentiates
+	 * the same operator once for each operand, and the embedding's share must be counted once.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void composedReader() {
+		PackedCollection time = timeEmbedding();
+		SequentialBlock main = main();
+		Block other = main.branch();
+		main.add(scale(time));
+		main.add(compose("composed", other,
+				(a, b) -> multiply(multiply(a, b), cp(time))));
+		assertGradients();
+	}
+
+	/** A layer reads the sum of two embeddings, each captured from an input of its own. */
+	@Test(timeout = 5 * 60000)
+	public void combinedEmbeddings() {
+		PackedCollection time = timeEmbedding();
+		SequentialBlock global = new SequentialBlock(shape(TIME));
+		global.add(dense(weight("global", SIZE, TIME)));
+		PackedCollection condition = model.captureInput(global);
+		SequentialBlock main = main();
+		main.add(layer("condition", shape(SIZE), shape(SIZE),
+				in -> c(in).multiply(add(cp(condition), cp(time)))));
+		main.add(scale(time));
+		assertGradients();
+	}
+
+	/** A layer selects a part of the embedding within its own computation. */
+	@Test(timeout = 5 * 60000)
+	public void partOfEmbedding() {
+		PackedCollection time = timeEmbedding();
+		SequentialBlock main = main();
+		main.add(layer("part", shape(SIZE), shape(SIZE),
+				in -> c(in).multiply(cp(time).reshape(SIZE).subset(shape(1), 1).repeat(SIZE).reshape(SIZE))));
+		assertGradients();
+	}
+
+	/**
+	 * Layers read parts of the embedding through views of the captured memory: one element, two ranges
+	 * that overlap in a single computation, and the whole. Each contributes to the part it reads.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void viewsOfPartsOfEmbedding() {
+		PackedCollection time = timeEmbedding();
+		PackedCollection element = time.range(shape(1), 1);
+		PackedCollection first = time.range(shape(2), 0);
+		PackedCollection second = time.range(shape(2), 1);
+
+		SequentialBlock main = main();
+		main.add(layer("element", shape(SIZE), shape(SIZE),
+				in -> c(in).multiply(cp(element).repeat(SIZE).reshape(SIZE))));
+		main.add(layer("ranges", shape(SIZE), shape(SIZE),
+				in -> c(in).add(multiply(cp(first), cp(second)).sum().repeat(SIZE).reshape(SIZE))));
+		main.add(scale(time));
+		assertGradients();
+	}
+
+	/**
+	 * A layer whose computation does not expose the memory it reads might read the embedding, so the
+	 * model is refused for training instead of leaving the layer's share of the gradient out.
+	 */
+	@Test(timeout = 60000)
+	public void hiddenReadIsRefused() {
+		PackedCollection time = timeEmbedding();
+		main().add(layer("hidden", shape(SIZE), shape(SIZE),
+				in -> c(in).multiply(func(shape(SIZE), args -> time.range(shape(SIZE))))));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
+	}
+
+	/**
+	 * A gradient pushed into {@link Model#backward()}, without compiling the model, reaches the weights
+	 * of the embedding as well as those of the main chain.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void backwardCellReachesCapturedInput() {
+		PackedCollection time = timeEmbedding();
+		main().add(scale(time));
+		model.backward().push(cp(pack(1.0, -0.5, 2.0)));
+		weights.forEach((name, weight) -> Assert.assertNotNull(name + " must receive a gradient",
+				recorder.gradientOfSize(weight.getMemLength())));
+	}
+
+	/** The captured memory belongs to the model and is released with it, however often it is destroyed. */
+	@Test(timeout = 60000)
+	public void destroyedModelReleasesCapturedMemory() {
+		PackedCollection time = timeEmbedding();
+		main().add(scale(time));
+		Assert.assertFalse("the captured memory must be allocated", time.isDestroyed());
+
+		model.destroy();
+		Assert.assertTrue("the captured memory must be released", time.isDestroyed());
+		model.destroy();
+	}
+
+	/**
+	 * Adds the embedding to the model and captures its output.
+	 *
+	 * @return the memory holding the embedding
+	 */
+	private PackedCollection timeEmbedding() {
+		SequentialBlock embedding = new SequentialBlock(shape(TIME));
+		embedding.add(dense(weight("time in", HIDDEN, TIME)));
+		embedding.add(silu());
+		embedding.add(dense(weight("time out", SIZE, HIDDEN)));
+		return model.captureInput(embedding);
+	}
+
+	/** {@return the main chain of the model, after a dense layer} */
+	private SequentialBlock main() {
+		SequentialBlock main = model.sequential();
+		main.add(dense(weight("main", SIZE, SIZE)));
+		return main;
+	}
+
+	/**
+	 * Creates a weight whose gradient is checked.
+	 *
+	 * @param name names the weight in messages
+	 * @param dims the dimensions of the weight, whose product no other weight of the model has
+	 * @return the weight
+	 */
+	private PackedCollection weight(String name, int... dims) {
+		PackedCollection weight = randn(shape(dims), 0.0, 1.0, random).evaluate();
+		weights.put(name, weight);
+		return weight;
+	}
+
+	/**
+	 * Creates a layer that multiplies its input by captured memory.
+	 *
+	 * @param captured the memory, with {@link #SIZE} values
+	 * @return the layer
+	 */
+	private Block scale(PackedCollection captured) {
+		return layer("scale", shape(SIZE), shape(SIZE), in -> c(in).multiply(cp(captured).reshape(SIZE)));
+	}
+
+	/** Asserts that the gradients of the main input and of every weight match finite differences. */
+	private void assertGradients() {
+		assertModelGradients("captured", model, recorder, weights, random, EPSILON, TOLERANCE, MINIMUM);
+	}
+}

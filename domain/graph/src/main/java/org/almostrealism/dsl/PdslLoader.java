@@ -21,6 +21,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.model.WeightGroup;
 
 import java.io.IOException;
@@ -214,8 +215,8 @@ public class PdslLoader {
 	 * @param args       parameter bindings (name to value)
 	 * @return the constructed Block
 	 */
-	public Block buildLayer(PdslNode.Program program, String layerName,
-							TraversalPolicy inputShape, Map<String, Object> args) {
+	public SequentialBlock buildLayer(PdslNode.Program program, String layerName,
+									  TraversalPolicy inputShape, Map<String, Object> args) {
 		return buildLayer(program, layerName, inputShape, args, new ComputeRequirement[0]);
 	}
 
@@ -230,9 +231,9 @@ public class PdslLoader {
 	 * @param requirements compute requirements applied to every constructed layer
 	 * @return the constructed Block
 	 */
-	public Block buildLayer(PdslNode.Program program, String layerName,
-							TraversalPolicy inputShape, Map<String, Object> args,
-							ComputeRequirement... requirements) {
+	public SequentialBlock buildLayer(PdslNode.Program program, String layerName,
+									  TraversalPolicy inputShape, Map<String, Object> args,
+									  ComputeRequirement... requirements) {
 		PdslInterpreter interpreter = newInterpreter(program);
 		return interpreter.buildLayer(layerName, inputShape, args, requirements);
 	}

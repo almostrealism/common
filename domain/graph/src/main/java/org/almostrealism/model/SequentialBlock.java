@@ -25,6 +25,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.BackwardPass;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.Component;
 import org.almostrealism.layers.LayerFeatures;
@@ -332,6 +333,10 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 	/**
 	 * Splits the current output into sub-blocks of the given shape, optionally keeping one in the main path.
+	 *
+	 * <p>The choice of main sub-block decides only what the next block added to this one receives. In
+	 * the backward pass every sub-block that delivers a gradient contributes to the gradient sent
+	 * upstream, whichever of them delivers its gradient first and whether or not the main one does.</p>
 	 *
 	 * @param subsetShape the shape of each sub-block; must evenly divide the current output shape
 	 * @param mainIndex   the zero-based index of the sub-block that remains in the main path,
@@ -726,7 +731,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * and exposes receptor set operations on the first child block. A child with no backward cell
 	 * (one that {@link #add(Block)} skipped) ends the gradient path: a gradient pushed into a chain
 	 * whose last child has no backward cell produces no operations, and a receptor set on a chain
-	 * whose first child has none is never reached, so the chain contributes no input gradient.</p>
+	 * whose first child has none is never reached, so the chain contributes no input gradient. A
+	 * gradient pushed while no {@link BackwardPass} is being built starts one.</p>
 	 */
 	@Override
 	public Cell<PackedCollection> getBackward() {
@@ -741,7 +747,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 					} else if (last.getBackward() == null) {
 						return new OperationList();
 					} else {
-						return last.getBackward().push(in);
+						return BackwardPass.join("SequentialBlock Backward",
+								pass -> last.getBackward().push(in));
 					}
 				}
 

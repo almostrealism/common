@@ -568,8 +568,10 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 		mainBackward.setForwardInput(layer::getInput);
 
 		String auxName = name + " aux";
-		BackPropagationCell auxBackward = new BackPropagationCell(auxName,
-				DefaultGradientPropagation.create(auxName, in -> operator.compose(p(layer.getInput()), in)));
+		DefaultGradientPropagation auxPropagation =
+				DefaultGradientPropagation.create(auxName, in -> operator.compose(p(layer.getInput()), in));
+		auxPropagation.setCaptureGradients(false);
+		BackPropagationCell auxBackward = new BackPropagationCell(auxName, auxPropagation);
 		auxBackward.setForwardInput(auxInput);
 		auxBackward.setReceptor(aux.getBackward());
 
@@ -583,10 +585,12 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 			@Override
 			public Supplier<Runnable> push(Producer<PackedCollection> input) {
-				OperationList op = new OperationList(name + " Composed Backward");
-				op.add(auxBackward.push(input));
-				op.add(mainBackward.push(input));
-				return op;
+				return BackwardPass.join(name + " pass", pass -> {
+					OperationList op = new OperationList(name + " Composed Backward");
+					op.add(auxBackward.push(input));
+					op.add(mainBackward.push(input));
+					return op;
+				});
 			}
 
 			@Override

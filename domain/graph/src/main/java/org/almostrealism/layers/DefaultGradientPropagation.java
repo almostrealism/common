@@ -95,6 +95,9 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	/** The learnable weight producers whose values are updated after each backward pass. */
 	private final Producer<PackedCollection>[] weights;
 
+	/** Whether the gradients of the captured values the operator reads are propagated as well. */
+	private boolean captureGradients = true;
+
 	/** The human-readable name used for logging and operation metadata. */
 	private String name;
 
@@ -150,6 +153,18 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	}
 
 	/**
+	 * Sets whether the gradients of the {@link BackwardPass#capturesReadBy(Producer) captured values}
+	 * the operator reads are propagated. A layer with several operands that differentiates the same
+	 * computation once for each of them leaves this on for exactly one of the propagations, so that
+	 * the gradient of a captured value is counted once.
+	 *
+	 * @param captureGradients {@code false} if another propagation of the same computation does so
+	 */
+	public void setCaptureGradients(boolean captureGradients) {
+		this.captureGradients = captureGradients;
+	}
+
+	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Computes the input gradient ({@code δOut/δIn}) and all weight gradients
@@ -166,6 +181,9 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * weight's, as no weight has changed when it runs, and any gradient that reads none of the
 	 * earlier weights, such as a dense layer's bias. A layer with a single weight, or with
 	 * independent weight gradients, stores nothing.</p>
+	 *
+	 * <p>The gradient of each {@link BackwardPass#capturesReadBy(Producer) captured value} the operator
+	 * reads is added to its {@link CapturedGradientCell cell}, also before any weight is updated.</p>
 	 *
 	 * <p>A weight that is {@link #isFrozen(int) frozen} when the backward pass is built is
 	 * skipped entirely: no gradient is formed for it and its update is never applied.</p>
@@ -224,6 +242,12 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 				}));
 			} else {
 				op.add(a(getName() + " (\u03B4Out/\u03B4In)", traverseEach(p(gradOut)), deltaOutDeltaIn));
+			}
+		}
+
+		if (captureGradients) {
+			for (CapturedGradientCell capture : BackwardPass.capturesReadBy(function.get())) {
+				op.add(capture.pushGradientOf(function.get(), gradient));
 			}
 		}
 

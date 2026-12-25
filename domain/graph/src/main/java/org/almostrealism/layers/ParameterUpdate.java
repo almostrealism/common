@@ -16,6 +16,9 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
@@ -23,9 +26,13 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemoryRegionList;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Strategy interface for applying a gradient update to a set of learnable weights.
@@ -45,6 +52,9 @@ import java.util.function.Supplier;
  * {@link #isAppliedTo(MemoryData) applied to} them, and {@link DefaultGradientPropagation} then
  * forms no gradient for them at all.</p>
  *
+ * <p>An update that allocates memory for the operations it creates owns that memory, and releases it
+ * when it is {@link #destroy() destroyed}, after which those operations must not be run.</p>
+ *
  * @param <T> the concrete {@link PackedCollection} subtype used for weights and gradients
  * @see Learning
  * @see DefaultGradientPropagation
@@ -52,7 +62,7 @@ import java.util.function.Supplier;
  */
 // TODO  It may be more consistent for this to be a factory that produces a Cell
 // TODO  the Cell::push implementation would accept the gradient and apply it
-public interface ParameterUpdate<T extends PackedCollection> {
+public interface ParameterUpdate<T extends PackedCollection> extends Destroyable {
 	/**
 	 * Produces an operation that updates {@code weights} using {@code gradient}.
 	 *
@@ -77,33 +87,86 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	}
 
 	/**
-	 * Returns an update that applies this one to every weight except the frozen ones: data that
-	 * is, or is a view at any depth of, an element of {@code frozen}. Freezing data therefore
-	 * freezes every view of it, while freezing a view leaves the rest of the memory it views
-	 * alone. Elements are compared by identity, and {@code frozen} is read whenever the update
-	 * is asked whether it {@link #isAppliedTo(MemoryData) is applied to} data, so data added to
-	 * it later is frozen as well.
+	 * Returns an update that leaves the memory of the {@code frozen} data unchanged and otherwise
+	 * applies this one. What is frozen is the memory, not the object that refers to it: a weight
+	 * whose memory lies entirely {@link MemoryData#contains(MemoryData) within} that of an element
+	 * of {@code frozen} is one the returned update is not {@link #isAppliedTo(MemoryData) applied to},
+	 * whether the weight is a view of that element, a view the element was itself made from, or
+	 * another view of the same allocation.
+	 *
+	 * <p>Freezing a view leaves the rest of the memory it views alone. A weight only part of which
+	 * is frozen is updated as a whole by this update, after which the frozen part is given back the
+	 * values it had, so it is unchanged whatever this update computes.</p>
+	 *
+	 * <p>{@code frozen} is read whenever the returned update is asked whether it is applied to data,
+	 * and whenever it is {@link #apply applied}, so data added to it later is frozen as well.</p>
+	 *
+	 * <p>The caller owns the returned update. Destroying it releases the memory that holds the values
+	 * given back to partly frozen weights, and does not destroy this update.</p>
 	 *
 	 * @param frozen the data this update must leave unchanged
-	 * @return an update that is not applied to the frozen data
+	 * @return an update that never changes the frozen data
 	 */
 	default ParameterUpdate<T> excluding(Collection<? extends MemoryData> frozen) {
 		ParameterUpdate<T> update = this;
 
 		return new ParameterUpdate<>() {
+			/** Holds the values of the frozen parts of weights while those weights are updated. */
+			@Owned private List<PackedCollection> saved = new ArrayList<>();
+
 			@Override
 			public Supplier<Runnable> apply(String name, Producer<T> weights, Producer<T> gradient) {
-				return update.apply(name, weights, gradient);
+				MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights));
+				List<MemoryData> kept = frozen.stream()
+						.filter(f -> !f.isReadOnly())
+						.filter(f -> !regions.isComplete()
+								|| regions.getRegions().stream().anyMatch(f::overlaps))
+						.collect(Collectors.toList());
+
+				Supplier<Runnable> apply = update.apply(name, weights, gradient);
+				return kept.isEmpty() ? apply : preserving(name, kept, apply);
 			}
 
 			@Override
 			public boolean isAppliedTo(MemoryData data) {
-				for (MemoryData m = data; m != null; m = m.getDelegate()) {
-					MemoryData view = m;
-					if (frozen.stream().anyMatch(f -> f == view)) return false;
+				return frozen.stream().noneMatch(f -> f.contains(data)) && update.isAppliedTo(data);
+			}
+
+			/**
+			 * Surrounds an operation with copies that give memory back the values it had before the
+			 * operation, which are held in memory this update owns.
+			 *
+			 * @param name      a label for the copies
+			 * @param data      the data whose values are kept
+			 * @param operation the operation that may overwrite them
+			 * @return an operation with the effect of {@code operation} on everything but {@code data}
+			 * @throws UnsupportedOperationException if any of the data is read through an ordering, so
+			 *                                       that its elements are not its memory in order
+			 */
+			private Supplier<Runnable> preserving(String name, List<MemoryData> data,
+												  Supplier<Runnable> operation) {
+				OperationList save = new OperationList(name + " (keep frozen)");
+				OperationList restore = new OperationList(name + " (restore frozen)");
+
+				for (MemoryData d : data) {
+					if (!d.isRegularLayout()) {
+						throw new UnsupportedOperationException("Cannot freeze part of a weight of " + name
+								+ " through a view with a memory ordering");
+					}
+
+					Ops o = Ops.o();
+					PackedCollection values = PackedCollection.range(d, o.shape(d.getMemLength()), 0);
+					PackedCollection kept = new PackedCollection(o.shape(d.getMemLength()));
+					saved.add(kept);
+					save.add(o.a(name + " (keep frozen)", o.p(kept.each()), o.p(values.each())));
+					restore.add(o.a(name + " (restore frozen)", o.p(values.each()), o.p(kept.each())));
 				}
 
-				return update.isAppliedTo(data);
+				OperationList op = new OperationList(name + " (partly frozen)");
+				op.add(save);
+				op.add(operation);
+				op.add(restore);
+				return op;
 			}
 		};
 	}

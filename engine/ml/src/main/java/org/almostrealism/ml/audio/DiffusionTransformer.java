@@ -98,7 +98,7 @@ import java.util.Set;
  * <h2>Conditioning Approach</h2>
  * The conditioning scheme is selected by {@link ConditioningMode}. Either way the conditioning is the
  * timestep embedding plus, when the model has global conditioning, the global embedding (see
- * {@link #adaptiveConditioning(Block, Block)}). The default {@link ConditioningMode#PREPEND} uses
+ * {@link #adaptiveConditioning(PackedCollection, PackedCollection)}). The default {@link ConditioningMode#PREPEND} uses
  * <b>prepended conditioning</b>: that vector is placed in front of the sequence as an extra token
  * before the transformer blocks (the {@code dit_input_conditioned} stages of the asset).
  * {@link ConditioningMode#ADALN} instead applies adaptive layer-normalization (adaLN-Zero)
@@ -507,8 +507,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	protected Model buildModel() {
 		Model model = new Model(shape(batchSize, ioChannels, audioSeqLen));
 
-		Block timestampEmbed = timestampEmbedding();
-		model.addInput(timestampEmbed);
+		PackedCollection timestep = model.captureInput(timestampEmbedding());
 
 		// Bias-free dense -> SiLU -> dense: the silu_mlp asset with null biases.
 		Block condEmbed = null;
@@ -524,15 +523,14 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			unusedWeights.remove("model.model.to_cond_embed.2.weight");
 		}
 
-		Block globalEmbed = null;
+		PackedCollection globalCond = null;
 		if (globalCondDim > 0) {
-			globalEmbed = siluMlp(shape(batchSize, globalCondDim),
+			globalCond = model.captureInput(siluMlp(shape(batchSize, globalCondDim),
 					createWeight("model.model.to_global_embed.0.weight", embedDim, globalCondDim), null,
-					createWeight("model.model.to_global_embed.2.weight", embedDim, embedDim), null);
-			model.addInput(globalEmbed);
+					createWeight("model.model.to_global_embed.2.weight", embedDim, embedDim), null));
 		}
 
-		Producer<PackedCollection> conditioning = adaptiveConditioning(timestampEmbed, globalEmbed);
+		Producer<PackedCollection> conditioning = adaptiveConditioning(timestep, globalCond);
 		int seqLen = tokenCount() + prefixLength();
 
 		model.add(inputStage(conditioning, seqLen));
@@ -691,31 +689,23 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Captures the combined timestep and global conditioning as the {@code [batch, embedDim]} vector
+	 * Combines the timestep and global conditioning into the {@code [batch, embedDim]} vector
 	 * that conditions the model: the token placed in front of the sequence under
 	 * {@link ConditioningMode#PREPEND}, and the input of the adaptive layer-normalization (adaLN)
 	 * modulation under {@link ConditioningMode#ADALN}.
 	 *
 	 * <p>The timestep and global embedding blocks are model inputs evaluated before the main pipeline;
-	 * their outputs are captured into collections so that the input stage or each transformer block
-	 * can read the combined conditioning via the returned producer. When no global conditioning is
+	 * their outputs are {@link Model#captureInput(Block) captured} so that the input stage or each
+	 * transformer block can read the combined conditioning via the returned producer, and so that the
+	 * embedding blocks receive the gradient of every one of those reads. When no global conditioning is
 	 * configured the timestep embedding alone is used.</p>
 	 *
-	 * @param timestampEmbed Block producing the timestep embedding
-	 * @param globalEmbed    Block producing the global conditioning embedding (may be {@code null})
+	 * @param timestep   the captured timestep embedding
+	 * @param globalCond the captured global conditioning embedding (may be {@code null})
 	 * @return a producer of the combined conditioning vector, shape {@code [batch, embedDim]}
 	 */
-	protected Producer<PackedCollection> adaptiveConditioning(Block timestampEmbed, Block globalEmbed) {
-		PackedCollection timestep = new PackedCollection(timestampEmbed.getOutputShape());
-		timestampEmbed.andThen(into(timestep));
-
-		if (globalEmbed == null) {
-			return cp(timestep);
-		}
-
-		PackedCollection globalCond = new PackedCollection(globalEmbed.getOutputShape());
-		globalEmbed.andThen(into(globalCond));
-		return add(cp(globalCond), cp(timestep));
+	protected Producer<PackedCollection> adaptiveConditioning(PackedCollection timestep, PackedCollection globalCond) {
+		return globalCond == null ? cp(timestep) : add(cp(globalCond), cp(timestep));
 	}
 
 	/**

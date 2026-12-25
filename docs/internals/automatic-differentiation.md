@@ -103,9 +103,9 @@ consumer skips it as an input that `cannotMatch` the target — no zero-valued t
 It is for a value whose dependence on the variables does not contribute to the derivative being
 taken. `CollectionFeatures.softmax` (and with it every softmax layer, the PDSL `softmax()` built-in,
 the top-k routers and the cross-entropy gradient) and `CollectionFeatures.logSoftmax` (and with it
-the log-softmax layers and the cross-entropy loss) shift their logits by one step,
-`CollectionFeatures.subtractMax`, which holds the maximum it subtracts constant: the result is invariant to that shift, so the derivative through the maximum is
-exactly zero, and taking it anyway selects the largest element and builds terms that cancel (for a
+the log-softmax layers and the cross-entropy loss) shift their logits by the same private step, which
+holds the maximum it subtracts constant: both functions are invariant to that shift, so the
+derivative through the maximum is exactly zero, and taking it anyway selects the largest element and builds terms that cancel (for a
 small classifier, about half of the kernels of each training step). The constancy holds for the
 producer graph; a consumer whose Jacobian falls through to differentiating its own expression as a
 whole (`TraversableDeltaComputation`) reads the stopped input's expression as embedded, and so
@@ -316,8 +316,9 @@ The layer system turns these deltas into a trainable backward pass.
   is not applied to (`ParameterUpdate.isAppliedTo`). Freezing is decided by the model that owns the
   weights: `Model.freeze(weights)` records them, and the model installs every update it is given
   `excluding` them, so freezing survives `Model.setParameterUpdate` replacing every layer's update.
-  Freezing a weight freezes every view of it; freezing a view leaves the rest of the memory it
-  views trainable. A low-rank adapted model freezes the base weights it creates; `LoRALinear` and
+  What is frozen is memory: a layer that reads a frozen weight through any other view does not train
+  it, and freezing a view leaves the rest of the memory it views trainable. A weight that is frozen
+  only in part is updated as a whole and its frozen part put back. A low-rank adapted model freezes the base weights it creates; `LoRALinear` and
   `LoRAProjectionFactory` never freeze the weights they are given. For a frozen weight
   `DefaultGradientPropagation` forms no gradient at all and applies no update. Every other
   weight's gradient is applied by its `ParameterUpdate`;
@@ -339,8 +340,19 @@ The layer system turns these deltas into a trainable backward pass.
   transform, `disabled()` for a no-op; a weight that must not change is frozen by its model, as
   above).
 - Gradient routing: **`LayerRoutingFeatures`** wires the branches of structural layers
-  (accumulation, concatenation, residual) so both share the gradient flow, and **`BranchBlock`**
-  accumulates each child's gradient into a shared buffer before pushing the total upstream.
+  (accumulation, concatenation, residual) so both share the gradient flow. Where a value has several
+  consumers (**`BranchBlock`**, `ParallelBlock`, a `split`), a **`GradientAccumulationCell`** adds up
+  the gradients they report. The **`BackwardPass`** being built sends each sum upstream after the
+  last gradient that contributes to it, so the consumers may report in any order, more than once,
+  or not at all. A pass has an explicit start (`BackwardPass.start`); nothing infers it from which
+  consumer reports first.
+- **`Model.captureInput(block)`** adds an auxiliary input whose output layers read from memory, as
+  every block of a diffusion transformer reads the timestep embedding. No cell connects such a layer
+  to the block, so the backward pass finds the captured memory each layer's operator reads, forms
+  the gradient with respect to the part of it that is read, and accumulates it in the block's
+  `CapturedGradientCell`. A layer whose computation hides the memory it reads is refused when the
+  model is compiled for training, because it could read the captured memory unnoticed. A block
+  that only writes its output with `andThen(into(buffer))` receives no gradient from its readers.
 - **`CompiledModel.backward(gradient)`** stages the loss gradient and runs the compiled backward
   operation — the composed chain of layer backward cells and parameter updates — optionally
   returning the input gradient.

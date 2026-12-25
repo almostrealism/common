@@ -791,6 +791,45 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
+	 * Returns {@code true} if all the memory {@code other} occupies is memory this data occupies.
+	 * That is so when {@code other} is this data or a view of it at any depth, and also when it is a
+	 * view of the same {@link Memory} created in any other way, such as a different view of the
+	 * collection this data is itself a view of, that lies within this one.
+	 *
+	 * <p>Data with a {@link #getMemOrdering() memory ordering} is taken to occupy all the
+	 * memory its ordering addresses, its {@link #getDelegatedLength() delegated length}.</p>
+	 *
+	 * @param other the memory data to compare with
+	 * @return {@code true} if no element of {@code other} is stored outside the memory of this data
+	 * @see #overlaps(MemoryData)
+	 */
+	default boolean contains(MemoryData other) {
+		for (MemoryData m = other; m != null; m = m.getDelegate()) {
+			if (m == this) return true;
+		}
+
+		return getMem() != null && getMem() == other.getMem()
+				&& getOffset() <= other.getOffset()
+				&& other.getOffset() + other.getDelegatedLength() <= getOffset() + getDelegatedLength();
+	}
+
+	/**
+	 * Returns {@code true} if this data and {@code other} may have memory in common: they refer to
+	 * the same {@link Memory} and the ranges they occupy in it intersect. The range of data with a
+	 * {@link #getMemOrdering() memory ordering} extends over the larger of its number of elements
+	 * and its {@link #getDelegatedLength() delegated length}.
+	 *
+	 * @param other the memory data to compare with
+	 * @return {@code false} only if writing to one cannot change the other
+	 * @see #contains(MemoryData)
+	 */
+	default boolean overlaps(MemoryData other) {
+		return getMem() == other.getMem()
+				&& getOffset() < other.getOffset() + Math.max(other.getMemLength(), other.getDelegatedLength())
+				&& other.getOffset() < getOffset() + Math.max(getMemLength(), getDelegatedLength());
+	}
+
+	/**
 	 * Returns a stream of all double values in this memory data.
 	 *
 	 * @return A {@link DoubleStream} of all values

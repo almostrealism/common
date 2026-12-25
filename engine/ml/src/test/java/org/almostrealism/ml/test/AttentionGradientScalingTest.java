@@ -792,7 +792,7 @@ public class AttentionGradientScalingTest extends TestSuiteBase implements Atten
 		timestepEmbed.add(dense(tsW1));
 		timestepEmbed.add(silu());
 		timestepEmbed.add(dense(tsW2));
-		model.addInput(timestepEmbed);
+		PackedCollection timestepHolder = model.captureInput(timestepEmbed);
 
 		// Conditioning embedding branch: (batch, condSeqLen, condDim) -> (batch, condSeqLen, dim)
 		// This would be used for cross-attention
@@ -808,9 +808,6 @@ public class AttentionGradientScalingTest extends TestSuiteBase implements Atten
 
 		// Prepend timestep embedding as a token: concat(timestep.unsqueeze(1), main)
 		// This creates a dependency from timestep input to the main path
-		PackedCollection timestepHolder = new PackedCollection(shape(1, dim));
-		timestepEmbed.andThen(into(timestepHolder));
-
 		main.add(layer("prependTimestep",
 				mainInputShape,
 				shape(1, seqLen + 1, dim),

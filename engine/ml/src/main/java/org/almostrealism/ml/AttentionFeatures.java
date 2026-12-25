@@ -1541,11 +1541,8 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			args.put("epsilon", Hardware.getLocalHardware().epsilon());
 
 			PdslLoader loader = new PdslLoader();
-			// The wrapper only carries the setup; tracked by the tracker task "Let a PDSL-built layer
-			// own the initialization of the weights it receives"
-			SequentialBlock attention = new SequentialBlock(inputShape);
-			attention.add(loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
-					inputShape, args));
+			SequentialBlock attention = loader.buildLayer(
+					loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention", inputShape, args);
 			attention.addSetup(randnInit(toQkv, 1.0 / dim));
 			attention.addSetup(randnInit(toOut, 1.0 / hidden));
 			attention.addSetup(randnInit(toOutBias, 1.0 / hidden));

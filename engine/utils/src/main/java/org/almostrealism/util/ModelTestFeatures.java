@@ -18,6 +18,7 @@ package org.almostrealism.util;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.io.CSVReceptor;
 import org.almostrealism.hardware.Hardware;
@@ -31,7 +32,11 @@ import org.almostrealism.optimize.ValueTarget;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
 
 import org.almostrealism.optimize.TrainingResult;
@@ -114,6 +119,70 @@ public interface ModelTestFeatures extends TestFeatures {
 	 */
 	default GradientRecorder gradientRecorder(List<PackedCollection> recorded) {
 		return new GradientRecorder(recorded);
+	}
+
+	/**
+	 * Returns the scalar objective {@code dot(output, g)} of a model, whose gradient with respect to
+	 * the model output is {@code g}. Every value it supplies is that of a new forward pass, so it is
+	 * the function to take {@link #extrapolatedDifferences finite differences} of when checking what
+	 * {@code compiled.backward(g)} delivers.
+	 *
+	 * @param compiled  the model
+	 * @param g         the gradient of the objective with respect to the model output
+	 * @param x         the main input
+	 * @param auxiliary the auxiliary inputs
+	 * @return the objective at the current values of the inputs and weights
+	 */
+	default DoubleSupplier outputObjective(CompiledModel compiled, PackedCollection g,
+										   PackedCollection x, PackedCollection... auxiliary) {
+		TraversalPolicy flat = shape(g.getShape().getTotalSize());
+		Evaluable<PackedCollection> dot = multiply(cv(flat, 0), cp(g.reshape(flat))).sum().get();
+		return () -> dot.evaluate(compiled.forward(x, auxiliary).reshape(flat)).toDouble(0);
+	}
+
+	/**
+	 * Asserts that the backward pass of a model delivers the gradients of {@code dot(output, g)}, for
+	 * random inputs and a random {@code g}, that finite differences estimate: that of the main input
+	 * and that of every given weight. The backward pass is run twice and checked each time, so that a
+	 * gradient the first leaves behind in an accumulation buffer is found in the second.
+	 *
+	 * @param label     names the case in messages
+	 * @param model     the model, which is compiled by this method and whose update is {@code recorder}
+	 * @param recorder  records the gradients of the model's weights
+	 * @param weights   the weights to check by name, each the only one of the model with its number of
+	 *                  values
+	 * @param random    the source of the inputs and of {@code g}
+	 * @param eps       the step of the {@link #extrapolatedDifferences finite differences}
+	 * @param tolerance the largest difference permitted, relative to the largest gradient value
+	 * @param minimum   the magnitude the largest value of each gradient must exceed
+	 */
+	default void assertModelGradients(String label, Model model, GradientRecorder recorder,
+									  Map<String, PackedCollection> weights, Random random,
+									  double eps, double tolerance, double minimum) {
+		PackedCollection x = randn(model.getInputShape(), 0.0, 1.0, random).evaluate();
+		PackedCollection[] auxiliary = model.getInputs().stream()
+				.map(input -> randn(input.getInputShape(), 0.0, 1.0, random).evaluate())
+				.toArray(PackedCollection[]::new);
+		PackedCollection g = randn(model.getOutputShape(), 0.0, 1.0, random).evaluate();
+
+		try (CompiledModel compiled = model.compile(true, true)) {
+			DoubleSupplier loss = outputObjective(compiled, g, x, auxiliary);
+
+			Map<String, double[]> estimates = new LinkedHashMap<>();
+			weights.forEach((name, weight) -> estimates.put(name, extrapolatedDifferences(weight, eps, loss)));
+			double[] inputEstimate = extrapolatedDifferences(x, eps, loss);
+
+			for (int pass = 0; pass < 2; pass++) {
+				compiled.forward(x, auxiliary);
+				double[] input = compiled.backward(g).toArray();
+				assertGradientMatches(label + " input, pass " + pass, inputEstimate, input, tolerance, minimum);
+
+				for (Map.Entry<String, double[]> estimate : estimates.entrySet()) {
+					assertGradientMatches(label + " " + estimate.getKey() + ", pass " + pass, estimate.getValue(),
+							recorder.gradientOfSize(estimate.getValue().length), tolerance, minimum);
+				}
+			}
+		}
 	}
 
 	/**
