@@ -45,7 +45,7 @@ one-step producer (see [Automatic Differentiation](automatic-differentiation.md)
 | `TemporalAdjoint` | `compute/time` | The backward sweep as a `Temporal`, `Setup` and `Destroyable`, stepped by its own `SimulationRunner` |
 | `TrainableModel` | `domain/graph` | The four members `ModelOptimizer` uses; `CompiledModel` and `TrajectoryModel` implement it |
 | `TrajectoryModel` | `domain/graph` | Forward runner, recordings, adjoint runner and parameter updates behind `TrainableModel` and `Learning` |
-| `ParameterUpdate.isAppliedTo(data)` | `domain/graph` | Whether an update changes a parameter's memory: false for `disabled()`, for data an update is `excluding`, and for read-only memory. A parameter its update is not applied to gets no accumulator and no VJP |
+| `ParameterUpdate.isFrozen(update, data)` | `domain/graph` | Whether a parameter's memory is frozen: always for read-only memory, whatever the update answers, and otherwise when the update is not `isAppliedTo` it (`disabled()`, or data an update is `excluding`). A frozen parameter gets no accumulator and no VJP |
 | `RatePopulation` | `domain/graph` | The first `DifferentiableTemporal`: gain, bias and time constant are device-read collections |
 
 ---
