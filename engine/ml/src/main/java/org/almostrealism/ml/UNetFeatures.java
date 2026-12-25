@@ -49,7 +49,7 @@ import java.util.Map;
  * are plain convolutions ({@code convolution2d} with stride 1 and 2). The upsampler is
  * {@link #upsample(TraversalPolicy, PackedCollection, PackedCollection)} of
  * {@link DiffusionFeatures}, and the timestep features are
- * {@link #timestepFeatures(int, int, boolean, double, double)}. A skip connection from the encoder
+ * a {@link #layer layer} of {@link #timesteps(int, boolean, double, double)}. A skip connection from the encoder
  * half to the decoder half is a {@link org.almostrealism.model.SequentialBlock#branch() branch} of
  * the encoder's main path that the decoder appends to its input with
  * {@link #concat(int, Block, io.almostrealism.compute.ComputeRequirement...)}.</p>

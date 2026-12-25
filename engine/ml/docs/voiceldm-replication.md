@@ -136,10 +136,10 @@ Delivered:
   own encoders for neutral prompts, so the parity covers the network alone while using realistic
   inputs, including the padded null content.
 * **What CI covers.** As for Tango, CI runs the parity test, which fails there until a lane
-  provisions the fixture, and excludes the high-memory measurement; the names and shapes the unit tests check are enumerated from
-  the module's description. Agreement with a published checkpoint is established only by the
-  parity test, and **no run of it against a published checkpoint has been recorded yet**, so that
-  agreement is not established.
+  provisions the fixture, and excludes the high-memory measurement; the names and shapes the unit
+  tests check are enumerated from the module's description. Agreement with a published
+  checkpoint is established only by the parity test, and **no run of it against a published
+  checkpoint has been recorded yet**, so that agreement is not established.
 
 ### Producing the parity fixture
 

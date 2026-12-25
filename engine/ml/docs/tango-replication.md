@@ -56,7 +56,7 @@ loads one loads the other. The parity script takes any of them.
 | GroupNorm (channel-first, affine) | **New** in stage 1: the per-channel (span) affine of the general group `norm` + PDSL `group_norm` | `NormalizationLayerFeatures.norm`, `PdslBuiltins` |
 | LayerNorm, GEGLU feed-forward, residual sublayers | Existing; explicit-epsilon overloads **added** | `TransformerBlockFeatures` |
 | Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
-| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) | `DiffusionFeatures.timesteps/timestepFeatures` |
+| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) | `DiffusionFeatures.timesteps` |
 | Timestep MLP | Existing | `DiffusionTransformerFeatures.timestepEmbedding` |
 | Residual block with timestep injection | **New** general layer; the timestep shift is projected from the timestep input, a gradient-carrying graph edge | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock` |
 | Spatial transformer with cross-attention | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetSpatialTransformer` |
@@ -108,10 +108,11 @@ Delivered:
 * **What CI covers.** CI runs the parity test, and it fails there until a lane provisions the
   fixture: CI does not hide that agreement with the published model is unchecked. The
   measurement below is high-memory and long-running, so the `pipeline` profile excludes it; the
-  unit tests check the network at the small width. The key names and shapes the unit tests check come from an enumeration of the
-  module's description, not from a published file; that a real checkpoint has exactly those names
-  is established only by the parity test. **No run of the parity test against a published
-  checkpoint has been recorded yet**, so agreement with the published model is not established.
+  unit tests check the network at the small width. The key names and shapes the unit tests check
+  come from an enumeration of the module's description, not from a published file; that a real
+  checkpoint has exactly those names is established only by the parity test. **No run of the
+  parity test against a published checkpoint has been recorded yet**, so agreement with the
+  published model is not established.
 
 ### Measurements
 

@@ -242,23 +242,6 @@ public interface DiffusionFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Builds the sinusoidal timestep features of {@link #timesteps(int, boolean, double, double, int)}
-	 * as a layer, mapping {@code [batch, 1]} timesteps to {@code [batch, width]} features with a
-	 * maximum period of 10000.
-	 *
-	 * @param batch              the number of timesteps
-	 * @param width              the feature width, which must be even
-	 * @param flip               whether the cosines come first
-	 * @param downscaleFreqShift shift applied when computing frequency spacing
-	 * @param scale              factor applied to the timestep before it multiplies the frequencies
-	 * @return the timestep feature layer
-	 */
-	default Block timestepFeatures(int batch, int width, boolean flip, double downscaleFreqShift, double scale) {
-		return layer("timestepFeatures", shape(batch, 1), shape(batch, width),
-				timesteps(width, flip, downscaleFreqShift, scale));
-	}
-
-	/**
 	 * Creates a timestep embedding MLP with matching input and output dimensions.
 	 *
 	 * @param inputCount Dimension of input timestep features

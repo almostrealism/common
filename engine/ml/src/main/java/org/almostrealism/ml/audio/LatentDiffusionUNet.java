@@ -227,8 +227,9 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		int timeDim = config.getTimeEmbedDim();
 		int firstChannels = config.getChannels(0);
 		Block time = timestepEmbedding(BATCH, timeDim,
-				timestepFeatures(BATCH, firstChannels, config.isFlipSinToCos(), config.getFreqShift(),
-						config.getTrainTimesteps()),
+				layer("timestepFeatures", shape(BATCH, 1), shape(BATCH, firstChannels),
+						timesteps(firstChannels, config.isFlipSinToCos(), config.getFreqShift(),
+								config.getTrainTimesteps())),
 				createWeight("time_embedding.linear_1.weight", timeDim, firstChannels),
 				createWeight("time_embedding.linear_1.bias", timeDim),
 				createWeight("time_embedding.linear_2.weight", timeDim, timeDim),

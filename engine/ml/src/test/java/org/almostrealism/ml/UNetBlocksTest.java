@@ -72,7 +72,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection timesteps = pack(0.0, 17.0, 999.0).reshape(shape(3, 1));
 
 		for (boolean flip : new boolean[] { true, false }) {
-			double[] actual = run(timestepFeatures(3, 8, flip, 0.0, 1.0), timesteps);
+			double[] actual = run(timestepLayer(3, 8, flip, 0.0, 1.0), timesteps);
 			assertMatches("timesteps flip=" + flip, expectedTimestepFeatures(timesteps, 8, flip, 0.0, 1.0), actual);
 		}
 	}
@@ -84,12 +84,27 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	@Test(timeout = 120000)
 	public void timestepFeaturesApplyTheScaleAndFrequencyShift() {
 		PackedCollection timesteps = pack(0.0, 0.25, 0.999).reshape(shape(3, 1));
-		double[] actual = run(timestepFeatures(3, 8, true, 1.0, 1000.0), timesteps);
+		double[] actual = run(timestepLayer(3, 8, true, 1.0, 1000.0), timesteps);
 		double[] expected = expectedTimestepFeatures(timesteps, 8, true, 1.0, 1000.0);
 		assertMatches("timesteps scale=1000 shift=1", expected, actual);
 
-		double[] unscaled = run(timestepFeatures(3, 8, true, 1.0, 1.0), timesteps);
+		double[] unscaled = run(timestepLayer(3, 8, true, 1.0, 1.0), timesteps);
 		Assert.assertNotEquals("the scale must change the features", expected[8], unscaled[8], 1e-3);
+	}
+
+	/**
+	 * The timestep features of {@link #timesteps(int, boolean, double, double)} as a layer over
+	 * {@code [batch, 1]} timesteps, the way a network uses them.
+	 *
+	 * @param batch the number of timesteps
+	 * @param width the feature width
+	 * @param flip  whether the cosines come first
+	 * @param shift the frequency spacing shift
+	 * @param scale the factor applied to the timestep
+	 * @return the layer, {@code [batch, 1] -> [batch, width]}
+	 */
+	private Block timestepLayer(int batch, int width, boolean flip, double shift, double scale) {
+		return layer("timesteps", shape(batch, 1), shape(batch, width), timesteps(width, flip, shift, scale));
 	}
 
 	/**
@@ -123,8 +138,8 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	/** Timestep features hold a sine and a cosine per frequency, so their width must be even and positive. */
 	@Test(timeout = 60000)
 	public void timestepFeaturesRejectAnOddWidth() {
-		Assert.assertThrows(IllegalArgumentException.class, () -> timestepFeatures(1, 7, true, 0.0, 1.0));
-		Assert.assertThrows(IllegalArgumentException.class, () -> timestepFeatures(1, 0, true, 0.0, 1.0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(7, true, 0.0, 1.0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(0, true, 0.0, 1.0));
 	}
 
 	/** The attention heads must divide the width of the projections. */

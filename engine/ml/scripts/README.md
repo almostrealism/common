@@ -215,9 +215,9 @@ with a seeded `[1, 16, 1024]` context whose last five tokens are masked. Its out
 the git-ignored directories `engine/ml/target/test-classes/tango-unet-weights` and
 `tango-unet-references`, where the parity test looks by default; elsewhere, point
 `AR_TANGO_UNET_WEIGHTS` and `AR_TANGO_UNET_REFERENCES` at them. Run the parity test with
-`AR_HARDWARE_MEMORY_SCALE=7`, since the full-size network holds about 4.9 GiB of device memory. The weights are about
-3.5 GB in float32 and are published under a non-commercial licence: never commit them or
-the reference dumps.
+`AR_HARDWARE_MEMORY_SCALE=7`, since the full-size network holds about 4.9 GiB of device
+memory. The weights are about 3.5 GB in float32 and are published under a non-commercial
+licence: never commit them or the reference dumps.
 
 ## VoiceLDM latent diffusion U-Net weights and parity reference
 
@@ -246,10 +246,10 @@ guidance weights of 7 (`--desc-guidance-scale`, `--cont-guidance-scale`). Its ou
 git-ignored directories `engine/ml/target/test-classes/voiceldm-unet-weights` and
 `voiceldm-unet-references`, where the parity test looks by default; elsewhere, point
 `AR_VOICELDM_UNET_WEIGHTS` and `AR_VOICELDM_UNET_REFERENCES` at them. The parity test checks
-VoiceLDM-M and fails on a dump of another variant. The
-VoiceLDM-M weights are about 1.6 GB in float32: never commit them or the reference dumps. The
-VoiceLDM U-Net weights are Apache 2.0; the AudioLDM autoencoder the full pipeline needs later is
-non-commercial (see the design document).
+VoiceLDM-M and fails on a dump of another variant. The VoiceLDM-M weights are about 1.6 GB in
+float32: never commit them or the reference dumps. The VoiceLDM U-Net weights are Apache 2.0;
+the AudioLDM autoencoder the full pipeline needs later is non-commercial (see the design
+document).
 
 ## CLAP2 audio-text weights and reference dumps
 
