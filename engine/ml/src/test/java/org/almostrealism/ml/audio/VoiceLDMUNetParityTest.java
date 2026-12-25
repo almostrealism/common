@@ -38,10 +38,13 @@ import java.util.List;
  *
  * <p>Needs the exported U-Net weights ({@code AR_VOICELDM_UNET_WEIGHTS}) and the reference
  * directory ({@code AR_VOICELDM_UNET_REFERENCES}); system property first, then environment
- * variable, then the script's default output directories under {@code target/test-classes}. The
- * test fails on every host, naming what it looked for, when either is absent. The fixtures come from the
- * published weights and are produced on a host that has them; see
- * {@code engine/ml/scripts/README.md} and {@code engine/ml/docs/voiceldm-replication.md}.</p>
+ * variable, then the script's default output directories under {@code target/test-classes}.
+ * Wherever the test runs it fails, naming what it looked for, when either is absent; it never skips
+ * for want of them. It is declared high-memory, so the {@code pipeline} test profile skips it, and no
+ * CI lane provisions the fixtures today: the parity it checks is established only on a host that
+ * runs it outside that profile. The fixtures come from the published weights and are produced on a
+ * host that has them; see {@code engine/ml/scripts/README.md} and
+ * {@code engine/ml/docs/voiceldm-replication.md}.</p>
  */
 public class VoiceLDMUNetParityTest extends SAMEResamplingTestBase {
 

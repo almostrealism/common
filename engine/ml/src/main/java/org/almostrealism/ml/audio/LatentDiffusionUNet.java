@@ -17,13 +17,11 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.UNetFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
-import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 
@@ -88,19 +86,13 @@ import java.util.List;
  * as well, which every residual block projects its shift from. Those projections are therefore graph
  * edges too, and gradients reach the embedding and projection weights through them.</p>
  */
-public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, DiffusionTransformerFeatures {
+public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNetFeatures, DiffusionTransformerFeatures {
 
 	/** The batch the network is built for. Classifier-free guidance runs it once per branch. */
 	public static final int BATCH = 1;
 
 	/** The architecture. */
 	private final LatentDiffusionUNetConfig config;
-
-	/** The weights, or {@code null} to allocate empty ones. */
-	private final StateDictionary stateDictionary;
-
-	/** The collections this model allocated and releases on {@link #destroy()}. */
-	private final List<PackedCollection> allocated;
 
 	/** The shape of every skip connection, in the order the encoder half saves them. */
 	private final List<TraversalPolicy> skipShapes;
@@ -127,15 +119,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 	/** The context input, whose branches the cross-attention keys and values are projected on. */
 	private Block context;
-
-	/** The assembled network, built on first use. */
-	private Model model;
-
-	/** The compiled network, compiled on first use. */
-	private CompiledModel compiled;
-
-	/** The profile the network was compiled with, if any. */
-	private OperationProfile profile;
 
 	/**
 	 * Creates a U-Net whose cross-attention reads every context token. Nothing is built until the
@@ -164,6 +147,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 */
 	public LatentDiffusionUNet(LatentDiffusionUNetConfig config, StateDictionary stateDictionary,
 							   PackedCollection contextMask) {
+		super("the U-Net", stateDictionary);
 		if (contextMask != null && contextMask.getShape().getTotalSize() != config.getContextLength()) {
 			throw new IllegalArgumentException("The context mask must hold " + config.getContextLength()
 					+ " values, not " + contextMask.getShape().getTotalSize());
@@ -171,8 +155,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 		this.config = config;
 		this.contextMask = contextMask;
-		this.stateDictionary = stateDictionary;
-		this.allocated = new ArrayList<>();
 		this.skipShapes = new ArrayList<>();
 		this.levelShapes = new ArrayList<>();
 	}
@@ -209,24 +191,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 */
 	public List<TraversalPolicy> getLevelShapes() { return Collections.unmodifiableList(levelShapes); }
 
-	/**
-	 * Builds and compiles the network, once; later calls return without doing anything.
-	 *
-	 * @param profile the profile to compile with, or {@code null}
-	 * @return this U-Net
-	 * @throws IllegalStateException if the weights hold a tensor the network does not use
-	 */
-	public LatentDiffusionUNet compile(OperationProfile profile) {
-		if (compiled == null) {
-			Model m = getModel();
-			validateWeights();
-			this.profile = profile;
-			compiled = m.compile(false, profile);
-		}
-
-		return this;
-	}
-
 	@Override
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
 									PackedCollection crossAttnCond, PackedCollection globalCond) {
@@ -247,22 +211,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		return compiled.forward(x, t, crossAttnCond, globalCond);
 	}
 
-	@Override
-	public OperationProfile getProfile() { return profile; }
-
-	/**
-	 * Returns the assembled network, building it on first use.
-	 *
-	 * @return the network
-	 */
-	protected Model getModel() {
-		if (model == null) {
-			model = buildModel();
-		}
-
-		return model;
-	}
-
 	/**
 	 * Assembles the network: the timestep input, the context input, which every cross-attention
 	 * branches, and the global conditioning input, if any; then the encoder half, the middle block,
@@ -271,6 +219,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 *
 	 * @return the network
 	 */
+	@Override
 	protected Model buildModel() {
 		TraversalPolicy latent = getLatentShape();
 		Model network = new Model(latent);
@@ -280,10 +229,10 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		Block time = timestepEmbedding(BATCH, timeDim,
 				timestepFeatures(BATCH, firstChannels, config.isFlipSinToCos(), config.getFreqShift(),
 						config.getTrainTimesteps()),
-				weight("time_embedding.linear_1.weight", timeDim, firstChannels),
-				weight("time_embedding.linear_1.bias", timeDim),
-				weight("time_embedding.linear_2.weight", timeDim, timeDim),
-				weight("time_embedding.linear_2.bias", timeDim));
+				createWeight("time_embedding.linear_1.weight", timeDim, firstChannels),
+				createWeight("time_embedding.linear_1.bias", timeDim),
+				createWeight("time_embedding.linear_2.weight", timeDim, timeDim),
+				createWeight("time_embedding.linear_2.bias", timeDim));
 		embedding = new SequentialBlock(time.getInputShape());
 		embedding.add(time);
 		network.addInput(embedding);
@@ -296,8 +245,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		}
 
 		SequentialBlock unet = new SequentialBlock(latent);
-		unet.add(convolution2d(latent, weight("conv_in.weight", firstChannels, config.getInChannels(), 3, 3),
-				weight("conv_in.bias", firstChannels), 1, 1));
+		unet.add(convolution2d(latent, createWeight("conv_in.weight", firstChannels, config.getInChannels(), 3, 3),
+				createWeight("conv_in.bias", firstChannels), 1, 1));
 
 		Deque<Block> skips = new ArrayDeque<>();
 		saveSkip(unet, skips);
@@ -306,9 +255,9 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		addDecoder(unet, skips);
 
 		unet.add(unetOutput(current(unet), config.getNormGroups(), config.getNormEpsilon(),
-				weight("conv_norm_out.weight", firstChannels), weight("conv_norm_out.bias", firstChannels),
-				weight("conv_out.weight", config.getOutChannels(), firstChannels, 3, 3),
-				weight("conv_out.bias", config.getOutChannels())));
+				createWeight("conv_norm_out.weight", firstChannels), createWeight("conv_norm_out.bias", firstChannels),
+				createWeight("conv_out.weight", config.getOutChannels(), firstChannels, 3, 3),
+				createWeight("conv_out.bias", config.getOutChannels())));
 
 		network.add(unet);
 		return network;
@@ -336,8 +285,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 			if (level < config.getLevels() - 1) {
 				unet.add(convolution2d(current(unet),
-						weight(prefix + ".downsamplers.0.conv.weight", channels, channels, 3, 3),
-						weight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
+						createWeight(prefix + ".downsamplers.0.conv.weight", channels, channels, 3, 3),
+						createWeight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
 				saveSkip(unet, skips);
 			}
 
@@ -384,8 +333,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 			if (level > 0) {
 				unet.add(upsample(current(unet),
-						weight(prefix + ".upsamplers.0.conv.weight", channels, channels, 3, 3),
-						weight(prefix + ".upsamplers.0.conv.bias", channels)));
+						createWeight(prefix + ".upsamplers.0.conv.weight", channels, channels, 3, 3),
+						createWeight(prefix + ".upsamplers.0.conv.bias", channels)));
 			}
 
 			levelShapes.add(current(unet));
@@ -409,15 +358,15 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		int inChannels = shape.length(1);
 		boolean shortcut = inChannels != outChannels;
 		unet.add(unetResnetBlock(shape, config.getNormGroups(), config.getNormEpsilon(),
-				weight(prefix + ".norm1.weight", inChannels), weight(prefix + ".norm1.bias", inChannels),
-				weight(prefix + ".conv1.weight", outChannels, inChannels, 3, 3),
-				weight(prefix + ".conv1.bias", outChannels),
+				createWeight(prefix + ".norm1.weight", inChannels), createWeight(prefix + ".norm1.bias", inChannels),
+				createWeight(prefix + ".conv1.weight", outChannels, inChannels, 3, 3),
+				createWeight(prefix + ".conv1.bias", outChannels),
 				timeShift(prefix, outChannels),
-				weight(prefix + ".norm2.weight", outChannels), weight(prefix + ".norm2.bias", outChannels),
-				weight(prefix + ".conv2.weight", outChannels, outChannels, 3, 3),
-				weight(prefix + ".conv2.bias", outChannels),
-				shortcut ? weight(prefix + ".conv_shortcut.weight", outChannels, inChannels, 1, 1) : null,
-				shortcut ? weight(prefix + ".conv_shortcut.bias", outChannels) : null));
+				createWeight(prefix + ".norm2.weight", outChannels), createWeight(prefix + ".norm2.bias", outChannels),
+				createWeight(prefix + ".conv2.weight", outChannels, outChannels, 3, 3),
+				createWeight(prefix + ".conv2.bias", outChannels),
+				shortcut ? createWeight(prefix + ".conv_shortcut.weight", outChannels, inChannels, 1, 1) : null,
+				shortcut ? createWeight(prefix + ".conv_shortcut.bias", outChannels) : null));
 	}
 
 	/**
@@ -439,30 +388,30 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 		Block transformerBlock = crossAttentionTransformerBlock(BATCH, positions, contextLength,
 				heads, config.getLayerNormEpsilon(),
-				weight(block + ".norm1.weight", channels), weight(block + ".norm1.bias", channels),
-				weight(block + ".attn1.to_q.weight", channels, channels),
-				weight(block + ".attn1.to_k.weight", channels, channels),
-				weight(block + ".attn1.to_v.weight", channels, channels),
-				weight(block + ".attn1.to_out.0.weight", channels, channels),
-				weight(block + ".attn1.to_out.0.bias", channels),
-				weight(block + ".norm2.weight", channels), weight(block + ".norm2.bias", channels),
-				weight(block + ".attn2.to_q.weight", channels, channels),
-				weight(block + ".attn2.to_k.weight", channels, contextDim),
-				weight(block + ".attn2.to_v.weight", channels, contextDim),
-				weight(block + ".attn2.to_out.0.weight", channels, channels),
-				weight(block + ".attn2.to_out.0.bias", channels),
+				createWeight(block + ".norm1.weight", channels), createWeight(block + ".norm1.bias", channels),
+				createWeight(block + ".attn1.to_q.weight", channels, channels),
+				createWeight(block + ".attn1.to_k.weight", channels, channels),
+				createWeight(block + ".attn1.to_v.weight", channels, channels),
+				createWeight(block + ".attn1.to_out.0.weight", channels, channels),
+				createWeight(block + ".attn1.to_out.0.bias", channels),
+				createWeight(block + ".norm2.weight", channels), createWeight(block + ".norm2.bias", channels),
+				createWeight(block + ".attn2.to_q.weight", channels, channels),
+				createWeight(block + ".attn2.to_k.weight", channels, contextDim),
+				createWeight(block + ".attn2.to_v.weight", channels, contextDim),
+				createWeight(block + ".attn2.to_out.0.weight", channels, channels),
+				createWeight(block + ".attn2.to_out.0.bias", channels),
 				context, contextMask == null ? null : cp(contextMask).reshape(BATCH, contextLength),
-				weight(block + ".norm3.weight", channels), weight(block + ".norm3.bias", channels),
-				weight(block + ".ff.net.0.proj.weight", 2 * inner, channels),
-				weight(block + ".ff.net.0.proj.bias", 2 * inner),
-				weight(block + ".ff.net.2.weight", channels, inner),
-				weight(block + ".ff.net.2.bias", channels));
+				createWeight(block + ".norm3.weight", channels), createWeight(block + ".norm3.bias", channels),
+				createWeight(block + ".ff.net.0.proj.weight", 2 * inner, channels),
+				createWeight(block + ".ff.net.0.proj.bias", 2 * inner),
+				createWeight(block + ".ff.net.2.weight", channels, inner),
+				createWeight(block + ".ff.net.2.bias", channels));
 
 		unet.add(unetSpatialTransformer(shape, config.getNormGroups(), config.getTransformerNormEpsilon(),
-				weight(prefix + ".norm.weight", channels), weight(prefix + ".norm.bias", channels),
-				weight(prefix + ".proj_in.weight", channels, channels), weight(prefix + ".proj_in.bias", channels),
+				createWeight(prefix + ".norm.weight", channels), createWeight(prefix + ".norm.bias", channels),
+				createWeight(prefix + ".proj_in.weight", channels, channels), createWeight(prefix + ".proj_in.bias", channels),
 				transformerBlock,
-				weight(prefix + ".proj_out.weight", channels, channels), weight(prefix + ".proj_out.bias", channels)));
+				createWeight(prefix + ".proj_out.weight", channels, channels), createWeight(prefix + ".proj_out.bias", channels)));
 	}
 
 	/**
@@ -477,8 +426,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		int classDim = config.getClassEmbedInputDim();
 
 		SequentialBlock global = new SequentialBlock(shape(BATCH, classDim));
-		global.add(dense(weight("class_embedding.weight", timeDim, classDim),
-				weight("class_embedding.bias", timeDim)));
+		global.add(dense(createWeight("class_embedding.weight", timeDim, classDim),
+				createWeight("class_embedding.bias", timeDim)));
 		embedding.add(config.isClassEmbeddingsConcat()
 				? concat(1, global).apply(shape(BATCH, timeDim))
 				: accum(shape(BATCH, timeDim), global));
@@ -508,8 +457,8 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		}
 
 		shift.add(silu());
-		shift.add(dense(weight(prefix + ".time_emb_proj.weight", outChannels, config.getBlocksTimeEmbedDim()),
-				weight(prefix + ".time_emb_proj.bias", outChannels)));
+		shift.add(dense(createWeight(prefix + ".time_emb_proj.weight", outChannels, config.getBlocksTimeEmbedDim()),
+				createWeight(prefix + ".time_emb_proj.bias", outChannels)));
 		return shift;
 	}
 
@@ -533,60 +482,5 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 */
 	private TraversalPolicy current(SequentialBlock unet) {
 		return unet.getOutputShape().traverse(0);
-	}
-
-	/**
-	 * Reads a weight from the dictionary under its published name, checking that it holds the
-	 * shape the configuration implies, or allocates an empty one, which this model releases on
-	 * {@link #destroy()}, when there is no dictionary.
-	 *
-	 * @param key  the weight's name
-	 * @param dims the expected shape
-	 * @return the weight, viewed in the expected shape
-	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in another shape
-	 *                                  (trailing unit dimensions aside)
-	 * @see StateDictionary#require(String, TraversalPolicy)
-	 */
-	private PackedCollection weight(String key, int... dims) {
-		TraversalPolicy expected = shape(dims);
-		if (stateDictionary == null) {
-			PackedCollection empty = new PackedCollection(expected);
-			allocated.add(empty);
-			return empty;
-		}
-
-		return stateDictionary.require(key, expected);
-	}
-
-	/**
-	 * Checks that the network read every weight of the dictionary.
-	 *
-	 * @throws IllegalStateException naming a weight the network did not use
-	 * @see StateDictionary#requireAllRead(String)
-	 */
-	protected void validateWeights() {
-		if (stateDictionary != null) {
-			stateDictionary.requireAllRead("the U-Net");
-		}
-	}
-
-	@Override
-	public void destroy() {
-		if (compiled != null) {
-			compiled.destroy();
-			compiled = null;
-		}
-
-		if (model != null) {
-			model.destroy();
-			model = null;
-		}
-
-		allocated.forEach(PackedCollection::destroy);
-		allocated.clear();
-
-		if (stateDictionary != null) {
-			stateDictionary.destroy();
-		}
 	}
 }

@@ -17,7 +17,6 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
@@ -30,7 +29,6 @@ import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.ml.AttentionVariant;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
 import java.util.HashMap;
@@ -122,7 +120,7 @@ import java.util.Map;
  * @see LoRADiffusionTransformer
  * @see org.almostrealism.layers.LowRankAdapterSupport
  */
-public class DiffusionTransformer implements DiffusionModel, DiffusionTransformerFeatures {
+public class DiffusionTransformer extends CheckpointDiffusionModel implements DiffusionTransformerFeatures {
 	/** Default audio sample size (524288 samples, ~11.9 s at 44.1 kHz). */
 	private static final int SAMPLE_SIZE = 524288;
 
@@ -229,21 +227,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 	/** Number of conditioning tokens in the cross-attention sequence. */
 	private final int condSeqLen;
-
-	/**
-	 * Pre-trained weights accessed by key, which also records the weights the model reads so that
-	 * {@link #validateWeights()} can reject a checkpoint holding one the architecture does not use.
-	 */
-	private final StateDictionary stateDictionary;
-
-	/** Lazily-built transformer {@link Model}. */
-	private Model model;
-
-	/** Optional operation profile for timing compiled kernels. */
-	private OperationProfile profile;
-
-	/** Compiled inference model; may also serve as the training model when backward pass is needed. */
-	protected CompiledModel compiled;
 
 	/** Captures the transformer input state for debugging; null when capture is disabled. */
 	private PackedCollection preTransformerState, postTransformerState;
@@ -458,6 +441,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 */
 	public DiffusionTransformer(DiffusionTransformerConfig config, StateDictionary stateDictionary,
 								boolean captureAttentionScores) {
+		super("the model", stateDictionary);
 		this.ioChannels = config.getIoChannels();
 		this.embedDim = config.getEmbedDim();
 		this.depth = config.getDepth();
@@ -481,7 +465,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 				new PackedCollection(shape(batchSize, audioSeqLen)).fill(1.0) : null;
 		this.validLength = config.isPaddingMasked() ?
 				new PackedCollection(shape(1)).fill(audioSeqLen) : null;
-		this.stateDictionary = stateDictionary;
 
 		if (captureAttentionScores) {
 			attentionScores = new HashMap<>();
@@ -497,6 +480,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 *
 	 * @return The assembled transformer model
 	 */
+	@Override
 	protected Model buildModel() {
 		Model model = new Model(shape(batchSize, ioChannels, audioSeqLen));
 
@@ -890,17 +874,14 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 									   PackedCollection crossAttnCond,
 									   PackedCollection globalCond) {
 		if (compiled == null) {
+			OperationProfileNode profile = null;
 			if (enableProfile) {
 				profile = new OperationProfileNode("dit");
 				Hardware.getLocalHardware().assignProfile(profile);
 			}
 
 			long start = System.currentTimeMillis();
-			// getModel() triggers buildModel() which consumes weights via createWeight(),
-			// so validateWeights() must come after getModel()
-			Model m = getModel();
-			validateWeights();
-			compiled = m.compile(false, profile);
+			compile(profile);
 			log("Compiled DiffusionTransformer in " + (System.currentTimeMillis() - start) + "ms");
 		}
 
@@ -923,9 +904,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			return compiled.forward(x, t);
 		}
 	}
-
-	@Override
-	public OperationProfile getProfile() { return profile; }
 
 	@Override
 	public Map<Integer, PackedCollection> getAttentionActivations() { return attentionScores; }
@@ -1027,22 +1005,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	protected Map<Integer, PackedCollection> getAttentionScores() { return attentionScores; }
 
 	/**
-	 * Returns the model, building it lazily if not yet built.
-	 *
-	 * <p>The model is built lazily to allow subclass fields to be initialized
-	 * before buildModel() is called. This enables subclasses to customize
-	 * model building without resorting to workarounds like ThreadLocals.</p>
-	 *
-	 * @return The built model
-	 */
-	protected Model getModel() {
-		if (model == null) {
-			model = buildModel();
-		}
-		return model;
-	}
-
-	/**
 	 * Returns the projection factory to use when building transformer blocks.
 	 *
 	 * <p>Override this method to customize how projection layers are created.
@@ -1057,17 +1019,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 	@Override
 	public void destroy() {
-		if (stateDictionary != null) {
-			stateDictionary.destroy();
-		}
-
-		if (model != null) {
-			model.destroy();
-		}
-
-		if (compiled != null) {
-			compiled.destroy();
-		}
+		super.destroy();
 
 		if (localAddCond != null) {
 			localAddCond.destroy();
@@ -1172,7 +1124,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return The weight tensor, wrapped in a range view matching the expected shape
 	 */
 	protected PackedCollection requireAdaLNWeight(String key, int... dims) {
-		if (stateDictionary != null && !stateDictionary.containsKey(key)) {
+		if (getStateDictionary() != null && !getStateDictionary().containsKey(key)) {
 			throw new IllegalArgumentException(key +
 					" not found in StateDictionary; the global_cond_embedder and per-layer " +
 					"to_scale_shift_gate weights are required for ConditioningMode.ADALN. " +
@@ -1184,31 +1136,24 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Retrieves a weight tensor from the state dictionary with shape validation.
+	 * Reads a weight from the state dictionary, accepting a stored shape that differs from the
+	 * expected one beyond trailing unit dimensions when it holds the same number of values, with a
+	 * warning, as this model always has.
 	 *
-	 * @param key  Weight key in the state dictionary
-	 * @param dims Expected tensor dimensions
-	 * @return The weight tensor, wrapped in a range view matching the expected shape
-	 */
-	protected PackedCollection createWeight(String key, int... dims) {
-		return createWeight(key, shape(dims));
-	}
-
-	/**
-	 * Retrieves a weight tensor from the state dictionary with shape validation.
-	 *
+	 * @param weights       the state dictionary
 	 * @param key           Weight key in the state dictionary
 	 * @param expectedShape Expected tensor shape
 	 * @return The weight tensor, wrapped in a range view matching the expected shape
+	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds a different
+	 *                                  number of values
 	 */
-	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
-		if (stateDictionary == null) {
-			return new PackedCollection(expectedShape);
-		} else if (!stateDictionary.containsKey(key)) {
+	@Override
+	protected PackedCollection readWeight(StateDictionary weights, String key, TraversalPolicy expectedShape) {
+		if (!weights.containsKey(key)) {
 			throw new IllegalArgumentException(key + " not found in StateDictionary");
 		}
 
-		PackedCollection weight = stateDictionary.get(key);
+		PackedCollection weight = weights.get(key);
 
 		// Verify shape compatibility
 		if (!weight.getShape().trim().equalsIgnoreAxis(expectedShape.trim())) {
@@ -1222,31 +1167,5 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		}
 
 		return weight.range(expectedShape);
-	}
-
-	/**
-	 * Declares weights that the configured architecture does not use (those of a disabled
-	 * conditioning path, say), so that {@link #validateWeights()} accepts a checkpoint carrying
-	 * them. Without a state dictionary there is nothing to declare.
-	 *
-	 * @param keys the weight keys the model leaves unused
-	 * @see StateDictionary#declareUnused(String...)
-	 */
-	protected void declareUnusedWeights(String... keys) {
-		if (stateDictionary != null) {
-			stateDictionary.declareUnused(keys);
-		}
-	}
-
-	/**
-	 * Validates that all weights from the state dictionary were actually consumed during model construction.
-	 *
-	 * @throws IllegalStateException if any weight key was loaded but not referenced during model building
-	 * @see StateDictionary#requireAllRead(String)
-	 */
-	protected void validateWeights() {
-		if (stateDictionary != null) {
-			stateDictionary.requireAllRead("the model");
-		}
 	}
 }

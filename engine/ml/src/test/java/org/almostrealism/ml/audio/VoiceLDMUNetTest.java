@@ -305,10 +305,11 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 
 	/**
 	 * The timestep and class embeddings are edges of the graph in both ways of joining them, so a
-	 * backward pass through the whole network reaches the projection of the description and the
-	 * first layer of the timestep embedding. The recorded gradient {@code g} of each weight {@code w}
-	 * is checked along its own direction: {@code (L(w + e g) - L(w - e g)) / 2e} must be
-	 * {@code |g|^2}, which must not be zero.
+	 * backward pass through the whole network reaches the projection of the description, the
+	 * first layer of the timestep embedding and the shift projection of a residual block that reads
+	 * the embedding on a branch rather than on its own chain. The recorded gradient {@code g} of each
+	 * weight {@code w} is checked along its own direction: {@code (L(w + e g) - L(w - e g)) / 2e}
+	 * must be {@code |g|^2}, which must not be zero.
 	 */
 	@Test(timeout = 1200000)
 	public void backwardPassTrainsTheEmbeddings() {
@@ -324,7 +325,8 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 				PackedCollection description = new PackedCollection(shape(1, CLASS_DIM)).randnFill(random);
 				PackedCollection outputGradient = new PackedCollection(unet.getLatentShape()).randnFill(random);
 
-				List<String> trained = List.of("class_embedding.weight", "time_embedding.linear_1.weight");
+				List<String> trained = List.of("class_embedding.weight", "time_embedding.linear_1.weight",
+						"down_blocks.2.resnets.1.time_emb_proj.weight");
 				List<PackedCollection> recorded = new ArrayList<>();
 				Model model = unet.getModel();
 				// Other weights share these sizes, by which a recorded gradient is matched to its weight
