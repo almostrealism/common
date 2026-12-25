@@ -31,8 +31,11 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 
 import java.util.List;
+import java.util.function.BinaryOperator;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Factory interface for convolution and pooling layers.
@@ -235,16 +238,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * commonly used in decoder networks for upsampling. The output length is computed as:
 	 * {@code out_length = (seq_length - 1) * stride - 2 * padding + kernel_size}</p>
 	 *
-	 * <p>The implementation works by upsampling the input (inserting zeros between elements),
-	 * padding for convolution boundaries, then performing standard convolution with the
-	 * transposed weight layout. Specifically:</p>
-	 * <ol>
-	 *   <li>Upsample input by placing each element in a cell of size {@code stride},
-	 *       with zeros filling the remaining positions</li>
-	 *   <li>Trim to the correct expanded length: {@code (seqLength - 1) * stride + 1}</li>
-	 *   <li>Pad with {@code kernelSize - 1 - padding} zeros on each side</li>
-	 *   <li>Perform standard convolution using {@code weightedSum}</li>
-	 * </ol>
+	 * <p>The layer is the one-axis case of {@link #convTransposeOperator}, with {@code padding}
+	 * positions cropped from each end of the full result.</p>
 	 *
 	 * @param batchSize Batch size
 	 * @param inputChannels Number of input channels
@@ -286,10 +281,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 								  int seqLength, int kernelSize, int stride, int padding,
 								  int outputPadding, PackedCollection weights, PackedCollection bias,
 								  ComputeRequirement... requirements) {
-		int outLength = (seqLength - 1) * stride - 2 * padding + kernelSize + outputPadding;
-
 		TraversalPolicy inputShape = shape(batchSize, inputChannels, seqLength);
-		TraversalPolicy outputShape = shape(batchSize, outputChannels, outLength);
 		TraversalPolicy filterShape = shape(inputChannels, outputChannels, kernelSize);
 
 		if (weights.getShape().getTotalSize() != filterShape.getTotalSize()) {
@@ -298,79 +290,221 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		}
 		PackedCollection filters = weights.reshape(filterShape);
 
-		Factor<PackedCollection> operator = input -> {
-			CollectionProducer in = c(input);
+		int[] strides = { stride };
+		int[] cropBefore = { padding };
+		int[] cropAfter = { padding - outputPadding };
+		TraversalPolicy outputShape = convTransposeOutputShape(inputShape, filterShape,
+				strides, cropBefore, cropAfter);
 
-			int expandedLength = (seqLength - 1) * stride + 1;
-			int leftPadding = kernelSize - 1 - padding;
-			int paddedExpandedLength = outLength + kernelSize - 1;
+		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
+				convTransposeOperator(inputShape, filters, bias, strides, cropBefore, cropAfter),
+				bias != null ? List.of(filters, bias) : List.of(filters),
+				new OperationList(), requirements);
+	}
 
-			TraversalPolicy upsampleCellShape = shape(batchSize * inputChannels, seqLength, stride);
-			CollectionProducer upsampled = pad(upsampleCellShape,
-					in.reshape(batchSize * inputChannels, seqLength, 1),
-					0, 0, 0);
+	/**
+	 * Builds the forward operator of a transposed convolution over any number of volume axes (one
+	 * for a sequence, three for a video): every input position scatters its channels, weighted by
+	 * a {@code k1 × ... × kN} filter per output channel, onto the output window that starts at the
+	 * stride times its position. Along an axis of input length {@code L} the full result has
+	 * {@code (L - 1) * s + k} positions, of which {@code cropBefore[a]} are removed from the start
+	 * and {@code cropAfter[a]} from the end; a negative {@code cropAfter[a]} extends the axis past
+	 * the full result instead, the added positions holding only the bias.
+	 *
+	 * <p>The computation gathers rather than scatters. Along each axis, position {@code p} of the
+	 * full result receives only the inputs {@code p / s - t} for {@code t} from {@code 0} to
+	 * {@code ceil(k / s) - 1}, each weighted by filter element {@code p % s + t * s}. The sum visits
+	 * those terms alone, in ascending input position, rather than every filter element against an
+	 * input spread out with {@code s - 1} zeros between its elements: with a stride of 2 on three
+	 * axes that is an eighth of the products. The input is padded with {@code ceil(k / s) - 1} zeros
+	 * before each axis, for the windows that reach past it, and the filters are padded to a multiple
+	 * of the stride along an axis where they are not one.</p>
+	 *
+	 * <p>The sum is a {@link LoopedWeightedSumComputation} that loops natively over the input
+	 * channels and the terms of every axis but the last, and unrolls only the last.</p>
+	 *
+	 * @param inputShape the input shape {@code (batch, inChannels, L1, ..., LN)}
+	 * @param filters    the filters, of shape {@code (inChannels, outChannels, k1, ..., kN)}
+	 * @param biases     the bias of each output channel, of shape {@code (outChannels)}, or
+	 *                   {@code null}
+	 * @param strides    the stride (upsampling factor) along each volume axis
+	 * @param cropBefore the positions removed from the start of each axis of the full result
+	 * @param cropAfter  the positions removed from the end of each axis of the full result
+	 * @return the transposed convolution operator, whose output has the shape
+	 *         {@link #convTransposeOutputShape}
+	 * @throws IllegalArgumentException if the shapes do not describe a transposed convolution, a
+	 *                                  stride is not positive, a crop before is negative, a crop
+	 *                                  removes every position, or the number of biases differs
+	 *                                  from the number of output channels
+	 */
+	default Factor<PackedCollection> convTransposeOperator(TraversalPolicy inputShape,
+														   PackedCollection filters,
+														   PackedCollection biases,
+														   int[] strides, int[] cropBefore,
+														   int[] cropAfter) {
+		TraversalPolicy filterShape = filters.getShape();
+		TraversalPolicy outputShape = convTransposeOutputShape(inputShape, filterShape,
+				strides, cropBefore, cropAfter);
 
-			CollectionProducer upsampledFlat = upsampled.reshape(batchSize * inputChannels, seqLength * stride);
+		int axes = strides.length;
+		int batch = inputShape.length(0);
+		int inChannels = inputShape.length(1);
+		int outChannels = filterShape.length(1);
+		if (biases != null && biases.getShape().getTotalSize() != outChannels) {
+			throw new IllegalArgumentException("Transposed convolution requires one bias per output "
+					+ "channel, not biases " + biases.getShape() + " for filters " + filterShape);
+		}
 
-			if (seqLength * stride > expandedLength) {
-				upsampledFlat = upsampledFlat.subset(shape(batchSize * inputChannels, expandedLength), 0, 0);
+		int[] terms = new int[axes];
+		int[] planes = new int[axes + 1];
+		int[] window = new int[axes + 1];
+		int[] windowPadding = new int[axes + 1];
+		int[] taps = new int[axes + 2];
+		planes[0] = batch * inChannels;
+		window[0] = planes[0];
+		taps[0] = inChannels;
+		taps[1] = outChannels;
+		for (int a = 0; a < axes; a++) {
+			int kernel = filterShape.length(a + 2);
+			int lastPosition = outputShape.length(a + 2) + cropBefore[a] - 1;
+			terms[a] = (kernel + strides[a] - 1) / strides[a];
+			planes[a + 1] = inputShape.length(a + 2);
+			window[a + 1] = Math.max(planes[a + 1], lastPosition / strides[a] + 1) + terms[a] - 1;
+			windowPadding[a + 1] = terms[a] - 1;
+			taps[a + 2] = terms[a] * strides[a];
+		}
+
+		int last = axes - 1;
+		int volume = outputShape.getTotalSize() / (batch * outChannels);
+		int[] outputStride = new int[axes];
+		int[] termStride = new int[axes];
+		outputStride[last] = 1;
+		int outerTerms = 1;
+		for (int a = last - 1; a >= 0; a--) {
+			outputStride[a] = outputStride[a + 1] * outputShape.length(a + 3);
+			termStride[a] = outerTerms;
+			outerTerms *= terms[a];
+		}
+
+		int channelTerms = outerTerms;
+		IntFunction<UnaryOperator<Expression<?>>> position = a -> outputIdx ->
+				outputIdx.divide(outputStride[a]).imod(outputShape.length(a + 2)).add(cropBefore[a]);
+		IntFunction<BinaryOperator<Expression<?>>> term = a -> (outerIdx, innerIdx) ->
+				a == last ? innerIdx : outerIdx.divide(termStride[a]).imod(terms[a]);
+
+		LoopedWeightedSumComputation.InputIndexer inputIndexer = (outputIdx, outerIdx, innerIdx) -> {
+			Expression<?> index = outputIdx.divide(volume * outChannels).multiply(inChannels)
+					.add(outerIdx.divide(channelTerms));
+			for (int a = 0; a < axes; a++) {
+				index = index.multiply(window[a + 1])
+						.add(position.apply(a).apply(outputIdx).divide(strides[a]))
+						.add(term.apply(a).apply(outerIdx, innerIdx));
 			}
 
-			if (paddedExpandedLength > expandedLength) {
-				upsampledFlat = pad(shape(batchSize * inputChannels, paddedExpandedLength),
-						upsampledFlat, 0, leftPadding);
+			return index;
+		};
+
+		LoopedWeightedSumComputation.WeightIndexer weightIndexer = (outputIdx, outerIdx, innerIdx) -> {
+			Expression<?> index = outerIdx.divide(channelTerms).multiply(outChannels)
+					.add(outputIdx.divide(volume).imod(outChannels));
+			for (int a = 0; a < axes; a++) {
+				Expression<?> flipped = term.apply(a).apply(outerIdx, innerIdx).multiply(-1).add(terms[a] - 1);
+				index = index.multiply(taps[a + 2])
+						.add(flipped.multiply(strides[a]))
+						.add(position.apply(a).apply(outputIdx).imod(strides[a]));
 			}
 
-			CollectionProducer result;
+			return index;
+		};
 
-			{
-				TraversalPolicy loopedOutputShape = shape(batchSize, outputChannels, outLength).traverseEach();
-				TraversalPolicy loopedInputShape = shape(batchSize * inputChannels, paddedExpandedLength);
+		TraversalPolicy windowShape = shape(window);
+		TraversalPolicy tapShape = shape(taps);
+		return input -> {
+			CollectionProducer windows = pad(windowShape, c(input).reshape(planes), windowPadding);
+			CollectionProducer weights = tapShape.equalsIgnoreAxis(filterShape) ?
+					cp(filters) : pad(tapShape, cp(filters), new int[axes + 2]);
 
-				final int ocLen = outLength;
-				final int icChannels = inputChannels;
-				final int ocChannels = outputChannels;
-				final int kSize = kernelSize;
-				final int paddedLen = paddedExpandedLength;
+			CollectionProducer result = c(new LoopedWeightedSumComputation("convTransposeLooped",
+					outputShape.traverseEach(), inChannels * channelTerms, terms[last],
+					windowShape, tapShape, inputIndexer, weightIndexer, windows, weights));
 
-				LoopedWeightedSumComputation.InputIndexer inputIndexer = (outputIdx, outerIdx, innerIdx) -> {
-					Expression<?> b = outputIdx.divide(ocChannels * ocLen);
-					Expression<?> o = outputIdx.imod(ocLen);
-					return b.multiply(icChannels).add(outerIdx).multiply(paddedLen).add(o).add(innerIdx);
-				};
-
-				LoopedWeightedSumComputation.WeightIndexer weightIndexer = (outputIdx, outerIdx, innerIdx) -> {
-					Expression<?> oc = outputIdx.divide(ocLen).imod(ocChannels);
-					Expression<?> flippedK = innerIdx.multiply(-1).add(kSize - 1);
-					return outerIdx.multiply(ocChannels * kSize).add(oc.multiply(kSize)).add(flippedK);
-				};
-
-				LoopedWeightedSumComputation computation = new LoopedWeightedSumComputation(
-						"convTranspose1dLooped",
-						loopedOutputShape,
-						inputChannels,
-						kernelSize,
-						loopedInputShape,
-						filterShape,
-						inputIndexer,
-						weightIndexer,
-						upsampledFlat,
-						cp(filters));
-
-				result = c(computation).reshape(batchSize, outputChannels, outLength);
-			}
-
-			if (bias != null) {
-				result = result.reshape(batchSize, outputChannels, outLength)
-						.add(cp(bias).repeat(batchSize).traverse(2).repeat(outLength));
+			if (biases != null) {
+				result = result.reshape(batch, outChannels, volume)
+						.add(cp(biases).repeat(batch).traverse(2).repeat(volume))
+						.reshape(outputShape);
 			}
 
 			return result.traverseEach();
 		};
+	}
 
-		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
-					operator, bias != null ? List.of(filters, bias) : List.of(filters),
-					new OperationList(), requirements);
+	/**
+	 * Returns the output shape of a transposed convolution over an input of the given shape:
+	 * {@code (batch, outChannels, o1, ..., oN)} with
+	 * {@code oA = (LA - 1) * sA + kA - cropBefore[A] - cropAfter[A]}.
+	 *
+	 * @param inputShape  the input shape {@code (batch, inChannels, L1, ..., LN)}
+	 * @param filterShape the filter shape {@code (inChannels, outChannels, k1, ..., kN)}
+	 * @param strides     the stride along each volume axis
+	 * @param cropBefore  the positions removed from the start of each axis of the full result
+	 * @param cropAfter   the positions removed from the end of each axis of the full result
+	 * @return the output shape
+	 * @throws IllegalArgumentException if the shapes do not describe a transposed convolution over
+	 *                                  {@code strides.length} volume axes, a stride is not
+	 *                                  positive, a crop before is negative, or a crop removes every
+	 *                                  position
+	 */
+	default TraversalPolicy convTransposeOutputShape(TraversalPolicy inputShape, TraversalPolicy filterShape,
+													 int[] strides, int[] cropBefore, int[] cropAfter) {
+		int axes = strides.length;
+		requireAxes("strides", strides, axes, 1);
+		requireAxes("cropBefore", cropBefore, axes, 0);
+		requireAxes("cropAfter", cropAfter, axes, Integer.MIN_VALUE);
+
+		if (axes < 1 || inputShape.getDimensions() != axes + 2 || filterShape.getDimensions() != axes + 2
+				|| filterShape.length(0) != inputShape.length(1)) {
+			throw new IllegalArgumentException("A transposed convolution over " + axes + " volume axes requires "
+					+ (axes + 2) + "-D input and filters whose first axis matches the input channels, not input "
+					+ inputShape + " and filters " + filterShape);
+		}
+
+		int[] out = new int[axes + 2];
+		out[0] = inputShape.length(0);
+		out[1] = filterShape.length(1);
+		for (int a = 0; a < axes; a++) {
+			out[a + 2] = (inputShape.length(a + 2) - 1) * strides[a] + filterShape.length(a + 2)
+					- cropBefore[a] - cropAfter[a];
+			if (out[a + 2] < 1) {
+				throw new IllegalArgumentException("Cropping " + cropBefore[a] + " and " + cropAfter[a]
+						+ " leaves no output along volume axis " + a);
+			}
+		}
+
+		return shape(out);
+	}
+
+	/**
+	 * Requires a per-axis argument of a volumetric layer to name exactly {@code axes} volume axes,
+	 * each with a value of at least {@code minimum}.
+	 *
+	 * @param name    the argument name, for the error message
+	 * @param values  the per-axis values
+	 * @param axes    the number of volume axes
+	 * @param minimum the smallest value allowed
+	 * @throws IllegalArgumentException if there is not one value per axis or one is below the minimum
+	 */
+	private void requireAxes(String name, int[] values, int axes, int minimum) {
+		if (values == null || values.length != axes) {
+			throw new IllegalArgumentException(name + " requires one value for each of the " + axes
+					+ " volume axes");
+		}
+
+		for (int v : values) {
+			if (v < minimum) {
+				throw new IllegalArgumentException(name + " requires values of at least " + minimum
+						+ ", not " + v);
+			}
+		}
 	}
 
 	/**

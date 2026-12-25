@@ -290,7 +290,7 @@ public class LoopedWeightedSumComputation extends AggregatedProducerComputation 
 	 * which asks this computation for its compiled output variable while it is embedded in the
 	 * delta. Differentiating the unrolled expression instead (through a
 	 * {@code TraversableDeltaComputation}) drops the boundary mask of a non-trivial input operand,
-	 * such as the zero-padded upsampled input of a transposed convolution, so the gradient reads
+	 * such as the zero-padded input of a transposed convolution, so the gradient reads
 	 * values the forward pass treats as zero. Reading the other operand directly avoids all three:
 	 * the forward construction — the native loop of {@link #getScope} and {@link #getExpression} —
 	 * is untouched.</p>

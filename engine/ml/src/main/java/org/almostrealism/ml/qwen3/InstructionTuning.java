@@ -27,6 +27,7 @@ import org.almostrealism.collect.computations.CollectionContainer;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.ml.ModelBundle;
+import org.almostrealism.ml.NextTokenDataset;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.optimize.AdamOptimizer;
 import org.almostrealism.optimize.MaskedTokenCrossEntropy;
@@ -122,12 +123,6 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/** The operation that adds the scores of the current example to {@link #totals}. */
 	private Runnable scoring;
 
-	/**
-	 * Every token id of the vocabulary, in order, computed on the device, from which an example's
-	 * targets copy their tokens by offset so that no token value is written from the host.
-	 */
-	private final PackedCollection tokenIds;
-
 	/** The prompt length, the length and the verdict token of the example being cached. */
 	private final PackedCollection lengths;
 
@@ -142,9 +137,6 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/** The operation that computes {@link #labelTargets} and {@link #labelVerdicts}, or null until first needed. */
 	private Runnable labelling;
-
-	/** Whether {@link #tokenIds} has been computed. */
-	private boolean tokenIdsReady;
 
 	/**
 	 * Prepares the tuning of a captioner's decoder.
@@ -176,7 +168,6 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		this.verdict = container(shape(seqLen).traverseEach());
 		this.target = container(shape(seqLen, MaskedTokenCrossEntropy.TARGET_WIDTH).traverseEach());
 		this.totals = new PackedCollection(2);
-		this.tokenIds = new PackedCollection(shape(config.vocabSize));
 		this.lengths = new PackedCollection(3);
 		this.nextTokens = new PackedCollection(shape(seqLen));
 		this.labelTargets = new PackedCollection(shape(seqLen, MaskedTokenCrossEntropy.TARGET_WIDTH));
@@ -269,10 +260,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 					+ " positions, more than the " + seqLen + " the tuning was prepared for");
 		}
 
-		nextTokens.clear();
-		// Each next token is copied on the device from its offset in tokenIds, one copy per position.
-		for (int r = 0; r + 1 < tokens.length; r++) {
-			nextTokens.setFrom(r, tokenIds(), tokens[r + 1], 1);
+		try (NextTokenDataset window = captioner.window(tokens, seqLen)) {
+			nextTokens.setFrom(0, window.iterator().next().getExpectedOutput());
 		}
 
 		double prompt = promptLength;
@@ -445,21 +434,6 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Returns {@link #tokenIds}, computing it on the device the first time.
-	 *
-	 * @return every token id of the vocabulary, in order
-	 */
-	private PackedCollection tokenIds() {
-		if (!tokenIdsReady) {
-			int vocabSize = tokenIds.getShape().getTotalSize();
-			Process.optimized(a("Token Ids", cp(tokenIds), integers(0, vocabSize))).get().run();
-			tokenIdsReady = true;
-		}
-
-		return tokenIds;
-	}
-
-	/**
 	 * Returns the operation that labels the example being cached, compiling it on first use. From
 	 * {@link #nextTokens} and the three {@link #lengths} it computes on the device the
 	 * {@link MaskedTokenCrossEntropy} targets, each position's next token with a mask that counts
@@ -523,7 +497,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 				() -> Destroyable.destroy(upperCompiled),
 				() -> Destroyable.destroy(scoring),
 				() -> Destroyable.destroy(labelling),
-				() -> Destroyable.destroy(List.of(totals, tokenIds, lengths, nextTokens, labelTargets, labelVerdicts)),
+				() -> Destroyable.destroy(List.of(totals, lengths, nextTokens, labelTargets, labelVerdicts)),
 				upper::destroyAdapters));
 	}
 }

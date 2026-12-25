@@ -19,6 +19,7 @@ package io.almostrealism.expression;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.kernel.KernelStructureContext;
+import io.almostrealism.sequence.IndexValues;
 
 import java.util.List;
 import java.util.Optional;
@@ -49,6 +50,17 @@ public class Mask<T extends Number> extends Conditional<T> {
 
 	public Expression<Boolean> getMask() { return (Expression<Boolean>) getChildren().get(0); }
 	public Expression<T> getMaskedValue() { return (Expression<T>) getChildren().get(1); }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A mask is zero when its condition is known not to hold, or its masked value is known
+	 * to be zero, even when the other is not known.</p>
+	 */
+	@Override
+	public boolean isKnownZero(IndexValues values) {
+		return getMask().isKnownZero(values) || getMaskedValue().isKnownZero(values);
+	}
 
 	/**
 	 * Returns an expression gated by this mask's guard, with the given value in place

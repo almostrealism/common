@@ -75,6 +75,38 @@ public class NextTokenDatasetTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link NextTokenDataset#withTokenTargets()} yields the same windows with each position's next
+	 * token id as the target, also through {@link NextTokenDataset#batch(int)} and
+	 * {@link NextTokenDataset#split(double)}.
+	 */
+	@Test(timeout = 60000)
+	public void tokenTargetsHoldTheNextIds() {
+		int seqLen = 4;
+		try (NextTokenDataset data = new NextTokenDataset(positions(40), VOCAB, seqLen, 3, 0);
+			 NextTokenDataset ids = data.withTokenTargets();
+			 NextTokenDataset batched = ids.batch(2);
+			 NextTokenDataset part = (NextTokenDataset) ids.split(0.5).get(1)) {
+			Assert.assertEquals(data.getWindowCount(), ids.getWindowCount());
+
+			for (NextTokenDataset dataset : List.of(ids, batched, part)) {
+				int w = 0;
+				for (ValueTarget<PackedCollection> sample : dataset) {
+					int positions = dataset.getBatchSize() * seqLen;
+					Assert.assertEquals(shape(positions), sample.getExpectedOutput().getShape());
+
+					for (int t = 0; t < positions; t++) {
+						int token = dataset.getWindowStart(w + t / seqLen) + t % seqLen;
+						Assert.assertEquals(token, (int) sample.getInput().toDouble(t));
+						Assert.assertEquals(token + 1, (int) sample.getExpectedOutput().toDouble(t));
+					}
+					w += dataset.getBatchSize();
+				}
+				Assert.assertEquals(dataset.getWindowCount(), w);
+			}
+		}
+	}
+
+	/**
 	 * After {@link NextTokenDataset#split}, every input and target token of a training window
 	 * comes from the training region and every one of a held-out window from the held-out
 	 * region, so no window crosses the seam.

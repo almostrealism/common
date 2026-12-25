@@ -135,6 +135,27 @@ public interface ExpressionProperties<T> {
 	public default boolean isValue(IndexValues values) { return false; }
 
 	/**
+	 * Computes the numeric value of this expression at the given index values, which must
+	 * {@link #isValue(IndexValues) determine it}.
+	 *
+	 * @param values the index values
+	 * @return the value
+	 */
+	Number value(IndexValues values);
+
+	/**
+	 * Returns whether the given index values are enough to know that this expression is zero.
+	 * An expression can be zero without its value being {@link #isValue(IndexValues) determined}:
+	 * a {@link Mask} is zero wherever its condition does not hold, whatever it masks.
+	 *
+	 * @param values the index values
+	 * @return {@code true} if this expression is known to be zero
+	 */
+	public default boolean isKnownZero(IndexValues values) {
+		return isValue(values) && value(values).doubleValue() == 0.0;
+	}
+
+	/**
 	 * Returns the type of a local variable that this expression can be hoisted into
 	 * without changing the arithmetic of the code that refers to the variable.
 	 *

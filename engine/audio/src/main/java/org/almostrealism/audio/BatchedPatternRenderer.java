@@ -28,7 +28,6 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.StagedCollectionEvaluable;
-import org.almostrealism.collect.computations.AggregatedProducerComputation;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.time.TemporalFeatures;
 
@@ -1391,25 +1390,14 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	}
 
 	/**
-	 * Sums the note axis of a permuted {@code [width, n]} producer without the
-	 * aggregation gather-collapse probe. Batched pattern windows sum genuinely
-	 * overlapping per-note rows — more than one note can contribute to any output
-	 * frame — so the {@code uniqueNonZeroOffset} analysis triggered by
-	 * {@link AggregatedProducerComputation#withReplaceLoop(boolean) replaceLoop}
-	 * can never identify a unique contributor here. On these deep fused chains
-	 * that always-failing analysis dominated first-compile wall time (14-29&nbsp;s
-	 * per kernel shape), so it is disabled before compilation.
+	 * Sums the note axis of a permuted {@code [width, n]} producer.
 	 *
 	 * @param permuted the {@code [width, n]} producer whose second axis is summed
 	 * @param width    the output width in frames
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [width]}
 	 */
 	private CollectionProducer sumNoteAxis(CollectionProducer permuted, int width) {
-		CollectionProducer summed = permuted.traverse(1).sum();
-		if (summed instanceof AggregatedProducerComputation aggregation) {
-			summed = aggregation.withReplaceLoop(false);
-		}
-		return summed.reshape(shape(width));
+		return permuted.traverse(1).sum().reshape(shape(width));
 	}
 
 	/**

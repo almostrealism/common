@@ -26,6 +26,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Map;
+import java.util.TreeMap;
+
 /**
  * Verifies the guard of the gather analysis in
  * {@link TraversableExpression#uniqueNonZeroOffset}: a traversable expression whose
@@ -35,6 +38,15 @@ import org.junit.Test;
  * symbolic value is analysed entry by entry.
  */
 public class TraversableExpressionGatherTest extends TestSuiteBase implements ExpressionFeatures {
+
+	/** Number of rows of the overlapping sums: the frames of a long output window. */
+	private static final int ROWS = 8192;
+
+	/** Number of columns of the overlapping sums: the items summed into every frame. */
+	private static final int COLUMNS = 512;
+
+	/** The most time the fastest analysis of an overlapping sum may take, in milliseconds. */
+	private static final double LIMIT_MILLIS = 15.0;
 
 	/** Row (global) index of the analysed gather. */
 	private final DefaultIndex global = new DefaultIndex("gatherGlobal", 3);
@@ -72,6 +84,67 @@ public class TraversableExpressionGatherTest extends TestSuiteBase implements Ex
 		TraversableExpression<Double> reference = index -> new InstanceReference<>(variable);
 
 		Assert.assertNull(reference.uniqueNonZeroOffset(global, local, target()));
+	}
+
+	/**
+	 * A sum over many columns that overlap has no single contributor, and the analysis says so
+	 * from a few rows rather than from every entry of the matrix, whether the overlap is known
+	 * from the indices alone, from indices gating data, or not known at all. Read in full, the
+	 * matrix takes about 250 ms where the overlap is known and 28 ms where it is not.
+	 */
+	@Test(timeout = 120000)
+	public void overlappingColumnsDeclineFromAFewRows() {
+		DefaultIndex row = new DefaultIndex("overlapRow", ROWS);
+		DefaultIndex column = new DefaultIndex("overlapColumn", COLUMNS);
+		Expression<?> target = row.multiply(COLUMNS).add(column);
+		Variable<Double, ?> data = new Variable<>("overlapData", Double.class);
+
+		// Column c covers the rows from 8 * c on, so all but the first few rows overlap
+		TraversableExpression<Double> placed = index -> conditional(
+				index.divide(COLUMNS).greaterThanOrEqual(index.imod(COLUMNS).multiply(8)), e(1.0), e(0.0));
+		TraversableExpression<Double> gated = index -> conditional(
+				index.divide(COLUMNS).greaterThanOrEqual(index.imod(COLUMNS).multiply(8)),
+				new InstanceReference<>(data), e(0.0));
+		TraversableExpression<Double> unknown = index ->
+				(Expression) index.toDouble().multiply(new InstanceReference<>(data));
+
+		for (Map.Entry<String, TraversableExpression<Double>> pattern : new TreeMap<>(
+				Map.of("placed", placed, "gated", gated, "unknown", unknown)).entrySet()) {
+			double fastest = Double.MAX_VALUE;
+			for (int pass = 0; pass < 5; pass++) {
+				long start = System.nanoTime();
+				Assert.assertNull(pattern.getKey(), pattern.getValue().uniqueNonZeroOffset(row, column, target));
+				fastest = Math.min(fastest, (System.nanoTime() - start) / 1e6);
+			}
+
+			log("pattern=" + pattern.getKey() + " analysisMillis=" + fastest);
+			Assert.assertTrue(pattern.getKey() + " took " + fastest + " ms", fastest < LIMIT_MILLIS);
+		}
+	}
+
+	/**
+	 * Overlap found in a few rows is only a shortcut: a value whose rows each have one non-zero
+	 * entry is still collapsed when data is masked, and one that overlaps only in a row that is
+	 * not among those read is still declined by the full analysis.
+	 */
+	@Test(timeout = 30000)
+	public void overlapOutsideTheRowsReadIsStillDeclined() {
+		DefaultIndex row = new DefaultIndex("sparseRow", 8);
+		DefaultIndex column = new DefaultIndex("sparseColumn", 8);
+		Expression<?> target = row.multiply(8).add(column);
+
+		TraversableExpression<Double> diagonal = index ->
+				conditional(index.imod(9).eq(0), e(1.0), e(0.0));
+		TraversableExpression<Double> overlapping = index ->
+				conditional(index.eq(17), e(1.0), conditional(index.imod(9).eq(0), e(1.0), e(0.0)));
+
+		Assert.assertFalse(overlapping.hasOverlappingValues(row, column, target));
+		Assert.assertNull(overlapping.uniqueNonZeroOffset(row, column, target));
+
+		Expression<?> offset = diagonal.uniqueNonZeroOffset(row, column, target);
+		for (int i = 0; i < 8; i++) {
+			Assert.assertEquals(i, offset.withIndex(row, i).simplify().intValue().getAsInt());
+		}
 	}
 
 	/**

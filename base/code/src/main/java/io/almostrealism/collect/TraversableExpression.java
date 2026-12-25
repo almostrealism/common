@@ -22,9 +22,14 @@ import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.kernel.ExpressionMatrix;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
+import io.almostrealism.sequence.IndexChild;
 import io.almostrealism.sequence.IndexSequence;
+import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.io.ConsoleFeatures;
+
+import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 
 /**
  * A functional interface representing an expression that can be traversed by index
@@ -143,6 +148,9 @@ public interface TraversableExpression<T> extends IndexSet, Algebraic, Expressio
 	 * <p>The analysis proceeds as follows:
 	 * <ol>
 	 *   <li>If the local index has a limit of 1, returns 0 (trivially unique)</li>
+	 *   <li>Returns null if reading a few rows already finds one with several non-zero values
+	 *       ({@link #hasOverlappingValues}), as a sum of overlapping
+	 *       contributions has</li>
 	 *   <li>Creates an {@link ExpressionMatrix} mapping global/local indices to target indices</li>
 	 *   <li>Checks if columns follow a recognizable sequence pattern</li>
 	 *   <li>Returns null if the value has no symbolic form ({@link #getValueAt(Expression)}
@@ -168,6 +176,10 @@ public interface TraversableExpression<T> extends IndexSet, Algebraic, Expressio
 		// normal compilation path for pathological targets; legitimate gather targets are shallow.
 		if (targetIndex.treeDepth() > ScopeSettings.maxGatherAnalysisDepth ||
 				targetIndex.countNodes() > ScopeSettings.maxGatherAnalysisNodes) {
+			return null;
+		}
+
+		if (hasOverlappingValues(globalIndex, localIndex, targetIndex)) {
 			return null;
 		}
 
@@ -205,6 +217,47 @@ public interface TraversableExpression<T> extends IndexSet, Algebraic, Expressio
 		}
 
 		return values.uniqueNonZeroOffset(globalIndex);
+	}
+
+	/**
+	 * Returns whether this expression is found to be non-zero for more than one local index at the
+	 * first, middle or last global index, which is enough to know that
+	 * {@link #uniqueNonZeroOffset(Index, Index, Expression)} has no answer. Each of those global
+	 * indices is read only up to its second non-zero value, so a sum of overlapping contributions
+	 * is recognised without building an {@link ExpressionMatrix}.
+	 *
+	 * <p>A value that is not {@link Expression#isKnownZero(IndexValues) known to be zero} counts
+	 * as non-zero, as it does for the matrix, which cannot be built from values the two indices do
+	 * not determine. {@code false} proves nothing: the global indices that were not read may still
+	 * overlap, and a target that does not differ between the first two local indices is not
+	 * examined, because the local index is then possibly irrelevant to it.</p>
+	 *
+	 * @param globalIndex the global index representing the outer iteration
+	 * @param localIndex the local index representing the inner iteration
+	 * @param targetIndex the target index expression to analyze
+	 * @return whether some global index is known to have more than one non-zero value
+	 */
+	default boolean hasOverlappingValues(Index globalIndex, Index localIndex, Expression<?> targetIndex) {
+		IndexChild child = Index.child(globalIndex, localIndex, (long) Integer.MAX_VALUE);
+		if (child == null || child.getLimit().isEmpty()) return false;
+
+		int cols = Math.toIntExact(localIndex.getLimit().getAsLong());
+		int rows = Math.toIntExact(globalIndex.getLimit().getAsLong());
+		IntFunction<IndexValues> entry = position -> new IndexValues()
+				.put(globalIndex, position / cols).put(localIndex, position % cols).put(child, position);
+		if (cols < 2 || !targetIndex.isValue(entry.apply(0)) ||
+				targetIndex.value(entry.apply(0)).equals(targetIndex.value(entry.apply(1)))) {
+			return false;
+		}
+
+		Expression<T> value = getValueAt(targetIndex);
+		if (value == null || value.isVariableReference()) return false;
+
+		// TODO(review): bound this for deep shared values, which are evaluated per path without memoization
+		return IntStream.of(0, rows / 2, rows - 1).distinct().anyMatch(i ->
+				IntStream.range(i * cols, (i + 1) * cols)
+						.filter(position -> !value.isKnownZero(entry.apply(position)))
+						.limit(2).count() > 1);
 	}
 
 	/**
