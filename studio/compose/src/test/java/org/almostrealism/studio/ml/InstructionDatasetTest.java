@@ -16,6 +16,9 @@
 
 package org.almostrealism.studio.ml;
 
+import org.almostrealism.ml.ModelBundle;
+import org.almostrealism.ml.qwen3.InstructionEvaluation;
+import org.almostrealism.ml.qwen3.InstructionTuning;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -148,6 +151,50 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	public void mainRejectsMalformedOptions() throws IOException {
 		assertMainRejects("Option --rank has no value", "dataset", "checkpoint", "adapter.pb", "--rank");
 		assertMainRejects("Unknown option --batch", "dataset", "checkpoint", "adapter.pb", "--batch", "3");
+	}
+
+	/**
+	 * The settings read from the command line keep the defaults of options not given, take the
+	 * scale numerator as twice the rank unless it is given, and record themselves under the keys
+	 * an adapter bundle uses.
+	 */
+	@Test(timeout = 60000)
+	public void settingsParseTheCommandLine() {
+		String[] none = {"dataset", "checkpoint", "adapter.pb"};
+		Assert.assertEquals(InstructionTuningSettings.DEFAULT, InstructionTuningSettings.parse(none, 3));
+		Assert.assertEquals(2.0 * InstructionTuningSettings.DEFAULT.rank(), InstructionTuningSettings.DEFAULT.alpha(), 0);
+
+		InstructionTuningSettings rank4 = InstructionTuningSettings.parse(
+				new String[] {"dataset", "checkpoint", "adapter.pb", "--rank", "4", "--epochs", "2"}, 3);
+		Assert.assertEquals(4, rank4.rank());
+		Assert.assertEquals(8.0, rank4.alpha(), 0);
+		Assert.assertEquals(2, rank4.epochs());
+		Assert.assertEquals(3.0, InstructionTuningSettings.parse(
+				new String[] {"dataset", "checkpoint", "adapter.pb", "--alpha", "3"}, 3).alpha(), 0);
+
+		Map<String, String> configuration = rank4.configuration();
+		Assert.assertEquals("4", configuration.get(ModelBundle.RANK));
+		Assert.assertEquals("8.0", configuration.get(ModelBundle.ALPHA));
+		Assert.assertEquals(String.valueOf(rank4.layers()), configuration.get(InstructionTuning.ADAPTED_LAYERS));
+		Assert.assertEquals(String.valueOf(rank4.seqLen()), configuration.get(InstructionTuning.SEQ_LEN));
+		Assert.assertEquals("2", configuration.get(InstructionTuningSettings.EPOCHS));
+	}
+
+	/**
+	 * Held-out figures read back from their metrics are the figures written, and the metrics of a
+	 * tuning hold the figures before and after it and the last training loss.
+	 */
+	@Test(timeout = 60000)
+	public void evaluationMetricsReadBack() {
+		InstructionEvaluation before = new InstructionEvaluation(5, 0.4, 0.6, 2.5);
+		InstructionEvaluation after = new InstructionEvaluation(5, 0.8, 0.6, 1.25);
+		Assert.assertEquals(before, InstructionEvaluation.fromMetrics(before.toMetrics("x_"), "x_"));
+
+		Map<String, Double> metrics = InstructionEvaluation.comparison(before, after, 0.75);
+		Assert.assertEquals(before, InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.BEFORE_PREFIX));
+		Assert.assertEquals(after, InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.AFTER_PREFIX));
+		Assert.assertEquals(0.75, metrics.get(InstructionEvaluation.FINAL_TRAIN_LOSS), 0);
+		Assert.assertEquals(11, metrics.size());
 	}
 
 	/**

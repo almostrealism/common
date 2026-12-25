@@ -21,7 +21,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.ml.qwen3.InstructionCache;
 import org.almostrealism.ml.qwen3.InstructionEvaluation;
 import org.almostrealism.ml.qwen3.InstructionExample;
@@ -88,7 +87,9 @@ import java.util.Set;
  *   --seconds S      hear at most the first S seconds of each clip (default: 30)
  *   --seq-len T      positions every example is padded to (default: 512)
  * </pre>
- * <p>The adapters are on the attention projections of the top layers. The lower layers run once
+ * <p>The options and their defaults are those of {@link InstructionTuningSettings}, which also
+ * loads the captioner and makes the tuning, for this command line and any other program that tunes
+ * on such a folder. The adapters are on the attention projections of the top layers. The lower layers run once
  * per example and their output is cached; only the top layers run during training. The held-out
  * examples are evaluated before and after training, and the bundle records both, the final
  * training loss, the checkpoint's hash, the layers, the rank and the dataset's and template's
@@ -106,6 +107,15 @@ public class InstructionDataset implements ConsoleFeatures {
 	/** The name of the manifest in the folder. */
 	public static final String MANIFEST = "manifest.json";
 
+	/** The provenance key of the format and its version. */
+	public static final String DATASET_FORMAT = "dataset_format";
+
+	/** The manifest member, and provenance key, of the version of the examples. */
+	public static final String DATASET_VERSION = "dataset_version";
+
+	/** The manifest member, and provenance key, of the version of the question template. */
+	public static final String TEMPLATE_VERSION = "template_version";
+
 	/** The split of the examples trained on. */
 	public static final String TRAIN = "train";
 
@@ -114,7 +124,7 @@ public class InstructionDataset implements ConsoleFeatures {
 
 	/** The members of the manifest. */
 	private static final Set<String> MANIFEST_MEMBERS =
-			Set.of("format", "format_version", "dataset_version", "template_version", "examples");
+			Set.of("format", "format_version", DATASET_VERSION, TEMPLATE_VERSION, "examples");
 
 	/** The members of an example. */
 	private static final Set<String> EXAMPLE_MEMBERS = Set.of("id", "audio", "question", "answer", "split");
@@ -171,8 +181,8 @@ public class InstructionDataset implements ConsoleFeatures {
 					+ "; this reader reads version " + FORMAT_VERSION);
 		}
 
-		this.datasetVersion = text(manifest, "dataset_version", MANIFEST);
-		this.templateVersion = text(manifest, "template_version", MANIFEST);
+		this.datasetVersion = text(manifest, DATASET_VERSION, MANIFEST);
+		this.templateVersion = text(manifest, TEMPLATE_VERSION, MANIFEST);
 		String examplesName = text(manifest, "examples", MANIFEST);
 		Path examplesFile = inside(examplesName, MANIFEST + ": examples");
 		if (!Files.isRegularFile(examplesFile)) {
@@ -355,9 +365,9 @@ public class InstructionDataset implements ConsoleFeatures {
 	 */
 	public Map<String, String> provenance() {
 		Map<String, String> provenance = new LinkedHashMap<>();
-		provenance.put("dataset_format", FORMAT + "/" + FORMAT_VERSION);
-		provenance.put("dataset_version", datasetVersion);
-		provenance.put("template_version", templateVersion);
+		provenance.put(DATASET_FORMAT, FORMAT + "/" + FORMAT_VERSION);
+		provenance.put(DATASET_VERSION, datasetVersion);
+		provenance.put(TEMPLATE_VERSION, templateVersion);
 		return provenance;
 	}
 
@@ -409,37 +419,10 @@ public class InstructionDataset implements ConsoleFeatures {
 			return;
 		}
 
-		if ((args.length - 3) % 2 != 0) {
-			throw new IllegalArgumentException("Option " + args[args.length - 1] + " has no value");
-		}
-
-		int layers = 4;
-		int rank = 8;
-		double alpha = -1;
-		int epochs = 3;
-		double learningRate = 1e-4;
-		double seconds = SampleCaptions.DEFAULT_SECONDS;
-		int seqLen = 512;
-		for (int i = 3; i + 1 < args.length; i += 2) {
-			switch (args[i]) {
-				case "--layers" -> layers = Integer.parseInt(args[i + 1]);
-				case "--rank" -> rank = Integer.parseInt(args[i + 1]);
-				case "--alpha" -> alpha = Double.parseDouble(args[i + 1]);
-				case "--epochs" -> epochs = Integer.parseInt(args[i + 1]);
-				case "--lr" -> learningRate = Double.parseDouble(args[i + 1]);
-				case "--seconds" -> seconds = Double.parseDouble(args[i + 1]);
-				case "--seq-len" -> seqLen = Integer.parseInt(args[i + 1]);
-				default -> throw new IllegalArgumentException("Unknown option " + args[i]);
-			}
-		}
-
+		InstructionTuningSettings settings = InstructionTuningSettings.parse(args, 3);
 		InstructionDataset dataset = new InstructionDataset(Path.of(args[0]));
-		AdapterConfig adapters = new AdapterConfig().rank(rank).alpha(alpha > 0 ? alpha : 2.0 * rank)
-				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV, AdapterConfig.TargetLayer.SELF_ATTENTION_OUT);
-		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(args[1],
-				seconds * SampleQuestion.MAX_SAMPLES, SampleCaptions.DEFAULT_TOKENS)) {
-			dataset.tune(new InstructionTuning(captioner, seqLen, layers, adapters, learningRate),
-					epochs, Path.of(args[2]));
+		try (Qwen3OmniCaptioner captioner = settings.loadCaptioner(args[1])) {
+			dataset.tune(settings.tuning(captioner), settings.epochs(), Path.of(args[2]));
 		}
 
 		System.exit(0);
@@ -471,10 +454,8 @@ public class InstructionDataset implements ConsoleFeatures {
 			log("After " + epochs + " epochs, held out: " + after + ", training losses: "
 					+ result.getTrainLossHistory());
 
-			Map<String, Double> metrics = new LinkedHashMap<>(before.toMetrics("held_out_before_"));
-			metrics.putAll(after.toMetrics("held_out_"));
-			metrics.put("final_train_loss", result.getFinalTrainLoss());
-			tuning.save(output, provenance(), metrics);
+			tuning.save(output, provenance(),
+					InstructionEvaluation.comparison(before, after, result.getFinalTrainLoss()));
 			log("Saved the adapters to " + output);
 		} finally {
 			if (training != null) training.destroy();

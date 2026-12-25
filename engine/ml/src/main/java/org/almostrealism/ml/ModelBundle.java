@@ -72,6 +72,12 @@ public class ModelBundle implements Destroyable {
 	/** Model type identifier for a model with LoRA weights merged into the base. */
 	public static final String TYPE_MERGED = "merged";
 
+	/** Configuration key of an adapter bundle's rank. */
+	public static final String RANK = "rank";
+
+	/** Configuration key of an adapter bundle's scale numerator. */
+	public static final String ALPHA = "alpha";
+
 	/** The weight tensors stored in this bundle. */
 	private final StateDictionary weights;
 
@@ -344,8 +350,8 @@ public class ModelBundle implements Destroyable {
 		return new Builder(new StateDictionary(weights), TYPE_LORA_ADAPTER)
 				.baseModelId(baseModelId)
 				.adapterConfig(adapterConfig)
-				.config("rank", String.valueOf(adapterConfig.getRank()))
-				.config("alpha", String.valueOf(adapterConfig.getAlpha()))
+				.config(RANK, String.valueOf(adapterConfig.getRank()))
+				.config(ALPHA, String.valueOf(adapterConfig.getAlpha()))
 				.config("lora_count", String.valueOf(weights.size() / 2));
 	}
 
