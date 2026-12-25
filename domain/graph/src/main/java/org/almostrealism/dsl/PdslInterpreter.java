@@ -19,7 +19,6 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -45,7 +44,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 
@@ -382,28 +380,6 @@ public class PdslInterpreter {
 			programScope.exit();
 		}
 		programScope.applyRequirements(block);
-	}
-
-	/**
-	 * Builds the parts of a composition and places them in it. Until they are placed, no block
-	 * owns the parts, so if building or placing one fails, every part built so far is destroyed
-	 * before the failure propagates.
-	 *
-	 * @param count     the number of parts
-	 * @param part      builds the part at an index
-	 * @param placement places all the parts, in order
-	 */
-	private static void placeParts(int count, IntFunction<Block> part, Consumer<List<Block>> placement) {
-		List<Block> parts = new ArrayList<>();
-		try {
-			for (int i = 0; i < count; i++) {
-				parts.add(part.apply(i));
-			}
-			placement.accept(parts);
-		} catch (RuntimeException | Error e) {
-			parts.forEach(built -> Try.runAfterFailure(e, built::destroy));
-			throw e;
-		}
 	}
 
 	/**
@@ -918,7 +894,7 @@ public class PdslInterpreter {
 					body.add(routing.gate(body.getOutputShape(), slot));
 				});
 		Destroyable.initialize(routing, stage ->
-				placeParts(stage.getSlots(), slotBody, slots -> {
+				Destroyable.<Block>initialize(stage.getSlots(), slotBody, slots -> {
 					block.add(stage);
 					block.accum(slots);
 				}));
@@ -998,7 +974,7 @@ public class PdslInterpreter {
 								  SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy shape = block.getOutputShape();
 		List<PdslNode.Expression> factors = List.of(prodStmt.getLeft(), prodStmt.getRight());
-		placeParts(factors.size(), i -> expressionToBlock(factors.get(i), shape, env),
+		Destroyable.<Block>initialize(factors.size(), i -> expressionToBlock(factors.get(i), shape, env),
 				parts -> block.product(parts.get(0), parts.get(1)));
 	}
 
@@ -1013,7 +989,7 @@ public class PdslInterpreter {
 		if (branches.isEmpty()) {
 			throw new PdslParseException("accum_blocks requires at least one branch body");
 		}
-		placeParts(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
+		Destroyable.<Block>initialize(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
 				parts -> block.accum(parts));
 	}
 
@@ -1025,7 +1001,7 @@ public class PdslInterpreter {
 										SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy inputShape = block.getOutputShape();
 		List<PdslNode.Expression> branches = concatStmt.getBlocks();
-		placeParts(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
+		Destroyable.<Block>initialize(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
 				parts -> block.concat(parts));
 	}
 
@@ -1366,7 +1342,7 @@ public class PdslInterpreter {
 		}
 
 		TraversalPolicy singleChannelShape = new TraversalPolicy(1, signalSize);
-		placeParts(channels, i -> Destroyable.initialize(new SequentialBlock(singleChannelShape), channelBlock -> {
+		Destroyable.<Block>initialize(channels, i -> Destroyable.initialize(new SequentialBlock(singleChannelShape), channelBlock -> {
 			PdslEnvironment channelEnv = new PdslEnvironment(env);
 			channelEnv.set("channel", i);
 			interpretBody(stmt.getBody(), channelBlock, channelEnv);

@@ -18,8 +18,10 @@ package io.almostrealism.lifecycle;
 
 import io.almostrealism.error.Try;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * A lifecycle interface for objects that require explicit cleanup of resources.
@@ -238,11 +240,34 @@ public interface Destroyable extends AutoCloseable {
 	 * @return {@code target}, complete
 	 */
 	static <T extends Destroyable> T initialize(T target, Consumer<? super T> initialization) {
+		initialize(1, index -> target, parts -> initialization.accept(target));
+		return target;
+	}
+
+	/**
+	 * Creates {@code count} parts and hands them, in order, to {@code placement}, which gives
+	 * them their owner. Until placement completes nobody holds the parts, so if creating one or
+	 * placing them fails, every part created so far is destroyed before the failure propagates;
+	 * a failure to destroy one is attached as suppressed, as by
+	 * {@link Try#runAfterFailure(Throwable, Runnable...)}.
+	 *
+	 * @param count     the number of parts
+	 * @param part      creates the part at an index
+	 * @param placement places all the parts, in order
+	 * @param <T>       the type of the parts
+	 */
+	static <T extends Destroyable> void initialize(int count, IntFunction<? extends T> part,
+												   Consumer<? super List<T>> placement) {
+		List<T> parts = new ArrayList<>();
+
 		try {
-			initialization.accept(target);
-			return target;
+			for (int i = 0; i < count; i++) {
+				parts.add(part.apply(i));
+			}
+
+			placement.accept(parts);
 		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, target::destroy);
+			parts.forEach(created -> Try.runAfterFailure(e, created::destroy));
 			throw e;
 		}
 	}

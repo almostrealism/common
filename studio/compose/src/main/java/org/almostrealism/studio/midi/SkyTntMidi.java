@@ -198,6 +198,13 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	@Owned
 	private AutoregressiveModel.TokenLoader<StepLimits> logitsFilter;
 
+	/**
+	 * Writes {@link #permittedTokens} for the filters of a generation, given as the values
+	 * {@link EventGenerator#filterValues()} lists (see {@link #permitted(Producer)}).
+	 */
+	@Owned
+	private AutoregressiveModel.TokenLoader<int[]> tokenFilter;
+
 	/** The input of {@link #netCompiledModel}, shape {@code [1, hiddenSize]}. */
 	@Owned(order = 2)
 	private PackedCollection netInput;
@@ -352,6 +359,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 				id -> rows(shape(1, config.hiddenSize), cp(tokenTable), id));
 		this.logitsFilter = AutoregressiveModel.tokenLoader(permittedLogits, 3,
 				(limits, values) -> values.fill(limits.first, limits.last, limits.kept), this::suppress);
+		this.tokenFilter = AutoregressiveModel.tokenLoader(permittedTokens, 1 + SkyTntTokenizerV2.TRACK_RANGE,
+				(filters, values) -> values.fill(filters), this::permitted);
 
 		log("SkyTntMidi model loaded successfully");
 	}
@@ -530,23 +539,31 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			this.topK = topK;
 			this.allowedTrackTokens = allowedTrackTokens;
 			this.disablePatchChange = disablePatchChange;
-			permitTokens();
+			tokenFilter.accept(filterValues());
 		}
 
-		/** Sets {@link #permittedTokens} to the vocabulary less the tokens the filters exclude. */
-		private void permitTokens() {
-			permittedTokens.fill(1.0);
+		/**
+		 * Lists the filters of this generation as the values {@link SkyTntMidi#permitted(Producer)} reads:
+		 * one when {@code patch_change} events are permitted and zero when they are not, then the
+		 * permitted track tokens, every track token when there is no track filter, followed by
+		 * {@code -1}, which is no token, in the slots the permitted tracks leave.
+		 *
+		 * @return the filter values, {@code 1 + TRACK_RANGE} of them
+		 */
+		private int[] filterValues() {
+			int[] values = new int[1 + SkyTntTokenizerV2.TRACK_RANGE];
+			Arrays.fill(values, -1);
+			values[0] = disablePatchChange ? 0 : 1;
 
-			if (disablePatchChange) {
-				permittedTokens.range(shape(1), SkyTntTokenizerV2.EVENT_PATCH_CHANGE).clear();
-			}
-
-			if (allowedTrackTokens != null) {
-				permittedTokens.range(shape(SkyTntTokenizerV2.TRACK_RANGE), SkyTntTokenizerV2.TRACK_OFFSET).clear();
-				try (PackedCollection permitted = pack(1.0)) {
-					allowedTrackTokens.forEach(token -> permittedTokens.setFrom(token, permitted));
+			int slot = 1;
+			for (int track = 0; track < SkyTntTokenizerV2.TRACK_RANGE; track++) {
+				int token = SkyTntTokenizerV2.TRACK_OFFSET + track;
+				if (allowedTrackTokens == null || allowedTrackTokens.contains(token)) {
+					values[slot++] = token;
 				}
 			}
+
+			return values;
 		}
 
 		@Override
@@ -921,6 +938,34 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 				.and(cp(permittedTokens));
 		CollectionProducer candidates = greaterThan(candidate, c(0.0), logits, c(-1e9));
 		return lessThan(ranks(candidates), c(limits, 2), candidates, c(-1e9));
+	}
+
+	/**
+	 * One flag per vocabulary entry, zero for the tokens the filters of a generation exclude from
+	 * every event: the {@code patch_change} event type when it is disabled, and every track token
+	 * the filters do not list. A token is listed when it equals one of the listed track tokens,
+	 * which the comparisons of a {@code [vocabSize, TRACK_RANGE]} grid decide on the device.
+	 *
+	 * @param filters the values {@link EventGenerator#filterValues()} lists: whether
+	 *                {@code patch_change} is permitted, then the permitted track tokens
+	 * @return the flags, shape {@code [vocabSize]}
+	 */
+	private CollectionProducer permitted(Producer<PackedCollection> filters) {
+		int vocabulary = config.vocabSize;
+		int tracks = SkyTntTokenizerV2.TRACK_RANGE;
+		TraversalPolicy grid = shape(1, vocabulary, tracks);
+
+		CollectionProducer ids = integers(0, vocabulary);
+		CollectionProducer listedTracks = c(filters).subset(shape(tracks), 1).reshape(shape(1, tracks));
+		CollectionProducer other = repeat(vocabulary, listedTracks.traverse(1)).reshape(grid);
+		CollectionProducer own = repeat(tracks, ids.reshape(shape(1, vocabulary, 1)).traverse(2)).reshape(grid);
+		CollectionProducer listed = equals(own, other, c(1.0), c(0.0))
+				.traverse(2).sum().reshape(shape(vocabulary));
+
+		CollectionProducer track = greaterThanOrEqual(ids, c(SkyTntTokenizerV2.TRACK_OFFSET))
+				.and(lessThanOrEqual(ids, c(SkyTntTokenizerV2.TRACK_OFFSET + tracks - 1)));
+		CollectionProducer trackPermitted = greaterThan(track, c(0.0), listed, c(1.0));
+		return equals(ids, c(SkyTntTokenizerV2.EVENT_PATCH_CHANGE), c(filters, 0), trackPermitted);
 	}
 
 	// -----------------------------------------------------------------------

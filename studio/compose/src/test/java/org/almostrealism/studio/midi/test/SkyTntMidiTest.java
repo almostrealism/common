@@ -567,6 +567,32 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	}
 
 	/**
+	 * Verifies that {@link SkyTntMidi#generate(int[][], int, double, double, int, int[], boolean)}
+	 * with {@code patch_change} disabled and a track filter generates no {@code patch_change}
+	 * event and only permitted tracks, both filters applied together by the token mask.
+	 */
+	@Test(timeout = 60000)
+	public void generateRespectsDisabledPatchChangeWithTracks() {
+		if (skipLongTests) return;
+
+		SkyTntMidi model = buildSyntheticModel(new Random(51), new Random(53));
+
+		int[][] prompt = bosPrompt(model.getConfig());
+		int[][] output = model.generate(prompt, 6,
+				SkyTntMidi.DEFAULT_TEMPERATURE,
+				SkyTntMidi.DEFAULT_TOP_P,
+				SkyTntMidi.DEFAULT_TOP_K,
+				new int[]{2, 7}, true);
+
+		for (int i = prompt.length; i < output.length; i++) {
+			Assert.assertNotEquals("event " + i + " is a patch_change",
+					SkyTntTokenizerV2.EVENT_PATCH_CHANGE, output[i][0]);
+		}
+
+		assertGeneratedTracksWithin(output, prompt.length, new int[]{2, 7});
+	}
+
+	/**
 	 * Verifies that passing {@code null} as the track filter preserves the
 	 * legacy (no-filter) behaviour, producing the same token sequence as the
 	 * legacy overload when called with identical RNG state.

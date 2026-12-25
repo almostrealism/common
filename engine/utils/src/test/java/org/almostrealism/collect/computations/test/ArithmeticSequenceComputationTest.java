@@ -475,4 +475,25 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 			destination.destroy();
 		}
 	}
+
+	/**
+	 * A destination for a count of sequences holds that many sequences of the sequence's shape,
+	 * and the evaluable refuses a destination whose length differs from one sequence.
+	 */
+	@Test(timeout = 30000)
+	public void createsBatchDestinationsAndRejectsMismatchedOnes() {
+		Evaluable<PackedCollection> sequence = new ArithmeticSequenceComputation(shape(6), true, 3.0, 2.0).get();
+		PackedCollection batch = (PackedCollection) sequence.createDestination(4);
+		PackedCollection shorter = new PackedCollection(5);
+
+		try {
+			Assert.assertTrue(batch.getShape().toString(), shape(4, 6).equalsIgnoreAxis(batch.getShape()));
+			Assert.assertFalse(sequence.acceptsDestination(batch));
+			Assert.assertFalse(sequence.acceptsDestination(shorter));
+			Assert.assertFalse(sequence.acceptsDestination(null));
+		} finally {
+			batch.destroy();
+			shorter.destroy();
+		}
+	}
 }
