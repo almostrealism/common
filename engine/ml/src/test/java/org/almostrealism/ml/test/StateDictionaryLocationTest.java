@@ -220,6 +220,37 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A dictionary loaded from several libraries lists each library it read, but not a file it
+	 * could not read, and has no single file to give a checksum of.
+	 */
+	@Test(timeout = 60000)
+	public void checksumRequiresExactlyOneSourceFile() throws IOException {
+		File dir = library(Precision.FP64);
+		File extra = new File(dir, "extra.pb");
+		extra.deleteOnExit();
+		try (FileOutputStream out = new FileOutputStream(extra)) {
+			Collections.CollectionLibraryData.newBuilder()
+					.addCollections(entry("third", first(), Precision.FP64))
+					.build().writeTo(out);
+		}
+
+		File broken = new File(dir, "broken.pb");
+		broken.deleteOnExit();
+		Files.write(broken.toPath(), new byte[] { (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF });
+
+		StateDictionary weights = new StateDictionary(dir.getAbsolutePath());
+		Assert.assertEquals(List.of("extra.pb", "weights.pb"),
+				weights.getSourceFiles().stream().map(File::getName).sorted().toList());
+		Assert.assertArrayEquals(valuesOf(first()), valuesOf(weights, "third"), 0.0);
+		try {
+			weights.getChecksum();
+			Assert.fail("A dictionary loaded from two files gave a checksum");
+		} catch (IllegalStateException expectedFailure) {
+			Assert.assertTrue(expectedFailure.getMessage(), expectedFailure.getMessage().endsWith(" 2"));
+		}
+	}
+
+	/**
 	 * Creates a dictionary whose loading fails with the given {@link Error}, and whose
 	 * {@link StateDictionary#destroy()} counts its calls, releases the dictionary and then runs
 	 * {@code cleanup}, which may itself throw.
