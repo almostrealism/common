@@ -334,6 +334,10 @@ public class WindowStatsAggregator implements ConsoleFeatures {
      * membership and measurement rules). The query selects rows submitted
      * before the window end whose wait had not ended by the window start: a
      * {@link #REAL_START} after it, or no real start and no completion before it.
+     * A started row with no recorded submission has an unknown wait that ends
+     * at its start, so it overlaps the window exactly when it started after
+     * the window start and no later than the window end, the same
+     * {@code (from, to]} rule a known wait ending at its start obeys.
      *
      * @return the tally, marked unavailable when the table cannot be read
      */
@@ -345,7 +349,7 @@ public class WindowStatsAggregator implements ConsoleFeatures {
             + "(started_at <> submitted_at AND started_at > ?) OR ((started_at IS NULL "
             + "OR started_at = submitted_at) AND (completed_at IS NULL OR completed_at > ?)))" + ws;
         String unknownSql = "SELECT COUNT(*) FROM job_timing WHERE submitted_at IS NULL "
-            + "AND started_at >= ? AND started_at < ?" + ws;
+            + "AND started_at > ? AND started_at <= ?" + ws;
         try (PreparedStatement ps = connection.prepareStatement(sql);
              PreparedStatement unknown = connection.prepareStatement(unknownSql)) {
             ps.setTimestamp(1, Timestamp.from(query.to()));

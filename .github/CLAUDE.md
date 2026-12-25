@@ -18,10 +18,10 @@ Read the one covering the job or workflow you are changing before you edit it.
 | Document | Covers |
 |----------|--------|
 | [docs/ci/test-runs.md](../docs/ci/test-runs.md) | Validate runs and test runs (`run_tests`, `full_matrix`, the `All Checks` and `Test Checks` gates), how a test run is started with a deployment to the `test` environment, concurrency across the two modes, and the test execution limits for agent-submitted jobs |
-| [docs/ci/analysis-jobs.md](../docs/ci/analysis-jobs.md) | `python-evals`, `agent-volume-isolation`, the branch checks (test integrity, the CI file lock, agent-commit-validation), `build`, controller-driven build-runner selection, `maven-cache`, re-run jobs and artifacts, sharing the build, `test-flowtree`, `test`, `test-media`, tests excluded from the pipeline profile, `!cancelled()` in `needs` chains, and the `analysis` job |
+| [docs/ci/analysis-jobs.md](../docs/ci/analysis-jobs.md) | `python-evals`, `agent-volume-isolation`, the branch checks (test integrity, the CI file lock, the pom.xml structure lock, agent-commit-validation), `build`, controller-driven build-runner selection, `maven-cache`, re-run jobs and artifacts, sharing the build, `test-flowtree`, `test`, `test-media`, tests excluded from the pipeline profile, `!cancelled()` in `needs` chains, and the `analysis` job |
 | [docs/ci/remediation-jobs.md](../docs/ci/remediation-jobs.md) | `auto-review`, `auto-resolve-python` and `auto-resolve`: which agent a run submits, failure routing and flaky-test retries |
 | [docs/ci/hardware-lanes.md](../docs/ci/hardware-lanes.md) | The CPU, GPU (macOS Metal), CL (ROCm) and CUDA lanes, `test-cl`/`test-media-cl` and `test-cuda`/`test-media-cuda` |
-| [docs/ci/deployment.md](../docs/ci/deployment.md) | `docker-build`, `deploy-rehearsal` and the `Deploy Controller Stack` workflow |
+| [docs/ci/deployment.md](../docs/ci/deployment.md) | `docker-build`, `deploy-rehearsal` (which, in master's push run, publishes the controller-stack images it tested and records their digests) and the `Deploy Controller Stack` workflow (which deploys exactly those digests, builds nothing, and has a one-command rollback) |
 | [docs/ci/agent-dispatch.md](../docs/ci/agent-dispatch.md) | `Master Agent Dispatch` (the QA rounds and their `qa/` branch prefixes such as `qa/docs-` and `qa/coverage-`, the open-PR limit `MAX_OPEN_PRS`, backlog triage and its evidence-gated close authority, planning jobs) and `Master Failure Dispatch` |
 | [docs/ci/planning-workflows.md](../docs/ci/planning-workflows.md) | The reusable `Goal Decomposition`, `Task Planning`, `Implement Plan`, `Plan Review`, `QA Round` and `Plan Ready` workflows, draft plan pull requests and `PLAN_APPROVERS` |
 | [docs/ci/pr-workflows.md](../docs/ci/pr-workflows.md) | The `pr-target-*.yaml` naming convention, `Cancel Merged PR Runs`, `Register Workstream`, `Conflict Resolution` and `PR Status Labels` |
@@ -207,7 +207,10 @@ The `agent_isolation_changed` flag is likewise path-based and gates
 - Determine which layer it belongs to based on its dependencies.
 - If it introduces a new top-level directory, add a `*_changed` flag to the
   `changes` job and gate the appropriate test job on it.
-- If it depends on the `flowtree` family, add its tests to `test-flowtree`
+- If it lives under `flowtree/`, `test-flowtree` tests it as soon as the root
+  `pom.xml` lists it: the job reads its module list from the reactor
+  (`tools/ci/flowtree-modules.py`), so no CI change is needed. A module elsewhere
+  that depends on the `flowtree` family needs its tests added to `test-flowtree`
   (this job runs on every code change) — do NOT create a separately-gated job.
 - If it depends on `tools`, add its tests to the appropriate tools-using
   job (`code-policy-check` or `test-timeout-check`).

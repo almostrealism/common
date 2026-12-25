@@ -19,18 +19,24 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.Asset;
 import org.almostrealism.persist.assets.AssetGroup;
 import org.almostrealism.persist.assets.AssetGroupInfo;
+import org.almostrealism.persist.assets.BlockQuantizedTensor;
 import org.almostrealism.hardware.mem.FileMapping;
 import org.almostrealism.persist.assets.CollectionDataMemoryProvider;
 import org.almostrealism.persist.assets.CollectionDataReference;
 import org.almostrealism.persist.assets.CollectionDataPayload;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.persist.assets.EncodedMessage;
+import org.almostrealism.persist.assets.GgufFile;
+import org.almostrealism.persist.assets.GgufMetadata;
+import org.almostrealism.persist.assets.GgufPlaneReference;
+import org.almostrealism.persist.assets.GgufTensorInfo;
 import org.almostrealism.persist.assets.SafetensorsReference;
 import org.almostrealism.protobuf.Collections;
 
@@ -51,14 +57,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
- * {@link StateDictionary} provides access to model weights stored in protobuf format.
+ * {@link StateDictionary} provides access to model weights stored in protobuf format, in
+ * safetensors checkpoints, or in a GGUF model file.
  * <p>
  * It reads {@link org.almostrealism.protobuf.Collections.CollectionLibraryData}
  * from binary protobuf files from a directory and uses {@link CollectionEncoder}
  * to decode them into {@link PackedCollection}s.
+ * <p>
+ * A GGUF file's unquantised tensors are held like any other weight. Its block-quantised tensors
+ * are held as {@link BlockQuantizedTensor}s, whose values exist only as the computation
+ * {@link #producer(String)} returns, and its typed metadata (architecture hyperparameters,
+ * tokenizer vocabulary) is available from {@link #getMetadata()}.
  *
  * @author  Michael Murray
  */
@@ -80,6 +93,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public static final String SAFETENSORS_EXTENSION = ".safetensors";
 
+	/**
+	 * File name extension of a GGUF model file. A directory holding one is read as that model:
+	 * the file holds every weight and the model's metadata, and other files are ignored.
+	 */
+	public static final String GGUF_EXTENSION = ".gguf";
+
 	/** Field number of {@code collections} within {@code CollectionLibraryData}. */
 	private static final int LIBRARY_COLLECTIONS_FIELD = 1;
 
@@ -100,6 +119,22 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * the precision argument governs those.
 	 */
 	private Map<String, NumberSystem> sourceEncodings;
+
+	/**
+	 * The weights held in a block-quantised form, by name. Their names are disjoint from those of
+	 * {@link #weights}; their values are read through {@link #producer(String)}.
+	 */
+	private Map<String, BlockQuantizedTensor> quantized;
+
+	/**
+	 * The block-quantised tensors an owning dictionary has had replaced by {@link #put}. They are
+	 * no longer weights of the dictionary, but computations built before the replacement may still
+	 * read them, so they are released with the dictionary in {@link #destroy()}.
+	 */
+	private final List<BlockQuantizedTensor> replacedQuantized = new ArrayList<>();
+
+	/** The metadata of the GGUF file the weights were read from, or {@code null} if none. */
+	private GgufMetadata metadata;
 
 	/**
 	 * Whether this dictionary owns the native memory of its tensors. A dictionary that loads its
@@ -153,7 +188,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), true);
+		this(weights, new HashMap<>(), new HashMap<>(), null, true);
 	}
 
 	/**
@@ -163,12 +198,18 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 *
 	 * @param weights         Map of weight names to PackedCollections
 	 * @param sourceEncodings the integer source encoding of each entry that has one
+	 * @param quantized       the weights held in a block-quantised form
+	 * @param metadata        the metadata of the GGUF file the weights came from, or {@code null}
 	 * @param owning          whether this dictionary owns the tensors' native memory
 	 */
 	private StateDictionary(Map<String, PackedCollection> weights,
-							Map<String, NumberSystem> sourceEncodings, boolean owning) {
+							Map<String, NumberSystem> sourceEncodings,
+							Map<String, BlockQuantizedTensor> quantized,
+							GgufMetadata metadata, boolean owning) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
+		this.quantized = quantized;
+		this.metadata = metadata;
 		this.owning = owning;
 	}
 
@@ -187,6 +228,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	protected void init() throws IOException {
 		this.weights = new HashMap<>();
 		this.sourceEncodings = new HashMap<>();
+		this.quantized = new HashMap<>();
 
 		try {
 			loadWeights();
@@ -197,21 +239,35 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
-	 * Load weights from the {@link org.almostrealism.persist.assets.Asset}s: the safetensors
-	 * files among them if there are any, and otherwise every file as a protobuf library.
+	 * Load weights from the {@link org.almostrealism.persist.assets.Asset}s: the GGUF file among
+	 * them if there is one, otherwise the safetensors files among them if there are any, and
+	 * otherwise every file as a protobuf library.
 	 *
 	 * <p>Each asset's file is resolved once. Resolving an asset verifies its checksum and may
 	 * download it, which is too costly to repeat for each pass over the files.</p>
 	 *
 	 * @throws IOException if a safetensors file cannot be read
-	 * @throws IllegalArgumentException if a safetensors file is malformed, or a tensor is defined
-	 *         by more than one of them
+	 * @throws IllegalArgumentException if a safetensors or GGUF file is malformed, a tensor is
+	 *         defined by more than one safetensors file, or there is more than one GGUF file
 	 */
 	private void loadWeights() throws IOException {
 		List<File> available = files()
 				.filter(Objects::nonNull)
 				.filter(File::exists)
 				.collect(Collectors.toList());
+
+		List<File> gguf = available.stream()
+				.filter(f -> f.getName().endsWith(GGUF_EXTENSION))
+				.collect(Collectors.toList());
+		if (gguf.size() > 1) {
+			throw new IllegalArgumentException("Found " + gguf.size() + " GGUF files ("
+					+ gguf.stream().map(File::getName).sorted().collect(Collectors.joining(", "))
+					+ "); a model split across several GGUF files cannot be read yet");
+		} else if (gguf.size() == 1) {
+			log("Located " + locateGguf(gguf.get(0)) + " weight tensors in " + gguf.get(0).getName());
+			logLoaded(1, "GGUF");
+			return;
+		}
 
 		List<File> safetensors = available.stream()
 				.filter(f -> f.getName().endsWith(SAFETENSORS_EXTENSION))
@@ -277,10 +333,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 			for (EncodedMessage entry : entries) {
 				String key = entry.stringOf(ENTRY_KEY_FIELD);
-				CollectionDataReference reference =
-						CollectionDataReference.within(entry, ENTRY_COLLECTION_FIELD);
+				if (key == null) continue;
 
-				if (key != null && reference != null) {
+				CollectionDataReference reference =
+						CollectionDataReference.within(key, entry, ENTRY_COLLECTION_FIELD);
+
+				if (reference != null) {
 					weights.put(key, CollectionEncoder.decode(reference, weightFile, false));
 					recordEncoding(key, reference.getEncoding());
 				}
@@ -328,6 +386,72 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
+	 * Locates each tensor of a GGUF model file by its descriptor, and keeps the file's metadata.
+	 * An unquantised tensor is located as a safetensors tensor is, its values read from the file
+	 * when something reads them. A block-quantised tensor is located as a
+	 * {@link BlockQuantizedTensor}, whose decoded planes are read from the file in the same way.
+	 *
+	 * <p>Every tensor's type is checked before any is located, so a file holding a type this
+	 * reader cannot decode is rejected whole, with a message naming the tensor and its type,
+	 * rather than yielding a dictionary that lacks that tensor.</p>
+	 *
+	 * @param file the GGUF file
+	 * @return the number of tensors located
+	 * @throws IOException if the file cannot be read
+	 * @throws IllegalArgumentException if the file is malformed, or holds a tensor whose type this
+	 *         reader cannot decode
+	 */
+	private int locateGguf(File file) throws IOException {
+		GgufFile gguf = GgufFile.read(file);
+		gguf.getTensors().values().forEach(GgufTensorInfo::requireSupported);
+
+		metadata = gguf.getMetadata();
+		for (GgufTensorInfo info : gguf.getTensors().values()) {
+			if (info.getType().isQuantized()) {
+				quantized.put(info.getName(), gguf.quantized(info.getName()));
+			} else {
+				GgufPlaneReference values = gguf.planes(info.getName()).get(0);
+				weights.put(info.getName(), CollectionEncoder.decode(values, file, enableMaterializeWeights));
+				recordEncoding(info.getName(), values.getEncoding());
+			}
+		}
+		return gguf.getTensors().size();
+	}
+
+	/**
+	 * Returns the typed metadata of the GGUF file this dictionary was read from: the model's
+	 * architecture and hyperparameters, and its tokenizer's vocabulary.
+	 *
+	 * @return the metadata, or {@code null} if the weights did not come from a GGUF file
+	 */
+	public GgufMetadata getMetadata() { return metadata; }
+
+	/**
+	 * Returns the weight held in a block-quantised form under the given name.
+	 *
+	 * @param key Weight key
+	 * @return the quantised tensor, or {@code null} if the weight is not held in that form
+	 */
+	public BlockQuantizedTensor getQuantized(String key) { return quantized.get(key); }
+
+	/**
+	 * Fails when the named weight is held in a block-quantised form, which has no collection of
+	 * values for {@link #get(String)} to return; returning its stored codes, or nothing, would
+	 * hand the caller something other than the weight.
+	 *
+	 * @param key Weight key
+	 * @throws IllegalStateException if the weight is held in a block-quantised form
+	 */
+	private void requireUnquantized(String key) {
+		BlockQuantizedTensor tensor = quantized.get(key);
+		if (tensor != null) {
+			throw new IllegalStateException("The weight " + key + " is stored as " + tensor.getType()
+					+ " and has no collection of values; read it with producer(\"" + key + "\"), "
+					+ "which dequantises it on the device");
+		}
+	}
+
+	/**
 	 * Records the source encoding of a loaded entry when it is an integer encoding, so {@link #save}
 	 * can keep it an integer payload. A floating-point source is not recorded; the precision
 	 * argument governs those entries.
@@ -355,7 +479,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 			for (Collections.CollectionLibraryEntry entry : libraryData.getCollectionsList()) {
 				PackedCollection collection =
-						CollectionEncoder.decode(entry.getCollection(), true);
+						CollectionEncoder.decode(entry.getKey(), entry.getCollection(), true);
 
 				if (collection != null) {
 					weights.put(entry.getKey(), collection);
@@ -387,7 +511,24 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection get(String key) {
+		requireUnquantized(key);
 		return weights.get(key);
+	}
+
+	/**
+	 * Returns the values of a weight as a {@link CollectionProducer}. A weight held in a
+	 * block-quantised form is returned as its {@link BlockQuantizedTensor#dequantize()
+	 * dequantisation}, so a kernel reading it dequantises it on the device; any other weight is
+	 * read from its collection.
+	 *
+	 * @param key Weight key
+	 * @return a producer of the weight's values
+	 * @throws IllegalArgumentException if there is no weight named {@code key}
+	 */
+	@Override
+	public CollectionProducer producer(String key) {
+		BlockQuantizedTensor tensor = quantized.get(key);
+		return tensor == null ? cp(require(key)) : tensor.dequantize();
 	}
 
 	/**
@@ -402,12 +543,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection require(String key) {
+		requireUnquantized(key);
 		PackedCollection weight = weights.get(key);
 		if (weight != null) return weight;
 
 		int bestShared = -1;
 		List<String> nearest = new ArrayList<>();
-		for (String candidate : weights.keySet()) {
+		for (String candidate : keySet()) {
 			int shared = 0;
 			int limit = Math.min(candidate.length(), key.length());
 			while (shared < limit && candidate.charAt(shared) == key.charAt(shared)) shared++;
@@ -420,7 +562,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 		nearest.sort(Comparator.naturalOrder());
 		throw new IllegalArgumentException("No weight named '" + key + "' among "
-				+ weights.size() + " weights"
+				+ size() + " weights"
 				+ (nearest.isEmpty() ? "" : "; the closest names are "
 						+ String.join(", ", nearest.subList(0, Math.min(3, nearest.size())))));
 	}
@@ -441,6 +583,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		String prefix = name + ".";
 		Map<String, PackedCollection> members = new HashMap<>();
 		Map<String, NumberSystem> memberEncodings = new HashMap<>();
+		Map<String, BlockQuantizedTensor> memberQuantized = new HashMap<>();
 		weights.forEach((key, weight) -> {
 			if (key.startsWith(prefix)) {
 				String member = key.substring(prefix.length());
@@ -449,7 +592,10 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 				if (encoding != null) memberEncodings.put(member, encoding);
 			}
 		});
-		return new StateDictionary(members, memberEncodings, false);
+		quantized.forEach((key, tensor) -> {
+			if (key.startsWith(prefix)) memberQuantized.put(key.substring(prefix.length()), tensor);
+		});
+		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false);
 	}
 
 	/**
@@ -478,8 +624,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary overlay(StateDictionary replacements) {
 		for (String key : replacements.keySet()) {
-			TraversalPolicy shape = require(key).getShape();
-			TraversalPolicy replacement = replacements.get(key).getShape();
+			TraversalPolicy shape = shapeOf(key);
+			TraversalPolicy replacement = replacements.shapeOf(key);
 			if (!replacement.equalsIgnoreAxis(shape)) {
 				throw new IllegalArgumentException("Cannot replace " + key + " of shape " + shape
 						+ " with a tensor of shape " + replacement);
@@ -487,11 +633,27 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		}
 
 		Map<String, PackedCollection> overlaid = new HashMap<>(weights);
+		overlaid.keySet().removeAll(replacements.keySet());
 		overlaid.putAll(replacements.weights);
+		Map<String, BlockQuantizedTensor> overlaidQuantized = new HashMap<>(quantized);
+		overlaidQuantized.keySet().removeAll(replacements.keySet());
+		overlaidQuantized.putAll(replacements.quantized);
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, false);
+		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false);
+	}
+
+	/**
+	 * Returns the shape of a weight, whichever form it is held in.
+	 *
+	 * @param key Weight key
+	 * @return the weight's shape
+	 * @throws IllegalArgumentException if there is no weight named {@code key}
+	 */
+	public TraversalPolicy shapeOf(String key) {
+		BlockQuantizedTensor tensor = quantized.get(key);
+		return tensor == null ? require(key).getShape() : tensor.getShape();
 	}
 
 	/**
@@ -506,7 +668,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public List<String> members() {
-		List<String> names = new ArrayList<>(weights.keySet().stream()
+		List<String> names = new ArrayList<>(keySet().stream()
 				.map(key -> key.contains(".") ? key.substring(0, key.indexOf('.')) : key)
 				.collect(Collectors.toSet()));
 		if (names.stream().allMatch(n -> n.matches("\\d+"))) {
@@ -525,16 +687,39 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public boolean containsKey(String key) {
-		return weights.containsKey(key);
+		return weights.containsKey(key) || quantized.containsKey(key);
 	}
 
 	/**
-	 * Get all weight keys.
+	 * Get all weight keys, whichever form each weight is held in. The result is an unmodifiable
+	 * snapshot in alphabetical order, taken when this method is called: it does not change when
+	 * weights are later added or replaced, and it cannot be used to remove weights, whether or not
+	 * any weight is held in a block-quantised form.
 	 *
-	 * @return Set of all weight keys
+	 * @return an unmodifiable, sorted snapshot of all weight keys
 	 */
 	public Set<String> keySet() {
-		return weights.keySet();
+		Set<String> keys = new TreeSet<>(weights.keySet());
+		keys.addAll(quantized.keySet());
+		return java.util.Collections.unmodifiableSet(keys);
+	}
+
+	/**
+	 * Returns the name under which this dictionary holds a tensor: the key whose weight is that very
+	 * collection, compared by identity, not by value. A layer built over a checkpoint's tensors can so
+	 * be traced back to the names the checkpoint gives them.
+	 *
+	 * @param weight a tensor of this dictionary
+	 * @return the tensor's name
+	 * @throws IllegalArgumentException if this dictionary does not hold {@code weight}
+	 */
+	public String keyOf(PackedCollection weight) {
+		return weights.entrySet().stream()
+				.filter(entry -> entry.getValue() == weight)
+				.map(Map.Entry::getKey)
+				.findFirst()
+				.orElseThrow(() -> new IllegalArgumentException("The dictionary does not hold the tensor "
+						+ weight.getShape()));
 	}
 
 	/**
@@ -544,20 +729,47 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public int size() {
-		return weights.size();
+		return weights.size() + quantized.size();
 	}
 
 	/**
-	 * Get all weights as a map (for compatibility with existing code).
+	 * Get all weights as a map of collections (for compatibility with existing code).
+	 * A weight held in a block-quantised form has no collection of values, so a dictionary
+	 * holding any such weight cannot answer this completely and fails rather than return a map
+	 * that silently lacks them; callers such as {@link ModelBundle} encode this map as the
+	 * whole of the model's weights.
 	 *
 	 * @return Map of all weights
+	 * @throws UnsupportedOperationException if any weight is held in a block-quantised form
 	 */
 	public Map<String, PackedCollection> getAllWeights() {
+		requireNoQuantized("returned as a map of collections");
 		return new HashMap<>(weights);
 	}
 
 	/**
-	 * Add or replace a weight in this dictionary.
+	 * Fails when any weight of this dictionary is held in a block-quantised form, for an
+	 * operation that can only represent weights held as collections.
+	 *
+	 * @param operation what cannot be done with block-quantised weights, completing the
+	 *                  sentence "... weights are held in a block-quantised form, which cannot be"
+	 * @throws UnsupportedOperationException if any weight is held in a block-quantised form
+	 */
+	private void requireNoQuantized(String operation) {
+		if (!quantized.isEmpty()) {
+			throw new UnsupportedOperationException(quantized.size() + " weights are held in a"
+					+ " block-quantised form, which cannot be " + operation);
+		}
+	}
+
+	/**
+	 * Add or replace a weight in this dictionary. Replacing a weight held in a block-quantised
+	 * form removes that form, so the key then names only the given collection.
+	 *
+	 * <p>The replaced quantised tensor is not destroyed here: a computation built earlier from
+	 * {@link #producer(String)} reads its planes. An owning dictionary keeps it in
+	 * {@link #replacedQuantized} and releases it in {@link #destroy()}, as it would have released
+	 * the tensor had it not been replaced.</p>
 	 *
 	 * @param key Weight key
 	 * @param weight PackedCollection containing the weight data
@@ -566,6 +778,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		if (weights == null) {
 			weights = new HashMap<>();
 		}
+
+		BlockQuantizedTensor replaced = quantized == null ? null : quantized.remove(key);
+		if (replaced != null && owning) {
+			replacedQuantized.add(replaced);
+		}
+
 		weights.put(key, weight);
 	}
 
@@ -585,8 +803,11 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param outputPath Path to write the weights file
 	 * @param precision Precision for encoding (FP32 or FP64)
 	 * @throws IOException if writing fails
+	 * @throws UnsupportedOperationException if any weight is held in a block-quantised form
 	 */
 	public void save(Path outputPath, Precision precision) throws IOException {
+		requireNoQuantized("saved as protobuf collections");
+
 		Collections.CollectionLibraryData libraryData = encode(weights, precision, sourceEncodings);
 		try (OutputStream out = Files.newOutputStream(outputPath)) {
 			libraryData.writeTo(out);
@@ -664,5 +885,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			weights.clear();
 			weights = null;
 		}
+
+		if (quantized != null) {
+			if (owning) quantized.values().forEach(BlockQuantizedTensor::destroy);
+			quantized.clear();
+		}
+
+		replacedQuantized.forEach(BlockQuantizedTensor::destroy);
+		replacedQuantized.clear();
 	}
 }

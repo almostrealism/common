@@ -671,8 +671,9 @@ class TestWorkstreamRegister(unittest.TestCase):
     @patch.object(server, "_controller_post")
     def test_register_accepts_a_legitimate_new_project(self, mock_post):
         """A justification describing a genuinely new, multi-day project
-        reaches the controller. The justification is a client-side gate, not
-        a workstream field, so it is not forwarded in the payload."""
+        reaches the controller, carrying the justification verbatim and the
+        verified caller identity: the controller records both permanently and
+        gates the registration on them."""
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new-project"}
         result = server.workstream_register(
@@ -685,7 +686,8 @@ class TestWorkstreamRegister(unittest.TestCase):
         mock_post.assert_called_once()
         payload = mock_post.call_args[0][1]
         self.assertEqual(payload["defaultBranch"], "feature/new-engine")
-        self.assertNotIn("justification", payload)
+        self.assertEqual(payload["justification"], NEW_PROJECT_JUSTIFICATION)
+        self.assertTrue(payload["registrationCaller"].startswith("ar-manager:"))
 
 class TestWorkstreamUpdateConfig(unittest.TestCase):
 

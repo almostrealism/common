@@ -49,17 +49,21 @@ distinct `/agent-transcripts` subdirectory and no other writable mount, and SSH
 keys are mounted read-only (`DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`
 and `sshKeysAreMountedReadOnly`, which run in `test-flowtree`). The validator
 holds the agent compose file to building the worker image: an agent service
-that declares `volumes`, `restart`, `command` or `entrypoint` fails as a
-Server-in-a-container service, a file with no agent service fails, and the
-cross-agent sharing and guard-drift checks still apply to any compose file it
-is given. Path-gated on `agent_isolation_changed`, which also watches
+that declares `volumes`, `volumes_from`, `restart`, `command` or `entrypoint`
+(directly or through `extends`) fails as a Server-in-a-container service, a file
+with no agent service fails, and the cross-agent sharing and guard-drift checks
+still apply to any compose file it is given. The sharing check fails closed: a
+source whose position it cannot know (relative against absolute, a home
+directory, an unset variable) counts as overlapping, mounts taken through
+`volumes_from` or `extends` count as the service's own, and an agent that may run
+more than one replica shares its writable mounts with itself. Path-gated on `agent_isolation_changed`, which also watches
 `DockerNode.java` and `DockerCliContainerLauncher.java`; depends only on
 `changes` (no Maven build). Does not upload coverage. Part of the `all-checks`
 gate (skipped → treated as passing).
 
-## Branch checks: test integrity, the CI file lock, and agent-commit-validation
+## Branch checks: test integrity, the CI file lock, the pom.xml structure lock, and agent-commit-validation
 
-Three separate checks hold a branch's change set, each in the job where it
+Four separate checks hold a branch's change set, each in the job where it
 belongs:
 
 - **`test-integrity-check` is the test rule.** An existing test may be edited
@@ -78,6 +82,21 @@ belongs:
   agent's workflow edit is dropped at staging rather than failing a pipeline.
   A signed bypass covers only the commits that carry it: every commit that
   changes a CI file must carry its own valid trailer.
+- **The pom.xml structure lock also runs in `changes`.**
+  `check-pom-structure.sh` fails the first job when a branch not named
+  `structure/...` adds, removes or rewrites a `<dependency>`,
+  `<dependencies>`, `<dependencyManagement>`, `<module>`, `<modules>` or
+  `<parent>` entry in any `pom.xml`, compared with the merge base. Versions,
+  properties and coordinates of existing entries pass on every branch. The
+  definition is `.claude/hooks/lib/pom_structure_check.py`, shared with the
+  agent edit hook `block-pom-write.sh`. Both the script and the classifier are
+  read from the merge base (else `origin/master`, else — only on the branch
+  that introduces them — the head), never from a head that already has a
+  trusted copy, so editing either on the branch exempts nothing. A
+  `structure/` branch does not unlock CI files, and a `ci/` branch does not
+  unlock pom structure. There is no signed bypass. The harness applies the
+  same exemption to `MavenDependencyProtectionRule`.
+  `tools/tests/test_pom_structure_lock.py` runs the step itself.
 - **`agent-commit-validation` rejects a change set that only edits master's
   tests** — every changed file a test file that exists at the merge-base, none
   of them gaining a new test. Those tests pass on master, so such a change set
@@ -290,6 +309,35 @@ checks finish rather than after a further serial step.
 group must stay free of Java; one that needs the project's classes restores the
 artifacts and lists `build` in `needs`, as above.
 
+## What the `private-reference-check` job covers
+
+A public repository's pull request is public text, so its title, description
+and commit messages must not name or link a private repository or product. In
+particular a dependent repository's pull request never points back at the
+private main repository's; only the main repository's pull request may mention
+the dependent ones. The controller already refuses such a write when it makes it
+(see "Private repositories and products" in
+`flowtree/runtime/docs/git-operations.md`); this job catches the text however it
+got there. It runs `tools/ci/check_private_references.py PR_NUMBER`, which reads
+the pull request live through the API and:
+
+- passes at once when the repository is itself private;
+- finds a configured private product name (`AR_PRIVATE_PRODUCT_NAMES`) or a
+  configured private repository (`AR_PRIVATE_REPOSITORIES`, as a slug or in any
+  GitHub URL), read from the repository or organization variables of those
+  names, which are never written into this repository;
+- asks GitHub about every other repository the text links or cross-references
+  (`owner/repo#N`), and finds each one GitHub does not show to be public;
+- fails, rather than passes, text it could not fully check: more than 20
+  repositories to look up, or a lookup that GitHub did not answer.
+
+It prints the place (title, description line, commit and line) and kind of a
+finding, never the matched text or the configuration, since the job log is as
+public as the pull request. It runs on every pull request with no path gate,
+needs only `changes`, and is in `all-checks`. The script comes from the default
+branch when it is there, so a branch cannot change the check that judges it.
+`tools/tests/test_check_private_references.py` pins it.
+
 ## Every module with tests must be named by some job
 
 A Maven module whose tests no job runs is worse than one with no tests: new
@@ -303,8 +351,7 @@ To audit the current state:
 ```bash
 CI_RUN="base/hardware base/io engine/utils engine/utils-http engine/ml engine/render \
 engine/audio extern/ml-onnx studio/music studio/compose studio/spatial studio/experiments studio/bioscience \
-flowtree/api flowtree/base flowtree/python flowtree/agents flowtree/graphpersist \
-flowtree/runtime tools"
+tools $(python3 tools/ci/flowtree-modules.py 2>/dev/null | tr ',' ' ')"
 for f in $(find . -maxdepth 3 -name pom.xml | grep -v target | sort); do
   m=$(dirname $f | sed 's|^\./||'); [ "$m" = "." ] && continue
   n=$(find "$m/src/test" -name '*Test*.java' 2>/dev/null | wc -l); [ "$n" -eq 0 ] && continue
@@ -312,14 +359,38 @@ for f in $(find . -maxdepth 3 -name pom.xml | grep -v target | sort); do
 done
 ```
 
-Keep `CI_RUN` above in sync with the `-pl` arguments in the job steps.
+Keep `CI_RUN` above in sync with the `-pl` arguments in the job steps. The
+flowtree modules need no entry: `test-flowtree` reads them from the reactor (below),
+and the audit does the same.
 
 ## What the `test-flowtree` job covers
 
-Runs one Maven invocation over **every** flowtree module —
-`flowtree/api,flowtree/base,flowtree/python,flowtree/agents,flowtree/graphpersist,flowtree/runtime`
-— and uploads JaCoCo coverage as `coverage-flowtree`. `api` and `python` carry
-no tests today and are listed anyway, per the rule above. Gated on the same
+Runs one Maven invocation over **every** flowtree module and uploads JaCoCo
+coverage as `coverage-flowtree`. The module list is not written in the workflow:
+the "Resolve the flowtree modules" step runs `tools/ci/flowtree-modules.py`, which
+reads the root `pom.xml`'s `<modules>` and passes every entry under `flowtree/` to
+`-pl`. A module added to the family, such as the controller module the FlowTree
+controller separation creates or a separate module for the coding-agent jobs, is
+tested from the commit that adds it to the reactor, with no CI change. The step
+fails, with an `::error::` per problem, when one of today's six modules
+(`flowtree/api`, `base`, `python`, `agents`, `graphpersist`, `runtime`, its
+`--require` floor) is no longer in the reactor, when a `flowtree/<name>/pom.xml`
+exists that the reactor does not list, or when a reactor module has no `pom.xml`.
+It prints a notice for each `--planned` module (`flowtree/controller`,
+`flowtree/jobs`) saying whether it exists yet; that list only reports. Removing a
+module from the family therefore takes a `ci/` change to the floor, as removing
+it from the old explicit list did. `api` and `python` carry no tests today and are
+tested anyway, per the rule above.
+
+After the tests, "Require the platform barrier tests to have run" runs
+`tools/ci/require-tests-ran.py` for each test class that is a FlowTree platform
+barrier (today `PlatformIndependenceTest`, the reference ban the controller
+separation plan adds to the runtime). While a class has no source the step prints
+a notice and passes. Once it exists, its module must hold a surefire report for it
+with at least one case and none skipped, failed or in error, so a `@TestProperties`
+flag the `pipeline` profile skips, an assumption, or a move out of the reactor's
+test path cannot switch the barrier off while the job stays green. A barrier test
+class with another name is added to that step on a `ci/` branch. Gated on the same
 validation prerequisites as the `test` job (`code-policy-check`,
 `test-timeout-check`, `duplicate-code-check`, `test-integrity-check`) and runs in
 parallel with `test`. Extracted from `build` because flowtree tests are slow and
