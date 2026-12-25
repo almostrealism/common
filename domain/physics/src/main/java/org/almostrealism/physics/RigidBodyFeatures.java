@@ -299,28 +299,13 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		CollectionProducer impulse = scale(normal, magnitude);
 		CollectionProducer firstIncidence = oneHotRows(n, first).transpose().reshape(n, pairs);
 		CollectionProducer secondIncidence = oneHotRows(n, second).transpose().reshape(n, pairs);
-		CollectionProducer linear = sumPerBody(secondIncidence, impulse)
-				.subtract(sumPerBody(firstIncidence, impulse));
-		CollectionProducer angular = sumPerBody(secondIncidence, crossProduct(armB, impulse))
-				.subtract(sumPerBody(firstIncidence, crossProduct(armA, impulse)));
+		CollectionProducer linear = matmul(traverse(0, secondIncidence.subtract(firstIncidence)),
+				traverse(0, impulse)).reshape(n, 3);
+		CollectionProducer angular = matmul(traverse(0, secondIncidence), traverse(0, crossProduct(armB, impulse)))
+				.subtract(matmul(traverse(0, firstIncidence), traverse(0, crossProduct(armA, impulse))))
+				.reshape(n, 3);
 
 		return applyImpulse(states, inverseInertia, properties, linear, angular, force);
-	}
-
-	/**
-	 * Sums the per-contact vectors that belong to each body: the product of the incidence matrix
-	 * of the bodies and contacts with the per-contact vectors.
-	 *
-	 * @param incidence  {@code (N, P)}: {@code 1} where body {@code i} takes part in contact
-	 *                   {@code k}, otherwise {@code 0}: the transpose of the
-	 *                   {@link #oneHotRows one-hot rows} of the body of each contact
-	 * @param perContact the vectors of the contacts, shaped {@code (P, 3)}
-	 * @return the sum of the vectors of the contacts of each body, shaped {@code (N, 3)}
-	 */
-	default CollectionProducer sumPerBody(Producer<PackedCollection> incidence,
-										  Producer<PackedCollection> perContact) {
-		int n = shape(incidence).length(0);
-		return matmul(traverse(0, incidence), traverse(0, perContact)).reshape(n, 3);
 	}
 
 	/**
