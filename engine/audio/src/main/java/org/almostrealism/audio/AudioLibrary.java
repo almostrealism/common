@@ -602,9 +602,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	public ContentGroups getContentGroups() { return files.getIndex(); }
 
 	/**
-	 * Returns how many times the index has been replaced, so anything derived from it
-	 * can tell whether it still holds by comparing against the generation it was derived
-	 * from, without being told the library changed.
+	 * Returns how many times what {@link #indexedFileFor} returns has changed, so anything
+	 * derived from it can tell whether it still holds by comparing against the generation it
+	 * was derived from, without being told the library changed. A looked-up file deleted on
+	 * disk counts; a change to {@link #getContentGroups()} alone does not.
 	 *
 	 * @return the current generation of the index
 	 */

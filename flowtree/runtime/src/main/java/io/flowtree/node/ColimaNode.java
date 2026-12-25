@@ -22,7 +22,7 @@ package io.flowtree.node;
  * context. Colima speaks the same {@code docker} CLI as Docker Desktop, so the only
  * thing that distinguishes a Colima Node from a Docker Node is <em>which daemon</em>
  * the CLI talks to: everything else — the launch seam, the
- * {@link io.flowtree.jobs.CodingAgentJobWorker worker}, output streaming, cancellation,
+ * {@link io.flowtree.node.JobWorker worker}, output streaming, cancellation,
  * resource limits and per-job isolation — is
  * inherited from {@link DockerNode} unchanged, so Colima is one more Node kind behind
  * the {@link ContainerLauncher} seam rather than a parallel implementation.

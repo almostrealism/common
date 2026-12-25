@@ -305,6 +305,9 @@ int count = library.getIndexedFileCount();
 // index is replaced — by indexFiles(), by clearFileIndex(), and by the
 // tree-refresh path — and when indexFile(File) changes what an identifier
 // resolves to (recording a further copy of indexed content does not count).
+// A file returned by indexedFileFor and since deleted (or restored) on disk
+// also counts, and is noticed when the generation is next read. A change to
+// getContentGroups() alone does not count; read those again when needed.
 long generation = library.getIndexGeneration();
 
 // Drop the index, returning fileFor() to walking the tree for every call

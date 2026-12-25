@@ -143,7 +143,7 @@ public class NodeGroupNodeConfig implements ConsoleFeatures {
 			group.setMaxTasks(Integer.parseInt(value));
 		} else if (name.equals("nodes.workingDirectory")) {
 			msg = "WorkingDirectory = " + value;
-			System.setProperty("flowtree.workingDirectory", value);
+			System.setProperty(JobWorker.WORKING_DIRECTORY_PROPERTY, value);
 		} else if (name.equals("nodes.relay")) {
 			msg = "RelayP = " + value;
 			setRelayProbability(Double.parseDouble(value));
