@@ -27,13 +27,13 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Checks the record of reads a {@link StateDictionary} keeps for the models built from it: reads
- * through groups, overlays and reader views reach the dictionary they were taken from, a reader
- * view keeps its own record so that one model's reads do not hide another's unread weights,
- * declared-unused weights are not reported, and a weight looked up by shape is rejected when its
- * size differs with a message naming the key and both shapes.
+ * through groups and overlays reach the dictionary they were taken from, an overlay keeps its own
+ * record so that one model's reads do not hide another's unread weights, declared-unused weights
+ * are not reported, and a weight looked up by shape is rejected when its layout differs, with a message naming the key and both shapes.
  */
 public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 
@@ -109,6 +109,40 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 
 		second.destroy();
 		Assert.assertEquals(3.0, shared.get("norm").toDouble(0), 0.0);
+	}
+
+	/**
+	 * Reads made at the same time on several threads, each through an overlay of its own, are all
+	 * recorded in the dictionary the overlays share.
+	 */
+	@Test(timeout = 60000)
+	public void concurrentReadsAreAllRecorded() {
+		int count = 20000;
+		int readers = 8;
+		PackedCollection value = new PackedCollection(shape(1)).fill(1.0);
+		Map<String, PackedCollection> weights = new HashMap<>();
+		IntStream.range(0, count).forEach(i -> weights.put("w" + i, value));
+		StateDictionary shared = new StateDictionary(weights);
+
+		IntStream.range(0, readers).parallel().forEach(reader -> {
+			StateDictionary view = shared.overlay(new StateDictionary(new HashMap<>()));
+			IntStream.range(0, count).filter(i -> i % readers == reader).forEach(i -> view.require("w" + i));
+		});
+		Assert.assertEquals(Collections.emptyList(), shared.unreadKeys());
+	}
+
+	/**
+	 * Asking for a weight's shape, or for a weight the dictionary does not hold, records nothing, and
+	 * declaring a name the dictionary does not hold unused is accepted.
+	 */
+	@Test(timeout = 30000)
+	public void shapesAndAbsentWeightsAreNotReads() {
+		StateDictionary weights = dictionary();
+		Assert.assertArrayEquals(shape(2, 3).extent(), weights.shapeOf("layer.a").extent());
+		Assert.assertNull(weights.get("absent"));
+		Assert.assertThrows(IllegalArgumentException.class, () -> weights.require("absent"));
+		weights.declareUnused("absent");
+		Assert.assertEquals(Arrays.asList("layer.a", "layer.b", "norm"), weights.unreadKeys());
 	}
 
 	/**

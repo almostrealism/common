@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.t5gemma;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionProducer;
@@ -383,10 +384,11 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 
 	/**
 	 * Takes a weight of the given shape from the checkpoint. The weight must carry exactly the
-	 * expected shape ({@link StateDictionary#requireShapes}): the asset reads every weight from the
-	 * checkpoint with the shape the stored tensor carries, so a tensor whose rank or per-axis lengths
-	 * differ from the expected ones — even when its total element count matches — is rejected rather
-	 * than silently reinterpreted, which would feed a mis-shaped tensor into the layer's projections.
+	 * expected shape ({@link Shape#requireShape(String, Object, TraversalPolicy)}): the asset reads
+	 * every weight from the checkpoint with the shape the stored tensor carries, so a tensor whose
+	 * rank or per-axis lengths differ from the expected ones — even when its total element count
+	 * matches — is rejected rather than silently reinterpreted, which would feed a mis-shaped tensor
+	 * into the layer's projections.
 	 *
 	 * <p>The weight is taken from {@link #checkpoint} rather than from this encoder's
 	 * {@link #weights view}, so checking a weight here is not counted as the encoder reading it:
@@ -397,8 +399,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * @return the weight
 	 */
 	PackedCollection weight(String key, int... dims) {
-		checkpoint.requireShapes(Map.of(key, shape(dims)));
-		return checkpoint.require(key);
+		return Shape.requireShape("Weight " + key, checkpoint.require(key), shape(dims));
 	}
 
 	@Override

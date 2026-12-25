@@ -429,6 +429,34 @@ public class GgufQuantizationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A quantised weight counts as unread until its values are asked for, as a producer or as the
+	 * quantised tensor itself, and a read through an overlay reaches the base; a refused request for
+	 * it as a collection is not a read.
+	 */
+	@Test(timeout = 120000)
+	public void quantisedReadsAreRecorded() throws IOException {
+		StateDictionary weights = load(GgmlType.Q8_0, new long[] { 32 }, new byte[34]);
+		try {
+			Assert.assertThrows(IllegalStateException.class, () -> weights.get("w"));
+			Assert.assertThrows(IllegalStateException.class, () -> weights.require("w"));
+			Assert.assertEquals(new TraversalPolicy(32), weights.shapeOf("w"));
+			Assert.assertEquals(List.of("w"), weights.unreadKeys());
+
+			StateDictionary byProducer = weights.overlay(new StateDictionary(new HashMap<>()));
+			StateDictionary byTensor = weights.overlay(new StateDictionary(new HashMap<>()));
+			byProducer.producer("w");
+			byProducer.requireAllRead("the producer's reader");
+			Assert.assertEquals(List.of(), weights.unreadKeys());
+			Assert.assertEquals(List.of("w"), byTensor.unreadKeys());
+
+			Assert.assertNotNull(byTensor.getQuantized("w"));
+			byTensor.requireAllRead("the tensor's reader");
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
 	 * Overlaying replaces a weight whichever form either side holds it in: a collection over a
 	 * quantised tensor leaves only the collection under the name, a quantised tensor over a
 	 * collection leaves only the quantised tensor, and a replacement of another size is refused.

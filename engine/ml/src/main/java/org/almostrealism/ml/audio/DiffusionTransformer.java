@@ -1189,7 +1189,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @param expectedShape Expected tensor shape
 	 * @return The weight tensor, wrapped in a range view matching the expected shape
 	 * @throws IllegalArgumentException if the dictionary has no weight named {@code key}, or holds
-	 *                                  one of another size
+	 *                                  it in a shape that differs other than by trailing
+	 *                                  dimensions of size one
 	 */
 	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
 		return weights == null ? new PackedCollection(expectedShape) : weights.require(key, expectedShape);

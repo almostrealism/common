@@ -53,12 +53,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -147,12 +147,14 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private final boolean owning;
 
 	/**
-	 * The names of the weights read from this dictionary with {@link #get} or {@link #require},
-	 * directly or through a {@link #group} or {@link #overlay} of it, together
-	 * with those a reader {@link #declareUnused declared unused}; {@link #requireAllRead} compares
-	 * them against the names this dictionary holds.
+	 * The names of the weights read from this dictionary with {@link #get}, {@link #require},
+	 * {@link #producer} or {@link #getQuantized}, directly or through a {@link #group} or
+	 * {@link #overlay} of it, together with those a reader {@link #declareUnused declared unused};
+	 * {@link #requireAllRead} compares them against the names this dictionary holds. The set is
+	 * concurrent because looking a weight up adds to it, and models built on different threads may
+	 * look weights up in one dictionary at the same time.
 	 */
-	private final Set<String> readKeys = new HashSet<>();
+	private final Set<String> readKeys = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * The dictionary this one is a {@link #group} or {@link #overlay} of, in
@@ -467,7 +469,11 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param key Weight key
 	 * @return the quantised tensor, or {@code null} if the weight is not held in that form
 	 */
-	public BlockQuantizedTensor getQuantized(String key) { return quantized.get(key); }
+	public BlockQuantizedTensor getQuantized(String key) {
+		BlockQuantizedTensor tensor = quantized.get(key);
+		if (tensor != null) recordRead(key);
+		return tensor;
+	}
 
 	/**
 	 * Fails when the named weight is held in a block-quantised form, which has no collection of
@@ -738,9 +744,11 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 	/**
 	 * Returns the names of the weights no one has read from this dictionary, directly or through a
-	 * {@link #group} or {@link #overlay} of it, with {@link #get}, {@link #require} or
-	 * {@link #producer}, and that no reader {@link #declareUnused declared unused}. Checking whether
-	 * a weight exists ({@link #containsKey}) or listing the names is not a read.
+	 * {@link #group} or {@link #overlay} of it, with {@link #get}, {@link #require},
+	 * {@link #producer} or {@link #getQuantized}, and that no reader {@link #declareUnused declared
+	 * unused}. Checking whether a weight exists ({@link #containsKey}), asking for its shape
+	 * ({@link #shapeOf}) or listing the names is not a read; {@link #requireShapes} looks each
+	 * weight up with {@link #require}, so it is one.
 	 *
 	 * @return the unread names, in alphabetical order
 	 */

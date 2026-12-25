@@ -16,6 +16,7 @@
 
 package org.almostrealism.model;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
@@ -23,7 +24,6 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -79,16 +79,17 @@ public interface WeightGroup extends CollectionFeatures {
 	 */
 	default PackedCollection require(String key, TraversalPolicy expected) {
 		PackedCollection weight = require(key);
-		if (!weight.getShape().trim().equalsIgnoreAxis(expected.trim())) {
-			throw shapeMismatch(key, expected, weight.getShape());
+		if (weight.getShape().trim().equalsIgnoreAxis(expected.trim())) {
+			weight = weight.range(expected);
 		}
 
-		return weight.range(expected);
+		return Shape.requireShape("Weight " + key, weight, expected);
 	}
 
 	/**
 	 * Checks that this group holds every weight named in {@code shapes}, each stored with exactly
-	 * the shape given for it: the same number of axes and the same length along each. Unlike
+	 * the shape given for it, as {@link Shape#requireShape(String, Object, TraversalPolicy)} compares
+	 * them: the same number of axes and the same length along each. Unlike
 	 * {@link #require(String, TraversalPolicy)}, which hands the reader a view in the shape it
 	 * expects and so may ignore trailing dimensions of size one, this is the check for a reader
 	 * that computes with each tensor in the shape it is stored in. Weights of this group that
@@ -99,27 +100,7 @@ public interface WeightGroup extends CollectionFeatures {
 	 *                                  naming it and both shapes
 	 */
 	default void requireShapes(Map<String, TraversalPolicy> shapes) {
-		shapes.forEach((key, expected) -> {
-			TraversalPolicy actual = require(key).getShape();
-			if (!Arrays.equals(expected.extent(), actual.extent())) {
-				throw shapeMismatch(key, expected, actual);
-			}
-		});
-	}
-
-	/**
-	 * The failure of a shape check of {@link #require(String, TraversalPolicy)} or
-	 * {@link #requireShapes}, naming the weight and both shapes.
-	 *
-	 * @param key      the weight's name within this group
-	 * @param expected the shape the reader expects
-	 * @param actual   the shape the weight is stored with
-	 * @return the exception to throw
-	 */
-	private static IllegalArgumentException shapeMismatch(String key, TraversalPolicy expected,
-														  TraversalPolicy actual) {
-		return new IllegalArgumentException("Expected " + expected + " for key " + key
-				+ " while " + actual + " was provided");
+		shapes.forEach((key, expected) -> Shape.requireShape("Weight " + key, require(key), expected));
 	}
 
 	/**

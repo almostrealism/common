@@ -597,10 +597,10 @@ configuration instead.
 
 | Type | Declared as | Module (package) | Members |
 |---|---|---|---|
-| `TransformerConfig` | `class` (no supertype) | `engine/ml` (`org.almostrealism.ml`) | public `final` fields `dim`, `hiddenDim`, `layerCount`, `headCount`, `kvHeadCount`, `vocabSize`, `seqLen`, `sharedWeights`, `headSize` (= `dim / headCount`); a checkpoint-header constructor; `toPdslSettings()` |
-| `Qwen3Config` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml.qwen3`) | adds Qwen3-specific fields; inherits the base fields |
+| `TransformerConfig` | `class implements RotationFeatures` | `engine/ml` (`org.almostrealism.ml`) | public `final` fields `dim`, `hiddenDim`, `layerCount`, `headCount`, `kvHeadCount`, `vocabSize`, `seqLen`, `sharedWeights`, `headSize` (`dim / headCount` unless given), and `ropeTheta`, `epsilon`, `experts`, `expertsPerToken` (`0` when the model does not give them); checkpoint-header constructors; `toPdslSettings()`; `getWeightShapes()`, `requireWeights(WeightGroup)` and `createWeights(ropeBase, std, random)` |
+| `Qwen3Config` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml.qwen3`) | adds the Qwen3 presets, default rotary base and PDSL model name; inherits the base fields |
 | `Llama2Config` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml.llama2`) | adds Llama2-specific fields; inherits the base fields |
-| `CausalLanguageModelConfig` | `extends TransformerConfig implements RotationFeatures` | `engine/ml` (`org.almostrealism.ml`) | the shared causal-LM configuration |
+| `CausalLanguageModelConfig` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml`) | the shared causal-LM configuration; declares its weight shapes, normalization scales and rotary key |
 | `T5GemmaConfig` | `final class` | `engine/ml` (`org.almostrealism.ml.t5gemma`) | private fields read through getters — `getHiddenSize`, `getLayers`, `getHeads`, `getHeadDim`, `getIntermediateSize`, `getVocabularySize`, `getMaxLength`, plus `getNormEpsilon`/`getAttentionSoftcap`/`getRopeTheta` |
 | `DiffusionTransformerConfig` | `final class` | `engine/ml` (`org.almostrealism.ml.audio`) | private fields read through getters; many are DiT-specific (patch size, conditioning token/global dims, memory tokens) with no counterpart in `TransformerConfig` |
 | `Clap2Config` | `final class` | `engine/ml` (`org.almostrealism.ml.clap`) | the widths/depths/head counts of **two** towers (audio and text) plus a fixed audio front end and a shared embedding width |

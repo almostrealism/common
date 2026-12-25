@@ -16,13 +16,16 @@
 
 package org.almostrealism.ml.qwen3;
 
+import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Random;
 
 /**
  * Pins the rotary base, normalization epsilon and mixture-of-experts sizes of the Qwen3
@@ -86,6 +89,33 @@ public class Qwen3ConfigFieldsTest extends TestSuiteBase {
 		} catch (IllegalArgumentException e) {
 			assertEquals("Cannot choose 3 of 2 experts", e.getMessage());
 		}
+	}
+
+	/**
+	 * A mixture configuration without experts is rejected rather than taken for a dense model, and so
+	 * is one that chooses no expert for a token.
+	 */
+	@Test(timeout = 30000)
+	public void mixtureWithoutExpertsIsRejected() {
+		IllegalArgumentException none = Assert.assertThrows(IllegalArgumentException.class, () ->
+				new Qwen3MoeConfig(64, 96, 2, 4, 2, 16, 100, 16, 1000000.0, 0, 0, false, 1e-6));
+		assertEquals("experts must be positive, not 0", none.getMessage());
+
+		IllegalArgumentException unchosen = Assert.assertThrows(IllegalArgumentException.class, () ->
+				new Qwen3MoeConfig(64, 96, 2, 4, 2, 16, 100, 16, 1000000.0, 2, 0, false, 1e-6));
+		assertEquals("Cannot choose 0 of 2 experts", unchosen.getMessage());
+	}
+
+	/** A configuration that does not declare its weights neither checks nor creates them. */
+	@Test(timeout = 30000)
+	public void undeclaredWeightsAreRefused() {
+		Qwen3Config config = new Qwen3Config(64, 96, 2, 4, 2, 100, 16, true, 500000.0);
+		Assert.assertThrows(IllegalArgumentException.class, () -> config.requireWeights(null));
+		UnsupportedOperationException e = Assert.assertThrows(UnsupportedOperationException.class,
+				() -> config.requireWeights(new StateDictionary(new HashMap<>())));
+		assertTrue(e.getMessage(), e.getMessage().contains("Qwen3Config"));
+		Assert.assertThrows(UnsupportedOperationException.class,
+				() -> config.createWeights(500000.0, 0.02, new Random(1)));
 	}
 
 	/**

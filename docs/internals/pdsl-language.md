@@ -41,8 +41,11 @@ The common Java entry points:
 PdslLoader loader = new PdslLoader();                       // built-ins only
 PdslLoader audio = new PdslLoader(AudioDspPrimitives::registerWith); // plus a domain's primitives
 
+// Build one layer of an asset by naming the asset; this is how a model or features mixin does it
+Block block = loader.buildLayer("/pdsl/transformer.pdsl", "transformer", shape(1, dim), args, requirements);
+
 PdslNode.Program program = loader.parseResource("/pdsl/transformer.pdsl"); // resolves imports
-Block block = loader.buildLayer(program, "transformer", shape(1, dim), args, requirements);
+Block same = loader.buildLayer(program, "transformer", shape(1, dim), args, requirements);
 Model model = loader.buildModel(program, "qwen3", shape(1, dim), stateDict, extraArgs);
 Map<String, Object> settings = loader.evaluateConfig(program, "tiny");
 ```
@@ -50,7 +53,9 @@ Map<String, Object> settings = loader.evaluateConfig(program, "tiny");
 **Resource caching.** `PdslLoader.parseResource` and `parseResources` parse each classpath
 resource once per JVM and keep the result in `RESOURCE_CACHE`, keyed by the canonical resource
 path. A cached `PdslNode.Program` is never mutated. Its definition and import lists are
-unmodifiable copies. Import resolution builds a new `Program` from copies of the cached lists.
+unmodifiable copies. Import resolution builds a new `Program` from copies of the cached lists,
+and `parseResource` keeps that merged program in `MERGED_CACHE`, so an asset with imports is merged
+once per JVM. A loader that records a trace uses neither cache.
 Every build evaluates `data` and `state` derivations into a fresh environment. Mutable state,
 such as a key/value cache, is allocated by the caller or by `zeros(...)` during the build, never
 held in a node. One parsed asset can therefore serve every build. `parse(String)` and

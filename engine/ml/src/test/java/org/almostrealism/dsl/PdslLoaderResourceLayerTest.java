@@ -112,4 +112,19 @@ public class PdslLoaderResourceLayerTest extends TestSuiteBase {
 		assertTrue("the merged program must hold the imported residual block",
 				first.getDefinitions().stream().anyMatch(d -> d.getName().equals("oobleck_residual_block")));
 	}
+
+	/**
+	 * A traced load of an asset with imports is given a program of its own, whose nodes are the ones
+	 * its trace recorded, and leaves the shared merged program in place for untraced loads.
+	 */
+	@Test(timeout = 30000)
+	public void tracedLoadBypassesTheMergedProgram() {
+		String asset = "/pdsl/audio/oobleck_codec.pdsl";
+		PdslNode.Program shared = new PdslLoader().parseResource(asset);
+		PdslNode.Program traced = new PdslLoader(interpreter -> { }, new PdslTrace()).parseResource(asset);
+		assertTrue("a traced load must not be given the shared program", traced != shared);
+		assertEquals(shared.getDefinitions().size(), traced.getDefinitions().size());
+		assertTrue("a traced load must not replace the shared program",
+				new PdslLoader().parseResource(asset) == shared);
+	}
 }

@@ -27,7 +27,6 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CounterRandom;
 import org.almostrealism.dsl.PdslLoader;
-import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.Block;
 import org.almostrealism.time.SimulationRunner;
@@ -448,9 +447,7 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 		args.put("poisson", poisson);
 		args.put("neurons", neurons);
 
-		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parseResource(PDSL_RESOURCE);
-		Block layer = loader.buildLayer(program, STEP_LAYER, shape(count), args);
+		Block layer = new PdslLoader().buildLayer(PDSL_RESOURCE, STEP_LAYER, shape(count), args);
 		layer.getForward().setReceptor(spikes -> new OperationList("connectome-step-output"));
 		return layer;
 	}

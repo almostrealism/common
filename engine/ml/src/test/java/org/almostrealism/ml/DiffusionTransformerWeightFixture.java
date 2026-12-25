@@ -29,7 +29,7 @@ import java.util.Random;
  * Small random weights for a {@link org.almostrealism.ml.audio.DiffusionTransformer} built from a
  * {@link DiffusionTransformerConfig}, covering every key the transformer consumes for that
  * configuration (including the adaLN, memory-token and local-add paths, and the normalization
- * family's parameter layout) so that {@code validateWeights()} accepts the dictionary. The
+ * family's parameter layout) so that {@link StateDictionary#requireAllRead} accepts the dictionary. The
  * timestep features are assumed to be the deterministic {@code EXPO} encoding.
  *
  * <p>Each fixture draws its weights from its own {@link Random} seeded with {@link #WEIGHT_SEED},
