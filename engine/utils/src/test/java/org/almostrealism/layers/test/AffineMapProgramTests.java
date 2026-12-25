@@ -104,6 +104,42 @@ public class AffineMapProgramTests extends TestSuiteBase implements LayerFeature
 	}
 
 	/**
+	 * A weight stored in a shape other than {@code [out, in]} is read as that matrix, a rank-3
+	 * input maps its last axis, and a missing bias adds nothing: {@code linear} of a
+	 * {@code (2, 3, 4)} input with a {@code (3, 2, 2)} weight and no bias is the
+	 * {@code (2, 3, 3)} product {@code x Wᵀ} of every row.
+	 */
+	@Test(timeout = 60000)
+	public void reshapedWeightAndHigherRankInput() {
+		PackedCollection x = values(shape(2, 3, 4), 1.2);
+		PackedCollection weight = values(shape(3, 2, 2), 1.3);
+
+		CollectionProducer result = linear(cp(x), weight, null);
+		Assert.assertEquals(shape(2, 3, 3), shape(result).trim());
+
+		double[] actual = result.evaluate().toArray();
+		double[] in = x.toArray();
+		double[] w = weight.toArray();
+		for (int r = 0; r < 6; r++) {
+			for (int o = 0; o < 3; o++) {
+				double expected = 0.0;
+				for (int i = 0; i < 4; i++) expected += in[r * 4 + i] * w[o * 4 + i];
+				Assert.assertEquals("row " + r + ", output " + o, expected, actual[r * 3 + o], 1e-5);
+			}
+		}
+	}
+
+	/** A weight whose size does not map the input's features is rejected when the graph is built. */
+	@Test(timeout = 60000)
+	public void mismatchedWeightIsRejected() {
+		PackedCollection x = values(shape(4, 5), 1.4);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> linear(cp(x), values(shape(3, 4), 1.5), null));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> linear(cp(x), values(shape(3, 2, 2), 1.6), null));
+	}
+
+	/**
 	 * The input gradient of the dense program, reduced against an upstream gradient {@code g},
 	 * is {@code g W}, the same as that of the transposed product.
 	 */

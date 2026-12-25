@@ -79,8 +79,13 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 	 * @param producer the producer whose program is measured; it is optimized before compiling
 	 * @param runs     how many timed runs follow the first, at least one
 	 * @return the measurement of the first run, whose output is the producer's value
+	 * @throws IllegalArgumentException if {@code runs} is less than one
 	 */
 	default CompilationMeasurement measureProgram(String label, Producer<PackedCollection> producer, int runs) {
+		if (runs < 1) {
+			throw new IllegalArgumentException("runs must be at least one, but was " + runs);
+		}
+
 		AtomicReference<Evaluable<? extends PackedCollection>> compiled = new AtomicReference<>();
 		CompilationMeasurement measurement = measureCompilation(label, () -> {
 			compiled.set(Process.optimized(producer).get());

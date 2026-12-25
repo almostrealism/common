@@ -554,7 +554,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param padding      the number of zeros added to both sides of each spatial axis
 	 * @param setup        the operations that initialize the filters and biases, if any
 	 * @param requirements optional compute requirements
-	 * @return the convolution block
+	 * @return the convolution layer, whose input is the unpadded data
 	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, the
 	 *                                  stride is not positive, or the padding is negative
 	 */
