@@ -24,13 +24,16 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -61,6 +64,9 @@ public class ArchiveActiveJobGuardTest extends TestSuiteBase {
     /** The persistent job record. */
     private JobStatsStore store;
 
+    /** The temporary directory holding the job record's files. */
+    private Path storeDir;
+
     /**
      * Creates a notifier backed by a fresh job record and registers one workstream.
      *
@@ -68,10 +74,8 @@ public class ArchiveActiveJobGuardTest extends TestSuiteBase {
      */
     @Before
     public void setUp() throws IOException {
-        File dir = Files.createTempDirectory("archive-guard").toFile();
-        // TODO(review): deleteOnExit cannot remove a non-empty directory; delete the store files in tearDown.
-        dir.deleteOnExit();
-        store = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
+        storeDir = Files.createTempDirectory("archive-guard");
+        store = new JobStatsStore(storeDir.resolve("stats").toAbsolutePath().toString());
         store.initialize();
         notifier = new SlackNotifier(null);
         notifier.setStatsStore(store);
@@ -80,10 +84,21 @@ public class ArchiveActiveJobGuardTest extends TestSuiteBase {
         listener.registerWorkstream(workstream);
     }
 
-    /** Closes the job record. */
+    /**
+     * Closes the job record and deletes its directory, including the database
+     * files the store wrote there.
+     *
+     * @throws IOException if a file of the store directory cannot be deleted
+     */
     @After
-    public void tearDown() {
-        store.close();
+    public void tearDown() throws IOException {
+        if (store != null) store.close();
+        if (storeDir == null) return;
+        try (Stream<Path> paths = Files.walk(storeDir)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) {
+                Files.delete(path);
+            }
+        }
     }
 
     /**
