@@ -16,6 +16,7 @@
 
 package io.flowtree.slack;
 
+import io.flowtree.jobs.PullRequest;
 import org.almostrealism.io.Truncation;
 
 /**
@@ -55,6 +56,26 @@ public final class SlackText {
     public String escaped() {
         if (text == null) return "";
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    /**
+     * Returns a pull request as a Slack mrkdwn link labelled with its number,
+     * such as {@code <https://github.com/o/r/pull/7|PR #7>}, with the title appended.
+     *
+     * <p>The title is contributor-controlled text, so it is {@link #escaped() escaped}
+     * before being appended: a title such as {@code <!channel>} would otherwise
+     * notify the whole channel, and bare {@code <}/{@code >} would be read as
+     * link markup. The generated link markup itself is assembled from the
+     * already-safe URL and label, so it is left intact.</p>
+     *
+     * @param pr the pull request
+     * @return the link, or the bare label when the URL is absent
+     */
+    public static String linkTo(PullRequest pr) {
+        String label = "PR #" + pr.number();
+        String url = pr.htmlUrl();
+        String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
+        return pr.title().isEmpty() ? link : link + " (" + new SlackText(pr.title()).escaped() + ")";
     }
 
     /**

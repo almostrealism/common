@@ -17,7 +17,6 @@
 package io.flowtree.node;
 
 import io.flowtree.job.Job;
-import io.flowtree.jobs.CodingAgentJobWorker;
 
 import java.util.Map;
 
@@ -28,7 +27,7 @@ import java.util.Map;
  * the resource limits, the container-local workspace root, the read-only SSH key mount
  * and the per-job writable transcript mount.
  *
- * <p>The container runs {@link CodingAgentJobWorker}, not a Server. One container is
+ * <p>The container runs {@link JobWorker}, not a Server. One container is
  * started per job (ephemeral), so each job gets a private overlay filesystem, Maven
  * install space and transcript directory by construction, with no reset discipline to
  * get wrong between jobs.</p>
@@ -48,7 +47,7 @@ import java.util.Map;
  *
  * @author  Michael Murray
  * @see ContainerLauncher
- * @see CodingAgentJobWorker
+ * @see JobWorker
  * @see ColimaNode
  * @see <a href="../docs/node-relay.md">Node Relay and Job Routing</a>
  */
@@ -162,7 +161,7 @@ public class DockerNode extends WorkerProcessNode {
 		this.image = config.image();
 		this.cpus = config.cpus();
 		this.memory = config.memory();
-		this.containerRoot = CodingAgentJobWorker.DEFAULT_CONTAINER_ROOT;
+		this.containerRoot = JobWorker.DEFAULT_CONTAINER_ROOT;
 		this.transcriptRoot = resolveTranscriptRoot(environment);
 		String keys = environment.get(SSH_KEY_DIR_ENV);
 		this.sshKeyDir = keys == null || keys.isEmpty() ? null : keys;
@@ -183,7 +182,7 @@ public class DockerNode extends WorkerProcessNode {
 		ContainerRequest.Builder builder = new ContainerRequest.Builder(containerName, image)
 				.cpus(cpus)
 				.memory(memory)
-				.env(CodingAgentJobWorker.CONTAINER_ROOT_ENV, containerRoot);
+				.env(JobWorker.CONTAINER_ROOT_ENV, containerRoot);
 		forwardedEnv().forEach(builder::env);
 		if (sshKeyDir != null) builder.readOnlyMount(sshKeyDir, SSH_KEY_MOUNT);
 		return builder
