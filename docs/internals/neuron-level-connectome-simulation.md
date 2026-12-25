@@ -584,7 +584,9 @@ nonzero rate, how many of them lie outside the stimulated sets, the mean rate of
 neurons and the mean rate of the stimulated neurons. `ConnectomeShuffleDatasetTest#shuffledActivityReport`
 applies it to the Brian2 reference, real run 0 and the first shuffles of each mode, every run
 with Poisson seed 0, and logs each summary (`activeNeurons=`, `activeUnstimulated=`,
-`meanActiveRate=`, `meanStimulatedRate=`, `mn9Rate=`). `ConnectomeNetworkTest#activitySummarisesRates`
+`meanActiveRate=`, `meanStimulatedRate=`, `mn9Rate=`). It fails unless the stimulated neurons fire
+in every run, the reference, the real run and every shuffle reach neurons beyond the stimulated
+ones, and every shuffle reaches fewer of them than the real run. `ConnectomeNetworkTest#activitySummarisesRates`
 checks the summary against the rates on the synthetic connectome.
 
 **Result: shuffled networks are not silent, but carry far less activity.** On the same Apple M5

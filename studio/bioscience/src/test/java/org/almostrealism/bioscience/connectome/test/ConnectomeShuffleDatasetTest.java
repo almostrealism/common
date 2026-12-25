@@ -199,9 +199,10 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 	 * summary ({@link ConnectomeNetwork#activity}) of the Brian2 reference, of real run 0 and of
 	 * the first {@link #ACTIVITY_SHUFFLES_PROPERTY} shuffles of each mode (by default
 	 * {@link #SAMPLE_SHUFFLES}), each shuffle with Poisson seed {@link #SHUFFLED_POISSON_SEED} like
-	 * real run 0. The runs are simulated and not recorded in the ledger. It asserts that the real
-	 * run reaches neurons beyond the stimulated ones and that the stimulated neurons fire in every
-	 * run; the activity of the shuffles is reported, not bounded.
+	 * real run 0. The runs are simulated and not recorded in the ledger. It asserts that the
+	 * stimulated neurons fire in every run, that the Brian2 reference and the real run reach
+	 * neurons beyond the stimulated ones, and that every shuffle does too (a shuffled brain is not
+	 * silent beyond the GRNs) but reaches fewer of them than the real run.
 	 */
 	@Test(timeout = 2400000)
 	@TestDepth(2)
@@ -211,22 +212,36 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		int shuffles = Integer.parseInt(SystemUtils.getProperty(ACTIVITY_SHUFFLES_PROPERTY,
 				String.valueOf(SAMPLE_SHUFFLES)));
 		Assert.assertTrue(ACTIVITY_SHUFFLES_PROPERTY + "=" + shuffles + " measures no shuffle", shuffles > 0);
-		experiment.referenceActivity();
+		assertReachesUnstimulated("the Brian2 reference", experiment.referenceActivity());
 		double[] real = experiment.activity(flywire630(), SHUFFLED_POISSON_SEED, "real poissonSeed=" + SHUFFLED_POISSON_SEED);
-		Assert.assertTrue("the real run reaches no neuron beyond the stimulated ones",
-				real[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS] > 0);
-		Assert.assertTrue("the stimulated neurons are silent in the real run",
-				real[ConnectomeNetwork.MEAN_STIMULATED_RATE] > 0);
+		assertReachesUnstimulated("the real run", real);
 
 		for (String mode : new String[] { "weights", "degree" }) {
 			for (int seed = 0; seed < shuffles; seed++) {
 				File directory = experiment.shuffle(mode, seed);
+				String name = mode + " shuffle " + seed;
 				double[] activity = experiment.activity(directory, SHUFFLED_POISSON_SEED,
 						"shuffleMode=" + mode + " shuffleSeed=" + seed);
-				Assert.assertTrue(mode + " shuffle " + seed + ": the stimulated neurons are silent",
-						activity[ConnectomeNetwork.MEAN_STIMULATED_RATE] > 0);
+				assertReachesUnstimulated(name, activity);
+				Assert.assertTrue(name + " reaches as many unstimulated neurons as the real run",
+						activity[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]
+								< real[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]);
 			}
 		}
+	}
+
+	/**
+	 * Asserts that the stimulated neurons of a run fire and that its activity reaches neurons
+	 * beyond them.
+	 *
+	 * @param name     the description of the run, used in the failure messages
+	 * @param activity the run's activity summary ({@link ConnectomeNetwork#activity})
+	 */
+	private static void assertReachesUnstimulated(String name, double[] activity) {
+		Assert.assertTrue(name + ": the stimulated neurons are silent",
+				activity[ConnectomeNetwork.MEAN_STIMULATED_RATE] > 0);
+		Assert.assertTrue(name + " reaches no neuron beyond the stimulated ones",
+				activity[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS] > 0);
 	}
 
 	/**
