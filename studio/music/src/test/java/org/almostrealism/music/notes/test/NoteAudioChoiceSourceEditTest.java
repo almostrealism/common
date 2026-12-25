@@ -1,0 +1,109 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.music.notes.test;
+
+import org.almostrealism.audio.notes.NoteAudio;
+import org.almostrealism.audio.tone.WesternChromatic;
+import org.almostrealism.music.notes.FileNoteSource;
+import org.almostrealism.music.notes.NoteAudioChoice;
+import org.almostrealism.music.notes.NoteAudioSource;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Tests {@link NoteAudioChoice#replaceSource} and {@link NoteAudioChoice#removeSources}:
+ * the choice that drops a source keeps the rest of its list as it was and releases the
+ * dropped source's cached audio.
+ */
+public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
+
+	/**
+	 * A single-file source whose loaded note counts the times its cached audio is released.
+	 */
+	private static final class CountingSource extends FileNoteSource {
+		/** The number of times the note's cached audio was released. */
+		private final AtomicInteger released = new AtomicInteger();
+
+		/** The note this source reports as loaded. */
+		private final NoteAudio note = (NoteAudio) Proxy.newProxyInstance(NoteAudio.class.getClassLoader(),
+				new Class<?>[] { NoteAudio.class }, (proxy, method, args) -> {
+					if ("releaseCachedAudio".equals(method.getName())) released.incrementAndGet();
+					return null;
+				});
+
+		/** Creates a source for the file at a path. */
+		CountingSource(String path) { super(path, WesternChromatic.C1); }
+
+		/** Returns the counting note. */
+		@Override public List<NoteAudio> getLoadedNotes() { return List.of(note); }
+	}
+
+	/** Creates a choice holding the given sources, in order. */
+	private static NoteAudioChoice choice(NoteAudioSource... sources) {
+		NoteAudioChoice choice = new NoteAudioChoice("drums");
+		choice.setSources(List.of(sources));
+		return choice;
+	}
+
+	/** Replacing a source puts the new one in its position and releases only the one taken out. */
+	@Test(timeout = 10000)
+	public void replaceSourceKeepsThePositionAndReleasesTheOldSource() {
+		CountingSource first = new CountingSource("/a.wav");
+		CountingSource middle = new CountingSource("/b.wav");
+		CountingSource last = new CountingSource("/c.wav");
+		CountingSource replacement = new CountingSource("/d.wav");
+		NoteAudioChoice choice = choice(first, middle, last);
+
+		Assert.assertTrue(choice.replaceSource(middle, replacement));
+		Assert.assertEquals(List.of(first, replacement, last), choice.getSources());
+		Assert.assertEquals(1, middle.released.get());
+		Assert.assertEquals(0, first.released.get() + last.released.get() + replacement.released.get());
+	}
+
+	/** A source that is not in the choice is not replaced, and nothing is released. */
+	@Test(timeout = 10000)
+	public void replaceSourceIgnoresASourceNotInTheChoice() {
+		CountingSource held = new CountingSource("/a.wav");
+		CountingSource absent = new CountingSource("/b.wav");
+		NoteAudioChoice choice = choice(held);
+
+		Assert.assertFalse(choice.replaceSource(absent, new CountingSource("/c.wav")));
+		Assert.assertEquals(List.of(held), choice.getSources());
+		Assert.assertEquals(0, held.released.get() + absent.released.get());
+	}
+
+	/** Removing sources releases each one removed, and only those. */
+	@Test(timeout = 10000)
+	public void removeSourcesReleasesTheRemovedSources() {
+		CountingSource first = new CountingSource("/a.wav");
+		CountingSource middle = new CountingSource("/b.wav");
+		CountingSource last = new CountingSource("/c.wav");
+		CountingSource absent = new CountingSource("/d.wav");
+		NoteAudioChoice choice = choice(first, middle, last);
+
+		choice.removeSources(List.of(first, last, absent));
+		Assert.assertEquals(List.of(middle), choice.getSources());
+		Assert.assertEquals(1, first.released.get());
+		Assert.assertEquals(1, last.released.get());
+		Assert.assertEquals(0, middle.released.get() + absent.released.get());
+	}
+}

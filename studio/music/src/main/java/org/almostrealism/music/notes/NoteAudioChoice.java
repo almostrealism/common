@@ -36,6 +36,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.util.KeyUtils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -253,6 +254,54 @@ public class NoteAudioChoice implements ConsoleFeatures {
 		this.sources = sources.stream()
 				.filter(Objects::nonNull)
 				.collect(Collectors.toCollection(ArrayList::new));
+	}
+
+	/**
+	 * Replaces one source of this choice with another at the same position, so the
+	 * list keeps its length and order and every note selection resolves to the same
+	 * position as before. Sources are compared with {@link Object#equals}.
+	 *
+	 * <p>This choice owns its sources, so the source taken out releases its cached
+	 * audio here (see {@link #removeSources(Collection)}).</p>
+	 *
+	 * @param from the source to take out
+	 * @param to   the source to put in its place
+	 * @return whether {@code from} was in this choice and was replaced
+	 */
+	public boolean replaceSource(NoteAudioSource from, NoteAudioSource to) {
+		int position = sources == null ? -1 : sources.indexOf(from);
+		if (position < 0) return false;
+
+		sources.set(position, Objects.requireNonNull(to, "to"));
+		release(from);
+		return true;
+	}
+
+	/**
+	 * Removes sources from this choice and releases the cached audio of each one
+	 * removed ({@link NoteAudio#releaseCachedAudio()} on its
+	 * {@link NoteAudioSource#getLoadedNotes() loaded notes}). Once a source is in no
+	 * choice, nothing that tears a scene down reaches it, so the choice that drops it
+	 * is the owner that must release it. The notes stay usable: a source that is
+	 * added back loads its audio again.
+	 *
+	 * @param removed the sources to remove; those not in this choice are ignored
+	 */
+	public void removeSources(Collection<? extends NoteAudioSource> removed) {
+		if (sources == null) return;
+
+		List<NoteAudioSource> dropped = sources.stream().filter(removed::contains).toList();
+		sources.removeAll(dropped);
+		dropped.forEach(NoteAudioChoice::release);
+	}
+
+	/**
+	 * Releases the cached audio of a source this choice no longer holds.
+	 *
+	 * @param source the source taken out
+	 */
+	private static void release(NoteAudioSource source) {
+		source.getLoadedNotes().forEach(NoteAudio::releaseCachedAudio);
 	}
 
 	/** Returns {@code true} if this choice is melodic (pitched). */
