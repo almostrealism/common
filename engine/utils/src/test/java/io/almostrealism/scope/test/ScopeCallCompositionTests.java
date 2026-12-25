@@ -20,10 +20,12 @@ import io.almostrealism.code.AtomicAccumulation;
 import io.almostrealism.code.Computation;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.Statement;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.kernel.NoOpKernelStructureContext;
 import io.almostrealism.relation.Evaluable;
@@ -397,6 +399,34 @@ public class ScopeCallCompositionTests extends TestSuiteBase {
 		List<Statement<?>> body = simplified.getChildren().get(1).getStatements();
 		Assert.assertEquals(0, indexOfDeclaration(body, "a"));
 		Assert.assertEquals(1, indexOfDeclaration(body, "b"));
+	}
+
+	/**
+	 * Simplification can remove the only reference a required scope makes to one of its arguments
+	 * (here, a branch that no kernel index selects), which leaves the function generated for it
+	 * with fewer parameters. The call must still pass exactly the arguments of that function, so
+	 * that the generated code is valid and the scope still accounts for the call through it.
+	 */
+	@Test(timeout = 10000)
+	public void simplifyKeepsCallMatchingTheFunctionItCalls() {
+		ArrayVariable<Double> unread = new ArrayVariable<>(Double.class, "unread", new IntegerConstant(4));
+		ArrayVariable<Double> written = new ArrayVariable<>(Double.class, "written", new IntegerConstant(4));
+		Scope<Void> required = new Scope<>("required");
+		required.assign(written.reference(new IntegerConstant(0)),
+				Conditional.of(new KernelIndex().lessThan(new IntegerConstant(1)),
+						new DoubleConstant(1.0), unread.reference(new IntegerConstant(0))));
+		Assert.assertEquals(2, required.getArgumentVariables().size());
+
+		Scope<Void> scope = composed("simplifying", List.of(required));
+		Scope<Void> calls = scope.simplify(new NoOpKernelStructureContext(1), 0).getChildren().get(0);
+		Scope<Void> function = calls.getRequiredScopes().get(0);
+		Assert.assertEquals("Simplification removes the unread argument",
+				List.of(written), function.getArgumentVariables());
+		Assert.assertEquals("The call passes one argument for each parameter of the function",
+				1, ((Method<?>) calls.getStatements().get(0)).getArguments().size());
+		Assert.assertTrue(calls.isRequiredCall(calls.getStatements().get(0)));
+		Assert.assertFalse("The function does not write the argument it no longer has",
+				calls.containsAssignment(unread, 0, 4));
 	}
 
 	/**

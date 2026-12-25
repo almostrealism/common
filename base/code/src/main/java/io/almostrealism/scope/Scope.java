@@ -58,6 +58,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * A {@link Scope} is the primary container for executable code elements in the Almost Realism
@@ -420,25 +421,27 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 	/**
 	 * Returns whether {@code statement} is a {@link Statement#isCallOf(Scope) plain call} of one of
-	 * the {@link #getRequiredScopes() required scopes} of this scope. Such a call runs nothing but
-	 * the function generated for that required scope, so what it reads and writes is what the
-	 * required scope reads and writes, and the analyses of this scope account for it through the
-	 * required scope rather than through the call. Any other statement, including a call of
-	 * anything else, answers for itself.
+	 * the {@link #getRequiredScopes() required scopes} of this scope. Such a call reads and writes
+	 * what the required scope reads and writes, so the analyses of this scope account for it
+	 * through the required scope. Any other statement answers for itself.
 	 *
 	 * @param statement a statement of this scope
 	 * @return true if the statement is a plain call of a required scope of this scope
 	 */
 	public boolean isRequiredCall(Statement<?> statement) {
-		return getRequiredScopes().stream().anyMatch(statement::isCallOf);
+		return requiredScopeIndex(statement) >= 0;
+	}
+
+	/** Returns the position of the required scope {@code statement} is a plain call of, or -1. */
+	private int requiredScopeIndex(Statement<?> statement) {
+		return IntStream.range(0, required.size())
+				.filter(i -> statement.isCallOf(required.get(i))).findFirst().orElse(-1);
 	}
 
 	/**
 	 * Returns whether the code this scope generates is its statements followed by each of its
-	 * children once, in order, with nothing between them, so that a child placed ahead of the
-	 * others runs before all the rest of its content. That is true of a plain {@link Scope}, and
-	 * {@link #callAhead(List)} relies on it; a scope that repeats its children ({@link Repeated})
-	 * or chooses among them ({@link Cases}) answers {@code false}.
+	 * children once, in order, as {@link #callAhead(List)} requires. A scope that repeats its
+	 * children ({@link Repeated}) or chooses among them ({@link Cases}) answers {@code false}.
 	 *
 	 * @return true if the children of this scope run once each, in order, after its statements
 	 */
@@ -448,12 +451,10 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 	/**
 	 * Composes this scope so that a call of each of the given scopes runs ahead of all of its
-	 * content: the given scopes become the {@link #getRequiredScopes() required scopes} of a new
-	 * child that holds nothing but a {@link #call(Expression[]) call} of each of them, followed by
-	 * a new child holding the statements of this scope (when it has any), followed by the children
-	 * this scope already had. Because every part of the content is a scope of its own, a pass that places
-	 * statements at the front of one of them (inlining, common subexpression elimination) cannot
-	 * place them ahead of the calls.
+	 * content. Its children become a new child that {@link #getRequiredScopes() requires} the given
+	 * scopes and holds only a {@link #call(Expression[]) call} of each, a new child holding the
+	 * statements of this scope (when it has any), and the children it already had. A pass that places
+	 * statements at the front of a scope therefore cannot place them ahead of the calls.
 	 *
 	 * @param called the scopes to call, in the order the calls must run
 	 * @throws UnsupportedOperationException if this scope is not a {@link #isSequence() sequence},
@@ -1021,7 +1022,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * Creates a simplified version of this scope by applying expression simplification
 	 * to all contained elements.
 	 * <p>This method recursively simplifies child scopes, required scopes and statements.
-	 * It also processes expression replacements to extract common subexpressions.</p>
+	 * It also processes expression replacements to extract common subexpressions. Simplifying a
+	 * required scope can remove arguments from its function, so a {@link #isRequiredCall(Statement)
+	 * call} of one becomes the {@link #call(Expression[]) call} of the simplified scope.</p>
 	 *
 	 * @param context the kernel structure context providing simplification rules
 	 * @param depth   the current recursion depth (used for nested simplification)
@@ -1036,11 +1039,11 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		scope.getParameters().addAll(getParameters());
 
 		UnaryOperator simplification = simplification(context);
-		scope.getStatements().addAll(processReplacements((List) getStatements()
-						.stream().map(simplification).collect(Collectors.toList()),
+		scope.getStatements().addAll(processReplacements((List) getStatements().stream()
+						.map(s -> isRequiredCall(s) ? scope.getRequiredScopes().get(requiredScopeIndex(s)).call()
+								: simplification.apply(s)).collect(Collectors.toList()),
 				ExpressionCache::getCurrentFrequentExpressions));
 		scope.getMetrics().addAll(getMetrics());
-
 
 		Set<KernelIndexChild> kernelChildren = new HashSet<>();
 		if (getKernelChildren() != null) kernelChildren.addAll(getKernelChildren());
@@ -1177,8 +1180,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * children is the body of its {@link #getRequiredScopes() required scopes}: it has no metrics,
 	 * no required scope declares parameters of its own, and every {@link Statement#isCall() call} among
 	 * its statements is a {@link #isRequiredCall(Statement) plain call} of a required scope. Its reads
-	 * and writes are then those of its content and of its required scopes, which answer for those
-	 * calls.
+	 * and writes are then those of its content and of its required scopes.
 	 *
 	 * @return true if this scope calls nothing but its parameterless required scopes
 	 */
@@ -1203,8 +1205,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * function that answers for its own writes the same way, so when the scope
 	 * {@link #isCallingOnlyRequiredScopes() calls nothing else} they are part of the answer. Any
 	 * other call, and any metric, runs code that is not among its statements, so a scope with one
-	 * may write anything and the answer is always {@code true}. A call of a required scope is
-	 * therefore answered for by that required scope, not by the call itself.</p>
+	 * may write anything and the answer is always {@code true}.</p>
 	 *
 	 * <p>This accounts for the code that {@link #write(CodePrintWriter)} generates from the
 	 * scope's statements, declarations and children, which is all the code any scope generates. A
@@ -1367,6 +1368,12 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		}
 	}
 
+	/** Adds to {@code roots} the {@link Statement#appendExpressionRoots(List) expressions} of this scope's
+	 * own statements, not those of its children. A subclass that holds other expressions adds them too. */
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		getStatements().stream().filter(Objects::nonNull).forEach(s -> s.appendExpressionRoots(roots));
+	}
+
 	/**
 	 * Returns the {@link Index} of every loop in this scope and its descendants, in traversal
 	 * order.
@@ -1404,8 +1411,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * scope itself: each of its {@link Statement statements} and declarations records what it
 	 * reads, each child scope records what its own content reads, and so does each required scope
 	 * when the scope {@link #isCallingOnlyRequiredScopes() calls nothing else}. A scope with any
-	 * other call, or a metric, may read anything, so for it every position is read. A call of a
-	 * required scope is accounted for by that required scope.</p>
+	 * other call, or a metric, may read anything, so for it every position is read.</p>
 	 *
 	 * <p>A subclass that generates any other code which may read memory must override this
 	 * method to account for it, as {@link Repeated} does for its loop condition and interval,

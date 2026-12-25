@@ -180,7 +180,7 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
     private void publish(RemediationPass pass, JobCompletionEvent event) {
         Workstream workstream = workstreams.apply(pass.workstreamId());
         if (workstream == null) return;
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(workstream.getRepoUrl());
+        String ownerRepo = workstream.getGitHubSlug();
         String branch = workstream.getDefaultBranch();
         if (ownerRepo == null || branch == null) return;
         String token = github.resolveGithubToken(

@@ -924,6 +924,19 @@ public class Repeated<T> extends Scope<T> {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The loop also holds its {@link #getCondition() condition} and
+	 * {@link #getInterval() interval}.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		super.appendExpressionRoots(roots);
+		if (getCondition() != null) roots.add(getCondition());
+		if (getInterval() != null) roots.add(getInterval());
+	}
+
+	/**
 	 * Propagates variance through declaration dependency chains using a fixed-point algorithm.
 	 *
 	 * <p>A declaration is loop-variant if its expression references any variant name (through

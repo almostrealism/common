@@ -186,6 +186,7 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	 * analysis, so each statement states its expressions, and one made of none adds nothing.</p>
 	 *
 	 * @param roots the list to add the expressions to
+	 * @see io.almostrealism.scope.Scope#appendExpressionRoots(List)
 	 * @see io.almostrealism.scope.ScopeExpressionCollector
 	 */
 	void appendExpressionRoots(List<Expression<?>> roots);

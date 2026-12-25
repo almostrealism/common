@@ -18,16 +18,10 @@ package io.almostrealism.code;
 
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Mask;
-import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ReadPositions;
 import io.almostrealism.scope.ScopeSettings;
-import io.almostrealism.scope.Variable;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Set;
 
 /**
  * A statement that adds a value into an element of an array as one indivisible update:
@@ -53,21 +47,19 @@ import java.util.Set;
  * representable integers ({@code 2^24} in single precision). Otherwise the result agrees with an
  * ordered sum to within floating-point rounding.</p>
  *
- * <p>The statement deliberately is not an {@link ExpressionAssignment}: optimizations that rewrite
- * an assignment, such as promoting a repeatedly updated element to a local accumulator, assume
- * the element is owned by the thread, which is exactly what an atomic accumulation does not
+ * <p>The destination and the value, and what follows from them alone, are handled by
+ * {@link WriteStatement}, which this statement shares with {@link ExpressionAssignment}. The
+ * statement deliberately is not an {@link ExpressionAssignment}: optimizations that rewrite an
+ * assignment, such as promoting a repeatedly updated element to a local accumulator, assume the
+ * element is owned by the thread, which is exactly what an atomic accumulation does not
  * assume.</p>
  *
  * @param <T> the type of the accumulated value
  *
  * @see LanguageOperations#atomicAccumulation(String, String)
+ * @see WriteStatement
  */
-public class AtomicAccumulation<T> implements Statement<AtomicAccumulation<T>> {
-	/** The array element that receives the addition. */
-	private final Expression<T> destination;
-
-	/** The value added to the destination. */
-	private final Expression<T> value;
+public class AtomicAccumulation<T> extends WriteStatement<T, AtomicAccumulation<T>> {
 
 	/**
 	 * Creates an atomic accumulation of the given value into the given element.
@@ -85,33 +77,16 @@ public class AtomicAccumulation<T> implements Statement<AtomicAccumulation<T>> {
 	 *         not a reference to an element of an array
 	 */
 	public AtomicAccumulation(Expression<T> destination, Expression<T> value) {
+		super(destination == null ? null : destination.getAssignmentTarget(), value);
+
 		if (destination == null || value == null) {
 			throw new IllegalArgumentException("An atomic accumulation needs a destination and a value");
 		}
 
-		destination = destination.getAssignmentTarget();
-
-		if (!destination.isVariableReference()) {
-			throw new IllegalArgumentException("Cannot atomically accumulate into " + destination);
+		if (!getDestination().isVariableReference()) {
+			throw new IllegalArgumentException("Cannot atomically accumulate into " + getDestination());
 		}
-
-		this.destination = destination;
-		this.value = value;
 	}
-
-	/**
-	 * Returns the array element that receives the addition.
-	 *
-	 * @return the destination element
-	 */
-	public Expression<T> getDestination() { return destination; }
-
-	/**
-	 * Returns the value added to the destination.
-	 *
-	 * @return the added value
-	 */
-	public Expression<T> getValue() { return value; }
 
 	/**
 	 * {@inheritDoc}
@@ -128,79 +103,30 @@ public class AtomicAccumulation<T> implements Statement<AtomicAccumulation<T>> {
 	 */
 	@Override
 	public String getStatement(LanguageOperations lang) {
-		return lang.atomicAccumulation(destination.getExpression(lang), value.getExpression(lang));
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Returns the union of the destination's and the value's dependencies.</p>
-	 */
-	@Override
-	public List<Variable<?, ?>> getDependencies() {
-		List<Variable<?, ?>> deps = new ArrayList<>();
-		deps.addAll(destination.getDependencies());
-		deps.addAll(value.getDependencies());
-		return deps;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The {@link #getDestination() destination} and the {@link #getValue() value} added to it.</p>
-	 */
-	@Override
-	public void appendExpressionRoots(List<Expression<?>> roots) {
-		roots.add(destination);
-		roots.add(value);
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Whatever this statement writes, it writes through its destination, so the destination
-	 * {@link Expression#containsAssignment(ArrayVariable, long, long) answers}.</p>
-	 */
-	@Override
-	public boolean containsAssignment(ArrayVariable<?> array, long start, long end) {
-		return destination.containsAssignment(array, start, end);
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Whatever this statement changes, it changes through its destination.</p>
-	 */
-	@Override
-	public void appendAssignedNames(Set<String> names) {
-		destination.appendAssignedNames(names);
+		return lang.atomicAccumulation(getDestination().getExpression(lang), getValue().getExpression(lang));
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>An accumulation reads its destination as well as writing it, so everything the
-	 * destination and the value read counts.</p>
+	 * destination reads counts.</p>
 	 */
 	@Override
-	public void appendReadPositions(ReadPositions reads) {
-		if (reads.visit(value)) value.appendReadPositions(reads);
-		if (reads.visit(destination)) destination.appendReadPositions(reads);
+	protected void appendDestinationReadPositions(ReadPositions reads) {
+		if (reads.visit(getDestination())) getDestination().appendReadPositions(reads);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The destination is taken as it is: it is already an assignment target.</p>
+	 */
+	@Override
+	protected AtomicAccumulation<T> create(Expression<T> destination, Expression<T> value) {
+		return new AtomicAccumulation<>(destination, value);
 	}
 
 	@Override
-	public AtomicAccumulation<T> simplify(KernelStructureContext context, int depth) {
-		return new AtomicAccumulation<>(
-				ScopeSettings.reviewSimplification(destination, destination.simplify(context, depth + 1)),
-				ScopeSettings.reviewSimplification(value, value.simplify(context, depth + 1)));
-	}
-
-	@Override
-	public AtomicAccumulation<T> replace(Expression target, Expression replacement) {
-		Expression<T> newDestination = destination.replace(target, replacement);
-		Expression<T> newValue = value.replace(target, replacement);
-
-		if (newDestination == destination && newValue == value) return this;
-		return new AtomicAccumulation<>(newDestination, newValue);
-	}
+	protected AtomicAccumulation<T> self() { return this; }
 }
