@@ -16,6 +16,11 @@
 
 package org.almostrealism.audio.data;
 
+import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
 /**
  * A resource with an associated file system path.
  *
@@ -33,4 +38,35 @@ public interface PathResource {
 	 * @return the absolute or relative path to the resource file
 	 */
 	String getResourcePath();
+
+	/**
+	 * Returns the real location of this resource, with every symbolic link on its
+	 * path resolved, as it is at the time of the call.
+	 *
+	 * @return the real path, or {@code null} when the resource has no path, does
+	 *         not exist, or its path cannot be resolved
+	 */
+	default Path getRealPath() {
+		String path = getResourcePath();
+		if (path == null) return null;
+
+		try {
+			return Paths.get(path).toRealPath();
+		} catch (IOException | InvalidPathException e) {
+			return null;
+		}
+	}
+
+	/**
+	 * Returns whether the real location of this resource lies at or under the given
+	 * real path, so a resource reached through a link that leads elsewhere is not
+	 * taken to be within it.
+	 *
+	 * @param realRoot a real path, as {@link #getRealPath()} returns
+	 * @return true if this resource exists and its real location is under {@code realRoot}
+	 */
+	default boolean isWithin(Path realRoot) {
+		Path real = getRealPath();
+		return realRoot != null && real != null && real.startsWith(realRoot);
+	}
 }

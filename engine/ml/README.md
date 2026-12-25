@@ -948,6 +948,38 @@ non-empty prompt; without one such a call is rejected, asking for `setTokenizer`
 ids. A `null` or empty prompt needs no tokenizer — it yields no tokens and selects the
 unconditional prompt.
 
+`StableAudio3` is an `AudioDiffusionPipeline`: the contract (sample rate, batched latent shape,
+conditioner, denoiser, the shared `DiffusionSampler`, `generate` and `generateFrom`) that the
+studio-level `AudioGenerator` drives, so the same encode/compose/blend/decode flow runs against
+native Stable Audio 3 or against the older model's `AudioDiffusionGenerator`.
+
+**Inpainting and continuation.** The released transformer has a local additive input of
+`latentDim + 1` channels: a keep mask (one per latent frame, one to keep and zero to generate)
+followed by the source latent multiplied by the mask. `inpaint(seed, prompt, seconds, source,
+startSeconds, endSeconds)` regenerates `[startSeconds, endSeconds)` of a source latent (encoded with
+the same SAME autoencoder at `getAudioLength()` samples), `continuation(..., keepSeconds)` keeps the
+beginning and generates the rest, and `keepMask(...)` builds the mask as the released pipeline does
+(zero over the region and past the duration, each frame taking its first sample). The input is
+cleared after each inpainting, so plain generation keeps seeing zeros. By default the kept frames of
+the sampled latent are replaced by the source's before decoding; `setPreserveSource(false)` leaves
+them to the model, as the released pipeline does.
+
+**Adapters.** `AdapterCheckpoint` (package `org.almostrealism.ml`) reads an adapter checkpoint in the
+layout the reference training code saves (`<module>.parametrizations.weight.0.<part>`, with the
+adapter type and `alpha` in the file's `lora_config` metadata) for the types `lora`, `dora-rows`,
+`dora-cols`, `bora` and their `-xs` variants. Each module becomes a `LowRankAdapter`
+(`org.almostrealism.layers`), whose delta is added with `MatrixFeatures.lowRankUpdate`, as
+`LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns the base `StateDictionary`
+overlaid with the adapted weights; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
+weights and `StableAudio3.CONDITIONER_ADAPTER_PREFIX` for the conditioner weights. The `-xs` types
+store only their core, so their `U`/`V` bases must be supplied separately.
+
+```java
+AdapterCheckpoint adapters = AdapterCheckpoint.load(adapterDirectory, null);
+StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+// build StableAudio3 from `adapted`; keep `adapters` alive while the model is in use
+```
+
 Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction
   (with optional adaptive projected guidance); wired into sampling via

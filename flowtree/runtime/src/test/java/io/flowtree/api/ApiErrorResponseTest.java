@@ -113,6 +113,91 @@ public class ApiErrorResponseTest extends FlowTreeApiSubmitTestBase {
                 new PostCompletionCommandValidator(command).validate().formatRejection());
     }
 
+    /** A status event that carries no {@code status} field is rejected. */
+    @Test(timeout = 10000)
+    public void statusEventWithoutStatus() throws IOException {
+        assertRejected(openPost("/api/workstreams/ws-1/jobs/job-1", "{\"jobId\":\"job-1\"}"),
+                "Missing required field: status");
+    }
+
+    /** A status event whose status is not a known value is rejected. */
+    @Test(timeout = 10000)
+    public void statusEventWithInvalidStatus() throws IOException {
+        assertRejected(openPost("/api/workstreams/ws-1/jobs/job-1", "{\"status\":\"BOGUS\"}"),
+                "Invalid status: BOGUS");
+    }
+
+    /** A message posted to a workstream that was never registered is rejected. */
+    @Test(timeout = 10000)
+    public void messageUnknownWorkstream() throws IOException {
+        assertRejected(openPost("/api/workstreams/ws-missing/messages", "{\"text\":\"hi\"}"),
+                "Unknown workstream: ws-missing");
+    }
+
+    /** A message posted without text is rejected. */
+    @Test(timeout = 10000)
+    public void messageWithoutText() throws IOException {
+        assertRejected(openPost("/api/workstreams/ws-missing/messages", "{}"),
+                "Missing required field: text");
+    }
+
+    /** A workstream registration that names no default branch is rejected. */
+    @Test(timeout = 10000)
+    public void registrationWithoutDefaultBranch() throws IOException {
+        assertRejected(openPost("/api/workstreams", "{}"), "Missing required field: defaultBranch");
+    }
+
+    /** An update to a workstream that was never registered is rejected. */
+    @Test(timeout = 10000)
+    public void updateUnknownWorkstream() throws IOException {
+        assertRejected(openPost("/api/workstreams/ws-missing/update", "{}"),
+                "Unknown workstream: ws-missing");
+    }
+
+    /** A workspace-config request with a method other than GET or POST is rejected. */
+    @Test(timeout = 10000)
+    public void workspaceConfigUnsupportedMethod() throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(
+                "http://localhost:" + port + "/api/workspaces/ws-space/config").openConnection();
+        conn.setRequestMethod("DELETE");
+        assertRejected(conn, "Unsupported method for /api/workspaces/{id}/config;"
+                + " use GET to read or POST to update");
+    }
+
+    /** A channel request to a controller with no channel registry is rejected. */
+    @Test(timeout = 10000)
+    public void channelRegistryUnavailable() throws IOException {
+        assertRejected(openGet("/api/channels?workspaceId=ws-space"),
+                "The channel registry is not available on this controller");
+    }
+
+    /** A channel listing that names no workspace is rejected. */
+    @Test(timeout = 15000)
+    public void channelListWithoutWorkspace() throws IOException {
+        openDataDirectory();
+        assertRejected(openGet("/api/channels"), "Missing required parameter: workspaceId");
+    }
+
+    /** A channel message posted without text is rejected. */
+    @Test(timeout = 15000)
+    public void channelMessageWithoutText() throws IOException {
+        openDataDirectory();
+        assertRejected(openPost("/api/channels/ws-space/design/messages", "{}"),
+                "Missing required field: text");
+    }
+
+    /**
+     * Gives the endpoint a fresh temporary data directory, which opens its channel
+     * registry and mailboxes.
+     *
+     * @throws IOException if the directory cannot be created
+     */
+    private void openDataDirectory() throws IOException {
+        File dir = Files.createTempDirectory("api-error-channels").toFile();
+        dir.deleteOnExit();
+        endpoint.setDataDirectory(dir);
+    }
+
     /**
      * Asserts that a response is the endpoint's {@code 400} rejection carrying {@code message}.
      *

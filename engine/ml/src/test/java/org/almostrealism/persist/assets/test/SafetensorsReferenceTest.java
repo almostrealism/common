@@ -755,6 +755,42 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 		Assert.assertTrue(SafetensorsReference.locate(writeFile("{\"__metadata__\":{}}", 0)).isEmpty());
 	}
 
+	/**
+	 * The metadata of a header is read as strings, in the order the header lists them, and is not
+	 * mistaken for a tensor.
+	 */
+	@Test(timeout = 60000)
+	public void readsMetadataInHeaderOrder() throws IOException {
+		File file = writeFile("{\"__metadata__\":{\"zeta\":\"1\",\"alpha\":\"{\\\"rank\\\": 4}\",\"empty\":\"\"},"
+				+ "\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4);
+
+		Map<String, String> metadata = SafetensorsReference.metadata(file);
+		Assert.assertEquals(List.of("zeta", "alpha", "empty"), List.copyOf(metadata.keySet()));
+		Assert.assertEquals("1", metadata.get("zeta"));
+		Assert.assertEquals("{\"rank\": 4}", metadata.get("alpha"));
+		Assert.assertEquals("", metadata.get("empty"));
+		Assert.assertEquals(List.of("w"), List.copyOf(SafetensorsReference.locate(file).keySet()));
+	}
+
+	/** A header without metadata, or with an empty metadata object, has no metadata entries. */
+	@Test(timeout = 60000)
+	public void readsAbsentMetadataAsEmpty() throws IOException {
+		Assert.assertTrue(SafetensorsReference.metadata(
+				writeFile("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4)).isEmpty());
+		Assert.assertTrue(SafetensorsReference.metadata(writeFile("{\"__metadata__\":{}}", 0)).isEmpty());
+	}
+
+	/** Metadata that is not an object of strings, or a header that is not an object, is rejected. */
+	@Test(timeout = 60000)
+	public void rejectsMalformedMetadata() throws IOException {
+		assertMetadataRejected("{\"__metadata__\":[\"a\"]}", "is not a JSON object");
+		assertMetadataRejected("{\"__metadata__\":\"text\"}", "is not a JSON object");
+		assertMetadataRejected("{\"__metadata__\":{\"rank\":4}}", "The metadata entry rank");
+		assertMetadataRejected("{\"__metadata__\":{\"config\":{\"rank\":\"4\"}}}", "The metadata entry config");
+		assertMetadataRejected("{\"__metadata__\":{\"missing\":null}}", "The metadata entry missing");
+		assertMetadataRejected("[1,2,3]", "not a JSON object");
+	}
+
 	/** The tensors of every shard in a checkpoint directory are read into one dictionary. */
 	@Test(timeout = 60000)
 	public void readsEveryShard() throws IOException {
@@ -950,6 +986,23 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 		try {
 			SafetensorsReference.locate(file);
 			Assert.fail("The header " + header + " should be rejected");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(expected));
+		}
+	}
+
+	/**
+	 * Asserts that reading the metadata of a file with the given header and no tensor data fails,
+	 * and that the failure names the problem.
+	 *
+	 * @param header   the JSON header
+	 * @param expected text the failure message must contain
+	 */
+	private void assertMetadataRejected(String header, String expected) throws IOException {
+		File file = writeFile(header, 0);
+		try {
+			SafetensorsReference.metadata(file);
+			Assert.fail("The metadata of " + header + " should be rejected");
 		} catch (IllegalArgumentException e) {
 			Assert.assertTrue(e.getMessage(), e.getMessage().contains(expected));
 		}
