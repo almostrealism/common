@@ -18,6 +18,7 @@ package org.almostrealism.physics;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.LightingContext;
 import org.almostrealism.color.RGBFeatures;
@@ -96,20 +97,11 @@ public class RigidBodyStateShader<T extends ShaderContext> implements Shader<T>,
 
 		RigidBody.State state = ((RigidBody) p.getSurface()).getState();
 
-		Vector d;
+		Vector d = this.type == RigidBodyStateShader.VELOCITY ? state.getLinearVelocity() : state.getForce();
 
-		if (this.type == RigidBodyStateShader.VELOCITY)
-			d = state.getLinearVelocity();
-		else
-			d = state.getForce();
+		CollectionProducer m = bound(length(cp(d)).subtract(this.min).divide(this.max - this.min), 0.0, 1.0);
+		p.setLightDirection(normalize(cp(d)));
 
-		double m = (d.length() - this.min) / (this.max - this.min);
-		if (m < 0.0) m = 0.0;
-		if (m > 1.0) m = 1.0;
-
-		d.divideBy(d.length());
-		p.setLightDirection(v(d));
-
-		return multiply(rgb(m), shader.shade(p, f));
+		return multiply(rgb(m, m, m), shader.shade(p, f));
 	}
 }

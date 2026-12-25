@@ -16,29 +16,107 @@
 
 package org.almostrealism.physics;
 
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.Camera;
 import org.almostrealism.geometry.TransformMatrix;
-import org.almostrealism.io.Console;
+import org.almostrealism.geometry.TransformMatrixFeatures;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.time.Temporal;
 
 import java.awt.*;
 import java.util.ArrayList;
+import java.util.List;
 
 /**
- * The RigidBody class stores state information for a simulated object.
- * This includes location, rotation, linear and angular momentum and the corresponding
- * rates, linear and angular velocity, force, and torque.
- * 
+ * A simulated rigid body: an object with a {@link State} (location, rotation, linear and angular
+ * momentum and the corresponding velocities, force and torque) and a collision surface.
+ *
+ * <p>The collision surface is described through the interface, so that a contact between any two
+ * bodies is a computation built from their surfaces: {@link #surfaceDistance(Producer)} and
+ * {@link #surfaceNormal(Producer)} describe the surface as seen from a point, and
+ * {@link #getContactRadius()} says whether the body is a ball about its location. Two bodies can
+ * touch when at least one of them is such a ball; see {@link #contact(RigidBody)}.</p>
+ *
+ * @see RigidBodySystem
  * @author  Michael Murray
  */
-public interface RigidBody {
+public interface RigidBody extends RigidBodyFeatures {
 	/**
-	 * Performs intersection calculations for this RigidBody object and the specified RigidBody object.
-	 * 
-	 * @return {intersection point, normal to intersection} or a zero length array if there is no intersection.
+	 * Returns the distance from the collision surface of this body to the given point. For a
+	 * closed surface the distance is negative inside it.
+	 *
+	 * @param point the point, shaped {@code (3)}
+	 * @return the distance, shaped {@code (1)}
 	 */
-	Vector[] intersect(RigidBody b);
+	CollectionProducer surfaceDistance(Producer<PackedCollection> point);
+
+	/**
+	 * Returns the unit normal of the collision surface of this body at the surface point nearest
+	 * the given point, oriented toward that point.
+	 *
+	 * @param point the point, shaped {@code (3)}
+	 * @return the normal, shaped {@code (3)}
+	 */
+	CollectionProducer surfaceNormal(Producer<PackedCollection> point);
+
+	/**
+	 * Returns the radius of the ball about the location of this body that is its collision
+	 * surface, or zero when the surface is not such a ball.
+	 *
+	 * @return the contact radius, or zero
+	 */
+	double getContactRadius();
+
+	/**
+	 * Returns the computation of the contact between this body and the given body, or
+	 * {@code null} when neither body is a ball (neither has a positive
+	 * {@link #getContactRadius() contact radius}), so that no contact between them can be
+	 * computed. Which form is built is decided from the declared radii, never from simulated
+	 * values, so the same computation serves every step of a simulation.
+	 *
+	 * <p>The contact is shaped {@code (7)}: the contact point, the unit normal pointing from this
+	 * body toward the other, and a flag that is {@code 1} when the ball is within its radius of the
+	 * other surface (touching counts as contact) and {@code 0} otherwise. The contact point is the
+	 * point of the non-ball surface nearest the centre of the ball; when both bodies are balls, it
+	 * is on the surface of this body, along the line between the centres.</p>
+	 *
+	 * @param other the other body
+	 * @return the contact computation, or {@code null}
+	 */
+	default CollectionProducer contact(RigidBody other) {
+		if (other.getContactRadius() > 0.0) {
+			return contactWithBall(other.getState().getLocation(), other.getContactRadius(), 1.0);
+		} else if (getContactRadius() > 0.0) {
+			return other.contactWithBall(getState().getLocation(), getContactRadius(), -1.0);
+		}
+
+		return null;
+	}
+
+	/**
+	 * Returns the computation of the contact between the collision surface of this body and a
+	 * ball. See {@link #contact(RigidBody)} for the layout of the result.
+	 *
+	 * @param centre      the centre of the ball
+	 * @param radius      the radius of the ball
+	 * @param orientation {@code 1} for a normal pointing from this body toward the ball,
+	 *                    {@code -1} for the opposite
+	 * @return the contact computation, shaped {@code (7)}
+	 */
+	default CollectionProducer contactWithBall(Vector centre, double radius, double orientation) {
+		CollectionProducer point = cp(centre);
+		CollectionProducer normal = surfaceNormal(point);
+		CollectionProducer distance = surfaceDistance(point);
+		CollectionProducer touching = greaterThan(c(radius), distance, c(1.0), c(0.0), true);
+		return concat(shape(CONTACT_SIZE),
+				point.subtract(normal.multiply(distance)), normal.multiply(orientation), touching);
+	}
+
 	/**
 	 * Draws a 2D projection of this rigid body onto the specified {@link Graphics} context.
 	 *
@@ -52,6 +130,8 @@ public interface RigidBody {
 
 	/**
 	 * Updates any visual or derived state of this rigid body to reflect the current physics state.
+	 * This is also called when the memory holding the state moves (see {@link RigidBodySystem}),
+	 * so anything that refers to the vectors of the state must refer to them again here.
 	 */
 	void updateModel();
 
@@ -61,59 +141,92 @@ public interface RigidBody {
 	 * @return the {@link State} holding position, momentum, velocity, force, and torque
 	 */
 	State getState();
-	
+
 	/**
-	 * Mutable physics state for one simulated rigid body.
-	 * <p>
-	 * All vectors use the same coordinate system and units as the containing simulation.
-	 * Momentum vectors are maintained in parallel with velocity vectors so that impulses
-	 * can be applied correctly without accumulating floating-point drift.
-	 * </p>
+	 * Physics state for one simulated rigid body.
+	 *
+	 * <p>The vectors of the state are rows of one collection shaped {@code (8, 3)}, laid out as
+	 * {@link RigidBodyFeatures} describes, and the inverse inertia tensor and the mass and
+	 * coefficient of restitution are two further collections; the public vector fields are views
+	 * of those rows. Every change to the state is a computation over these collections
+	 * ({@link RigidBodyFeatures}), so the state of many bodies can be held in one bank and
+	 * advanced by one kernel ({@link RigidBodySystem}). {@link #update(Producer)} and
+	 * {@link #impulse(Producer, Producer)} describe changes to this body alone, as operations
+	 * that the caller composes and runs. Setters copy the given values into the views; the views
+	 * must not be reassigned. When the state moves into a bank its views are replaced, so callers
+	 * keep the {@link RigidBody} or the {@link State}, not the vectors.</p>
+	 *
+	 * <p>A state owns the memory it allocates: its working buffer, and the collections that hold
+	 * its values until it moves into a bank, which it destroys when it moves. A bank is owned by
+	 * whoever allocated it (such as a {@link RigidBodySystem}), never by the state.</p>
 	 */
-	class State {
+	class State implements RigidBodyFeatures, TransformMatrixFeatures, Destroyable {
 		/** {@code true} once {@link #init} has been called; prevents double-initialization. */
 		private boolean inited = false;
 
-		/** Listeners notified each time {@link #update(double)} advances the state. */
+		/** Listeners notified each time a {@link #update(Producer) step} advances the state. */
 		protected ArrayList<Temporal> listeners;
 
-		/** Coefficient of restitution (bounciness) for collision response. */
-		public double e;
+		/** The rows of the state, shaped {@code (8, 3)}. */
+		private PackedCollection data;
 
-		/** Mass of the simulated body in simulation mass units. */
-		public double mass;
+		/** The inverse of the upper 3x3 block of the inertia tensor, shaped {@code (3, 3)}. */
+		private PackedCollection inverseInertia;
+
+		/** The mass and the coefficient of restitution, shaped {@code (2)}. */
+		private PackedCollection properties;
+
+		/**
+		 * The collections this state allocated to hold its values, until it moves into a bank;
+		 * {@code null} once it has moved.
+		 */
+		@Owned
+		private List<PackedCollection> ownBanks;
+
+		/** The next state, assigned by each change before it is copied into {@link #data}. */
+		@Owned
+		private PackedCollection next;
 
 		/** Moment of inertia matrix; transforms angular velocity to angular momentum. */
-		public TransformMatrix in; // moment of inertia matrix
+		private TransformMatrix in;
 
-		/** Position in world space. */
+		/** Position in world space; a view of row {@link #LOCATION}. */
 		public Vector x;
 
-		/** Orientation represented as a rotation vector. */
+		/** Orientation represented as a rotation vector; a view of row {@link #ROTATION}. */
 		public Vector r;
 
-		/** Linear momentum (mass * velocity). */
+		/** Linear momentum (mass * velocity); a view of row {@link #LINEAR_MOMENTUM}. */
 		public Vector p;
 
-		/** Angular momentum (inertia * angular velocity). */
+		/** Angular momentum (inertia * angular velocity); a view of row {@link #ANGULAR_MOMENTUM}. */
 		public Vector l;
 
-		/** Linear velocity. */
+		/** Linear velocity; a view of row {@link #LINEAR_VELOCITY}. */
 		public Vector v;
 
-		/** Angular velocity. */
+		/** Angular velocity; a view of row {@link #ANGULAR_VELOCITY}. */
 		public Vector w;
 
-		/** Net force currently applied to the body. */
+		/** Net force currently applied to the body; a view of row {@link #FORCE}. */
 		public Vector f;
 
-		/** Net torque currently applied to the body. */
+		/** Net torque currently applied to the body; a view of row {@link #TORQUE}. */
 		public Vector t;
-		
+
+		/** Creates a state whose memory is its own, holding zeros until {@link #init} is called. */
+		public State() {
+			this.next = new PackedCollection(shape(1, STATE_ROWS, 3));
+			List<PackedCollection> banks = List.of(new PackedCollection(shape(1, STATE_ROWS, 3)),
+					new PackedCollection(shape(1, 3, 3)), new PackedCollection(shape(1, PROPERTY_COUNT)));
+			bind(banks.get(0), banks.get(1), banks.get(2), 0);
+			this.ownBanks = new ArrayList<>(banks);
+		}
+
 		/**
 		 * Initializes this RigidBody object with the specified location, rotation,
-		 * linear and angular velocity, force, and torque.
-		 * 
+		 * linear and angular velocity, force, and torque. The values are copied.
+		 *
 		 * @param x  location
 		 * @param r  rotation
 		 * @param v  linear velocity
@@ -127,79 +240,114 @@ public interface RigidBody {
 		public void init(Vector x, Vector r, Vector v, Vector w, Vector f, Vector t,
 				double mass, TransformMatrix inertia, double e) {
 			if (this.inited) throw new RuntimeException("Rigid body state has already been initialized.");
-			
+
 			this.listeners = new ArrayList<>();
 
-			this.e = e;
-			
-			this.mass = mass;
-			this.in = inertia;
-			
-			this.x = x;
-			this.r = r;
-			
-			this.v = v;
-			this.w = w;
-			this.f = f;
-			this.t = t;
-			
-			this.p = this.v.multiply(this.mass);
-			this.l = this.in.transformAsOffset(this.w);
-			
+			setLocation(x);
+			setRotation(r);
+			setForce(f);
+			setTorque(t);
+			this.w.setFrom(0, w);
+			this.v.setFrom(0, v);
+			setInertia(inertia);
+			setRestitution(e);
+			setMass(mass);
+
 			this.inited = true;
 		}
-		
-		/**
-		 * Updates the state variables stored by this RigidBody object for the given time step.
-		 * 
-		 * @param time  Time increment
-		 */
-		public void update(double time) {
-			this.x.addTo(this.v.multiply(time));
-			this.r.addTo(this.in.getInverse().transformAsOffset(this.l).crossProduct(this.r).multiply(time));
-			
-			this.p.addTo(this.f.multiply(time));
-			this.l.addTo(this.t.multiply(time));
-			
-			this.v = this.p.divide(this.mass);
-			this.w = this.in.getInverse().transformAsOffset(this.l);
-			
-			for (Temporal t : listeners) t.tick().get().run();
-		}
-		
-		/**
-		 * Applies a linear impulse to the body by directly modifying its linear momentum.
-		 * Linear velocity is immediately recomputed from the updated momentum.
-		 *
-		 * @param impulse  the impulse vector to add to linear momentum
-		 */
-		public void linearImpulse(Vector impulse) {
-			Console.root().println(this.toString() + ": " + impulse.toString() + " (" + this.p.toString() + " --> ");
 
-			this.p.addTo(impulse);
-			this.v = this.p.divide(this.mass);
-
-			Console.root().println(String.valueOf(this.p) + ") " + this.v);
-		}
-		
 		/**
-		 * Applies an angular impulse to the body by directly modifying its angular momentum.
-		 * Angular velocity is immediately recomputed from the updated momentum.
+		 * Moves this state into row {@code index} of the given banks, copying its current values,
+		 * and makes its vectors views of that row. Views obtained before the move no longer
+		 * refer to this state, and the collections this state allocated for itself are destroyed.
 		 *
-		 * @param impulse  the angular impulse vector to add to angular momentum
+		 * @param states         the state bank, shaped {@code (N, 8, 3)}
+		 * @param inertias       the inverse inertia bank, shaped {@code (N, 3, 3)}
+		 * @param scalars        the scalar property bank, shaped {@code (N, 2)}
+		 * @param index          the row of the banks this state moves to
 		 */
-		public void angularImpulse(Vector impulse) {
-			this.l.addTo(impulse);
-			this.w = this.in.getInverse().transformAsOffset(this.l);
+		public void bind(PackedCollection states, PackedCollection inertias,
+						 PackedCollection scalars, int index) {
+			PackedCollection nextData = states.get(index, shape(1, STATE_ROWS, 3));
+			PackedCollection nextInertia = inertias.get(index, shape(1, 3, 3));
+			PackedCollection nextProperties = scalars.get(index, shape(1, PROPERTY_COUNT));
+
+			if (data != null) {
+				nextData.setFrom(0, data);
+				nextInertia.setFrom(0, inverseInertia);
+				nextProperties.setFrom(0, properties);
+			}
+
+			this.data = nextData;
+			this.inverseInertia = nextInertia;
+			this.properties = nextProperties;
+
+			this.x = Vector.view(data, LOCATION);
+			this.r = Vector.view(data, ROTATION);
+			this.p = Vector.view(data, LINEAR_MOMENTUM);
+			this.l = Vector.view(data, ANGULAR_MOMENTUM);
+			this.v = Vector.view(data, LINEAR_VELOCITY);
+			this.w = Vector.view(data, ANGULAR_VELOCITY);
+			this.f = Vector.view(data, FORCE);
+			this.t = Vector.view(data, TORQUE);
+
+			if (ownBanks != null) {
+				ownBanks.forEach(PackedCollection::destroy);
+				ownBanks = null;
+			}
 		}
-		
+
+		/**
+		 * Returns one step of this state alone: the explicit Euler {@link #integrate integration}
+		 * over the given time step, followed by the update listeners. Many bodies are advanced
+		 * together, and their contacts resolved, by a {@link RigidBodySystem}.
+		 *
+		 * @param time the time step, shaped {@code (1)}
+		 * @return the operations of the step
+		 */
+		public OperationList update(Producer<PackedCollection> time) {
+			OperationList op = new OperationList("Rigid Body Update", false);
+			op.add(advance("Rigid Body Integration", cp(data), cp(next),
+					integrate(cp(data), cp(inverseInertia), cp(properties), time)));
+			op.add(notification());
+			return op;
+		}
+
+		/**
+		 * Returns the ticks of every update listener of this state, which a step that advances the
+		 * state runs after it.
+		 *
+		 * @return the listener ticks, empty when there are none
+		 */
+		public OperationList notification() {
+			OperationList op = new OperationList("Rigid Body Listeners", false);
+			if (listeners != null) listeners.forEach(listener -> op.add(listener.tick()));
+			return op;
+		}
+
+		/**
+		 * Returns the operations that apply a linear and an angular impulse to the body: the
+		 * momenta grow by the impulses and the velocities are recomputed from them, as
+		 * {@link #applyImpulse} describes.
+		 *
+		 * @param linear  the impulse to add to linear momentum, shaped {@code (3)}
+		 * @param angular the impulse to add to angular momentum, shaped {@code (3)}
+		 * @return the operations of the change
+		 */
+		public OperationList impulse(Producer<PackedCollection> linear, Producer<PackedCollection> angular) {
+			return advance("Rigid Body Impulse", cp(data), cp(next),
+					applyImpulse(cp(data), cp(inverseInertia), cp(properties),
+							reshape(shape(1, 3), linear), reshape(shape(1, 3), angular),
+							stateRow(cp(data), FORCE)));
+		}
+
 		/**
 		 * Registers a listener that is notified each time the state is updated.
 		 *
 		 * @param l  the listener to add
 		 */
 		public void addUpdateListener(Temporal l) { this.listeners.add(l); }
-		
+
 		/**
 		 * Sets the mass of this body and recomputes its linear momentum ({@code m v}) and
 		 * angular momentum ({@code I w}, from the {@link #getInertia() inertia tensor}, which
@@ -208,28 +356,68 @@ public interface RigidBody {
 		 * @param mass  the new mass value
 		 */
 		public void setMass(double mass) {
-			this.mass = mass;
-			this.p = this.v.multiply(this.mass);
-			this.l = this.in.transformAsOffset(this.w);
+			this.properties.get(MASS, shape(1)).fill(mass);
+			cp(this.v).multiply(mass).into(this.p).evaluate();
+			refreshAngularMomentum();
 		}
-		
-		public double getMass() { return this.mass; }
-		public double getRestitution() { return this.e; }
+
+		/** Recomputes the angular momentum as the inertia tensor applied to the angular velocity. */
+		private void refreshAngularMomentum() {
+			transformAsOffset(this.in, cp(this.w)).into(this.l).evaluate();
+		}
+
+		public double getMass() { return this.properties.toDouble(MASS); }
+		public double getRestitution() { return this.properties.toDouble(RESTITUTION); }
 		public TransformMatrix getInertia() { return this.in; }
-		
-		public void setLocation(Vector x) { this.x = x; }
-		public void setRotation(Vector r) { this.r = r; }
-		
+
+		/**
+		 * Sets the coefficient of restitution of this body.
+		 *
+		 * @param e the coefficient of restitution
+		 */
+		public void setRestitution(double e) {
+			this.properties.get(RESTITUTION, shape(1)).fill(e);
+		}
+
+		/**
+		 * Sets the inertia tensor of this body and stores its inverse for the computations of
+		 * the angular velocity. The angular momentum is recomputed to remain consistent with the
+		 * current angular velocity.
+		 *
+		 * @param inertia the moment of inertia matrix
+		 */
+		public void setInertia(TransformMatrix inertia) {
+			this.in = inertia;
+			subset(shape(3, 3), reshape(shape(4, 4), cp(inertia.getInverse())), 0, 0)
+					.into(this.inverseInertia).evaluate();
+			refreshAngularMomentum();
+		}
+
+		/**
+		 * Sets the location by copying the given vector.
+		 *
+		 * @param x the new location
+		 */
+		public void setLocation(Vector x) { this.x.setFrom(0, x); }
+
+		/**
+		 * Sets the rotation by copying the given vector.
+		 *
+		 * @param r the new rotation
+		 */
+		public void setRotation(Vector r) { this.r.setFrom(0, r); }
+
 		/**
 		 * Sets the linear velocity and updates linear momentum accordingly.
 		 *
 		 * @param v  the new linear velocity vector
 		 */
 		public void setLinearVelocity(Vector v) {
-			this.v = v;
-			this.p = this.v.multiply(this.mass);
+			this.v.setFrom(0, v);
+			cp(this.v).multiply(bodyProperty(cp(this.properties), MASS).reshape(1))
+					.into(this.p).evaluate();
 		}
-		
+
 		/**
 		 * Sets the angular velocity and updates angular momentum accordingly, as the
 		 * {@link #getInertia() inertia tensor} applied to the angular velocity.
@@ -237,13 +425,24 @@ public interface RigidBody {
 		 * @param w  the new angular velocity vector
 		 */
 		public void setAngularVelocity(Vector w) {
-			this.w = w;
-			this.l = this.in.transformAsOffset(this.w);
+			this.w.setFrom(0, w);
+			refreshAngularMomentum();
 		}
-		
-		public void setForce(Vector f) { this.f = f; }
-		public void setTorque(Vector t) { this.t = t; }
-		
+
+		/**
+		 * Sets the force by copying the given vector.
+		 *
+		 * @param f the new force
+		 */
+		public void setForce(Vector f) { this.f.setFrom(0, f); }
+
+		/**
+		 * Sets the torque by copying the given vector.
+		 *
+		 * @param t the new torque
+		 */
+		public void setTorque(Vector t) { this.t.setFrom(0, t); }
+
 		public Vector getLocation() { return this.x; }
 		public Vector getRotation() { return this.r; }
 		public Vector getLinearMomentum() { return this.p; }
@@ -252,7 +451,7 @@ public interface RigidBody {
 		public Vector getAngularVelocity() { return this.w; }
 		public Vector getForce() { return this.f; }
 		public Vector getTorque() { return this.t; }
-		
+
 		/**
 		 * Returns a string representation of this state showing position, momentum, velocity, and force.
 		 *

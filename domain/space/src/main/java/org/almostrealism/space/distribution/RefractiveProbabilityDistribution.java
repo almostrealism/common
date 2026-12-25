@@ -16,7 +16,9 @@
 
 package org.almostrealism.space.distribution;
 
-import org.almostrealism.algebra.Vector;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 
 /**
  * Refracts according to Snell's law into a medium with the configured refractive index, relative
@@ -27,20 +29,17 @@ public class RefractiveProbabilityDistribution extends DirectionDistribution {
 	/** The refractive index of the medium entered, relative to the medium left. */
 	private double refractiveIndex = 1.0;
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>This is {@link org.almostrealism.geometry.GeometryFeatures#refract(Producer, Producer,
+	 * double)} for a photon entering the medium: {@code in} is on the side {@code orient} points
+	 * to, so the relative index is the reciprocal of the {@link #getRefractiveIndex() refractive
+	 * index}, and a photon beyond the critical angle is reflected.</p>
+	 */
 	@Override
-	protected Vector direction(Vector in, Vector orient) {
-		double cosIn = in.dotProduct(orient);
-		Vector tangent = in.subtract(orient.multiply(cosIn));
-		double sinIn = tangent.length();
-		double sinOut = sinIn / refractiveIndex;
-
-		if (sinOut > 1.0) {
-			return ReflectiveProbabilityDistribution.reflect(in, orient);
-		}
-
-		Vector out = orient.multiply(-Math.sqrt(1.0 - sinOut * sinOut));
-		if (sinIn > 0.0) out = out.subtract(tangent.multiply(sinOut / sinIn));
-		return out;
+	public CollectionProducer direction(Producer<PackedCollection> in, Producer<PackedCollection> orient) {
+		return refract(in, orient, refractiveIndex);
 	}
 
 	/**

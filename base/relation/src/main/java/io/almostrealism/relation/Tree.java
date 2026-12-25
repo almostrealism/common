@@ -205,10 +205,26 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 *         {@code cap}
 	 */
 	default int countLeaves(int cap) {
+		return countLeaves(node -> true, cap);
+	}
+
+	/**
+	 * Counts the leaves of this tree as seen from its root when the children of a node are visited
+	 * only if {@code descend} accepts the node, stopping once the count exceeds {@code cap}. A
+	 * leaf is a node with no children or a node whose children are not visited, so a subtree that
+	 * {@code descend} rejects counts as one leaf. Leaves are counted by position, as in
+	 * {@link #countLeaves(int)}.
+	 *
+	 * @param descend whether the children of a node are visited
+	 * @param cap     the count past which counting stops; must not be negative
+	 * @return the number of leaves if it is at most {@code cap}, otherwise a value greater than
+	 *         {@code cap}
+	 */
+	default int countLeaves(Predicate<? super T> descend, int cap) {
 		return sumByPosition(node -> {
 			Collection<?> children = node.getChildren();
-			return children == null || children.isEmpty() ? 1 : 0;
-		}, cap);
+			return children == null || children.isEmpty() || !descend.test(node) ? 1 : 0;
+		}, descend, cap);
 	}
 
 	/**
@@ -227,14 +243,29 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 * @return the sum if it is at most {@code cap}, otherwise a value greater than {@code cap}
 	 */
 	default int sumByPosition(ToIntFunction<? super T> weight, int cap) {
+		return sumByPosition(weight, node -> true, cap);
+	}
+
+	/**
+	 * Sums {@code weight} over the nodes of this tree, including this node, visiting the children
+	 * of a node only if {@code descend} accepts it, and stopping once the sum exceeds
+	 * {@code cap}. Nodes are visited by position and the sum saturates, as in
+	 * {@link #sumByPosition(ToIntFunction, int)}.
+	 *
+	 * @param weight  the non-negative weight of each node
+	 * @param descend whether the children of a node are visited
+	 * @param cap     the sum past which the traversal stops; must not be negative
+	 * @return the sum if it is at most {@code cap}, otherwise a value greater than {@code cap}
+	 */
+	default int sumByPosition(ToIntFunction<? super T> weight, Predicate<? super T> descend, int cap) {
 		int sum = weight.applyAsInt((T) this);
 		if (sum > cap) return sum;
 
 		Collection<T> children = getChildren();
-		if (children == null) return sum;
+		if (children == null || !descend.test((T) this)) return sum;
 
 		for (T child : children) {
-			sum = (int) Math.min(Integer.MAX_VALUE, (long) sum + child.sumByPosition(weight, cap - sum));
+			sum = (int) Math.min(Integer.MAX_VALUE, (long) sum + child.sumByPosition(weight, descend, cap - sum));
 			if (sum > cap) return sum;
 		}
 

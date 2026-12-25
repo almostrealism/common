@@ -358,4 +358,23 @@ public class VectorMathTest extends TestSuiteBase {
 			}
 		}
 	}
+
+	/**
+	 * Tests that {@code scale} multiplies each vector of a batch by its own scalar when the
+	 * scalars are a column taken from a wider collection, which is not traversed along its last
+	 * axis: vector {@code k} of three unit vectors is scaled by {@code k + 1}. Repeating such a
+	 * column as a whole would interleave the scalars across the components instead.
+	 */
+	@Test(timeout = 30000)
+	public void scaleUsesOneScalarPerVector() {
+		PackedCollection vectors = pack(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0).reshape(shape(3, 3));
+		PackedCollection table = pack(1.0, 0.0, 2.0, 0.0, 3.0, 0.0).reshape(shape(3, 2));
+
+		PackedCollection scaled = scale(cp(vectors), subset(shape(3, 1), cp(table), 0, 0)).evaluate();
+		for (int k = 0; k < 3; k++) {
+			for (int i = 0; i < 3; i++) {
+				Assert.assertEquals(k + 1.0, scaled.toDouble(3 * k + i), 1e-6);
+			}
+		}
+	}
 }

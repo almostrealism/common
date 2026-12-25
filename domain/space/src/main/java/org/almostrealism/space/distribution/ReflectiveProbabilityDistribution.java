@@ -16,30 +16,21 @@
 
 package org.almostrealism.space.distribution;
 
-import org.almostrealism.algebra.Vector;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 
 /**
- * Reflects as a mirror does: the outgoing direction is the incoming direction mirrored about the
- * surface normal.
+ * A perfect mirror: the outgoing direction is the reflection of the incoming one about the
+ * surface normal, {@code 2 (in . orient) orient - in}, normalized
+ * (see {@link org.almostrealism.geometry.GeometryFeatures#reflect(Producer, Producer)}).
+ *
+ * @author  Michael Murray
  */
 public class ReflectiveProbabilityDistribution extends DirectionDistribution {
 	@Override
-	protected Vector direction(Vector in, Vector orient) {
-		return reflect(in, orient);
-	}
-
-	/**
-	 * Mirrors a direction about a surface normal, giving {@code 2 (in . orient) orient - in},
-	 * normalized.
-	 *
-	 * @param in     the unit vector from the surface towards the photon's origin
-	 * @param orient the unit surface normal on the same side as {@code in}
-	 * @return the unit mirror direction
-	 */
-	public static Vector reflect(Vector in, Vector orient) {
-		Vector r = orient.multiply(2.0 * in.dotProduct(orient)).subtract(in);
-		r.normalize();
-		return r;
+	public CollectionProducer direction(Producer<PackedCollection> in, Producer<PackedCollection> orient) {
+		return normalize(reflect(in, orient));
 	}
 
 	@Override

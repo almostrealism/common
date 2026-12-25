@@ -18,9 +18,11 @@ package org.almostrealism.primitives;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
-import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.geometry.GeometryFeatures;
 import org.almostrealism.physics.Volume;
+import org.almostrealism.physics.VolumeFeatures;
 
 /**
  * A solid ball centred on the origin, for confining an absorber; points on the surface are inside.
@@ -32,7 +34,7 @@ import org.almostrealism.physics.Volume;
  *
  * @author  Michael Murray
  */
-public class SphericalVolume implements Volume<Object>, CodeFeatures {
+public class SphericalVolume implements Volume<Object>, VolumeFeatures, GeometryFeatures, CodeFeatures {
 	/** The radius of the ball. */
 	private double radius;
 
@@ -82,56 +84,68 @@ public class SphericalVolume implements Volume<Object>, CodeFeatures {
 		return normalize(x);
 	}
 
+	/** A point is inside when its distance from the centre is at most the radius. */
 	@Override
-	public boolean inside(Producer<PackedCollection> x) {
-		return new Vector(x.get().evaluate(), 0).length() <= this.radius;
+	public CollectionProducer containment(Producer<PackedCollection> x) {
+		return greaterThan(c(radius * radius), lengthSq(x), c(1.0), c(0.0), true);
 	}
 
 	/**
-	 * Returns the distance along the given direction, in multiples of its length, from the given
-	 * point to the nearest point ahead of it on the surface, or {@link #MISS} if there is none.
+	 * Returns the computation of the distance along the given direction, in multiples of its
+	 * length, from the given point to the nearest point ahead of it on the surface. The line
+	 * {@code p + t d} meets the sphere where {@code g t^2 + 2 b t + c = 0}, with {@code g = d . d},
+	 * {@code b = p . d} and {@code c = p . p - r^2}; the nearer of the two roots that is not behind
+	 * the point is the hit, and there is none when the discriminant {@code b^2 - g c} is negative.
 	 *
 	 * @param p the starting point
 	 * @param d the direction
-	 * @return the distance to the surface, or {@link #MISS}
+	 * @return the distance to the surface and the hit flag
 	 */
 	@Override
-	public double intersect(Vector p, Vector d) {
-		double b = p.dotProduct(d);
-		double c = p.dotProduct(p) - radius * radius;
-		double g = d.dotProduct(d);
+	public CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+		CollectionProducer b = dotProduct(p, d);
+		CollectionProducer c = lengthSq(p).subtract(radius * radius);
+		CollectionProducer g = lengthSq(d);
+		CollectionProducer discriminant = b.multiply(b).subtract(g.multiply(c));
+		CollectionProducer meets = greaterThan(discriminant, c(0.0), c(1.0), c(0.0), true);
+		CollectionProducer root = sqrt(max(discriminant, c(0.0)));
 
-		double discriminant = b * b - g * c;
-		if (discriminant < 0.0) return MISS;
-
-		double root = Math.sqrt(discriminant);
-		double near = (-b - root) / g;
-		double far = (-b + root) / g;
-
-		if (near >= 0.0) return near;
-		if (far >= 0.0) return far;
-		return MISS;
+		CollectionProducer near = b.minus().subtract(root).divide(g);
+		CollectionProducer far = b.minus().add(root).divide(g);
+		return nearest(
+				intersectionAt(near, meets.multiply(greaterThan(near, c(0.0), c(1.0), c(0.0), true))),
+				intersectionAt(far, meets.multiply(greaterThan(far, c(0.0), c(1.0), c(0.0), true))));
 	}
 
+	/**
+	 * Returns the point at the given latitude and longitude, each scaled to [0, 1], on the
+	 * surface of the ball.
+	 *
+	 * @param uv the latitude and longitude
+	 * @return the point
+	 */
 	@Override
-	public double[] getSpatialCoords(double[] uv) {
-		double latitude = (uv[0] - 0.5) * Math.PI;
-		double longitude = (uv[1] - 0.5) * 2.0 * Math.PI;
-
-		return new double[] {
-				radius * Math.cos(latitude) * Math.cos(longitude),
-				radius * Math.cos(latitude) * Math.sin(longitude),
-				radius * Math.sin(latitude) };
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+		CollectionProducer latitude = c(uv, 0).subtract(0.5).multiply(Math.PI);
+		CollectionProducer longitude = c(uv, 1).subtract(0.5).multiply(2.0 * Math.PI);
+		CollectionProducer ring = cos(latitude).multiply(radius);
+		return vector(ring.multiply(cos(longitude)), ring.multiply(sin(longitude)), sin(latitude).multiply(radius));
 	}
 
+	/**
+	 * Returns the latitude and longitude, each scaled to [0, 1], of the direction of the given
+	 * point from the centre; the centre itself maps to {@code (0.5, 0.5)}.
+	 *
+	 * @param xyz the point
+	 * @return the latitude and longitude
+	 */
 	@Override
-	public double[] getSurfaceCoords(Producer<PackedCollection> v) {
-		double[] xyz = new Vector(v.get().evaluate(), 0).toArray();
-		double r = Math.sqrt(xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]);
-		if (r == 0.0) return new double[] { 0.5, 0.5 };
-
-		return new double[] {
-				0.5 + Math.asin(xyz[2] / r) / Math.PI,
-				0.5 + Math.atan2(xyz[1], xyz[0]) / (2.0 * Math.PI) };
+	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
+		CollectionProducer x = c(xyz, 0);
+		CollectionProducer y = c(xyz, 1);
+		CollectionProducer z = c(xyz, 2);
+		CollectionProducer latitude = atan2(z, sqrt(x.multiply(x).add(y.multiply(y))));
+		return concat(shape(2), latitude.divide(Math.PI).add(0.5),
+				atan2(y, x).divide(2.0 * Math.PI).add(0.5));
 	}
 }

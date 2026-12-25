@@ -18,6 +18,7 @@ package org.almostrealism.primitives;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.physics.Absorber;
 import org.almostrealism.physics.Clock;
@@ -56,7 +57,9 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	/**
 	 * Returns {@code true} (absorbs) if the photon is within the plane slab but
 	 * outside the pinhole radius; returns {@code false} (passes through) if the
-	 * photon is inside the hole.
+	 * photon is inside the hole. Unlike {@link #containment(Producer)}, which is limited to the
+	 * active region, the absorbing wall has no extent along the surface: a photon anywhere in the
+	 * {@link #slab(Producer) slab} that misses the hole is absorbed.
 	 *
 	 * @param x      the position of the photon
 	 * @param p      the direction of the photon
@@ -65,14 +68,31 @@ public class Pinhole extends Plane implements Absorber, Fast {
 	 */
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) {
-		double d = Math.abs(x.dotProduct(new Vector(this.normal.get().evaluate(), 0)));
-		if (d > this.thick) return false;
+		CollectionProducer point = cp(x);
+		return slab(point).multiply(outsideHole(point)).evaluate().toDouble(0) != 0.0;
+	}
 
-		double y = Math.abs(x.dotProduct(new Vector(this.up)));
+	/**
+	 * A point is inside when it is inside the slab but not in the hole, so a line that passes
+	 * through the hole does not meet the volume.
+	 *
+	 * @param x the point, relative to the centre of the hole
+	 * @return {@code 1} inside and {@code 0} outside
+	 */
+	@Override
+	public CollectionProducer containment(Producer<PackedCollection> x) {
+		return super.containment(x).multiply(outsideHole(x));
+	}
 
-		double z = Math.abs(x.dotProduct(new Vector(getAcross())));
-
-		return Math.sqrt(y * y + z * z) > this.radius;
+	/**
+	 * Returns whether a point is further from the axis of the hole than its radius.
+	 *
+	 * @param x the point, relative to the centre of the hole
+	 * @return {@code 1} outside the hole and {@code 0} in it, shaped {@code (1)}
+	 */
+	private CollectionProducer outsideHole(Producer<PackedCollection> x) {
+		CollectionProducer distanceSq = sq(dotProduct(x, up)).add(sq(dotProduct(x, getAcross())));
+		return greaterThan(distanceSq, c(this.radius * this.radius), c(1.0), c(0.0));
 	}
 
 	/** No-op: absorption delay is not used by this absorber. */

@@ -124,7 +124,7 @@ public class DefaultVertexDataTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void meshPointDataLayout() {
 		DefaultVertexData data = triangleData();
-		PackedCollection points = data.getMeshPointData();
+		PackedCollection points = data.getMeshPointData().evaluate();
 
 		// Shape (triangleCount, 3, 3) => 9 doubles for one triangle.
 		Assert.assertEquals(9, points.getMemLength());

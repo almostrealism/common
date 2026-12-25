@@ -362,6 +362,21 @@ public class MatmulPathTest extends TestSuiteBase implements MatrixFeatures {
 	}
 
 	/**
+	 * A batch of matrices multiplies a batch of vectors matrix by matrix: {@code [[1, 2], [3, 4],
+	 * [5, 6]] (1, 10) = (21, 43, 65)} and {@code [[1, 0], [0, 1], [1, 1]] (7, -2) = (7, -2, 5)}.
+	 */
+	@Test(timeout = 30000)
+	public void batchOfMatricesTimesBatchOfVectors() {
+		PackedCollection matrices = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
+				1.0, 0.0, 0.0, 1.0, 1.0, 1.0).reshape(shape(2, 3, 2));
+		PackedCollection vectors = pack(1.0, 10.0, 7.0, -2.0).reshape(shape(2, 2));
+
+		PackedCollection result = matmul(cp(matrices), cp(vectors)).evaluate();
+		Assert.assertTrue(result.getShape().equalsIgnoreAxis(shape(2, 3, 1)));
+		Assert.assertArrayEquals(new double[] {21.0, 43.0, 65.0, 7.0, -2.0, 5.0}, result.toArray(), 1e-5);
+	}
+
+	/**
 	 * Initializes weight matrix with test values.
 	 */
 	private void initializeWeights(PackedCollection weights, int rows, int cols) {

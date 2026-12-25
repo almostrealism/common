@@ -16,6 +16,9 @@
 
 package org.almostrealism.space;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Graph;
 import io.almostrealism.relation.Producer;
@@ -49,11 +52,15 @@ import java.util.stream.IntStream;
 /**
  * A {@link Mesh} object stores a set of points (Vector objects)
  * and allows triangles to be specified using those points.
- * 
+ *
+ * <p>The mesh owns the packed collections holding its vertex positions and triangle
+ * connectivity, and {@link #destroy()} releases them; the {@link Vertex} objects of a
+ * destroyed mesh are views of released memory and must not be used.</p>
+ *
  * @author  Michael Murray
  * @author  Dan Chivers
  */
-public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, ConsoleFeatures {
+public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, TriangleFeatures, ConsoleFeatures, Destroyable {
 	/**
 	 * When {@code true}, {@link #intersectAt(Producer)} routes the mesh intersection
 	 * through a {@link BoundingVolumeHierarchy} instead of the linear scan. Off by
@@ -162,6 +169,19 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		int[] getTriangle(int index);
 
 		/**
+		 * Returns the vertex indices of a triangle in packed connectivity: a collection of
+		 * triangles shaped {@code (n, 3)}, one row of three vertex indices per triangle.
+		 *
+		 * @param triangles the packed connectivity
+		 * @param index     the index of the triangle
+		 * @return the indices of its three vertices
+		 */
+		static int[] triangle(PackedCollection triangles, int index) {
+			double[] t = triangles.toArray(index * 3, 3);
+			return new int[] { (int) t[0], (int) t[1], (int) t[2] };
+		}
+
+		/**
 		 * Returns the total number of triangles in the mesh.
 		 * @return the triangle count
 		 */
@@ -174,17 +194,41 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		int getVertexCount();
 
 		/**
-		 * Returns the mesh vertex data as a packed collection suitable for hardware-accelerated processing.
-		 * @return packed collection of vertex position data organized by triangle
+		 * Returns the computation of the positions of the vertices of every triangle, which composes
+		 * with the operations over triangles in {@link TriangleFeatures}.
+		 * @return the vertex positions organized by triangle, shaped {@code (N, 3, 3)} for
+		 *         {@code N} triangles and traversed along the triangles, one item each
 		 */
-		PackedCollection getMeshPointData();
+		CollectionProducer getMeshPointData();
 	}
 	
-  /** The list of vertex positions (as {@link Vertex} objects) for this mesh. */
+  /** The smallest number of rows {@link #vertexBank} and {@link #triangleBank} are allocated for. */
+  private static final int MIN_BANK_CAPACITY = 16;
+
+  /**
+   * The vertices of this mesh, in index order. Vertex {@code i} is a view of row {@code i} of
+   * {@link #vertexBank}, so the positions of the whole mesh are one collection.
+   */
   private List<Vertex> points;
 
-  /** The list of triangle connectivity data (as {@code int[3]} index arrays). */
-  private List triangles;
+  /**
+   * The positions of the vertices in {@link #points}, one row each, shaped
+   * {@code (capacity, 3)}; rows past the vertex count are unused. Null until the first vertex
+   * is added.
+   */
+  @Owned
+  private PackedCollection vertexBank;
+
+  /**
+   * The connectivity of this mesh, one row of three vertex indices per triangle, shaped
+   * {@code (capacity, 3)}; rows past {@link #triangleCount} are unused. Null until the first
+   * triangle is added.
+   */
+  @Owned
+  private PackedCollection triangleBank;
+
+  /** The number of triangles in {@link #triangleBank}. */
+  private int triangleCount;
 
   /** Cache of preconstructed {@link Triangle} objects indexed by triangle number. */
   private Triangle[] tcache;
@@ -215,7 +259,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 */
   	public Mesh() {
   		this.points = new ArrayList<>();
-  		this.triangles = new ArrayList();
   		this.clearIgnoreCache();
   		this.clearTriangleCache();
   	}
@@ -229,7 +272,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 */
   	public Mesh(Vector[] points, int[][] triangles) {
   		this.points = new ArrayList<>();
-  		this.triangles = new ArrayList();
   		this.clearIgnoreCache();
   		this.clearTriangleCache();
   		
@@ -242,17 +284,25 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	/**
 	 * Constructs a new {@link Mesh} whose vertices are the rows of a position tensor.
 	 *
-	 * <p>Each row of {@code points} is copied into a {@link Vertex}, so the mesh does not
-	 * retain {@code points}: later changes to it do not move the mesh, and the caller may
-	 * release it once the mesh is constructed.</p>
+	 * <p>The rows of {@code points} are copied, in one copy, into the positions of the mesh, so
+	 * the mesh does not retain {@code points}: later changes to it do not move the mesh, and the
+	 * caller may release it once the mesh is constructed.</p>
 	 *
 	 * @param points    the vertex positions, shaped {@code (N, 3)}
 	 * @param triangles the node indices of each triangle, three per triangle, into the rows
 	 *                  of {@code points}
 	 */
 	public Mesh(PackedCollection points, int[][] triangles) {
-		this(IntStream.range(0, points.getShape().length(0))
-				.mapToObj(i -> new Vector(points, i * 3)).toArray(Vector[]::new), triangles);
+		this();
+
+		int count = points.getShape().length(0);
+
+		if (count > 0) {
+			int first = appendVertices(count);
+			vertexBank.setFrom(first * 3, points, 0, count * 3);
+		}
+
+		for (int[] t : triangles) this.addTriangle(t[0], t[1], t[2]);
 	}
 
 	/**
@@ -286,11 +336,81 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 * @return  The unique index of the point to be used when adding triangles.
   	 */
   	public int addVector(Vector p) {
-  		if (this.points.add(new Vertex(p)))
-  			return (this.points.size() - 1);
-  		else
-  			return -1;
+  		int index = appendVertices(1);
+  		vertexBank.setFrom(index * 3, p, 0, 3);
+  		return index;
   	}
+
+	/**
+	 * Adds the given number of vertices as views of the next rows of {@link #vertexBank}, first
+	 * moving the bank to a larger collection if it does not have room for them. The existing
+	 * vertices are re-pointed to the larger collection before the one it replaces is destroyed.
+	 * The positions of the added vertices are for the caller to copy into those rows.
+	 *
+	 * @param count the number of vertices to add
+	 * @return the index of the first added vertex
+	 */
+	private int appendVertices(int count) {
+		int index = this.points.size();
+		PackedCollection bank = withRoom(vertexBank, index, count);
+
+		if (bank != vertexBank) {
+			for (int i = 0; i < index; i++) {
+				this.points.get(i).setDelegate(bank, i * 3);
+			}
+
+			PackedCollection replaced = vertexBank;
+			vertexBank = bank;
+			if (replaced != null) replaced.destroy();
+		}
+
+		for (int i = index; i < index + count; i++) {
+			this.points.add(new Vertex(vertexBank, i * 3));
+		}
+
+		return index;
+	}
+
+	/**
+	 * Adds the vertex indices of a triangle to the next row of {@link #triangleBank}, destroying
+	 * the bank if it is replaced by a larger one.
+	 *
+	 * @param p1 the index of the first vertex
+	 * @param p2 the index of the second vertex
+	 * @param p3 the index of the third vertex
+	 */
+	private void appendTriangle(int p1, int p2, int p3) {
+		PackedCollection bank = withRoom(triangleBank, triangleCount, 1);
+
+		if (bank != triangleBank) {
+			PackedCollection replaced = triangleBank;
+			triangleBank = bank;
+			if (replaced != null) replaced.destroy();
+		}
+
+		triangleBank.get(triangleCount++, shape(3)).set(0, p1, p2, p3);
+	}
+
+	/**
+	 * Returns a collection of rows of three values with room for {@code count} rows after the
+	 * first {@code used} rows: {@code bank} itself if it has that room, or otherwise a larger
+	 * collection holding a copy of those rows.
+	 *
+	 * @param bank  the current collection, or null if there is none yet
+	 * @param used  the number of rows of {@code bank} in use
+	 * @param count the number of rows to make room for
+	 * @return a collection with at least {@code used + count} rows whose first {@code used}
+	 *         rows are those of {@code bank}
+	 */
+	private PackedCollection withRoom(PackedCollection bank, int used, int count) {
+		int capacity = bank == null ? 0 : bank.getShape().length(0);
+		if (used + count <= capacity) return bank;
+
+		int rows = Math.max(MIN_BANK_CAPACITY, Math.max(2 * capacity, used + count));
+		PackedCollection larger = new PackedCollection(shape(rows, 3));
+		if (used > 0) larger.setFrom(0, bank, 0, used * 3);
+		return larger;
+	}
   	
   	/**
   	 * Adds the triangle described by the specified points to the mesh
@@ -330,22 +450,19 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		Triangle t = new Triangle(v1, v2, v3);
 
 		Producer<PackedCollection> tnp = t.getNormalAt(Vector.blank());
-		Vector tn = new Vector(tnp.get().evaluate(), 0);
+		Vector tn = new Vector(tnp.evaluate(), 0);
 
-		if (this.triangles.add(new int[] {p1, p2, p3})) {
-			v1.addNormal(tn);
-			v2.addNormal(tn);
-			v3.addNormal(tn);
+		appendTriangle(p1, p2, p3);
+		v1.addNormal(tn);
+		v2.addNormal(tn);
+		v3.addNormal(tn);
 
-			if (clearcache) {
-				this.clearIgnoreCache();
-				this.clearTriangleCache();
-			}
-
-			return (this.triangles.size() - 1);
-		} else {
-			return -1;
+		if (clearcache) {
+			this.clearIgnoreCache();
+			this.clearTriangleCache();
 		}
+
+		return triangleCount - 1;
 	}
 	
 	/**
@@ -354,7 +471,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 */
 	public void clearIgnoreCache() {
 		if (this.vertexData == null)
-			this.ignore = new boolean[this.triangles.size()];
+			this.ignore = new boolean[this.triangleCount];
 		else
 			this.ignore = new boolean[this.vertexData.getTriangleCount()];
 	}
@@ -417,19 +534,34 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 */
 	public void clearTriangleCache() {
 		if (this.vertexData == null)
-			this.tcache = new Triangle[this.triangles.size()];
+			this.tcache = new Triangle[this.triangleCount];
 		else
 			this.tcache = new Triangle[this.vertexData.getTriangleCount()];
 	}
   	
   	/**
-  	 * Removes all points stored by this Mesh and adds those stored in the specified array.
-  	 * 
+  	 * Removes all points stored by this Mesh and adds the positions, normals and colors of
+  	 * those in the specified array. Like {@link #addVector(Vector)}, the mesh holds its own
+  	 * vertices, so later changes to the given objects do not affect it. The collection that
+  	 * held the replaced vertices is destroyed once the new ones are copied, so the given
+  	 * array may be this mesh's own vertices, but replaced vertices, and the cached triangles
+  	 * built from them (the cache is cleared), must not be used after.
+  	 *
   	 * @param p  Array of Vertex objects to add.
   	 */
   	public void setVectors(Vertex[] p) {
+  		PackedCollection replaced = this.vertexBank;
   		this.points.clear();
-		Collections.addAll(this.points, p);
+  		this.vertexBank = null;
+
+  		for (Vertex source : p) {
+  			Vertex v = this.points.get(addVector(source));
+  			v.setNormal(source.getNormal());
+  			v.setColor(source.getColor());
+  		}
+
+  		this.clearTriangleCache();
+  		if (replaced != null) replaced.destroy();
   	}
   	
   	/**
@@ -471,7 +603,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 *
 	 * @return an iterator of vertex objects
 	 */
-	public Iterator iterateVectors() { return this.points.iterator(); }
+	public Iterator iterateVectors() { return Collections.unmodifiableList(this.points).iterator(); }
 
 	/**
 	 * Replaces the triangle connectivity data of this mesh with the specified array.
@@ -480,8 +612,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @param data the triangle connectivity data (array of {@code int[3]} index triplets)
 	 */
   	public void setTriangleData(int[][] data) {
-  		this.triangles.clear();
-  		for (int i = 0; i < data.length; i++) this.triangles.add(data[i]);
+  		this.triangleCount = 0;
+  		for (int[] t : data) appendTriangle(t[0], t[1], t[2]);
   		
   		this.clearIgnoreCache();
   		this.clearTriangleCache();
@@ -498,43 +630,38 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 */
   	public MeshData getMeshData() {
 		MeshData tdata = new MeshData(tcache.length);
-		PackedCollection points = getMeshPointData();
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		tf.triangle(tf.c(tf.p(points))).get().into(tdata.traverse(1)).evaluate();
+		Process.optimized(triangle(getMeshPointData())).get().into(tdata.traverse(1)).evaluate();
   		return tdata;
 	}
 
 	/**
-	 * Returns the mesh point data as a packed collection for hardware-accelerated processing.
+	 * Returns the computation of the positions of the vertices of every triangle, which composes
+	 * with the operations over triangles in {@link TriangleFeatures}.
 	 *
 	 * <p>When a {@link VertexData} provider is configured the data comes from it; otherwise the
-	 * positions of the three vertices of every triangle are copied from the vertex list into a
-	 * new collection.</p>
+	 * corners of every triangle are gathered from the packed vertex positions of this mesh
+	 * through the triangle connectivity.</p>
 	 *
-	 * @return packed collection of vertex positions organized by triangle, shaped
-	 *         {@code (N, 3, 3)} for {@code N} triangles
+	 * @return the vertex positions organized by triangle, shaped {@code (N, 3, 3)} for
+	 *         {@code N} triangles
+	 * @throws IllegalStateException if this mesh has no triangles, since a collection of
+	 *                               zero corners cannot be allocated
 	 */
-	public PackedCollection getMeshPointData() {
+	public CollectionProducer getMeshPointData() {
 		if (vertexData != null) {
 			return vertexData.getMeshPointData();
 		}
 
-		int[][] t = getTriangleData(true);
-		Vertex[] v = getVectors(true);
-		PackedCollection corners = Vector.table(3, t.length);
-
-		// Host copy loop; tracked as "Kernelize Mesh/DefaultVertexData getMeshPointData triangle-corner gather"
-		for (int i = 0; i < t.length; i++) {
-			for (int j = 0; j < 3; j++) {
-				corners.setFrom(9 * i + 3 * j, v[t[i][j]], 0, 3);
-			}
+		if (triangleCount == 0) {
+			throw new IllegalStateException("Mesh has no triangles to gather corners for");
 		}
 
-		return corners;
+		return corners(cp(vertexBank), cp(triangleBank.range(shape(triangleCount, 3))));
 	}
 
 	/**
-	 * Returns the triangle connectivity data for this mesh.
+	 * Returns a copy of the triangle connectivity data for this mesh; use
+	 * {@link #setTriangleData(int[][])} to change it.
 	 *
 	 * @return the triangle index array, or null if a mesh source is set
 	 */
@@ -543,17 +670,25 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	}
 
 	/**
-	 * Returns the triangle connectivity data for this mesh, or null if {@code b} is false.
+	 * Returns a copy of the triangle connectivity data for this mesh, or null if {@code b} is false.
 	 *
 	 * @param b true to return the data, false to return null
 	 * @return the triangle index array, or null
 	 */
   	public int[][] getTriangleData(boolean b) {
-  		if (b)
-  			return (int[][]) this.triangles.toArray(new int[0][0]);
-  		else
-  			return null;
+  		if (!b) return null;
+  		return IntStream.range(0, triangleCount).mapToObj(this::vertexIndices).toArray(int[][]::new);
   	}
+
+	/**
+	 * Returns the vertex indices of a triangle, read from {@link #triangleBank}.
+	 *
+	 * @param face the index of the triangle
+	 * @return the indices of its three vertices
+	 */
+	private int[] vertexIndices(int face) {
+		return VertexData.triangle(triangleBank, face);
+	}
   	
 	/**
 	 * Returns an iterable over all {@link Triangle} objects in this mesh.
@@ -600,7 +735,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  An array of Triangle objects stored by this {@link Mesh} object.
 	 */
 	public Triangle[] getTriangles() {
-		Triangle[] t = new Triangle[this.triangles.size()];
+		Triangle[] t = new Triangle[this.triangleCount];
 		for (int i = 0; i < t.length; i++) t[i] = getTriangle(i);
 
 		return t;
@@ -632,7 +767,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		if (this.tcache[face] != null) return this.tcache[face];
 		
 		if (this.vertexData == null) {
-			int[] v = (int[]) this.triangles.get(face);
+			int[] v = vertexIndices(face);
 			
 			Vertex v1 = this.points.get(v[0]);
 			Vertex v2 = this.points.get(v[1]);
@@ -742,8 +877,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public int downsample(double l, double p) {
 		if (this.ignore.length == 0) return 0;
 
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		double[] perimeters = tf.perimeter(cp(getMeshPointData())).evaluate().toArray();
+		double[] perimeters = perimeter(getMeshPointData()).evaluate().toArray();
 
 		int total = 0;
 
@@ -793,14 +927,13 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		CollectionProducer corners = tf.points(vertex(p1), vertex(p2), vertex(p3));
+		CollectionProducer corners = points(vertex(p1), vertex(p2), vertex(p3));
 		CollectionProducer shift = cp(n).reshape(shape(1, 3));
-		PackedCollection offset = corners.add(tf.points(shift, shift, shift)).evaluate();
+		PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate();
 
-		int a = this.addVector(new Vector(offset, 0));
-		int b = this.addVector(new Vector(offset, 3));
-		int c = this.addVector(new Vector(offset, 6));
+		int a = this.addVector(Vector.view(offset, 0));
+		int b = this.addVector(Vector.view(offset, 1));
+		int c = this.addVector(Vector.view(offset, 2));
 
 		this.addTriangle(p1, p2, a);
 		this.addTriangle(p2, b, a);

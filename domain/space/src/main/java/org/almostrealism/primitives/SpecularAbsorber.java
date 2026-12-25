@@ -19,6 +19,7 @@ package org.almostrealism.primitives;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ProbabilityDistribution;
 import org.almostrealism.color.Spectrum;
@@ -205,10 +206,10 @@ public class SpecularAbsorber extends VolumeAbsorber implements Fast, BRDF, Spec
 
 		if (beyondDepth(reflectDepth, photon.position, photon.direction)) return v(photon.direction);
 
-		Vector back = photon.direction.minus();
-		Vector n = new Vector(this.volume.getNormalAt(v(photon.position)).get().evaluate(), 0);
-		if (n.dotProduct(back) < 0) n = n.minus();
-		return this.brdf.getSample(back.toArray(), n.toArray());
+		CollectionProducer back = minus(cp(photon.direction));
+		CollectionProducer normal = c(this.volume.getNormalAt(cp(photon.position)));
+		CollectionProducer facing = greaterThan(dotProduct(normal, back), c(0.0), normal, normal.minus(), true);
+		return this.brdf.getSample(back, facing);
 	}
 
 	/**

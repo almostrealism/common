@@ -16,7 +16,10 @@
 
 package org.almostrealism.primitives;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.Camera;
 import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.physics.RigidBody;
@@ -27,7 +30,8 @@ import java.awt.*;
 
 /**
  * An infinite physical plane that participates in rigid-body simulation,
- * providing collision detection against {@link RigidSphere} objects.
+ * whose collision surface is the plane itself, so it collides with bodies that are balls,
+ * such as {@link RigidSphere}, on either side of it.
  *
  * @author  Michael Murray
  */
@@ -68,32 +72,44 @@ public class RigidPlane extends Plane implements RigidBody {
 				{0.0, 0.0, 0.0, 1.0}}), e);
 	}
 	
-	// public void angularImpulse(Vector impulse) {
-	//    System.out.println("Angular impulse on plane.");
-	//}
-	
 	/**
-	 * @see  RigidBody#intersect(RigidBody)
+	 * Returns the distance from this plane to the given point, which is not signed: the plane
+	 * collides with bodies on either side of it.
+	 *
+	 * @param point the point, shaped {@code (3)}
+	 * @return the distance, shaped {@code (1)}
 	 */
 	@Override
-	public Vector[] intersect(RigidBody b) {
-		if (b instanceof RigidSphere) {
-			State s = b.getState();
-			double d = this.state.x.getY() - s.x.getY();
-			
-			if (Math.abs(d) <= ((RigidSphere)b).getRadius()) {
-				if (d >= 0)
-					return new Vector[] {new Vector(s.x.getX(), s.x.getY(), s.x.getZ()), new Vector(0.0, -1.0, 0.0)};
-				else
-					return new Vector[] {new Vector(s.x.getX(), this.state.x.getY(), s.x.getZ()), new Vector(0.0, 1.0, 0.0)};
-			} else {
-				return new Vector[0];
-			}
-		} else {
-			return new Vector[0];
-		}
+	public CollectionProducer surfaceDistance(Producer<PackedCollection> point) {
+		return abs(elevation(point));
 	}
-	
+
+	/**
+	 * Returns the normal of this plane on the side of the given point. A point on the plane is
+	 * treated as below it.
+	 *
+	 * @param point the point, shaped {@code (3)}
+	 * @return the unit normal toward the point, shaped {@code (3)}
+	 */
+	@Override
+	public CollectionProducer surfaceNormal(Producer<PackedCollection> point) {
+		return c(getNormalAt(point)).multiply(greaterThan(elevation(point), c(0.0), c(1.0), c(-1.0)));
+	}
+
+	/**
+	 * Returns the signed distance of the given point above this plane, along its normal.
+	 *
+	 * @param point the point, shaped {@code (3)}
+	 * @return the signed distance, shaped {@code (1)}
+	 */
+	protected CollectionProducer elevation(Producer<PackedCollection> point) {
+		return dotProduct(subtract(point, cp(state.getLocation())), getNormalAt(point));
+	}
+
+	/** A plane is not a ball, so it collides only with bodies that are. */
+	@Override
+	public double getContactRadius() { return 0.0; }
+
 	/**
 	 * @see  RigidBody#draw(Camera, Graphics, double, double, double)
 	 */

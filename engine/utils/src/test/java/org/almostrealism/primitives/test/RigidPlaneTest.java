@@ -17,6 +17,7 @@
 package org.almostrealism.primitives.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.primitives.RigidPlane;
 import org.almostrealism.primitives.RigidSphere;
 import org.almostrealism.util.TestSuiteBase;
@@ -55,37 +56,37 @@ public class RigidPlaneTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void sphereOnPlaneContactsFromAbove() {
 		RigidPlane plane = new RigidPlane();
-		Vector[] contact = plane.intersect(sphereAt(ZERO));
+		PackedCollection contact = plane.contact(sphereAt(ZERO)).evaluate();
 
-		assertEquals(2, contact.length);
-		assertEquals(0.0, contact[1].getX(), TOLERANCE);
-		assertEquals(-1.0, contact[1].getY(), TOLERANCE);
-		assertEquals(0.0, contact[1].getZ(), TOLERANCE);
+		assertEquals(1.0, contact.toDouble(6), 0.0);
+		assertEquals(0.0, contact.toDouble(3), TOLERANCE);
+		assertEquals(-1.0, contact.toDouble(4), TOLERANCE);
+		assertEquals(0.0, contact.toDouble(5), TOLERANCE);
 	}
 
 	/** A sphere whose centre is just above the plane is contacted with an upward normal. */
 	@Test(timeout = 30000)
 	public void sphereAbovePlaneContactsFromBelow() {
 		RigidPlane plane = new RigidPlane();
-		Vector[] contact = plane.intersect(sphereAt(new Vector(0.0, 0.5, 0.0)));
+		PackedCollection contact = plane.contact(sphereAt(new Vector(0.0, 0.5, 0.0))).evaluate();
 
-		assertEquals(2, contact.length);
-		assertEquals(1.0, contact[1].getY(), TOLERANCE);
+		assertEquals(1.0, contact.toDouble(6), 0.0);
+		assertEquals(1.0, contact.toDouble(4), TOLERANCE);
 		// The contact point is projected onto the plane.
-		assertEquals(0.0, contact[0].getY(), TOLERANCE);
+		assertEquals(0.0, contact.toDouble(1), TOLERANCE);
 	}
 
 	/** A sphere whose centre is further than its radius from the plane does not collide. */
 	@Test(timeout = 30000)
 	public void distantSphereDoesNotCollide() {
 		RigidPlane plane = new RigidPlane();
-		assertEquals(0, plane.intersect(sphereAt(new Vector(0.0, 5.0, 0.0))).length);
+		assertEquals(0.0, plane.contact(sphereAt(new Vector(0.0, 5.0, 0.0))).evaluate().toDouble(6), 0.0);
 	}
 
 	/** A body that is not a sphere is ignored. */
 	@Test(timeout = 30000)
 	public void nonSphereIsIgnored() {
 		RigidPlane plane = new RigidPlane();
-		assertEquals(0, plane.intersect(new RigidPlane()).length);
+		assertTrue(plane.contact(new RigidPlane()) == null);
 	}
 }

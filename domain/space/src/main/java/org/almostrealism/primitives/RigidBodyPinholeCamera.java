@@ -16,7 +16,11 @@
 
 package org.almostrealism.primitives;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.algebra.VectorFeatures;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.physics.RigidBody;
 import org.almostrealism.projection.PinholeCamera;
 import org.almostrealism.time.Temporal;
@@ -29,7 +33,7 @@ import java.util.function.Supplier;
  *
  * @author  Michael Murray
  */
-public class RigidBodyPinholeCamera implements Temporal {
+public class RigidBodyPinholeCamera implements Temporal, VectorFeatures {
 	/** The rigid-body simulation state that drives the camera pose. */
 	private final RigidBody.State model;
 
@@ -66,7 +70,7 @@ public class RigidBodyPinholeCamera implements Temporal {
 	 * @param d the magnitude of the impulse
 	 */
 	public void forward(double d) {
-		this.model.linearImpulse(model.getRotation().divide(model.getRotation().length()).multiply(d));
+		push(normalize(cp(model.getRotation())).multiply(d));
 	}
 	
 	/**
@@ -74,24 +78,29 @@ public class RigidBodyPinholeCamera implements Temporal {
 	 *
 	 * @param d the magnitude of the impulse
 	 */
-	public void backward(double d) {
-		this.model.linearImpulse(model.getRotation().divide(model.getRotation().length()).multiply(-d));
-	}
-	
+	public void backward(double d) { forward(-d); }
+
 	/** Rotates the camera to the left (not yet implemented). */
-	public void turnLeft() {
-		// this.model.angularImpulse();
-	}
+	public void turnLeft() { }
 	
 	/** Rotates the camera to the right (not yet implemented). */
-	public void turnRight() {
-		// this.model.angularImpulse();
-	}
+	public void turnRight() { }
 	
 	/**
 	 * Applies a vertical (Y-axis) linear impulse to make the body jump.
 	 *
 	 * @param d the magnitude of the upward impulse
 	 */
-	public void jump(double d) { this.model.linearImpulse(new Vector(0.0, d, 0.0)); }
+	public void jump(double d) { push(vector(0.0, d, 0.0)); }
+
+	/**
+	 * Applies a linear impulse to the body at once. The controls of the camera respond to host
+	 * input, between the steps of the simulation, so this is where the
+	 * {@link RigidBody.State#impulse impulse} is optimized and run.
+	 *
+	 * @param impulse the impulse, shaped {@code (3)}
+	 */
+	private void push(Producer<PackedCollection> impulse) {
+		Process.optimized(model.impulse(impulse, zeros(shape(3))).flatten()).get().run();
+	}
 }

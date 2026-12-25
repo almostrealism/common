@@ -165,7 +165,7 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 		public boolean isWithin(double[] center, double radius) {
 			// VectorMath.distance overwrites its first argument, so the freshly evaluated
 			// position is passed first to keep the caller's center intact
-			return VectorMath.distance(this.position.get().evaluate().toArray(), center) <= radius;
+			return VectorMath.distance(this.position.evaluate().toArray(), center) <= radius;
 		}
 
 		/**
@@ -652,7 +652,7 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 		if (fast && closest != null && closest.fast) {
 			StoredItem as = closest;
 			Absorber a = closest.absorber;
-			Vector nx = x.subtract(new Vector(closest.position.get().evaluate(), 0));
+			Vector nx = x.subtract(new Vector(closest.position.evaluate(), 0));
 			Vector y = nx.clone();
 			y.addTo(p.multiply(this.delay + this.e));
 			if (a instanceof Fast) {
@@ -668,7 +668,7 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 				
 				if (v != null) {
 					double[] uv = v.getSurfaceCoords(v(y));
-					Vector normal = (Vector) v.getNormalAt(v(y)).get().evaluate();
+					Vector normal = new Vector(v.getNormalAt(v(y)).evaluate(), 0);
 					boolean front = p.dotProduct(normal) < 0.0;
 					as.addIncidence(uv[0], uv[1], v(p.minus()), front);
 					this.spread(a, normal, nx.toArray(), y.toArray(), p, energy, as);
@@ -685,7 +685,7 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 				if (v != null) {
 					double[] uv = v.getSurfaceCoords(v(x));
 
-					Vector n = (Vector) v.getNormalAt(v(y)).get().evaluate();
+					Vector n = new Vector(v.getNormalAt(v(y)).evaluate(), 0);
 					boolean front = p.dotProduct(n) < 0.0;
 					as.addIncidence(uv[0], uv[1], v(p.minus()), front);
 					this.spread(a, n, nx.toArray(), y.toArray(), p, energy, as);
@@ -700,14 +700,14 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 		w: while (itr.hasNext()) {
 			StoredItem it = (StoredItem) itr.next();
 			if (it.absorber instanceof Transparent) continue w;
-			Vector l = x.subtract(new Vector(it.position.get().evaluate(), 0));
+			Vector l = x.subtract(new Vector(it.position.evaluate(), 0));
 			if (l.length() > this.max) continue w;
 			if (it.absorber.absorb(l, p, energy)) {
 				Volume<?> v = getVolume(it.absorber);
 				
 				if (v != null) {
 					double[] uv = v.getSurfaceCoords(v(l));
-					Vector nl = (Vector) v.getNormalAt(v(l)).get().evaluate();
+					Vector nl = new Vector(v.getNormalAt(v(l)).evaluate(), 0);
 					boolean front = p.dotProduct(nl) < 0.0;
 					it.addIncidence(uv[0], uv[1], v(p.minus()), front);
 				}
@@ -772,14 +772,14 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 
 				if (a.absorb(s, p, energy)) {
 					double[] uv = v.getSurfaceCoords(is);
-					Vector ns = new Vector(v.getNormalAt(v(s)).get().evaluate(), 0);
+					Vector ns = new Vector(v.getNormalAt(v(s)).evaluate(), 0);
 					boolean front = p.dotProduct(ns) < 0.0;
 					it.addIncidence(uv[0], uv[1], v(p.minus()), front);
 				}
 			} else if (v != null) {
 				Producer<PackedCollection> is = v(s);
 				double[] uv = v.getSurfaceCoords(is);
-				Vector ns = new Vector(v.getNormalAt(v(s)).get().evaluate(), 0);
+				Vector ns = new Vector(v.getNormalAt(v(s)).evaluate(), 0);
 				boolean front = p.dotProduct(ns) < 0.0;
 				it.addIncidence(uv[0], uv[1], v(p.minus()), front);
 			}
@@ -822,10 +822,15 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 				
 				d = this.emitter.absorber.emit();
 				
-				if (d == null)
+				// A direction is sampled whenever it is evaluated, so one sample is taken here:
+				// the direction recorded below is then the one the photon leaves along
+				if (d == null) {
 					log(this.emitter.absorber + " emitted null.");
-				
-				boolean front = !enableFrontBackDetection || dotProduct(d, vol.getNormalAt(p)).get().evaluate().toDouble(0) >= 0.0;
+				} else {
+					d = cp(d.evaluate());
+				}
+
+				boolean front = !enableFrontBackDetection || dotProduct(d, vol.getNormalAt(p)).evaluate().toDouble(0) >= 0.0;
 				
 				double[] uv = vol.getSurfaceCoords(p);
 				RGB c = new RGB(this.colorDepth, n);
@@ -1057,7 +1062,7 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 			StoredItem s = (StoredItem) itr.next();
 			double dist = 0.0;
 			
-			Vector x = p.subtract(new Vector(s.position.get().evaluate(), 0));
+			Vector x = p.subtract(new Vector(s.position.evaluate(), 0));
 			
 			if (s.absorber instanceof Transparent) {
 				continue w;
@@ -1150,16 +1155,17 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 				Ray point = null;
 
 				try {
-					point = new Ray(p.getIntersection().get(0).get().evaluate(), 0);
+					point = new Ray(p.getIntersection().get(0).evaluate(), 0);
 				} catch (Exception ex) {
 					AbsorberHashSet.this.warn(ex.getMessage(), ex);
 				}
 
 				Vector po = point.getOrigin();
-				Vector n = new Vector(getNormalAt(v(po)).get().evaluate(), 0);
-				double[] norm = { n.getX(), n.getY(), n.getZ() };
-				double d = n.dotProduct(new Vector(p.getLightDirection().get().evaluate(args), 0));
-				boolean front = point.getOrigin().dotProduct(n) >= 0.0;
+				Vector n = new Vector(getNormalAt(v(po)).evaluate(), 0);
+				PackedCollection facing = concat(shape(2),
+						dotProduct(cp(n), p.getLightDirection()), dotProduct(cp(po), cp(n))).evaluate(args);
+				double d = facing.toDouble(0);
+				boolean front = facing.toDouble(1) >= 0.0;
 
 				if (d < 0) {
 					if (getShadeBack())
@@ -1179,30 +1185,23 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 					double[] uv = vol.getSurfaceCoords(subtract(v(po), (Producer) v(rclosest.position)));
 					c = rclosest.getColorAt(uv[0], uv[1], front, true, n); // Base color
 					b = rclosest.getColorAt(uv[0], uv[1], front, false, n);
-					double[] v = rclosest.incidence.getVector(uv[0], uv[1], front);
-					v[0] *= -1;
-					v[1] *= -1;
-					v[2] *= -1;
 
-					double[] vd = point.getDirection().getData();
-
-					if (rclosest.brdf != null)
-						b.multiplyBy(new Vector(vd).dotProduct(new Vector(rclosest.brdf.getSample(v, norm).get().evaluate(), 0)));
-					else
-						b.multiplyBy(new Vector(rclosest.exitance.getVector(uv[0], uv[1], front)).dotProduct(new Vector(vd)));
+					Producer<PackedCollection> outgoing = rclosest.brdf == null ?
+							vector(rclosest.exitance.getVector(uv[0], uv[1], front)) :
+							rclosest.brdf.getSample(
+									vector(rclosest.incidence.getVector(uv[0], uv[1], front)).minus(), cp(n));
+					b.multiplyBy(dotProduct(cp(point.getDirection()), outgoing).evaluate().toDouble(0));
 				}
 
 				// Transmitted or reflected
 
 				if (rclosest.brdf != null && p.getReflectionCount() < 2) {
-					Vector viewer = point.getDirection();
-					double[] v = {viewer.getX(), viewer.getY(), viewer.getZ()};
-					Producer<PackedCollection> s = rclosest.brdf.getSample(v, norm);
+					Producer<PackedCollection> s = rclosest.brdf.getSample(cp(point.getDirection()), cp(n));
 
 					p.addReflection();
 
 					Vector vpo = po.clone();
-					Vector vs = new Vector(s.get().evaluate(), 0);
+					Vector vs = new Vector(s.evaluate(), 0);
 
 					LightingEngineAggregator l = new LightingEngineAggregator(v(new Ray(vpo, vs)),
 							p.getAllSurfaces(), p.getAllLights(), p);

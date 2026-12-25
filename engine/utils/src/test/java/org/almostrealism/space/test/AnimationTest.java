@@ -16,9 +16,12 @@
 
 package org.almostrealism.space.test;
 
+import org.almostrealism.algebra.Gradient;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.physics.Clock;
+import org.almostrealism.physics.RigidBody;
 import org.almostrealism.primitives.RigidSphere;
 import org.almostrealism.primitives.Sphere;
 import org.almostrealism.space.Animation;
@@ -30,6 +33,8 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.function.Function;
 
 /**
  * Behavioral tests for {@link Animation}'s configuration accessors, clock management,
@@ -124,6 +129,142 @@ public class AnimationTest extends TestSuiteBase {
 		Assert.assertEquals(3, anim.getFrameCount());
 	}
 
+	/**
+	 * A run integrates the rigid bodies of the scene under the sum of the added forces, each
+	 * evaluated at the location of the body after every step, and skips a force function that gives
+	 * no gradient for the body. A unit mass at rest at {@code (1, 0, 0)}, pulled toward the origin
+	 * by {@code -x} and down by {@code (0, -2, 0)}, with {@code dt = 0.5}:
+	 * <ul>
+	 *   <li>after step 1 it is still at rest and the force is {@code (-1, -2, 0)}</li>
+	 *   <li>after step 2 it is at {@code (1, 0, 0)} with velocity {@code (-0.5, -1, 0)}</li>
+	 *   <li>after step 3 it is at {@code (0.75, -0.5, 0)} with velocity {@code (-1, -2, 0)} and the
+	 *       force is {@code (-0.75, -1.5, 0)}</li>
+	 * </ul>
+	 */
+	@Test(timeout = 120000)
+	public void runAppliesForcesToRigidBodies() throws IOException {
+		RigidSphere body = rigidSphere(0.0);
+		body.getState().setLocation(new Vector(1.0, 0.0, 0.0));
+
+		TickAnimation anim = tickAnimation(0.5, 3);
+		anim.add(new Sphere());
+		anim.add(body);
+		Gradient<?> spring = point -> minus(point);
+		Gradient<?> gravity = point -> vector(0.0, -2.0, 0.0);
+		Function<RigidBody, Gradient<?>> perBody = b -> b == body ? gravity : null;
+		Function<RigidBody, Gradient<?>> none = b -> null;
+		anim.addForce(spring);
+		anim.addForce(perBody);
+		anim.addForce(none);
+		Assert.assertEquals(List.of(body), anim.getRigidBodies());
+
+		anim.run();
+
+		assertVector(0.75, -0.5, 0.0, body.getState().getLocation());
+		assertVector(-1.0, -2.0, 0.0, body.getState().getLinearVelocity());
+		assertVector(-0.75, -1.5, 0.0, body.getState().getForce());
+		Assert.assertEquals(1.5, anim.getTime(), 0.0);
+	}
+
+	/**
+	 * With a velocity time step each step after the first lasts the configured value divided by
+	 * the mean speed: at speed 4 and a value of 2, steps of 0.25 and then 0.5 move the body by
+	 * {@code 4 (0.25 + 0.5) = 3}.
+	 */
+	@Test(timeout = 120000)
+	public void velocityTimeStepFollowsMeanSpeed() throws IOException {
+		RigidSphere body = rigidSphere(4.0);
+
+		TickAnimation anim = tickAnimation(0.25, 2);
+		anim.setVDT(2.0);
+		anim.add(body);
+		anim.run();
+
+		assertVector(3.0, 0.0, 0.0, body.getState().getLocation());
+		Assert.assertEquals(0.75, anim.getTime(), 1e-6);
+		Assert.assertEquals(0.5, anim.getTickDuration(), 1e-6);
+	}
+
+	/**
+	 * With several bodies the velocity time step follows the mean of their speeds, read from the
+	 * states the run binds into one system: speeds 6 and 2 average to 4, so with a value of 2 the
+	 * steps last 0.25 and then 0.5, and the bodies move by {@code 6 * 0.75 = 4.5} and
+	 * {@code 2 * 0.75 = 1.5}.
+	 */
+	@Test(timeout = 120000)
+	public void velocityTimeStepFollowsMeanSpeedOfAllBodies() throws IOException {
+		RigidSphere fast = rigidSphere(6.0);
+		RigidSphere slow = rigidSphere(2.0);
+
+		TickAnimation anim = tickAnimation(0.25, 2);
+		anim.setVDT(2.0);
+		anim.add(fast);
+		anim.add(new Sphere());
+		anim.add(slow);
+		anim.run();
+
+		assertVector(4.5, 0.0, 0.0, fast.getState().getLocation());
+		assertVector(1.5, 0.0, 0.0, slow.getState().getLocation());
+		Assert.assertEquals(0.75, anim.getTime(), 1e-6);
+		Assert.assertEquals(0.5, anim.getTickDuration(), 1e-6);
+	}
+
+	/**
+	 * The listener is ticked once per frame, on the device chain of the run: four steps of
+	 * {@code 0.5} at one frame per second are two frames, so a listener whose tick adds one to a
+	 * counter leaves it at two. With a velocity time step a frame is written every step, so the
+	 * listener is ticked four times.
+	 */
+	@Test(timeout = 120000)
+	public void listenerTicksOncePerFrame() throws IOException {
+		try (PackedCollection frames = new PackedCollection(1);
+			 PackedCollection steps = new PackedCollection(1)) {
+			TickAnimation anim = tickAnimation(0.5, 4);
+			anim.add(rigidSphere(1.0));
+			anim.setListener(() -> a(cp(frames), cp(frames).add(1.0)));
+			anim.run();
+			Assert.assertEquals(2.0, frames.toDouble(0), 0.0);
+
+			TickAnimation variable = tickAnimation(0.5, 4);
+			variable.setVDT(1.0);
+			variable.add(rigidSphere(1.0));
+			variable.setListener(() -> a(cp(steps), cp(steps).add(1.0)));
+			variable.run();
+			Assert.assertEquals(4.0, steps.toDouble(0), 0.0);
+		}
+	}
+
+	/**
+	 * Returns an animation that writes its state into a new temporary directory.
+	 *
+	 * @param tickDuration the duration of each physics tick in seconds
+	 * @param iterations   the number of iterations
+	 * @return the animation
+	 */
+	private static TickAnimation tickAnimation(double tickDuration, int iterations) throws IOException {
+		File dir = Files.createTempDirectory("animation-run").toFile();
+		TickAnimation anim = new TickAnimation(tickDuration);
+		anim.setFPS(1.0);
+		anim.setIterations(iterations);
+		anim.setOutputDirectory(dir.getAbsolutePath() + File.separator);
+		return anim;
+	}
+
+	/**
+	 * Asserts the components of a simulated vector within {@code 1e-5}, well above the rounding of
+	 * a few single-precision steps on values of order one.
+	 *
+	 * @param x      the expected x component
+	 * @param y      the expected y component
+	 * @param z      the expected z component
+	 * @param actual the vector
+	 */
+	private void assertVector(double x, double y, double z, Vector actual) {
+		assertEquals(x, actual.getX(), 1e-5);
+		assertEquals(y, actual.getY(), 1e-5);
+		assertEquals(z, actual.getZ(), 1e-5);
+	}
+
 	/** The boolean rendering/logging/sleep flags round-trip. */
 	@Test(timeout = 10000)
 	public void booleanFlags() {
@@ -166,7 +307,7 @@ public class AnimationTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void averageVelocityOfEmptySceneIsZero() {
 		Animation<ShadableSurface> anim = new Animation<>();
-		Assert.assertEquals(0.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(0.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -177,7 +318,7 @@ public class AnimationTest extends TestSuiteBase {
 	public void averageVelocityIgnoresNonRigidSurfaces() {
 		Animation<ShadableSurface> anim = new Animation<>();
 		anim.add(new Sphere());
-		Assert.assertEquals(0.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(0.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -194,7 +335,7 @@ public class AnimationTest extends TestSuiteBase {
 		anim.add(body);
 		anim.add(new Sphere());
 
-		Assert.assertEquals(3.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(3.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -210,7 +351,7 @@ public class AnimationTest extends TestSuiteBase {
 		anim.add(fast);
 		anim.add(slow);
 
-		Assert.assertEquals(3.0, anim.getAverageLinearVelocity(), 0.0);
+		Assert.assertEquals(3.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 0.0);
 	}
 
 	/**

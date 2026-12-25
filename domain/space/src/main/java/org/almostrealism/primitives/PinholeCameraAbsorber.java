@@ -31,6 +31,7 @@ import org.almostrealism.physics.Absorber;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.projection.PinholeCamera;
 import org.almostrealism.physics.Volume;
+import org.almostrealism.physics.VolumeFeatures;
 import org.almostrealism.utils.PriorityQueue;
 
 /**
@@ -44,7 +45,7 @@ import org.almostrealism.utils.PriorityQueue;
  *
  * @author  Michael Murray
  */
-public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Volume<Ray> {
+public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Volume<Ray>, VolumeFeatures {
 	/** The physics clock used to track simulation time. */
 	private Clock clock;
 
@@ -97,7 +98,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		this.pinhole = new Pinhole();
 		this.pinhole.setRadius(focalLength / (2.0 * fNum));
 		this.pinhole.setSurfaceNormal(vector(norm[0], norm[1], norm[2]));
-		this.pinhole.setOrientation(orient);
+		this.pinhole.setOrientation(vector(orient));
 		
 		this.planePos = VectorMath.multiply(norm, -focalLength, true);
 	}
@@ -138,7 +139,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		if (this.plane == null) {
 			this.plane = new AbsorptionPlane();
 			this.plane.setSurfaceNormal(vector(norm[0], norm[1], norm[2]));
-			this.plane.setOrientation(VectorMath.clone(orient));
+			this.plane.setOrientation(vector(orient));
 		}
 	}
 	
@@ -204,12 +205,12 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public void setUpDirection(Vector v) {
 		initPlane(new double[3], v.toArray());
-		this.plane.setOrientation(v.toArray());
+		this.plane.setOrientation(value(v));
 	}
 
 	@Override
 	public Vector getUpDirection() {
-		return new Vector(this.plane.getOrientation());
+		return new Vector(this.plane.getOrientation().evaluate(), 0);
 	}
 
 	/** Returns the f-number of this camera (focal length divided by aperture diameter). */
@@ -292,9 +293,11 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public Clock getClock() { return this.clock; }
 
-	/** Returns {@code true} if the point is inside either the pinhole or the film plane volume. */
+	/** A point is inside when it is inside either the pinhole or the film plane volume. */
 	@Override
-	public boolean inside(Producer<PackedCollection> x) { return pinhole.inside(x) || plane.inside(x); }
+	public CollectionProducer containment(Producer<PackedCollection> x) {
+		return max(pinhole.containment(x), plane.containment(x));
+	}
 
 	/** Returns {@code null}: direct value evaluation is not supported. */
 	@Override
@@ -304,19 +307,23 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return plane.getNormalAt(x); }
 
-	/** Returns the minimum intersection distance with either the pinhole or the film plane. */
+	/** Returns the nearer of the intersections with the pinhole and the film plane. */
 	@Override
-	public double intersect(Vector x, Vector p) {
-		return Math.min(pinhole.intersect(x, p), plane.intersect(x, p));
+	public CollectionProducer intersection(Producer<PackedCollection> x, Producer<PackedCollection> p) {
+		return nearest(pinhole.intersection(x, p), plane.intersection(x, p));
 	}
 
 	/** Delegates to the film plane's surface-coordinate mapping. */
 	@Override
-	public double[] getSurfaceCoords(Producer<PackedCollection> xyz) { return plane.getSurfaceCoords(xyz); }
+	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
+		return plane.surfaceCoordinates(xyz);
+	}
 
 	/** Delegates to the film plane's spatial-coordinate mapping. */
 	@Override
-	public double[] getSpatialCoords(double[] uv) { return plane.getSpatialCoords(uv); }
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+		return plane.spatialCoordinates(uv);
+	}
 
 	/**
 	 * Attempts to absorb the photon: first at the pinhole, then (if not at pinhole) at the film plane.

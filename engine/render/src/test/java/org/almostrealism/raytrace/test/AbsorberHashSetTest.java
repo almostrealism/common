@@ -18,6 +18,7 @@ package org.almostrealism.raytrace.test;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.electrostatic.PotentialMap;
@@ -54,6 +55,22 @@ public class AbsorberHashSetTest extends TestSuiteBase {
 		private final double intersectDistance;
 
 		StubVolume(double intersectDistance) { this.intersectDistance = intersectDistance; }
+
+		@Override
+		public CollectionProducer containment(Producer<PackedCollection> x) { return c(1.0); }
+
+		@Override
+		public CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+			return cp(pack(intersectDistance, 1.0));
+		}
+
+		@Override
+		public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) { return c(0.0, 0.0); }
+
+		@Override
+		public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+			return concat(shape(3), c(uv, 0), c(uv, 1), c(0.0));
+		}
 
 		@Override
 		public boolean inside(Producer<PackedCollection> x) { return true; }
@@ -324,6 +341,57 @@ public class AbsorberHashSetTest extends TestSuiteBase {
 		set.addAbsorber(a, vector(0.0, 0.0, 0.0));
 
 		assertTrue(set.absorb(new Vector(0.0, 0.0, 0.0), new Vector(0.0, 0.0, 1.0), 1.0));
+	}
+
+	/**
+	 * Verifies {@link AbsorberHashSet#absorb} records the incidence on the side of the surface the
+	 * photon arrives from when the normal of the volume is a computation over the position.
+	 */
+	@Test(timeout = 30000)
+	public void testAbsorbWithComputedNormal() {
+		Volume<PackedCollection> volume = new StubVolume(1.0) {
+			@Override
+			public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
+				return normalize(point);
+			}
+		};
+		StubAbsorber a = new StubAbsorber();
+		a.absorbResult = true;
+
+		AbsorberHashSet set = new AbsorberHashSet();
+		set.setBound(10.0);
+		set.addAbsorber(new VolumeAbsorber(volume, a), vector(0.0, 0.0, 0.0));
+		set.setColorBufferDimensions(1, 1, 1.0);
+		AbsorberHashSet.StoredItem item = (AbsorberHashSet.StoredItem) set.iterator().next();
+
+		assertTrue(set.absorb(new Vector(0.0, 0.0, 2.0), new Vector(0.0, 0.0, -1.0), 1.0));
+		assertEquals(1, item.getIncidence().getSampleCount(0.0, 0.0, true));
+		assertEquals(0, item.getIncidence().getSampleCount(0.0, 0.0, false));
+	}
+
+	/**
+	 * Verifies that the direction {@link AbsorberHashSet#emit} returns for an emitter with a color
+	 * buffer is one sample: evaluating it again gives the direction that was recorded.
+	 */
+	@Test(timeout = 30000)
+	public void testEmittedDirectionIsSampledOnce() {
+		StubAbsorber a = new StubAbsorber();
+		a.nextEmit = -1.0;
+		a.energy = 2.5;
+		a.emitPos = vector(0.0, 0.0, 0.0);
+		a.emitDir = sphericalDirection(rand(shape(2))).reshape(3);
+
+		AbsorberHashSet set = new AbsorberHashSet();
+		set.addAbsorber(new VolumeAbsorber(new StubVolume(1.0), a), vector(0.0, 0.0, 0.0));
+		set.setColorBufferDimensions(1, 1, 1.0);
+		set.setClock(new Clock());
+		assertEquals(2.5, set.getEmitEnergy(), 0.0);
+
+		Producer<PackedCollection> direction = set.emit();
+		Vector first = new Vector(direction.evaluate(), 0).clone();
+		Vector second = new Vector(direction.evaluate(), 0);
+		assertEquals(1.0, first.length(), 1e-5);
+		assertEquals(0.0, first.subtract(second).length(), 0.0);
 	}
 
 	/**

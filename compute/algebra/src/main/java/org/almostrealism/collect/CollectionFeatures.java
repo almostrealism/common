@@ -470,6 +470,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@link #repeatItems(TraversalPolicy, Producer)}), so a shared value can be concatenated
 	 * with a batch of values.</p>
 	 *
+	 * <p>A single input that already has the given shape is returned as it is, so when it
+	 * provides an existing collection the result evaluates to that collection, not a copy.</p>
+	 *
 	 * @param shape the shape of the concatenated output
 	 * @param inputs the producers to concatenate
 	 * @return a producer computing the concatenation
@@ -506,6 +509,8 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		if (axis < 0) {
+			// A single input that already has the output shape is its own concatenation
+			if (producers.length == 1) return c(producers[0]);
 			throw new UnsupportedOperationException();
 		}
 
@@ -566,6 +571,7 @@ public interface CollectionFeatures extends GradientFeatures {
 		TraversalPolicy shape = shape(1);
 		long size = shape(supplier).getSizeLong();
 		return new DefaultTraversableExpressionComputation("valueAtIndexRelative", shape,
+				"index=" + index + ",size=" + size,
 				args -> {
 					if (args[1] == null) {
 						throw new UnsupportedOperationException();

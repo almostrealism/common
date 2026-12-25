@@ -56,7 +56,7 @@ public class TriangleDataTest extends TestSuiteBase {
 	 *
 	 * @return Point data from test mesh
 	 */
-	protected PackedCollection points() {return data().getMeshPointData();}
+	protected PackedCollection points() {return data().getMeshPointData().evaluate();}
 
 	/**
 	 * Tests edge calculations from triangle vertices.
@@ -65,14 +65,14 @@ public class TriangleDataTest extends TestSuiteBase {
 	public void edges() {
 		PackedCollection points = points();
 
-		Producer<PackedCollection> edge1 = vector(subtract(v(points.get(0).get(1)), v(points.get(0).get(0))));
+		Producer<PackedCollection> edge1 = vector(subtract(v(Vector.view(points, 1)), v(Vector.view(points, 0))));
 		Vector value = new Vector(edge1.get().evaluate(), 0);
 		log(value);
 		Assert.assertEquals(-1, value.toDouble(0), Math.pow(10, -10));
 		Assert.assertEquals(-2, value.toDouble(1), Math.pow(10, -10));
 		Assert.assertEquals(0, value.toDouble(2), Math.pow(10, -10));
 
-		Producer<PackedCollection> edge2 = vector(subtract(v(points.get(0).get(2)), v(points.get(0).get(0))));
+		Producer<PackedCollection> edge2 = vector(subtract(v(Vector.view(points, 2)), v(Vector.view(points, 0))));
 		value = new Vector(edge2.get().evaluate(), 0);
 		log(value);
 		Assert.assertEquals(1, value.toDouble(0), Math.pow(10, -10));
@@ -93,9 +93,9 @@ public class TriangleDataTest extends TestSuiteBase {
 	public void triangleData() {
 		PackedCollection points = points();
 		CollectionProducer td = triangle(
-				v(points.get(0).get(0)),
-				v(points.get(0).get(1)),
-				v(points.get(0).get(2)));
+				v(Vector.view(points, 0)),
+				v(Vector.view(points, 1)),
+				v(Vector.view(points, 2)));
 		triangleDataAssertions(td.get().evaluate().reshape(shape(4, 3).traverse(1)));
 	}
 
@@ -151,7 +151,7 @@ public class TriangleDataTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void fromMesh() {
 		Mesh m = mesh();
-		PackedCollection points = m.getMeshPointData();
+		PackedCollection points = m.getMeshPointData().evaluate();
 		log("getMeshPointData shape: " + points.getShape());
 		log("Triangle count: " + m.getVertexData().getTriangleCount());
 

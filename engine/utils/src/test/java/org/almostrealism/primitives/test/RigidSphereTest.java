@@ -17,6 +17,7 @@
 package org.almostrealism.primitives.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
 import org.almostrealism.primitives.RigidSphere;
 import org.almostrealism.util.TestSuiteBase;
@@ -78,7 +79,7 @@ public class RigidSphereTest extends TestSuiteBase {
 		RigidSphere s = new RigidSphere();
 		assertEquals(1.0, s.getRadius(), TOLERANCE);
 		// The default radial sample count is four, giving a four-by-four vertex grid.
-		assertEquals(16, s.getParticleVertices().length);
+		assertEquals(16, s.getParticleVertices().evaluate().getShape().length(0));
 
 		// The state is centred at the origin with unit mass.
 		assertEquals(0.0, s.getState().getLocation().length(), TOLERANCE);
@@ -93,7 +94,9 @@ public class RigidSphereTest extends TestSuiteBase {
 		assertEquals(3.0, s.getRadius(), TOLERANCE);
 
 		// Each vertex sits on the sphere of the new radius about the (origin) centre.
-		for (double[] v : s.getParticleVertices()) {
+		PackedCollection vertices = s.getParticleVertices().evaluate();
+		for (int k = 0; k < vertices.getShape().length(0); k++) {
+			double[] v = vertices.toArray(3 * k, 3);
 			double r = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 			assertEquals(3.0, r, 1e-6);
 		}
@@ -141,13 +144,13 @@ public class RigidSphereTest extends TestSuiteBase {
 		RigidSphere a = sphereAt(ZERO);
 		RigidSphere b = sphereAt(new Vector(1.5, 0.0, 0.0));
 
-		Vector[] contact = a.intersect(b);
-		assertEquals(2, contact.length);
+		PackedCollection contact = a.contact(b).evaluate();
+		assertEquals(1.0, contact.toDouble(6), 0.0);
 
 		// The normal points from a towards b, and the contact sits a radius along it.
-		assertEquals(1.0, contact[1].getX(), TOLERANCE);
-		assertEquals(0.0, contact[1].getY(), TOLERANCE);
-		assertEquals(1.0, contact[0].getX(), TOLERANCE);
+		assertEquals(1.0, contact.toDouble(3), TOLERANCE);
+		assertEquals(0.0, contact.toDouble(4), TOLERANCE);
+		assertEquals(1.0, contact.toDouble(0), TOLERANCE);
 	}
 
 	/** Two spheres further apart than the sum of their radii do not collide. */
@@ -155,7 +158,7 @@ public class RigidSphereTest extends TestSuiteBase {
 	public void separatedSpheresDoNotCollide() {
 		RigidSphere a = sphereAt(ZERO);
 		RigidSphere b = sphereAt(new Vector(3.0, 0.0, 0.0));
-		assertEquals(0, a.intersect(b).length);
+		assertEquals(0.0, a.contact(b).evaluate().toDouble(6), 0.0);
 	}
 
 	/** Drawing a rigid sphere is not yet supported. */

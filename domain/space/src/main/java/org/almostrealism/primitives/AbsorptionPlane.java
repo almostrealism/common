@@ -18,6 +18,7 @@ package org.almostrealism.primitives;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.physics.Absorber;
@@ -42,9 +43,6 @@ import java.io.OutputStream;
  * @author  Michael Murray
  */
 public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFeatures {
-	/** Scale factor used when printing debug absorption coordinates. */
-	public static double displayCoords = Math.pow(10.0, 4.0);
-
 	/** The physics clock used to track simulation time. */
 	private Clock clock;
 
@@ -134,18 +132,12 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) {
-		double d = Math.abs(x.dotProduct(new Vector(normal.get().evaluate(), 0)));
-//		if (AbsorptionPlane.verbose > 0.0) r = Math.random();
-//
-//		if (r < AbsorptionPlane.verbose)
-//			System.out.println("AbsorptionPlane: " + d);
+		PackedCollection cell = cell(cp(x)).evaluate();
 
-		if (d > this.thick) return false;
+		if (cell.toDouble(0) > this.thick) return false;
 
 		if (this.energy == null)
 			this.energy = new double[this.w][this.h];
-
-		double[] across = getAcross();
 
 		if (this.image == null) {
 			this.image = new RGB[this.w][this.h];
@@ -156,14 +148,10 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 					this.image[i][j] = new RGB(0.0, 0.0, 0.0);
 		}
 		
-		double a = x.dotProduct(new Vector(across)) / this.pixel;
-		double b = x.dotProduct(new Vector(this.up)) / this.pixel;
-		a = (this.h / 2.0) - a;
-		b = (this.w / 2.0) + b;
-		
-//		if (r < AbsorptionPlane.displayCoords * AbsorptionPlane.verbose)
-//			System.out.println("AbsorptionPlane: " + a + ", " + b);
-		
+		double a = cell.toDouble(1);
+		double b = cell.toDouble(2);
+
+
 		if (a > 0.0 && b > 0.0 && a < this.w && b < this.h) {
 			int i = (int) a;
 			int j = (int) b;
@@ -193,6 +181,19 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 		}
 		
 		return true;
+	}
+
+	/**
+	 * Returns the computation of where a point falls on the sensor grid.
+	 *
+	 * @param x the point, relative to the centre of the plane, shaped {@code (3)}
+	 * @return the distance of the point from the middle of the slab followed by its position on
+	 *         the grid in cells, horizontal then vertical, shaped {@code (3)}
+	 */
+	private CollectionProducer cell(Producer<PackedCollection> x) {
+		return concat(shape(3), abs(elevation(x)),
+				dotProduct(x, getAcross()).divide(this.pixel).minus().add(this.h / 2.0),
+				dotProduct(x, up).divide(this.pixel).add(this.w / 2.0));
 	}
 
 	/** Returns {@code null}: this absorber does not emit photons. */

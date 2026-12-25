@@ -56,10 +56,10 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Triangle t = new Triangle(new Vector(1.0, 2.0, 3.0),
 				new Vector(4.0, 5.0, 6.0), new Vector(7.0, 8.0, 9.0));
 
-		double[][] pv = t.getParticleVertices();
-		Assert.assertArrayEquals(new double[] {1.0, 2.0, 3.0}, pv[0], 1e-12);
-		Assert.assertArrayEquals(new double[] {4.0, 5.0, 6.0}, pv[1], 1e-12);
-		Assert.assertArrayEquals(new double[] {7.0, 8.0, 9.0}, pv[2], 1e-12);
+		PackedCollection pv = t.getParticleVertices().evaluate();
+		Assert.assertArrayEquals(new double[] {1.0, 2.0, 3.0}, pv.toArray(0, 3), 1e-12);
+		Assert.assertArrayEquals(new double[] {4.0, 5.0, 6.0}, pv.toArray(3, 3), 1e-12);
+		Assert.assertArrayEquals(new double[] {7.0, 8.0, 9.0}, pv.toArray(6, 3), 1e-12);
 	}
 
 	/** Without a vertex-data provider, texture coordinates default to zero. */
@@ -145,9 +145,9 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Assert.assertEquals(5.0, v[1].getX(), 1e-9);
 		Assert.assertEquals(7.0, v[2].getY(), 1e-9);
 
-		double[][] pv = t.getParticleVertices();
-		Assert.assertEquals(5.0, pv[1][0], 1e-9);
-		Assert.assertEquals(7.0, pv[2][1], 1e-9);
+		PackedCollection pv = t.getParticleVertices().evaluate();
+		Assert.assertEquals(5.0, pv.toDouble(3), 1e-9);
+		Assert.assertEquals(7.0, pv.toDouble(7), 1e-9);
 	}
 
 	/** getValueAt returns the triangle's flat color when vertex-color interpolation is off. */

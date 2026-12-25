@@ -406,6 +406,27 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	}
 
 	/**
+	 * A node whose children are not visited counts as one leaf, and an isolated process, which
+	 * a kernel reads through the one argument holding its output, is bounded as one argument
+	 * however many leaves the process it wraps has.
+	 */
+	@Test(timeout = 30000)
+	public void isolatedProcessIsBoundedAsOneArgument() {
+		PackedCollection a = new PackedCollection(SIZE).fill(1.0);
+		PackedCollection b = new PackedCollection(SIZE).fill(2.0);
+		Process<?, ?> sum = (Process<?, ?>) cp(a).add(cp(b));
+
+		Assert.assertFalse(sum.isIsolated());
+		Assert.assertEquals(1, sum.countLeaves(node -> false, 1000));
+		Assert.assertEquals(sum.countLeaves(1000), sum.countLeaves(node -> true, 1000));
+		Assert.assertTrue(Computation.getArgumentBound(sum, 1000) > 1);
+
+		Process<?, ?> isolated = sum.isolate();
+		Assert.assertTrue(isolated.isIsolated());
+		Assert.assertEquals(1, Computation.getArgumentBound(isolated, 1000));
+	}
+
+	/**
 	 * A kernel compiled without folding is verified against the limit it was judged to fit, so a
 	 * bound that under-counts fails at compilation with a cause rather than at the backend; a
 	 * kernel that folds is verified against the same limit, and one compiled with no known limit

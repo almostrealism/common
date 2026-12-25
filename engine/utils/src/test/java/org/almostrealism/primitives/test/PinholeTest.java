@@ -18,6 +18,7 @@ package org.almostrealism.primitives.test;
 
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.physics.Clock;
+import org.almostrealism.physics.Volume;
 import org.almostrealism.primitives.Pinhole;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -39,7 +40,7 @@ public class PinholeTest extends TestSuiteBase {
 	 */
 	private Pinhole pinhole(double radius) {
 		Pinhole pinhole = new Pinhole();
-		pinhole.setOrientation(new double[] { 0.0, 1.0, 0.0 });
+		pinhole.setOrientation(vector(0.0, 1.0, 0.0));
 		pinhole.setSurfaceNormal(vector(0.0, 0.0, 1.0));
 		pinhole.setRadius(radius);
 		return pinhole;
@@ -62,6 +63,22 @@ public class PinholeTest extends TestSuiteBase {
 		assertFalse(pinhole.absorb(new Vector(0.5, 0.0, 0.0), new Vector(0.0, 0.0, 1.0), 1.0));
 		// Outside the hole (2.0 from the axis) but within the slab: absorbed.
 		assertTrue(pinhole.absorb(new Vector(2.0, 0.0, 0.0), new Vector(0.0, 0.0, 1.0), 1.0));
+	}
+
+	/** The volume of a pinhole does not include the hole, and a line through the hole misses it. */
+	@Test(timeout = 30000)
+	public void holeIsNotPartOfTheVolume() {
+		Pinhole pinhole = pinhole(1.0);
+		pinhole.setWidth(10.0);
+		pinhole.setHeight(10.0);
+
+		assertFalse(pinhole.inside(vector(0.5, 0.0, 0.0)));
+		assertTrue(pinhole.inside(vector(2.0, 0.0, 0.0)));
+
+		Vector ahead = new Vector(0.0, 0.0, 1.0);
+		assertTrue(pinhole.intersect(new Vector(0.5, 0.0, -3.0), ahead) == Volume.MISS);
+		assertEquals(3.0 - pinhole.getThickness(),
+				pinhole.intersect(new Vector(2.0, 0.0, -3.0), ahead), 1e-5);
 	}
 
 	/** A photon beyond the slab thickness is ignored regardless of the hole. */

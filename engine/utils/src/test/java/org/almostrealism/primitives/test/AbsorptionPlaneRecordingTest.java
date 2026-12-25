@@ -43,7 +43,7 @@ public class AbsorptionPlaneRecordingTest extends TestSuiteBase {
 	private AbsorptionPlane plane() {
 		AbsorptionPlane plane = new AbsorptionPlane();
 		plane.disableDisplay();
-		plane.setOrientation(new double[] { 0.0, 1.0, 0.0 });
+		plane.setOrientation(vector(0.0, 1.0, 0.0));
 		plane.setSurfaceNormal(vector(0.0, 0.0, 1.0));
 		plane.setPixelSize(1.0);
 		plane.setWidth(4.0);

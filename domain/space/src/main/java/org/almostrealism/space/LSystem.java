@@ -26,9 +26,10 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Hashtable;
 import java.util.List;
+import java.util.Map;
 import java.util.ArrayDeque;
+import java.util.function.UnaryOperator;
 
 /**
  * An L-System (Lindenmayer System) that generates fractal 3D surface arrangements
@@ -71,7 +72,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	public interface Statement { String[] evaluate(Object o); }
 
 	/** The rewriting rules that map symbols to replacement sequences. */
-	private final Hashtable rules;
+	private final Map rules;
 
 	/** Factory that creates the {@link AbstractSurface} objects placed at each STEP. */
 	private SurfaceFactory factory;
@@ -93,7 +94,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 *
 	 * @param rules the rewriting rules mapping symbols to replacement sequences
 	 */
-	public LSystem(Hashtable rules) {
+	public LSystem(Map rules) {
 		this.rules = rules;
 		this.setAngle(Math.toRadians(30));
 	}
@@ -177,102 +178,90 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 * Interprets a symbol sequence as a turtle-graphics program and builds
 	 * an array of {@link ShadableSurface} objects placed in 3D space.
 	 *
+	 * <p>The symbols are read on the host only to decide the shape of the turtle's path: each
+	 * STEP extends the position graph by the current direction, each turning symbol extends the
+	 * direction graph by the rotation of that turn, and PUSH/POP save and restore the position and
+	 * direction graphs. The rotations of the four turns are worked out once, before the sequence is
+	 * read. The locations of every placed surface are then computed together by evaluating one
+	 * graph, however many symbols the sequence has.</p>
+	 *
+	 * <p>A turn is a composition of rotations, which preserve length, so the direction always
+	 * has the length of {@code d} and a step needs no rescaling. Rescaling it anyway would put
+	 * a length reduction into the path at every step, and each reduction becomes a separate
+	 * argument of the kernel that gathers the locations.</p>
+	 *
+	 * <p>Each turn still contributes computations that {@code Process.optimize} isolates, and
+	 * a kernel reading every location takes one argument per isolated computation, which on a
+	 * backend with a small argument limit (Metal) a long sequence exceeds. The concatenation
+	 * that gathers the locations divides them, when it is optimized for that backend, into
+	 * groups that one kernel can read each, so the graph here is never split by hand.</p>
+	 *
 	 * @param data the symbol sequence to interpret
-	 * @param d    the initial movement direction vector
+	 * @param d    the initial movement direction vector, whose length is the step length
 	 * @return the array of surfaces placed during interpretation
 	 */
 	public ShadableSurface[] generate(Object[] data, Vector d) {
-		List s = new ArrayList();
-		
-		double dl = d.length();
+		List<AbstractSurface> s = new ArrayList<>();
+		List<Producer<PackedCollection>> locations = new ArrayList<>();
+
 		AbstractSurface base = this.factory.next(null);
-		Vector p = base.getLocation();
-		ArrayDeque pstack = new ArrayDeque(), dstack = new ArrayDeque();
-		
-		i: for (int i = 0; i < data.length; i++) {
-			if (data[i].equals(LSystem.STEP)) {
-				p = p.add(d.multiply(dl / d.length()));
-			} else if (data[i].equals(LSystem.FORWARD)) {
-				TransformMatrix mx = TransformMatrix.createRotateXMatrix(this.forward.getX());
-				TransformMatrix my = TransformMatrix.createRotateYMatrix(this.forward.getY());
-				TransformMatrix mz = TransformMatrix.createRotateZMatrix(this.forward.getZ());
-				
-				d = d.clone();
+		Producer<PackedCollection> p = cp(base.getLocation());
+		Producer<PackedCollection> dir = cp(d);
+		ArrayDeque<Producer<PackedCollection>> pstack = new ArrayDeque<>();
+		ArrayDeque<Producer<PackedCollection>> dstack = new ArrayDeque<>();
+		Map<Object, UnaryOperator<Producer<PackedCollection>>> turns = Map.of(
+				LSystem.FORWARD, turn(this.forward), LSystem.BACKWARD, turn(this.backward),
+				LSystem.LEFT, turn(this.left), LSystem.RIGHT, turn(this.right));
 
-				Producer dp = v(d);
+		for (Object symbol : data) {
+			if (symbol.equals(LSystem.STEP)) {
+				p = add(p, dir);
 
-				dp = mx.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = my.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = mz.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				PackedCollection result = (PackedCollection) dp.get().evaluate(); d = new Vector(result.toDouble(0), result.toDouble(1), result.toDouble(2));
-				
-				continue i;
-			} else if (data[i].equals(LSystem.BACKWARD)) {
-				TransformMatrix mx = TransformMatrix.createRotateXMatrix(this.backward.getX());
-				TransformMatrix my = TransformMatrix.createRotateYMatrix(this.backward.getY());
-				TransformMatrix mz = TransformMatrix.createRotateZMatrix(this.backward.getZ());
-				
-				d = d.clone();
-
-				Producer dp = v(d);
-				
-				dp = mx.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = my.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = mz.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				PackedCollection result = (PackedCollection) dp.get().evaluate(); d = new Vector(result.toDouble(0), result.toDouble(1), result.toDouble(2));
-				
-				continue i;
-			} else if (data[i].equals(LSystem.LEFT)) {
-				TransformMatrix mx = TransformMatrix.createRotateXMatrix(this.left.getX());
-				TransformMatrix my = TransformMatrix.createRotateYMatrix(this.left.getY());
-				TransformMatrix mz = TransformMatrix.createRotateZMatrix(this.left.getZ());
-				
-				d = d.clone();
-
-				Producer dp = v(d);
-				
-				dp = mx.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = my.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = mz.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				PackedCollection result = (PackedCollection) dp.get().evaluate(); d = new Vector(result.toDouble(0), result.toDouble(1), result.toDouble(2));
-				
-				continue i;
-			} else if (data[i].equals(LSystem.RIGHT)) {
-				TransformMatrix mx = TransformMatrix.createRotateXMatrix(this.right.getX());
-				TransformMatrix my = TransformMatrix.createRotateYMatrix(this.right.getY());
-				TransformMatrix mz = TransformMatrix.createRotateZMatrix(this.right.getZ());
-				
-				d = d.clone();
-
-				Producer dp = v(d);
-				
-				dp = mx.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = my.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				dp = mz.transform(dp, TransformMatrix.TRANSFORM_AS_OFFSET);
-				PackedCollection result = (PackedCollection) dp.get().evaluate(); d = new Vector(result.toDouble(0), result.toDouble(1), result.toDouble(2));
-				
-				continue i;
-			} else if (data[i].equals(LSystem.PUSH)) {
-				pstack.addFirst(p.clone());
-				dstack.addFirst(d.clone());
-				continue i;
-			} else if (data[i].equals(LSystem.POP)) {
-				p = (Vector) pstack.removeFirst();
-				d = (Vector) dstack.removeFirst();
-				continue i;
+				AbstractSurface next = this.factory.next(base);
+				s.add(next);
+				locations.add(reshape(shape(1, 3), p));
+				base = next;
+			} else if (turns.containsKey(symbol)) {
+				dir = turns.get(symbol).apply(dir);
+			} else if (symbol.equals(LSystem.PUSH)) {
+				pstack.addFirst(p);
+				dstack.addFirst(dir);
+			} else if (symbol.equals(LSystem.POP)) {
+				p = pstack.removeFirst();
+				dir = dstack.removeFirst();
 			} else {
-				log("Encountered non-terminal: " + data[i]);
-				continue i;
+				log("Encountered non-terminal: " + symbol);
 			}
-			
-			AbstractSurface next = this.factory.next(base);
-			next.setLocation(p);
-			
-			s.add(next);
-			base = next;
 		}
-		
-		return (ShadableSurface[]) s.toArray(new ShadableSurface[0]);
+
+		if (!s.isEmpty()) {
+			PackedCollection placed = concat(shape(s.size(), 3),
+					locations.toArray(new Producer[0])).evaluate();
+
+			for (int i = 0; i < s.size(); i++) {
+				s.get(i).setLocation(Vector.view(placed, i));
+			}
+		}
+
+		return s.toArray(new ShadableSurface[0]);
+	}
+
+	/**
+	 * Returns a turn: the computation that rotates a direction about the X axis by the X
+	 * component of {@code rotation}, then about the Y axis by its Y component, then about the Z
+	 * axis by its Z component. Each rotation is applied to the direction as an offset within the
+	 * graph, so no product of the rotation matrices is evaluated on the host.
+	 *
+	 * @param rotation the rotation angles about each axis, in radians
+	 * @return the turn, from a direction to the rotated direction
+	 */
+	private UnaryOperator<Producer<PackedCollection>> turn(Vector rotation) {
+		TransformMatrix x = TransformMatrix.createRotateXMatrix(rotation.getX());
+		TransformMatrix y = TransformMatrix.createRotateYMatrix(rotation.getY());
+		TransformMatrix z = TransformMatrix.createRotateZMatrix(rotation.getZ());
+		return direction -> z.transform(y.transform(x.transform(direction,
+				TransformMatrix.TRANSFORM_AS_OFFSET), TransformMatrix.TRANSFORM_AS_OFFSET),
+				TransformMatrix.TRANSFORM_AS_OFFSET);
 	}
 	
 	/**

@@ -63,13 +63,26 @@ clock.tick();  // Advance simulation
 
 ### Rigid Body Dynamics
 
-**RigidBody** - Physics state management:
+**RigidBody** - a body with a `State` and a collision surface. The state of a body
+is a `(8, 3)` collection (location, rotation, linear and angular momentum, linear and
+angular velocity, force, torque) with its inverse inertia tensor, mass and restitution beside it;
+the public `Vector` fields of `State` are views of those rows, and setters copy into them.
+A contact between two bodies is a computation (`RigidBody.contact`) built from their surfaces
+(`surfaceDistance`, `surfaceNormal`) when at least one of them is a ball (`getContactRadius`).
+
+**RigidBodySystem** - advances many bodies together. It moves their states into one
+`(N, 8, 3)` bank and is a `Temporal` whose `tick()` is one step: the explicit Euler integration
+of every body, then the force on every body together with the impulse response to every
+contact (`RigidBodyFeatures`). Each update is assigned to a next-state collection and copied
+back over the bank by a later operation of the step, so no simulated value is read on the host.
+The host decides only the structure: which bodies take part, which pairs can touch, and the
+length of each step. A `SimulationRunner` owns the loop.
+
 ```java
-RigidBody.State state = new RigidBody.State();
-state.setPosition(x);
-state.setVelocity(v);
-state.applyForce(force);
-state.update(deltaTime);
+RigidBodySystem system = new RigidBodySystem(bodies, body -> vector(0.0, -9.8, 0.0));
+system.setTimeStep(dt);
+SimulationRunner runner = new SimulationRunner(system, dt);
+runner.run(steps);
 ```
 
 ### Physical Constants
@@ -116,17 +129,21 @@ for (int i = 0; i < steps; i++) {
 
 ```java
 RigidBody.State body = new RigidBody.State();
-body.setMass(mass);
-body.setPosition(initialPosition);
+body.init(location, rotation, velocity, angularVelocity, force, torque, mass, inertia, restitution);
 
-// Apply forces
-body.applyForce(gravity);
-body.applyTorque(torque);
-
-// Update
-body.update(deltaTime);
-Vector newPosition = body.getPosition();
+// One explicit Euler step of this body alone (a RigidBodySystem steps many at once): the
+// operations are returned, to be composed with others and optimized before they are run
+Process.optimized(body.update(c(deltaTime)).flatten()).get().run();
+Vector newPosition = body.getLocation();
 ```
+
+### Volumes
+
+A `Volume` is a set of computations - `containment`, `intersection` (a distance and a hit
+flag), `surfaceCoordinates` and `spatialCoordinates` - that compose with the graph using them.
+`inside`, `intersect`, `getSurfaceCoords` and `getSpatialCoords` evaluate them for an absorber
+deciding about one photon on the host; `VolumeFeatures.nearest` combines the intersections of a
+volume's parts.
 
 ## Integration
 

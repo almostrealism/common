@@ -16,8 +16,10 @@
 
 package org.almostrealism.space.distribution;
 
+import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
-import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.stats.SphericalProbabilityDistribution;
 
 /**
@@ -45,16 +47,21 @@ public class OverlayBRDF extends DirectionDistribution implements Nameable {
 		this.children = children;
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>This is the sum of one {@link SphericalProbabilityDistribution#getSample(Producer, Producer)
+	 * sample} of each child, normalized when {@link #getNormalizeResult()} is set.</p>
+	 */
 	@Override
-	protected Vector direction(Vector in, Vector orient) {
-		Vector result = new Vector();
+	public CollectionProducer direction(Producer<PackedCollection> in, Producer<PackedCollection> orient) {
+		CollectionProducer result = zeros(shape(orient));
 
 		for (SphericalProbabilityDistribution child : children) {
-			result.addTo(new Vector(child.getSample(in.toArray(), orient.toArray()).get().evaluate(), 0));
+			result = result.add(child.getSample(in, orient));
 		}
 
-		if (norm) result.normalize();
-		return result;
+		return norm ? normalize(result) : result;
 	}
 
 	/**

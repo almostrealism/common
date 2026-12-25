@@ -207,6 +207,17 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	}
 
 	/**
+	 * Returns whether this process is {@link Isolated}: computed by a kernel of its own, so that a
+	 * kernel reading it declares only the one argument holding its output and none of the
+	 * arguments of its subtree.
+	 *
+	 * @return {@code true} if this process is isolated
+	 */
+	default boolean isIsolated() {
+		return this instanceof Isolated;
+	}
+
+	/**
 	 * Isolates the given process if isolation is permitted.
 	 *
 	 * <p>This helper method checks {@link #isolationPermitted(Supplier)} before

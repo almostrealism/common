@@ -106,7 +106,9 @@ public interface Computation<T> extends
 	 * excluding its output: the leaf positions of its {@link Process} tree plus the
 	 * {@link ScopeLifecycle#getScopeArgumentCount(int) scope argument count} of every position of
 	 * that tree. Both are counted by position, before any de-duplication by value or by shared
-	 * memory, so the real count can only be lower. The tree is what the computation's signature
+	 * memory, so the real count can only be lower. The subtree of an
+	 * {@link Process#isIsolated() isolated} node is not visited: that node is computed by a kernel
+	 * of its own and counts as the one leaf holding its output. The tree is what the computation's signature
 	 * describes, so the bound is the same for every computation sharing a compiled kernel.
 	 *
 	 * <p>A computation that is not a {@link Process} has no structure to count and is reported
@@ -120,17 +122,20 @@ public interface Computation<T> extends
 			return Integer.MAX_VALUE;
 		}
 
-		int leaves = process.countLeaves(cap);
+		int leaves = process.countLeaves(node -> !node.isIsolated(), cap);
 		if (leaves > cap) return leaves;
 
 		int remaining = cap - leaves;
 		return (int) Math.min(Integer.MAX_VALUE, (long) leaves +
-				process.sumByPosition(node -> ScopeLifecycle.getScopeArgumentCount(node, remaining), remaining));
+				process.sumByPosition(node -> ScopeLifecycle.getScopeArgumentCount(node, remaining),
+						node -> !node.isIsolated(), remaining));
 	}
 
 	/**
 	 * Returns an upper bound on the kernel arguments the given input takes when a kernel reads
-	 * it without folding it into an aggregate argument: the
+	 * it without folding it into an aggregate argument: one for an
+	 * {@link Process#isIsolated() isolated} process, which is computed by a kernel of its own and
+	 * read as one argument, the
 	 * {@link #getInputArgumentBound(int) input argument bound} of a computation, the leaves of
 	 * any other {@link Process}, and one for anything else.
 	 *
@@ -139,8 +144,9 @@ public interface Computation<T> extends
 	 * @return the bound if it is at most {@code cap}, otherwise a value greater than {@code cap}
 	 */
 	static int getArgumentBound(Supplier<?> input, int cap) {
+		if (input instanceof Process<?, ?> process && process.isIsolated()) return 1;
 		if (input instanceof Computation<?> computation) return computation.getInputArgumentBound(cap);
-		if (input instanceof Process<?, ?> process) return process.countLeaves(cap);
+		if (input instanceof Process<?, ?> process) return process.countLeaves(node -> !node.isIsolated(), cap);
 		return 1;
 	}
 
