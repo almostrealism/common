@@ -112,7 +112,7 @@ public class ShadowMaskTest extends TestSuiteBase {
 	}
 
 	/** Of two surfaces, the one on the line toward a point light shadows the point, in either order. */
-	@Test(timeout = 20000)
+	@Test(timeout = 10000)
 	public void pointLightBlockedByOneOfTwoSurfacesIsShadowed() {
 		PointLight light = new PointLight(new Vector(0.0, 0.0, 10.0));
 		Sphere aside = new Sphere(new Vector(5.0, 0.0, 5.0), 1.0);
@@ -122,7 +122,7 @@ public class ShadowMaskTest extends TestSuiteBase {
 	}
 
 	/** Two surfaces, one beyond a point light and one off the line toward it, leave the point lit. */
-	@Test(timeout = 20000)
+	@Test(timeout = 10000)
 	public void pointLightWithTwoNonBlockingSurfacesIsLit() {
 		PointLight light = new PointLight(new Vector(0.0, 0.0, 3.0));
 		Sphere beyond = new Sphere(new Vector(0.0, 0.0, 8.0), 1.0);
