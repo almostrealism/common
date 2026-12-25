@@ -32,9 +32,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Covers the JSON rendering of a {@link PendingJob}: {@link PendingJob#toJsonNode} is the one
- * rendering, shared by the pending/lost listing ({@link PendingJob#toJson}) and the controller's
- * dispatch view, so the fields it emits, the ones it omits and the escaping of free text are
+ * Covers the JSON rendering of a {@link PendingJob}: {@link PendingJob#toJson} is the one
+ * rendering, shared by the pending/lost listing and the controller's dispatch view, so the fields it emits, the ones it omits and the escaping of free text are
  * pinned here directly rather than through substring checks.
  */
 public class PendingJobTest extends TestSuiteBase {
@@ -47,7 +46,7 @@ public class PendingJobTest extends TestSuiteBase {
 	public void fullJobRendersEveryField() {
 		PendingJob job = new PendingJob("job-1", "ws-1", NOW.minus(Duration.ofMinutes(90)),
 				"submitter", "platform=macos", "fix the build");
-		ObjectNode json = job.toJsonNode(NOW, Duration.ofMinutes(30));
+		ObjectNode json = job.toJson(NOW, Duration.ofMinutes(30));
 
 		assertEquals(List.of("jobId", "workstreamId", "submittedAt", "ageSeconds",
 				"submittedBy", "requiredLabels", "state", "description"), fieldNames(json));
@@ -68,22 +67,22 @@ public class PendingJobTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void absentOptionalFieldsAreOmitted() {
 		PendingJob bare = new PendingJob("job-2", "ws-2", null, "", "", null);
-		ObjectNode json = bare.toJsonNode(NOW, null);
+		ObjectNode json = bare.toJson(NOW, null);
 
 		assertEquals(List.of("jobId", "workstreamId", "ageSeconds"), fieldNames(json));
 		assertEquals(0L, json.get("ageSeconds").asLong());
 
 		PendingJob nullText = new PendingJob("job-3", "ws-3", NOW, null, null, null);
 		assertEquals(List.of("jobId", "workstreamId", "submittedAt", "ageSeconds", "state"),
-				fieldNames(nullText.toJsonNode(NOW, Duration.ofMinutes(30))));
+				fieldNames(nullText.toJson(NOW, Duration.ofMinutes(30))));
 		assertEquals(PendingJob.SUBMITTED,
-				nullText.toJsonNode(NOW, Duration.ofMinutes(30)).get("state").asText());
+				nullText.toJson(NOW, Duration.ofMinutes(30)).get("state").asText());
 	}
 
 	/**
 	 * Free text with quotes, backslashes, newlines and control characters survives the
-	 * serialized form exactly: {@link PendingJob#toJson} is valid JSON that parses back to the
-	 * same values {@link PendingJob#toJsonNode} holds.
+	 * serialized form exactly: the rendering of {@link PendingJob#toJson} is valid JSON that
+	 * parses back to the same values the object holds.
 	 */
 	@Test(timeout = 10000)
 	public void toJsonEscapesFreeTextAndMatchesTheNode() throws Exception {
@@ -91,11 +90,11 @@ public class PendingJobTest extends TestSuiteBase {
 		PendingJob job = new PendingJob("job-\"4\"", "ws-4", NOW.minusSeconds(7),
 				"who\\me", "a=b;c=\"d\"", description);
 
-		String rendered = job.toJson(NOW, Duration.ofMinutes(30));
+		String rendered = job.toJson(NOW, Duration.ofMinutes(30)).toString();
 		assertFalse("a raw newline must not appear in the rendered JSON", rendered.contains("\n"));
 
 		JsonNode parsed = JsonFieldExtractor.MAPPER.readTree(rendered);
-		assertEquals(job.toJsonNode(NOW, Duration.ofMinutes(30)).toString(), rendered);
+		assertEquals(job.toJson(NOW, Duration.ofMinutes(30)).toString(), rendered);
 		assertEquals("job-\"4\"", parsed.get("jobId").asText());
 		assertEquals("who\\me", parsed.get("submittedBy").asText());
 		assertEquals("a=b;c=\"d\"", parsed.get("requiredLabels").asText());
@@ -107,13 +106,13 @@ public class PendingJobTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void eachNodeIsIndependent() {
 		PendingJob job = new PendingJob("job-5", "ws-5", NOW, null, null, null);
-		ObjectNode first = job.toJsonNode(NOW, null);
+		ObjectNode first = job.toJson(NOW, null);
 		first.put("place", "DEFERRED");
 
-		ObjectNode second = job.toJsonNode(NOW, null);
+		ObjectNode second = job.toJson(NOW, null);
 		assertFalse(second.has("place"));
 		assertTrue(first.has("place"));
-		assertFalse(job.toJson(NOW, null).contains("place"));
+		assertFalse(job.toJson(NOW, null).has("place"));
 	}
 
 	/**

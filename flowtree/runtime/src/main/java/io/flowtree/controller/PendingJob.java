@@ -126,30 +126,17 @@ public record PendingJob(String jobId, String workstreamId, Instant submittedAt,
     }
 
     /**
-     * Renders this job as a JSON object for the pending/lost API listing,
-     * labelling it with its {@link #derivedState(Duration, Instant) derived
-     * state} when a lost threshold is supplied.
+     * Renders this job as a JSON object, labelling it with its
+     * {@link #derivedState(Duration, Instant) derived state} when a lost threshold
+     * is supplied. The pending/lost API listing serializes it as it is; the
+     * controller's dispatch view adds its own fields to it first.
      *
      * @param now           the reference instant for the derived age and state
      * @param lostThreshold the lost threshold used to derive the state, or
      *                      {@code null} to omit the state label
      * @return a JSON object carrying the identifiers, submission time, and state
      */
-    public String toJson(Instant now, Duration lostThreshold) {
-        return toJsonNode(now, lostThreshold).toString();
-    }
-
-    /**
-     * Renders this job as a JSON object node, the document {@link #toJson} serializes, so a
-     * caller that adds its own fields to the job's entry (the controller's dispatch view) starts
-     * from the same rendering as the pending/lost listing.
-     *
-     * @param now           the reference instant for the derived age and state
-     * @param lostThreshold the lost threshold used to derive the state, or
-     *                      {@code null} to omit the state label
-     * @return a JSON object carrying the identifiers, submission time, and state
-     */
-    public ObjectNode toJsonNode(Instant now, Duration lostThreshold) {
+    public ObjectNode toJson(Instant now, Duration lostThreshold) {
         ObjectNode json = JsonFieldExtractor.MAPPER.createObjectNode();
         json.put("jobId", jobId);
         json.put("workstreamId", workstreamId);

@@ -332,7 +332,7 @@ final class JobDispatchHandler implements ConsoleFeatures {
 		JobStatsStore jobs = store.get();
 		List<PendingJob> waiting = jobs == null ? List.of() : jobs.getPendingJobs(null);
 		for (PendingJob job : waiting) {
-			ObjectNode entry = job.toJsonNode(now, null);
+			ObjectNode entry = job.toJson(now, null);
 			pending.add(entry);
 			if (deferred != null && deferred.test(job.jobId())) {
 				entry.put("place", "DEFERRED");

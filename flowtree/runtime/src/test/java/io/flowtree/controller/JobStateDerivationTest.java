@@ -71,9 +71,9 @@ public class JobStateDerivationTest extends TestSuiteBase {
         Assert.assertEquals(PendingJob.LOST, old.derivedState(lostThreshold, now));
         assertTrue(old.isLost(lostThreshold, now));
         assertTrue("the state label appears in the rendered JSON",
-                old.toJson(now, lostThreshold).contains("\"state\":\"LOST\""));
+                old.toJson(now, lostThreshold).toString().contains("\"state\":\"LOST\""));
         assertTrue("the submitter appears in the rendered JSON",
-                recent.toJson(now, lostThreshold).contains("\"submittedBy\":\"submitter\""));
+                recent.toJson(now, lostThreshold).toString().contains("\"submittedBy\":\"submitter\""));
     }
 
     /**
