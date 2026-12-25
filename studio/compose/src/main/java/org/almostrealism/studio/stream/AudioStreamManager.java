@@ -35,9 +35,14 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Manages audio playback channels and their associated {@link BufferedAudioPlayer} instances.
@@ -207,26 +212,87 @@ public class AudioStreamManager implements ConsoleFeatures {
 
 		// Create the unified config
 		StreamingAudioPlayer config =
-				new StreamingAudioPlayer(scheduledPlayer, delegatedLine, inputRecord);
+				new StreamingAudioPlayer(scheduledPlayer, delegatedLine, inputRecord, List.of());
+		return register(channel, config, initialMode);
+	}
 
-		// Register with AudioServer for DAW connections
+	/**
+	 * Registers a newly built stream under the given channel name, replacing (and
+	 * destroying) any stream already registered there, sets its initial output mode
+	 * and starts its schedulers. The stream is registered with the
+	 * {@link AudioServer} so DAW clients can connect via
+	 * {@link AudioLineDelegationHandler}.
+	 *
+	 * <p>If the initial mode cannot be set (for example, no output line can be
+	 * opened for {@link StreamingAudioPlayer.OutputMode#DIRECT}), the stream is
+	 * destroyed and unregistered before the exception is rethrown, so a later
+	 * attempt with the same channel name starts from a clean state.</p>
+	 *
+	 * @param channel     the channel name
+	 * @param config      the stream to register
+	 * @param initialMode the initial output mode
+	 * @return {@code config}
+	 */
+	private StreamingAudioPlayer register(String channel, StreamingAudioPlayer config,
+										  StreamingAudioPlayer.OutputMode initialMode) {
+		destroyStream(channel);
+
 		server.addStream(channel,
-				new AudioLineDelegationHandler(delegatedLine, config));
-
-		// Store references
+				new AudioLineDelegationHandler(config.getOutputLine(), config));
 		audioStreams.put(channel, config);
 
-		// Set initial mode (this will set the appropriate output delegate)
-		if (initialMode == StreamingAudioPlayer.OutputMode.DIRECT) {
-			config.setDirectMode();
-		} else {
-			config.setDawMode();
+		try {
+			// Set initial mode (this will set the appropriate output delegate)
+			if (initialMode == StreamingAudioPlayer.OutputMode.DIRECT) {
+				config.setDirectMode();
+			} else {
+				config.setDawMode();
+			}
+
+			config.getPlayer().start();
+		} catch (RuntimeException e) {
+			destroyStream(channel);
+			throw e;
 		}
 
-		// Start the scheduler
-		scheduledPlayer.start();
-
 		return config;
+	}
+
+	/**
+	 * Stops and destroys the stream registered under the given channel name, if any,
+	 * and releases the name, so that a stream with new output devices can be created
+	 * under it with {@link #createStream} or {@link #createMultiDeviceStream}.
+	 *
+	 * <p>The output lines supplied in {@link DeviceGroup}s to
+	 * {@link #createMultiDeviceStream} are closed with the stream, which owns them.</p>
+	 *
+	 * @param channel the channel name
+	 * @return {@code true} if a stream was registered under the name
+	 */
+	public boolean destroyStream(String channel) {
+		StreamingAudioPlayer existing = audioStreams.remove(channel);
+		boolean registered = server.removeStream(channel);
+
+		if (existing != null) {
+			try {
+				existing.destroy();
+			} catch (RuntimeException e) {
+				warn("Error destroying stream " + channel, e);
+			}
+		}
+
+		return existing != null || registered;
+	}
+
+	/**
+	 * Returns whether a stream is registered under the given channel name.
+	 *
+	 * @param channel the channel name
+	 * @return {@code true} if {@link #createStream} or {@link #createMultiDeviceStream}
+	 *         registered a stream there that has not been destroyed
+	 */
+	public boolean hasStream(String channel) {
+		return audioStreams.containsKey(channel);
 	}
 
 	/**
@@ -250,6 +316,10 @@ public class AudioStreamManager implements ConsoleFeatures {
 	 * @param playerCount  number of audio sources this player can mix
 	 * @param inputRecord  optional output line for recording the mixed output
 	 * @param initialMode  the initial output mode (DIRECT or DAW)
+	 * <p>The stream takes ownership of the groups' output lines (for a
+	 * {@link ChannelPairView}, of its parent {@link MultiChannelOutputLine}): they
+	 * are closed when the stream is destroyed, and when this method fails.</p>
+	 *
 	 * @param deviceGroups map from device/group name to (output line, channel indices)
 	 * @return the unified player configuration
 	 */
@@ -258,7 +328,39 @@ public class AudioStreamManager implements ConsoleFeatures {
 			OutputLine inputRecord,
 			StreamingAudioPlayer.OutputMode initialMode,
 			Map<String, DeviceGroup> deviceGroups) {
+		List<OutputLine> deviceLines = deviceLines(deviceGroups);
 
+		try {
+			return register(channel, buildMultiDeviceStream(playerCount, inputRecord,
+					deviceGroups, deviceLines), initialMode);
+		} catch (RuntimeException e) {
+			// A stream that was built and registered closed the lines when register
+			// destroyed it; closing them again is harmless, and covers a failure before
+			for (OutputLine line : deviceLines) {
+				try {
+					line.destroy();
+				} catch (RuntimeException closeFailure) {
+					e.addSuppressed(closeFailure);
+				}
+			}
+
+			throw e;
+		}
+	}
+
+	/**
+	 * Builds the stream {@link #createMultiDeviceStream} describes, without
+	 * registering it.
+	 *
+	 * @param playerCount  number of audio sources this player can mix
+	 * @param inputRecord  optional output line for recording the mixed output
+	 * @param deviceGroups map from device/group name to (output line, channel indices)
+	 * @param deviceLines  the device lines behind the groups, which the stream owns
+	 * @return the stream
+	 */
+	private StreamingAudioPlayer buildMultiDeviceStream(int playerCount, OutputLine inputRecord,
+														Map<String, DeviceGroup> deviceGroups,
+														List<OutputLine> deviceLines) {
 		int bufferSize = BufferDefaults.defaultBufferSize;
 		int maxFrames = (int) (OutputLine.sampleRate * defaultLiveDuration);
 		maxFrames = (maxFrames / bufferSize) * bufferSize;
@@ -304,21 +406,29 @@ public class AudioStreamManager implements ConsoleFeatures {
 			scheduledPlayer = new ScheduledOutputAudioPlayer(player, schedulers);
 		}
 
-		StreamingAudioPlayer config =
-				new StreamingAudioPlayer(scheduledPlayer, delegatedLine, inputRecord);
+		return new StreamingAudioPlayer(scheduledPlayer, delegatedLine, inputRecord, deviceLines);
+	}
 
-		server.addStream(channel,
-				new AudioLineDelegationHandler(delegatedLine, config));
-		audioStreams.put(channel, config);
+	/**
+	 * Returns the device lines behind a set of device groups, each once: the parent
+	 * {@link MultiChannelOutputLine} of a {@link ChannelPairView} (a view does not
+	 * own its parent, so destroying the view would leave the device open), and any
+	 * other group's line itself.
+	 *
+	 * @param deviceGroups the device groups
+	 * @return the distinct device lines, in group order
+	 */
+	private static List<OutputLine> deviceLines(Map<String, DeviceGroup> deviceGroups) {
+		Set<OutputLine> lines = Collections.newSetFromMap(new IdentityHashMap<>());
+		List<OutputLine> ordered = new ArrayList<>();
 
-		if (initialMode == StreamingAudioPlayer.OutputMode.DIRECT) {
-			config.setDirectMode();
-		} else {
-			config.setDawMode();
+		for (DeviceGroup group : deviceGroups.values()) {
+			OutputLine line = group.outputLine() instanceof ChannelPairView view
+					? view.getParent() : group.outputLine();
+			if (line != null && lines.add(line)) ordered.add(line);
 		}
 
-		scheduledPlayer.start();
-		return config;
+		return ordered;
 	}
 
 	/**
