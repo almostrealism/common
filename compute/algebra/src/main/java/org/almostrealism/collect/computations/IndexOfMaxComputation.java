@@ -16,11 +16,11 @@
 
 package org.almostrealism.collect.computations;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Producer;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.List;
@@ -58,18 +58,33 @@ public class IndexOfMaxComputation extends IndexOfExtremumComputation {
 	 *              whose items are the groups
 	 */
 	public IndexOfMaxComputation(Producer<PackedCollection> input) {
-		this(CollectionFeatures.getInstance().shape(input), input);
+		this(input, 1);
 	}
 
 	/**
-	 * Constructs a computation of the index of the maximum of each group of an input of
-	 * the given shape.
+	 * Constructs a computation of the positions of the {@code positions} largest elements of
+	 * each group of the input, largest first, with equal elements in position order. With one
+	 * position this is the index of the maximum, and the same computation as
+	 * {@link #IndexOfMaxComputation(Producer)}.
 	 *
-	 * @param shape the {@link TraversalPolicy} of the input
-	 * @param input the {@link Producer} of the collection to search
+	 * @param input     the {@link Producer} of the collection to search, traversed at the axis
+	 *                  whose items are the groups
+	 * @param positions the number of positions to find for each group
 	 */
-	protected IndexOfMaxComputation(TraversalPolicy shape, Producer<PackedCollection> input) {
-		super("indexOfMax", shape, input);
+	public IndexOfMaxComputation(Producer<PackedCollection> input, int positions) {
+		this(Shape.requireShape("indexOfMax", input), positions, input);
+	}
+
+	/**
+	 * Constructs a computation of the positions of the {@code positions} largest elements of
+	 * each group of an input of the given shape.
+	 *
+	 * @param shape     the {@link TraversalPolicy} of the input
+	 * @param positions the number of positions to find for each group
+	 * @param input     the {@link Producer} of the collection to search
+	 */
+	protected IndexOfMaxComputation(TraversalPolicy shape, int positions, Producer<PackedCollection> input) {
+		super("indexOfMax", shape, positions, input);
 	}
 
 	/**
@@ -85,13 +100,14 @@ public class IndexOfMaxComputation extends IndexOfExtremumComputation {
 	}
 
 	/**
-	 * Generates a new index of the maximum with the input at {@code children.get(1)}.
+	 * Generates a new search for the same number of positions with the input at
+	 * {@code children.get(1)}.
 	 *
 	 * @param children the child {@link Process} instances, where index 1 is the input
 	 * @return a new {@link IndexOfMaxComputation} for the child input
 	 */
 	@Override
 	public IndexOfMaxComputation generate(List<Process<?, ?>> children) {
-		return new IndexOfMaxComputation((Producer<PackedCollection>) children.get(1));
+		return new IndexOfMaxComputation((Producer<PackedCollection>) children.get(1), getPositionCount());
 	}
 }
