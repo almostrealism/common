@@ -696,10 +696,10 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					+ " does not hold " + n + " copies of " + inputShape);
 		}
 
-		CollectionProducer index = integers(0, inputSize * n);
-		CollectionProducer sourceRun = floor(floor(index.divide(size)).divide(n));
+		TraversalPolicy copies = shape(inputSize / size, n, size);
+		CollectionProducer source = indices(copies, 0).multiply(size).add(indices(copies, 2));
 		return gather("repeatEach", inputShape, outputShape,
-				sourceRun.multiply(size).add(index.mod(size)), requirements);
+				source.reshape(shape(inputSize * n)), requirements);
 	}
 
 	/**
@@ -1065,12 +1065,11 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		}
 
 		int half = channels / 2;
-		CollectionProducer index = integers(0, length * channels);
-		CollectionProducer position = floor(index.divide(c((double) channels)));
-		CollectionProducer channel = index.mod((double) channels);
-		CollectionProducer frequency = channel.mod((double) half)
+		TraversalPolicy halves = shape(length, 2, half);
+		CollectionProducer position = indices(halves, 0).reshape(shape(length * channels));
+		CollectionProducer quarterTurns = indices(halves, 1).reshape(shape(length * channels));
+		CollectionProducer frequency = indices(halves, 2).reshape(shape(length * channels))
 				.multiply(c(-Math.log(10000.0) / (half - 1))).exp();
-		CollectionProducer quarterTurns = floor(channel.divide(c((double) half)));
 		return sin(position.multiply(frequency).add(quarterTurns.multiply(c(Math.PI / 2))))
 				.reshape(shape(length, channels));
 	}

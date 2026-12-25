@@ -472,9 +472,8 @@ public abstract class Expression<T> implements
 
 			if (this.indices == null || this.indices.isEmpty()) {
 				this.indices = indices;
-			} else if (!indices.isEmpty() && !Objects.equals(this.indices, indices)) {
-				this.indices = new HashSet<>(this.indices);
-				this.indices.addAll(indices);
+			} else if (!indices.isEmpty() && this.indices != indices) {
+				this.indices = Index.union(this.indices, indices);
 			}
 		}
 

@@ -20,6 +20,7 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
 import io.almostrealism.code.CollectionUtils;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.ProducerWithRank;
@@ -120,13 +121,11 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 
 		PackedCollection pixelLocations = Pair.bank(totalWidth * totalHeight);
 
-		// Pixel grid computed on the device: pair p holds (p % totalWidth) / ssw
-		// and floor(p / totalWidth) / ssh
-		CollectionProducer index = integers(0, 2 * totalWidth * totalHeight);
-		CollectionProducer position = floor(index.divide(c(2.0)));
-		CollectionProducer x = mod(position, c((double) totalWidth)).divide(c((double) ssw));
-		CollectionProducer y = floor(position.divide(c((double) totalWidth))).divide(c((double) ssh));
-		a(cp(pixelLocations), greaterThan(mod(index, c(2.0)), c(0.5), y, x)
+		// Pixel grid computed on the device: pair p holds (column / ssw, row / ssh)
+		TraversalPolicy grid = shape(totalHeight, totalWidth, 2);
+		CollectionProducer x = indices(grid, 1).divide(c((double) ssw));
+		CollectionProducer y = indices(grid, 0).divide(c((double) ssh));
+		a(cp(pixelLocations), greaterThan(indices(grid, 2), c(0.5), y, x)
 				.reshape(pixelLocations.getShape())).get().run();
 
 		setKernelInput(pixelLocations);

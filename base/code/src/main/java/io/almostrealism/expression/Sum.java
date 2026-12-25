@@ -275,8 +275,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		Expression<?> simple = super.simplify(context, depth);
 		if (!(simple instanceof Sum)) return simple;
 
-		List<Expression<?>> children = simple.flatten().stream()
-				.sorted(depthOrder()).collect(Collectors.toList());
+		List<Expression<?>> children = orderOperands(simple.flatten());
 
 		if (context.getTraversalProvider() != null &&
 				children.stream().allMatch(Expression::isSingleIndexMasked)) {
@@ -628,7 +627,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		if (operands.isEmpty()) return (Expression) new IntegerConstant(0);
 		if (operands.size() == 1) return (Expression) operands.get(0);
 
-		return (Expression) new Sum(operands.stream().sorted(depthOrder()).collect(Collectors.toList()));
+		return (Expression) new Sum(orderOperands(operands));
 	}
 
 	/**

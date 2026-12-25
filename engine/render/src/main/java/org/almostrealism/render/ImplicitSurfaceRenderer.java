@@ -16,6 +16,7 @@
 
 package org.almostrealism.render;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
@@ -560,9 +561,9 @@ public class ImplicitSurfaceRenderer implements CodeFeatures, RGBFeatures, Destr
 	 * @return the screen positions
 	 */
 	protected CollectionProducer pixelPositions() {
-		CollectionProducer index = integers(0, width * height).reshape(shape(width * height, 1).traverse(1));
-		CollectionProducer column = mod(index, c((double) width));
-		CollectionProducer row = floor(index.divide(c((double) width)));
+		TraversalPolicy pixels = shape(width * height, 1).traverse(1);
+		CollectionProducer column = indices(shape(height, width), 1).reshape(pixels);
+		CollectionProducer row = indices(shape(height, width), 0).reshape(pixels);
 		return pair(column, c(height - 1.0).subtract(row));
 	}
 

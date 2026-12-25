@@ -280,11 +280,31 @@ public class Clap2SyntheticTest extends TestSuiteBase implements AttentionFeatur
 	 */
 	@Test(timeout = 120000)
 	public void axialAnglesFollowThePatchGrid() {
+		assertAxialAngles(3);
+	}
+
+	/**
+	 * The axial angles keep every patch in its own frequency row and time column with {@code 41}
+	 * time patches, a count whose single-precision reciprocal is not exact at the first row
+	 * boundary.
+	 */
+	@Test(timeout = 120000)
+	public void axialAnglesFollowANonPowerOfTwoPatchGrid() {
+		assertAxialAngles(41);
+	}
+
+	/**
+	 * Asserts that the axial angles of a clip with the given number of time patches leave the
+	 * register token unrotated and turn the first half of every head by the patch's frequency row
+	 * and the second half by its time column.
+	 *
+	 * @param timePatches the number of patches along the time axis
+	 */
+	private void assertAxialAngles(int timePatches) {
 		StateDictionary weights = new Clap2WeightFixture().weights(5);
 		Clap2Config config = Clap2Config.of(weights, TEXT_LENGTH);
 		Clap2AudioEncoder audio = new Clap2AudioEncoder(config, weights);
 
-		int timePatches = 3;
 		PackedCollection angles = audio.axialAngles(timePatches).evaluate();
 		int pairs = config.getAudioHeadDim() / 2;
 		int quarter = pairs / 2;

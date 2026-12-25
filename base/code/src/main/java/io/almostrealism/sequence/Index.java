@@ -21,9 +21,11 @@ import io.almostrealism.kernel.KernelIndexChild;
 import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.uml.Named;
 
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 
 /**
  * A named, bounded sequence generator that represents an index variable in a kernel computation.
@@ -100,6 +102,35 @@ public interface Index extends SequenceGenerator, Named {
 
 		// A non-positive limit admits no values
 		return Optional.of(ArithmeticIndexSequence.range(Math.max(limit.getAsLong(), 0)));
+	}
+
+	/**
+	 * Returns the union of two sets of indices, in which each index appears once.
+	 *
+	 * <p>Indices are equal by name, so the same index can be referenced by one instance that
+	 * declares its limit and another that does not. The union keeps the instance that declares
+	 * a limit, so the indices of an expression, and every analysis that reads their limits,
+	 * do not depend on the order of the operands in which the two instances were found.</p>
+	 *
+	 * @param first  one set of indices
+	 * @param second another set of indices
+	 * @return the union, which is {@code first} itself when {@code second} adds nothing to it
+	 */
+	static Set<Index> union(Set<Index> first, Set<Index> second) {
+		Set<Index> result = null;
+
+		for (Index index : second) {
+			Index existing = first.stream().filter(index::equals).findFirst().orElse(null);
+			if (existing != null && (existing.getLimit().isPresent() || index.getLimit().isEmpty())) {
+				continue;
+			}
+
+			if (result == null) result = new HashSet<>(first);
+			if (existing != null) result.remove(existing);
+			result.add(index);
+		}
+
+		return result == null ? first : result;
 	}
 
 	/**

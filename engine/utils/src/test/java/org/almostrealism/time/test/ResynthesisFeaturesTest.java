@@ -128,6 +128,71 @@ public class ResynthesisFeaturesTest extends TestSuiteBase implements Resynthesi
 	}
 
 	/**
+	 * A sine reconstructs through {@code stft -> istft} with a hop of {@code 41} samples, whose
+	 * reciprocal is not exact in single precision: the overlap-add must place every sample in its
+	 * own hop rather than the first sample of a hop in the one before it.
+	 */
+	@Test(timeout = 120000)
+	public void testRoundTripNonPowerOfTwoHop() {
+		int fftSize = 256;
+		int hopSize = 41;
+		int numFrames = 21;
+		PackedCollection signal = sine((numFrames - 1) * hopSize + fftSize, 5.0 / fftSize);
+
+		CollectionProducer frames = stft(fftSize, hopSize, WindowComputation.Type.HANN, cp(signal));
+		assertReconstructs(signal, istft(frames, WindowComputation.Type.HANN, hopSize).evaluate(), fftSize, 1e-3);
+	}
+
+	/**
+	 * A unity-ratio phase vocoder over {@code 41} frames, a count whose reciprocal is not exact in
+	 * single precision, reconstructs its input: the frame-axis phase accumulation and the onset
+	 * segment scan must each assign every frame to its own row of their triangular selections.
+	 */
+	@Test(timeout = 120000)
+	public void testPhaseVocoderUnityRatioNonPowerOfTwoFrameCount() {
+		int fftSize = 256;
+		int hopSize = 64;
+		int numFrames = 41;
+		PackedCollection signal = sine((numFrames - 1) * hopSize + fftSize, 7.0 / fftSize);
+
+		CollectionProducer frames = stft(fftSize, hopSize, WindowComputation.Type.HANN, cp(signal));
+		CollectionProducer synth = phaseVocoder(frames, hopSize, hopSize);
+		assertReconstructs(signal, istft(synth, WindowComputation.Type.HANN, hopSize).evaluate(), fftSize, 2e-2);
+	}
+
+	/**
+	 * Creates a unit sine of the given length and frequency.
+	 *
+	 * @param length    the number of samples
+	 * @param frequency the frequency in cycles per sample
+	 * @return the sine
+	 */
+	private PackedCollection sine(int length, double frequency) {
+		PackedCollection signal = new PackedCollection(shape(length));
+		sin(integers(0, length).multiply(2.0 * Math.PI * frequency)).into(signal.traverseEach()).evaluate();
+		return signal;
+	}
+
+	/**
+	 * Asserts that a reconstruction matches its signal, within an absolute tolerance, at every
+	 * sample at least one window away from either end.
+	 *
+	 * @param signal    the original signal
+	 * @param recon     the reconstruction
+	 * @param fftSize   the window length
+	 * @param tolerance the largest absolute difference accepted
+	 */
+	private void assertReconstructs(PackedCollection signal, PackedCollection recon, int fftSize, double tolerance) {
+		assertEquals(signal.getShape().getTotalSize(), recon.getShape().getTotalSize());
+
+		for (int i = fftSize; i < signal.getShape().getTotalSize() - fftSize; i++) {
+			double value = recon.toDouble(i);
+			assertTrue("NaN/Inf at " + i, Double.isFinite(value));
+			assertEquals("sample " + i, signal.toDouble(i), value, tolerance);
+		}
+	}
+
+	/**
 	 * Spectral bins that are exactly zero have a phase of {@code atan2(0, 0)}, which must be finite
 	 * (zero) on every backend: a single non-finite phase is carried by the frame-axis cumulative sum
 	 * into every frame of its bin and from there into the whole overlap-added output. A silent

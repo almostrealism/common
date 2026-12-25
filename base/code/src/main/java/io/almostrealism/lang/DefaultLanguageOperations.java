@@ -105,6 +105,17 @@ public abstract class DefaultLanguageOperations implements LanguageOperations {
 	@Override
 	public String pow(String a, String b) { return "pow(" + a + ", " + b + ")"; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Renders {@code ldexp(exp2(fraction), (int) whole)}: {@code ldexp} scales exactly, and
+	 * for an integer exponent {@code exp2} receives zero and returns exactly one.</p>
+	 */
+	@Override
+	public String powerOfTwo(String fraction, String whole) {
+		return "ldexp(exp2(" + fraction + "), (int) (" + whole + "))";
+	}
+
 	/** {@inheritDoc} Returns {@code min(a, b)}. */
 	@Override
 	public String min(String a, String b) {

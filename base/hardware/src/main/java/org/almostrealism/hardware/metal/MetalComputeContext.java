@@ -107,6 +107,13 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * finite true value into NaN. {@code tanh} and {@code atan2} are the functions here whose true
 	 * value is finite everywhere yet whose fast-math implementation can produce NaN, which is why
 	 * they alone are made precise.</p>
+	 *
+	 * <p>Fast math also makes {@code pow} inexact where an exact result is expected: it returned
+	 * {@code 0.49999994} for {@code pow(2, -1)}, and even the precise {@code pow} is specified only
+	 * to within several units in the last place. A power whose base is a constant power of two is
+	 * therefore never rendered through {@code pow}; it is an {@code ldexp} by the integer part of
+	 * its exponent, which is exact, of an {@code exp2} of the fractional part (see
+	 * {@link io.almostrealism.expression.PowerOfTwo}).</p>
 	 */
 	private static String includes = "#include <metal_stdlib>\n" +
 									"using metal::min;\n" +
@@ -117,6 +124,8 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									"using metal::abs;\n" +
 									"using metal::pow;\n" +
 									"using metal::exp;\n" +
+									"using metal::exp2;\n" +
+									"using metal::ldexp;\n" +
 									"using metal::log;\n" +
 									"using metal::sin;\n" +
 									"using metal::cos;\n" +

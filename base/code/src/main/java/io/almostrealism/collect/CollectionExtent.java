@@ -68,15 +68,18 @@ public abstract class CollectionExtent implements Countable {
 	 * represented as a {@code long} is always rejected, even when {@code tolerateLarge} is set;
 	 * {@code tolerateLarge} relaxes only the {@link #MAX_SIZE} ceiling.</p>
 	 *
-	 * <p>Validation is therefore of the running total, not of each dimension individually. Because
-	 * a zero dimension accepted under {@code tolerateZero} makes every later product zero, a
-	 * negative or oversized dimension after a tolerated zero is not caught.</p>
+	 * <p>A zero dimension accepted under {@code tolerateZero} makes every later product zero, which
+	 * would hide a negative or oversized dimension after it, so each later dimension is also
+	 * {@link #requireValidDimension(boolean, int) validated on its own}. A negative dimension is
+	 * therefore rejected whatever the flags say.</p>
 	 *
 	 * @param tolerateZero  {@code true} to allow zero-valued dimensions
 	 * @param tolerateLarge {@code true} to allow sizes that exceed {@link #MAX_SIZE}
 	 * @param fixed         {@code true} for a fixed-count extent
 	 * @param dims          the output-space dimensions
-	 * @throws IllegalArgumentException if the first dimension or any running product of the
+	 * @throws IllegalArgumentException if any dimension is negative, or above {@link #MAX_SIZE}
+	 *                                  when large sizes are not tolerated; if the first dimension
+	 *                                  or any running product of the
 	 *                                  dimensions is negative, zero when zero is not tolerated,
 	 *                                  above {@link #MAX_SIZE} when large sizes are not tolerated,
 	 *                                  or overflows a {@code long}; or if there are no dimensions
@@ -98,6 +101,7 @@ public abstract class CollectionExtent implements Countable {
 				}
 
 				requireValidTotal(tolerateZero, tolerateLarge, total);
+				requireValidDimension(tolerateLarge, i);
 			}
 		} else if (!tolerateZero) {
 			throw new IllegalArgumentException("A shape must have at least one dimension");
@@ -131,6 +135,25 @@ public abstract class CollectionExtent implements Countable {
 		}
 
 		return total;
+	}
+
+	/**
+	 * Validates one {@link #dims dimension} of this extent on its own, which the running product
+	 * cannot do once a tolerated zero has made it zero.
+	 *
+	 * @param tolerateLarge {@code true} to allow a dimension above {@link #MAX_SIZE}
+	 * @param axis          the axis of the dimension to validate
+	 * @throws IllegalArgumentException if the dimension is negative, or above {@link #MAX_SIZE}
+	 *                                  when large sizes are not tolerated
+	 */
+	private void requireValidDimension(boolean tolerateLarge, int axis) {
+		if (dims[axis] < 0) {
+			throw new IllegalArgumentException("Shape " + Arrays.toString(dims)
+					+ " has a negative dimension " + dims[axis] + " at axis " + axis);
+		} else if (!tolerateLarge && dims[axis] > MAX_SIZE) {
+			throw new IllegalArgumentException("Shape " + Arrays.toString(dims) + " has a dimension "
+					+ dims[axis] + " at axis " + axis + ", above the maximum of " + MAX_SIZE);
+		}
 	}
 
 	/**

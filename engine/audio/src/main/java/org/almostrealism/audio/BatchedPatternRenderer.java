@@ -1478,11 +1478,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 											  int noteCount, int rowLength, int windowWidth) {
 		int total = noteCount * windowWidth;
 
-		// Flat intermediate index t in [0, noteCount * windowWidth), laid out
-		// [noteCount, windowWidth]; the final reduction sums the note axis.
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) windowWidth)));
-		CollectionProducer f = t.subtract(noteIdx.multiply(c((double) windowWidth)));
+		// Laid out [noteCount, windowWidth]; the final reduction sums the note axis.
+		CollectionProducer noteIdx = indices(shape(noteCount, windowWidth), 0).reshape(shape(total));
+		CollectionProducer f = indices(shape(noteCount, windowWidth), 1).reshape(shape(total));
 
 		// Per-row destination offset, gathered by note index.
 		CollectionProducer destOff = c(shape(total), cp(destOffsets), noteIdx);

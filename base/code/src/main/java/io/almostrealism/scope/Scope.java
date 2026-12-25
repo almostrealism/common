@@ -18,7 +18,6 @@ package io.almostrealism.scope;
 
 import io.almostrealism.code.Computation;
 import io.almostrealism.code.ExpressionAssignment;
-import io.almostrealism.code.ProducerArgumentReference;
 import io.almostrealism.code.Statement;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.expression.ArrayDeclaration;
@@ -32,8 +31,6 @@ import io.almostrealism.lang.CodePrintWriter;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.ScopeTimingListener;
-import io.almostrealism.relation.Delegated;
-import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Parent;
 import io.almostrealism.scope.Argument.Expectation;
@@ -769,6 +766,14 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *   <li>Cache the resulting arguments list for future calls</li>
 	 * </ol>
 	 *
+	 * <p>The dependencies of child scopes are included in those of their parent, so the conversion
+	 * is depth first: the scope where a dependency originated converts it, which preserves the
+	 * order in which the requirements must execute. Converting everything at the top level would
+	 * preserve that order only when the dependency list happened to be in it.</p>
+	 *
+	 * <p>Only a variable with a {@link Variable#getGeneratingComputation() generating computation}
+	 * is converted; any other dependency, such as an argument reference, stays an argument.</p>
+	 *
 	 * @param context the kernel structure context for scope generation
 	 * @return list of scope names that were converted (for deduplication in parent scopes)
 	 */
@@ -776,14 +781,6 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		if (this.arguments != null) {
 			return Collections.emptyList();
 		}
-
-		// Because of the fact that child scopes have dependencies which are included in
-		// the dependencies of the parent scope, this conversion must be depth first.
-		// This gives the scope where the dependency originated the opportunity to
-		// converted it into a dependency, rather than converting everything into a
-		// required scope at the top level which will often not preserve the expected
-		// order of execution of those requirements, unless somehow the dependency list
-		// is coincidentally in the correct order
 
 		List<String> convertedScopes = new ArrayList<>();
 		stream().map(tScope -> tScope.convertArgumentsToRequiredScopes(context))
@@ -795,35 +792,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		getDependencies()
 				.stream()
 				.map(arg -> {
-					Variable<?, ?> var = arg.getVariable();
-
-					// Argument references may be Computations, but they cannot
-					// be converted to required scopes because they refer directly
-					// to data passed into evaluation of the compiled Scope
-					if (var.getProducer() instanceof ProducerArgumentReference) {
-						return Collections.singletonList(arg);
-					}
-
-					Computation computation = null;
-
-					// If the argument variable is produced by a computation, or is
-					// produced by something that delegates to a computation, it
-					// should be converted to a required scope
-					// DynamicProducers are excluded, however, because it is not
-					// generally possible to generate a Scope from a producer
-					// that is powered by a Function, as most are
-					if (var.getProducer() instanceof Computation &&
-							!(var.getProducer() instanceof DynamicProducer)) {
-						computation = (Computation) var.getProducer();
-					} else if (var.getProducer() instanceof Delegated) {
-						Delegated delegated = (Delegated) var.getProducer();
-						if (delegated.getDelegate() instanceof Computation &&
-								!(delegated.getDelegate() instanceof DynamicProducer) &&
-								!(delegated.getDelegate() instanceof ProducerArgumentReference)) {
-							computation = (Computation) delegated.getDelegate();
-						}
-					}
-
+					Computation<?> computation = arg.getVariable().getGeneratingComputation();
 					if (computation == null) {
 						return Collections.singletonList(arg);
 					}
@@ -1362,6 +1331,21 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		for (Scope<?> child : getChildren()) {
 			child.appendDeclaredArrays(arrays);
 		}
+	}
+
+	/**
+	 * Adds to {@code roots} the root of every {@link Expression} tree this scope holds itself,
+	 * not counting its children: what each declaration and then each statement
+	 * {@link Statement#appendExpressionRoots(List) contributes}, then every method. A subclass that
+	 * holds other expressions adds them too, as {@link Cases} and {@link Repeated} do.
+	 *
+	 * @param roots the list to add the expression roots to
+	 * @see ScopeExpressionCollector#collect(Scope)
+	 */
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		getVariables().stream().filter(Objects::nonNull).forEach(v -> v.appendExpressionRoots(roots));
+		getStatements().stream().filter(Objects::nonNull).forEach(s -> s.appendExpressionRoots(roots));
+		getMethods().stream().filter(Objects::nonNull).forEach(roots::add);
 	}
 
 	/**

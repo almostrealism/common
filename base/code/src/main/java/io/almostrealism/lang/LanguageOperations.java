@@ -115,6 +115,24 @@ public interface LanguageOperations {
 	String pow(String a, String b);
 
 	/**
+	 * Returns a language-specific expression for two raised to the power {@code fraction + whole},
+	 * where {@code whole} is an integer value, that is exact whenever {@code fraction} is zero.
+	 *
+	 * <p>A general power function, in particular a fast-math one, need not return an exact power
+	 * of two, and {@link #pow(String, String)} receives only rendered text, from which it cannot
+	 * tell the integer part of its exponent. An implementation therefore scales by {@code whole}
+	 * with an exact operation (such as {@code ldexp}) and applies only {@code fraction} through an
+	 * approximate function. The decomposition of the exponent into the two parts is made by the
+	 * expression tree, not here.</p>
+	 *
+	 * @param fraction the fractional part of the exponent, an expression string
+	 * @param whole    the integer part of the exponent, an expression string with an integer value
+	 * @return the rendered power of two
+	 * @see io.almostrealism.expression.PowerOfTwo
+	 */
+	String powerOfTwo(String fraction, String whole);
+
+	/**
 	 * Returns an expression for the integer modulo {@code a mod b} that is
 	 * guaranteed to produce a non-negative result even when {@code a} is
 	 * negative. The default implementation emits {@code ((a % b) + b) % b}

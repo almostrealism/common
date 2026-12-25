@@ -1,0 +1,192 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.algebra;
+
+import io.almostrealism.expression.DoubleConstant;
+import io.almostrealism.expression.Exponent;
+import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.PowerOfTwo;
+import io.almostrealism.expression.Sine;
+import io.almostrealism.expression.StaticReference;
+import io.almostrealism.profile.OperationProfileNode;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.IOException;
+
+/**
+ * Verifies that scaling by a power of two is exact on the device.
+ *
+ * <p>A fast-math {@code pow()} (Metal compiles kernels with fast math) approximates
+ * {@code pow(2, e)} through a logarithm and an exponential, and can miss the exact power by one
+ * unit in the last place. Scales that must be exact powers of two, such as the shared exponents of
+ * block floating-point formats, are corrupted by that. A constant base of two is therefore
+ * rendered through {@link PowerOfTwo}, which is exact for every integer exponent.</p>
+ */
+public class PowerOfTwoScalingTest extends TestSuiteBase {
+
+	/** The smallest exponent whose power of two is a normal single-precision value. */
+	private static final int MIN_EXPONENT = -126;
+
+	/** The largest exponent whose power of two is a finite single-precision value. */
+	private static final int MAX_EXPONENT = 127;
+
+	/**
+	 * Every integer exponent of the single-precision normal range gives the exact power of two.
+	 */
+	@Test(timeout = 60000)
+	public void integerExponentsAreExact() throws IOException {
+		int count = MAX_EXPONENT - MIN_EXPONENT + 1;
+		PackedCollection exponents = integers(0, count).add(c(MIN_EXPONENT)).evaluate();
+
+		OperationProfileNode profile = new OperationProfileNode("powerOfTwoIntegerExponents");
+		PackedCollection result;
+
+		try {
+			initKernelMetrics(profile);
+			result = pow(c(2.0), cp(exponents)).evaluate();
+		} finally {
+			logKernelMetrics(profile);
+			profile.save("results/powerOfTwoIntegerExponents.xml");
+		}
+
+		double[] values = result.toArray(0, count);
+
+		for (int i = 0; i < count; i++) {
+			int e = MIN_EXPONENT + i;
+			Assert.assertEquals("2^" + e, Math.scalb(1.0, e), values[i], 0.0);
+		}
+	}
+
+	/**
+	 * A biased exponent, the way block floating-point formats store the shared scale (an
+	 * unsigned byte {@code e} for the power {@code 2^(e - 127)}), decodes to the exact power of
+	 * two when the bias is removed inside the kernel.
+	 */
+	@Test(timeout = 60000)
+	public void biasedExponentsAreExact() {
+		int bias = 127;
+		int count = 254;
+		PackedCollection stored = integers(0, count).add(c(1.0)).evaluate();
+
+		double[] values = pow(c(2.0), cp(stored).subtract(c(bias))).evaluate().toArray(0, count);
+
+		for (int i = 0; i < count; i++) {
+			int e = i + 1 - bias;
+			Assert.assertEquals("2^" + e, Math.scalb(1.0, e), values[i], 0.0);
+		}
+	}
+
+	/**
+	 * Scaling a value by {@code pow(2, e)} only moves its exponent, so the product is exact.
+	 */
+	@Test(timeout = 60000)
+	public void scalingByAPowerOfTwoIsExact() {
+		int count = 64;
+		PackedCollection mantissas = integers(0, count).divide(c(64.0)).add(c(1.0)).evaluate();
+		PackedCollection exponents = integers(0, count).subtract(c(count / 2.0)).evaluate();
+
+		PackedCollection result = cp(mantissas).multiply(pow(c(2.0), cp(exponents))).evaluate();
+		double[] values = result.toArray(0, count);
+
+		for (int i = 0; i < count; i++) {
+			double mantissa = 1.0 + i / 64.0;
+			int e = i - count / 2;
+			Assert.assertEquals("scale " + i, Math.scalb(mantissa, e), values[i], 0.0);
+		}
+	}
+
+	/**
+	 * A fractional exponent still gives {@code 2^x} to single precision, and an exponent beyond
+	 * the range of the format still overflows to infinity or underflows to zero.
+	 */
+	@Test(timeout = 60000)
+	public void fractionalAndOutOfRangeExponents() {
+		double[] input = { 0.5, -0.5, 3.25, -7.75, 200.0, -200.0 };
+		PackedCollection exponents = pack(0.5, -0.5, 3.25, -7.75, 200.0, -200.0);
+
+		double[] values = pow(c(2.0), cp(exponents)).evaluate().toArray(0, input.length);
+
+		for (int i = 0; i < 4; i++) {
+			double expected = Math.pow(2.0, input[i]);
+			Assert.assertEquals("2^" + input[i], expected, values[i], expected * 1e-6);
+		}
+
+		Assert.assertTrue("2^200 overflows: " + values[4],
+				Double.isInfinite(values[4]) || values[4] == Math.pow(2.0, 200));
+		Assert.assertEquals("2^-200 underflows", Math.pow(2.0, -200), values[5], 1e-45);
+	}
+
+	/**
+	 * A constant base of two becomes a {@link PowerOfTwo} expression, with the derivative
+	 * {@code 2^x ln 2}.
+	 */
+	@Test(timeout = 10000)
+	public void constantBaseOfTwoIsAPowerOfTwo() {
+		Expression<Double> x = new StaticReference<>(Double.class, "x");
+		Expression<Double> power = Exponent.of(new DoubleConstant(2.0), x);
+		Assert.assertTrue(power.getClass().getSimpleName(), power instanceof PowerOfTwo);
+		Assert.assertTrue("a power of two is an Exponent", power instanceof Exponent);
+
+		Expression<Double> folded = Exponent.of(new DoubleConstant(2.0), new DoubleConstant(-3.0));
+		Assert.assertEquals(0.125, folded.doubleValue().getAsDouble(), 0.0);
+	}
+
+	/**
+	 * Every constant base that is a power of two, such as {@code 0.5} and {@code 4}, becomes a
+	 * {@link PowerOfTwo}, while another constant base stays a general {@link Exponent}.
+	 */
+	@Test(timeout = 10000)
+	public void constantPowerOfTwoBasesAreAPowerOfTwo() {
+		Expression<Double> x = new StaticReference<>(Double.class, "x");
+		Assert.assertTrue(Exponent.of(new DoubleConstant(0.5), x) instanceof PowerOfTwo);
+		Assert.assertTrue(Exponent.of(new DoubleConstant(4.0), x) instanceof PowerOfTwo);
+		Assert.assertFalse(Exponent.of(new DoubleConstant(3.0), x) instanceof PowerOfTwo);
+	}
+
+	/**
+	 * Integer powers of the constant bases {@code 0.5} and {@code 4} are exact on the device.
+	 */
+	@Test(timeout = 60000)
+	public void otherPowerOfTwoBasesAreExact() {
+		int count = 60;
+		PackedCollection exponents = integers(0, count).subtract(c(count / 2.0)).evaluate();
+
+		double[] halves = pow(c(0.5), cp(exponents)).evaluate().toArray(0, count);
+		double[] fours = pow(c(4.0), cp(exponents)).evaluate().toArray(0, count);
+
+		for (int i = 0; i < count; i++) {
+			int e = i - count / 2;
+			Assert.assertEquals("0.5^" + e, Math.scalb(1.0, -e), halves[i], 0.0);
+			Assert.assertEquals("4^" + e, Math.scalb(1.0, 2 * e), fours[i], 0.0);
+		}
+	}
+
+	/**
+	 * The upper bound of a power of two is two raised to the upper bound of its exponent, as it
+	 * is for every {@link Exponent}.
+	 */
+	@Test(timeout = 10000)
+	public void upperBoundOfAPowerOfTwo() {
+		Expression<Double> power = Exponent.of(new DoubleConstant(2.0),
+				Sine.of(new StaticReference<>(Double.class, "x")));
+		Assert.assertTrue(power instanceof PowerOfTwo);
+		Assert.assertEquals(2L, power.upperBound(null).getAsLong());
+	}
+}

@@ -248,7 +248,7 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 				Clap2Config.MEL_MIN_HZ, Clap2Config.MEL_MAX_HZ, padded, frames)
 				.reshape(shape(values));
 
-		CollectionProducer frame = floor(integers(0, values).divide(c((double) Clap2Config.MEL_BANDS)));
+		CollectionProducer frame = indices(shape(frames, Clap2Config.MEL_BANDS), 0).reshape(shape(values));
 		CollectionProducer limit = validFrames(clipLength).repeat(values).reshape(shape(values));
 		CollectionProducer floor = greaterThan(limit, frame, mel, c(Double.MAX_VALUE))
 				.reshape(shape(1, values)).min(1).reshape(shape(1));
@@ -303,26 +303,32 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 	 * {@code i >= q} by {@code t * band[i - q]}: the first half of every head encodes the
 	 * frequency row, the second the time column.
 	 *
+	 * <p>The row, column, half and band of each angle are the {@link #indices positions} of a
+	 * {@code [frequencyPatches, timePatches, 2, q]} grid, so the kernel derives them by exact integer
+	 * index arithmetic; the register row is prepended as zeros.</p>
+	 *
 	 * @param timePatches the number of patches along the time axis
 	 * @return the angle table
+	 * @throws IllegalArgumentException if the audio head dimension is not divisible by four
 	 */
 	public CollectionProducer axialAngles(int timePatches) {
 		int pairs = config.getAudioHeadDim() / 2;
 		int quarter = pairs / 2;
-		int rows = Clap2Config.audioSequenceLength(timePatches);
+		if (pairs != 2 * quarter) {
+			throw new IllegalArgumentException("Axial rotary angles need a head dimension divisible by "
+					+ "four, not " + config.getAudioHeadDim());
+		}
 
-		CollectionProducer index = integers(0, rows * pairs);
-		CollectionProducer position = floor(index.divide(c((double) pairs)));
-		CollectionProducer pair = mod(index, c((double) pairs));
-		CollectionProducer patch = position.subtract(c(1.0));
-		CollectionProducer row = floor(patch.divide(c((double) timePatches)));
-		CollectionProducer column = patch.subtract(row.multiply(c((double) timePatches)));
+		int patches = Clap2Config.FREQUENCY_PATCHES * timePatches;
 
-		CollectionProducer coordinate = greaterThan(c((double) quarter), pair, row, column);
-		CollectionProducer band = exp(mod(pair, c((double) quarter))
+		TraversalPolicy grid = shape(Clap2Config.FREQUENCY_PATCHES, timePatches, 2, quarter);
+		CollectionProducer row = indices(grid, 0);
+		CollectionProducer column = indices(grid, 1);
+		CollectionProducer coordinate = greaterThan(indices(grid, 2), c(0.5), column, row);
+		CollectionProducer band = exp(indices(grid, 3)
 				.multiply(c(-Math.log(Clap2Config.ROPE_THETA) / quarter)));
-		CollectionProducer rotated = greaterThan(position, c(0.5), c(1.0), c(0.0));
-		return coordinate.multiply(band).multiply(rotated).reshape(shape(rows, pairs));
+		CollectionProducer angles = coordinate.multiply(band).reshape(shape(patches, pairs));
+		return concat(0, zeros(shape(1, pairs)), angles);
 	}
 
 	/**

@@ -20,6 +20,7 @@ import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.lang.LanguageOperations;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
@@ -235,6 +236,46 @@ public class NAryExpression<T> extends Expression<T> {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Returns the given operands of a commutative operation in their canonical order, the order
+	 * {@link #operandOrder()} defines, so that an operation over the same operands is always
+	 * created with the same operand order whatever order they were written in.
+	 *
+	 * <p>For floating-point arithmetic the order matters to the value: {@code (a + b) + c} and
+	 * {@code (a + c) + b} round differently, and so do the corresponding products. Without a
+	 * canonical order, two computations that build the same sum or product from operands written
+	 * in a different order generate different code, which computes different roundings and
+	 * compiles to a different kernel. With it they generate identical code.</p>
+	 *
+	 * @param operands the operands of the expression being created
+	 * @param <E>      the type of the operands
+	 * @return a new list holding the operands in canonical order
+	 */
+	protected static <E extends Expression<?>> List<E> orderOperands(List<E> operands) {
+		List<E> ordered = new ArrayList<>(operands);
+		ordered.sort(operandOrder());
+		return ordered;
+	}
+
+	/**
+	 * Returns the canonical order of the operands of a commutative operation: deeper operands
+	 * first, as in {@link Expression#depthOrder()}, then larger operands, then any operand before
+	 * a {@link Constant} (so a folded constant stays last), then by structural hash, and finally
+	 * by the code the operand renders to. Two operands that render to the
+	 * same code are interchangeable, so the order is total on what the generated code can
+	 * distinguish. The rendering is consulted only when everything else ties, which for
+	 * operands of any size is rare.
+	 *
+	 * @return the comparator defining the canonical operand order
+	 */
+	public static Comparator<Expression<?>> operandOrder() {
+		return Comparator.<Expression<?>>comparingInt(Expression::treeDepth).reversed()
+				.thenComparing(Comparator.<Expression<?>>comparingInt(Expression::countNodes).reversed())
+				.thenComparing(e -> e instanceof Constant)
+				.thenComparingInt(Expression::hashCode)
+				.thenComparing(Expression::signature);
 	}
 
 	/**

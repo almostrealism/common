@@ -99,10 +99,9 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 									 PackedCollection samplingOffsets) {
 		int total = n * targetLength;
 
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) targetLength)));
+		CollectionProducer noteIdx = indices(shape(n, targetLength), 0).reshape(shape(total));
 		CollectionProducer sampleIdx = effectiveSampleIdx(
-				t.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, total);
+				indices(shape(n, targetLength), 1).reshape(shape(total)), noteIdx, samplingOffsets, total);
 		CollectionProducer time = sampleIdx.divide(c((double) sampleRate));
 
 		CollectionProducer att = c(shape(total), cp(attack), noteIdx);
@@ -156,10 +155,9 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 									PackedCollection samplingOffsets) {
 		int total = n * targetLength;
 
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) targetLength)));
+		CollectionProducer noteIdx = indices(shape(n, targetLength), 0).reshape(shape(total));
 		CollectionProducer sampleIdx = effectiveSampleIdx(
-				t.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, total);
+				indices(shape(n, targetLength), 1).reshape(shape(total)), noteIdx, samplingOffsets, total);
 		CollectionProducer time = sampleIdx.divide(c((double) sampleRate));
 
 		CollectionProducer dr = c(shape(total), cp(mainDuration), noteIdx);
