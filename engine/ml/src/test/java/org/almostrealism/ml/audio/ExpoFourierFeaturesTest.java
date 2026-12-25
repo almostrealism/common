@@ -137,6 +137,72 @@ public class ExpoFourierFeaturesTest extends TestSuiteBase implements DiffusionT
 	}
 
 	/**
+	 * The shared ladder holds {@code exp(-ln(maxPeriod) * i / (h - shift))} for each index, for
+	 * both shifts in use, and decays from one at index zero.
+	 */
+	@Test(timeout = 60000)
+	public void sinusoidalFrequenciesFollowTheLadder() {
+		int half = 5;
+		double maxPeriod = 10000.0;
+		for (double shift : new double[] { 0.0, 1.0 }) {
+			PackedCollection freqs = evaluate(sinusoidalFrequencies(integers(0, half), 2 * half,
+					shift, maxPeriod));
+			assertEquals(half, freqs.getShape().getTotalSize());
+			for (int i = 0; i < half; i++) {
+				double expected = Math.exp(-Math.log(maxPeriod) * i / (half - shift));
+				double relativeError = Math.abs(freqs.toDouble(i) - expected) / expected;
+				assertTrue("shift " + shift + " index " + i + " relative error " + relativeError,
+						relativeError < 1e-5);
+			}
+		}
+
+		PackedCollection last = evaluate(sinusoidalFrequencies(integers(0, half), 2 * half, 1.0,
+				maxPeriod));
+		assertEquals(1.0 / maxPeriod, last.toDouble(half - 1), 1e-5 / maxPeriod);
+	}
+
+	/**
+	 * A ladder of a single frequency is one for any shift, including the shift that would leave a
+	 * longer ladder with no spacing, and an odd width uses the frequencies of the width below it.
+	 */
+	@Test(timeout = 60000)
+	public void sinusoidalFrequenciesOfASingleFrequency() {
+		for (double shift : new double[] { 0.0, 1.0 }) {
+			PackedCollection freqs = evaluate(sinusoidalFrequencies(integers(0, 1), 2, shift, 10000.0));
+			assertEquals(1.0, freqs.toDouble(0), 0.0);
+			PackedCollection odd = evaluate(sinusoidalFrequencies(integers(0, 1), 3, shift, 10000.0));
+			assertEquals(1.0, odd.toDouble(0), 0.0);
+		}
+	}
+
+	/**
+	 * A width below two has no frequencies, and a shift equal to the number of frequencies of a
+	 * longer ladder leaves it with no spacing; both are rejected when the ladder is built.
+	 */
+	@Test(timeout = 60000)
+	public void sinusoidalFrequenciesRejectLaddersWithoutSpacing() {
+		assertRejectsLadder(1, 0.0);
+		assertRejectsLadder(0, 0.0);
+		assertRejectsLadder(4, 2.0);
+		assertRejectsLadder(5, 2.0);
+		assertEquals(2, evaluate(sinusoidalFrequencies(integers(0, 2), 4, 1.0, 100.0))
+				.getShape().getTotalSize());
+	}
+
+	/**
+	 * Asserts that building a frequency ladder of the given width and shift is rejected.
+	 *
+	 * @param channels       the width of the table the ladder belongs to
+	 * @param frequencyShift the shift of the denominator of the frequency spacing
+	 */
+	private void assertRejectsLadder(int channels, double frequencyShift) {
+		IllegalArgumentException rejection = Assert.assertThrows(IllegalArgumentException.class,
+				() -> sinusoidalFrequencies(integers(0, 1), channels, frequencyShift, 100.0));
+		Assert.assertEquals("A sinusoidal table of width " + channels
+				+ " has no frequency spacing with a shift of " + frequencyShift, rejection.getMessage());
+	}
+
+	/**
 	 * Asserts that building a Fourier feature computation fails with an odd-width rejection.
 	 *
 	 * @param construction builds the computation
