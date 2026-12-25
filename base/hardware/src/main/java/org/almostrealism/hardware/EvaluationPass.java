@@ -78,6 +78,8 @@ class EvaluationPass implements AutoCloseable {
 
 	/** The number of kernel arguments that read each kernel. */
 	private final Map<Evaluable<?>, Integer> readers;
+	/** The factory loaded for each kernel while its readers were counted, so it is loaded once. */
+	private final Map<AcceleratedComputationEvaluable<?>, ProcessDetailsFactory<?>> factories;
 	/** The results of each kernel, which differ in the form of their destination. */
 	private final Map<Evaluable<?>, List<SharedResult>> results;
 	/** The result last found for each evaluable a kernel is read through, by requested size. */
@@ -95,6 +97,7 @@ class EvaluationPass implements AutoCloseable {
 		this.args = args;
 		this.dependsOn = dependsOn;
 		this.readers = new IdentityHashMap<>();
+		this.factories = new IdentityHashMap<>();
 		this.results = new IdentityHashMap<>();
 		this.found = new IdentityHashMap<>();
 		this.uses = new ArrayList<>();
@@ -103,13 +106,17 @@ class EvaluationPass implements AutoCloseable {
 	/**
 	 * Issues every kernel beneath the given one, after the kernels it reads.
 	 *
+	 * <p>The readers are counted again for every evaluation, because nothing is shared between
+	 * passes. Counting visits each kernel beneath the root once and loads its factory, which is
+	 * then reused when the kernel is issued; a root with no kernel arguments ends the pass after
+	 * its own arguments are examined.</p>
+	 *
 	 * @param factory  the factory for the kernel whose arguments are needed
 	 * @param prepared the arguments prepared for that kernel
 	 * @return the arguments that were evaluated, by position, with null for each of the others; or
 	 *         null if there are none
 	 */
 	Argument[] evaluateArguments(ProcessDetailsFactory<?> factory, PreparedArguments prepared) {
-		// TODO(review): readers are recounted on every evaluation; measure this against small graphs that share nothing
 		countReaders(factory);
 		if (readers.isEmpty()) return null;
 
@@ -133,7 +140,8 @@ class EvaluationPass implements AutoCloseable {
 	}
 
 	/**
-	 * Counts the arguments that read each kernel beneath the given one, visiting each kernel once.
+	 * Counts the arguments that read each kernel beneath the given one, visiting each kernel once
+	 * and recording the factory loaded for it.
 	 *
 	 * @param root the factory for the outermost kernel
 	 */
@@ -146,8 +154,11 @@ class EvaluationPass implements AutoCloseable {
 
 			for (int i = 0; i < factory.getArgumentCount(); i++) {
 				AcceleratedComputationEvaluable<?> kernel = factory.getArgumentKernel(i);
-				if (kernel == null) continue;
-				if (readers.merge(kernel, 1, Integer::sum) == 1) pending.push(kernel.loadDetailsFactory());
+				if (kernel == null || readers.merge(kernel, 1, Integer::sum) > 1) continue;
+
+				ProcessDetailsFactory<?> provider = kernel.loadDetailsFactory();
+				factories.put(kernel, provider);
+				pending.push(provider);
 			}
 		}
 	}
@@ -230,7 +241,8 @@ class EvaluationPass implements AutoCloseable {
 			sizes.put(size, provided);
 			use(index, evaluable, provided);
 
-			ProcessDetailsFactory<?> provider = source.loadDetailsFactory();
+			ProcessDetailsFactory<?> provider = factories.get(source);
+			if (provider == null) provider = source.loadDetailsFactory();
 			return new Kernel(provider, provided.prepare(provider, args), source, provided);
 		}
 
@@ -341,7 +353,7 @@ class EvaluationPass implements AutoCloseable {
 		private SharedResult(ProcessDetailsFactory<?> reader, int index, int size, Object[] args, int expected) {
 			Evaluable<?> evaluable = reader.getComputedArgument(index);
 			DestinationSlot available = size < 0 ? null : reader.destinationSlot(index);
-			MemoryData provided = available == null ? null : available.acquire(size, evaluable);
+			MemoryData provided = available == null ? null : available.acquire(size, s -> (MemoryData) evaluable.createDestination(s));
 			if (provided != null) this.slot = available;
 
 			if (provided == null) {

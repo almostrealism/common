@@ -350,7 +350,9 @@ merged.
   (`Producer.cannotMatch`) and `destroy()` use it. A signature is not kept on the node, because
   the compute requirements and dependent lifecycles it reflects can change after construction.
 - An answer that follows from the inputs alone (`isConstant()`, `isZero()`, `isDiagonal()`) is
-  kept by the computation and dropped in `setInputs`.
+  kept by the computation and dropped in `setInputs`. The answer depends on the whole graph
+  beneath the computation, which is fixed when each computation is constructed, since inputs are
+  set only by constructors.
 - `ProcessArgumentMap` records one position for each node, and `Tree.countDepth`,
   `Tree.countNodes` and `Tree.sumByPosition` measure each node once per call.
 - An evaluation dispatches each isolated kernel once. `EvaluationPass` finds the kernels beneath

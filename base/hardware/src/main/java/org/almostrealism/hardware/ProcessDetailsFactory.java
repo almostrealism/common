@@ -995,7 +995,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			DestinationSlot slot = i == outputArgIndex && outputEscapes ? null : destinationSlot(i);
 
 			if (slot != null) {
-				result = slot.acquire(size, kernelArgEvaluables[i]);
+				Evaluable allocator = kernelArgEvaluables[i];
+				result = slot.acquire(size, s -> (MemoryData) allocator.createDestination(s));
 				if (result != null) details.addDestinationLease(slot::release);
 			}
 
@@ -1475,19 +1476,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			inUse = true;
 			return bank;
-		}
-
-		/**
-		 * Performs {@link #acquire(int, IntFunction)} with the destinations the evaluable of the
-		 * argument {@link Evaluable#createDestination(int) creates}.
-		 *
-		 * @param requestedSize the destination size for this invocation
-		 * @param evaluable     the evaluable of the argument
-		 * @return the leased buffer, or {@code null} when the slot is already leased
-		 */
-		MemoryData acquire(int requestedSize, Evaluable<?> evaluable) {
-			IntFunction<MemoryData> allocate = s -> (MemoryData) evaluable.createDestination(s);
-			return acquire(requestedSize, allocate);
 		}
 
 		/** Returns the leased buffer to this slot for the next invocation. */

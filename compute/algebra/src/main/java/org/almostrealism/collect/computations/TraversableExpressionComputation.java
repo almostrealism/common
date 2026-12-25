@@ -107,6 +107,12 @@ public abstract class TraversableExpressionComputation
 	/**
 	 * Whether every input of this computation is constant, once {@link #isConstant()} has
 	 * determined it, or {@code null} before then. Setting the inputs clears it.
+	 *
+	 * <p>The answer depends on the whole graph beneath this computation, and it can be kept here
+	 * because that graph does not change: a computation is given its inputs when it is
+	 * constructed, before anything can read it, and whether a leaf is constant is decided by its
+	 * type and the value it was built with. A computation that changed the inputs of a node
+	 * beneath an existing reader would have to clear this answer in that reader as well.</p>
 	 */
 	private volatile Boolean constantInputs;
 

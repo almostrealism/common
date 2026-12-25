@@ -101,7 +101,9 @@ public abstract class TransitiveDeltaExpressionComputation
 
 	/**
 	 * Whether every input of this computation is zero, once {@link #isZero()} has determined it,
-	 * or {@code null} before then. Setting the inputs clears it.
+	 * or {@code null} before then. Setting the inputs clears it. Like
+	 * {@link TraversableExpressionComputation#isConstant()}, the answer can be kept because the
+	 * graph beneath a computation is fixed when it is constructed.
 	 */
 	private volatile Boolean zeroInputs;
 
