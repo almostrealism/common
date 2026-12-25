@@ -76,7 +76,7 @@ public final class JobCustody {
 
 	/** Whether a worker that could run the job is free to start it. */
 	public enum Capacity {
-		/** A worker that could run the job reports a free slot. */
+		/** A worker that could run the job reports a free slot that no hand-off has since taken. */
 		WORKER_FREE,
 		/** Every worker that could run the job reports that it is running other work. */
 		ALL_BUSY,
@@ -86,14 +86,16 @@ public final class JobCustody {
 		UNKNOWN;
 
 		/**
-		 * Returns the capacity of one worker from whether it reports a free slot.
+		 * Returns the capacity of one worker from the slots it has free for another job, counted
+		 * the way the relay counts them when it decides where to send a job
+		 * ({@link RelayHandOffs#freeSlotsOf}), so custody and dispatch agree on which workers are free.
 		 *
-		 * @param free  {@link NodeStatusReport#hasFreeSlot()}
+		 * @param free  the worker's free slots, less hand-offs its report does not yet reflect
 		 * @return  {@link #WORKER_FREE}, {@link #ALL_BUSY}, or {@link #UNKNOWN} when it has not said
 		 */
-		static Capacity of(Boolean free) {
+		static Capacity of(Integer free) {
 			if (free == null) return UNKNOWN;
-			return free ? WORKER_FREE : ALL_BUSY;
+			return free > 0 ? WORKER_FREE : ALL_BUSY;
 		}
 	}
 
@@ -188,13 +190,13 @@ public final class JobCustody {
 		Set<String> held = new LinkedHashSet<>();
 		group.appendHeldTaskIds(held);
 		if (held.contains(taskId)) {
-			return new JobCustody(Place.CONTROLLER_QUEUE, capacityAmong(peers, requiredLabels),
+			return new JobCustody(Place.CONTROLLER_QUEUE, capacityAmong(group.getHandOffs(), peers, requiredLabels),
 					"it is still queued on the controller", workers, offeredAt, false);
 		}
 		for (NodeProxy peer : peers) {
 			Set<String> jobs = peer.getStatus().heldJobs();
 			if (jobs != null && jobs.contains(taskId)) {
-				return new JobCustody(Place.PEER, capacityHeldBy(peer, peers, requiredLabels),
+				return new JobCustody(Place.PEER, capacityHeldBy(group.getHandOffs(), peer, peers, requiredLabels),
 						"the connected worker " + peer + " reports holding it", workers,
 						offeredAt, peer.getStatus().isClaimingStarts());
 			}
@@ -224,7 +226,7 @@ public final class JobCustody {
 						+ " no longer lists it", workers, offeredAt, peer.getStatus().isClaimingStarts());
 			}
 
-			return new JobCustody(Place.PEER, capacityHeldBy(peer, peers, requiredLabels),
+			return new JobCustody(Place.PEER, capacityHeldBy(group.getHandOffs(), peer, peers, requiredLabels),
 					"it was handed to " + peer + " at " + handOff.at() + " and that worker has not"
 							+ " reported since", workers, offeredAt, peer.getStatus().isClaimingStarts());
 		}
@@ -244,16 +246,17 @@ public final class JobCustody {
 	 * worker while another eligible worker is free is not waiting its turn; it is waiting behind
 	 * work it did not need to wait for.
 	 *
+	 * @param handOffs        the group's hand-offs, which take slots a report does not yet show
 	 * @param holder          the worker holding the job
 	 * @param peers           the connected peers
 	 * @param requiredLabels  the job's required labels
 	 * @return  the capacity
 	 */
-	private static Capacity capacityHeldBy(NodeProxy holder, List<NodeProxy> peers,
-										   Map<String, String> requiredLabels) {
-		Capacity own = Capacity.of(holder.getStatus().hasFreeSlot());
+	private static Capacity capacityHeldBy(RelayHandOffs handOffs, NodeProxy holder,
+										   List<NodeProxy> peers, Map<String, String> requiredLabels) {
+		Capacity own = Capacity.of(handOffs.freeSlotsOf(holder));
 		if (own == Capacity.WORKER_FREE) return own;
-		Capacity any = capacityAmong(peers, requiredLabels);
+		Capacity any = capacityAmong(handOffs, peers, requiredLabels);
 		return any == Capacity.NO_ELIGIBLE_WORKER ? own : any;
 	}
 
@@ -262,11 +265,13 @@ public final class JobCustody {
 	 * free. A peer whose labels are unknown might be one, so its presence keeps the answer from
 	 * being {@link Capacity#ALL_BUSY} or {@link Capacity#NO_ELIGIBLE_WORKER}.
 	 *
+	 * @param handOffs        the group's hand-offs, which take slots a report does not yet show
 	 * @param peers           the connected peers
 	 * @param requiredLabels  the job's required labels
 	 * @return  the capacity
 	 */
-	private static Capacity capacityAmong(List<NodeProxy> peers, Map<String, String> requiredLabels) {
+	private static Capacity capacityAmong(RelayHandOffs handOffs, List<NodeProxy> peers,
+										  Map<String, String> requiredLabels) {
 		boolean eligible = false;
 		boolean uncertain = false;
 		for (NodeProxy peer : peers) {
@@ -275,7 +280,7 @@ public final class JobCustody {
 				uncertain = true;
 			} else if (canRun) {
 				eligible = true;
-				Capacity capacity = Capacity.of(peer.getStatus().hasFreeSlot());
+				Capacity capacity = Capacity.of(handOffs.freeSlotsOf(peer));
 				if (capacity == Capacity.WORKER_FREE) return capacity;
 				if (capacity == Capacity.UNKNOWN) uncertain = true;
 			}
