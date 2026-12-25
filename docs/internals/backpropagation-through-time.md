@@ -121,7 +121,10 @@ reset, zeroes `λ`, the accumulators and the drive gradient and writes the recor
 state, so the first injection reads it whatever happened to the borrowed system since the forward.
 The runner has one boundary input, the **readout injection** at interval `k`, which adds
 `h.delta(r, OUT, G_j)` to `λ` with `j = (T − m)/k − 1`. It is due before adjoint steps
-`0, k, 2k, ...`, which are exactly the forward times that are positive multiples of `k`.
+`0, k, 2k, ...`, which are exactly the forward times that are positive multiples of `k`. It reads
+the loss gradient with every row repeated `k` times at the forward time `t = T − 1 − m`, as the
+restore reads the trajectory. The repeat maps `t` to `j` on integers inside the kernel, so the row
+is exact even when a fast-math compile rounds quotients.
 
 After `run(T)` the accumulators hold `∂L/∂θ`, `λ` holds `∂L/∂r_0`, the drive gradient holds
 `∂L/∂u_t` for every `t`, and the state holds `r_0`. The model then copies `λ` out and applies the
@@ -140,8 +143,8 @@ compiled update list, `update.apply(name, p(θ), p(accumulator))` for each train
 - **Trainable set fixed at the first backward.** `SimulationRunner` builds its step in its
   constructor, so the adjoint (one VJP per trained parameter) is built on the first
   `submitBackward`. A `setParameterUpdate` call after that throws `IllegalStateException`.
-- **`dt`.** `TrajectoryModel` takes the runners' `dt` from the caller; it is not checked against the
-  system's own time step.
+- **`dt`.** `TrajectoryModel` takes the runners' `dt` from the caller. It only scales the runners'
+  simulated time, which no pass reads, so it is not checked against the system's own time step.
 
 ---
 
@@ -211,7 +214,9 @@ against the FP64 rates.
 - **Passes share the model's buffers.** Passes on one model must be ordered by their `dependsOn`.
 - **FP32 finite differences.** The tests compare against central differences with
   `ε, rtol, atol = 1e-6, 1e-5, 1e-9` at FP64 and `1e-2, 2e-2, 1e-5` at FP32; their fixtures keep
-  every value of order one so an FP32 forward pass's rounding stays below the FP32 row.
+  every value of order one so an FP32 forward pass's rounding stays below the FP32 row. No
+  perturbation crosses the rectifier's kink: every pre-activation stays well above it, or, for the
+  silent units of `TemporalAdjointTest.populationSilentUnits`, well below it.
 
 ---
 

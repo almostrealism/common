@@ -241,18 +241,6 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 		}
 	}
 
-	/** Returns the system whose step is differentiated. */
-	public DifferentiableTemporal getSystem() { return system; }
-
-	/** Returns the forward horizon {@code T}. */
-	public int getSteps() { return steps; }
-
-	/** Returns the readout interval {@code k}. */
-	public int getReadoutInterval() { return readoutInterval; }
-
-	/** Returns the step counter, owned by this adjoint, of every runner it builds. */
-	public PackedCollection getStep() { return step; }
-
 	/**
 	 * Returns the adjoint state {@code λ}. After a full sweep it holds {@code ∂L/∂r_0}.
 	 *
@@ -287,12 +275,12 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	 * Returns row {@code t} of {@code buffer}, a collection of {@code T} rows of {@code shape},
 	 * gathered with an integer row offset.
 	 *
-	 * @param buffer the recording
+	 * @param buffer a producer of the {@code T} rows
 	 * @param shape  the shape of one row
 	 * @return a producer of the row
 	 */
-	protected CollectionProducer rowAtForwardTime(PackedCollection buffer, TraversalPolicy shape) {
-		return rows(shape(1, shape.getTotalSize()), cp(buffer), forwardTime()).reshape(shape);
+	protected CollectionProducer rowAtForwardTime(Producer<PackedCollection> buffer, TraversalPolicy shape) {
+		return rows(shape(1, shape.getTotalSize()), buffer, forwardTime()).reshape(shape);
 	}
 
 	/**
@@ -339,8 +327,8 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 		int driveSize = drive.getShape().getTotalSize();
 
 		OperationList tick = new OperationList("Temporal Adjoint Step");
-		tick.add(a("adjointRestoreState", cp(state), rowAtForwardTime(trajectory, state.getShape())));
-		tick.add(a("adjointRestoreDrive", cp(drive), rowAtForwardTime(drives, drive.getShape())));
+		tick.add(a("adjointRestoreState", cp(state), rowAtForwardTime(cp(trajectory), state.getShape())));
+		tick.add(a("adjointRestoreDrive", cp(drive), rowAtForwardTime(cp(drives), drive.getShape())));
 
 		for (int i = 0; i < targets.size(); i++) {
 			PackedCollection acc = accumulators.get(i);
@@ -362,16 +350,19 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 
 	/**
 	 * Returns the readout injection: {@code λ += h.delta(r, OUT, G_j)} with
-	 * {@code j = (T − m)/k − 1}, read from the loss gradient with an integer row offset.
+	 * {@code j = (T − m)/k − 1}.
+	 *
+	 * <p>Readout {@code j} is recorded at the end of the forward steps {@code jk, ..., (j + 1)k − 1},
+	 * so with every row of the loss gradient repeated {@code k} times, row {@code t} is the gradient
+	 * of the readout that follows step {@code t}. The injection reads that collection at the
+	 * {@link #forwardTime() forward time} like every other row of the sweep. The repeat maps
+	 * {@code t} to {@code j} on integers inside the kernel, so no quotient is rounded.</p>
 	 *
 	 * @return the injection operation
 	 */
-	public Supplier<Runnable> readoutInjection() {
-		TraversalPolicy readoutShape = shape(readout);
-		CollectionProducer row = c((double) steps).subtract(cp(step))
-				.divide(readoutInterval).subtract(1.0);
-		CollectionProducer gradient = rows(shape(1, readoutShape.getTotalSize()), cp(lossGradient), row)
-				.reshape(readoutShape);
+	protected Supplier<Runnable> readoutInjection() {
+		CollectionProducer held = cp(lossGradient).traverse(1).repeat(readoutInterval);
+		CollectionProducer gradient = rowAtForwardTime(held, shape(readout));
 		return a("adjointReadoutInjection", cp(lambda),
 				cp(lambda).add(readout.delta(cp(system.getState()), ReduceAxis.OUT, gradient)));
 	}

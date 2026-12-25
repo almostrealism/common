@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
@@ -47,6 +48,10 @@ import java.util.List;
  * are equal the second is the one selected, so the derivative of {@code max(x, 0)} at zero is
  * zero.</p>
  *
+ * <p>A maximum with zero is the rectifier in either operand order, as {@link Max#of} makes it, so
+ * a zero first operand of a maximum is taken as the second: {@code max(0, x)} and
+ * {@code max(x, 0)} are the same computation, with the same signature and derivative.</p>
+ *
  * @see AggregatedExtremumComputation
  * @see org.almostrealism.collect.CollectionFeatures#max(Producer, Producer)
  * @see org.almostrealism.collect.CollectionFeatures#min(Producer, Producer)
@@ -64,11 +69,14 @@ public class CollectionExtremumComputation extends TraversableExpressionComputat
 	 * @param shape   the shape of the result
 	 * @param maximum true to select the larger operand, false to select the smaller
 	 * @param a       the first operand
-	 * @param b       the second operand, selected where the two are equal
+	 * @param b       the second operand, selected where the two are equal; a maximum whose first
+	 *                operand is {@link Algebraic#isZero() zero} selects that operand instead
 	 */
 	public CollectionExtremumComputation(TraversalPolicy shape, boolean maximum,
 										 Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		super(maximum ? "max" : "min", shape, a, b);
+		super(maximum ? "max" : "min", shape,
+				maximum && Algebraic.isZero(a) ? b : a,
+				maximum && Algebraic.isZero(a) ? a : b);
 		this.maximum = maximum;
 	}
 

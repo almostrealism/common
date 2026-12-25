@@ -546,21 +546,14 @@ Borrowing the system rather than owning it is a proposal, not the only option; i
 `ModelOptimizer` takes a concrete `CompiledModel` but uses only the four members listed in
 section 2. The proposal (Q-C) is to extract them into an interface in `domain/graph`,
 `org.almostrealism.model`, provisionally `TrainableModel extends Destroyable`. `CompiledModel`
-implements it, and `ModelOptimizer`'s field widens to it. New constructors
-`ModelOptimizer(TrainableModel)` and `ModelOptimizer(TrainableModel, Supplier<Dataset<?>>)` are
-added, and the two existing public `CompiledModel` constructors **stay, delegating to them**.
-Replacing those constructors' parameter type instead would be source-compatible but not
-binary-compatible: a downstream client compiled against `ModelOptimizer(CompiledModel)` links
-against that exact descriptor and would fail with `NoSuchMethodError` until recompiled. Keeping
-both overloads is unambiguous, because a `CompiledModel` argument selects the more specific
-`CompiledModel` overload. That same rule governs the delegation itself. Today
-`ModelOptimizer(CompiledModel, Supplier)` holds the body and `ModelOptimizer(CompiledModel)`
-calls `this(model, null)`. Once the body moves to `ModelOptimizer(TrainableModel, Supplier)`,
-an uncast `this(model, dataset)` inside `ModelOptimizer(CompiledModel, Supplier)` selects that
-constructor again, which `javac` rejects as a recursive constructor invocation. The compatibility
-constructor therefore delegates with an explicit cast, `this((TrainableModel) model, dataset)`.
-`ModelOptimizer(CompiledModel)` may keep its `this(model, null)`, which resolves to the
-`CompiledModel` two-argument overload and from there to the `TrainableModel` one. The `Model`
+implements it, and `ModelOptimizer`'s field widens to it. The two public `CompiledModel`
+constructors become `ModelOptimizer(TrainableModel)` and
+`ModelOptimizer(TrainableModel, Supplier<Dataset<?>>)`, one constructor family for every
+trainable model. This is source-compatible, because a `CompiledModel` argument is a
+`TrainableModel`, but not binary-compatible: a client compiled against the old descriptors must be
+recompiled. An earlier version of this section kept the `CompiledModel` constructors as delegating
+overloads for that reason; the implementation leaves them out, because an overload that only
+delegates to a more general one is a second way to do the same thing. The `Model`
 constructors still compile a `Model` into a `CompiledModel` and delegate as today. No behaviour
 of any existing caller changes. `TrajectoryModel` implements the
 same interface.
@@ -926,9 +919,9 @@ not tied to one system.
 **Step 4: Extract `TrainableModel`** (`domain/graph`, `engine/optimize`; needs Q-C).
 Section 4.6. A pure refactor.
 *Acceptance:* `CompiledModel implements TrainableModel`. `ModelOptimizer` holds and accepts a
-`TrainableModel`, and gains `TrainableModel` constructors. Every existing public constructor,
-including both `CompiledModel` ones, keeps its exact signature (binary compatibility, 4.6) and
-behaves identically.
+`TrainableModel`: its two `CompiledModel` constructors take a `TrainableModel` instead (4.6).
+Every other public constructor keeps its exact signature, and existing source compiles and behaves
+identically.
 `ModelOptimizerTests` and `SyntheticDenseTrainingTest` pass. No production caller changes beyond
 the type widening.
 

@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * A {@link TrainableModel} that trains a recurrent {@link DifferentiableTemporal} system by
@@ -96,9 +97,9 @@ import java.util.Map;
  *   <li>A second backward after one forward reproduces the first's gradients only when the
  *       first's updates left the parameters unchanged: the final state is restored, the
  *       parameters are not.</li>
- *   <li>{@code dt} is the duration every runner of the model is built with. It is not checked
- *       against the system's own time step, which the system does not expose; the caller passes
- *       the same value the system was built with.</li>
+ *   <li>{@code dt} is the duration every runner of the model is built with, which only scales the
+ *       runners' simulated time; no result of a pass depends on it. It is not checked against
+ *       the system's own time step, which {@link DifferentiableTemporal} does not expose.</li>
  * </ul>
  *
  * <h2>Ownership</h2>
@@ -340,34 +341,18 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 
 			parameterUpdates = Process.optimized(list).get();
 		} catch (RuntimeException | Error e) {
-			List<Runnable> releases = new ArrayList<>();
-			addRelease(releases, adjointRunner);
-			addRelease(releases, copyAdjointState);
-			addRelease(releases, built);
+			Try.runAfterFailure(e,
+					() -> Destroyable.destroy(adjointRunner),
+					() -> Destroyable.destroy(copyAdjointState),
+					built::destroy);
 			adjointRunner = null;
 			copyAdjointState = null;
 			parameterUpdates = null;
-
-			try {
-				Try.runAll(releases);
-			} catch (RuntimeException | Error releaseFailure) {
-				e.addSuppressed(releaseFailure);
-			}
-
 			throw e;
 		}
 
 		adjoint = built;
 	}
-
-	/** Returns the system being trained. */
-	public DifferentiableTemporal getSystem() { return system; }
-
-	/** Returns the forward horizon {@code T}. */
-	public int getSteps() { return steps; }
-
-	/** Returns the readout interval {@code k}. */
-	public int getReadoutInterval() { return readoutInterval; }
 
 	/** Returns the readout recording's buffer shape, {@code (T/k, width)}. */
 	@Override
@@ -508,21 +493,11 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	@Override
 	public void destroy() {
 		List<Runnable> releases = new ArrayList<>();
-		addRelease(releases, adjointRunner);
-		addRelease(releases, adjoint);
-		addRelease(releases, forward);
-		addRelease(releases, copyAdjointState);
-		addRelease(releases, parameterUpdates);
-		addRelease(releases, copyDrive);
-		addRelease(releases, copyInitialState);
-		addRelease(releases, zeroInitialState);
-		addRelease(releases, copyLossGradient);
-		addRelease(releases, driveSequence);
-		addRelease(releases, initialState);
-		addRelease(releases, lossGradient);
-		addRelease(releases, driveGradient);
-		addRelease(releases, initialStateGradient);
-		addRelease(releases, forwardStep);
+		Stream.of(adjointRunner, adjoint, forward, copyAdjointState, parameterUpdates,
+						copyDrive, copyInitialState, zeroInitialState, copyLossGradient,
+						driveSequence, initialState, lossGradient, driveGradient,
+						initialStateGradient, forwardStep)
+				.forEach(target -> releases.add(() -> Destroyable.destroy(target)));
 
 		adjointRunner = null;
 		adjoint = null;
@@ -541,15 +516,5 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		forwardStep = null;
 
 		Try.runAll(releases);
-	}
-
-	/**
-	 * Adds the release of {@code target} to the list when it exists.
-	 *
-	 * @param releases the releases to run
-	 * @param target   the object to release, or {@code null}
-	 */
-	private static <T> void addRelease(List<Runnable> releases, T target) {
-		if (target != null) releases.add(() -> Destroyable.destroy(target));
 	}
 }

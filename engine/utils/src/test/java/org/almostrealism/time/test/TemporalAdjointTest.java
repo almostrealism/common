@@ -28,6 +28,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -41,6 +42,8 @@ import java.util.Set;
  * a non-linear readout, a linear system with a closed-form adjoint, and the size of its state VJP.
  */
 public class TemporalAdjointTest extends TrajectoryTestBase {
+	/** An addition to a unit's drive that outweighs the largest input its coupling can give it. */
+	private static final double SILENCING_DRIVE = -12.0;
 
 	/**
 	 * A forward run of a system recorded as a trainer records it: the initial state and the drive
@@ -164,13 +167,21 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 	 * @param steps    the horizon
 	 * @param interval the readout interval
 	 * @param tanh     whether the readout is the non-linear {@code tanh(P r)}
+	 * @param silent   units driven so far below the rectifier's kink that they are inactive at every
+	 *                 step, while every other unit stays above it
 	 */
-	private void checkPopulation(int steps, int interval, boolean tanh) {
+	private void checkPopulation(int steps, int interval, boolean tanh, int... silent) {
 		Population p = new Population(7 + steps, true);
 		PackedCollection projection = uniform(new Random(3), -0.1, 0.1, 4, N);
 		CollectionProducer readout = tanh ? tanhReadout(p.population, projection)
 				: identityReadout(p.population);
 		RecordedRun run = new RecordedRun(p.population, steps, interval, readout, 11 + steps);
+		if (silent.length > 0) {
+			CollectionProducer inhibition = zeros(shape(N));
+			for (int unit : silent) inhibition = inhibition.add(oneHot(N, unit).multiply(SILENCING_DRIVE));
+			a(cp(run.drive), cp(run.drive).add(inhibition.traverse(0).repeat(steps).reshape(shape(steps, N)))).get().run();
+		}
+
 		SimulationRunner.Recording pre = run.forward.recordBeforeStep(p.preActivation(), 1, steps);
 
 		List<Producer<PackedCollection>> targets = new ArrayList<>();
@@ -182,8 +193,12 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		run.buildAdjoint(targets);
 
 		run.loss();
-		for (double v : pre.getBuffer().toArray()) {
-			Assert.assertTrue("pre-activation " + v + " is too close to the kink", v > KINK_MARGIN);
+		double[] preActivations = pre.getBuffer().toArray();
+		for (int i = 0; i < preActivations.length; i++) {
+			int unit = i % N;
+			double sign = Arrays.stream(silent).anyMatch(s -> s == unit) ? -1.0 : 1.0;
+			Assert.assertTrue("pre-activation " + preActivations[i] + " of unit " + unit
+					+ " is on the wrong side of, or too close to, the kink", sign * preActivations[i] > KINK_MARGIN);
 		}
 
 		run.backward();
@@ -234,15 +249,44 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 	}
 
 	/**
+	 * Ten steps in which one unit the readout observes and one it does not stay below the
+	 * rectifier's kink. Their rates only decay, so no gradient reaches their own input: the gain,
+	 * bias, row scale, incoming weights and drive of a silent unit have none, while its initial rate
+	 * and time constant still do.
+	 */
+	@Test(timeout = 600000)
+	public void populationSilentUnits() {
+		checkPopulation(10, 5, false, 1, 6);
+	}
+
+	/** The restore and injection rows of {@link #checkRestoreAndInjection} at a short interval. */
+	@Test(timeout = 300000)
+	public void restoreAndInjectionTiming() {
+		checkRestoreAndInjection(12, 3);
+	}
+
+	/**
+	 * The injected row is exact at intervals whose reciprocal is inexact. A backend compiling with
+	 * fast math divides by a constant by multiplying with its reciprocal, and
+	 * {@code 82 * (1 / 41)} at FP32 and {@code 98 * (1 / 49)} at FP64 are just below 2, so a row
+	 * selected by a floating-point quotient would be truncated to the one before it.
+	 */
+	@Test(timeout = 300000)
+	public void injectionRowWithInexactReciprocal() {
+		checkRestoreAndInjection(123, 41);
+		checkRestoreAndInjection(147, 49);
+	}
+
+	/**
 	 * With {@code A = 0} the state VJP is zero, so {@code λ} before adjoint step {@code m} (recorded
 	 * after the injection) is exactly the injected row: {@code G_{(T−m)/k−1}} when {@code m} is a
 	 * multiple of {@code k}, and zero otherwise. An after-step recording of the state shows that
 	 * adjoint step {@code m} restored trajectory row {@code T−1−m}.
+	 *
+	 * @param steps    the horizon
+	 * @param interval the readout interval
 	 */
-	@Test(timeout = 300000)
-	public void restoreAndInjectionTiming() {
-		int steps = 12;
-		int interval = 3;
+	private void checkRestoreAndInjection(int steps, int interval) {
 		PackedCollection zero = new PackedCollection(shape(N, N));
 		LinearSystem system = new LinearSystem(zero);
 		RecordedRun run = new RecordedRun(system, steps, interval, identityReadout(system), 5);

@@ -513,6 +513,23 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	}
 
 	/**
+	 * The operand order of a maximum with zero does not matter: {@code max(0, x)} has the signature
+	 * of {@code rectify(x)}, whether the zero is a constant or a collection of zeros, and the same
+	 * derivative, which is zero where {@code x} is zero.
+	 */
+	@Test(timeout = 60000)
+	public void maximumWithZeroIgnoresOperandOrder() {
+		PackedCollection values = PackedCollection.of(-1.5, 0.0, 2.5, 0.0, 0.25);
+		CollectionProducer x = cp(values);
+		Assert.assertEquals(Signature.of(rectify(x)), Signature.of(max(c(0.0), x)));
+		Assert.assertEquals(Signature.of(max(x, zeros(shape(x)))), Signature.of(max(zeros(shape(x)), x)));
+
+		assertElementwise(v -> max(c(0.0), v), values, v -> v > 0 ? 1.0 : 0.0);
+		assertElementwise(v -> max(zeros(shape(v)), v), values, v -> v > 0 ? 1.0 : 0.0);
+		assertElementwise(this::rectify, values, v -> v > 0 ? 1.0 : 0.0);
+	}
+
+	/**
 	 * A single value broadcast by a product or a quotient collects the contribution of every
 	 * output: {@code s · x} has the output-reduced delta {@code Σ g x} with respect to {@code s},
 	 * and {@code x / s} has {@code -Σ g x / s²}, each in the shape of {@code s}.

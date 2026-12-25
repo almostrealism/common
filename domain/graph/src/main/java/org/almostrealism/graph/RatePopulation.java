@@ -337,13 +337,15 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	}
 
 	/**
-	 * Returns the per-step decay of every unit, {@code exp(-dt / tau)}, formed in the graph.
+	 * Returns the per-step decay {@code exp(-dt / tau)}, formed in the graph. It has one value for
+	 * each value of the time constant, so a time constant shared by every unit gives one decay,
+	 * which the products of {@link #nextState()} broadcast.
 	 *
-	 * @return a producer of {@code count} decay factors
+	 * @return a producer of the decay factors, in the shape of the time constant
 	 */
 	public CollectionProducer decay() {
 		CollectionProducer tau = logTimeConstant ? exp(cp(timeConstant)) : cp(timeConstant);
-		return exp(constant(shape(count), -dt).divide(tau));
+		return exp(c(-dt).divide(tau));
 	}
 
 	/**
@@ -357,7 +359,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 		CollectionProducer target = activate(couplingInput().multiply(cp(gain))
 				.add(cp(bias)).add(cp(input)));
 		CollectionProducer d = decay();
-		return d.multiply(cp(rates)).add(constant(shape(count), 1.0).subtract(d).multiply(target));
+		return d.multiply(cp(rates)).add(c(1.0).subtract(d).multiply(target));
 	}
 
 	/**
@@ -396,9 +398,6 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 
 	/** Returns whether the time constant is held as its logarithm and is a trainable parameter. */
 	public boolean isLogTimeConstant() { return logTimeConstant; }
-
-	/** Returns the time step. */
-	public double getTimeStep() { return dt; }
 
 	/** Returns the borrowed coupling matrix. */
 	public PackedCollection getWeights() { return weights; }
