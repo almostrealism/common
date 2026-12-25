@@ -18,6 +18,7 @@ package org.almostrealism.ml.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.layers.AdapterConfig;
@@ -792,7 +793,7 @@ public class AttentionGradientScalingTest extends TestSuiteBase implements Atten
 		timestepEmbed.add(dense(tsW1));
 		timestepEmbed.add(silu());
 		timestepEmbed.add(dense(tsW2));
-		PackedCollection timestepHolder = model.captureInput(timestepEmbed);
+		CollectionProducer timestepHolder = model.captureInput(timestepEmbed);
 
 		// Conditioning embedding branch: (batch, condSeqLen, condDim) -> (batch, condSeqLen, dim)
 		// This would be used for cross-attention
@@ -811,7 +812,7 @@ public class AttentionGradientScalingTest extends TestSuiteBase implements Atten
 		main.add(layer("prependTimestep",
 				mainInputShape,
 				shape(1, seqLen + 1, dim),
-				in -> concat(1, cp(timestepHolder).reshape(1, 1, dim), c(in))));
+				in -> concat(1, timestepHolder.reshape(1, 1, dim), c(in))));
 
 		// Add a transformer block that would use cross-attention
 		// (simplified: just self-attention with increased seq length)

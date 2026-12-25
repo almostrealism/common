@@ -204,7 +204,7 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 
 		double[] result = new double[shape.getTotalSize()];
 
-		CellularLayer layer = softmax(shape, true);
+		CellularLayer layer = softmax2d(shape);
 		layer.getBackward().setReceptor(grad -> () -> {
 			Evaluable<PackedCollection> gr = grad.get();
 
@@ -445,7 +445,7 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 		originalInput.randFill();
 		PackedCollection input = originalInput.clone();
 
-		Producer<PackedCollection> p = softmax(input.getShape(), true).apply(cp(input));
+		Producer<PackedCollection> p = softmax2d(input.getShape()).apply(cp(input));
 		PackedCollection destination = p.get().evaluate();
 
 		double[] values = originalInput.toArray();
@@ -472,7 +472,7 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 			Producer<PackedCollection> in = traverseEach(p(input));
 			CollectionProducer subset = c(subset(shape(1, seqLength), in, h, 0));
 
-			Producer<PackedCollection> p = softmax(subset.getShape(), true).apply(subset);
+			Producer<PackedCollection> p = softmax2d(subset.getShape()).apply(subset);
 
 			// CollectionProducer<PackedCollection> p = subset.exp().divide(subset.exp().traverse(0).sum());
 
@@ -516,12 +516,12 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 	}
 
 	/**
-	 * The two-dimensional softmax layer with max subtraction normalizes each row
+	 * The two-dimensional softmax layer normalizes each row
 	 * independently, including a row with large logits.
 	 */
 	@Test(timeout = 60000)
 	public void softmax2dLayerLargeLogits() {
-		assertLayerOutput(softmax(true),
+		assertLayerOutput(softmax2d(),
 				pack(-1.0, 0.0, -2.0, 100.0, 0.0, 99.0).reshape(shape(2, 3)),
 				pack(0.2447285, 0.6652410, 0.0900306, 0.7310586, 0.0, 0.2689414));
 	}
@@ -569,7 +569,7 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 	 */
 	@Test(timeout = 2 * 60000)
 	public void softmax2dLayerGradientMatchesFiniteDifferences() {
-		assertGradientMatchesFiniteDifferences(softmax(true),
+		assertGradientMatchesFiniteDifferences(softmax2d(),
 				pack(0.3, -1.2, 2.0, 0.7, 1.1, -0.4).reshape(shape(2, 3)),
 				pack(0.5, -1.0, 0.25, 2.0, 0.0, -0.75).reshape(shape(2, 3)));
 	}

@@ -287,17 +287,17 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 			OperationList op = new OperationList("outer gradients");
 			op.add(outer.push(c(shape(SIZE), 1.0, 2.0, 3.0)));
 			op.add(BackwardPass.start("inner", List.of(), nested -> {
-				Assert.assertTrue(BackwardPass.capturesReadBy(cp(capture.getValue())).isEmpty());
+				Assert.assertTrue(BackwardPass.capturesReadBy(capture.getValue()).isEmpty());
 				return inner.push(c(shape(SIZE), 5.0, 6.0, 7.0));
 			}));
 			Assert.assertThrows(IllegalArgumentException.class, () -> BackwardPass.start("failing", List.of(),
 					nested -> { throw new IllegalArgumentException(); }));
-			Assert.assertEquals(List.of(capture), BackwardPass.capturesReadBy(cp(capture.getValue())));
+			Assert.assertEquals(List.of(capture), BackwardPass.capturesReadBy(capture.getValue()));
 			op.add(outer.push(c(shape(SIZE), 10.0, 20.0, 30.0)));
 			return op;
 		}).get();
 
-		Assert.assertTrue(BackwardPass.capturesReadBy(cp(capture.getValue())).isEmpty());
+		Assert.assertTrue(BackwardPass.capturesReadBy(capture.getValue()).isEmpty());
 		Assert.assertArrayEquals("each pass must deliver one sum", new int[] { 1, 1 }, deliveries);
 
 		for (int run = 0; run < 2; run++) {

@@ -17,6 +17,7 @@
 package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.RepeatTraversalOrdering;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
@@ -76,32 +77,32 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	/** One layer multiplies by the embedding. */
 	@Test(timeout = 5 * 60000)
 	public void singleReader() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock main = main();
 		main.add(scale(time));
 		assertGradients();
 	}
 
-	/** Several layers read the embedding, one of them through a nonlinearity and one through a view. */
+	/** Several layers read the embedding, one of them through a nonlinearity and one in another shape. */
 	@Test(timeout = 5 * 60000)
 	public void severalReaders() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock main = main();
 		main.add(scale(time));
 		main.add(layer("shift", shape(SIZE), shape(SIZE),
-				in -> c(in).add(cp(time.range(shape(1, SIZE))).reshape(SIZE))));
-		main.add(layer("gate", shape(SIZE), shape(SIZE), in -> c(in).multiply(sigmoid(cp(time)))));
+				in -> c(in).add(time.reshape(1, SIZE).reshape(SIZE))));
+		main.add(layer("gate", shape(SIZE), shape(SIZE), in -> c(in).multiply(sigmoid(time))));
 		assertGradients();
 	}
 
 	/** The embedding is placed in front of the sequence, and a layer after it mixes the positions. */
 	@Test(timeout = 5 * 60000)
 	public void prependedToken() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock main = main();
 		main.reshape(1, SIZE);
 		main.add(layer("prepend", shape(1, SIZE), shape(2, SIZE),
-				in -> concat(0, cp(time).reshape(1, SIZE), c(in))));
+				in -> concat(0, time.reshape(1, SIZE), c(in))));
 		main.reshape(2 * SIZE);
 		main.add(dense(weight("mix", SIZE + 1, 2 * SIZE)));
 		assertGradients();
@@ -110,18 +111,18 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	/** The layer that reads the embedding also has a weight, whose gradient depends on the embedding. */
 	@Test(timeout = 5 * 60000)
 	public void readerWithWeight() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		PackedCollection factor = weight("factor", SIZE);
 		SequentialBlock main = main();
 		main.add(layer("weighted", shape(SIZE), shape(SIZE),
-				in -> c(in).multiply(cp(factor)).multiply(cp(time)), List.of(factor)));
+				in -> c(in).multiply(cp(factor)).multiply(time), List.of(factor)));
 		assertGradients();
 	}
 
 	/** Two layers of a residual path read the embedding. */
 	@Test(timeout = 5 * 60000)
 	public void readersOnBranches() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock main = main();
 		SequentialBlock path = new SequentialBlock(shape(SIZE));
 		path.add(scale(time));
@@ -137,25 +138,25 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	 */
 	@Test(timeout = 5 * 60000)
 	public void composedReader() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock main = main();
 		Block other = main.branch();
 		main.add(scale(time));
 		main.add(compose("composed", other,
-				(a, b) -> multiply(multiply(a, b), cp(time))));
+				(a, b) -> multiply(multiply(a, b), time)));
 		assertGradients();
 	}
 
 	/** A layer reads the sum of two embeddings, each captured from an input of its own. */
 	@Test(timeout = 5 * 60000)
 	public void combinedEmbeddings() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock global = new SequentialBlock(shape(TIME));
 		global.add(dense(weight("global", SIZE, TIME)));
-		PackedCollection condition = model.captureInput(global);
+		CollectionProducer condition = model.captureInput(global);
 		SequentialBlock main = main();
 		main.add(layer("condition", shape(SIZE), shape(SIZE),
-				in -> c(in).multiply(add(cp(condition), cp(time)))));
+				in -> c(in).multiply(add(condition, time))));
 		main.add(scale(time));
 		assertGradients();
 	}
@@ -163,31 +164,40 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	/** A layer selects a part of the embedding within its own computation. */
 	@Test(timeout = 5 * 60000)
 	public void partOfEmbedding() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock main = main();
 		main.add(layer("part", shape(SIZE), shape(SIZE),
-				in -> c(in).multiply(cp(time).reshape(SIZE).subset(shape(1), 1).repeat(SIZE).reshape(SIZE))));
+				in -> c(in).multiply(time.reshape(SIZE).subset(shape(1), 1).repeat(SIZE).reshape(SIZE))));
 		assertGradients();
 	}
 
 	/**
-	 * Layers read parts of the embedding through views of the captured memory: one element, two ranges
-	 * that overlap in a single computation, and the whole. Each contributes to the part it reads.
+	 * Layers select parts of the embedding: one element, two ranges that overlap in a single
+	 * computation, and the whole. Each contributes to the part it reads.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void viewsOfPartsOfEmbedding() {
-		PackedCollection time = timeEmbedding();
-		PackedCollection element = time.range(shape(1), 1);
-		PackedCollection first = time.range(shape(2), 0);
-		PackedCollection second = time.range(shape(2), 1);
-
+	public void overlappingPartsOfEmbedding() {
+		CollectionProducer time = timeEmbedding();
 		SequentialBlock main = main();
 		main.add(layer("element", shape(SIZE), shape(SIZE),
-				in -> c(in).multiply(cp(element).repeat(SIZE).reshape(SIZE))));
+				in -> c(in).multiply(time.subset(shape(1), 1).repeat(SIZE).reshape(SIZE))));
 		main.add(layer("ranges", shape(SIZE), shape(SIZE),
-				in -> c(in).add(multiply(cp(first), cp(second)).sum().repeat(SIZE).reshape(SIZE))));
+				in -> c(in).add(multiply(time.subset(shape(2), 0), time.subset(shape(2), 1))
+						.sum().repeat(SIZE).reshape(SIZE))));
 		main.add(scale(time));
 		assertGradients();
+	}
+
+	/**
+	 * A layer that reads part of the captured memory through a view of its own is refused for training,
+	 * because a delta with respect to the embedding does not include that view.
+	 */
+	@Test(timeout = 60000)
+	public void partialViewIsRefused() {
+		PackedCollection element = memoryOf(timeEmbedding()).range(shape(1), 1);
+		main().add(layer("element", shape(SIZE), shape(SIZE),
+				in -> c(in).multiply(cp(element).repeat(SIZE).reshape(SIZE))));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
 	}
 
 	/**
@@ -196,8 +206,8 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	 */
 	@Test(timeout = 60000)
 	public void hiddenReadIsRefused() {
-		PackedCollection time = timeEmbedding();
-		main().add(layer("hidden", shape(SIZE), shape(SIZE),
+		PackedCollection time = memoryOf(timeEmbedding());
+		main().add(layer("hidden",shape(SIZE), shape(SIZE),
 				in -> c(in).multiply(func(shape(SIZE), args -> time.range(shape(SIZE))))));
 		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
 	}
@@ -205,8 +215,8 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	/** A layer that reads the embedding through a view repeating part of it is refused for training. */
 	@Test(timeout = 60000)
 	public void repeatedViewIsRefused() {
-		PackedCollection time = timeEmbedding();
-		PackedCollection repeated = new PackedCollection(shape(SIZE), 0,
+		PackedCollection time = memoryOf(timeEmbedding());
+		PackedCollection repeated =new PackedCollection(shape(SIZE), 0,
 				time.range(shape(1), 0), 0, new RepeatTraversalOrdering(1));
 		main().add(layer("repeated", shape(SIZE), shape(SIZE), in -> c(in).multiply(cp(repeated))));
 		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
@@ -218,7 +228,7 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	 */
 	@Test(timeout = 5 * 60000)
 	public void backwardCellReachesCapturedInput() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
 		main().add(scale(time));
 		model.backward().push(cp(pack(1.0, -0.5, 2.0)));
 		weights.forEach((name, weight) -> Assert.assertNotNull(name + " must receive a gradient",
@@ -228,26 +238,32 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	/** The captured memory belongs to the model and is released with it, however often it is destroyed. */
 	@Test(timeout = 60000)
 	public void destroyedModelReleasesCapturedMemory() {
-		PackedCollection time = timeEmbedding();
+		CollectionProducer time = timeEmbedding();
+		PackedCollection memory = memoryOf(time);
 		main().add(scale(time));
-		Assert.assertFalse("the captured memory must be allocated", time.isDestroyed());
+		Assert.assertFalse("the captured memory must be allocated", memory.isDestroyed());
 
 		model.destroy();
-		Assert.assertTrue("the captured memory must be released", time.isDestroyed());
+		Assert.assertTrue("the captured memory must be released", memory.isDestroyed());
 		model.destroy();
 	}
 
 	/**
 	 * Adds the embedding to the model and captures its output.
 	 *
-	 * @return the memory holding the embedding
+	 * @return a producer of the embedding
 	 */
-	private PackedCollection timeEmbedding() {
+	private CollectionProducer timeEmbedding() {
 		SequentialBlock embedding = new SequentialBlock(shape(TIME));
 		embedding.add(dense(weight("time in", HIDDEN, TIME)));
 		embedding.add(silu());
 		embedding.add(dense(weight("time out", SIZE, HIDDEN)));
 		return model.captureInput(embedding);
+	}
+
+	/** {@return the memory a captured value is held in, as the producer of the value provides it} */
+	private PackedCollection memoryOf(CollectionProducer captured) {
+		return captured.get().evaluate();
 	}
 
 	/** {@return the main chain of the model, after a dense layer} */
@@ -271,13 +287,13 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
-	 * Creates a layer that multiplies its input by captured memory.
+	 * Creates a layer that multiplies its input by a captured value.
 	 *
-	 * @param captured the memory, with {@link #SIZE} values
+	 * @param captured the value, with {@link #SIZE} elements
 	 * @return the layer
 	 */
-	private Block scale(PackedCollection captured) {
-		return layer("scale", shape(SIZE), shape(SIZE), in -> c(in).multiply(cp(captured).reshape(SIZE)));
+	private Block scale(CollectionProducer captured) {
+		return layer("scale", shape(SIZE), shape(SIZE), in -> c(in).multiply(captured.reshape(SIZE)));
 	}
 
 	/** Asserts that the gradients of the main input and of every weight match finite differences. */

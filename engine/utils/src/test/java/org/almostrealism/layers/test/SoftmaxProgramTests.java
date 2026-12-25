@@ -38,7 +38,7 @@ import org.junit.Test;
 /**
  * Establishes what the two ways of building a softmax computed before they were unified, and
  * pins the one computation every entry point now builds,
- * {@link org.almostrealism.collect.CollectionFeatures#softmax(Producer, boolean)}.
+ * {@link org.almostrealism.collect.CollectionFeatures#softmax(Producer)}.
  *
  * <p>The two forms were the quotient {@code exp(x - m) / sum(exp(x - m))} of
  * {@link DistributionFeatures} and the exponential of the log-softmax,
@@ -92,9 +92,9 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 	@Test(timeout = 60000)
 	public void everyEntryPointBuildsOneProgram() {
 		PackedCollection input = logits();
-		softmax(input.getShape(), true);
+		softmax2d(input.getShape());
 		Producer<PackedCollection> layer = operator.getResultant(cp(input));
-		CollectionProducer direct = softmax(traverse(1, cp(input)), true);
+		CollectionProducer direct = softmax(traverse(1, cp(input)));
 
 		Assert.assertEquals(direct.getClass(), layer.getClass());
 		Assert.assertNotNull(Signature.of(direct));
@@ -104,17 +104,17 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 	}
 
 	/**
-	 * With the maximum subtracted, both forms are finite and correct for a logit far above the
-	 * point where {@code exp} overflows and for a row of logits far below the point where it
-	 * underflows; without it, the quotient overflows to a value that is not finite.
+	 * Both forms are finite and correct for a logit far above the point where {@code exp} overflows
+	 * and for a row of logits far below the point where it underflows; the quotient written without
+	 * subtracting the maximum overflows to a value that is not finite.
 	 */
 	@Test(timeout = 60000)
 	public void overflowAndUnderflow() {
 		PackedCollection input = logits();
-		assertValues(PROBABILITIES, softmax(traverse(1, cp(input)), true).evaluate().toArray(), 1e-5);
+		assertValues(PROBABILITIES, softmax(traverse(1, cp(input))).evaluate().toArray(), 1e-5);
 		assertValues(PROBABILITIES, logSoftmax(cp(input)).exp().evaluate().toArray(), 1e-5);
 
-		double[] unshifted = softmax(traverse(1, cp(input)), false).evaluate().toArray();
+		double[] unshifted = quotient(cp(input)).evaluate().toArray();
 		Assert.assertFalse("exp(1000) overflows without the maximum subtracted",
 				Double.isFinite(unshifted[0]));
 		assertValues(new double[] { 0.2447285, 0.6652410, 0.0900306 },
@@ -129,7 +129,7 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 	public void quotientHasOneExponentialAndNoLogarithm() {
 		CollectionProducer x = traverse(1, cp(logits()));
 
-		Process<?, ?> quotient = (Process<?, ?>) softmax(x, true);
+		Process<?, ?> quotient = (Process<?, ?>) softmax(x);
 		Process<?, ?> logForm = (Process<?, ?>) logSoftmax(cp(logits())).exp();
 
 		Assert.assertEquals(1, count(quotient, CollectionExponentialComputation.class));
@@ -151,13 +151,13 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 		PackedCollection gradient = pack(0.5, -1.0, 0.25, 2.0, 0.0, -0.75).reshape(shape(rows, size));
 		CollectionProducer in = cp(input);
 
-		CollectionProducer delta = softmax(traverse(1, in), true).delta(in, ReduceAxis.OUT, cp(gradient));
+		CollectionProducer delta = softmax(traverse(1, in)).delta(in, ReduceAxis.OUT, cp(gradient));
 		Assert.assertFalse("the backward pass of softmax selects the maximum",
 				((Process<?, ?>) delta).all().anyMatch(IndexOfExtremumComputation.class::isInstance));
 
 		double[] actual = delta.evaluate().toArray();
 		double[] logForm = logSoftmax(in).exp().delta(in, ReduceAxis.OUT, cp(gradient)).evaluate().toArray();
-		double[] p = softmax(traverse(1, in), true).evaluate().toArray();
+		double[] p = softmax(traverse(1, in)).evaluate().toArray();
 		double[] g = gradient.toArray();
 
 		for (int r = 0; r < rows; r++) {
@@ -187,14 +187,25 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 
 		CollectionProducer shifted = traverse(1, in).traverse()
 				.subtract(traverse(1, in).max().expand(size)).reshape(shape(rows, size));
-		CollectionProducer throughMax = softmax(traverse(1, shifted), false)
-				.delta(in, ReduceAxis.OUT, cp(gradient));
+		CollectionProducer throughMax = quotient(shifted).delta(in, ReduceAxis.OUT, cp(gradient));
 		Assert.assertTrue("the unstopped shift is differentiated through the maximum",
 				((Process<?, ?>) throughMax).all().anyMatch(IndexOfExtremumComputation.class::isInstance));
 
-		double[] stopped = softmax(traverse(1, in), true).delta(in, ReduceAxis.OUT, cp(gradient))
+		double[] stopped = softmax(traverse(1, in)).delta(in, ReduceAxis.OUT, cp(gradient))
 				.evaluate().toArray();
 		assertValues(stopped, throughMax.evaluate().toArray(), 1e-5);
+	}
+
+	/**
+	 * The softmax formula {@code exp(x) / sum(exp(x))} of each row as it is written, with no
+	 * maximum subtracted, for comparison with the framework's computation.
+	 *
+	 * @param rows the logits, a matrix
+	 * @return the quotient, in the shape of the logits
+	 */
+	private CollectionProducer quotient(CollectionProducer rows) {
+		CollectionProducer e = traverse(1, rows.each().exp().reshape(shape(rows)));
+		return e.divide(e.sum().expand(shape(rows).length(1)));
 	}
 
 	/**

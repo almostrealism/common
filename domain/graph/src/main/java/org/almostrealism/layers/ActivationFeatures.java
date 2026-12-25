@@ -86,9 +86,9 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * <p>The softmax normalizes over the <em>whole</em> tensor: every element of the output
 	 * is non-negative and all of them together sum to 1, regardless of the rank of
 	 * {@code shape}. For per-row normalization use
-	 * {@link #softmax(TraversalPolicy, boolean, ComputeRequirement...)} or
+	 * {@link #softmax2d(TraversalPolicy, ComputeRequirement...)} or
 	 * {@link #logSoftmax(Producer)}. The values are those of the framework's one softmax
-	 * computation, {@link #softmax(Producer, boolean)}, with the maximum subtracted.</p>
+	 * computation, {@link #softmax(Producer)}.</p>
 	 *
 	 * @param shape the input/output shape
 	 * @return the softmax {@link CellularLayer}
@@ -100,38 +100,33 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Returns a factory that creates a softmax layer for any given input shape,
-	 * with optional max-subtraction for numerical stability.
+	 * Returns a factory that creates a {@link #softmax2d(TraversalPolicy, ComputeRequirement...)
+	 * per-row softmax layer} for any given input shape.
 	 *
-	 * @param subtractMax  when {@code true}, subtracts the per-row max before exponentiation
 	 * @param requirements optional compute requirements forwarded to the layer
 	 * @return a function from shape to a configured softmax {@link CellularLayer}
 	 */
-	default Function<TraversalPolicy, CellularLayer> softmax(boolean subtractMax, ComputeRequirement... requirements) {
-		return shape -> softmax(shape, subtractMax, requirements);
+	default Function<TraversalPolicy, CellularLayer> softmax2d(ComputeRequirement... requirements) {
+		return shape -> softmax2d(shape, requirements);
 	}
 
 	/**
-	 * Creates a 2-D softmax layer with an optional max-subtraction step for stability.
-	 *
-	 * <p>Each row of the last axis is normalized on its own, by the framework's one softmax
-	 * computation, {@link #softmax(Producer, boolean)}. Without {@code subtractMax} a logit above
-	 * about 88 overflows single precision; see that method.</p>
+	 * Creates a softmax layer that normalizes each row of the last axis on its own, by the
+	 * framework's one softmax computation, {@link #softmax(Producer)}.
 	 *
 	 * @param shape        the input/output shape; must have at least 2 dimensions
-	 * @param subtractMax  when {@code true}, subtracts the per-row max before exponentiation
 	 * @param requirements optional compute requirements
 	 * @return the softmax {@link CellularLayer}
 	 * @throws IllegalArgumentException if {@code shape} has fewer than 2 dimensions
 	 */
-	default CellularLayer softmax(TraversalPolicy shape, boolean subtractMax, ComputeRequirement... requirements) {
+	default CellularLayer softmax2d(TraversalPolicy shape, ComputeRequirement... requirements) {
 		if (shape.getDimensions() < 2) {
 			throw new IllegalArgumentException();
 		}
 
 		int axis = shape.getDimensions() - 1;
 		return layer("softmax2d", shape, shape,
-				input -> softmax(traverse(axis, input), subtractMax), requirements);
+				input -> softmax(traverse(axis, input)), requirements);
 	}
 
 	/**

@@ -23,9 +23,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Verifies that {@link DistributionFeatures#softmax(org.almostrealism.collect.CollectionProducer, boolean)}
+ * Verifies that {@link DistributionFeatures#softmax(io.almostrealism.relation.Producer)}
  * returns the textbook distribution {@code exp(x_i) / sum(exp(x_j))} for every finite input,
- * including logits equal to {@code 0.0}, in both the max-subtracting and the plain form, and that
+ * including logits equal to {@code 0.0}, and that
  * {@link DistributionFeatures#softmaxIgnoreZero(org.almostrealism.collect.CollectionProducer, boolean)}
  * treats zero-valued elements as padding.
  */
@@ -58,18 +58,13 @@ public class DistributionSoftmaxTests extends TestSuiteBase implements Distribut
 	}
 
 	/**
-	 * Evaluates the softmax of the given logits in both the max-subtracting and the plain
-	 * form and compares every probability with the textbook value.
+	 * Evaluates the softmax of the given logits and compares every probability with the
+	 * textbook value.
 	 *
 	 * @param logits the logits
 	 */
 	private void assertSoftmax(PackedCollection logits) {
-		double[] expected = expectedSoftmax(logits.toArray());
-
-		for (boolean subtractMax : new boolean[] { true, false }) {
-			PackedCollection actual = softmax(cp(logits), subtractMax).evaluate();
-			assertDistribution("softmax(subtractMax=" + subtractMax + ")", expected, actual, 0);
-		}
+		assertDistribution("softmax", expectedSoftmax(logits.toArray()), softmax(cp(logits)).evaluate(), 0);
 	}
 
 	/**
@@ -120,14 +115,10 @@ public class DistributionSoftmaxTests extends TestSuiteBase implements Distribut
 		double[] first = { -1.0, 0.0, -2.0 };
 		double[] second = { 0.0, 0.0, 3.0 };
 
-		for (boolean subtractMax : new boolean[] { true, false }) {
-			PackedCollection input = pack(-1.0, 0.0, -2.0, 0.0, 0.0, 3.0).reshape(shape(2, 3));
-			PackedCollection actual = softmax(cp(input).traverse(1), subtractMax).evaluate();
-
-			String label = "rows softmax(subtractMax=" + subtractMax + ")";
-			assertDistribution(label, expectedSoftmax(first), actual, 0);
-			assertDistribution(label, expectedSoftmax(second), actual, 3);
-		}
+		PackedCollection input = pack(-1.0, 0.0, -2.0, 0.0, 0.0, 3.0).reshape(shape(2, 3));
+		PackedCollection actual = softmax(cp(input).traverse(1)).evaluate();
+		assertDistribution("rows softmax", expectedSoftmax(first), actual, 0);
+		assertDistribution("rows softmax", expectedSoftmax(second), actual, 3);
 	}
 
 	/**
@@ -144,17 +135,14 @@ public class DistributionSoftmaxTests extends TestSuiteBase implements Distribut
 				0.0, 0.0, 3.0, -1.0, 2.0, 1.0).reshape(shape(2, 2, 3));
 		PackedCollection matrix = matrices.range(shape(2, 3), 0);
 
-		for (boolean subtractMax : new boolean[] { true, false }) {
-			PackedCollection whole = softmax(cp(matrix).traverse(0), subtractMax).evaluate();
-			String label = "matrix softmax(subtractMax=" + subtractMax + ")";
-			Assert.assertEquals(shape(2, 3), whole.getShape());
-			assertDistribution(label, expectedSoftmax(first), whole, 0);
+		PackedCollection whole = softmax(cp(matrix).traverse(0)).evaluate();
+		Assert.assertEquals(shape(2, 3), whole.getShape());
+		assertDistribution("matrix softmax", expectedSoftmax(first), whole, 0);
 
-			PackedCollection each = softmax(cp(matrices).traverse(1), subtractMax).evaluate();
-			Assert.assertEquals(shape(2, 2, 3).traverse(1), each.getShape());
-			assertDistribution(label, expectedSoftmax(first), each, 0);
-			assertDistribution(label, expectedSoftmax(second), each, first.length);
-		}
+		PackedCollection each = softmax(cp(matrices).traverse(1)).evaluate();
+		Assert.assertEquals(shape(2, 2, 3).traverse(1), each.getShape());
+		assertDistribution("matrices softmax", expectedSoftmax(first), each, 0);
+		assertDistribution("matrices softmax", expectedSoftmax(second), each, first.length);
 	}
 
 	/**

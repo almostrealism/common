@@ -366,17 +366,17 @@ public class LinearAttentionAssetTest extends TestSuiteBase implements Attention
 		Block q = jointQueries
 				? qkv.get(0)
 						.reshape(batch, heads, dimHead * size)
-						.andThen(softmax(true))
+						.andThen(softmax2d())
 						.andThen(scale(scale))
 						.reshape(batch, heads, dimHead, size)
 				: qkv.get(0)
 						.permute(0, 1, 3, 2)
-						.andThen(softmax(true))
+						.andThen(softmax2d())
 						.andThen(scale(scale))
 						.permute(0, 1, 3, 2);
 		Block v = qkv.get(2);
 
-		attention.add(softmax(true));
+		attention.add(softmax2d());
 		attention.add(keyValueContext(v, batch, heads, dimHead));
 		attention.add(similarity(q, heads, dimHead, size));
 		attention.reshape(batch, hidden, config.height, config.width);

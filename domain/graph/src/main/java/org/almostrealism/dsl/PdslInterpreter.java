@@ -268,19 +268,6 @@ public class PdslInterpreter {
 	}
 
 	/**
-	 * Build a {@link Block} from a named layer definition.
-	 *
-	 * @param name       the layer name as defined in the PDSL source
-	 * @param inputShape the input tensor shape for the block
-	 * @param args       parameter bindings (name to value)
-	 * @return the constructed Block
-	 */
-	public SequentialBlock buildLayer(String name, TraversalPolicy inputShape,
-									  Map<String, Object> args) {
-		return buildLayer(name, inputShape, args, new ComputeRequirement[0]);
-	}
-
-	/**
 	 * Build a {@link Block} from a named layer definition, applying {@code requirements} to
 	 * every layer the definition constructs, via {@link SequentialBlock#setComputeRequirements}.
 	 * The requirements are applied to each layer called during the build as soon as it is
@@ -291,7 +278,7 @@ public class PdslInterpreter {
 	 * @param name         the layer name as defined in the PDSL source
 	 * @param inputShape   the input tensor shape for the block
 	 * @param args         parameter bindings (name to value)
-	 * @param requirements compute requirements applied to every constructed layer
+	 * @param requirements compute requirements applied to every constructed layer, if any
 	 * @return the constructed Block
 	 */
 	public SequentialBlock buildLayer(String name, TraversalPolicy inputShape,

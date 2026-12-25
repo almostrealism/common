@@ -207,22 +207,8 @@ public class PdslLoader {
 	}
 
 	/**
-	 * Build a {@link Block} from a named layer definition.
-	 *
-	 * @param program    the parsed PDSL program
-	 * @param layerName  the name of the layer to build
-	 * @param inputShape the input tensor shape
-	 * @param args       parameter bindings (name to value)
-	 * @return the constructed Block
-	 */
-	public SequentialBlock buildLayer(PdslNode.Program program, String layerName,
-									  TraversalPolicy inputShape, Map<String, Object> args) {
-		return buildLayer(program, layerName, inputShape, args, new ComputeRequirement[0]);
-	}
-
-	/**
-	 * Build a {@link Block} from a named layer definition, applying compute requirements
-	 * to every layer the definition constructs.
+	 * Build a {@link Block} from a named layer definition, applying the compute requirements,
+	 * if any are given, to every layer the definition constructs.
 	 *
 	 * @param program      the parsed PDSL program
 	 * @param layerName    the name of the layer to build

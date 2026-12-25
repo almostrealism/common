@@ -109,7 +109,7 @@ public class MemoryDataRegionTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A view that repeats two stored values eight times does not contain the values stored after
+	 * A view that repeats two stored values four times does not contain the values stored after
 	 * those two, though it has more elements than the distance to them. It does contain itself and
 	 * the views made from it, and the data it was made from contains it.
 	 */
@@ -127,6 +127,25 @@ public class MemoryDataRegionTest extends TestSuiteBase {
 		Assert.assertTrue(root.contains(repeated));
 		Assert.assertTrue(repeated.overlaps(stored));
 		Assert.assertTrue(stored.overlaps(repeated));
+	}
+
+	/**
+	 * Two views that read the same memory through equal orderings contain each other and each other's
+	 * views, although neither was made from the other. Views with different orderings do not.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedViewsWithSameElementsContainEachOther() {
+		PackedCollection stored = new PackedCollection(shape(SIZE)).range(new TraversalPolicy(2), 0);
+		RepeatTraversalOrdering order = new RepeatTraversalOrdering(2);
+		PackedCollection first = new PackedCollection(shape(8), 0, stored, 0, order);
+		PackedCollection second = new PackedCollection(shape(8), 0, stored, 0, order);
+		PackedCollection other = new PackedCollection(shape(8), 0, stored, 0, new RepeatTraversalOrdering(1));
+
+		Assert.assertTrue(first.hasSameElements(second));
+		Assert.assertTrue(first.contains(second));
+		Assert.assertTrue(second.contains(first));
+		Assert.assertTrue(first.contains(second.range(new TraversalPolicy(4), 2)));
+		Assert.assertFalse(other.contains(first));
 	}
 
 	/** Data that has been destroyed refers to no memory, so it shares none with anything. */

@@ -50,9 +50,6 @@ import java.util.Random;
  * CollectionProducer logits = ...;
  * CollectionProducer probs = features.softmax(logits);
  *
- * // Without max subtraction (same result, but can overflow for large logits)
- * CollectionProducer unshifted = features.softmax(logits, false);
- *
  * // Elements equal to exactly 0.0 are padding: they receive probability 0
  * CollectionProducer masked = features.softmaxIgnoreZero(logits, true);
  * }</pre>
@@ -112,7 +109,7 @@ public interface DistributionFeatures extends CollectionFeatures {
 	 *
 	 * <p>This is built from {@code subtractIgnoreZero} and {@code expIgnoreZero}. Because the
 	 * mask is the value {@code 0.0} itself, a genuine logit of {@code 0.0} cannot be
-	 * represented and is masked as well; use {@link #softmax(io.almostrealism.relation.Producer, boolean)}
+	 * represented and is masked as well; use {@link #softmax(io.almostrealism.relation.Producer)}
 	 * for an ordinary softmax. When {@code subtractMax} is true the maximum is taken over
 	 * every element, padding included, so for a row whose remaining logits are all negative
 	 * the subtracted value is {@code 0.0}.</p>

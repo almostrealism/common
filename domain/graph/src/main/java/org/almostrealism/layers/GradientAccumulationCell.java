@@ -90,25 +90,9 @@ public class GradientAccumulationCell implements Cell<PackedCollection>, Named, 
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> input) {
-		return push(input, shape.traverse(0), 0);
-	}
-
-	/**
-	 * Adds the gradient of a contiguous part of the value to the same part of the sum. A consumer that
-	 * reads only this part has no gradient for the rest of the value, so the rest of the sum is left
-	 * as it is.
-	 *
-	 * @param input  the gradient of the part, of the same total size as {@code part}
-	 * @param part   the shape of the part
-	 * @param offset the position in the value of the first element of the part
-	 * @return the operation that adds the gradient
-	 */
-	protected Supplier<Runnable> push(Producer<PackedCollection> input, TraversalPolicy part, int offset) {
 		return BackwardPass.join(name + " backward", pass -> {
 			pass.open(this);
-
-			PackedCollection sum = gradient().range(part, offset);
-			return a(name + " aggregate", p(sum.each()), add(p(sum.each()), input));
+			return a(name + " aggregate", p(gradient().each()), add(p(gradient().each()), input));
 		});
 	}
 

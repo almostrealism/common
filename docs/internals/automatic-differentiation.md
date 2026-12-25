@@ -347,11 +347,13 @@ The layer system turns these deltas into a trainable backward pass.
   or not at all. A pass has an explicit start (`BackwardPass.start`); nothing infers it from which
   consumer reports first.
 - **`Model.captureInput(block)`** adds an auxiliary input whose output layers read from memory, as
-  every block of a diffusion transformer reads the timestep embedding. No cell connects such a layer
-  to the block, so the backward pass finds the captured memory each layer's operator reads, forms
-  the gradient with respect to the part of it that is read, and accumulates it in the block's
-  `CapturedGradientCell`. A layer whose computation hides the memory it reads is refused when the
-  model is compiled for training, because it could read the captured memory unnoticed. A block
+  every block of a diffusion transformer reads the timestep embedding, and returns a producer of that
+  output. No cell connects such a layer to the block, so the backward pass finds the captured values
+  each layer's operator reads, forms the gradient with respect to each, and accumulates it in the
+  value's `CapturedGradientCell`. A layer that needs part of the value selects it from the producer. A
+  layer that reads the captured memory through a separate view, or whose computation hides the memory
+  it reads, is refused when the model is compiled for training, because its gradient would be
+  incomplete. A block
   that only writes its output with `andThen(into(buffer))` receives no gradient from its readers.
 - **`CompiledModel.backward(gradient)`** stages the loss gradient and runs the compiled backward
   operation — the composed chain of layer backward cells and parameter updates — optionally

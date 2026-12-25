@@ -964,7 +964,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 				throw new PdslParseException(
 						"softmax() expects a [rows, size] input shape, got " + shape);
 			}
-			return softmax(shape, true);
+			return softmax2d(shape);
 		};
 	}
 

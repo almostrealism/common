@@ -75,6 +75,23 @@ public class CollectionOrderingTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A gather reads its collection through the collection's ordering, whether it selects one value
+	 * or several.
+	 */
+	@Test(timeout = 60000)
+	public void gatherThroughOrdering() {
+		PackedCollection repeated = new PackedCollection(shape(4, 3), 1,
+				pack(2.0, 3.0, 1.0), 0, new RepeatTraversalOrdering(3));
+
+		PackedCollection one = c(shape(1), cp(repeated), cp(pack(7.0))).evaluate();
+		PackedCollection two = c(shape(2), cp(repeated), cp(pack(7.0, 11.0))).evaluate();
+
+		Assert.assertEquals(3.0, one.toDouble(0), 0.0);
+		Assert.assertEquals(3.0, two.toDouble(0), 0.0);
+		Assert.assertEquals(1.0, two.toDouble(1), 0.0);
+	}
+
+	/**
 	 * Tests repeat ordering with product operation.
 	 */
 	@Test(timeout = 10000)

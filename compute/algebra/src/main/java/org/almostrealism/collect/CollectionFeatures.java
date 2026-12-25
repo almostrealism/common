@@ -23,8 +23,6 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.Absolute;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.relation.Countable;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ScopeSettings;
@@ -612,25 +610,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	default CollectionProducerComputation c(TraversalPolicy shape,
 											Producer<PackedCollection> collection,
 											Producer<PackedCollection> index) {
-		DefaultTraversableExpressionComputation exp = new DefaultTraversableExpressionComputation("valueAtIndex", shape,
+		return new DefaultTraversableExpressionComputation("valueAtIndex", shape,
 				true,
 				args -> CollectionExpression.create(shape, idx -> args[1].getValueAt(args[2].getValueAt(idx).toInt())),
 				collection, index);
-		if (shape.getTotalSize() == 1 && Countable.isFixedCount(index)) {
-			exp.setShortCircuit(args -> {
-				Evaluable<? extends PackedCollection> out = ag -> new PackedCollection(1);
-				Evaluable<? extends PackedCollection> c = collection.get();
-				Evaluable<? extends PackedCollection> i = index.get();
-
-				PackedCollection col = c.evaluate(args);
-				PackedCollection idx = i.evaluate(args);
-				PackedCollection dest = out.evaluate(args);
-				dest.setFrom(0, col, (int) idx.toDouble(0), 1);
-				return dest;
-			});
-		}
-
-		return exp;
 	}
 
 	/**
@@ -911,18 +894,6 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * The softmax of {@code input} with the maximum logit subtracted before exponentiation:
-	 * {@code exp(x_i - m) / sum(exp(x_j - m))}, where {@code m} is the maximum of the item.
-	 * See {@link #softmax(Producer, boolean)}.
-	 *
-	 * @param input the logits
-	 * @return a producer of the softmax probabilities, with the shape of {@code input}
-	 */
-	default CollectionProducer softmax(Producer<PackedCollection> input) {
-		return softmax(input, true);
-	}
-
-	/**
 	 * The softmax {@code exp(x_i) / sum(exp(x_j))} of {@code input}. Each item at the traversal
 	 * axis of the input is normalized on its own (each row of {@code traverse(1, matrix)}, or the
 	 * whole of a collection traversed at axis 0), and every element of an item, including one
@@ -933,32 +904,25 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@code DistributionFeatures} all build it, so a softmax has the same program, the same
 	 * gradient graph and the same cost whichever of them a caller uses.</p>
 	 *
-	 * <p>With {@code subtractMax}, the maximum {@code m} of each item is subtracted from its logits
-	 * first. That leaves the result unchanged mathematically but keeps every exponent at or below
-	 * zero: a large logit cannot overflow {@code exp}, and since the largest term of the sum is
-	 * {@code exp(0) = 1}, an item whose logits are all large and negative cannot underflow to a zero
-	 * sum. Because the result is invariant to the shift, the derivative through {@code m} is zero,
-	 * and it is held constant for differentiation ({@link #stopGradient(Producer)}); the shift is
-	 * {@link #subtractMax(Producer)}, the same step {@link #logSoftmax(Producer)} takes. Without
-	 * {@code subtractMax} the graph holds no reduction other than the sum, which suits logits known
-	 * to be bounded, but a logit above about 88 overflows single precision and the item becomes
-	 * {@code NaN}.</p>
+	 * <p>The maximum {@code m} of each item is subtracted from its logits first. That leaves the
+	 * result unchanged mathematically but keeps every exponent at or below zero: a large logit
+	 * cannot overflow {@code exp}, and since the largest term of the sum is {@code exp(0) = 1}, an
+	 * item whose logits are all large and negative cannot underflow to a zero sum. Because the
+	 * result is invariant to the shift, the derivative through {@code m} is zero, and it is held
+	 * constant for differentiation ({@link #stopGradient(Producer)}); the shift is
+	 * {@link #subtractMax(Producer)}, the same step {@link #logSoftmax(Producer)} takes.</p>
 	 *
 	 * <p>It is the quotient of one exponential by its sum, rather than the exponential of the
 	 * log-softmax {@code exp((x - m) - log(sum(exp(x - m))))}, which computes the same values with a
 	 * second exponential of every element and a logarithm of every sum.</p>
 	 *
-	 * @param input       the logits
-	 * @param subtractMax whether to subtract the maximum of each item before exponentiation
+	 * @param input the logits
 	 * @return a producer of the softmax probabilities, with the shape of {@code input}
 	 */
-	default CollectionProducer softmax(Producer<PackedCollection> input, boolean subtractMax) {
-		CollectionProducer logits = c(input);
-		TraversalPolicy shape = shape(logits);
-		int size = shape.getSize();
-		CollectionProducer o = subtractMax ? subtractMax(logits) : logits.each();
-		o = o.exp().reshape(shape);
-		return o.divide(o.sum().expand(size));
+	default CollectionProducer softmax(Producer<PackedCollection> input) {
+		TraversalPolicy shape = shape(input);
+		CollectionProducer o = subtractMax(input).exp().reshape(shape);
+		return o.divide(o.sum().expand(shape.getSize()));
 	}
 
 	/**
@@ -967,12 +931,12 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@code (x - m) - log(sum(exp(x - m)))} where {@code m} is the maximum of each row.
 	 *
 	 * <p>The shifted logits {@code x - m} are {@link #subtractMax(Producer)}, the step
-	 * {@link #softmax(Producer, boolean)} also takes, so the two share one shift and one gradient
+	 * {@link #softmax(Producer)} also takes, so the two share one shift and one gradient
 	 * rule for it. Subtracting the row maximum keeps every exponent at or below zero, so a single
 	 * large logit cannot overflow {@code exp} and a row of large negative logits cannot underflow it
 	 * to a zero sum.</p>
 	 *
-	 * <p>For the softmax itself use {@link #softmax(Producer, boolean)} rather than the
+	 * <p>For the softmax itself use {@link #softmax(Producer)} rather than the
 	 * {@code exp()} of this producer: it builds the same values with one exponential per element
 	 * instead of two and a logarithm, and it is the program every softmax entry point builds.</p>
 	 *

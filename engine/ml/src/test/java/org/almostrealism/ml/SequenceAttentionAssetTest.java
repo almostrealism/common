@@ -831,7 +831,7 @@ public class SequenceAttentionAssetTest extends TestSuiteBase implements Attenti
 						logits -> add(c(logits), causalLogitMask(scoreShape))));
 			}
 			SequentialBlock normalized = new SequentialBlock(scoreShape);
-			normalized.add(softmax(scoreShape, true));
+			normalized.add(softmax2d(scoreShape));
 			attend.add(normalized);
 			attend.add(compose("attnValues", scoreShape, valueRows.getOutputShape(), rowShape, valueRows,
 					(scores, values) -> scaledDotProduct(c(scores), c(values))));

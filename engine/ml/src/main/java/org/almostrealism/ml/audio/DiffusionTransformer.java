@@ -98,7 +98,7 @@ import java.util.Set;
  * <h2>Conditioning Approach</h2>
  * The conditioning scheme is selected by {@link ConditioningMode}. Either way the conditioning is the
  * timestep embedding plus, when the model has global conditioning, the global embedding (see
- * {@link #adaptiveConditioning(PackedCollection, PackedCollection)}). The default {@link ConditioningMode#PREPEND} uses
+ * {@link #adaptiveConditioning(CollectionProducer, CollectionProducer)}). The default {@link ConditioningMode#PREPEND} uses
  * <b>prepended conditioning</b>: that vector is placed in front of the sequence as an extra token
  * before the transformer blocks (the {@code dit_input_conditioned} stages of the asset).
  * {@link ConditioningMode#ADALN} instead applies adaptive layer-normalization (adaLN-Zero)
@@ -507,7 +507,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	protected Model buildModel() {
 		Model model = new Model(shape(batchSize, ioChannels, audioSeqLen));
 
-		PackedCollection timestep = model.captureInput(timestampEmbedding());
+		CollectionProducer timestep = model.captureInput(timestampEmbedding());
 
 		// Bias-free dense -> SiLU -> dense: the silu_mlp asset with null biases.
 		Block condEmbed = null;
@@ -523,7 +523,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			unusedWeights.remove("model.model.to_cond_embed.2.weight");
 		}
 
-		PackedCollection globalCond = null;
+		CollectionProducer globalCond = null;
 		if (globalCondDim > 0) {
 			globalCond = model.captureInput(siluMlp(shape(batchSize, globalCondDim),
 					createWeight("model.model.to_global_embed.0.weight", embedDim, globalCondDim), null,
@@ -704,8 +704,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @param globalCond the captured global conditioning embedding (may be {@code null})
 	 * @return a producer of the combined conditioning vector, shape {@code [batch, embedDim]}
 	 */
-	protected Producer<PackedCollection> adaptiveConditioning(PackedCollection timestep, PackedCollection globalCond) {
-		return globalCond == null ? cp(timestep) : add(cp(globalCond), cp(timestep));
+	protected Producer<PackedCollection> adaptiveConditioning(CollectionProducer timestep, CollectionProducer globalCond) {
+		return globalCond == null ? timestep : add(globalCond, timestep);
 	}
 
 	/**

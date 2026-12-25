@@ -20,16 +20,10 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
-import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemoryRegionList;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Supplier;
 
 /**
  * The {@link GradientAccumulationCell} of a value that layers read from the memory it was captured in,
@@ -39,8 +33,7 @@ import java.util.function.Supplier;
  * gradient of anything else its operator reads. A value captured in memory, such as the timestep
  * embedding every block of a diffusion model reads, is therefore known to the {@link BackwardPass}
  * by this cell: the backward pass of each layer finds the captured values its operator
- * {@link #isReadBy(Producer) reads}, and has the cell of each
- * {@link #pushGradientOf(CollectionProducer, Producer) add its gradient}.</p>
+ * {@link #isReadBy(Producer) reads}, and pushes the gradient of each into its cell.</p>
  *
  * <p>The cell allocates the memory the value is captured in, and releases it when it is destroyed.</p>
  *
@@ -63,55 +56,27 @@ public class CapturedGradientCell extends GradientAccumulationCell {
 	}
 
 	/**
-	 * Returns the memory the value is captured in.
+	 * Returns the captured value, for layers to compute with and to differentiate them with respect to.
 	 *
-	 * @return the memory layers read the value from
+	 * @return a producer of the memory the value is captured in
 	 */
-	public PackedCollection getValue() { return value; }
+	public CollectionProducer getValue() { return cp(value); }
 
 	/**
-	 * Returns whether a computation reads the captured value, as a whole or any contiguous part of it.
+	 * Returns whether a computation reads the captured value. This is found by walking its process tree
+	 * with {@link MemoryRegionList#providers(Process)}, the same tree it is differentiated through.
+	 *
+	 * <p>A delta with respect to {@link #getValue()} covers everything a computation derives from that
+	 * producer, including a selection of some of its elements. It does not cover a separate view of the
+	 * memory, which to a delta is another variable, or a read the tree does not expose. A computation
+	 * with either is refused, since its gradient would be incomplete.</p>
 	 *
 	 * @param result the computation
 	 * @return {@code true} if {@code result} may have a gradient with respect to the value
 	 * @throws UnsupportedOperationException if the memory the computation reads cannot be determined,
-	 *         or it reads the value through a view with a memory ordering
+	 *         or it reads part of the captured memory, or all of it in another order, through a view
 	 */
-	public boolean isReadBy(Producer<PackedCollection> result) { return !viewsReadBy(result).isEmpty(); }
-
-	/**
-	 * Adds the gradient that one computation reading the value contributes to it: for each part of the
-	 * value the computation reads, its {@link ReduceAxis#OUT output-reduced} delta with respect to that
-	 * part, weighted by the gradient of the computation. A delta matches a provider only when both
-	 * present the same elements, so a delta with respect to the whole value would treat a view of part
-	 * of it as a constant.
-	 *
-	 * @param result   a computation that {@link #isReadBy(Producer) reads} the value
-	 * @param gradient the gradient of {@code result}
-	 * @return the operation that adds the gradient
-	 */
-	public Supplier<Runnable> pushGradientOf(CollectionProducer result, Producer<PackedCollection> gradient) {
-		OperationList op = new OperationList(getName() + " gradient");
-		for (PackedCollection view : viewsReadBy(result)) {
-			op.add(push(DefaultGradientPropagation.gradientOf(result, p(view), gradient),
-					view.getShape(), view.getOffset() - value.getOffset()));
-		}
-
-		return op;
-	}
-
-	/**
-	 * Returns the distinct contiguous parts of the value that a computation reads. They are found by
-	 * walking its process tree with {@link MemoryRegionList#providers(Process)}, the same tree it is
-	 * differentiated through. Parts may overlap: each is a separate argument of the computation, and
-	 * the gradient of an element is the sum of its gradients in all of them.
-	 *
-	 * @param result the computation
-	 * @return views of the value, empty if {@code result} does not read it
-	 * @throws UnsupportedOperationException if part of the tree does not expose the memory it reads, so
-	 *         a gradient could be missed, or a view of the value has a memory ordering
-	 */
-	private List<PackedCollection> viewsReadBy(Producer<PackedCollection> result) {
+	public boolean isReadBy(Producer<PackedCollection> result) {
 		MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(result));
 		if (!regions.isComplete()) {
 			throw new UnsupportedOperationException("The gradient of " + getName()
@@ -119,19 +84,18 @@ public class CapturedGradientCell extends GradientAccumulationCell {
 					+ " that does not expose the memory it reads");
 		}
 
-		List<PackedCollection> views = new ArrayList<>();
+		boolean read = false;
 		for (MemoryData region : regions.getRegions()) {
 			if (!region.overlaps(value)) continue;
-			if (!region.isRegularLayout()) {
+			if (!region.hasSameElements(value)) {
 				throw new UnsupportedOperationException("The gradient of " + getName()
-						+ " cannot be computed through a view with a memory ordering");
+						+ " cannot be computed, because a layer reads a separate view of its memory"
+						+ " instead of selecting elements of the captured value");
 			}
 
-			if (views.stream().noneMatch(region::hasSameElements)) {
-				views.add(value.range(shape(region.getMemLength()), region.getOffset() - value.getOffset()));
-			}
+			read = true;
 		}
 
-		return views;
+		return read;
 	}
 }

@@ -25,6 +25,7 @@ import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
@@ -333,8 +334,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * to read wherever they need it, as every block of a diffusion model reads the timestep embedding:
 	 *
 	 * <pre>{@code
-	 * PackedCollection time = model.captureInput(timeEmbedding);
-	 * model.add(layer("scale", shape, shape, in -> c(in).multiply(cp(time))));
+	 * CollectionProducer time = model.captureInput(timeEmbedding);
+	 * model.add(layer("scale", shape, shape, in -> c(in).multiply(time)));
 	 * }</pre>
 	 *
 	 * <p>The model writes the memory before the main chain runs, by an assignment of the block's
@@ -344,24 +345,24 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * to memory, with {@link Block#andThen(org.almostrealism.graph.Receptor)}, receives no gradient
 	 * from the layers reading it, since nothing connects them to the block.</p>
 	 *
-	 * <p>Layers read the memory as a whole or any contiguous part of it, in any shape. A layer whose
-	 * computation hides the memory it reads is refused when the model is compiled for training, since
-	 * it could read this memory without its gradient being noticed. Other auxiliary inputs must not
-	 * read it, since they may run before the block. The memory belongs to the model and
-	 * is released by {@link #destroy()}.</p>
+	 * <p>Layers compute with the returned producer, and select any elements of it they need within that
+	 * computation. A layer that reads the memory through a separate view, or whose computation hides the
+	 * memory it reads, is refused when the model is compiled for training, since its gradient would be
+	 * incomplete. Other auxiliary inputs must not read the value, since they may run before the block.
+	 * The memory belongs to the model and is released by {@link #destroy()}.</p>
 	 *
 	 * @param b the auxiliary input block, complete, with no receptor for its output
-	 * @return the memory the block's output is captured in
+	 * @return a producer of the block's output, as captured in the current forward pass
 	 */
-	public PackedCollection captureInput(Block b) {
+	public CollectionProducer captureInput(Block b) {
 		addInput(b);
 
 		CapturedGradientCell capture =
 				new CapturedGradientCell("captured input " + inputs.size(), b.getOutputShape());
 		captures.add(capture);
 		capture.setReceptor(b.getBackward());
-		PackedCollection value = capture.getValue();
-		Receptor<PackedCollection> write = output -> into(capture.getName(), output, p(value), false);
+		CollectionProducer value = capture.getValue();
+		Receptor<PackedCollection> write = output -> into(capture.getName(), output, value, false);
 		b.andThen(write);
 		return value;
 	}
