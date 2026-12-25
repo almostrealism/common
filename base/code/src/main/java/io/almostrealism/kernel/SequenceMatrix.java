@@ -114,11 +114,17 @@ public class SequenceMatrix<T> extends ExpressionMatrix<T> {
 	 * {@inheritDoc}
 	 *
 	 * <p>For integer-typed sequences, returns the maximum value plus one (i.e., the range
-	 * size). Falls back to the default {@code -1} for floating-point sequences.</p>
+	 * size). Falls back to the default {@code -1}, meaning the count is unknown, for
+	 * floating-point sequences and for a range larger than an {@code int} can count, such as
+	 * the flattened index of a collection with more than {@link Integer#MAX_VALUE} elements.</p>
 	 */
 	@Override
 	public int getValueCount() {
-		if (seq.getType() != Double.class) return Math.toIntExact(seq.max() + 1);
+		if (seq.getType() != Double.class) {
+			long max = seq.max();
+			if (max < Integer.MAX_VALUE) return Math.toIntExact(max + 1);
+		}
+
 		return super.getValueCount();
 	}
 
