@@ -607,6 +607,19 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
+	 * Computes the element-wise rounding of a collection producer to the nearest integer, with
+	 * halves rounded up: {@code floor(x + 0.5)}. It is a composition of {@link #floor} and an
+	 * addition, so it compiles and differentiates as the written formula does.
+	 *
+	 * @param value the producer supplying the values to round
+	 * @return a {@link CollectionProducer} computing the nearest integer to each element
+	 */
+	// TODO(review): add a direct test (e.g. beside floor in MinMaxTests) covering halves and negatives
+	default CollectionProducer round(Producer<PackedCollection> value) {
+		return floor(add(value, c(0.5)));
+	}
+
+	/**
 	 * Computes the element-wise minimum of two collection producers. Operand shapes are
 	 * aligned, so a smaller operand (a scalar bound, for example) is broadcast across a
 	 * larger one and the result keeps the larger shape.

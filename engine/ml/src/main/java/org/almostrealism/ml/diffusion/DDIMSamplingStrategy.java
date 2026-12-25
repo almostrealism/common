@@ -124,7 +124,7 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 	 * @return a producer of the indices, in the shape of {@code t}
 	 */
 	private CollectionProducer timestepIndex(CollectionProducer t) {
-		return floor(t.multiply(c((double) scheduler.getNumSteps())).add(c(0.5)));
+		return round(t.multiply(c((double) scheduler.getNumSteps())));
 	}
 
 	/** DDIM injects noise only when it is stochastic (eta greater than zero). */
