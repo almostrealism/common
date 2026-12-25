@@ -327,15 +327,32 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * @return the resolution whose program the mixdown should be built from
 	 */
 	public MixdownRoutingResolution resolveRouting(List<Integer> channels, int bufferSize) {
+		MixdownRoutingResolution resolution =
+				resolveRouting(scene.getMixdownRouting().getSource(), channels, bufferSize);
+		scene.getMixdownRouting().record(resolution);
+		return resolution;
+	}
+
+	/**
+	 * Resolves the given {@link MixdownRouting} for rendering {@code channels} through this
+	 * scene's mixdown, exactly as {@link #resolveRouting(List, int)} resolves the scene's own
+	 * routing, but without recording the outcome or changing the scene. This lets a caller
+	 * check a routing before deciding to give it to the scene. Never throws.
+	 *
+	 * @param routing    the routing to resolve; {@code null} means the bundled default
+	 * @param channels   the channel selection
+	 * @param bufferSize frames per buffer (sizes the dry-run on a cache miss)
+	 * @return the resolution, which names the failed check when the routing cannot be used
+	 */
+	public MixdownRoutingResolution resolveRouting(MixdownRouting routing, List<Integer> channels,
+												   int bufferSize) {
 		MixdownManagerPdslAdapter.Config config = pdslConfig(channels, bufferSize);
-		MixdownRoutingResolution resolution = MixdownRoutingResolver.resolve(
-				scene.getMixdownRouting().getSource(), mixdownLayerName(),
+		return MixdownRoutingResolver.resolve(
+				routing, mixdownLayerName(),
 				new TraversalPolicy(perSideRows(channels.size()), bufferSize), config, channels,
 				layer -> new MixdownManagerPdslAdapter(scene.getMixdownManager(),
 						MixdownManager.enableEfx ? scene.getEfxManager() : null,
 						config, ChannelInfo.StereoChannel.LEFT).buildArgsMap());
-		scene.getMixdownRouting().record(resolution);
-		return resolution;
 	}
 
 	/**

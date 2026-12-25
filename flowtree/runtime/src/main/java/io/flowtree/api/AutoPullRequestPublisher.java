@@ -16,6 +16,7 @@
 
 package io.flowtree.api;
 
+import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.BranchCommit;
 import io.flowtree.github.BranchHistory;
 import io.flowtree.github.CompanionDescription;
@@ -160,7 +161,7 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
             String org = (prCtx.githubOrg != null && !prCtx.githubOrg.isEmpty())
                     ? prCtx.githubOrg : GitHubProxyHandler.extractOrgFromRepoUrl(prCtx.repoUrl);
             primaryToken = github.resolveGithubToken(org);
-            primaryOwnerRepo = GitHubProxyHandler.extractOwnerRepo(prCtx.repoUrl);
+            primaryOwnerRepo = new RepositoryUrl(prCtx.repoUrl).getGitHubSlug();
         } else if (event.getPullRequestUrl() != null) {
             // No context, but the completion detected an existing primary PR:
             // recover its owner/repo and token from the URL so the primary PR
@@ -263,7 +264,7 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
                     + "'; cannot open a companion PR for " + push.repoUrl());
             return null;
         }
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(push.repoUrl());
+        String ownerRepo = new RepositoryUrl(push.repoUrl()).getGitHubSlug();
         if (ownerRepo == null) {
             warn("Cannot open a companion PR: unable to extract owner/repo from " + push.repoUrl());
             return null;
