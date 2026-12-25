@@ -25,10 +25,14 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 
 /**
@@ -37,7 +41,7 @@ import java.util.Random;
  * a direct double-precision evaluation of {@code softmax(softcap(Q Kᵀ / sqrt(d)) + mask) V} or an
  * overload that existed before the logit mask did.
  */
-public class MaskedAttentionTest extends TestSuiteBase implements AttentionFeatures {
+public class MaskedAttentionTest extends TestSuiteBase implements AttentionFeatures, ModelTestFeatures {
 	/** Batch entries. */
 	private static final int BATCH = 2;
 	/** Attention heads. */
@@ -147,6 +151,47 @@ public class MaskedAttentionTest extends TestSuiteBase implements AttentionFeatu
 		}
 	}
 
+	/**
+	 * The backward pass of causal, soft-capped, normalized self-attention over a batch gives each entry
+	 * the input gradient it has alone, and every weight the sum of the gradients the entries give it.
+	 */
+	@Test(timeout = 300000)
+	public void batchedSelfAttentionGradientsMatchEachEntryAlone() {
+		Random random = new Random(19);
+		int dim = HEADS * 4;
+		PackedCollection[] weights = {
+				randn(shape(3 * dim, dim), 0.0, 0.5, random).evaluate(),
+				randn(shape(dim, dim), 0.0, 0.5, random).evaluate(),
+				randn(shape(dim / HEADS), 1.0, 0.1, random).evaluate(),
+				randn(shape(dim / HEADS), 0.0, 0.1, random).evaluate()
+		};
+		PackedCollection input = randn(shape(BATCH, KEYS, dim), 0.0, 1.0, random).evaluate();
+		PackedCollection gradient = randn(shape(BATCH, KEYS, dim), 0.0, 1.0, random).evaluate();
+
+		List<double[]> batched = selfAttentionGradients(BATCH, dim, weights, input, gradient);
+		int size = KEYS * dim;
+		List<List<double[]>> alone = new ArrayList<>();
+		for (int b = 0; b < BATCH; b++) {
+			alone.add(selfAttentionGradients(1, dim, weights,
+					input.range(shape(1, KEYS, dim), b * size),
+					gradient.range(shape(1, KEYS, dim), b * size)));
+			assertClose("input gradient of entry " + b, alone.get(b).get(0),
+					Arrays.copyOfRange(batched.get(0), b * size, (b + 1) * size), TOLERANCE);
+		}
+
+		Assert.assertTrue("no weight gradient was recorded", batched.size() > 2);
+		for (int w = 1; w < batched.size(); w++) {
+			double[] expected = new double[batched.get(w).length];
+			double largest = 0.0;
+			for (int i = 0; i < expected.length; i++) {
+				for (int b = 0; b < BATCH; b++) expected[i] += alone.get(b).get(w)[i];
+				largest = Math.max(largest, Math.abs(expected[i]));
+			}
+			Assert.assertTrue("weight gradient " + w + " is trivially zero", largest > 1e-3);
+			assertClose("weight gradient " + w, expected, batched.get(w), TOLERANCE * Math.max(1.0, largest));
+		}
+	}
+
 	/** Cross-attention over a batch gives each entry the output it has with its own context alone. */
 	@Test(timeout = 240000)
 	public void batchedCrossAttentionMatchesEachEntryAlone() {
@@ -191,6 +236,34 @@ public class MaskedAttentionTest extends TestSuiteBase implements AttentionFeatu
 		return forward(sequenceAttention(batch, KEYS, dim, HEADS, qkv, out, norm, bias, norm, bias,
 				invFreq, ProjectionFactory.dense(), NormalizationType.LAYER,
 				cp(valid), cp(valid), 0.0, false), input);
+	}
+
+	/**
+	 * Runs causal, soft-capped, normalized self-attention forward and backward.
+	 *
+	 * @param batch    the batch entries
+	 * @param dim      the model dimension
+	 * @param weights  the fused projection, the output projection, and the scale and bias of the
+	 *                 query and key normalization
+	 * @param input    the sequence
+	 * @param gradient the gradient of the output
+	 * @return the gradient of the input, followed by that of each weight
+	 */
+	private List<double[]> selfAttentionGradients(int batch, int dim, PackedCollection[] weights,
+												  PackedCollection input, PackedCollection gradient) {
+		PackedCollection invFreq = new PackedCollection(shape(2)).fill(0.5);
+		List<PackedCollection> recorded = new ArrayList<>();
+		Model model = new Model(shape(batch, KEYS, dim), gradientRecorder(recorded));
+		model.add(sequenceAttention(batch, KEYS, dim, HEADS, weights[0], weights[1],
+				weights[2], weights[3], weights[2], weights[3], invFreq, ProjectionFactory.dense(),
+				NormalizationType.LAYER, null, null, 2.0, true));
+		CompiledModel compiled = model.compile(true, true);
+		compiled.forward(input);
+
+		List<double[]> gradients = new ArrayList<>();
+		gradients.add(compiled.backward(gradient).doubleStream().toArray());
+		recorded.forEach(g -> gradients.add(g.doubleStream().toArray()));
+		return gradients;
 	}
 
 	/**

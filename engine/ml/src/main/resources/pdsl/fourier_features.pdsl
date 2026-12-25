@@ -14,10 +14,10 @@
  * here; the matrix flows through the `dense` stage, which registers it as a trainable weight.
  *
  * The deterministic DiffusionTransformerFeatures.expoFourierFeatures does NOT load this asset. Its
- * geometric frequency ladder must stay fixed, so it keeps the weightless Java producer form and
- * never registers the ladder as a trainable weight. The producer-level overloads that compose into
- * a larger producer graph (NumberConditioner) likewise stay in Java, exactly as siluMlp keeps a
- * producer form alongside silu_mlp.pdsl.
+ * geometric frequency ladder must stay fixed, so it is the weightless sinusoidal table
+ * LayerFeatures.sinusoidalPositions builds and never registers the ladder as a trainable weight. The
+ * producer-level forms that compose into a larger producer graph (NumberConditioner) likewise stay
+ * in Java, exactly as siluMlp keeps a producer form alongside silu_mlp.pdsl.
  *
  * Data flow of one forward pass over a conditioning vector [batch, in]:
  *

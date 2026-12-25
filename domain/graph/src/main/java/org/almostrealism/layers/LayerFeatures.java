@@ -1040,11 +1040,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			}
 
 			int repetitions = inputShape.getTotalSize() / addendShape.getTotalSize();
-			CollectionProducer repeated = repetitions == 1 ? c(addend).reshape(inputShape) :
-					c(addend).reshape(shape(addendShape.getTotalSize())).traverse(0)
-							.repeat(repetitions).reshape(inputShape);
-			return layer("addBroadcast", inputShape, inputShape,
-					input -> c(input).reshape(inputShape).add(repeated), requirements);
+			return layer("addBroadcast", inputShape, inputShape, input -> c(input).reshape(inputShape)
+					.add(c(addend).reshape(shape(addendShape.getTotalSize())).traverse(0)
+							.repeat(repetitions).reshape(inputShape)), requirements);
 		};
 	}
 
@@ -1082,7 +1080,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param cosineFirst    whether the cosines come before the sines
 	 * @param frequencyShift the shift of the denominator of the frequency spacing
 	 * @param scale          the factor applied to the arguments of the sinusoids
-	 * @param maxPeriod      the longest period of the sinusoids
+	 * @param maxPeriod      the ratio of the first frequency to the one {@code h - frequencyShift}
+	 *                       places after it; below one, the frequencies rise instead of falling
 	 * @return the producer of the {@code [n, channels]} table
 	 * @throws IllegalArgumentException if {@code channels} is smaller than two, or the shift leaves
 	 *                                  no frequency spacing

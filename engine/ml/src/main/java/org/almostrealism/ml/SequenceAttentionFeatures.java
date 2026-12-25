@@ -804,9 +804,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * into blocks as long as the larger side of the window, and every block is attended as a batch
 	 * entry over the run of keys that covers the windows of its queries, with {@code sdpa_scores_masked}
 	 * and {@code sdpa_context}. Each query is then scored against at most three times the larger side
-	 * of its window. A window that reaches the whole sequence on either side would score each query
-	 * against more keys than full attention does, so it is built as full attention under
-	 * {@link #bandedLogitMask}, or under no mask when it reaches the whole sequence on both sides. A
+	 * of its window. When that is no fewer scores than the {@code seqLen * seqLen} of full attention,
+	 * as it is for every window that reaches the whole sequence on either side, the window is built as
+	 * full attention under {@link #bandedLogitMask}, or under no mask when it removes no key. A
 	 * window of every earlier position and none later is therefore built exactly as
 	 * {@link #scaledDotProductAttention(int, int, int, int, int, PackedCollection, PackedCollection,
 	 * Receptor, double, Producer, boolean) causal attention} is.</p>
@@ -819,8 +819,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param seqLen    sequence length for queries, keys and values
 	 * @param heads     number of attention heads
 	 * @param dimHead   dimension per head
-	 * @param before    number of positions ahead of its own that a query attends to
-	 * @param after     number of positions following its own that a query attends to
+	 * @param before    number of positions before its own that a query attends to
+	 * @param after     number of positions after its own that a query attends to
 	 * @param k         computed keys, shape {@code (batch, heads, seqLen, dimHead)}
 	 * @param v         computed values, shape {@code (batch, heads, seqLen, dimHead)}
 	 * @param keyMask   per-key validity, shape {@code (batch, seqLen)}, or {@code null} for no masking;
@@ -847,8 +847,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param seqLen    sequence length for queries, keys and values
 	 * @param heads     number of attention heads
 	 * @param dimHead   dimension per head
-	 * @param before    number of positions ahead of its own that a query attends to
-	 * @param after     number of positions following its own that a query attends to
+	 * @param before    number of positions before its own that a query attends to
+	 * @param after     number of positions after its own that a query attends to
 	 * @param k         block producing the keys, output shape {@code (batch, heads, seqLen, dimHead)}
 	 * @param v         block producing the values, output shape {@code (batch, heads, seqLen, dimHead)}
 	 * @param keyMask   per-key validity, shape {@code (batch, seqLen)}, or {@code null}
@@ -867,9 +867,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * Builds banded attention over keys and values of either kind of operand, which both public
 	 * overloads of {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Producer,
 	 * Producer, Producer) windowedScaledDotProductAttention} are. Each side of the window is reduced to
-	 * the longest reach the sequence allows. A window that then reaches the whole sequence on either
-	 * side is full attention under its {@link #bandedLogitMask band}, or under no mask when both sides
-	 * reach it, built by {@code scaledDotProductAttentionOver}. Any other window is the
+	 * the longest reach the sequence allows. A window whose blocks would hold at least as many scores
+	 * as full attention is full attention under its {@link #bandedLogitMask band}, or under no mask when
+	 * it removes no key, built by {@code scaledDotProductAttentionOver}. Any other window is the
 	 * {@code sdpa_windowed} layer of {@link #SDPA_ASSET} over the runs of keys and values that its
 	 * blocks of queries read, with the per-key mask cut into the same runs and the band of each
 	 * block's queries bound as its window mask.
@@ -878,8 +878,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param seqLen    sequence length for queries, keys and values
 	 * @param heads     number of attention heads
 	 * @param dimHead   dimension per head
-	 * @param before    number of positions ahead of its own that a query attends to
-	 * @param after     number of positions following its own that a query attends to
+	 * @param before    number of positions before its own that a query attends to
+	 * @param after     number of positions after its own that a query attends to
 	 * @param k         the keys, shape {@code (batch, heads, seqLen, dimHead)}
 	 * @param v         the values, shape {@code (batch, heads, seqLen, dimHead)}
 	 * @param keyMask   per-key validity, shape {@code (batch, seqLen)}, or {@code null}
@@ -896,17 +896,17 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		int lead = Math.min(before, seqLen - 1);
 		int trail = Math.min(after, seqLen - 1);
 		int blockLength = attentionBlockLength(lead, trail);
-		if (lead == seqLen - 1 || trail == seqLen - 1) {
-			Producer<PackedCollection> band = lead == trail ? null :
+		int blocks = attentionBlockCount(seqLen, blockLength);
+		int contextLength = lead + blockLength + trail;
+
+		if ((long) blocks * blockLength * contextLength >= (long) seqLen * seqLen) {
+			Producer<PackedCollection> band = Math.min(lead, trail) == seqLen - 1 ? null :
 					bandedLogitMask(shape(batchSize, heads, seqLen, seqLen), -lead, trail);
 			return scaledDotProductAttentionOver(batchSize, seqLen, seqLen, heads, dimHead,
 					k, v, null, 0.0, keyMask, band);
 		}
 
 		UnaryOperator<T> cut = runs.apply(lead, trail);
-		int blocks = attentionBlockCount(seqLen, blockLength);
-		int contextLength = lead + blockLength + trail;
-
 		Map<String, Object> args = new HashMap<>();
 		args.put("k", cut.apply(k));
 		args.put("v", cut.apply(v));
@@ -933,15 +933,15 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * The number of consecutive queries that banded attention scores together: the larger side of the
 	 * window, and at least one.
 	 *
-	 * @param before number of positions ahead of its own that a query attends to
-	 * @param after  number of positions following its own that a query attends to
+	 * @param before number of positions before its own that a query attends to
+	 * @param after  number of positions after its own that a query attends to
 	 * @return the length of each block of queries
 	 * @throws IllegalArgumentException if either side of the window is negative
 	 */
 	private static int attentionBlockLength(int before, int after) {
 		if (before < 0 || after < 0) {
 			throw new IllegalArgumentException("An attention window cannot reach " + before
-					+ " positions back and " + after + " ahead");
+					+ " positions before its own and " + after + " after it");
 		}
 
 		return Math.max(1, Math.max(before, after));
@@ -963,8 +963,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * block of queries, the positions covered by the windows of all of its queries.
 	 *
 	 * @param seqLen   the sequence length
-	 * @param before   number of positions ahead of its own that a query attends to
-	 * @param after    number of positions following its own that a query attends to
+	 * @param before   number of positions before its own that a query attends to
+	 * @param after    number of positions after its own that a query attends to
 	 * @param sequence the keys or values, shape {@code (batch, heads, seqLen, dimHead)}
 	 * @return a producer of the runs, one batch entry for each block
 	 * @throws IllegalArgumentException if either side of the window is negative
@@ -981,8 +981,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * that the blocks of banded attention read, as the producer-valued overload does.
 	 *
 	 * @param seqLen   the sequence length
-	 * @param before   number of positions ahead of its own that a query attends to
-	 * @param after    number of positions following its own that a query attends to
+	 * @param before   number of positions before its own that a query attends to
+	 * @param after    number of positions after its own that a query attends to
 	 * @param sequence block producing the keys or values, output shape
 	 *                 {@code (batch, heads, seqLen, dimHead)}
 	 * @return a block computing the runs from the input of {@code sequence}

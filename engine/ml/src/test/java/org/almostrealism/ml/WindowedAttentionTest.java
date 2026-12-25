@@ -50,37 +50,46 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 	/** A symmetric window over a sequence that does not divide into whole blocks. */
 	@Test(timeout = 120000)
 	public void symmetricWindow() {
-		assertMatchesDenseMask(11, 3, 3, false);
+		assertMatchesDenseMask(11, 3, 3, false, true);
 	}
 
 	/** A window that reaches further back than ahead. */
 	@Test(timeout = 120000)
 	public void asymmetricWindow() {
-		assertMatchesDenseMask(10, 4, 1, false);
+		assertMatchesDenseMask(13, 4, 1, false, true);
 	}
 
 	/** A causal window, which reaches back only. */
 	@Test(timeout = 120000)
 	public void causalWindow() {
-		assertMatchesDenseMask(9, 2, 0, false);
+		assertMatchesDenseMask(9, 2, 0, false, true);
 	}
 
 	/** A window that reaches ahead only, and further than the sequence is long. */
 	@Test(timeout = 120000)
 	public void windowPastTheEnd() {
-		assertMatchesDenseMask(6, 0, 50, false);
+		assertMatchesDenseMask(6, 0, 50, false, false);
 	}
 
 	/** A window of each position alone. */
 	@Test(timeout = 120000)
 	public void ownPositionOnly() {
-		assertMatchesDenseMask(5, 0, 0, false);
+		assertMatchesDenseMask(5, 0, 0, false, true);
 	}
 
 	/** A window that reaches every key from every query. */
 	@Test(timeout = 120000)
 	public void unboundedWindow() {
-		assertMatchesDenseMask(5, 9, 9, false);
+		assertMatchesDenseMask(5, 9, 9, false, false);
+	}
+
+	/**
+	 * A window that stops short of the sequence on both sides, but whose blocks would hold more scores
+	 * than full attention does, is full attention under its band.
+	 */
+	@Test(timeout = 120000)
+	public void windowWiderThanItsBlocksSaveIsFullAttention() {
+		assertMatchesDenseMask(8, 6, 6, false, false);
 	}
 
 	/**
@@ -108,7 +117,7 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 	/** Keys masked in one batch entry only are removed from the windows of that entry only. */
 	@Test(timeout = 120000)
 	public void windowWithKeyMask() {
-		assertMatchesDenseMask(9, 2, 2, true);
+		assertMatchesDenseMask(9, 2, 2, true, true);
 	}
 
 	/** A window that reaches a negative number of positions is rejected. */
@@ -244,11 +253,12 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 	 * Compares banded attention with full attention under the equivalent dense mask.
 	 *
 	 * @param length    the sequence length
-	 * @param before    the positions ahead of its own that a query attends to
-	 * @param after     the positions following its own that a query attends to
+	 * @param before    the positions before its own that a query attends to
+	 * @param after     the positions after its own that a query attends to
 	 * @param keyMasked whether to mask two keys of the second batch entry
+	 * @param blocked   whether the sequence should be cut into blocks, rather than attended in full
 	 */
-	private void assertMatchesDenseMask(int length, int before, int after, boolean keyMasked) {
+	private void assertMatchesDenseMask(int length, int before, int after, boolean keyMasked, boolean blocked) {
 		Random random = new Random(13);
 		TraversalPolicy shape = shape(BATCH, HEADS, length, DIM_HEAD);
 		PackedCollection q = randn(shape, 0.0, 1.0, random).evaluate();
@@ -262,17 +272,32 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 
 		double[] full = forward(scaledDotProductAttention(BATCH, length, length, HEADS, DIM_HEAD,
 				cp(k), cp(v), null, 0.0, cp(valid), cp(denseMask(length, before, after))), q);
-		double[] windowed = forward(windowedScaledDotProductAttention(BATCH, length, HEADS, DIM_HEAD,
-				before, after, cp(k), cp(v), keyMasked ? cp(valid) : null), q);
-		Assert.assertArrayEquals(full, windowed, 1e-5);
+		Block attention = windowedScaledDotProductAttention(BATCH, length, HEADS, DIM_HEAD,
+				before, after, cp(k), cp(v), keyMasked ? cp(valid) : null);
+		Assert.assertEquals("cut into blocks", blocked, containsWindows(attention));
+		Assert.assertArrayEquals(full, forward(attention, q), 1e-5);
+	}
+
+	/**
+	 * Whether a block, or any block inside it, is the layer that cuts a sequence into windows.
+	 *
+	 * @param block the block
+	 * @return true if the sequence is attended in blocks
+	 */
+	private boolean containsWindows(Block block) {
+		if (block instanceof SequentialBlock) {
+			return ((SequentialBlock) block).getBlocks().stream().anyMatch(this::containsWindows);
+		}
+
+		return block.describe().startsWith("sequenceWindows ");
 	}
 
 	/**
 	 * The {@code [length, length]} additive mask that removes every key outside the window.
 	 *
 	 * @param length the sequence length
-	 * @param before the positions ahead of its own that a query attends to
-	 * @param after  the positions following its own that a query attends to
+	 * @param before the positions before its own that a query attends to
+	 * @param after  the positions after its own that a query attends to
 	 * @return the mask
 	 */
 	private PackedCollection denseMask(int length, int before, int after) {

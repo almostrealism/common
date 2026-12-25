@@ -98,6 +98,28 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		assertRejected(positive, new PackedCollection[] { negative[0], null }, "global conditioning");
 	}
 
+	/** Conditioning whose first axis is not the batch of the latent is rejected, even if both agree. */
+	@Test(timeout = 120000)
+	public void conditioningOfAnotherBatchSizeIsRejected() {
+		assertRejected(conditioning(2, 3), conditioning(2, 5), "cross-attention conditioning");
+	}
+
+	/** A model that accepts both predictions in one batch but returns only one of them is rejected. */
+	@Test(timeout = 120000)
+	public void outputWithoutBothPredictionsIsRejected() {
+		PerEntryModel incomplete = new PerEntryModel(2) {
+			@Override
+			public PackedCollection forward(PackedCollection x, PackedCollection t,
+											PackedCollection crossAttnCond, PackedCollection globalCond) {
+				return new PackedCollection(shape(1, CHANNELS, LENGTH));
+			}
+		};
+
+		IllegalArgumentException rejection = Assert.assertThrows(IllegalArgumentException.class,
+				() -> sample(incomplete, 1, conditioning(1, 3), conditioning(1, 5)));
+		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("two batches"));
+	}
+
 	/**
 	 * A {@link DiffusionTransformer} built for a batch of two makes both predictions of a latent
 	 * with a batch of one in one call, with the result of the same weights built for a batch of
@@ -106,11 +128,7 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 300000)
 	public void transformerPredictsBothBranchesInOneBatch() {
-		DiffusionTransformerConfig config = new DiffusionTransformerConfig(
-				CHANNELS, 16, 2, 2, 1, TOKEN_DIM, GLOBAL_DIM, "rf_denoiser", LENGTH, TOKENS)
-				.withConditioningMode(ConditioningMode.ADALN)
-				.withMemoryTokens(2)
-				.withTimestepEncoding(TimestepEncoding.EXPO);
+		DiffusionTransformerConfig config = config();
 		Map<String, PackedCollection> weights = new DiffusionTransformerWeightFixture().weights(config);
 		int batchSize = DiffusionTransformer.batchSize;
 
@@ -133,6 +151,44 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		double difference = IntStream.range(0, unguided.length)
 				.mapToDouble(i -> Math.abs(latents[1][i] - unguided[i])).max().orElseThrow();
 		Assert.assertTrue("guidance changed nothing", difference > 100 * TOLERANCE);
+	}
+
+	/**
+	 * A {@link DiffusionTransformer} built for a batch of two and given no global conditioning
+	 * predicts what it predicts from zero conditioning for both entries.
+	 */
+	@Test(timeout = 300000)
+	public void absentGlobalConditioningIsZeroForEveryEntry() {
+		int batch = 2;
+		DiffusionTransformerConfig config = config();
+		Map<String, PackedCollection> weights = new DiffusionTransformerWeightFixture().weights(config);
+		PackedCollection latent = new PackedCollection(shape(batch, CHANNELS, LENGTH)).randnFill(new Random(7));
+		PackedCollection timestep = new PackedCollection(shape(batch, 1)).fill(0.5);
+		PackedCollection crossAttn = conditioning(batch, 3)[0];
+		int batchSize = DiffusionTransformer.batchSize;
+
+		try {
+			DiffusionTransformer.batchSize = batch;
+			DiffusionTransformer model = new DiffusionTransformer(config, new StateDictionary(weights));
+			double[] expected = model.forward(latent, timestep, crossAttn,
+					new PackedCollection(shape(batch, GLOBAL_DIM))).toArray();
+			double[] actual = model.forward(latent, timestep, crossAttn, null).toArray();
+			Assert.assertEquals(latent.getMemLength(), actual.length);
+			Assert.assertTrue("the prediction is trivially zero",
+					IntStream.range(0, expected.length).anyMatch(i -> Math.abs(expected[i]) > 1e-3));
+			Assert.assertArrayEquals(expected, actual, TOLERANCE);
+		} finally {
+			DiffusionTransformer.batchSize = batchSize;
+		}
+	}
+
+	/** The configuration of a small transformer that takes both kinds of conditioning. */
+	private DiffusionTransformerConfig config() {
+		return new DiffusionTransformerConfig(
+				CHANNELS, 16, 2, 2, 1, TOKEN_DIM, GLOBAL_DIM, "rf_denoiser", LENGTH, TOKENS)
+				.withConditioningMode(ConditioningMode.ADALN)
+				.withMemoryTokens(2)
+				.withTimestepEncoding(TimestepEncoding.EXPO);
 	}
 
 	/**

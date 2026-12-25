@@ -819,11 +819,12 @@ of it, such as one `[queries, keys]` mask for the whole batch. All of these take
 of any size, as `sequenceAttention` and `sequenceCrossAttention` do.
 
 `windowedScaledDotProductAttention(batch, seqLen, heads, dimHead, before, after, k, v, keyMask)`
-lets each query read only the keys from `before` positions ahead of its own to `after` positions
-behind it. The result is that of full attention with the equivalent logit mask, but the scores are
+lets each query read only the keys from `before` positions before its own to `after` positions
+after it. The result is that of full attention with the equivalent logit mask, but the scores are
 formed in blocks, each against the run of keys its queries can reach. Memory therefore grows with
 the sequence length times the window rather than with the square of the length, which is what lets a
-decoder with local attention process long clips.
+decoder with local attention process long clips. A window too wide for the blocks to hold fewer
+scores than full attention is built as full attention under the equivalent mask.
 
 ### Conditioning Approach: Prepended Conditioning vs AdaLayerNorm
 

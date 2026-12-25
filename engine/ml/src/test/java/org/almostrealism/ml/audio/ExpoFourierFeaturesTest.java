@@ -24,6 +24,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -85,6 +86,34 @@ public class ExpoFourierFeaturesTest extends TestSuiteBase implements DiffusionT
 				assertEquals(Math.cos(arg), out.valueAt(b, k), phaseTolerance);
 				assertEquals(Math.sin(arg), out.valueAt(b, half + k), phaseTolerance);
 			}
+		}
+	}
+
+	/**
+	 * The deterministic features are the sinusoidal table of a diffusion model's timesteps with the
+	 * ladder's frequencies. Both requests are one computation, so the values agree to the last bit.
+	 */
+	@Test(timeout = 60000)
+	public void featuresAreTheSinusoidalTimestepTable() {
+		double minFreq = 0.5;
+		double maxFreq = 100.0;
+		PackedCollection t = PackedCollection.of(0.0, 0.37, 0.9).reshape(shape(3, 1));
+
+		PackedCollection features = evaluate(expoFourierFeatures(16, cp(t), minFreq, maxFreq));
+		PackedCollection table = evaluate(sinusoidalPositions(cp(t), 16, true, 1.0,
+				2.0 * Math.PI * minFreq, minFreq / maxFreq));
+		Assert.assertArrayEquals(table.toArray(), features.toArray(), 0.0);
+	}
+
+	/** A ladder of a single frequency holds the lowest one. */
+	@Test(timeout = 60000)
+	public void singleFrequencyIsTheLowest() {
+		PackedCollection t = PackedCollection.of(0.3, 0.8).reshape(shape(2, 1));
+		PackedCollection features = evaluate(expoFourierFeatures(2, cp(t), 0.5, 100.0));
+		for (int n = 0; n < 2; n++) {
+			double phase = Math.PI * t.toDouble(n);
+			assertEquals(Math.cos(phase), features.valueAt(n, 0), 1e-5);
+			assertEquals(Math.sin(phase), features.valueAt(n, 1), 1e-5);
 		}
 	}
 

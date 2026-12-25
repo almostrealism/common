@@ -97,7 +97,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * {@code unet_upsample} and {@code unet_downsample} layers are the single definition of the
 	 * structure that {@link #upsample(int, int)} and {@link #downsample(int, int)} build: a
 	 * rearrangement of the feature map (nearest-neighbour 2x upsampling, or a pixel unshuffle that
-	 * folds each 2x2 block of pixels into the channels) followed by a convolution.
+	 * folds each 2x2 block of pixels into the channels) followed by a convolution. Its
+	 * {@code unet_upsample_to} layer is the upsampling that ends at a given height and width, built by
+	 * {@link #upsample(TraversalPolicy, int, int, PackedCollection, PackedCollection)}.
 	 */
 	String UNET_RESAMPLING_ASSET = "/pdsl/unet_resampling.pdsl";
 

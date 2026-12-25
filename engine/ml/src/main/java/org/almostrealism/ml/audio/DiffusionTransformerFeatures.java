@@ -221,9 +221,9 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * The geometric frequency ladder used by {@link #expoFourierFeatures}: {@code outFeatures / 2}
-	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
-	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly.
+	 * The geometric frequency ladder of {@link #expoFourierFeatures} as a matrix: {@code outFeatures / 2}
+	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, in the
+	 * {@code [outFeatures / 2, 1]} layout of the learned matrix {@link #fourierFeatures} takes.
 	 *
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     lowest frequency
@@ -245,8 +245,8 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 
 	/**
 	 * Deterministic Fourier features of a scalar: {@code [cos(2 pi t f), sin(2 pi t f)]} over the
-	 * geometric frequency ladder of {@link #expoFourierFrequencies}. This is
-	 * {@link #fourierFeatures} with a fixed rather than learned frequency matrix.
+	 * geometric frequency ladder of {@link #expoFourierFrequencies}. This is the block form of
+	 * {@link #expoFourierFeatures(int, Producer, double, double)}.
 	 *
 	 * @param batchSize   batch size
 	 * @param outFeatures number of output features (even)
@@ -255,13 +255,35 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * @return a block mapping {@code [batch, 1]} to {@code [batch, outFeatures]}
 	 */
 	default Block expoFourierFeatures(int batchSize, int outFeatures, double minFreq, double maxFreq) {
-		// The geometric frequency ladder is deterministic, so it stays a producer operand and is not
-		// registered as a trainable weight (unlike the learned fourierFeatures asset path).
-		CollectionProducer frequencies = expoFourierFrequencies(outFeatures, minFreq, maxFreq);
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
-				in -> fourierFeatures(batchSize, outFeatures, in, frequencies));
+				in -> expoFourierFeatures(outFeatures, in, minFreq, maxFreq));
+	}
+
+	/**
+	 * Deterministic Fourier features of each value of {@code input}, as a producer. They are the
+	 * {@link #sinusoidalPositions(Producer, int, boolean, double, double, double) sinusoidal table} of
+	 * the values, cosines first, whose frequencies rise from {@code minFreq} to {@code maxFreq}, so
+	 * every embedding of a scalar by a fixed geometric ladder is one computation. No weight is
+	 * involved: the ladder is fixed, unlike the matrix of the learned {@link #fourierFeatures}.
+	 *
+	 * @param outFeatures number of output features (even)
+	 * @param input       the {@code n} scalars
+	 * @param minFreq     lowest frequency
+	 * @param maxFreq     highest frequency
+	 * @return a producer of the {@code [n, outFeatures]} features
+	 */
+	default CollectionProducer expoFourierFeatures(int outFeatures, Producer<PackedCollection> input,
+												   double minFreq, double maxFreq) {
+		if (outFeatures % 2 != 0) {
+			throw new IllegalArgumentException("Output features must be even for Fourier features");
+		}
+
+		// A single frequency has no spacing, so the shift that ends the ladder at maxFreq does not apply
+		double shift = outFeatures == 2 ? 0.0 : 1.0;
+		return sinusoidalPositions(input, outFeatures, true, shift,
+				2.0 * Math.PI * minFreq, minFreq / maxFreq);
 	}
 
 	/**
