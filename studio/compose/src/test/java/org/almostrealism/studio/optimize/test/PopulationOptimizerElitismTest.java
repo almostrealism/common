@@ -986,4 +986,71 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 			PopulationOptimizer.enableBreeding = breeding;
 		}
 	}
+
+	/**
+	 * Without elites the target size still bounds a generation: a population larger than
+	 * its target breeds more children than fit, and only as many as the target are kept.
+	 */
+	@Test(timeout = 60_000)
+	public void targetSizeBoundsChildrenWithoutElites() {
+		int maxChildren = PopulationOptimizer.maxChildren;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.maxChildren = 110;
+			PopulationOptimizer.enableBreeding = true;
+
+			List<Genome<PackedCollection>> start = new ArrayList<>();
+			for (int i = 0; i < 10; i++) {
+				start.add(genome(0.9 - 0.05 * i, i, 0.0));
+			}
+
+			AtomicInteger unique = new AtomicInteger();
+			Supplier<GenomeBreeder<PackedCollection>> breeder = () ->
+					(GenomeBreeder<PackedCollection>) (g1, g2) ->
+							genome(0.5, unique.incrementAndGet(), 1.0);
+			Supplier<Supplier<Genome<PackedCollection>>> generator = () ->
+					() -> genome(0.0, -unique.incrementAndGet(), 2.0);
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					new PopulationOptimizer<>(new ScoredPopulation(new ArrayList<>(start)), ScoredHealth::new,
+							ScoredPopulation::new, breeder, generator);
+			optimizer.setEliteCount(0);
+			optimizer.setTargetPopulationSize(4);
+			optimizer.iterate();
+
+			Assert.assertEquals("children are bounded by the target size",
+					4, optimizer.getPopulation().size());
+		} finally {
+			PopulationOptimizer.maxChildren = maxChildren;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
+
+	/**
+	 * The target size is the shared {@link PopulationOptimizer#popSize} until one is set,
+	 * a size of zero restores that default, and a negative size is refused without
+	 * changing the target.
+	 */
+	@Test(timeout = 60_000)
+	public void targetSizeDefaultsToTheSharedSizeAndRejectsNegatives() {
+		PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+				optimizer(0, new ArrayList<>(List.of(genome(0.5, 0.1, 0.1))));
+		Assert.assertEquals(PopulationOptimizer.popSize, optimizer.getTargetPopulationSize());
+
+		optimizer.setTargetPopulationSize(PopulationOptimizer.popSize + 1);
+		Assert.assertEquals(PopulationOptimizer.popSize + 1, optimizer.getTargetPopulationSize());
+
+		try {
+			optimizer.setTargetPopulationSize(-1);
+			Assert.fail("A negative target size must be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals("a refused size changes nothing",
+					PopulationOptimizer.popSize + 1, optimizer.getTargetPopulationSize());
+		}
+
+		optimizer.setTargetPopulationSize(0);
+		Assert.assertEquals("zero restores the shared size",
+				PopulationOptimizer.popSize, optimizer.getTargetPopulationSize());
+	}
 }
