@@ -118,13 +118,12 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
-		Producer<PackedCollection> normal = add(point, v(getLocation()).minus());
-		if (getTransform(true) != null) {
-			Producer<PackedCollection> fnormal = normal;
-			normal = getTransform(true).transform(fnormal, TransformMatrix.TRANSFORM_AS_NORMAL);
-		}
+		TransformMatrix m = getTransform(true);
+		if (m == null) return add(point, v(getLocation()).minus());
 
-		return normal;
+		Producer<PackedCollection> local =
+				m.getInverse().transform(point, TransformMatrix.TRANSFORM_AS_LOCATION);
+		return m.transform(local, TransformMatrix.TRANSFORM_AS_NORMAL);
 	}
 
 	/**

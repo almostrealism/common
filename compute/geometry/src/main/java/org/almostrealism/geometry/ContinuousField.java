@@ -1,5 +1,6 @@
 package org.almostrealism.geometry;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Gradient;
 import org.almostrealism.collect.PackedCollection;
 
@@ -32,5 +33,11 @@ import org.almostrealism.collect.PackedCollection;
  * @see Gradient
  */
 public interface ContinuousField extends DiscreteField, Gradient<PackedCollection> {
-
+	/**
+	 * Returns the distance along the ray at which this field intersects it, as a single-element
+	 * collection; a negative value denotes no intersection.
+	 *
+	 * @return a producer for the intersection distance
+	 */
+	Producer<PackedCollection> getDistance();
 }

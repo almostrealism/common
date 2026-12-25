@@ -130,4 +130,33 @@ public class CSGTest extends TestSuiteBase {
 		CSG csg = new CSG(new Sphere(), new Sphere(), CSG.INTERSECTION);
 		csg.intersectAt(ray(0.0, 0.0, 3.0, 0.0, 0.0, -1.0));
 	}
+
+	/** A union nested in a union selects the nearest surface among all three operands. */
+	@Test(timeout = 30000)
+	public void nestedUnionIntersectsNearest() {
+		Sphere far = new Sphere(new Vector(0.0, 0.0, -5.0), 1.0);
+		Sphere mid = new Sphere(new Vector(0.0, 0.0, 0.0), 1.0);
+		Sphere near = new Sphere(new Vector(0.0, 0.0, 3.0), 1.0);
+
+		CSG inner = new CSG(far, mid, CSG.UNION);
+		CSG outer = new CSG(inner, near, CSG.UNION);
+
+		ContinuousField f = outer.intersectAt(ray(0.0, 0.0, 10.0, 0.0, 0.0, -1.0));
+		Vector hit = new Vector(f.get(0).get().evaluate(), 0);
+		assertEquals(4.0, hit.getZ(), TOLERANCE);
+		assertEquals(6.0, f.getDistance().get().evaluate().toDouble(0), 1e-5);
+
+		Vector n = new Vector(f.getNormalAt(f.get(0)).get().evaluate(), 0);
+		assertEquals(1.0, n.getZ(), 1e-5);
+	}
+
+	/** A ray that misses every operand of a nested union reports a negative distance. */
+	@Test(timeout = 30000)
+	public void nestedUnionMissHasNegativeDistance() {
+		CSG inner = new CSG(new Sphere(), new Sphere(new Vector(0.0, 0.0, -5.0), 1.0), CSG.UNION);
+		CSG outer = new CSG(inner, new Sphere(new Vector(0.0, 0.0, 3.0), 1.0), CSG.UNION);
+
+		ContinuousField f = outer.intersectAt(ray(10.0, 10.0, 10.0, 0.0, 0.0, -1.0));
+		assertTrue(f.getDistance().get().evaluate().toDouble(0) < 0.0);
+	}
 }

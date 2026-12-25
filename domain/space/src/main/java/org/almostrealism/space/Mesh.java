@@ -446,6 +446,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return the array of vertices, or null
 	 */
   	public Vertex[] getVectors(boolean b) {
+		if (b && vertexData != null) {
+			Vertex[] v = new Vertex[vertexData.getVertexCount()];
+			for (int i = 0; i < v.length; i++) v[i] = new Vertex(vertexData.getPosition(i));
+			return v;
+		}
+
 		if (this.points == null) return null;
 
 		if (b)
@@ -463,7 +469,17 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	/** {@inheritDoc} */
 	@Override
 	public int countNodes() {
-		return points.size();
+		return vertexData == null ? points.size() : vertexData.getVertexCount();
+	}
+
+	/**
+	 * Returns the number of triangles in this mesh, whether stored internally or provided
+	 * by a {@link VertexData}.
+	 *
+	 * @return the triangle count
+	 */
+	public int countTriangles() {
+		return vertexData == null ? triangles.size() : vertexData.getTriangleCount();
 	}
 
 	/**
@@ -471,7 +487,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 *
 	 * @return an iterator of vertex objects
 	 */
-	public Iterator iterateVectors() { return this.points.iterator(); }
+	public Iterator iterateVectors() {
+		return vertexData == null ? this.points.iterator() : Arrays.asList(getVectors(true)).iterator();
+	}
 
 	/**
 	 * Replaces the triangle connectivity data of this mesh with the specified array.
@@ -549,6 +567,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return the triangle index array, or null
 	 */
   	public int[][] getTriangleData(boolean b) {
+  		if (b && vertexData != null) {
+  			int[][] t = new int[vertexData.getTriangleCount()][];
+  			for (int i = 0; i < t.length; i++) t[i] = vertexData.getTriangle(i);
+  			return t;
+  		}
+
   		if (b)
   			return (int[][]) this.triangles.toArray(new int[0][0]);
   		else
@@ -600,7 +624,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  An array of Triangle objects stored by this {@link Mesh} object.
 	 */
 	public Triangle[] getTriangles() {
-		Triangle[] t = new Triangle[this.triangles.size()];
+		Triangle[] t = new Triangle[countTriangles()];
 		for (int i = 0; i < t.length; i++) t[i] = getTriangle(i);
 
 		return t;
@@ -663,7 +687,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 *          -1 if the it is not found.
   	 */
   	public int indexOf(Vector v) {
-  		Iterator itr = this.points.iterator();
+  		Iterator itr = iterateVectors();
   		for (int i = 0; itr.hasNext(); i++) if (itr.next().equals(v)) return i;
   		
   		return -1;
@@ -725,7 +749,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @param v the vertex to search for
 	 * @return the zero-based index, or -1 if not found
 	 */
-	public int getIndex(Vector v) { return this.points.indexOf(v); }
+	public int getIndex(Vector v) { return indexOf(v); }
 	
 	/**
 	 * Downsamples this mesh by setting the ignore flag for some triangles.

@@ -25,12 +25,37 @@ import java.beans.XMLDecoder;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 
 /**
  * Decodes a single surface from a file, in addition to the whole scenes {@link ModelData}
  * decodes from a stream.
  */
 public class FileDecoder extends ModelData {
+	/**
+	 * Decodes the first surface of the scene stored in the given stream.
+	 *
+	 * @param in       the stream to read
+	 * @param encoding the encoding code of the data
+	 * @param listener notified of exceptions while decoding XML; may be {@code null}
+	 * @param s        for GTS, a mesh to add the data to in place of a new one; may be {@code null}
+	 * @return the first surface of the decoded scene
+	 * @throws IOException if the data cannot be read or decoded
+	 * @throws IllegalArgumentException if the encoding is not supported or the scene is empty
+	 */
+	public static ShadableSurface decodeSurface(InputStream in, int encoding,
+												ExceptionListener listener, ShadableSurface s) throws IOException {
+		Scene<?> scene = decodeScene(in, encoding, listener, s);
+		if (scene == null) throw new IllegalArgumentException("Unsupported encoding " + encoding);
+
+		ShadableSurface[] surfaces = scene.getSurfaces();
+		if (surfaces == null || surfaces.length == 0) {
+			throw new IllegalArgumentException("No surface was decoded from the data");
+		}
+
+		return surfaces[0];
+	}
+
 	/**
 	 * Decodes the surface stored in the given file using the given encoding.
 	 *

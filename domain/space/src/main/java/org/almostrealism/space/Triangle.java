@@ -248,6 +248,20 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	}
 
 	/**
+	 * Returns a {@link Mesh} holding this triangle, with the transform, color and
+	 * porosity of this surface.
+	 *
+	 * @return a one-triangle mesh
+	 */
+	@Override
+	public Mesh triangulate() {
+		Mesh m = super.triangulate();
+		Vector[] v = getVertices();
+		m.addTriangle(m.addVector(v[0]), m.addVector(v[1]), m.addVector(v[2]));
+		return m;
+	}
+
+	/**
 	 * Returns the vertices of this triangle as an array of three vectors.
 	 *
 	 * <p>If this triangle uses a {@link Mesh.VertexData} provider, the positions

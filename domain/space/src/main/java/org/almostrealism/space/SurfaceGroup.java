@@ -230,22 +230,17 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 			
 			Mesh m = ((TriangulatableGeometry) s).triangulate();
 			
-			Vector[] v = m.getVectors();
-			Triangle[] t = m.getTriangles();
+			Vector[] v = m.getVectors(true);
+			int[][] t = m.getTriangleData(true);
 			
 			int[] index = new int[v.length];
 			for (int j = 0; j < index.length; j++) {
-				index[j] = mesh.addVector(m.getTransform(true).transformAsLocation(v[j]));
+				TransformMatrix tm = m.getTransform(true);
+				index[j] = mesh.addVector(tm == null ? v[j] : tm.transformAsLocation(v[j]));
 			}
 			
 			for (int j = 0; j < t.length; j++) {
-				Vector[] tv = t[j].getVertices();
-				
-				int v0 = index[m.indexOf(tv[0])];
-				int v1 = index[m.indexOf(tv[1])];
-				int v2 = index[m.indexOf(tv[2])];
-				
-				mesh.addTriangle(v0, v1, v2);
+				mesh.addTriangle(index[t[j][0]], index[t[j][1]], index[t[j][2]]);
 			}
 		}
 		

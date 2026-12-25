@@ -27,10 +27,12 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.MeshSource;
 import org.almostrealism.space.ShadableSurfaceWrapper;
+import org.almostrealism.space.Triangulatable;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URL;
 
 /**
@@ -107,32 +109,35 @@ public class MeshFile implements MeshSource, ShadableSurfaceWrapper, ShadableSur
 	public void setSurface(ShadableSurface s) { this.s = s; }
 
 	/**
-	 * Returns the mesh, loading it the first time.
+	 * Returns the mesh, loading it the first time. A surface that decodes to something
+	 * other than a {@link Mesh} (for example RAW triangles) is triangulated into one.
 	 *
-	 * @return the mesh, or {@code null}, with a warning, if it cannot be loaded
+	 * @return the mesh
+	 * @throws UncheckedIOException if the data cannot be read
+	 * @throws IllegalArgumentException if the encoding is not supported or no surface is decoded
 	 */
 	@Override
 	public ShadableSurface getSurface() {
 		if (this.mesh == null) {
+			ShadableSurface surface;
+
 			try {
 				if (this.url != null) {
 					try (InputStream in = new URL(this.url + this.name).openStream()) {
-						this.mesh = (Mesh) ModelData.decodeScene(in, this.format, null, this.s)
-								.getSurfaces()[0];
+						surface = FileDecoder.decodeSurface(in, this.format, null, this.s);
 					}
 				} else {
-					this.mesh = (Mesh) FileDecoder.decodeSurfaceFile(
-							new File(this.name), this.format, null, this.s);
+					surface = FileDecoder.decodeSurfaceFile(new File(this.name), this.format, null, this.s);
 				}
 			} catch (IOException ioe) {
-				warn("Unable to load mesh data from " + this.name, ioe);
+				throw new UncheckedIOException("Unable to load mesh data from " + this.name, ioe);
 			}
 
-			if (this.mesh == null) {
-				warn("No mesh was loaded from " + this.name);
-				return null;
+			if (surface == null) {
+				throw new IllegalArgumentException("No mesh was loaded from " + this.name);
 			}
 
+			this.mesh = surface instanceof Mesh ? (Mesh) surface : ((Triangulatable) surface).triangulate();
 			this.mesh.setMeshSource(this);
 			this.mesh.loadTree();
 		}

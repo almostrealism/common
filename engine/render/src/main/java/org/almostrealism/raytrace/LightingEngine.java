@@ -67,7 +67,6 @@ import java.util.function.Supplier;
  *
  * @see org.almostrealism.geometry.ShadableIntersection
  */
-// TODO  T must extend ShadableIntersection so that distance can be used as the rank
 public class LightingEngine<T extends ContinuousField> extends ProducerWithRankAdapter<PackedCollection>
 				implements DimensionAware, CodeFeatures, RGBFeatures {
 	/** When true, shadow masks are computed for each surface point; disabled by default for performance. */
@@ -97,11 +96,11 @@ public class LightingEngine<T extends ContinuousField> extends ProducerWithRankA
 						  ShadableSurface surface,
 						  Collection<? extends ShadableSurface> otherSurfaces,
 						  Light light, Iterable<Light> otherLights, ShaderContext p) {
-		super(((ShadableIntersection) intersections).getDistance());
+		super(intersections.getDistance());
 		this.color = shadowAndShadeProduct(intersections, surface, otherSurfaces, light, otherLights, p);
 		this.intersections = intersections;
 		this.surface = surface;
-		this.distance = ((ShadableIntersection) intersections).getDistance();
+		this.distance = intersections.getDistance();
 	}
 
 	/**

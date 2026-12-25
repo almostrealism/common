@@ -21,8 +21,10 @@ import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.Scene;
+import org.almostrealism.space.SurfaceGroup;
 import org.almostrealism.space.Triangle;
 import org.almostrealism.space.format.GtsResource;
+import org.almostrealism.space.format.MeshFile;
 import org.almostrealism.space.format.MeshResource;
 import org.almostrealism.space.format.ModelData;
 import org.almostrealism.space.format.ObjResource;
@@ -33,8 +35,11 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -208,6 +213,97 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		RawResource r = new RawResource();
 		r.load(raw.getBytes(StandardCharsets.UTF_8), 0, raw.length());
 		return new RawResource.SceneReader().transcode(r).getScene();
+	}
+
+	/**
+	 * Reads a one-triangle ASCII PLY into a vertex-data mesh.
+	 *
+	 * @return the mesh
+	 * @throws IOException if the text cannot be read
+	 */
+	private static Mesh plyTriangle() throws IOException {
+		String ply = "ply\nformat ascii 1.0\n"
+				+ "element vertex 3\nproperty float x\nproperty float y\nproperty float z\n"
+				+ "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
+				+ "0 0 0\n1 0 0\n0 1 0\n"
+				+ "3 0 1 2\n";
+
+		PlyResource r = new PlyResource();
+		r.load(ply.getBytes(StandardCharsets.UTF_8), 0, ply.length());
+		return new PlyResource.MeshReader().transcode(r).getMesh();
+	}
+
+	/** A mesh built from vertex data answers the list-based queries from that data. */
+	@Test(timeout = 60000)
+	public void vertexDataMeshAnswersQueries() throws IOException {
+		Mesh m = plyTriangle();
+
+		Assert.assertEquals(3, m.countNodes());
+		Assert.assertEquals(1, m.countTriangles());
+		Assert.assertEquals(1, m.getTriangles().length);
+		Assert.assertEquals(3, m.getVectors(true).length);
+		Assert.assertArrayEquals(new int[] { 0, 1, 2 }, m.getTriangleData(true)[0]);
+		Assert.assertEquals(1, m.indexOf(new Vector(1.0, 0.0, 0.0)));
+		Assert.assertEquals(2, m.getIndex(new Vector(0.0, 1.0, 0.0)));
+	}
+
+	/** A mesh read from PLY can be written as GTS. */
+	@Test(timeout = 60000)
+	public void vertexDataMeshExportsToGts() throws IOException {
+		GtsResource gts = new GtsResource.MeshTranscoder().transcode(new MeshResource(plyTriangle()));
+		String[] lines = new String(gts.getData(), StandardCharsets.UTF_8).split("\n");
+		Assert.assertEquals("3 3 1", lines[1]);
+
+		Mesh back = new GtsResource.MeshReader().transcode(gts).getMesh();
+		Assert.assertEquals(3, back.countNodes());
+		Assert.assertEquals(1, back.countTriangles());
+	}
+
+	/** A group of surfaces holding a vertex-data mesh can be triangulated. */
+	@Test(timeout = 60000)
+	public void surfaceGroupTriangulatesVertexDataMesh() throws IOException {
+		Mesh m = plyTriangle();
+		SurfaceGroup<Mesh> group = new SurfaceGroup<>(new Mesh[] { m });
+		Mesh result = group.triangulate();
+		Assert.assertEquals(3, result.countNodes());
+		Assert.assertEquals(1, result.countTriangles());
+	}
+
+	/** A mesh file that cannot be read reports it with an exception instead of returning null. */
+	@Test(timeout = 60000)
+	public void meshFileMissingFileThrows() {
+		MeshFile f = new MeshFile();
+		f.setFile("/nonexistent/mesh-file.gts");
+		f.setFormat(ModelData.GTSEncoding);
+		Assert.assertThrows(UncheckedIOException.class, f::getSurface);
+	}
+
+	/** A mesh file in an unsupported format reports it with an exception. */
+	@Test(timeout = 60000)
+	public void meshFileUnsupportedFormatThrows() throws IOException {
+		File file = File.createTempFile("mesh", ".dat");
+		file.deleteOnExit();
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(-1);
+		Assert.assertThrows(IllegalArgumentException.class, f::getSurface);
+	}
+
+	/** A mesh file holding RAW triangles is triangulated into a mesh. */
+	@Test(timeout = 60000)
+	public void meshFileRawTrianglesBecomeMesh() throws IOException {
+		File file = File.createTempFile("mesh", ".raw");
+		file.deleteOnExit();
+		Files.write(file.toPath(), "0 0 0 1 0 0 1 1 0\n0 0 0 1 1 0 0 1 0\n".getBytes(StandardCharsets.UTF_8));
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(ModelData.RAWEncoding);
+
+		Mesh m = (Mesh) f.getSurface();
+		Assert.assertEquals(2, m.countTriangles());
+		Assert.assertEquals(6, m.countNodes());
 	}
 
 	/** {@link ModelData} returns a mesh format as a scene holding the one mesh. */

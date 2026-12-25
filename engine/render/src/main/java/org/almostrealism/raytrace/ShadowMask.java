@@ -136,12 +136,9 @@ public class ShadowMask implements Evaluable<RGB>, Supplier<Evaluable<? extends 
 		Producer<Ray> shadowRay = new DynamicProducerForMemoryData<>(arguments -> new Ray(p, fdirection));
 
 		ClosestIntersection intersection = new ClosestIntersection(shadowRay, surfaces);
-		Ray r = new Ray(intersection.get(0).get().evaluate(args), 0);
-		double intersect = 0.0;
-		if (r != null)
-			intersect = r.getOrigin().subtract(p).length();
+		double intersect = intersection.getDistance().get().evaluate(args).toDouble(0);
 
-		if (r == null || intersect <= Intersection.e || (maxDistance >= 0.0 && intersect > maxDistance)) {
+		if (intersect < 0.0 || intersect <= Intersection.e || (maxDistance >= 0.0 && intersect > maxDistance)) {
 //			if (Settings.produceOutput && Settings.produceRayTracingEngineOutput) {
 //				Settings.rayEngineOut.print(" False }");
 //			}
