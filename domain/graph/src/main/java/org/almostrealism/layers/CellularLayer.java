@@ -27,6 +27,9 @@ import org.almostrealism.model.Block;
  * <ul>
  *   <li><b>From Layer</b>: Access to learnable weights and configuration flags</li>
  *   <li><b>From Block</b>: Input/output shapes, forward/backward propagation cells, and composition methods</li>
+ *   <li><b>From Learning</b>: Installation of the {@link ParameterUpdate} that training applies to
+ *       the layer's weights, so that a layer wrapping another can pass the update on through
+ *       this interface</li>
  * </ul>
  *
  * <h2>Common Implementations</h2>
@@ -77,6 +80,6 @@ import org.almostrealism.model.Block;
  * @see org.almostrealism.model.Model
  * @author Michael Murray
  */
-public interface CellularLayer extends Layer, Block {
+public interface CellularLayer extends Layer, Block, Learning {
 
 }

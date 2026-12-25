@@ -19,7 +19,6 @@ package org.almostrealism.ml.diffusion;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.audio.DistributionShift;
 import org.almostrealism.ml.audio.PingPongSamplingStrategy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;

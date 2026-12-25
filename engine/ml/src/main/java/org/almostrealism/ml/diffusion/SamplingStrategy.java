@@ -61,7 +61,7 @@ public interface SamplingStrategy {
 	 * Returns the timestep schedule for a latent of a particular sequence length.
 	 *
 	 * <p>Strategies whose schedule is warped by a length-dependent
-	 * {@link org.almostrealism.ml.audio.DistributionShift} override this method; the default ignores the length and delegates to
+	 * {@link DistributionShift} override this method; the default ignores the length and delegates to
 	 * {@link #getTimesteps(int, int)}.</p>
 	 *
 	 * @param numSteps Total number of diffusion steps

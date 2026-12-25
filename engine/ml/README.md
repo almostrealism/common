@@ -967,7 +967,9 @@ Other Stable Audio 3 building blocks:
   levels where structure emerges. Some implementations and configurations shift with the
   generated sequence length (`isLengthDependent()` reports which); `DistributionShift.identity()`
   and a `FluxDistributionShift` constructed with a single constant `alpha` ignore sequence length
-  entirely.
+  entirely. The `DistributionShift` interface is domain-neutral and lives in
+  `org.almostrealism.ml.diffusion`; the three audio-calibrated warps stay in
+  `org.almostrealism.ml.audio`.
 - **`OobleckCodec`** (`OobleckEncoder`/`OobleckDecoder`) and **`SAMEAutoEncoder`** — latent audio
   autoencoders that compress waveforms to and from the diffusion model's latent space. The order of
   `SAMEAutoEncoder`'s encoder and decoder stages (patch fold, learned-resampling block, latent

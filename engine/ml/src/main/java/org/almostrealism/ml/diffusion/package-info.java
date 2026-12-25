@@ -31,7 +31,8 @@
  *
  * <p>Strategies and schedule shifts that are specific to one domain (for example the ping-pong
  * strategy and length-dependent schedule shifts of the audio models) stay with that domain's
- * package and implement {@link org.almostrealism.ml.diffusion.SamplingStrategy}.</p>
+ * package and implement {@link org.almostrealism.ml.diffusion.SamplingStrategy} or
+ * {@link org.almostrealism.ml.diffusion.DistributionShift}.</p>
  *
  * @see org.almostrealism.ml.diffusion.DiffusionSampler
  * @see org.almostrealism.ml.diffusion.DDIMSamplingStrategy

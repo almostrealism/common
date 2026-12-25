@@ -39,7 +39,7 @@ import java.util.function.Supplier;
  * @see LoRAVariantLinear
  * @see AdapterProjectionFactory
  */
-public abstract class AdapterLinear implements CellularLayer, Learning, Named, LayerFeatures {
+public abstract class AdapterLinear implements CellularLayer, Named, LayerFeatures {
 
 	/** The human-readable name of this layer, including its form, dimensions and rank. */
 	private final String name;
@@ -146,9 +146,7 @@ public abstract class AdapterLinear implements CellularLayer, Learning, Named, L
 
 	@Override
 	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
-		if (getDelegate() instanceof Learning) {
-			((Learning) getDelegate()).setParameterUpdate(update);
-		}
+		getDelegate().setParameterUpdate(update);
 	}
 
 	/**

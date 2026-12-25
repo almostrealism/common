@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.DistributionShift;
+
 /**
  * A length-dependent shift of the timestep schedule in logit space.
  *
