@@ -255,6 +255,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 		List<Supplier<Runnable>> operandPushes = new ArrayList<>();
 		operands.forEach((operand, receptor) -> {
+			// TODO(review): operandGradient, like gradIn/gradOut, is allocated per propagate() and owned by nothing
 			PackedCollection operandGradient = new PackedCollection(shape(operand));
 			op.add(a(getName() + " (\u03B4Out/\u03B4Operand)", traverseEach(p(operandGradient)),
 					gradientOf(function.get(), operand, gradient)));
