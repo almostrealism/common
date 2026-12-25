@@ -478,6 +478,25 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * A reshape answers as the producer it reshapes: a reshape of a table worth storing (the sine
+	 * of a sequence) stays materializable, so a large repeat of it is still isolated, while a
+	 * reshape of a bare sequence is not materializable.
+	 */
+	@Test(timeout = 30000)
+	public void reshapeOfMaterializableTableIsStillIsolated() {
+		int repeat = Math.toIntExact(TraversableExpressionComputation.isolationConstantSizeThreshold);
+		CollectionProducer table = sin(integers(0, 8)).reshape(shape(2, 4));
+		CollectionProducer sequence = integers(0, 8).reshape(shape(2, 4));
+
+		Assert.assertTrue(table.isMaterializableConstant());
+		Assert.assertFalse(sequence.isMaterializableConstant());
+
+		PackedCollectionRepeat repeated = new PackedCollectionRepeat(repeat, table.traverse(0));
+		Assert.assertTrue(repeated.isConstant());
+		Assert.assertTrue(repeated.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
 	 * The evaluable of a sequence provides a destination of its own shape and accepts it, so an
 	 * operation that evaluates the sequence as one of its arguments owns the result; evaluating
 	 * into that destination through a {@link DestinationEvaluable} writes the whole sequence.

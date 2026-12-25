@@ -172,7 +172,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	/**
 	 * A transformer whose build fails after its layers are built, here because the weight of the
 	 * final norm is missing, releases those layers and their key/value caches, which nobody else
-	 * holds, and none of the weights.
+	 * holds, and none of the weights. The reading is taken at once rather than settled: nothing
+	 * can keep the failed build's layers reachable, so waiting would let garbage collection release
+	 * what the build itself should have released.
 	 */
 	@Test(timeout = 120000)
 	public void failedTransformerBuildReleasesLayersAndCaches() {
@@ -199,7 +201,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 			Assert.assertNotNull("a transformer was built without its final norm", failure);
 			log("failure=" + failure);
 			Assert.assertEquals("the failed build left memory allocated: " +
-					describeAllocatedMemory(5), 0, settledAllocatedSince(baseline, 0, 5000));
+					describeAllocatedMemory(5), 0, allocatedSince(baseline));
 
 			for (String key : weights.keySet()) {
 				Assert.assertFalse(key + " was released", weights.get(key).isDestroyed());
