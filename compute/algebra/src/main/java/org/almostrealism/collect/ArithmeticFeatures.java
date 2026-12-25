@@ -614,7 +614,6 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @param value the producer supplying the values to round
 	 * @return a {@link CollectionProducer} computing the nearest integer to each element
 	 */
-	// TODO(review): add a direct test (e.g. beside floor in MinMaxTests) covering halves and negatives
 	default CollectionProducer round(Producer<PackedCollection> value) {
 		return floor(add(value, c(0.5)));
 	}
