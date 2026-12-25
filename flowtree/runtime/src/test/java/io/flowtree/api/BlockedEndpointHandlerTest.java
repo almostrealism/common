@@ -18,7 +18,7 @@ package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.jobs.BlockReport;
-import io.flowtree.jobs.BlockReportRegistry;
+import io.flowtree.controller.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJobEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;

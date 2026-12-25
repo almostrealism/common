@@ -15,7 +15,7 @@
 # routes its two jobs by; keep them, or pass smoke.sh the labels you use.
 #
 # Each docker/colima Node starts one container per job from its image; the
-# image's entrypoint runs a single CodingAgentJobWorker, never a Server.
+# image's entrypoint runs a single JobWorker, never a Server.
 # install.sh builds that image into each container Node's daemon (its
 # nodes.<i>.context, or the ambient one) and refuses to install a container
 # Node whose daemon `docker info` cannot reach for the service account.
