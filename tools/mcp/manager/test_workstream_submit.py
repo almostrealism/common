@@ -1349,6 +1349,14 @@ class TestCommitLanguageReadContext(unittest.TestCase):
         ):
             self.assertTrue(self._flagged(text), text)
 
+    def test_all_decimal_hash_is_not_a_commit_number(self):
+        # A hash whose hex digits happen to be all decimal names an existing
+        # commit; git never abbreviates a hash below seven characters.
+        for text in ("See commit 4093218875 for the change",
+                     "The fix is in commit 1234567"):
+            self.assertFalse(self._flagged(text), text)
+        self.assertTrue(self._flagged("Make commit 123456 the parser change"))
+
 
 class TestSubmitTestExecutionLimits(unittest.TestCase):
     """Integration coverage proving workstream_submit_task actually wires in

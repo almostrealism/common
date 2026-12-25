@@ -20,9 +20,8 @@ import io.flowtree.github.ReviewActivity;
 
 /**
  * The controller's one per-PR remediation record, keyed by
- * {@link RemediationTarget#key()}: the workstream's id for the workstream's own
- * pull request, and the id with the repository for a companion pull request
- * whose passes run on the workstream. It is the single piece of
+ * {@link RemediationTarget}: the workstream and, for a companion pull request
+ * whose passes run on the workstream, its repository. It is the single piece of
  * state the remediation loop reads: the number of auto-review/auto-resolve
  * passes dispatched for the PR since the count last reset, which caps how many
  * times a PR may be auto-remediated before a person is pinged, and the last
@@ -57,8 +56,8 @@ import io.flowtree.github.ReviewActivity;
  */
 public final class RemediationState {
 
-    /** The key of the pull request this record belongs to; see {@link RemediationTarget#key()}. */
-    private final String workstreamId;
+    /** The pull request this record belongs to. */
+    private final RemediationTarget target;
 
     /** Dispatched remediation passes since the count last reset. */
     private final int passCount;
@@ -93,21 +92,21 @@ public final class RemediationState {
     /**
      * Creates a remediation record.
      *
-     * @param workstreamId       the workstream (branch / PR) key
+     * @param target             the pull request
      * @param passCount          dispatched passes since the last reset, never negative
      * @param lastProducedCommit the last remediation pass's SHA, or {@code null}
      * @param notified           whether the cap-reached ping was already sent
      */
-    public RemediationState(String workstreamId, int passCount,
+    public RemediationState(RemediationTarget target, int passCount,
                             String lastProducedCommit, boolean notified) {
-        this(workstreamId, passCount, lastProducedCommit, notified, null, null, null, false);
+        this(target, passCount, lastProducedCommit, notified, null, null, null, false);
     }
 
     /**
      * Creates a remediation record that also knows what the last dispatched pass
      * ran against and whether it has settled the loop.
      *
-     * @param workstreamId         the workstream (branch / PR) key
+     * @param target               the pull request
      * @param passCount            dispatched passes since the last reset, never negative
      * @param lastProducedCommit   the last remediation pass's SHA, or {@code null}
      * @param notified             whether the cap-reached ping was already sent
@@ -117,10 +116,10 @@ public final class RemediationState {
      * @param lastPassSettled      whether the last dispatched pass ended without a
      *                             reviewable change ({@link #afterPassSettled})
      */
-    public RemediationState(String workstreamId, int passCount, String lastProducedCommit,
+    public RemediationState(RemediationTarget target, int passCount, String lastProducedCommit,
                             boolean notified, String lastDispatchedCommit, ReviewActivity lastReviewed,
                             String lastDispatchId, boolean lastPassSettled) {
-        this.workstreamId = workstreamId;
+        this.target = target;
         this.passCount = Math.max(0, passCount);
         this.lastProducedCommit = lastProducedCommit;
         this.notified = notified;
@@ -131,17 +130,17 @@ public final class RemediationState {
     }
 
     /**
-     * Returns the empty record for a workstream with no remediation history.
+     * Returns the empty record for a pull request with no remediation history.
      *
-     * @param workstreamId the workstream key
+     * @param target the pull request
      * @return a zero-count record with no produced commit and no notification
      */
-    public static RemediationState empty(String workstreamId) {
-        return new RemediationState(workstreamId, 0, null, false);
+    public static RemediationState empty(RemediationTarget target) {
+        return new RemediationState(target, 0, null, false);
     }
 
-    /** Returns the workstream (branch / PR) key. */
-    public String getWorkstreamId() { return workstreamId; }
+    /** Returns the pull request this record belongs to. */
+    public RemediationTarget getTarget() { return target; }
 
     /** Returns the count of dispatched remediation passes since the last reset. */
     public int getPassCount() { return passCount; }
@@ -237,7 +236,7 @@ public final class RemediationState {
      * @return the updated record
      */
     public RemediationState afterDispatch(String commit, ReviewActivity activity, String dispatchId) {
-        return new RemediationState(workstreamId, passCount + 1, lastProducedCommit, notified,
+        return new RemediationState(target, passCount + 1, lastProducedCommit, notified,
                 commit, activity, dispatchId, false);
     }
 
@@ -252,7 +251,7 @@ public final class RemediationState {
      * @return the updated record
      */
     public RemediationState afterForeignCommitReset() {
-        return new RemediationState(workstreamId, 0, lastProducedCommit, false,
+        return new RemediationState(target, 0, lastProducedCommit, false,
                 lastDispatchedCommit, lastReviewed, lastDispatchId, lastPassSettled);
     }
 
@@ -266,7 +265,7 @@ public final class RemediationState {
      * @return the updated record
      */
     public RemediationState withProducedCommit(String commit) {
-        return new RemediationState(workstreamId, passCount, commit, notified,
+        return new RemediationState(target, passCount, commit, notified,
                 lastDispatchedCommit, lastReviewed, lastDispatchId, lastPassSettled);
     }
 
@@ -285,7 +284,7 @@ public final class RemediationState {
         if (lastDispatchId == null || !lastDispatchId.equals(pass.dispatchId())) {
             return this;
         }
-        return new RemediationState(workstreamId, passCount, lastProducedCommit, notified,
+        return new RemediationState(target, passCount, lastProducedCommit, notified,
                 lastDispatchedCommit, lastReviewed, lastDispatchId, true);
     }
 
@@ -297,7 +296,7 @@ public final class RemediationState {
      * @return the updated record
      */
     public RemediationState afterNotified() {
-        return new RemediationState(workstreamId, passCount, lastProducedCommit, true,
+        return new RemediationState(target, passCount, lastProducedCommit, true,
                 lastDispatchedCommit, lastReviewed, lastDispatchId, lastPassSettled);
     }
 
@@ -310,7 +309,7 @@ public final class RemediationState {
      * @return the updated record
      */
     public RemediationState afterNotificationUndelivered() {
-        return new RemediationState(workstreamId, passCount, lastProducedCommit, false,
+        return new RemediationState(target, passCount, lastProducedCommit, false,
                 lastDispatchedCommit, lastReviewed, lastDispatchId, lastPassSettled);
     }
 }

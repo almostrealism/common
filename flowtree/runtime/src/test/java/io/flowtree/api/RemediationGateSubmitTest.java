@@ -58,6 +58,8 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
 
     /** Workstream every submission in this class targets. */
     private static final String WORKSTREAM_ID = "ws-remediation-gate";
+    /** The pull request of the workstream's own repository. */
+    private static final RemediationTarget PR = new RemediationTarget(WORKSTREAM_ID, null);
 
     /** The commit that triggered the remediation pass. */
     private static final String TRIGGER_COMMIT = "c1";
@@ -101,9 +103,9 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         assertTrue(readErrorBody(conn).contains("No FlowTree server configured"));
 
         assertEquals("a pass that never dispatched is not counted",
-                0, remediationStore.get(WORKSTREAM_ID).getPassCount());
+                0, remediationStore.get(PR).getPassCount());
         assertNull("a pass that never dispatched records no last-dispatched commit",
-                remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+                remediationStore.get(PR).getLastDispatchedCommit());
     }
 
     /**
@@ -119,9 +121,9 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         assertEquals(200, conn.getResponseCode());
 
         assertEquals("a dispatched pass is counted once",
-                1, remediationStore.get(WORKSTREAM_ID).getPassCount());
+                1, remediationStore.get(PR).getPassCount());
         Assert.assertEquals("the dispatched pass records its triggering commit",
-                TRIGGER_COMMIT, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+                TRIGGER_COMMIT, remediationStore.get(PR).getLastDispatchedCommit());
     }
 
     /**
@@ -147,12 +149,12 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         String companionJob = postPairPass("git@github.com:acme/gadgets.git", "d1");
 
         assertEquals("the owner's pull request counts its own pass only",
-                1, remediationStore.get("ws-pair").getPassCount());
-        Assert.assertEquals("p1", remediationStore.get("ws-pair").getLastDispatchedCommit());
-        String key = RemediationTarget.of(owner, companion).key();
-        assertEquals(1, remediationStore.get(key).getPassCount());
-        Assert.assertEquals("d1", remediationStore.get(key).getLastDispatchedCommit());
-        Assert.assertEquals(key, remediationStore.registeredPass(companionJob).workstreamId());
+                1, remediationStore.get(RemediationTarget.of(owner, null)).getPassCount());
+        Assert.assertEquals("p1", remediationStore.get(RemediationTarget.of(owner, null)).getLastDispatchedCommit());
+        RemediationTarget target = RemediationTarget.of(owner, companion);
+        assertEquals(1, remediationStore.get(target).getPassCount());
+        Assert.assertEquals("d1", remediationStore.get(target).getLastDispatchedCommit());
+        Assert.assertEquals(target, remediationStore.registeredPass(companionJob).target());
     }
 
     /**
@@ -196,7 +198,7 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         Assert.assertEquals("the pass is registered on the head it was dispatched for",
                 "c9", remediationStore.registeredPass(jobId).triggerCommit());
         assertNull("the reported head is not a trigger commit for the gate",
-                remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+                remediationStore.get(PR).getLastDispatchedCommit());
     }
 
     /**
@@ -219,7 +221,7 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         Assert.assertEquals("the pass is registered on its trigger commit",
                 TRIGGER_COMMIT, remediationStore.registeredPass(jobId).triggerCommit());
         Assert.assertEquals("the gate records the trigger commit, not the reported one",
-                TRIGGER_COMMIT, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+                TRIGGER_COMMIT, remediationStore.get(PR).getLastDispatchedCommit());
     }
 
     /**
@@ -250,7 +252,7 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         assertTrue(response, response.contains("\"skipped\":true"));
         assertTrue(response, response.contains("Per-PR remediation cap of " + budget));
         assertTrue("nothing is queued", server.queued.isEmpty());
-        assertEquals("the count is untouched", budget, remediationStore.get(WORKSTREAM_ID).getPassCount());
+        assertEquals("the count is untouched", budget, remediationStore.get(PR).getPassCount());
     }
 
     /**
@@ -270,7 +272,7 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         assertTrue(response, response.contains("\"skipped\":true"));
         assertTrue(response, response.contains("Per-PR remediation cap of " + budget));
         assertTrue("nothing is queued", server.queued.isEmpty());
-        assertEquals("the count is not reset", budget, remediationStore.get(WORKSTREAM_ID).getPassCount());
+        assertEquals("the count is not reset", budget, remediationStore.get(PR).getPassCount());
     }
 
     /**
@@ -283,7 +285,7 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         QueueCapturingServer server = new QueueCapturingServer();
         endpoint.setServer(server);
         fillTheCap();
-        assertTrue("the cap-reached ping is claimed", remediationStore.markNotified(WORKSTREAM_ID));
+        assertTrue("the cap-reached ping is claimed", remediationStore.markNotified(PR));
 
         String response = endpoint.submit(personReviewBody());
 
@@ -291,8 +293,8 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         assertFalse(response, response.contains("\"skipped\":true"));
         assertEquals("the person's review is queued", 1, server.queued.size());
         assertEquals("the count restarts with the person's pass",
-                1, remediationStore.get(WORKSTREAM_ID).getPassCount());
-        assertFalse("the cap-reached flag clears", remediationStore.get(WORKSTREAM_ID).isNotified());
+                1, remediationStore.get(PR).getPassCount());
+        assertFalse("the cap-reached flag clears", remediationStore.get(PR).isNotified());
 
         String personJob = ((CodingAgentJobFactory) server.queued.get(0)).getTaskId();
         remediationStore.completeJob(personJob, WORKSTREAM_ID, "fix/some-branch", "c-person", true);
@@ -302,7 +304,7 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         assertFalse(nextResponse, nextResponse.contains("\"skipped\":true"));
         assertEquals("CI's next pass, on the person's pass's commit, dispatches", 2, server.queued.size());
         assertEquals("the loop's own commit continues the count the person restarted",
-                2, remediationStore.get(WORKSTREAM_ID).getPassCount());
+                2, remediationStore.get(PR).getPassCount());
     }
 
     /**
@@ -316,8 +318,8 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
         int budget = RemediationBudgetGuard.budgetFromEnv();
         for (int i = 0; i < budget; i++) {
             String jobId = "pass-" + i;
-            remediationStore.evaluateSubmission(WORKSTREAM_ID, budget, TRIGGER_COMMIT);
-            remediationStore.registerJob(jobId, WORKSTREAM_ID);
+            remediationStore.evaluateSubmission(PR, budget, TRIGGER_COMMIT);
+            remediationStore.registerJob(jobId, PR);
             remediationStore.completeJob(jobId, WORKSTREAM_ID, "fix/some-branch", TRIGGER_COMMIT, true);
         }
         return budget;

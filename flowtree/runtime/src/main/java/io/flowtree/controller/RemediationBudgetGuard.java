@@ -32,7 +32,7 @@ import java.util.function.Function;
 
 /**
  * The submit-time gate for the per-PR remediation loop. It reads the one
- * {@link RemediationState} record for a workstream and decides whether a
+ * {@link RemediationState} record for a pull request and decides whether a
  * remediation-pass submission should be dispatched or skipped, so the
  * controller stops re-dispatching {@code auto-review}/{@code auto-resolve} once
  * a PR has drawn the per-PR cap of passes — a loop that has charged a single PR
@@ -87,12 +87,10 @@ import java.util.function.Function;
  * comparison GitHub cannot answer — dispatches. Nothing a job reports can lift
  * a gate; a hold only stops agents from being sent to it.</p>
  *
- * <p>Each pull request has its own record. The {@code workstreamId} every method
- * takes is the key of one ({@link RemediationTarget#key()}): the workstream's id
- * for its own pull request, and a key that also names the repository for a
- * companion pull request whose passes run on the workstream. Their commits are
- * of different repositories, so neither one's passes count toward the other's
- * cap, repeat it, or release its holds.</p>
+ * <p>Each pull request has its own record, named by its {@link RemediationTarget}:
+ * a companion pull request's passes run on the same workstream as the
+ * workstream's own, but their commits are of different repositories, so neither
+ * one's passes count toward the other's cap, repeat it, or release its holds.</p>
  *
  * @author Michael Murray
  * @see RemediationState
@@ -119,14 +117,14 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
     /** Pings a person: given (workstreamId, message), returns whether it was delivered. */
     private final BiPredicate<String, String> notifier;
 
-    /** Builds the cap-reached ping text for a workstream. */
-    private final Function<String, String> escalationMessage;
+    /** Builds the cap-reached ping text for a pull request. */
+    private final Function<RemediationTarget, String> escalationMessage;
 
-    /** Looks up a workstream's pull request; {@link PullRequestEscalation#NONE} when there is none. */
-    private final Function<String, PullRequestEscalation> pullRequest;
+    /** Looks up a target's pull request; {@link PullRequestEscalation#NONE} when there is none. */
+    private final Function<RemediationTarget, PullRequestEscalation> pullRequest;
 
-    /** Lists the files changed between two commits of a workstream's repository; see {@link ChangedFiles}. */
-    private final ChangedFiles changedFiles;
+    /** Lists the files changed between two commits of a target's repository; see {@link ChangedFiles}. */
+    private final ChangedFiles<RemediationTarget> changedFiles;
 
     /**
      * Creates a gate over {@code store} whose cap-reached ping is the plain
@@ -141,7 +139,7 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      */
     public RemediationBudgetGuard(RemediationStateStore store, int budget,
                                   BiPredicate<String, String> notifier) {
-        this(store, budget, notifier, workstreamId -> capReachedMessage(budget));
+        this(store, budget, notifier, target -> capReachedMessage(budget));
     }
 
     /**
@@ -152,12 +150,12 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param store             the remediation record store, or {@code null} to disable
      * @param budget            the per-PR cap; non-positive disables the cap skip
      * @param notifier          posts (workstreamId, message), returning delivery
-     * @param escalationMessage builds the ping text for a workstream
+     * @param escalationMessage builds the ping text for a pull request
      */
     public RemediationBudgetGuard(RemediationStateStore store, int budget,
                                   BiPredicate<String, String> notifier,
-                                  Function<String, String> escalationMessage) {
-        this(store, budget, notifier, escalationMessage, workstreamId -> PullRequestEscalation.NONE);
+                                  Function<RemediationTarget, String> escalationMessage) {
+        this(store, budget, notifier, escalationMessage, target -> PullRequestEscalation.NONE);
     }
 
     /**
@@ -167,15 +165,15 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param store             the remediation record store, or {@code null} to disable
      * @param budget            the per-PR cap; non-positive disables the cap skip
      * @param notifier          posts (workstreamId, message), returning delivery
-     * @param escalationMessage builds the ping text for a workstream
-     * @param pullRequest       looks up a workstream's pull request, returning
+     * @param escalationMessage builds the ping text for a pull request
+     * @param pullRequest       looks up a target's pull request, returning
      *                          {@link PullRequestEscalation#NONE} when there is none
      */
     public RemediationBudgetGuard(RemediationStateStore store, int budget,
                                   BiPredicate<String, String> notifier,
-                                  Function<String, String> escalationMessage,
-                                  Function<String, PullRequestEscalation> pullRequest) {
-        this(store, budget, notifier, escalationMessage, pullRequest, (workstreamId, from, to) -> null);
+                                  Function<RemediationTarget, String> escalationMessage,
+                                  Function<RemediationTarget, PullRequestEscalation> pullRequest) {
+        this(store, budget, notifier, escalationMessage, pullRequest, (target, from, to) -> null);
     }
 
     /**
@@ -186,18 +184,18 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param store             the remediation record store, or {@code null} to disable
      * @param budget            the per-PR cap; non-positive disables the cap skip
      * @param notifier          posts (workstreamId, message), returning delivery
-     * @param escalationMessage builds the ping text for a workstream
-     * @param pullRequest       looks up a workstream's pull request, returning
+     * @param escalationMessage builds the ping text for a pull request
+     * @param pullRequest       looks up a target's pull request, returning
      *                          {@link PullRequestEscalation#NONE} when there is none
      * @param changedFiles      lists the files changed between two commits, given
-     *                          a workstream id; returns {@code null} when it
+     *                          a target; returns {@code null} when it
      *                          cannot tell, which dispatches
      */
     public RemediationBudgetGuard(RemediationStateStore store, int budget,
                                   BiPredicate<String, String> notifier,
-                                  Function<String, String> escalationMessage,
-                                  Function<String, PullRequestEscalation> pullRequest,
-                                  ChangedFiles changedFiles) {
+                                  Function<RemediationTarget, String> escalationMessage,
+                                  Function<RemediationTarget, PullRequestEscalation> pullRequest,
+                                  ChangedFiles<RemediationTarget> changedFiles) {
         this.store = store;
         this.budget = budget;
         this.notifier = notifier;
@@ -226,30 +224,27 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
     public static RemediationBudgetGuard forChannel(RemediationStateStore store,
                                                     NotifierRegistry notifiers,
                                                     RemediationEscalation escalation,
-                                                    ChangedFiles comparison) {
+                                                    ChangedFiles<String> comparison) {
         int budget = budgetFromEnv();
         BiPredicate<String, String> notifier = (workstreamId, message) -> {
-            String id = RemediationTarget.parse(workstreamId).workstreamId();
-            Workstream ws = notifiers.workstreamFor(id);
-            SlackNotifier slack = notifiers.notifierFor(id);
+            Workstream ws = notifiers.workstreamFor(workstreamId);
+            SlackNotifier slack = notifiers.notifierFor(workstreamId);
             return ws != null && ws.getChannelId() != null && slack != null
                     && slack.postMessage(ws.getChannelId(), message) != null;
         };
-        Function<String, String> message = workstreamId -> {
-            RemediationTarget target = RemediationTarget.parse(workstreamId);
+        Function<RemediationTarget, String> message = target -> {
             Workstream ws = notifiers.workstreamFor(target.workstreamId());
             return escalation.compose(ws == null ? null : target.repository(ws),
                     ws == null ? null : ws.getDefaultBranch(),
-                    ws == null ? null : target.companions(ws), budget);
+                    ws == null ? null : ws.companions(target.repoUrl()), budget);
         };
-        Function<String, PullRequestEscalation> pullRequest = workstreamId -> {
-            RemediationTarget target = RemediationTarget.parse(workstreamId);
+        Function<RemediationTarget, PullRequestEscalation> pullRequest = target -> {
             Workstream ws = notifiers.workstreamFor(target.workstreamId());
             return ws == null ? PullRequestEscalation.NONE
-                    : escalation.pullRequest(target.repository(ws), ws.getDefaultBranch(), target.companions(ws));
+                    : escalation.pullRequest(target.repository(ws), ws.getDefaultBranch(),
+                            ws.companions(target.repoUrl()));
         };
-        ChangedFiles changedFiles = (workstreamId, from, to) -> {
-            RemediationTarget target = RemediationTarget.parse(workstreamId);
+        ChangedFiles<RemediationTarget> changedFiles = (target, from, to) -> {
             Workstream ws = notifiers.workstreamFor(target.workstreamId());
             return ws == null ? null : comparison.between(target.repository(ws), from, to);
         };
@@ -292,80 +287,80 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * the record unmarked, so a later refused submission tries again. Every skip
      * is logged with its reason.</p>
      *
-     * @param workstreamId    the workstream (branch / PR) key
+     * @param target          the pull request
      * @param remediationPass whether this is a remediation-pass submission
      *                        (an {@code auto-review}/{@code auto-resolve} pass)
      * @param triggerCommit   the commit that triggered the submission, or
      *                        {@code null} when the caller did not supply one
      * @return a skip reason, or {@code null} to dispatch
      */
-    public String skipReason(String workstreamId, boolean remediationPass, String triggerCommit) {
-        return skipReason(workstreamId, remediationPass, triggerCommit, null);
+    public String skipReason(RemediationTarget target, boolean remediationPass, String triggerCommit) {
+        return skipReason(target, remediationPass, triggerCommit, null);
     }
 
     /**
      * Returns why a remediation-pass submission should be skipped, or
-     * {@code null} to dispatch it, as {@link #skipReason(String, boolean, String)}
+     * {@code null} to dispatch it, as {@link #skipReason(RemediationTarget, boolean, String)}
      * does, telling passes of different kinds apart by {@code passLabel} when
      * deciding whether one repeats the last.
      *
-     * @param workstreamId    the workstream (branch / PR) key
+     * @param target          the pull request
      * @param remediationPass whether this is a remediation-pass submission
      * @param triggerCommit   the commit that triggered the submission, or {@code null}
      * @param passLabel       the submitter's label for the pass (its description),
      *                        or {@code null}
      * @return a skip reason, or {@code null} to dispatch
      */
-    public String skipReason(String workstreamId, boolean remediationPass, String triggerCommit,
+    public String skipReason(RemediationTarget target, boolean remediationPass, String triggerCommit,
                              String passLabel) {
-        Skip skip = skip(workstreamId, remediationPass, triggerCommit, passLabel);
+        Skip skip = skip(target, remediationPass, triggerCommit, passLabel);
         return skip == null ? null : skip.reason();
     }
 
     /**
      * Returns why a remediation-pass submission should be skipped, or
-     * {@code null} to dispatch it, as {@link #skipReason(String, boolean, String, String)}
+     * {@code null} to dispatch it, as {@link #skipReason(RemediationTarget, boolean, String, String)}
      * does, and also says whether the skip is {@link Skip#settled() settled}: the
      * pass already ran on this commit and ended without a reviewable change, and
      * no review thread has opened since, so the review loop has nothing new to
      * look at. A caller uses that to treat the skip as a clean review rather than
      * as a stop.
      *
-     * @param workstreamId    the workstream (branch / PR) key
+     * @param target          the pull request
      * @param remediationPass whether this is a remediation-pass submission
      * @param triggerCommit   the commit that triggered the submission, or {@code null}
      * @param passLabel       the submitter's label for the pass (its description),
      *                        or {@code null}
      * @return the skip, or {@code null} to dispatch
      */
-    public Skip skip(String workstreamId, boolean remediationPass, String triggerCommit,
+    public Skip skip(RemediationTarget target, boolean remediationPass, String triggerCommit,
                      String passLabel) {
-        return admit(workstreamId, remediationPass, triggerCommit, passLabel).skip();
+        return admit(target, remediationPass, triggerCommit, passLabel).skip();
     }
 
     /**
      * Decides a submission as {@link #skip} does and returns the decision as an
      * {@link Admission}: either the skip, or the identity of the dispatch it
      * admitted. The caller passes the admission to {@link #dispatched(String,
-     * String, Admission)} once the job exists, so the job is registered as the pass
+     * RemediationTarget, Admission)} once the job exists, so the job is registered as the pass
      * of exactly that dispatch. The identity is recorded when the dispatch is
      * decided, so an earlier pass whose job happens to be registered later can
      * never take the place of a later dispatch on the same commit and settle it.
      *
-     * @param workstreamId    the workstream (branch / PR) key
+     * @param target          the pull request
      * @param remediationPass whether this is a remediation-pass submission
      * @param triggerCommit   the commit that triggered the submission, or {@code null}
      * @param passLabel       the submitter's label for the pass (its description),
      *                        or {@code null}
      * @return the admission; never {@code null}
      */
-    public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
+    public Admission admit(RemediationTarget target, boolean remediationPass, String triggerCommit,
                            String passLabel) {
-        return admit(workstreamId, remediationPass, triggerCommit, passLabel, false);
+        return admit(target, remediationPass, triggerCommit, passLabel, false);
     }
 
     /**
-     * Decides a submission as {@link #admit(String, boolean, String, String)}
+     * Decides a submission as {@link #admit(RemediationTarget, boolean, String, String)}
      * does, treating a pass a person requested as a person's act: it is never
      * refused by the per-PR cap, and it resets the count the way a commit the
      * loop did not produce does, so auto-dispatch resumes after it. Nor is it
@@ -377,49 +372,49 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * ({@code FlowTreeApiEndpoint.submit}) sets it, so neither CI nor an agent,
      * which reach the controller over {@code POST /api/submit}, can claim it.</p>
      *
-     * @param workstreamId      the workstream (branch / PR) key
+     * @param target            the pull request
      * @param remediationPass   whether this is a remediation-pass submission
      * @param triggerCommit     the commit that triggered the submission, or {@code null}
      * @param passLabel         the submitter's label for the pass, or {@code null}
      * @param requestedByPerson whether a person requested the pass through Slack
      * @return the admission; never {@code null}
      */
-    public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
+    public Admission admit(RemediationTarget target, boolean remediationPass, String triggerCommit,
                            String passLabel, boolean requestedByPerson) {
-        return admit(workstreamId, new RemediationSubmission(remediationPass, triggerCommit, passLabel,
+        return admit(target, new RemediationSubmission(remediationPass, triggerCommit, passLabel,
                 requestedByPerson, null, false));
     }
 
     /**
-     * Decides a submission as {@link #admit(String, boolean, String, String, boolean)}
+     * Decides a submission as {@link #admit(RemediationTarget, boolean, String, String, boolean)}
      * does, first applying any owner-action hold standing on the workstream's
      * pull request (see the class javadoc). A held submission is skipped with a
      * {@link Skip#hold() hold}, which the submitter records on the pull request
      * as waiting on the owner; it is neither counted nor recorded as dispatched.
      * A pass a person requested is the owner acting, so it releases every hold.
      *
-     * @param workstreamId the workstream (branch / PR) key
+     * @param target       the pull request
      * @param submission   the submission
      * @return the admission; never {@code null}
      */
-    public Admission admit(String workstreamId, RemediationSubmission submission) {
+    public Admission admit(RemediationTarget target, RemediationSubmission submission) {
         boolean remediationPass = submission.remediationPass();
         String triggerCommit = submission.triggerCommit();
         String passLabel = submission.passLabel();
-        if (store == null || !remediationPass || workstreamId == null || workstreamId.isEmpty()) {
+        if (store == null || !remediationPass || target.isUnknown()) {
             return new Admission(remediationPass, triggerCommit, null, null, passLabel, null);
         }
-        OwnerActionHold hold = standingHold(workstreamId, submission);
+        OwnerActionHold hold = standingHold(target, submission);
         if (hold != null) {
             Skip skip = Skip.held(hold);
-            log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
+            log("Skipping job submission for " + target + ": " + skip.reason());
             return new Admission(true, triggerCommit, null, skip, passLabel, null);
         }
         String dispatchId = UUID.randomUUID().toString();
-        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId,
+        Skip skip = evaluate(target, triggerCommit, passLabel, dispatchId,
                 submission.requestedByPerson());
         if (skip != null) {
-            log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
+            log("Skipping job submission for " + target + ": " + skip.reason());
             return new Admission(true, triggerCommit, null, skip, passLabel, null);
         }
         return new Admission(true, triggerCommit, dispatchId, null, passLabel, null);
@@ -437,15 +432,15 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * its kind alone. A hold whose paths the new head changed is released. Any
      * doubt about the paths dispatches without releasing.</p>
      *
-     * @param workstreamId the workstream (branch / PR) key
+     * @param target       the pull request
      * @param submission   the remediation-pass submission
      * @return the hold that stands, or {@code null} to dispatch
      */
-    private OwnerActionHold standingHold(String workstreamId, RemediationSubmission submission) {
-        List<OwnerActionHold> holds = store.holds(workstreamId);
+    private OwnerActionHold standingHold(RemediationTarget target, RemediationSubmission submission) {
+        List<OwnerActionHold> holds = store.holds(target);
         if (holds.isEmpty()) return null;
         if (submission.isOwnerActing()) {
-            log("The owner acted on workstream " + workstreamId + "; releasing " + holds.size()
+            log("The owner acted on " + target + "; releasing " + holds.size()
                     + " owner-action hold(s)");
             holds.forEach(store::releaseHold);
             return null;
@@ -454,7 +449,7 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         List<String> gates = submission.failingGates();
         if (gates != null) {
             ofKind.stream().filter(h -> !gates.contains(h.gate())).forEach(h -> {
-                log("Gate " + h.gate() + " no longer fails on workstream " + workstreamId
+                log("Gate " + h.gate() + " no longer fails on " + target
                         + "; releasing its owner-action hold");
                 store.releaseHold(h);
             });
@@ -469,7 +464,7 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
             Boolean touched = pathsChanged(hold, submission.triggerCommit());
             if (touched == null) return null;
             if (touched) {
-                log("The head of workstream " + workstreamId + " changed a path the " + hold.gate()
+                log("The head of " + target + " changed a path the " + hold.gate()
                         + " verdict named; releasing its owner-action hold");
                 store.releaseHold(hold);
                 return null;
@@ -492,7 +487,7 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         String verdict = hold.verdictCommit();
         if (head == null || verdict == null) return null;
         if (verdict.equalsIgnoreCase(head)) return false;
-        List<String> changed = changedFiles.between(hold.workstreamId(), verdict, head);
+        List<String> changed = changedFiles.between(hold.target(), verdict, head);
         if (changed == null) return null;
         return hold.isTouchedBy(changed);
     }
@@ -521,12 +516,12 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         RemediationStateStore.HoldRecord recorded = store.recordHold(hold);
         if (recorded == RemediationStateStore.HoldRecord.REPEATED) return true;
         if (recorded == RemediationStateStore.HoldRecord.FAILED) {
-            warn("Owner-action hold for workstream " + hold.workstreamId()
+            warn("Owner-action hold for " + hold.target()
                     + " could not be recorded; the verdict is reported without a hold");
             return false;
         }
-        if (notifier == null || !notifier.test(hold.workstreamId(), ownerActionMessage(hold))) {
-            warn("Owner-action alert for workstream " + hold.workstreamId() + " was not delivered");
+        if (notifier == null || !notifier.test(hold.target().workstreamId(), ownerActionMessage(hold))) {
+            warn("Owner-action alert for " + hold.target() + " was not delivered");
         }
         return false;
     }
@@ -550,24 +545,24 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * sending the one cap-reached ping when this call claims it and releasing the
      * claim when the ping is not delivered.
      *
-     * @param workstreamId  the workstream (branch / PR) key
+     * @param target        the pull request
      * @param triggerCommit the commit that triggered the submission, or {@code null}
      * @param passLabel     the submitter's label for the pass, or {@code null}
      * @param dispatchId    the identity to record for the dispatch, when it dispatches
      * @param requestedByPerson whether a person requested the pass, which resets the count
      * @return the skip, or {@code null} to dispatch
      */
-    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel, String dispatchId,
+    private Skip evaluate(RemediationTarget target, String triggerCommit, String passLabel, String dispatchId,
                           boolean requestedByPerson) {
-        PullRequestEscalation pr = pullRequest.apply(workstreamId);
+        PullRequestEscalation pr = pullRequest.apply(target);
         ReviewActivity activity = pr == null ? null : pr.reviewActivity(passLabel);
-        RemediationStateStore.Decision decision = store.evaluateSubmission(workstreamId, budget,
+        RemediationStateStore.Decision decision = store.evaluateSubmission(target, budget,
                 triggerCommit, activity, dispatchId, requestedByPerson);
         if (decision == RemediationStateStore.Decision.BUDGET_SPENT_NOTIFY
-                && !notifyCapReached(workstreamId)) {
-            warn("Cap-reached ping for workstream " + workstreamId
+                && !notifyCapReached(target)) {
+            warn("Cap-reached ping for " + target
                 + " was not delivered; a later refused submission will retry it");
-            store.releaseNotification(workstreamId);
+            store.releaseNotification(target);
         }
         switch (decision) {
             case BUDGET_SPENT_NOTIFY:
@@ -598,14 +593,14 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * Pings a person that the per-PR cap is reached, with the escalation message
      * built for the workstream.
      *
-     * @param workstreamId the workstream (branch / PR) key
+     * @param target       the pull request
      * @return {@code true} when the ping was delivered
      */
-    private boolean notifyCapReached(String workstreamId) {
+    private boolean notifyCapReached(RemediationTarget target) {
         if (notifier == null) return false;
-        String message = escalationMessage.apply(workstreamId);
+        String message = escalationMessage.apply(target);
         if (message == null) message = capReachedMessage(budget);
-        return notifier.test(workstreamId, message);
+        return notifier.test(target.workstreamId(), message);
     }
 
     /**
@@ -634,11 +629,11 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * the loop's.
      *
      * @param jobId           the dispatched job's id
-     * @param workstreamId    the workstream (branch / PR) key
+     * @param target          the pull request
      * @param remediationPass whether the submission was a remediation pass
      */
-    public void dispatched(String jobId, String workstreamId, boolean remediationPass) {
-        dispatched(jobId, workstreamId, new Admission(remediationPass, null, null, null, null, null));
+    public void dispatched(String jobId, RemediationTarget target, boolean remediationPass) {
+        dispatched(jobId, target, new Admission(remediationPass, null, null, null, null, null));
     }
 
     /**
@@ -655,12 +650,12 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * registered on no commit and is reported on none ({@link RemediationPass#isAbout}).</p>
      *
      * @param jobId        the dispatched job's id
-     * @param workstreamId the workstream the job remediates
+     * @param target       the pull request the job remediates
      * @param admission    what {@link #admit} decided for the submission
      */
-    public void dispatched(String jobId, String workstreamId, Admission admission) {
+    public void dispatched(String jobId, RemediationTarget target, Admission admission) {
         if (store == null || !admission.remediationPass()) return;
-        store.registerJob(new RemediationPass(jobId, workstreamId, admission.head(),
+        store.registerJob(new RemediationPass(jobId, target, admission.head(),
                 admission.dispatchId(), admission.passLabel()));
     }
 
@@ -764,23 +759,25 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
     }
 
     /**
-     * Lists the files changed on a workstream's branch between two commits, for
-     * the owner-action hold's paths test.
+     * Lists the files changed on a branch between two commits, for the
+     * owner-action hold's paths test.
+     *
+     * @param <S> what names the repository whose commits are compared: a pull
+     *            request for the guard, a repository URL for the GitHub comparison
      */
     @FunctionalInterface
-    public interface ChangedFiles {
+    public interface ChangedFiles<S> {
 
         /**
          * Returns the repository-relative files changed between {@code from} and
          * {@code to}.
          *
-         * @param source the workstream (or, for the production comparison, the
-         *               repository URL) whose commits are compared
+         * @param source names the repository whose commits are compared
          * @param from   the earlier commit
          * @param to     the later commit
          * @return the changed files, or {@code null} when they cannot be listed
          *         completely
          */
-        List<String> between(String source, String from, String to);
+        List<String> between(S source, String from, String to);
     }
 }

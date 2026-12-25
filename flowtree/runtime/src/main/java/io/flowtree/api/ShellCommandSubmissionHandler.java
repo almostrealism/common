@@ -114,14 +114,11 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
      */
     Response handle(Workstream workstream, String command, String targetBranch, String repoUrl,
                     Map<String, String> requiredLabels, int delaySeconds, boolean selfNotify) {
-        ShellCommandJob.Factory factory = workstream.newShellJobFactory(command, targetBranch);
+        ShellCommandJob.Factory factory = workstream.newShellJobFactory(command, targetBranch, repoUrl);
         String jobId = factory.getTaskId();
         factory.setSelfNotify(selfNotify);
         if (selfNotify) {
             selfNotifyJobs.add(jobId);
-        }
-        if (repoUrl != null) {
-            factory.setRepoUrl(repoUrl);
         }
         if (listener != null && listener.getDefaultWorkspacePath() != null) {
             factory.setDefaultWorkspacePath(listener.getDefaultWorkspacePath());

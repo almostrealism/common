@@ -321,6 +321,21 @@ public class SettledCiHandlerTest extends TestSuiteBase {
     }
 
     /**
+     * A job that worked in a repository the workstream does not list settles
+     * that repository only: the workstream's own run is not started for it.
+     */
+    @Test(timeout = 10000)
+    public void jobCompletionInAnUnlistedRepositoryDoesNotStartThePrimary() {
+        RecordingGitHub github = new RecordingGitHub();
+        CiTrigger.Outcome outcome = handler(workstream("deployment:test"), github, null)
+                .onJobCompleted(WORKSTREAM_ID,
+                        settledEvent().withRepoUrl("https://github.com/almostrealism/unlisted.git"));
+
+        assertEquals(CiTrigger.Outcome.STARTED, outcome);
+        assertEquals(List.of("almostrealism/unlisted@" + BRANCH), github.deployed);
+    }
+
+    /**
      * A job whose completion does not settle the review loop (here a FAILED
      * status) starts no settled CI and reports nothing attempted.
      */

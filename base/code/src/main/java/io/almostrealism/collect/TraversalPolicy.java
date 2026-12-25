@@ -927,6 +927,23 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	}
 
 	/**
+	 * Returns the shape of a batch of {@code item}: the leading dimensions of this shape that
+	 * {@code item} does not have, followed by the dimensions of {@code item}. The result
+	 * carries no ordering, since it describes a new collection rather than a view of one with
+	 * this shape.
+	 *
+	 * @param item the shape of a single item of the batch
+	 * @return the batch shape, or {@code item} itself when this shape has no more dimensions
+	 *         than it
+	 */
+	public TraversalPolicy batchOf(TraversalPolicy item) {
+		int depth = getDimensions() - item.getDimensions();
+		if (depth <= 0) return item;
+
+		return traverse(depth).replace(item).withOrder(null);
+	}
+
+	/**
 	 * Returns a copy of this policy with trailing dimensions of size {@code 1} removed.
 	 * A policy traversed past the removed dimension (a fully traversed policy) remains
 	 * fully traversed after it is removed.

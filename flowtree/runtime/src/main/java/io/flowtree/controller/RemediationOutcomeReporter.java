@@ -18,6 +18,7 @@ package io.flowtree.controller;
 
 import io.flowtree.PrivateLinkDetector;
 import io.flowtree.PrivateReferenceDetector;
+import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.CommitStatus;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
@@ -179,11 +180,11 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
      * @param event the reportable terminal event
      */
     private void publish(RemediationPass pass, JobCompletionEvent event) {
-        RemediationTarget target = RemediationTarget.parse(pass.workstreamId());
+        RemediationTarget target = pass.target();
         Workstream workstream = workstreams.apply(target.workstreamId());
         if (workstream == null) return;
         String repoUrl = target.repository(workstream);
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         String branch = workstream.getDefaultBranch();
         if (ownerRepo == null || branch == null) return;
         String token = github.resolveGithubToken(

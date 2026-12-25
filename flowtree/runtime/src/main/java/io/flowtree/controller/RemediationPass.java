@@ -25,9 +25,7 @@ import io.flowtree.jobs.JobCompletionEvent;
  * sent for, and the dispatch the submit gate admitted it as.
  *
  * @param jobId         the dispatched job's id
- * @param workstreamId  the key of the pull request the job remediates
- *                      ({@link RemediationTarget#key()}): the workstream's id,
- *                      with the repository when it is a companion's
+ * @param target        the pull request the job remediates
  * @param triggerCommit the pull request head the pass was dispatched for, or
  *                      {@code null} when the submitter named none
  * @param dispatchId    the identity {@link RemediationStateStore#evaluateSubmission}
@@ -40,7 +38,7 @@ import io.flowtree.jobs.JobCompletionEvent;
  * @author Michael Murray
  * @see RemediationOutcomeReporter
  */
-public record RemediationPass(String jobId, String workstreamId, String triggerCommit, String dispatchId,
+public record RemediationPass(String jobId, RemediationTarget target, String triggerCommit, String dispatchId,
                               String passLabel) {
 
     /**
@@ -78,12 +76,12 @@ public record RemediationPass(String jobId, String workstreamId, String triggerC
      * Creates a pass with no label.
      *
      * @param jobId         the dispatched job's id
-     * @param workstreamId  the workstream the job remediates
+     * @param target        the pull request the job remediates
      * @param triggerCommit the pull request head the pass was dispatched for, or {@code null}
      * @param dispatchId    the identity of the dispatch that admitted it, or {@code null}
      */
-    public RemediationPass(String jobId, String workstreamId, String triggerCommit, String dispatchId) {
-        this(jobId, workstreamId, triggerCommit, dispatchId, null);
+    public RemediationPass(String jobId, RemediationTarget target, String triggerCommit, String dispatchId) {
+        this(jobId, target, triggerCommit, dispatchId, null);
     }
 
     /**
@@ -91,11 +89,11 @@ public record RemediationPass(String jobId, String workstreamId, String triggerC
      * reported on but can never settle the loop.
      *
      * @param jobId         the dispatched job's id
-     * @param workstreamId  the workstream the job remediates
+     * @param target        the pull request the job remediates
      * @param triggerCommit the pull request head the pass was dispatched for, or {@code null}
      */
-    public RemediationPass(String jobId, String workstreamId, String triggerCommit) {
-        this(jobId, workstreamId, triggerCommit, null, null);
+    public RemediationPass(String jobId, RemediationTarget target, String triggerCommit) {
+        this(jobId, target, triggerCommit, null, null);
     }
 
     /**
@@ -127,7 +125,7 @@ public record RemediationPass(String jobId, String workstreamId, String triggerC
             return null;
         }
         String gate = event.getBlockedGate();
-        OwnerActionHold hold = new OwnerActionHold(workstreamId, passLabel,
+        OwnerActionHold hold = new OwnerActionHold(target, passLabel,
                 gate == null ? "" : gate.strip(), event.getBlockedPaths(), triggerCommit);
         return hold.gate().isEmpty() || hold.paths().isEmpty() ? null : hold;
     }

@@ -16,10 +16,7 @@
 
 package io.flowtree.controller;
 
-import io.flowtree.git.RepositoryUrl;
 import io.flowtree.workstream.Workstream;
-
-import java.util.List;
 
 /**
  * The pull request a remediation pass works on: the workstream the pass runs on
@@ -31,8 +28,8 @@ import java.util.List;
  * works on the pull request of a dependent repository. The two are different
  * pull requests with commits of different repositories, so each has its own
  * record in {@link RemediationStateStore} (cap, last pass, owner-action holds),
- * kept under {@link #key()}, and each is looked up, compared and reported on in
- * its own repository.</p>
+ * which is keyed by both parts, and each is looked up, compared and reported on
+ * in its own repository.</p>
  *
  * @param workstreamId the workstream the pass runs on
  * @param repoUrl      the repository of the pull request, or {@code null} when it
@@ -41,13 +38,16 @@ import java.util.List;
  */
 public record RemediationTarget(String workstreamId, String repoUrl) {
 
-    /** Separates the workstream from the repository in a {@link #key()}; a workstream id never contains it. */
-    private static final char SEPARATOR = ' ';
+    /** Creates a target, taking a blank repository to mean the workstream's own. */
+    public RemediationTarget {
+        if (repoUrl != null && repoUrl.isBlank()) repoUrl = null;
+    }
 
     /**
      * Returns the pull request a submission for {@code repoUrl} on
-     * {@code workstream} works on. A repository the workstream lists is written
-     * as the workstream writes it, so every form of its URL names one target.
+     * {@code workstream} works on. The repository is written as the workstream
+     * lists it ({@link Workstream#repositoryNamed}), so every form of its URL
+     * names one target. A workstream with no repository has one pull request.
      *
      * @param workstream the workstream the submission resolved to
      * @param repoUrl    the repository the submission names; {@code null} or blank
@@ -55,38 +55,19 @@ public record RemediationTarget(String workstreamId, String repoUrl) {
      * @return the target
      */
     public static RemediationTarget of(Workstream workstream, String repoUrl) {
-        String id = workstream.getWorkstreamId();
-        if (repoUrl == null || repoUrl.isBlank() || workstream.getRepoUrl() == null
-                || workstream.matchesRepo(repoUrl)) {
-            return new RemediationTarget(id, null);
-        }
-        RepositoryUrl named = new RepositoryUrl(repoUrl);
-        return new RemediationTarget(id, workstream.checkouts(null).stream()
-                .filter(repo -> new RepositoryUrl(repo).isSameRepository(named))
-                .findFirst().orElse(repoUrl.strip()));
+        String own = workstream.getRepoUrl();
+        String named = own == null ? null : workstream.repositoryNamed(repoUrl);
+        return new RemediationTarget(workstream.getWorkstreamId(), own == null || own.equals(named) ? null : named);
     }
 
     /**
-     * Reads a target back from its {@link #key()}.
+     * Returns whether this names no workstream, and so no pull request. Nothing
+     * is recorded for such a target.
      *
-     * @param key the key
-     * @return the target
+     * @return {@code true} when there is no pull request to keep a record of
      */
-    public static RemediationTarget parse(String key) {
-        int at = key.indexOf(SEPARATOR);
-        return at < 0 ? new RemediationTarget(key, null)
-                : new RemediationTarget(key.substring(0, at), key.substring(at + 1));
-    }
-
-    /**
-     * Returns the key this pull request's remediation record is kept under: the
-     * workstream id alone for the workstream's own pull request, and the id
-     * followed by the repository for another's.
-     *
-     * @return the key
-     */
-    public String key() {
-        return repoUrl == null ? workstreamId : workstreamId + SEPARATOR + repoUrl;
+    public boolean isUnknown() {
+        return workstreamId == null || workstreamId.isEmpty();
     }
 
     /**
@@ -99,16 +80,9 @@ public record RemediationTarget(String workstreamId, String repoUrl) {
         return repoUrl == null ? workstream.getRepoUrl() : repoUrl;
     }
 
-    /**
-     * Returns the other repositories of the workstream, whose pull requests on
-     * the same branch are this one's companions.
-     *
-     * @param workstream the workstream named by {@link #workstreamId()}
-     * @return the repository URLs; may be {@code null} when the workstream lists none
-     */
-    public List<String> companions(Workstream workstream) {
-        if (repoUrl == null) return workstream.getDependentRepos();
-        List<String> checkouts = workstream.checkouts(repoUrl);
-        return checkouts.subList(1, checkouts.size());
+    /** Returns the target as log messages name it: the workstream, and the repository when it is a companion's. */
+    @Override
+    public String toString() {
+        return repoUrl == null ? "workstream " + workstreamId : "workstream " + workstreamId + " (" + repoUrl + ")";
     }
 }

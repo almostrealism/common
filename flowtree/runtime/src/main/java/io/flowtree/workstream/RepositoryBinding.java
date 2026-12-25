@@ -25,7 +25,9 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.StringJoiner;
+import java.util.function.BiFunction;
 
 /**
  * The set of git repositories a {@link Workstream} is bound to: the primary
@@ -75,6 +77,53 @@ final class RepositoryBinding implements ConsoleFeatures {
     }
 
     /**
+     * Returns the GitHub {@code owner/repo} slug of the primary repository; see
+     * {@link RepositoryUrl#getGitHubSlug()}.
+     *
+     * @return the slug, or {@code null} when the repository is unset or is not
+     *         hosted on {@code github.com}
+     */
+    String getGitHubSlug() {
+        return new RepositoryUrl(repoUrl).getGitHubSlug();
+    }
+
+    /**
+     * Lists the open pull requests of {@code branch} in the primary repository
+     * and in every dependent repository, since a workstream's branch is carried
+     * into each of them.
+     *
+     * <p>The answer is all or nothing: when any repository cannot be checked
+     * (it is not a GitHub repository, its pull requests cannot be listed, the
+     * listing fills a whole {@link GitHubProxyHandler#PULL_REQUEST_PAGE_SIZE page}
+     * and so may have left an open one on a later page, or a listed pull
+     * request's state cannot be read) the result is {@code null},
+     * never a partial list that would read as "nothing else open".</p>
+     *
+     * @param branch       the branch whose pull requests to list
+     * @param pullRequests lists the pull requests of {@code (owner/repo, branch)},
+     *                     as {@link GitHubProxyHandler#listPullRequestsForBranch}
+     *                     does, returning {@code null} when GitHub could not be asked
+     * @return the open pull requests, empty when every repository is known to
+     *         have none, or {@code null} when any repository could not be checked
+     */
+    List<PullRequest> openPullRequests(String branch,
+                                       BiFunction<String, String, List<PullRequest>> pullRequests) {
+        if (branch == null || branch.isEmpty() || repoUrl == null) return null;
+        List<PullRequest> open = new ArrayList<>();
+        for (String repository : checkouts(null)) {
+            String ownerRepo = new RepositoryUrl(repository).getGitHubSlug();
+            if (ownerRepo == null) return null;
+            List<PullRequest> listed = pullRequests.apply(ownerRepo, branch);
+            if (listed == null || listed.size() >= GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE) return null;
+            for (PullRequest pr : listed) {
+                if (!pr.hasReadableState()) return null;
+                if (pr.isOpen()) open.add(pr);
+            }
+        }
+        return open;
+    }
+
+    /**
      * Determines whether the primary repository is the one named by
      * {@code repoUrl}, comparing by repository identity.
      *
@@ -120,38 +169,92 @@ final class RepositoryBinding implements ConsoleFeatures {
      *         empty or {@code repoUrl} is absent
      */
     boolean dependsOnRepo(String repoUrl) {
-        if (dependentRepos == null || dependentRepos.isEmpty()) return false;
-        if (repoUrl == null || repoUrl.isEmpty()) return false;
-        for (String dependent : dependentRepos) {
-            if (new RepositoryUrl(dependent).isSameRepository(new RepositoryUrl(repoUrl))) return true;
-        }
-        return false;
+        return dependentNamed(repoUrl) != null;
     }
 
     /**
-     * Returns the repositories a job on this binding checks out, each listed
-     * once by repository identity. The primary checkout comes first:
-     * {@code primaryRepo} when given, otherwise this binding's own primary
-     * repository (absent when neither is set). Every other repository of the
-     * binding follows as a dependent checkout, this binding's own primary
-     * included when the job's primary checkout is another repository, so
-     * a job that works in a dependent repository still checks out the
-     * repository its workstream tracks.
+     * Returns the entry of the dependent repositories that names the same
+     * repository as {@code repoUrl}.
+     *
+     * @param repoUrl the repository URL to find; may be {@code null}
+     * @return the listed URL, or {@code null} when no dependent repository is that one
+     */
+    private String dependentNamed(String repoUrl) {
+        if (dependentRepos == null || repoUrl == null) return null;
+        RepositoryUrl named = new RepositoryUrl(repoUrl);
+        for (String dependent : dependentRepos) {
+            if (new RepositoryUrl(dependent).isSameRepository(named)) return dependent;
+        }
+        return null;
+    }
+
+    /**
+     * Returns the repository a request means by {@code repoUrl}, written as this
+     * binding lists it, so every form of one repository's URL gives one answer.
+     *
+     * @param repoUrl the repository the request names; {@code null} or blank for
+     *                the primary repository
+     * @return the primary repository (which may be {@code null}), the dependent
+     *         repository it names, or {@code repoUrl} itself, without surrounding
+     *         blanks, when this binding lists no such repository
+     */
+    String repositoryNamed(String repoUrl) {
+        if (repoUrl == null || repoUrl.isBlank() || matchesRepo(repoUrl)) return this.repoUrl;
+        String dependent = dependentNamed(repoUrl);
+        return dependent != null ? dependent : repoUrl.strip();
+    }
+
+    /**
+     * Returns the repository a job on this binding checks out as its primary.
+     *
+     * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
+     * @return {@code primaryRepo} when given, otherwise the primary repository;
+     *         {@code null} when neither is set
+     */
+    String primaryCheckout(String primaryRepo) {
+        return primaryRepo != null && !primaryRepo.isEmpty() ? primaryRepo : repoUrl;
+    }
+
+    /**
+     * Returns the repositories of this binding other than the one a job works
+     * in, each listed once by repository identity: the checkouts beside it,
+     * whose pull requests on the same branch are its companions. This binding's
+     * own primary repository comes first when the job works in another one, so a
+     * job that works in a dependent repository still checks out the repository
+     * its workstream tracks.
+     *
+     * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
+     * @return the other repositories; never {@code null}
+     */
+    List<String> companions(String primaryRepo) {
+        List<RepositoryUrl> listed = new ArrayList<>();
+        listed.add(new RepositoryUrl(primaryCheckout(primaryRepo)));
+        List<String> bound = new ArrayList<>();
+        if (repoUrl != null) bound.add(repoUrl);
+        if (dependentRepos != null) bound.addAll(dependentRepos);
+        List<String> companions = new ArrayList<>();
+        for (String repo : bound) {
+            RepositoryUrl candidate = new RepositoryUrl(repo);
+            if (listed.stream().anyMatch(candidate::isSameRepository)) continue;
+            listed.add(candidate);
+            companions.add(repo);
+        }
+        return companions;
+    }
+
+    /**
+     * Returns the repositories a job on this binding checks out: its
+     * {@link #primaryCheckout primary checkout}, when there is one, followed by
+     * its {@link #companions}.
      *
      * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
      * @return the checkouts, primary first; never {@code null}
      */
     List<String> checkouts(String primaryRepo) {
-        String primary = primaryRepo != null && !primaryRepo.isEmpty() ? primaryRepo : repoUrl;
         List<String> checkouts = new ArrayList<>();
+        String primary = primaryCheckout(primaryRepo);
         if (primary != null) checkouts.add(primary);
-        List<String> bound = new ArrayList<>();
-        if (repoUrl != null) bound.add(repoUrl);
-        if (dependentRepos != null) bound.addAll(dependentRepos);
-        for (String repo : bound) {
-            RepositoryUrl candidate = new RepositoryUrl(repo);
-            if (checkouts.stream().noneMatch(c -> new RepositoryUrl(c).isSameRepository(candidate))) checkouts.add(repo);
-        }
+        checkouts.addAll(companions(primaryRepo));
         return checkouts;
     }
 
@@ -164,10 +267,9 @@ final class RepositoryBinding implements ConsoleFeatures {
      * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
      */
     void configureCheckouts(CodingAgentJob.Factory factory, String primaryRepo) {
-        List<String> checkouts = checkouts(primaryRepo);
-        boolean hasPrimary = (primaryRepo != null && !primaryRepo.isEmpty()) || repoUrl != null;
-        if (hasPrimary) factory.setRepoUrl(checkouts.remove(0));
-        factory.setDependentRepos(checkouts);
+        String primary = primaryCheckout(primaryRepo);
+        if (primary != null) factory.setRepoUrl(primary);
+        factory.setDependentRepos(companions(primaryRepo));
     }
 
     /**
@@ -240,9 +342,12 @@ final class RepositoryBinding implements ConsoleFeatures {
      * revision count as {@link CiTrigger.Outcome#ALREADY_STARTED}. Only a
      * successful listing with no open pull request leaves a dependent out.</p>
      *
-     * <p>A dependent repository's own review settles only that repository: it
-     * runs only while the primary has no open pull request to cover it. So when
-     * {@code settledRepo} is a dependent repository, its run alone is started.</p>
+     * <p>A job that worked in another repository than the primary settles only
+     * that repository, whether or not the primary has an open pull request, so
+     * when {@code settledRepo} names one, dependent or not, its run alone is
+     * started. The primary's own review loop has not settled then: its run
+     * starts when that loop settles, keyed on the companion heads as they are
+     * at that time.</p>
      *
      * <p>When {@code expectedHead} is given, it is a commit of the repository
      * that settled, and that repository's run starts only while its head is
@@ -254,8 +359,8 @@ final class RepositoryBinding implements ConsoleFeatures {
      *                     use; {@code null} to derive it from the repository URL
      * @param baseBranch   the workstream's base branch; {@code null} for {@code master}
      * @param branch       the branch whose review loop settled
-     * @param settledRepo  the repository whose review settled; anything but one of
-     *                     the dependent repositories, {@code null} included, is the primary
+     * @param settledRepo  the repository whose review settled ({@link #repositoryNamed});
+     *                     {@code null} for the primary
      * @param expectedHead the head commit of the settled repository the loop settled
      *                     on, or {@code null} to start CI for whatever the head is
      * @return the settled repository's outcome, or {@code null} when nothing was
@@ -267,42 +372,41 @@ final class RepositoryBinding implements ConsoleFeatures {
                 || branch.equals(baseBranch != null ? baseBranch : "master")) {
             return null;
         }
-        if (!matchesRepo(settledRepo) && dependsOnRepo(settledRepo)) {
-            return startSettledCiForRepo(github, settledRepo, null, branch, null, expectedHead);
+        String settled = repositoryNamed(settledRepo);
+        if (!Objects.equals(settled, repoUrl)) {
+            return startSettledCiForRepo(github, settled, null, branch, null, expectedHead);
         }
-        List<String> companions = new ArrayList<>();
+        List<String> open = new ArrayList<>();
         StringJoiner heads = new StringJoiner(",");
-        if (dependentRepos != null) {
-            for (String dependent : dependentRepos) {
-                String ownerRepo = GitHubProxyHandler.extractOwnerRepo(dependent);
-                if (ownerRepo == null) {
-                    warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
-                            + " not started: the dependent repository " + dependent
-                            + " is not a GitHub repository whose pull requests can be read");
-                    return CiTrigger.Outcome.FAILED;
-                }
-                List<PullRequest> prs = github.listPullRequestsForBranch(ownerRepo, branch);
-                if (prs == null) {
-                    warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
-                            + " not started: the pull requests of " + ownerRepo + " could not be read");
-                    return CiTrigger.Outcome.FAILED;
-                }
-                PullRequest pr = prs.stream().filter(PullRequest::isOpen).findFirst().orElse(null);
-                if (pr == null) continue;
-                if (pr.headSha() == null) {
-                    warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
-                            + " not started: the head of the companion pull request in "
-                            + ownerRepo + " could not be read");
-                    return CiTrigger.Outcome.FAILED;
-                }
-                companions.add(dependent);
-                heads.add(ownerRepo + "@" + pr.headSha());
+        for (String dependent : companions(null)) {
+            String ownerRepo = new RepositoryUrl(dependent).getGitHubSlug();
+            if (ownerRepo == null) {
+                warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
+                        + " not started: the dependent repository " + dependent
+                        + " is not a GitHub repository whose pull requests can be read");
+                return CiTrigger.Outcome.FAILED;
             }
+            List<PullRequest> prs = github.listPullRequestsForBranch(ownerRepo, branch);
+            if (prs == null) {
+                warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
+                        + " not started: the pull requests of " + ownerRepo + " could not be read");
+                return CiTrigger.Outcome.FAILED;
+            }
+            PullRequest pr = prs.stream().filter(PullRequest::isOpen).findFirst().orElse(null);
+            if (pr == null) continue;
+            if (pr.headSha() == null) {
+                warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
+                        + " not started: the head of the companion pull request in "
+                        + ownerRepo + " could not be read");
+                return CiTrigger.Outcome.FAILED;
+            }
+            open.add(dependent);
+            heads.add(ownerRepo + "@" + pr.headSha());
         }
         CiTrigger.Outcome primary = startSettledCiForRepo(github, repoUrl, githubOrg, branch,
                 heads.length() == 0 ? null : heads.toString(), expectedHead);
         if (primary == CiTrigger.Outcome.SUPERSEDED) return primary;
-        for (String dependent : companions) {
+        for (String dependent : open) {
             startSettledCiForRepo(github, dependent, null, branch, null, null);
         }
         return primary;
@@ -328,7 +432,7 @@ final class RepositoryBinding implements ConsoleFeatures {
     private CiTrigger.Outcome startSettledCiForRepo(GitHubProxyHandler github, String repoUrl,
                                                     String githubOrg, String branch, String companions,
                                                     String expectedHead) {
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null) {
             return null;
         }

@@ -1121,11 +1121,11 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
             String base = workstream.getBaseBranch();
             String def = workstream.getDefaultBranch();
             if (base != null && !base.isEmpty() && base.equals(def)) {
-                workstream.setKind("orchestrator");
+                workstream.setKind(Workstream.KIND_ORCHESTRATOR);
             } else if (def != null && def.startsWith("orchestration/")) {
-                workstream.setKind("standing");
+                workstream.setKind(Workstream.KIND_STANDING);
             } else {
-                workstream.setKind("feature");
+                workstream.setKind(Workstream.KIND_FEATURE);
             }
         }
 
@@ -1187,9 +1187,7 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      * @return the state of the primary repository's pull request on the branch
      */
     BranchPullRequestState primaryPullRequestState(Workstream owner, String branch) {
-        String primaryRepo = owner.getRepoUrl();
-        String ownerRepo = primaryRepo == null || primaryRepo.isEmpty()
-                ? null : GitHubProxyHandler.extractOwnerRepo(primaryRepo);
+        String ownerRepo = owner.getGitHubSlug();
         return BranchPullRequestState.of(
                 ownerRepo == null ? null : branchPullRequestLookup.apply(ownerRepo, branch));
     }

@@ -270,11 +270,13 @@ for the same pair still starts nothing. With automated jobs off the workstream i
 only resolved, never registered, and a branch that resolves as a dependent
 repository is answered `matchedAsDependentRepo` instead while its owner's pull
 request is open, since that pull request's submission starts the runs of both.
-A companion's own settled pass, which happens only when the owner has no open
-pull request, starts the companion's run alone, whether its review was withheld or
-its job ended without a change (`JobCompletionEvent.getRepoUrl()` says which
-repository the job worked in), and its `triggerCommit` is compared with the
-companion's head. With automated jobs on, a submission for
+A pass that worked in another repository than the workstream's own starts that
+repository's run alone when it settles, whether its review was withheld or its job
+ended without a change (`JobCompletionEvent.getRepoUrl()` says which repository the
+job worked in), and its `triggerCommit` is compared with that repository's head. The
+owner's run starts when the owner's own loop settles, or, when only the companion
+branch moved after that, when `companion-sync-run.yaml` restarts the owner's
+pipeline. With automated jobs on, a submission for
 such a companion branch, whether it was matched by the branch or names its owner,
 is decided by `CompanionDispatch`: a review whose gates passed
 (`SettledCiHandler.declaresGatesPassed`: a remediation pass that sets
@@ -287,7 +289,8 @@ everything else is dispatched on the owning workstream. A coding-agent job's
 primary checkout is the repository its submission names, with the workstream's
 others beside it (`Workstream.checkouts`); a shell command checks out only the
 repository it names. The companion pull request has its own remediation record
-(`RemediationTarget`), so its passes neither count toward nor reset the cap of
+(`RemediationTarget`; `RemediationStateStore` keys its tables by workstream and
+repository), so its passes neither count toward nor reset the cap of
 the owner's pull request, and a stopped pass is reported on the pull request it
 worked on. `BranchQueue` then holds the shared
 branch to one job at a time: work in flight on the owner, or on any other live
@@ -317,8 +320,9 @@ answer, and each companion's head commit. A companion-only push, or a new
 comment on any of those threads, is new activity, so the pass dispatches instead
 of settling against content no pass has seen. Whether a thread is answered is
 read from the reply marker every agent reply ends with
-(`ReviewThread.AGENT_REPLY_MARKER`), never from a login, since agents post
-through the owner's account. A settled repeat while any thread is still waiting
+(`ReviewThread.AGENT_REPLY_MARKER`) on a latest comment whose author has write
+access (`ReviewThread.TRUSTED_ASSOCIATIONS`), never from a login, since agents
+post through the owner's account. A settled repeat while any thread is still waiting
 is not a clean review — the pass that changed nothing left it unanswered — so
 `RemediationStateStore` decides `UNANSWERED_THREADS` and the guard skips it
 without settling, naming the threads, which the pull request reports as

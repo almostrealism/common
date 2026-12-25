@@ -497,8 +497,10 @@ with a 400 naming both. When GitHub could not say whether the owner's pull
 request is open, a companion's review is skipped with
 `primaryPullRequestUnknown: true`; nothing is known to cover the commit, so it is
 marked as not sent rather than as a companion. One job per failing head commit holds as for any
-remediation pass: the controller's remediation budget is keyed by the owning
-workstream and the trigger commit.
+remediation pass: the controller keeps a remediation record for each pull
+request (`RemediationTarget`), so a companion's passes run on the owning
+workstream but are counted and compared by its own trigger commits, and never
+count toward the owning pull request's cap.
 
 **A push to the companion branch only.** An agent of the owning workstream can
 change only the companion. The owning head commit does not move, so no owning
@@ -545,8 +547,11 @@ pull requests) and fixes them in the dependent checkout.
 login: agents post through the owner's own account, so the owner's comments and
 the agents' replies share one login. `github_pr_reply` ends every reply with
 `<!-- flowtree-agent-reply -->`, and a thread is answered only when it has a
-reply after its root and its latest comment ends with the marker; a comment
-that merely quotes it is not an answer. A reply-bearing thread read without its
+reply after its root and its latest comment ends with the marker (followed by
+ASCII whitespace at most) and was written by an account with write access, whose
+`authorAssociation` is `OWNER`, `MEMBER` or `COLLABORATOR`; a comment that
+merely quotes the marker, or one an outside commenter ends with it, is not an
+answer. A reply-bearing thread read without its
 latest comment makes the whole read fail rather than count as waiting. The rule is
 shared by the MCP server, `review_thread_state.py` and the controller's
 `ReviewThread`, all tested against `testdata/review-thread-cases.json`.

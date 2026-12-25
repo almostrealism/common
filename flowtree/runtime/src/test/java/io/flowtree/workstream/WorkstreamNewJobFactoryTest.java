@@ -31,7 +31,7 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Tests for {@link Workstream#newJobFactory(String, String, String)} and
- * {@link Workstream#newShellJobFactory(String, String)}, the single places every
+ * {@link Workstream#newShellJobFactory(String, String, String)}, the single places every
  * submission path takes its workstream job defaults from, and for the
  * per-job values derived from workstream state.
  */
@@ -135,17 +135,25 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 	/** A shell-job factory carries the repository, branch, and checkout location. */
 	@Test(timeout = 10000)
 	public void shellJobFactoryCarriesCheckoutDefaults() {
-		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", null);
+		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", null, null);
 		assertEquals("echo hi", factory.getCommand());
 		assertEquals("feature/default", factory.getTargetBranch());
 		assertEquals("/work", factory.getWorkingDirectory());
 		assertEquals("https://github.com/owner/repo.git", factory.getRepoUrl());
 	}
 
+	/** A shell job for a named repository checks out that one, as a coding-agent job does. */
+	@Test(timeout = 10000)
+	public void shellJobFactoryChecksOutTheNamedPrimary() {
+		ShellCommandJob.Factory factory = configuredWorkstream()
+				.newShellJobFactory("echo hi", null, "https://github.com/owner/dep.git");
+		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
+	}
+
 	/** An explicit shell-job target branch replaces the workstream default. */
 	@Test(timeout = 10000)
 	public void shellJobExplicitTargetBranchOverridesDefault() {
-		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", "ci/explicit");
+		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", "ci/explicit", null);
 		assertEquals("ci/explicit", factory.getTargetBranch());
 	}
 

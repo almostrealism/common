@@ -44,6 +44,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class RemediationCompanionActivityTest extends TestSuiteBase {
 
+    /** The pull request of the workstream's own repository. */
+    private static final RemediationTarget PR = new RemediationTarget("ws", null);
+
     /** The label CI gives an auto-review pass. */
     private static final String REVIEW = "Review branch changes";
 
@@ -71,7 +74,7 @@ public class RemediationCompanionActivityTest extends TestSuiteBase {
     /** Returns an unresolved companion thread whose latest comment is {@code latestUrl} with {@code latestBody}. */
     private static ReviewThread companionThread(int comments, String latestUrl, String latestBody) {
         return new ReviewThread(false, comments, "Lib.java", 4, COMPANION_THREAD, "owner",
-                "Please handle the empty input.", latestUrl, latestBody);
+                "Please handle the empty input.", latestUrl, latestBody, "OWNER");
     }
 
     /** Returns the owning pull request, with no threads, and one companion at {@code head}. */
@@ -93,18 +96,18 @@ public class RemediationCompanionActivityTest extends TestSuiteBase {
             List<PullRequestEscalation> current = new ArrayList<>(List.of(withCompanion("aaa111")));
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> current.get(0));
-            RemediationBudgetGuard.Admission first = guard.admit("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission first = guard.admit(PR, true, "c1", REVIEW);
             assertNull(first.skip());
-            guard.dispatched("job-1", "ws", first);
+            guard.dispatched("job-1", PR, first);
             store.completeJob("job-1", "ws", "b", null, true, true);
 
-            RemediationBudgetGuard.Skip unchanged = guard.skip("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Skip unchanged = guard.skip(PR, true, "c1", REVIEW);
             assertNotNull("nothing moved anywhere: the settled pass is a repeat", unchanged);
             assertTrue(unchanged.settled());
 
             current.set(0, withCompanion("bbb222"));
             assertNull("the companion's head moved, so the pass dispatches",
-                    guard.skip("ws", true, "c1", REVIEW));
+                    guard.skip(PR, true, "c1", REVIEW));
         } finally {
             store.close();
         }
@@ -140,12 +143,12 @@ public class RemediationCompanionActivityTest extends TestSuiteBase {
                     companionThread(1, COMPANION_THREAD, "Please handle the empty input."));
             RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
                     ws -> null, ws -> pr);
-            RemediationBudgetGuard.Admission first = guard.admit("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Admission first = guard.admit(PR, true, "c1", REVIEW);
             assertNull(first.skip());
-            guard.dispatched("job-1", "ws", first);
+            guard.dispatched("job-1", PR, first);
             store.completeJob("job-1", "ws", "b", null, true, true);
 
-            RemediationBudgetGuard.Skip skip = guard.skip("ws", true, "c1", REVIEW);
+            RemediationBudgetGuard.Skip skip = guard.skip(PR, true, "c1", REVIEW);
             assertNotNull("the same content is not reviewed again", skip);
             assertFalse("an unanswered thread keeps the loop from settling", skip.settled());
             assertTrue(skip.reason(), skip.reason().contains(COMPANION_THREAD));

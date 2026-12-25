@@ -47,6 +47,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class RemediationOwnerActionHoldTest extends TestSuiteBase {
 
+    /** The pull request of the workstream's own repository. */
+    private static final RemediationTarget PR = new RemediationTarget("ws", null);
+
     /** The label CI gives a quality-gate pass. */
     private static final String QUALITY = "Resolve quality gate failures";
 
@@ -91,9 +94,9 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
 
     /** Dispatches a quality pass on {@code c1} and ends it with the owner-action verdict. */
     private void holdOnC1(RemediationBudgetGuard guard) {
-        RemediationBudgetGuard.Admission first = guard.admit("ws", ci("c1", List.of(GATE)));
+        RemediationBudgetGuard.Admission first = guard.admit(PR, ci("c1", List.of(GATE)));
         assertNull("the first pass dispatches", first.skip());
-        guard.dispatched("job-1", "ws", first);
+        guard.dispatched("job-1", PR, first);
         assertNotNull("the pass is registered", store.registeredPass("job-1"));
         assertFalse("a new verdict is reported", guard.recordVerdict(ownerActionBlock("job-1")));
     }
@@ -108,16 +111,16 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
             assertTrue(pings.get(0), pings.get(0).contains(GATE) && pings.get(0).contains(TEST_FILE));
 
             changes.put("c1..c2", List.of("docs/README.md"));
-            RemediationBudgetGuard.Skip skip = guard.admit("ws", ci("c2", List.of(GATE))).skip();
+            RemediationBudgetGuard.Skip skip = guard.admit(PR, ci("c2", List.of(GATE))).skip();
             assertNotNull("the held gate is not dispatched again", skip);
             assertNotNull(skip.hold());
             String answer = skip.toSubmission().toJson();
             assertTrue(answer, answer.contains("\"ownerAction\":true"));
             assertTrue(answer.contains("\"gate\":\"" + GATE + "\""));
-            Assert.assertEquals("a held head is not counted", 1, store.get("ws").getPassCount());
+            Assert.assertEquals("a held head is not counted", 1, store.get(PR).getPassCount());
 
             changes.put("c1..c3", List.of("docs/README.md", "engine/ml/src/main/java/Other.java"));
-            assertNotNull("still held on the next head", guard.admit("ws", ci("c3", List.of(GATE))).skip());
+            assertNotNull("still held on the next head", guard.admit(PR, ci("c3", List.of(GATE))).skip());
             Assert.assertEquals("no ping per head", 1, pings.size());
         } finally {
             store.close();
@@ -131,8 +134,8 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         try {
             holdOnC1(guard);
             changes.put("c1..c2", List.of(TEST_FILE));
-            assertNull(guard.admit("ws", ci("c2", List.of(GATE))).skip());
-            assertTrue("the hold is released", store.holds("ws").isEmpty());
+            assertNull(guard.admit(PR, ci("c2", List.of(GATE))).skip());
+            assertTrue("the hold is released", store.holds(PR).isEmpty());
         } finally {
             store.close();
         }
@@ -144,9 +147,9 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         RemediationBudgetGuard guard = newGuard();
         try {
             holdOnC1(guard);
-            assertNull("no comparison answer", guard.admit("ws", ci("c2", List.of(GATE))).skip());
-            assertNull("no head", guard.admit("ws", ci(null, List.of(GATE))).skip());
-            Assert.assertEquals("doubt does not release the hold", 1, store.holds("ws").size());
+            assertNull("no comparison answer", guard.admit(PR, ci("c2", List.of(GATE))).skip());
+            assertNull("no head", guard.admit(PR, ci(null, List.of(GATE))).skip());
+            Assert.assertEquals("doubt does not release the hold", 1, store.holds(PR).size());
         } finally {
             store.close();
         }
@@ -160,8 +163,8 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
             holdOnC1(guard);
             changes.put("c1..c2", List.of());
             RemediationSubmission hand = new RemediationSubmission(true, "c2", QUALITY, true, null, false);
-            assertNull(guard.admit("ws", hand).skip());
-            assertTrue(store.holds("ws").isEmpty());
+            assertNull(guard.admit(PR, hand).skip());
+            assertTrue(store.holds(PR).isEmpty());
         } finally {
             store.close();
         }
@@ -183,13 +186,13 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
             RemediationSubmission claimed = RemediationSubmission.from(body, false);
             assertFalse(claimed.requestedByPerson());
             assertFalse(claimed.isOwnerActing());
-            assertNotNull("still held", guard.admit("ws", claimed).skip());
-            Assert.assertEquals(1, store.holds("ws").size());
+            assertNotNull("still held", guard.admit(PR, claimed).skip());
+            Assert.assertEquals(1, store.holds(PR).size());
 
             RemediationSubmission person = RemediationSubmission.from(body, true);
             assertTrue(person.isOwnerActing());
-            assertNull("the person's request dispatches", guard.admit("ws", person).skip());
-            assertTrue(store.holds("ws").isEmpty());
+            assertNull("the person's request dispatches", guard.admit(PR, person).skip());
+            assertTrue(store.holds(PR).isEmpty());
         } finally {
             store.close();
         }
@@ -202,9 +205,9 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         try {
             holdOnC1(guard);
             changes.put("c1..c2", List.of());
-            assertNull(guard.admit("ws", new RemediationSubmission(true, "c2", QUALITY, false,
+            assertNull(guard.admit(PR, new RemediationSubmission(true, "c2", QUALITY, false,
                     List.of(GATE), true)).skip());
-            assertTrue(store.holds("ws").isEmpty());
+            assertTrue(store.holds(PR).isEmpty());
         } finally {
             store.close();
         }
@@ -217,11 +220,11 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         try {
             holdOnC1(guard);
             changes.put("c1..c2", List.of("docs/README.md"));
-            assertNull("an additional failing gate", guard.admit("ws",
+            assertNull("an additional failing gate", guard.admit(PR,
                     ci("c2", List.of(GATE, "checkstyle"))).skip());
-            assertNull("another kind of pass", guard.admit("ws",
+            assertNull("another kind of pass", guard.admit(PR,
                     new RemediationSubmission(true, "c2", "Resolve 3 regression test failures")).skip());
-            Assert.assertEquals("neither releases the hold", 1, store.holds("ws").size());
+            Assert.assertEquals("neither releases the hold", 1, store.holds(PR).size());
         } finally {
             store.close();
         }
@@ -234,8 +237,8 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         try {
             holdOnC1(guard);
             changes.put("c1..c2", List.of());
-            assertNull(guard.admit("ws", ci("c2", List.of("checkstyle"))).skip());
-            assertTrue(store.holds("ws").isEmpty());
+            assertNull(guard.admit(PR, ci("c2", List.of("checkstyle"))).skip());
+            assertTrue(store.holds(PR).isEmpty());
         } finally {
             store.close();
         }
@@ -247,7 +250,7 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         RemediationBudgetGuard guard = newGuard();
         try {
             holdOnC1(guard);
-            store.registerJob(new RemediationPass("job-2", "ws", "c1", null, QUALITY));
+            store.registerJob(new RemediationPass("job-2", PR, "c1", null, QUALITY));
             assertTrue(guard.recordVerdict(ownerActionBlock("job-2")));
             Assert.assertEquals(1, pings.size());
         } finally {
@@ -264,14 +267,14 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
     public void aHoldThatCannotBeWrittenIsStillReported() throws Exception {
         RemediationBudgetGuard guard = newGuard();
         try {
-            store.registerJob(new RemediationPass("job-1", "ws", "c1", null, QUALITY));
+            store.registerJob(new RemediationPass("job-1", PR, "c1", null, QUALITY));
             try (Statement stmt = store.connection().createStatement()) {
                 stmt.execute("DROP TABLE pr_owner_action_hold");
             }
             assertFalse("a failed write is reported, not treated as a repeat",
                     guard.recordVerdict(ownerActionBlock("job-1")));
             assertTrue("no ping for a verdict that is not held", pings.isEmpty());
-            assertTrue(store.holds("ws").isEmpty());
+            assertTrue(store.holds(PR).isEmpty());
         } finally {
             store.close();
         }
@@ -281,12 +284,12 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void recordHoldDistinguishesNewRepeatedAndFailed() throws Exception {
         newGuard();
-        OwnerActionHold hold = new OwnerActionHold("ws", QUALITY, GATE, List.of(TEST_FILE), "c1");
+        OwnerActionHold hold = new OwnerActionHold(PR, QUALITY, GATE, List.of(TEST_FILE), "c1");
         try {
             Assert.assertEquals(RemediationStateStore.HoldRecord.NEW, store.recordHold(hold));
             Assert.assertEquals(RemediationStateStore.HoldRecord.REPEATED, store.recordHold(hold));
             Assert.assertEquals("another gate is a new verdict", RemediationStateStore.HoldRecord.NEW,
-                    store.recordHold(new OwnerActionHold("ws", QUALITY, "checkstyle", List.of(TEST_FILE), "c1")));
+                    store.recordHold(new OwnerActionHold(PR, QUALITY, "checkstyle", List.of(TEST_FILE), "c1")));
             Assert.assertEquals(RemediationStateStore.HoldRecord.FAILED, store.recordHold(null));
         } finally {
             store.close();
@@ -300,11 +303,11 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
     public void anOrdinaryBlockHoldsNothing() throws Exception {
         RemediationBudgetGuard guard = newGuard();
         try {
-            store.registerJob(new RemediationPass("job-1", "ws", "c1", null, QUALITY));
+            store.registerJob(new RemediationPass("job-1", PR, "c1", null, QUALITY));
             JobCompletionEvent plain = CodingAgentJobEvent.blocked("job-1", QUALITY,
                     new BlockReport(BlockReport.OUT_OF_SCOPE, "not this branch's work", false));
             assertFalse(guard.recordVerdict(plain));
-            assertTrue(store.holds("ws").isEmpty());
+            assertTrue(store.holds(PR).isEmpty());
             assertTrue(pings.isEmpty());
         } finally {
             store.close();
@@ -319,9 +322,9 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
     public void theRecorderHoldsTheVerdictDurably() throws Exception {
         RemediationBudgetGuard guard = newGuard();
         try {
-            store.registerJob(new RemediationPass("job-1", "ws", "c1", null, QUALITY));
+            store.registerJob(new RemediationPass("job-1", PR, "c1", null, QUALITY));
             new JobLifecycleRecorder(null, store, null, guard).recordTerminal("ws", ownerActionBlock("job-1"));
-            List<OwnerActionHold> holds = store.holds("ws");
+            List<OwnerActionHold> holds = store.holds(PR);
             Assert.assertEquals(1, holds.size());
             Assert.assertEquals(GATE, holds.get(0).gate());
             Assert.assertEquals(List.of(TEST_FILE), holds.get(0).paths());
@@ -344,9 +347,9 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         String label = "Resolve " + "x".repeat(3 * RemediationPass.LABEL_LIMIT);
         try {
             RemediationSubmission first = new RemediationSubmission(true, "c1", label, false, List.of(GATE), false);
-            RemediationBudgetGuard.Admission admission = guard.admit("ws", first);
+            RemediationBudgetGuard.Admission admission = guard.admit(PR, first);
             assertNull(admission.skip());
-            guard.dispatched("job-1", "ws", admission);
+            guard.dispatched("job-1", PR, admission);
             RemediationPass pass = store.registeredPass("job-1");
             assertNotNull("a long description does not lose the registration", pass);
             Assert.assertEquals(RemediationPass.LABEL_LIMIT, pass.passLabel().length());
@@ -354,15 +357,15 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
             JobCompletionEvent block = CodingAgentJobEvent.blocked("job-1", label, new BlockReport(
                     BlockReport.GUARDRAIL, "needs an owner override", false, true, GATE, List.of(TEST_FILE)));
             assertFalse(guard.recordVerdict(block));
-            Assert.assertEquals(1, store.holds("ws").size());
+            Assert.assertEquals(1, store.holds(PR).size());
             Assert.assertEquals(1, pings.size());
 
             changes.put("c1..c2", List.of("docs/README.md"));
             assertNotNull("the same long kind is held",
-                    guard.admit("ws", new RemediationSubmission(true, "c2", label, false, List.of(GATE), false))
+                    guard.admit(PR, new RemediationSubmission(true, "c2", label, false, List.of(GATE), false))
                             .skip());
             assertNotNull("text past the stored length does not change the kind",
-                    guard.admit("ws", new RemediationSubmission(true, "c2", label + " more", false,
+                    guard.admit(PR, new RemediationSubmission(true, "c2", label + " more", false,
                             List.of(GATE), false)).skip());
         } finally {
             store.close();
@@ -372,14 +375,14 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
     /** Path matching: a file, a directory prefix and a glob, and nothing broader. */
     @Test(timeout = 30000)
     public void pathsMatchFilesDirectoriesAndGlobs() {
-        OwnerActionHold hold = new OwnerActionHold("ws", "k", GATE,
+        OwnerActionHold hold = new OwnerActionHold(PR, "k", GATE,
                 List.of("pom.xml", "tools/ci", "engine/**/FooTest.java"), "c1");
         assertTrue(hold.isTouchedBy(List.of("pom.xml")));
         assertTrue(hold.isTouchedBy(List.of("tools/ci/submit-agent-job.sh")));
         assertTrue(hold.isTouchedBy(List.of("engine/ml/src/test/java/FooTest.java")));
         assertFalse(hold.isTouchedBy(List.of("tools/cixyz.sh", "base/pom.xml.bak", "docs/a.md")));
         assertTrue("a pass's count does not change its kind",
-                new OwnerActionHold("ws", "Resolve 3 regression test failures", GATE, List.of("pom.xml"), "c1")
+                new OwnerActionHold(PR, "Resolve 3 regression test failures", GATE, List.of("pom.xml"), "c1")
                         .isFor(new RemediationSubmission(true, "c2", "Resolve 12 regression test failures")));
     }
 }

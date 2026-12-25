@@ -387,6 +387,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.secretsHandler = new SecretsRequestHandler(notifiers, bodyReader, badRequest);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
+        githubWebhook.setPullRequests(githubProxyHandler::listPullRequestsForBranch);
         this.branchQueue = new BranchQueue(() -> statsQueryHandler.store(), notifiers,
                 body -> submitRequest(body, false),
                 () -> server != null && server.getNodeGroup().getServers().length > 0,
@@ -1098,7 +1099,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         // Remediation passes are gated per PR, after the no-server/no-agents
         // rejections above: the gate counts the pass and records it as dispatched,
         // so a pass recorded but never queued would make a retry look like a repeat.
-        String remediated = RemediationTarget.of(workstream, bodyRepoUrl).key();
+        RemediationTarget remediated = RemediationTarget.of(workstream, bodyRepoUrl);
         RemediationBudgetGuard.Admission admission =
                 remediationGuard.admit(remediated, RemediationSubmission.from(body, byPerson));
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
@@ -1262,7 +1263,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * every submit-time guard — the test-execution limits, the git-identity and
      * no-agents checks, and the stale-submission guard — except the per-PR
      * remediation cap: being a person's act, it resets that count instead
-     * ({@link RemediationBudgetGuard#admit(String, RemediationSubmission)}), and releases
+     * ({@link RemediationBudgetGuard#admit(RemediationTarget, RemediationSubmission)}), and releases
      * any owner-action hold on the pull request.
      * Only this in-process path carries that exemption; a body that claims a
      * Slack {@code submittedBy} over HTTP gets none. A guard that skips the job

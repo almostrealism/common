@@ -25,7 +25,7 @@ import java.util.List;
 
 /**
  * Tests for {@link RemediationTarget}: the pull request a remediation pass
- * works on, and the key its record is kept under.
+ * works on, whose workstream and repository name its record.
  */
 public class RemediationTargetTest extends TestSuiteBase {
 
@@ -43,55 +43,51 @@ public class RemediationTargetTest extends TestSuiteBase {
     }
 
     /**
-     * The workstream's own pull request keeps the workstream id as its key,
-     * however the repository is named, so existing records still apply.
+     * The workstream's own pull request is the workstream's alone, however the
+     * repository is named, so one record covers every spelling.
      */
     @Test(timeout = 10000)
-    public void theWorkstreamsOwnPullRequestIsKeyedByItsId() {
-        Assert.assertEquals("ws-1", RemediationTarget.of(workstream(), null).key());
-        Assert.assertEquals("ws-1", RemediationTarget.of(workstream(), "").key());
-        Assert.assertEquals("ws-1", RemediationTarget.of(workstream(), "git@github.com:acme/widgets.git").key());
-        Assert.assertEquals("a workstream with no repository has one pull request", "ws-2",
-                RemediationTarget.of(new Workstream("ws-2", "C2", "#none"), COMPANION).key());
+    public void theWorkstreamsOwnPullRequestNamesNoRepository() {
+        RemediationTarget own = new RemediationTarget("ws-1", null);
+        Assert.assertEquals(own, RemediationTarget.of(workstream(), null));
+        Assert.assertEquals(own, RemediationTarget.of(workstream(), ""));
+        Assert.assertEquals(own, RemediationTarget.of(workstream(), "git@github.com:acme/widgets.git"));
+        Assert.assertEquals("a workstream with no repository has one pull request",
+                new RemediationTarget("ws-2", null),
+                RemediationTarget.of(new Workstream("ws-2", "C2", "#none"), COMPANION));
 
-        RemediationTarget own = RemediationTarget.parse("ws-1");
+        Assert.assertEquals("a blank repository is the workstream's own", own, new RemediationTarget("ws-1", " "));
         Assert.assertEquals(PRIMARY, own.repository(workstream()));
-        Assert.assertEquals(List.of(COMPANION), own.companions(workstream()));
+        Assert.assertEquals(List.of(COMPANION), workstream().companions(own.repoUrl()));
     }
 
     /**
-     * A companion pull request has one key of its own for every spelling of its
-     * repository, and reads back to that repository with the workstream's own
-     * as its companion.
+     * A companion pull request is one target for every spelling of its
+     * repository, with the workstream's own repository as its companion.
      */
     @Test(timeout = 10000)
-    public void aCompanionPullRequestHasItsOwnKey() {
-        String key = RemediationTarget.of(workstream(), COMPANION).key();
-        Assert.assertNotEquals("ws-1", key);
-        Assert.assertEquals(key, RemediationTarget.of(workstream(), "git@github.com:acme/gadgets.git").key());
+    public void aCompanionPullRequestIsItsOwnTarget() {
+        RemediationTarget target = RemediationTarget.of(workstream(), COMPANION);
+        Assert.assertNotEquals(new RemediationTarget("ws-1", null), target);
+        Assert.assertEquals(target, RemediationTarget.of(workstream(), "git@github.com:acme/gadgets.git"));
 
-        RemediationTarget read = RemediationTarget.parse(key);
-        Assert.assertEquals("ws-1", read.workstreamId());
-        Assert.assertEquals(COMPANION, read.repository(workstream()));
-        Assert.assertEquals(List.of(PRIMARY), read.companions(workstream()));
+        Assert.assertEquals("ws-1", target.workstreamId());
+        Assert.assertEquals(COMPANION, target.repository(workstream()));
+        Assert.assertEquals(List.of(PRIMARY), workstream().companions(target.repoUrl()));
     }
 
     /**
      * A repository the workstream does not list is still a pull request of its
-     * own: it is keyed by the name it was given, without surrounding blanks,
-     * and every repository the workstream lists is its companion.
+     * own: it is named as it was given, without surrounding blanks, and every
+     * repository the workstream lists is its companion.
      */
     @Test(timeout = 10000)
-    public void anUnlistedRepositoryIsKeyedByTheNameItWasGiven() {
+    public void anUnlistedRepositoryIsNamedAsItWasGiven() {
         String other = "https://github.com/acme/sprockets.git";
         RemediationTarget target = RemediationTarget.of(workstream(), "  " + other + " ");
         Assert.assertEquals("ws-1", target.workstreamId());
         Assert.assertEquals(other, target.repoUrl());
-        Assert.assertEquals("ws-1 " + other, target.key());
-
-        RemediationTarget read = RemediationTarget.parse(target.key());
-        Assert.assertEquals(target, read);
-        Assert.assertEquals(other, read.repository(workstream()));
-        Assert.assertEquals(List.of(PRIMARY, COMPANION), read.companions(workstream()));
+        Assert.assertEquals(other, target.repository(workstream()));
+        Assert.assertEquals(List.of(PRIMARY, COMPANION), workstream().companions(target.repoUrl()));
     }
 }

@@ -66,7 +66,8 @@ public class RemediationEscalationTest extends TestSuiteBase {
     public void listsCompanionThreads() {
         String companionThread = "https://github.com/o/lib/pull/7#discussion_r10";
         ReviewThread thread = new ReviewThread(false, 1, "Lib.java", 4, companionThread, "owner",
-                "Please handle the empty input.", companionThread, "Please handle the empty input.");
+                "Please handle the empty input.", companionThread, "Please handle the empty input.",
+                "OWNER");
         PullRequestEscalation.Companion companion = new PullRequestEscalation.Companion("o/lib",
                 "https://github.com/o/lib/pull/7", "aaa111", new ReviewThreadListing(List.of(thread), true));
         PullRequestEscalation facts = new PullRequestEscalation("https://github.com/o/r/pull/42",
