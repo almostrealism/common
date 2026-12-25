@@ -32,6 +32,8 @@ import org.almostrealism.model.SequentialBlock;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.function.UnaryOperator;
 
 /**
  * Full-sequence multi-head attention: self-attention over a whole sequence with a fused QKV
@@ -826,15 +828,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 													int before, int after,
 													Producer<PackedCollection> k, Producer<PackedCollection> v,
 													Producer<PackedCollection> keyMask) {
-		if (before >= seqLen - 1 && after >= seqLen - 1) {
-			return scaledDotProductAttention(batchSize, seqLen, seqLen, heads, dimHead,
-					k, v, null, 0.0, keyMask, null);
-		}
-
-		int lead = Math.min(before, seqLen - 1);
-		int trail = Math.min(after, seqLen - 1);
-		return windowedScaledDotProductAttentionOver(batchSize, seqLen, heads, dimHead, lead, trail,
-				attentionRuns(seqLen, lead, trail, k), attentionRuns(seqLen, lead, trail, v), keyMask);
+		return this.<Producer<PackedCollection>>windowedScaledDotProductAttentionOver(batchSize, seqLen,
+				heads, dimHead, before, after, k, v, keyMask,
+				(lead, trail) -> sequence -> attentionRuns(seqLen, lead, trail, sequence));
 	}
 
 	/**
@@ -858,49 +854,61 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	default Block windowedScaledDotProductAttention(int batchSize, int seqLen, int heads, int dimHead,
 													int before, int after, Block k, Block v,
 													Producer<PackedCollection> keyMask) {
-		if (before >= seqLen - 1 && after >= seqLen - 1) {
-			return scaledDotProductAttention(batchSize, seqLen, seqLen, heads, dimHead,
-					k, v, null, 0.0, keyMask, null);
-		}
-
-		int lead = Math.min(before, seqLen - 1);
-		int trail = Math.min(after, seqLen - 1);
-		return windowedScaledDotProductAttentionOver(batchSize, seqLen, heads, dimHead, lead, trail,
-				attentionRuns(seqLen, lead, trail, k), attentionRuns(seqLen, lead, trail, v), keyMask);
+		return this.<Block>windowedScaledDotProductAttentionOver(batchSize, seqLen, heads, dimHead,
+				before, after, k, v, keyMask,
+				(lead, trail) -> sequence -> attentionRuns(seqLen, lead, trail, sequence));
 	}
 
 	/**
-	 * Builds the {@code sdpa_windowed} layer of {@link #SDPA_ASSET} over the runs of keys and values
-	 * that its blocks of queries read, binding the two masks.
+	 * Builds banded attention over keys and values of either kind of operand, which both public
+	 * overloads of {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Producer,
+	 * Producer, Producer) windowedScaledDotProductAttention} are. A window that reaches the whole
+	 * sequence from every position is full attention, built by {@code scaledDotProductAttentionOver}.
+	 * Any other window has each side reduced to the longest reach the sequence allows, and is the
+	 * {@code sdpa_windowed} layer of {@link #SDPA_ASSET} over the runs of keys and values that its
+	 * blocks of queries read, with the per-key mask cut into the same runs and the band of each
+	 * block's queries bound as its window mask.
 	 *
 	 * @param batchSize batch dimension
 	 * @param seqLen    sequence length for queries, keys and values
 	 * @param heads     number of attention heads
 	 * @param dimHead   dimension per head
-	 * @param before    number of positions ahead of its own that a query attends to, below {@code seqLen}
-	 * @param after     number of positions following its own that a query attends to, below {@code seqLen}
-	 * @param k         the runs of keys, as {@code attentionRuns} cuts them for the same window
-	 * @param v         the runs of values, cut in the same way
+	 * @param before    number of positions ahead of its own that a query attends to
+	 * @param after     number of positions following its own that a query attends to
+	 * @param k         the keys, shape {@code (batch, heads, seqLen, dimHead)}
+	 * @param v         the values, shape {@code (batch, heads, seqLen, dimHead)}
 	 * @param keyMask   per-key validity, shape {@code (batch, seqLen)}, or {@code null}
-	 * @param <T>       the kind of operand that holds the runs
+	 * @param runs      given the two reduced sides of the window, the operation that cuts keys or
+	 *                  values into the runs that the blocks of queries read
+	 * @param <T>       the kind of operand that holds the keys and the values
 	 * @return Block computing the attention output
+	 * @throws IllegalArgumentException if either side of the window is negative
 	 */
 	private <T> Block windowedScaledDotProductAttentionOver(int batchSize, int seqLen, int heads, int dimHead,
 															int before, int after, T k, T v,
-															Producer<PackedCollection> keyMask) {
-		int blockLength = attentionBlockLength(before, after);
+															Producer<PackedCollection> keyMask,
+															BiFunction<Integer, Integer, UnaryOperator<T>> runs) {
+		if (before >= seqLen - 1 && after >= seqLen - 1) {
+			return scaledDotProductAttentionOver(batchSize, seqLen, seqLen, heads, dimHead,
+					k, v, null, 0.0, keyMask, null);
+		}
+
+		int lead = Math.min(before, seqLen - 1);
+		int trail = Math.min(after, seqLen - 1);
+		UnaryOperator<T> cut = runs.apply(lead, trail);
+		int blockLength = attentionBlockLength(lead, trail);
 		int blocks = attentionBlockCount(seqLen, blockLength);
-		int contextLength = before + blockLength + after;
+		int contextLength = lead + blockLength + trail;
 
 		Map<String, Object> args = new HashMap<>();
-		args.put("k", k);
-		args.put("v", v);
-		args.put("key_mask", sequenceWindows(blocks, contextLength, blockLength, before,
+		args.put("k", cut.apply(k));
+		args.put("v", cut.apply(v));
+		args.put("key_mask", sequenceWindows(blocks, contextLength, blockLength, lead,
 				c(keyMask != null ? keyMask : everyPositionValid(batchSize, seqLen))
 						.reshape(batchSize, 1, seqLen, 1))
 				.reshape(batchSize * blocks, contextLength));
-		// Query i of a block has the keys of its window at positions i to i + before + after of the run
-		args.put("window_mask", bandedLogitMask(shape(1, blockLength, contextLength), 0, before + after)
+		// Query i of a block has the keys of its window at positions i to i + lead + trail of the run
+		args.put("window_mask", bandedLogitMask(shape(1, blockLength, contextLength), 0, lead + trail)
 				.reshape(blockLength, contextLength));
 		args.put("batch", batchSize);
 		args.put("heads", heads);

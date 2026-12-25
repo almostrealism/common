@@ -323,7 +323,6 @@ def rename_weight_norm_parametrizations():
     ``parametrizations.weight.original0`` and ``original1``, where the older
     ``torch.nn.utils.weight_norm`` stores the same two tensors as ``weight_g`` and ``weight_v``.
     """
-    # TODO(review): a pair with no module prefix becomes "weight_g"/"weight_v", which fold_weight_norm skips
     suffixes = {"0": "weight_g", "1": "weight_v"}
     pattern = re.compile(r"(^|\.)parametrizations\.weight\.original([01])$")
     return rule(match=pattern, rename=lambda key: pattern.sub(
@@ -340,21 +339,37 @@ def fold_weight_norm(g_suffix=".weight_g", v_suffix=".weight_v",
     with ``dim=0`` for conv weights). The ``g``/``v`` keys are removed; all other
     keys pass through. This is the reusable form of the folding previously inlined
     in ``extract_stable_audio_autoencoder.py``.
+
+    A pair with no module prefix (a single-layer checkpoint, or one whose whole module
+    path a ``strip_prefix`` rule removed) is the suffix without its leading ``.``:
+    ``weight_g``/``weight_v`` fold into ``weight``.
     """
+    def name(base, suffix):
+        """The key of ``suffix`` under module ``base``; ``None`` is the root module."""
+        return suffix.lstrip(".") if base is None else base + suffix
+
+    def module_of(key):
+        """The module ``key`` is the ``g_suffix`` of, ``None`` for the root, or ``False``."""
+        if key.endswith(g_suffix):
+            return key[: -len(g_suffix)]
+        if key == name(None, g_suffix):
+            return None
+        return False
+
     def apply(state):
         out = {}
         consumed = set()
         for key in state:
-            if key.endswith(g_suffix):
-                base = key[: -len(g_suffix)]
-                v_key = base + v_suffix
+            base = module_of(key)
+            if base is not False:
+                v_key = name(base, v_suffix)
                 if v_key in state:
                     weight_g = state[key].astype(np.float32)
                     weight_v = state[v_key].astype(np.float32)
                     axes = tuple(range(1, weight_v.ndim))
                     norm = np.sqrt(np.sum(weight_v * weight_v, axis=axes, keepdims=True))
                     folded = weight_g * weight_v / (norm + eps)
-                    out[base + out_suffix] = folded.astype(np.float32)
+                    out[name(base, out_suffix)] = folded.astype(np.float32)
                     consumed.add(key)
                     consumed.add(v_key)
         for key, array in state.items():

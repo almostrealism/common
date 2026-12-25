@@ -138,7 +138,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * Creates sinusoidal timestep embeddings with default scale.
 	 *
 	 * @param inputCount Output embedding dimension (will use inputCount/2 frequencies)
-	 * @param flip Whether to flip the frequency order
+	 * @param flip Whether the cosines come before the sines
 	 * @param downscaleFreqShift Shift applied to frequency downscaling
 	 * @return Factor that computes timestep embeddings from input timesteps
 	 */
@@ -150,7 +150,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * Creates sinusoidal timestep embeddings with custom scale.
 	 *
 	 * @param inputCount Output embedding dimension
-	 * @param flip Whether to flip the frequency order
+	 * @param flip Whether the cosines come before the sines
 	 * @param downscaleFreqShift Shift applied to frequency downscaling
 	 * @param scale Scaling factor for the embeddings
 	 * @return Factor that computes timestep embeddings from input timesteps
@@ -167,23 +167,37 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * can use to condition its predictions. The embeddings use exponentially-spaced
 	 * frequencies for a smooth representation across all timesteps.</p>
 	 *
+	 * <p>With {@code h = inputCount / 2} frequencies {@code w_i = exp(-ln(maxPeriod) * i / (h -
+	 * downscaleFreqShift))}, the embedding of timestep {@code t} is {@code sin(scale * t * w_i)} in
+	 * its first {@code h} entries and {@code cos(scale * t * w_i)} in the next {@code h}, or the
+	 * cosines first when {@code flip} is set; an odd {@code inputCount} leaves a final zero. Each
+	 * cosine is computed as the sine a quarter turn ahead, so the embedding is one element-wise
+	 * expression over its indices.</p>
+	 *
 	 * @param inputCount Output embedding dimension (uses inputCount/2 frequencies)
-	 * @param flip Whether to flip the frequency order
+	 * @param flip Whether the cosines come before the sines
 	 * @param downscaleFreqShift Shift applied when computing frequency spacing
-	 * @param scale Scaling factor for the final embeddings
+	 * @param scale Scaling factor applied to the arguments of the sinusoids
 	 * @param maxPeriod Maximum period for the sinusoidal functions (default 10000)
-	 * @return Factor that computes timestep embeddings from input timesteps
+	 * @return Factor that maps {@code n} timesteps to their {@code [n, inputCount]} embeddings
 	 */
 	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, int maxPeriod) {
 		int hDim = inputCount / 2;
-
-		CollectionProducer frequencies = integers(0, hDim)
-				.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp();
+		int width = 2 * hDim;
 
 		return input -> {
-			CollectionProducer in = multiply(input, frequencies);
-			// TODO
-			return in;
+			int count = shape(input).getTotalSize();
+			CollectionProducer time = broadcast(shape(count, 1, width), 1, c(input).reshape(shape(count, 1)))
+					.reshape(shape(count * width));
+			CollectionProducer channel = integers(0, count * width).mod((double) width);
+			CollectionProducer frequency = channel.mod((double) hDim)
+					.multiply(c(-Math.log(maxPeriod) / (hDim - downscaleFreqShift))).exp();
+			CollectionProducer secondHalf = floor(channel.divide(c((double) hDim)));
+			CollectionProducer quarterTurns = flip ? c(1.0).subtract(secondHalf) : secondHalf;
+			CollectionProducer embedding = sin(time.multiply(frequency).multiply(c(scale))
+					.add(quarterTurns.multiply(c(Math.PI / 2))))
+					.reshape(shape(count, width));
+			return width == inputCount ? embedding : pad(shape(count, inputCount), embedding, 0, 0);
 		};
 	}
 

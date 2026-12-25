@@ -17,6 +17,7 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
@@ -46,16 +47,48 @@ public class UNetOddResolutionTest extends TestSuiteBase implements DiffusionFea
 	/** Tolerance of values that are copies of one another. */
 	private static final double TOLERANCE = 1e-5;
 
-	/** The frequencies {@link #timesteps} multiplies a timestep by fall geometrically from one. */
+	/**
+	 * {@link #timesteps} gives each timestep the sines and cosines of its products with frequencies
+	 * that fall geometrically from one, the cosines first when flipped, scaled before the sinusoids
+	 * are taken, and padded with a zero to an odd width.
+	 */
 	@Test(timeout = 60000)
-	public void timestepFrequencies() {
-		int count = 4;
-		PackedCollection t = new PackedCollection(shape(1)).fill(3.0);
-		double[] actual = c(timesteps(2 * count, true, 1.0).getResultant(cp(t))).evaluate().toArray();
-		Assert.assertEquals(count, actual.length);
-		for (int i = 0; i < count; i++) {
-			double expected = 3.0 * Math.exp(-Math.log(10000) * i / (count - 1.0));
-			Assert.assertEquals("frequency " + i, expected, actual[i], 1e-5);
+	public void timestepEmbedding() {
+		assertTimestepEmbedding(8, true, 1.0, 1.0);
+		assertTimestepEmbedding(8, false, 0.0, 2.0);
+		assertTimestepEmbedding(9, true, 1.0, 0.5);
+	}
+
+	/**
+	 * Checks the embeddings {@link #timesteps} gives two timesteps against the formula.
+	 *
+	 * @param width the embedding width
+	 * @param flip  whether the cosines come first
+	 * @param shift the shift of the frequency spacing
+	 * @param scale the scale of the sinusoids' arguments
+	 */
+	private void assertTimestepEmbedding(int width, boolean flip, double shift, double scale) {
+		double[] times = { 3.0, 0.25 };
+		int half = width / 2;
+		PackedCollection t = new PackedCollection(shape(times.length)).fill(3.0, 0.25);
+		CollectionProducer embedding = c(timesteps(width, flip, shift, scale, 10000).getResultant(cp(t)));
+		Assert.assertEquals(times.length, embedding.getShape().length(0));
+		Assert.assertEquals(width, embedding.getShape().length(1));
+
+		double[] actual = embedding.evaluate().toArray();
+		for (int n = 0; n < times.length; n++) {
+			for (int i = 0; i < half; i++) {
+				double argument = scale * times[n] * Math.exp(-Math.log(10000) * i / (half - shift));
+				double first = flip ? Math.cos(argument) : Math.sin(argument);
+				double second = flip ? Math.sin(argument) : Math.cos(argument);
+				Assert.assertEquals("timestep " + n + " entry " + i, first, actual[n * width + i], 1e-5);
+				Assert.assertEquals("timestep " + n + " entry " + (half + i), second,
+						actual[n * width + half + i], 1e-5);
+			}
+
+			if (width > 2 * half) {
+				Assert.assertEquals("timestep " + n + " padding", 0.0, actual[n * width + width - 1], 0.0);
+			}
 		}
 	}
 

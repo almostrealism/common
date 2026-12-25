@@ -329,6 +329,31 @@ def test_weight_norm_folds_in_either_naming(save, names):
     np.testing.assert_allclose(state["conv.weight"], weight, rtol=1e-5)
 
 
+@pytest.mark.parametrize("names", [
+    ("weight_g", "weight_v"),
+    ("parametrizations.weight.original0", "parametrizations.weight.original1")])
+def test_weight_norm_folds_a_pair_with_no_module_prefix(save, names):
+    magnitude, direction, weight = _weight_norm_pair()
+    path = save({names[0]: tensor("0", magnitude), names[1]: tensor("1", direction),
+                 "bias": tensor("2", np.ones(3, np.float32))})
+    state = core.remap(core.load_checkpoint(path), [
+        core.rename_weight_norm_parametrizations(), core.fold_weight_norm()])
+    assert set(state) == {"weight", "bias"}
+    np.testing.assert_allclose(state["weight"], weight, rtol=1e-5)
+
+
+def test_weight_norm_leaves_an_unpaired_root_magnitude():
+    magnitude, _, _ = _weight_norm_pair()
+    state = core.fold_weight_norm()({"weight_g": magnitude, "conv.weight_v": magnitude})
+    assert set(state) == {"weight_g", "conv.weight_v"}
+
+
+def test_weight_norm_root_fold_collides_with_an_existing_weight():
+    magnitude, direction, _ = _weight_norm_pair()
+    with pytest.raises(ValueError, match="collided on key: weight"):
+        core.fold_weight_norm()({"weight_g": magnitude, "weight_v": direction, "weight": direction})
+
+
 def test_parametrization_rename_leaves_other_names():
     renamed = core.rename_weight_norm_parametrizations()({
         "parametrizations.weight.original1": 0, "a.parametrizations.bias.original0": 1,
