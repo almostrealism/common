@@ -431,4 +431,42 @@ public class MixdownRoutingResolverTest extends TestSuiteBase {
 			scene.destroy();
 		}
 	}
+
+	/**
+	 * Checking a routing the scene does not use, through the runner, runs the same checks as
+	 * the scene's own validation, but leaves the scene's routing, its recorded outcome and its
+	 * listeners alone.
+	 */
+	@Test(timeout = 600000)
+	public void checkingAnotherRoutingChangesNothing() {
+		String custom = bundledText().replace("clip(-1.0, 1.0)", "clip(-0.9, 0.9)");
+
+		AudioScene<?> scene = new AudioScene<>(120.0, 2,
+				AudioScene.DEFAULT_DELAY_LAYERS, OutputLine.sampleRate);
+		try {
+			scene.setTuning(new DefaultKeyboardTuning());
+			List<MixdownRoutingResolution> heard = new ArrayList<>();
+			scene.getMixdownRouting().addListener(heard::add);
+			MixdownRoutingResolution current = scene.validateMixdownRouting();
+			int heardBefore = heard.size();
+
+			AudioSceneRealtimeRunner runner = new AudioSceneRealtimeRunner(scene);
+			Function<MixdownRouting, MixdownRoutingResolution> check = routing ->
+					runner.resolveRouting(routing, CHANNELS, AudioSceneRealtimeRunner.ROUTING_VALIDATION_FRAMES);
+
+			MixdownRouting valid = MixdownRouting.of(MixdownRouting.FORMAT_VERSION, custom);
+			MixdownRoutingResolution checked = check.apply(valid);
+			Assert.assertTrue("expected the custom routing to pass: " + checked, checked.isCustom());
+			Assert.assertEquals(valid, checked.getRequested());
+
+			assertFallback(check.apply(MixdownRoutingFixtures.unreadable()), MixdownRoutingCheck.PARSE);
+			assertFallback(check.apply(MixdownRouting.of("7", custom)), MixdownRoutingCheck.VERSION);
+
+			Assert.assertTrue(scene.getMixdownRouting().getSource().isDefault());
+			Assert.assertSame(current, scene.getMixdownRouting().getStatus());
+			Assert.assertEquals(heardBefore, heard.size());
+		} finally {
+			scene.destroy();
+		}
+	}
 }
