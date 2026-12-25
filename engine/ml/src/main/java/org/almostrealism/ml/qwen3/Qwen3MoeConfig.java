@@ -159,15 +159,13 @@ public class Qwen3MoeConfig extends Qwen3Config {
 
 	/**
 	 * Returns the {@link Qwen3Config#toPdslSettings() Qwen3 entries} together with
-	 * {@code head_size}, {@code experts}, {@code experts_per_token}, {@code renormalize} and
-	 * {@code epsilon}.
+	 * {@code experts}, {@code experts_per_token}, {@code renormalize} and {@code epsilon}.
 	 *
 	 * @return a mutable map from PDSL entry name to value
 	 */
 	@Override
 	public Map<String, Object> toPdslSettings() {
 		Map<String, Object> settings = super.toPdslSettings();
-		settings.put("head_size", headSize);
 		settings.put("experts", experts);
 		settings.put("experts_per_token", expertsPerToken);
 		settings.put("renormalize", renormalize);

@@ -196,8 +196,8 @@ public class TransformerConfig {
 	/**
 	 * Returns this configuration as the {@code settings} argument of a PDSL model, which reads
 	 * each entry as {@code settings.<name>}: {@code dim}, {@code hidden_dim}, {@code layers},
-	 * {@code heads}, {@code kv_heads}, {@code vocab_size} and {@code seq_len}. Subclasses add
-	 * the entries of their own architecture.
+	 * {@code heads}, {@code kv_heads}, {@code head_size}, {@code vocab_size} and {@code seq_len}.
+	 * Subclasses add the entries of their own architecture.
 	 *
 	 * @return a mutable map from PDSL entry name to value
 	 */
@@ -208,6 +208,7 @@ public class TransformerConfig {
 		config.put("layers", layerCount);
 		config.put("heads", headCount);
 		config.put("kv_heads", kvHeadCount);
+		config.put("head_size", headSize);
 		config.put("vocab_size", vocabSize);
 		config.put("seq_len", seqLen);
 		return config;

@@ -247,7 +247,7 @@ public class GptOssConfig extends TransformerConfig {
 
 	/**
 	 * Returns the {@link TransformerConfig#toPdslSettings() transformer entries} together with
-	 * {@code head_size}, {@code sliding_rows}, {@code experts}, {@code experts_per_token},
+	 * {@code sliding_rows}, {@code experts}, {@code experts_per_token},
 	 * {@code swiglu_alpha}, {@code swiglu_limit}, {@code epsilon} and the rotary settings
 	 * {@code rope_theta}, {@code rope_factor}, {@code rope_original_context},
 	 * {@code rope_beta_fast} and {@code rope_beta_slow}.
@@ -257,7 +257,6 @@ public class GptOssConfig extends TransformerConfig {
 	@Override
 	public Map<String, Object> toPdslSettings() {
 		Map<String, Object> settings = super.toPdslSettings();
-		settings.put("head_size", headSize);
 		settings.put("sliding_rows", getSlidingRows());
 		settings.put("experts", experts);
 		settings.put("experts_per_token", expertsPerToken);

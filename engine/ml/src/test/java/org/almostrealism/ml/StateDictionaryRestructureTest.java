@@ -18,10 +18,15 @@ package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.persist.assets.BlockQuantizedTensor;
+import org.almostrealism.persist.assets.GgmlType;
+import org.almostrealism.persist.assets.test.GgufTestFile;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -157,6 +162,63 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("experts.0.w"));
 			}
 		} finally {
+			decoded.destroy();
+		}
+	}
+
+	/**
+	 * A restructured view of a GGUF dictionary removes a block-quantised weight like any other,
+	 * keeps the quantised weights it does not remove (with the file's metadata), and refuses to add
+	 * a name a kept quantised weight already holds. The original keeps its quantised weight.
+	 */
+	@Test(timeout = 120000)
+	public void restructuredHandlesQuantisedWeights() throws IOException {
+		ByteBuffer codes = GgufTestFile.le(34).put(GgufTestFile.f16(0.5f));
+		for (int i = 0; i < 32; i++) codes.put((byte) (i - 16));
+		ByteBuffer floats = GgufTestFile.le(16);
+		for (int i = 0; i < 4; i++) floats.putFloat(i + 0.5f);
+
+		PackedCollection decoded = new PackedCollection(32);
+		StateDictionary weights = new StateDictionary(new GgufTestFile()
+				.string("general.architecture", "llama")
+				.tensor("blk.0.w", new long[] { 32 }, GgmlType.Q8_0.getCode(), codes.array())
+				.tensor("blk.0.v", new long[] { 32 }, GgmlType.Q8_0.getCode(), codes.array())
+				.tensor("blk.0.n", new long[] { 4 }, GgmlType.F32.getCode(), floats.array())
+				.writeDirectory("model.gguf").toString());
+		try {
+			BlockQuantizedTensor original = weights.getQuantized("blk.0.w");
+			BlockQuantizedTensor kept = weights.getQuantized("blk.0.v");
+			Supplier<Runnable> fill = a("fill", p(decoded), weights.producer("blk.0.w"));
+			StateDictionary view = weights.restructured(Set.of("blk.0.w"),
+					Map.of("blk.0.d", decoded), Map.of("blk.0.d", fill));
+
+			Assert.assertEquals(Set.of("blk.0.d", "blk.0.n", "blk.0.v"), view.keySet());
+			Assert.assertEquals(3, view.size());
+			Assert.assertNull(view.getQuantized("blk.0.w"));
+			Assert.assertFalse(view.containsKey("blk.0.w"));
+			Assert.assertSame(kept, view.getQuantized("blk.0.v"));
+			Assert.assertSame(weights.getMetadata(), view.getMetadata());
+			Assert.assertSame(original, weights.getQuantized("blk.0.w"));
+
+			StateDictionary group = view.group("blk.0");
+			Assert.assertSame(kept, group.getQuantized("v"));
+			group.setup().get().run();
+			double[] x = decoded.toArray();
+			for (int i = 0; i < 32; i++) {
+				Assert.assertEquals("element " + i, 0.5 * (i - 16), x[i], 0.0);
+			}
+
+			try {
+				weights.restructured(Set.of(), Map.of("blk.0.v", decoded), Map.of());
+				Assert.fail("a kept quantised weight was replaced");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("Cannot add blk.0.v"));
+			}
+
+			view.destroy();
+			Assert.assertNotNull("destroying the view released the root's tensor", original.getPlanes());
+		} finally {
+			weights.destroy();
 			decoded.destroy();
 		}
 	}

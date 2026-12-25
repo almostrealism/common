@@ -16,6 +16,7 @@
 
 package org.almostrealism.model;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Producer;
@@ -77,6 +78,36 @@ public interface WeightGroup extends CollectionFeatures, Setup {
 	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
 	 */
 	PackedCollection require(String key);
+
+	/**
+	 * Returns the weight with the given name, requiring it to have a given shape: a checkpoint's
+	 * published shape, for example, before its contents are read in a particular layout.
+	 *
+	 * @param key      the weight's name within this group
+	 * @param expected the shape it must have
+	 * @return the weight
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}, or it has
+	 *                                  another shape
+	 */
+	default PackedCollection require(String key, TraversalPolicy expected) {
+		return Shape.requireShape(key, require(key), expected);
+	}
+
+	/**
+	 * Returns the values of the weight with the given name as a {@link CollectionProducer}, the
+	 * form a computation reads a weight in. For a weight held in memory this reads that memory;
+	 * a group whose weights are stored in another form (quantised, for example) returns the
+	 * computation that produces the values from it, so the conversion becomes part of whatever
+	 * kernel reads the weight. This is the accessor that works for every weight a group holds,
+	 * where {@link #get(String)} works only for those it holds as collections.
+	 *
+	 * @param key the weight's name within this group
+	 * @return a producer of the weight's values
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
+	 */
+	default CollectionProducer producer(String key) {
+		return cp(require(key));
+	}
 
 	/**
 	 * Returns the weights under one name of this group's hierarchy, as a group of their own whose

@@ -73,6 +73,27 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 		}
 	}
 
+	/**
+	 * Destroying the connectome releases the tensors it loaded and the index collections of its
+	 * ordering, all of which it owns, and destroying it a second time does not fail.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesTensorsAndOrdering() throws IOException {
+		NeuronConnectome connectome = NeuronConnectome.load(synthetic());
+		List<PackedCollection> owned = List.of(connectome.getSigns(),
+				connectome.getOrdering().getRowOffsets(), connectome.getOrdering().getColumns());
+		for (PackedCollection collection : owned) {
+			Assert.assertFalse("A collection was released before the connectome", collection.isDestroyed());
+		}
+
+		connectome.destroy();
+		for (PackedCollection collection : owned) {
+			Assert.assertTrue("An owned collection was not released", collection.isDestroyed());
+		}
+
+		connectome.destroy();
+	}
+
 	/** The loaded counts and totals agree with the metadata the script wrote. */
 	@Test(timeout = 120000)
 	public void totals() throws IOException {
