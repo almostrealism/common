@@ -98,6 +98,25 @@ public class SurfaceGroupNormalTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void manySpheresSelectsNearestChild() {
+		assertNearestOfManySpheres(true);
+	}
+
+	/**
+	 * Verifies that the same selection also compiles promptly when it is not optimized, so its
+	 * size does not depend on any part of it being isolated.
+	 */
+	@Test(timeout = 60000)
+	public void manySpheresSelectsNearestChildUnoptimized() {
+		assertNearestOfManySpheres(false);
+	}
+
+	/**
+	 * Asserts the normal a row of 16 unit spheres reports at the top of the twelfth.
+	 *
+	 * @param optimize  whether to evaluate the normal with {@link Producer#evaluate} rather
+	 *                  than compiling it as it is
+	 */
+	private void assertNearestOfManySpheres(boolean optimize) {
 		int count = 16;
 		int target = 11;
 		SurfaceGroup<ShadableSurface> group = new SurfaceGroup<>();
@@ -105,7 +124,8 @@ public class SurfaceGroupNormalTest extends TestSuiteBase {
 			group.addSurface(new Sphere(new Vector(3.0 * i, 0.0, 0.0), 1.0));
 		}
 
-		PackedCollection result = group.getNormalAt(vector(3.0 * target, 1.0, 0.0)).evaluate();
+		Producer<PackedCollection> normal = group.getNormalAt(vector(3.0 * target, 1.0, 0.0));
+		PackedCollection result = optimize ? normal.evaluate() : normal.get().evaluate();
 		Assert.assertEquals("Normal X", 0.0, result.toDouble(0), 0.01);
 		Assert.assertEquals("Normal Y", 1.0, result.toDouble(1), 0.01);
 		Assert.assertEquals("Normal Z", 0.0, result.toDouble(2), 0.01);

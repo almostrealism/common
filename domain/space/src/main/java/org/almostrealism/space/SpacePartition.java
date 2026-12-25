@@ -170,19 +170,17 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 		 * Adds the surface at the given index to the BSP tree, routing it to the
 		 * appropriate child or storing it at this node if it spans the splitting plane.
 		 *
-		 * <p>The surface is classified by the extent it reports through
-		 * {@link ShadableSurface#calculateBoundingSolid()}: it goes to a child when its
+		 * <p>The surface is classified by its extent: it goes to a child when its
 		 * whole bounding box lies on one side of the plane, which for an axis-aligned
 		 * plane is decided by the box's minimum and maximum corners. A surface that
 		 * reports no extent stays at this node.</p>
 		 *
 		 * @param s the surface index in the parent {@link SpacePartition}
+		 * @param bounds the extent of the surface, from
+		 *               {@link ShadableSurface#calculateBoundingSolid()}, or {@code null}
 		 */
-		public void add(int s) {
-			BoundingSolid bounds = this.depth >= this.maxDepth ? null
-					: SpacePartition.this.getSurface(s).calculateBoundingSolid();
-
-			if (bounds == null) {
+		public void add(int s, BoundingSolid bounds) {
+			if (bounds == null || this.depth >= this.maxDepth) {
 				this.addSurface(s);
 				return;
 			}
@@ -199,10 +197,10 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 
 			if (right && !left) {
 				if (this.right == null) this.initRight();
-				this.right.add(s);
+				this.right.add(s, bounds);
 			} else if (left && !right) {
 				if (this.left == null) this.initLeft();
-				this.left.add(s);
+				this.left.add(s, bounds);
 			} else {
 				this.addSurface(s);
 			}
@@ -411,7 +409,7 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 	 */
 	public void loadTree(int s) {
 		this.root = new Node(Plane.YZ);
-		for (int i = 0; i < s; i++) this.root.add(i);
+		for (int i = 0; i < s; i++) this.root.add(i, getSurface(i).calculateBoundingSolid());
 	}
 
 	/**

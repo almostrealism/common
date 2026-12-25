@@ -151,6 +151,8 @@ public class MeshFile implements MeshSource, ShadableSurfaceWrapper, ShadableSur
 	@Override
 	public BoundingSolid calculateBoundingSolid() { return getSurface().calculateBoundingSolid(); }
 
+	@Override public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) { return this.getSurface().distanceTo(point); }
+
 	@Override public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) { return this.getSurface().getNormalAt(point); }
 	@Override public ContinuousField intersectAt(Producer<?> ray) { return this.getSurface().intersectAt(ray); }
 

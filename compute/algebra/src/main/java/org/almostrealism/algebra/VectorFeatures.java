@@ -487,6 +487,22 @@ public interface VectorFeatures extends ScalarFeatures {
 	}
 
 	/**
+	 * Computes the distance from a point to the nearest point of a line segment. The point is
+	 * projected onto the line of the segment and the projection is bounded to its two ends, so a
+	 * segment of zero length is measured as the single point it is.
+	 *
+	 * @param point   the point, relative to the start of the segment
+	 * @param segment the vector from the start of the segment to its end
+	 * @return a producer for the distance
+	 */
+	default CollectionProducer distanceToSegment(Producer<PackedCollection> point,
+												 Producer<PackedCollection> segment) {
+		CollectionProducer position = dotProduct(point, segment)
+				.divide(max(dotProduct(segment, segment), c(1e-30)));
+		return length(subtract(point, scale(segment, bound(position, 0.0, 1.0))));
+	}
+
+	/**
 	 * Returns a singleton instance of {@link VectorFeatures}.
 	 *
 	 * @return a VectorFeatures instance

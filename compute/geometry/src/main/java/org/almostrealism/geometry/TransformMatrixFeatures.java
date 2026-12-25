@@ -163,13 +163,18 @@ public interface TransformMatrixFeatures extends MatrixFeatures {
 	/**
 	 * Transforms a vector by a matrix with control over translation inclusion.
 	 *
+	 * <p>Component {@code r} of the result is the product of row {@code r} of the linear part of
+	 * the matrix with the vector, plus the matrix element {@code (r, 3)} when the translation is
+	 * included.</p>
+	 *
 	 * <p>The vector may be a batch of vectors (for example a variable input of shape
 	 * {@code (-1, 3)}), in which case each output vector is computed from the
 	 * corresponding input vector and the single matrix. The output index is therefore
 	 * split into the batch row ({@code outputIndex / 3}) and the vector component
-	 * ({@code outputIndex % 3}): the homogeneous input vector is addressed by the
-	 * batch row, while the matrix is addressed by the component alone, so that
-	 * every row reads the same matrix elements.</p>
+	 * ({@code outputIndex % 3}): the input vector is addressed by the batch row, while the
+	 * matrix is addressed by the component alone, so that every row reads the same matrix
+	 * elements. The same expression serves a single vector, a fixed-count batch and a
+	 * variable-count batch.</p>
 	 *
 	 * <p>When the vector is a fixed-count batch of {@code n} vectors (shape {@code (n, 3)}),
 	 * the result has shape {@code (n, 3)}, so that it can be evaluated on its own; a single
@@ -184,36 +189,23 @@ public interface TransformMatrixFeatures extends MatrixFeatures {
 	default CollectionProducerComputation transform(Producer<TransformMatrix> matrix,
 													Producer<PackedCollection> vector, boolean includeTranslation) {
 		int components = 3;
-		int homogeneousComponents = 4;
+		int columns = 4;
 		TraversalPolicy inputShape = shape(vector);
 		int rows = inputShape.isFixedCount() ? (int) (inputShape.getTotalSizeLong() / components) : 1;
+		TraversalPolicy shape = rows > 1 ? shape(rows, components).traverse(1) : shape(components);
 
-		TraversalPolicy shape;
-		if (rows > 1) {
-			shape = shape(rows, components).traverse(1);
-			vector = concat(1, reshape(shape(rows, components), vector), c(1.0).repeat(rows));
-		} else {
-			shape = shape(components);
-			vector = concat(shape(homogeneousComponents), vector, c(1.0));
-		}
+		return new DefaultTraversableExpressionComputation("transform", shape,
+				args -> {
+					WeightedSumExpression linear = new WeightedSumExpression(shape, components, args[1], args[2],
+							(groupIndex, operandIndex) -> outputIndex -> operandIndex == 0 ?
+									(Expression) outputIndex.divide(components).multiply(components).add(e(groupIndex)) :
+									(Expression) outputIndex.imod(components).multiply(columns).add(e(groupIndex)));
+					if (!includeTranslation) return linear;
 
-		DefaultTraversableExpressionComputation c = new DefaultTraversableExpressionComputation("transform", shape,
-				args ->
-						new WeightedSumExpression(shape, includeTranslation ? homogeneousComponents : components,
-								args[1], args[2],
-								(groupIndex, operandIndex) -> outputIndex -> {
-									if (operandIndex == 0) {
-										return (Expression) outputIndex.divide(components)
-												.multiply(homogeneousComponents).add(e(groupIndex));
-									} else if (operandIndex == 1) {
-										return (Expression) outputIndex.imod(components)
-												.multiply(homogeneousComponents).add(e(groupIndex));
-									} else {
-										throw new IllegalArgumentException();
-									}
-								}),
+					return sum(shape, linear, CollectionExpression.create(shape, outputIndex ->
+							args[2].getValueAt(outputIndex.imod(components).multiply(columns).add(e(components)))));
+				},
 				vector, (Producer) matrix);
-		return c;
 	}
 
 	/**

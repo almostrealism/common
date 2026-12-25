@@ -127,6 +127,19 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 	}
 
 	/**
+	 * Returns the distance from a point to this sphere, which is the unit sphere of its local
+	 * space: the magnitude of the difference between one and the distance of the point from the
+	 * local origin, in world space.
+	 *
+	 * @param point  the point in world space
+	 * @return a producer for the distance
+	 */
+	@Override
+	public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) {
+		return toWorldDistance(length(toLocal(point, true)).subtract(c(1.0)).abs());
+	}
+
+	/**
 	 * Returns a {@link ShadableIntersection} representing the nearest positive point
 	 * along the specified {@link Ray} where intersection between the ray and
 	 * this {@link Sphere} occurs.

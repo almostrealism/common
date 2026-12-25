@@ -146,6 +146,34 @@ public interface TriangleFeatures extends VectorFeatures {
 	}
 
 	/**
+	 * Computes the distance from a point to the nearest point of a triangle.
+	 *
+	 * <p>When no {@link #barycentricWeights(Producer, Producer) barycentric weight} of the point
+	 * is negative it projects onto the interior of the triangle, and the distance is the one to
+	 * the plane. Otherwise the nearest point lies on an edge, and the distance is the least of
+	 * those to the three edges ({@link #distanceToSegment(Producer, Producer)}). A degenerate
+	 * triangle, whose weights are NaN, is measured by its edges.</p>
+	 *
+	 * @param t      the triangle data producer, laid out as produced by {@link #triangle}
+	 * @param point  a {@code (3)} point, in the same space as the triangle
+	 * @return a {@code (1)} producer of the distance
+	 */
+	default CollectionProducer distanceToTriangle(Producer<PackedCollection> t,
+												  Producer<PackedCollection> point) {
+		CollectionProducer edge1 = abc(t);
+		CollectionProducer edge2 = def(t);
+		CollectionProducer q = subtract(point, jkl(t));
+		CollectionProducer weights = barycentricWeights(t, point);
+
+		CollectionProducer least = min(c(weights, 0), min(c(weights, 1), c(weights, 2)));
+		CollectionProducer plane = dotProduct(q, normalize(crossProduct(edge1, edge2))).abs();
+		CollectionProducer edges = min(distanceToSegment(q, edge1),
+				min(distanceToSegment(q, edge2),
+						distanceToSegment(subtract(q, edge1), subtract(edge2, edge1))));
+		return greaterThan(least, c(0.0), plane, edges, true);
+	}
+
+	/**
 	 * Blends three per-vertex values by barycentric weights: the first value is scaled by the
 	 * first weight, the second by the second and the third by the third, and the results summed.
 	 *

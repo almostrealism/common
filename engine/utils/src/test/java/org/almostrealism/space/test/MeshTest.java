@@ -301,6 +301,28 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertTrue(Math.abs(n.toDouble(2)) > 1e-5);
 	}
 
+	/**
+	 * The group normal of a mesh is that of the triangle the point lies on, whichever position
+	 * the triangle has in the mesh. The first triangle lies in the plane z = 0, so its normal is
+	 * along z; the second lies in the plane x = 3, so its normal is along x.
+	 */
+	@Test(timeout = 60000)
+	public void groupNormalComesFromNearestTriangle() {
+		Mesh m = singleTriangle();
+		m.addVector(new Vector(3.0, 0.0, 0.0));
+		m.addVector(new Vector(3.0, 1.0, 0.0));
+		m.addVector(new Vector(3.0, 0.0, 1.0));
+		m.addTriangle(3, 4, 5);
+
+		PackedCollection first = m.getNormalAt(vector(0.2, 0.3, 0.0)).evaluate();
+		Assert.assertEquals(0.0, first.toDouble(0), 1e-5);
+		Assert.assertEquals(1.0, Math.abs(first.toDouble(2)), 1e-5);
+
+		PackedCollection second = m.getNormalAt(vector(3.0, 0.2, 0.3)).evaluate();
+		Assert.assertEquals(1.0, Math.abs(second.toDouble(0)), 1e-5);
+		Assert.assertEquals(0.0, second.toDouble(2), 1e-5);
+	}
+
 	/** loadTree builds the BSP acceleration structure and marks the mesh tree-loaded. */
 	@Test(timeout = 30000)
 	public void treeLoading() {

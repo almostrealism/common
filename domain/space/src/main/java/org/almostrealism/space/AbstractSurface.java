@@ -20,6 +20,7 @@ import io.almostrealism.code.Constant;
 import io.almostrealism.code.Operator;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.color.RGBFeatures;
@@ -655,11 +656,16 @@ public abstract class AbstractSurface extends TriangulatableGeometry implements 
 
 	/**
 	 * Returns the color of this AbstractSurface at the specified point as an RGB object.
+	 * The point is mapped into local space only when a texture of this surface or of a surface
+	 * containing it reads the point: a surface of uniform color (see {@link #isUniformColor()})
+	 * has a color even when its transform is singular, as it is for a surface of size zero.
 	 *
+	 * @param point      the point in world space
+	 * @param transform  whether the transform of this surface applies, as for {@link #toLocal}
 	 * @return  The color of this AbstractSurface at the specified point as an RGB object.
 	 */
 	public Producer<PackedCollection> getColorAt(Producer<PackedCollection> point, boolean transform) {
-		Producer<PackedCollection> fp = toLocal(point, transform);
+		Producer<PackedCollection> fp = isUniformColor() ? point : toLocal(point, transform);
 		Producer<PackedCollection> colorAt = v(getColor());
 	    
 	    if (textures.length > 0) {
@@ -673,6 +679,28 @@ public abstract class AbstractSurface extends TriangulatableGeometry implements 
 	        colorAt = multiply(colorAt, this.parent.getColorAt(fp, transform));
 		
 		return colorAt;
+	}
+
+	/**
+	 * Returns whether the color of this surface is the same at every point, which is so when
+	 * neither it nor any surface containing it has a texture.
+	 *
+	 * @return  true if no texture contributes to the color of this surface
+	 */
+	public boolean isUniformColor() {
+		return textures.length == 0 && (parent == null || parent.isUniformColor());
+	}
+
+	/**
+	 * Converts a distance measured in the local space of this surface into world space, by the
+	 * {@link TransformMatrix#scaleFactor() scale factor} of its transform.
+	 *
+	 * @param distance  the distance in local space
+	 * @return the distance in world space
+	 */
+	protected CollectionProducer toWorldDistance(Producer<PackedCollection> distance) {
+		TransformMatrix m = getTransform(true);
+		return m == null ? c(distance) : multiply(distance, c(m.scaleFactor()));
 	}
 
 	/** Returns {@code null}: subclasses should override to provide tight bounding solids. */

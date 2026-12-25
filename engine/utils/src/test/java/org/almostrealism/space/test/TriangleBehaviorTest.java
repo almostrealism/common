@@ -22,7 +22,10 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.geometry.Intersection;
+import org.almostrealism.geometry.TransformMatrix;
+import org.almostrealism.space.AbstractSurface;
 import org.almostrealism.space.DefaultVertexData;
+import org.almostrealism.space.SurfaceGroup;
 import org.almostrealism.space.Triangle;
 import org.almostrealism.space.Vertex;
 import org.almostrealism.util.TestSuiteBase;
@@ -48,6 +51,108 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Assert.assertSame(a, v[0]);
 		Assert.assertSame(b, v[1]);
 		Assert.assertSame(c, v[2]);
+	}
+
+	/**
+	 * The distance to a triangle is the one to its plane over its interior, and the one to the
+	 * nearest edge or vertex elsewhere, for the triangle (0, 0, 0), (2, 0, 0), (0, 2, 0).
+	 */
+	@Test(timeout = 60000)
+	public void distanceToNearestPoint() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0));
+
+		assertDistance(0.0, t, 0.5, 0.5, 0.0);
+		assertDistance(3.0, t, 0.5, 0.5, -3.0);
+		assertDistance(5.0, t, 1.0, -3.0, 4.0);
+		assertDistance(5.0, t, 5.0, 0.0, 4.0);
+		assertDistance(Math.sqrt(2.0), t, 2.0, 2.0, 0.0);
+	}
+
+	/** The distance to a triangle is measured in the space its transform places it in. */
+	@Test(timeout = 60000)
+	public void distanceUsesTransform() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(1.0, 0.0, 0.0), new Vector(0.0, 1.0, 0.0));
+		t.setLocation(new Vector(0.0, 0.0, 5.0));
+		t.setSize(2.0);
+		assertDistance(4.0, t, 0.5, 0.5, 1.0);
+	}
+
+	/** The distance to a triangle whose vertices are on one line is the one to that line. */
+	@Test(timeout = 60000)
+	public void distanceToDegenerateTriangle() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(1.0, 0.0, 0.0), new Vector(2.0, 0.0, 0.0));
+		assertDistance(3.0, t, 1.5, 3.0, 0.0);
+	}
+
+	/**
+	 * Asserts the distance from a point to a triangle.
+	 *
+	 * @param expected  the expected distance
+	 * @param t         the triangle
+	 * @param x         the X coordinate of the point
+	 * @param y         the Y coordinate of the point
+	 * @param z         the Z coordinate of the point
+	 */
+	private void assertDistance(double expected, Triangle t, double x, double y, double z) {
+		Assert.assertEquals(expected, t.distanceTo(vector(x, y, z)).evaluate().toDouble(0), 1e-5);
+	}
+
+	/**
+	 * The normal of a rotated and scaled triangle is perpendicular to the triangle where its
+	 * transform places it, whether the triangle carries the transform itself, is smooth, or is
+	 * in a group that carries it: the unit vector along the cross product of the moved edges.
+	 */
+	@Test(timeout = 60000)
+	public void normalFollowsRotation() {
+		Vertex[] v = { new Vertex(new Vector(0.0, 0.0, 0.0)),
+				new Vertex(new Vector(1.0, 0.0, 0.5)), new Vertex(new Vector(0.0, 1.0, 0.0)) };
+		Triangle flat = new Triangle(v[0], v[1], v[2]);
+		Triangle smooth = new Triangle(v[0], v[1], v[2]);
+		smooth.setSmooth(true);
+
+		Vector n = new Vector(flat.getData().get(3), 0);
+		for (Vertex vertex : v) vertex.setNormal(new Vector(n.getX(), n.getY(), n.getZ()));
+
+		SurfaceGroup<Triangle> group = new SurfaceGroup<>();
+		group.addSurface(new Triangle(v[0], v[1], v[2]));
+
+		for (AbstractSurface s : new AbstractSurface[] { flat, smooth, group }) {
+			s.setRotationCoefficients(0.4, -0.7, 1.1);
+			s.setSize(2.0);
+			s.calculateTransform();
+
+			TransformMatrix m = s.getTransform(true);
+			double[] a = m.transform(1.0, 0.0, 0.5, TransformMatrix.TRANSFORM_AS_OFFSET);
+			double[] b = m.transform(0.0, 1.0, 0.0, TransformMatrix.TRANSFORM_AS_OFFSET);
+			double[] expected = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+					a[0] * b[1] - a[1] * b[0] };
+			double size = Math.sqrt(expected[0] * expected[0]
+					+ expected[1] * expected[1] + expected[2] * expected[2]);
+
+			double[] point = m.transform(0.2, 0.2, 0.1, TransformMatrix.TRANSFORM_AS_LOCATION);
+			PackedCollection normal = normalize(s.getNormalAt(vector(point))).evaluate();
+			for (int i = 0; i < 3; i++) {
+				Assert.assertEquals(expected[i] / size, normal.toDouble(i), 1e-4);
+			}
+		}
+	}
+
+	/**
+	 * The precomputed data describes the positions the vertices had when they were set, even
+	 * when it is first read after a vertex has moved; its third row is the first vertex.
+	 */
+	@Test(timeout = 30000)
+	public void dataKeepsPositionsGiven() {
+		Vector a = new Vector(1.0, 2.0, 3.0);
+		Triangle t = new Triangle(a, new Vector(2.0, 2.0, 3.0), new Vector(1.0, 3.0, 3.0));
+		a.setX(9.0);
+		Assert.assertEquals(1.0, t.getData().toDouble(6), 1e-6);
+
+		t.setVertices(a, new Vector(2.0, 2.0, 3.0), new Vector(1.0, 3.0, 3.0));
+		Assert.assertEquals(9.0, t.getData().toDouble(6), 1e-6);
 	}
 
 	/** getParticleVertices reports each vertex as an x/y/z triple. */

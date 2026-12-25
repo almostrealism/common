@@ -19,6 +19,7 @@ package org.almostrealism.primitives.test;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.PointLight;
+import org.almostrealism.color.RGB;
 import org.almostrealism.primitives.SphericalLight;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -129,6 +130,30 @@ public class SphericalLightTest extends TestSuiteBase {
 		assertEquals(1.0 / 3.0, sumZ2 / n, 0.04);
 		assertEquals(0.1, polar / (double) n, 0.04);
 		assertEquals(0.5, positiveX / (double) n, 0.04);
+	}
+
+	/**
+	 * A light of size zero, the size a new {@link SphericalLight} has, is a point: every sample
+	 * lies at its location and has its color, although its transform is singular.
+	 */
+	@Test(timeout = 30000)
+	public void sizeZeroLightSamplesItsLocation() {
+		SphericalLight light = new SphericalLight();
+		light.setLocation(new Vector(1.0, -2.0, 0.5));
+		light.setColor(new RGB(0.25, 0.5, 0.75));
+
+		Light[] samples = light.getSamples(3);
+		assertEquals(3, samples.length);
+
+		for (Light l : samples) {
+			Vector p = ((PointLight) l).getLocation();
+			assertEquals(1.0, p.getX(), TOLERANCE);
+			assertEquals(-2.0, p.getY(), TOLERANCE);
+			assertEquals(0.5, p.getZ(), TOLERANCE);
+			assertEquals(0.25, l.getColor().getRed(), TOLERANCE);
+			assertEquals(0.5, l.getColor().getGreen(), TOLERANCE);
+			assertEquals(0.75, l.getColor().getBlue(), TOLERANCE);
+		}
 	}
 
 	/** The default sample count drives how many lights the no-argument sampler returns. */

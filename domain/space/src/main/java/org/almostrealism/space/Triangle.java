@@ -99,7 +99,10 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	/** Transform usage flag - when true, transformations are applied during intersection. */
 	private boolean useT = true;
 
-	/** Precomputed triangle data for hardware-accelerated intersection. */
+	/** The vertex positions given to {@link #setVertices}, or null once {@link #data} is computed from them. */
+	private PackedCollection corners;
+
+	/** Precomputed triangle data for hardware-accelerated intersection, or null until it is used. */
 	private PackedCollection data;
 
 	/**
@@ -211,9 +214,19 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 *   <li>Row 3: Face normal vector</li>
 	 * </ul>
 	 *
+	 * <p>The data is computed the first time it is used after the vertices are set, so a
+	 * triangle that is only traversed, bounded or read for its vertices runs no kernel.</p>
+	 *
 	 * @return the precomputed triangle data
 	 */
-	public PackedCollection getData() { return data; }
+	public synchronized PackedCollection getData() {
+		if (data == null) {
+			data = dataProducer.evaluate(corners.traverse(0)).reshape(shape(4, 3)).traverse(1);
+			corners = null;
+		}
+
+		return data;
+	}
 	
 	/**
 	 * Sets the vertices of this triangle to the specified positions.
@@ -222,20 +235,21 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * but subsequent changes to those Vector objects will NOT be reflected in
 	 * intersection calculations. To update vertex positions, call this method again.
 	 *
-	 * <p>This method also recomputes the precomputed triangle data used for
-	 * hardware-accelerated intersection.
+	 * <p>This method also discards the precomputed triangle data used for
+	 * hardware-accelerated intersection, which {@link #getData()} computes again from the
+	 * positions the vertices have now.
 	 *
 	 * @param p1 the first vertex position
 	 * @param p2 the second vertex position
 	 * @param p3 the third vertex position
 	 */
-	public void setVertices(Vector p1, Vector p2, Vector p3) {
+	public synchronized void setVertices(Vector p1, Vector p2, Vector p3) {
 		this.p1 = p1;
 		this.p2 = p2;
 		this.p3 = p3;
 
-		this.data = dataProducer.evaluate(getPointData().traverse(0))
-				.reshape(shape(4, 3)).traverse(1);
+		this.corners = getPointData();
+		this.data = null;
 	}
 
 	/**
@@ -389,7 +403,22 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * @return a {@code (3)} producer of the weights of the first, second and third vertex
 	 */
 	public CollectionProducer barycentricWeights(Producer<PackedCollection> point) {
-		return barycentricWeights(cp(data), point);
+		return barycentricWeights(cp(getData()), point);
+	}
+
+	/**
+	 * Returns the distance from a point to the nearest point of this triangle, computed by
+	 * {@link TriangleFeatures#distanceToTriangle(Producer, Producer)} over the precomputed
+	 * triangle data.
+	 *
+	 * @param point  the point, in world space when the transform of this triangle is in use
+	 *               and otherwise in the space of its vertices
+	 * @return a producer for the distance
+	 */
+	@Override
+	public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) {
+		CollectionProducer distance = distanceToTriangle(cp(getData()), toLocal(point, useT));
+		return useT ? toWorldDistance(distance) : distance;
 	}
 
 	/**
@@ -448,17 +477,17 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 					cp(((Vertex) p3).getNormal()));
 
 			if (useT && getTransform(true) != null) {
-				n = getTransform(true).getInverse().transform(n, TransformMatrix.TRANSFORM_AS_NORMAL);
+				n = getTransform(true).transform(n, TransformMatrix.TRANSFORM_AS_NORMAL);
 			}
 
 			return normalize(n);
 		} else {
 			if (useT && getTransform(true) != null) {
-				return getTransform(true).getInverse().transform(
-						v(new Vector(data.get(3), 0)),
-						TransformMatrix.TRANSFORM_AS_NORMAL);
+				return normalize(getTransform(true).transform(
+						v(new Vector(getData().get(3), 0)),
+						TransformMatrix.TRANSFORM_AS_NORMAL));
 			} else {
-				return vector(c(data.get(3).clone()));
+				return vector(c(getData().get(3).clone()));
 			}
 		}
 	}
@@ -483,9 +512,10 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		if (ut) local = (Producer) t.getInverse().transform(ray);
 
 		Evaluable<Ray> er = local.get();
+		PackedCollection triangle = getData().traverse(0);
 		return new ShadableIntersection(this, ray, func(shape(1),
 				args ->
-						new AdaptEvaluable<>(intersectAt, er, new Provider<>(data.traverse(0))).evaluate(args)));
+						new AdaptEvaluable<>(intersectAt, er, new Provider<>(triangle)).evaluate(args)));
 	}
 
 	@Override

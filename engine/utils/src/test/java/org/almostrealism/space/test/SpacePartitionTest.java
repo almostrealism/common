@@ -19,6 +19,7 @@ package org.almostrealism.space.test;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
+import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.geometry.ContinuousField;
 import org.almostrealism.primitives.Sphere;
 import org.almostrealism.space.SpacePartition;
@@ -68,6 +69,27 @@ public class SpacePartitionTest extends TestSuiteBase {
 		SpacePartition<Triangle> partition = twoTriangles();
 		partition.loadTree(2);
 		Assert.assertTrue(partition.isTreeLoaded());
+	}
+
+	/**
+	 * loadTree asks each surface for its extent once, however deep in the tree the surface is
+	 * stored: a small sphere far from every splitting plane descends to the deepest level.
+	 */
+	@Test(timeout = 30000)
+	public void loadTreeReadsEachExtentOnce() {
+		int[] calls = new int[1];
+		SpacePartition<ShadableSurface> partition = new SpacePartition<>();
+		partition.addSurface(new Sphere(new Vector(10.0, 10.0, 10.0), 0.5) {
+			@Override
+			public BoundingSolid calculateBoundingSolid() {
+				calls[0]++;
+				return super.calculateBoundingSolid();
+			}
+		});
+
+		partition.loadTree();
+		Assert.assertEquals(1, calls[0]);
+		Assert.assertEquals(0, partition.getRootSurfaceIndices().length);
 	}
 
 	/**

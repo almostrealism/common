@@ -392,6 +392,16 @@ public class TransformMatrix extends PackedCollection implements TransformMatrix
 	}
 
 	/**
+	 * Returns the factor by which this {@link TransformMatrix} scales lengths, the cube root of
+	 * the magnitude of its {@link #determinant()}. This is exact for any combination of
+	 * rotation, translation, reflection and uniform scale; for a transform that scales the axes
+	 * differently it is the geometric mean of the factors.
+	 *
+	 * @return the scale factor
+	 */
+	public double scaleFactor() { return Math.cbrt(Math.abs(determinant())); }
+
+	/**
 	 * Helper method to compute 3x3 determinant.
 	 */
 	private double det3x3(double a00, double a01, double a02,

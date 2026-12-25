@@ -110,30 +110,35 @@ public class RealizableImage implements Producer<RGB[][]>, GeometryFeatures, Con
 
 	/**
 	 * Returns an {@link Evaluable} that renders the region by evaluating the color source
-	 * over the screen positions of {@link #pixelPositions()}. This is the boundary at which the
-	 * image is realized: the coordinates and the colors are evaluated here, once per call.
+	 * over the screen positions of {@link #pixelPositions()}. The positions and the colors are
+	 * compiled here, once, for every image the returned {@link Evaluable} renders; evaluating it
+	 * is the boundary at which the image is realized.
 	 * The result is a 2D {@code RGB[width][height]} array.
 	 *
 	 * @return an {@link Evaluable} producing a 2D array of {@link RGB} pixels
+	 * @throws UnsupportedOperationException if there is no color source
 	 */
 	// TODO  This should be Evaluable<PackedCollection>
 	@Override
 	public Evaluable<RGB[][]> get() {
+		if (source == null) {
+			throw new UnsupportedOperationException("No color source to render");
+		}
+
+		int w = (int) dim.getX();
+		int h = (int) dim.getY();
+		int size = w * h;
+		Evaluable<? extends PackedCollection> positions = Process.optimized(pixelPositions()).get();
+		Evaluable<? extends PackedCollection> colors = Process.optimized(source).get();
+
 		return args -> {
 			if (HardwareOperator.enableVerboseLog)
 				log("Evaluating source kernel...");
 
-			if (source == null) {
-				throw new UnsupportedOperationException("No color source to render");
-			}
-
-			int w = (int) dim.getX();
-			int h = (int) dim.getY();
-			int size = w * h;
 			PackedCollection input = Pair.bank(size);
-			Process.optimized(pixelPositions()).get().into(input).evaluate();
+			positions.into(input).evaluate();
 			PackedCollection output = RGB.bank(size);
-			Process.optimized(source).get().into(output).evaluate(input);
+			colors.into(output).evaluate(input);
 
 			return processKernelOutput(w, h, output);
 		};

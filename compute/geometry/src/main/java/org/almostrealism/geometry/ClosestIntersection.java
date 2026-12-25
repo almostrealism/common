@@ -23,6 +23,7 @@ import org.almostrealism.collect.PackedCollection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Finds the closest intersection point among multiple surfaces for a given ray.
@@ -55,9 +56,6 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 	/** Each operand's distance, with a miss replaced by {@link #MISS}. */
 	private final List<CollectionProducer> hits;
 
-	/** The smallest of {@link #hits}, or null when there are no operands. */
-	private final CollectionProducer closest;
-
 	/** The distance to the closest intersection, or -1 when no operand is hit. */
 	private final Producer<PackedCollection> distance;
 
@@ -78,7 +76,6 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 		hits = new ArrayList<>();
 
 		if (s.isEmpty()) {
-			closest = null;
 			distance = c(-1.0);
 			add(c(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
 			return;
@@ -93,8 +90,7 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 			nearest = nearest == null ? hit : min(nearest, hit);
 		}
 
-		this.closest = nearest;
-		this.distance = greaterThan(closest, c(MISS / 2), c(-1.0), closest);
+		this.distance = greaterThan(nearest, c(MISS / 2), c(-1.0), nearest);
 		add(select(in -> in.get(0)));
 	}
 
@@ -106,12 +102,7 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 	 * @return a producer for the closest operand's value
 	 */
 	private Producer<PackedCollection> select(Function<ContinuousField, Producer<PackedCollection>> value) {
-		Producer<PackedCollection> selected = value.apply(s.get(s.size() - 1));
-		for (int i = s.size() - 2; i >= 0; i--) {
-			selected = lessThan(hits.get(i), closest, value.apply(s.get(i)), selected, true);
-		}
-
-		return selected;
+		return valueOfLeast(hits, s.stream().map(value).collect(Collectors.toList()));
 	}
 
 	@Override

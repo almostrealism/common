@@ -352,10 +352,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * should be skipped during intersection tests (e.g., for downsampling or back-face culling).
 	 */
 	public void clearIgnoreCache() {
-		if (this.vertexData == null)
-			this.ignore = new boolean[this.triangles.size()];
-		else
-			this.ignore = new boolean[this.vertexData.getTriangleCount()];
+		this.ignore = new boolean[getSurfaceCount()];
 	}
 
 	/**
@@ -396,7 +393,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	@Override
 	public void loadTree() {
 		this.loadTriangles();
-		super.loadTree(this.tcache.length);
+		super.loadTree();
 	}
 
 	/**
@@ -406,8 +403,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public void loadTriangles() {
 		this.clearTriangleCache();
 
-		for (int i = 0; i < tcache.length; i++)
-			this.tcache[i] = this.getTriangle(i);
+		for (int i = 0; i < getSurfaceCount(); i++) this.getTriangle(i, true);
 	}
 
 	/**
@@ -415,10 +411,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * The cache will be repopulated on demand as triangles are accessed.
 	 */
 	public void clearTriangleCache() {
-		if (this.vertexData == null)
-			this.tcache = new Triangle[this.triangles.size()];
-		else
-			this.tcache = new Triangle[this.vertexData.getTriangleCount()];
+		this.tcache = new Triangle[getSurfaceCount()];
 	}
   	
   	/**
@@ -495,7 +488,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @throws RuntimeException if vertex data is not available
 	 */
   	public MeshData getMeshData() {
-		MeshData tdata = new MeshData(tcache.length);
+		MeshData tdata = new MeshData(getSurfaceCount());
 		PackedCollection points = getMeshPointData();
 		TriangleFeatures tf = TriangleFeatures.getInstance();
 		tf.triangle(tf.c(tf.p(points))).get().into(tdata.traverse(1)).evaluate();
@@ -582,16 +575,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public VertexData getVertexData() { return vertexData; }
 	
 	/**
-	 * Returns an array of Triangle objects stored by this {@link Mesh} object.
+	 * Returns an array of the triangles of this {@link Mesh}, the ones its
+	 * {@link #iterator()} traverses.
 	 *
-	 * @return  An array of Triangle objects stored by this {@link Mesh} object.
+	 * @return  An array of the triangles of this {@link Mesh}.
 	 */
-	public Triangle[] getTriangles() {
-		Triangle[] t = new Triangle[getSurfaceCount()];
-		for (int i = 0; i < t.length; i++) t[i] = getTriangle(i);
-
-		return t;
-	}
+	public Triangle[] getTriangles() { return children().toArray(Triangle[]::new); }
 
 	/**
 	 * Checks triangle cache for the specified face index, and constructs a {@link Triangle}

@@ -213,6 +213,38 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	}
 
 	/**
+	 * Selects, element by element, the value that accompanies the least of several keys, as one
+	 * computation. The candidates are folded into a running choice, and a later candidate
+	 * replaces it only when its key is strictly less, so the earliest candidate wins a tie.
+	 *
+	 * <p>Every step is element-wise, so when the keys vary over a batch each item of the batch
+	 * makes its own selection. A key that marks a candidate as absent should be a large finite
+	 * value rather than an infinity.</p>
+	 *
+	 * @param keys   the key of each candidate, at least one
+	 * @param values the value of each candidate, in the order of the keys
+	 * @return a producer of the value whose key is least
+	 * @throws IllegalArgumentException if there are no candidates, or the number of keys and
+	 *                                  values differs
+	 */
+	default Producer<PackedCollection> valueOfLeast(List<? extends Producer<PackedCollection>> keys,
+													List<? extends Producer<PackedCollection>> values) {
+		if (keys.isEmpty() || keys.size() != values.size()) {
+			throw new IllegalArgumentException(keys.size() + " keys for " + values.size() + " values");
+		}
+
+		Producer<PackedCollection> least = keys.get(0);
+		Producer<PackedCollection> selected = values.get(0);
+
+		for (int i = 1; i < keys.size(); i++) {
+			selected = lessThan(keys.get(i), least, values.get(i), selected);
+			least = min(keys.get(i), least);
+		}
+
+		return selected;
+	}
+
+	/**
 	 * Performs element-wise equality comparison, returning 1.0 for true and 0.0 for false.
 	 *
 	 * @param a the first collection to compare
