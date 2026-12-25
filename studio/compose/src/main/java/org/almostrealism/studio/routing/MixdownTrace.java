@@ -60,7 +60,7 @@ public final class MixdownTrace {
 	/** Annotation key: whether the channel feeds the reverb. */
 	public static final String ATTR_REVERB_SEND = "reverbSend";
 
-	/** Annotation key: whether the scene's routing fell back to the bundled default. */
+	/** Annotation key: whether the traced routing fell back to the bundled default. */
 	public static final String ATTR_ROUTING_FALLBACK = "routingFallback";
 
 	/** The channel selection traced. */
@@ -78,9 +78,6 @@ public final class MixdownTrace {
 	/** The routing resolution the traced program came from, or {@code null} when not available. */
 	private final MixdownRoutingResolution resolution;
 
-	/** Whether the scene's routing fell back to the bundled default. */
-	private final boolean routingFallback;
-
 	/** One annotation per traced channel, in selection order. */
 	private final List<Map<String, Object>> channelAttrs;
 
@@ -92,18 +89,16 @@ public final class MixdownTrace {
 	 * @param layerName         the traced layer, or {@code null}
 	 * @param trace             the trace, or {@code null}
 	 * @param resolution        the traced resolution, or {@code null}
-	 * @param routingFallback   whether the scene's routing fell back
 	 * @param channelAttrs      the per-channel annotations
 	 */
 	private MixdownTrace(List<Integer> channels, String unavailableReason, String layerName,
-						 PdslTrace trace, MixdownRoutingResolution resolution, boolean routingFallback,
+						 PdslTrace trace, MixdownRoutingResolution resolution,
 						 List<Map<String, Object>> channelAttrs) {
 		this.channels = List.copyOf(channels);
 		this.unavailableReason = unavailableReason;
 		this.layerName = layerName;
 		this.trace = trace;
 		this.resolution = resolution;
-		this.routingFallback = routingFallback;
 		List<Map<String, Object>> attrs = new ArrayList<>();
 		for (Map<String, Object> a : channelAttrs) attrs.add(Collections.unmodifiableMap(a));
 		this.channelAttrs = Collections.unmodifiableList(attrs);
@@ -118,7 +113,7 @@ public final class MixdownTrace {
 	 */
 	public static MixdownTrace notAvailable(List<Integer> channels, String reason) {
 		return new MixdownTrace(channels, Objects.requireNonNull(reason), null, null, null,
-				false, List.of());
+				List.of());
 	}
 
 	/**
@@ -127,17 +122,16 @@ public final class MixdownTrace {
 	 * @param channels        the channel selection traced
 	 * @param layerName       the mixdown layer traced
 	 * @param trace           the recorded trace (possibly carrying a build error)
-	 * @param resolution      the resolution the traced program came from
-	 * @param routingFallback whether the scene's routing fell back to the bundled default
+	 * @param resolution      the resolution the traced program came from; whether the traced
+	 *                        routing fell back is {@link MixdownRoutingResolution#isFallback()}
 	 * @param channelAttrs    one annotation per channel, in selection order
 	 * @return the trace
 	 */
 	public static MixdownTrace of(List<Integer> channels, String layerName, PdslTrace trace,
-								  MixdownRoutingResolution resolution, boolean routingFallback,
+								  MixdownRoutingResolution resolution,
 								  List<Map<String, Object>> channelAttrs) {
 		return new MixdownTrace(channels, null, Objects.requireNonNull(layerName),
-				Objects.requireNonNull(trace), Objects.requireNonNull(resolution), routingFallback,
-				channelAttrs);
+				Objects.requireNonNull(trace), Objects.requireNonNull(resolution), channelAttrs);
 	}
 
 	/**
@@ -147,7 +141,7 @@ public final class MixdownTrace {
 	 * @param channelName     the scene's name for it, or {@code null}
 	 * @param effectsSend     whether it feeds the effects bus
 	 * @param reverbSend      whether it feeds the reverb
-	 * @param routingFallback whether the scene's routing fell back to the bundled default
+	 * @param routingFallback whether the traced routing fell back to the bundled default
 	 * @return the annotation
 	 */
 	public static Map<String, Object> channelAttrs(int channel, String channelName, boolean effectsSend,
@@ -182,9 +176,6 @@ public final class MixdownTrace {
 
 	/** Returns the routing resolution the traced program came from, or {@code null}. */
 	public MixdownRoutingResolution getResolution() { return resolution; }
-
-	/** Returns whether the scene's routing fell back to the bundled default. */
-	public boolean isRoutingFallback() { return routingFallback; }
 
 	/** Returns one annotation per traced channel, in selection order; empty when not available. */
 	public List<Map<String, Object>> getChannelAttrs() { return channelAttrs; }

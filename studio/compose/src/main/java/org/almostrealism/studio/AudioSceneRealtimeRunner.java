@@ -330,24 +330,28 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * @return the resolution whose program the mixdown should be built from
 	 */
 	public MixdownRoutingResolution resolveRouting(List<Integer> channels, int bufferSize) {
-		MixdownRoutingResolution resolution = resolveRoutingUnrecorded(channels, bufferSize);
+		MixdownRoutingResolution resolution =
+				resolveRouting(scene.getMixdownRouting().getSource(), channels, bufferSize);
 		scene.getMixdownRouting().record(resolution);
 		return resolution;
 	}
 
 	/**
-	 * Resolves the scene's {@link MixdownRouting} for rendering {@code channels} exactly as
-	 * {@link #resolveRouting} does, without recording the outcome on the scene (so no listener
-	 * hears of it). Never throws.
+	 * Resolves the given {@link MixdownRouting} for rendering {@code channels} through this
+	 * scene's mixdown, exactly as {@link #resolveRouting(List, int)} resolves the scene's own
+	 * routing, but without recording the outcome or changing the scene. This lets a caller
+	 * check a routing before deciding to give it to the scene. Never throws.
 	 *
+	 * @param routing    the routing to resolve; {@code null} means the bundled default
 	 * @param channels   the channel selection
 	 * @param bufferSize frames per buffer (sizes the dry-run on a cache miss)
-	 * @return the resolution whose program the mixdown should be built from
+	 * @return the resolution, which names the failed check when the routing cannot be used
 	 */
-	private MixdownRoutingResolution resolveRoutingUnrecorded(List<Integer> channels, int bufferSize) {
+	public MixdownRoutingResolution resolveRouting(MixdownRouting routing, List<Integer> channels,
+												   int bufferSize) {
 		MixdownManagerPdslAdapter.Config config = pdslConfig(channels, bufferSize);
 		return MixdownRoutingResolver.resolve(
-				scene.getMixdownRouting().getSource(), mixdownLayerName(),
+				routing, mixdownLayerName(),
 				new TraversalPolicy(perSideRows(channels.size()), bufferSize), config, channels,
 				layer -> new MixdownManagerPdslAdapter(scene.getMixdownManager(),
 						MixdownManager.enableEfx ? scene.getEfxManager() : null,
@@ -371,9 +375,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * <p>Each channel is annotated with its index and name, whether it feeds the effects bus
 	 * (it is in {@link EfxManager#getWetChannels()} and effects are on,
 	 * {@link MixdownManager#enableEfx}), whether it feeds the reverb (it is in
-	 * {@link MixdownManager#getReverbChannels()}), and whether the scene's routing fell back to
-	 * the bundled default — read from the scene's recorded routing status, or from this
-	 * resolution when the scene has recorded none yet.</p>
+	 * {@link MixdownManager#getReverbChannels()}), and whether the traced resolution fell back
+	 * to the bundled default ({@link MixdownRoutingResolution#isFallback()}), so the flag always
+	 * describes the program the trace was built from.</p>
 	 *
 	 * @param channels   channel indices to trace, or {@code null} for all channels
 	 * @param bufferSize frames per buffer of the traced build
@@ -393,13 +397,14 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 					"channel selection " + resolved + " is not supported by the PDSL mixdown");
 		}
 
-		MixdownRoutingResolution routing = resolveRoutingUnrecorded(resolved, bufferSize);
+		MixdownRoutingResolution routing =
+				resolveRouting(scene.getMixdownRouting().getSource(), resolved, bufferSize);
 		String layerName = mixdownLayerName();
 		TraversalPolicy shape = new TraversalPolicy(perSideRows(resolved.size()), bufferSize);
 		EfxManager efx = MixdownManager.enableEfx ? scene.getEfxManager() : null;
 
 		PdslTrace trace = new PdslTrace();
-		PdslLoader loader = traceLoader(trace);
+		PdslLoader loader = MixdownRoutingResolver.newLoader(trace);
 		List<Runnable> releases = new ArrayList<>();
 		String stage = "parse";
 		try {
@@ -409,45 +414,17 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 					scene.getMixdownManager(), efx, pdslConfig(resolved, bufferSize),
 					loader, program, layerName, shape, releases, false);
 			releases.add(() -> Destroyable.destroy(layer.block));
+		} catch (PdslParseException e) {
+			trace.recordError(stage, e);
 		} catch (RuntimeException e) {
-			recordTraceFailure(trace, stage, e);
+			trace.recordError(stage, e);
 		} finally {
 			Collections.reverse(releases);
 			Try.runAll(releases);
 		}
 
-		MixdownRoutingResolution status = scene.getMixdownRouting().getStatus();
-		boolean fallback = status != null ? status.isFallback() : routing.isFallback();
-		return MixdownTrace.of(resolved, layerName, trace, routing, fallback,
-				channelAttrs(resolved, efx, fallback));
-	}
-
-	/**
-	 * Records a failure of a {@link #traceMixdown trace} into the trace, keeping the source
-	 * position a {@link PdslParseException} carries.
-	 *
-	 * @param trace   the trace
-	 * @param stage   the stage the failure was caught in
-	 * @param failure the failure
-	 */
-	private static void recordTraceFailure(PdslTrace trace, String stage, RuntimeException failure) {
-		if (failure instanceof PdslParseException) {
-			trace.recordError(stage, (PdslParseException) failure);
-		} else {
-			trace.recordError(stage, failure);
-		}
-	}
-
-	/**
-	 * Returns the loader a {@link #traceMixdown trace} builds with: one with the audio
-	 * primitives registered that records into {@code trace}. A subclass may supply another
-	 * (for instance one that fails, to exercise how a trace handles a failed build).
-	 *
-	 * @param trace the trace the loader records into
-	 * @return the loader
-	 */
-	protected PdslLoader traceLoader(PdslTrace trace) {
-		return MixdownRoutingResolver.newLoader(trace);
+		return MixdownTrace.of(resolved, layerName, trace, routing,
+				channelAttrs(resolved, efx, routing.isFallback()));
 	}
 
 	/**

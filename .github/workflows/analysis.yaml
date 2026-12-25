@@ -623,6 +623,33 @@ jobs:
           fi
           bash "$LOCK" origin/master
 
+      # The dependency and module structure of pom.xml files changes only on a
+      # structure/... branch (check-pom-structure.sh). The script and the
+      # classifier it runs are read from the merge base, else origin/master, so
+      # a branch cannot exempt itself by editing either; the PR head's copy is
+      # used only while neither trusted tree has one (the introducing branch).
+      - name: Check the pom.xml structure lock
+        if: github.ref != 'refs/heads/master'
+        run: |
+          REL=tools/ci/agent-protection/check-pom-structure.sh
+          BRANCH="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if ! MERGE_BASE=$(git merge-base origin/master HEAD); then
+            echo "::error::No merge base between origin/master and HEAD — the pom.xml structure lock cannot be checked"
+            exit 1
+          fi
+          TRUSTED=$(mktemp -d)
+          for REF in "$MERGE_BASE" origin/master HEAD; do
+            if git cat-file -e "${REF}:${REL}" 2>/dev/null; then
+              git show "${REF}:${REL}" > "$TRUSTED/check-pom-structure.sh"
+              break
+            fi
+          done
+          if [ ! -s "$TRUSTED/check-pom-structure.sh" ]; then
+            echo "::notice::${REL} exists neither on origin/master nor on this branch — the pom.xml structure lock is not applied to this run."
+            exit 0
+          fi
+          bash "$TRUSTED/check-pom-structure.sh" origin/master "$BRANCH"
+
   # ─── Superseded test runs ─────────────────────────────────────────
   # A push makes any test run still working on an older commit of the branch
   # pointless: that commit can no longer merge. Test runs have their own
@@ -2294,6 +2321,55 @@ jobs:
           fi
           python3 scripts/vendor-promotion-log.py check
 
+  # ─── Private Reference Check ───────────────────────────────────────
+  # A public repository's pull request is public text: its title, description
+  # and commit messages must not name or link a private repository or product
+  # (a dependent repository's pull request never points back at a private main
+  # repository's). tools/ci/check_private_references.py reads the pull request
+  # live, so an edited description is judged as it stands at run time. The
+  # private repositories come from configuration (the AR_PRIVATE_REPOSITORIES
+  # and AR_PRIVATE_PRODUCT_NAMES variables, never written into this repository)
+  # and from GitHub, which is asked about every repository the text links. The
+  # job prints only the place and kind of a finding, never the text. Runs on
+  # every pull request with no path gate: description text has no path. The
+  # script comes from the default branch when it is there, so a branch cannot
+  # change the check that judges it.
+  private-reference-check:
+    name: Private reference check
+    needs: changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+
+      - name: Checkout the pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+
+      - name: Check the pull request text
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AR_PRIVATE_REPOSITORIES: ${{ vars.AR_PRIVATE_REPOSITORIES }}
+          AR_PRIVATE_PRODUCT_NAMES: ${{ vars.AR_PRIVATE_PRODUCT_NAMES }}
+        run: |
+          SCRIPT=trusted/tools/ci/check_private_references.py
+          if [ ! -f "${SCRIPT}" ]; then
+            echo "::notice::The default branch has no check_private_references.py yet; running this head's copy"
+            SCRIPT=head/tools/ci/check_private_references.py
+          fi
+          python3 "${SCRIPT}" "${PR_NUMBER}"
+
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
   # Currently covers:
@@ -2469,6 +2545,12 @@ jobs:
       # these cover what such a session may still run.
       - name: Run branch upstream hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_branch_upstream_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The pom.xml structure rule (structure/... branches only) is one
+      # classifier shared by the edit hook, the shell-write check and the
+      # changes job; tools/tests/test_pom_structure_lock.py covers the CI side.
+      - name: Run pom.xml structure hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_pom_structure_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       - name: Run exfiltration guard CI-verifier tests
         run: bash tools/ci/agent-protection/test-verify-exfiltration-guard.sh 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
@@ -2720,6 +2802,11 @@ jobs:
     if: needs.changes.result == 'success' && github.event_name != 'deployment'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    # packages: write lets master's push run publish the images it rehearsed
+    # (the "Publish the rehearsed images" step); a pull request run never does.
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -2751,6 +2838,37 @@ jobs:
           FLEET_BIND_ADDR: 127.0.0.1
           DEPLOY_WAIT_TIMEOUT: '900'
         run: ./flowtree/runtime/rebuild.sh --rehearse --agents
+
+      # Only in master's push run, the run the deploy gate reads: push the
+      # controller-stack images this job just built and preflighted, and record
+      # their content digests in the manifest the deploy ships
+      # (docs/ci/deployment.md). The registry login lives in a throwaway
+      # DOCKER_CONFIG that is deleted when the step ends; the token is read
+      # from stdin and never printed.
+      - name: Publish the rehearsed images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          IMAGE_MANIFEST: ${{ runner.temp }}/rehearsed-images/rehearsed-images.manifest
+        run: |
+          DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP}/registry-login.XXXXXX")"
+          export DOCKER_CONFIG
+          trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
+          printf '%s' "${REGISTRY_TOKEN}" \
+            | docker login ghcr.io --username "${REGISTRY_USER}" --password-stdin >/dev/null
+          OWNER="$(printf '%s' "${REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          ./flowtree/runtime/rebuild.sh --publish="ghcr.io/${OWNER}/flowtree"
+
+      - name: Upload the rehearsed image manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsed-images
+          path: ${{ runner.temp }}/rehearsed-images/rehearsed-images.manifest
+          if-no-files-found: error
+          overwrite: true
 
   # ─── Flowtree Tests ────────────────────────────────────────────────
   # Runs in parallel with the test matrix after the validation gates.
@@ -5538,7 +5656,12 @@ jobs:
           # the per-PR cap when the branch gains a commit no pass produced.
           TRIGGER_COMMIT: ${{ needs.changes.outputs.head_sha }}
           DESCRIPTION: "Resolve quality gate failures"
+        # FAILING_GATES names each gate the failure list reports ("- <gate>: ..."),
+        # so the controller can hold one gate awaiting the owner and still send a
+        # pass for another.
         run: |
+          FAILING_GATES=$( { sed -n 's/^- \([A-Za-z0-9_-]*\):.*/\1/p' "${{ runner.temp }}/quality-gate-failures.txt" 2>/dev/null || true; } | sort -u | paste -sd, -)
+          export FAILING_GATES
           ./tools/ci/stage-submit-request.sh "${{ runner.temp }}/agent-prompt.txt" auto-review-request
 
       # ── Docs-only review path ───────────────────────────────────
@@ -5707,10 +5830,15 @@ jobs:
       needs.auto-review.result == 'success' &&
       needs.auto-review.outputs.staged == 'true'
     runs-on: ubuntu-latest
+    # Room to wait out deploy-rehearsal (its own limit is 90 minutes) when no
+    # review is coming and the settlement waits for it (SETTLE_AFTER_JOB).
+    timeout-minutes: 120
     permissions:
       contents: read
       # The remediation-cap status when the controller refuses the pass.
       statuses: write
+      # Reading this run's jobs, to wait for deploy-rehearsal (SETTLE_AFTER_JOB).
+      actions: read
     steps:
       - name: Checkout trusted scripts
         uses: actions/checkout@v4
@@ -5782,6 +5910,11 @@ jobs:
           # is marked settled-ci (ci: full tests). From the trusted needs
           # outputs, never the staged request; a failed gate in needs blocks it.
           SETTLE_WITHOUT_REVIEW: ${{ needs.auto-review.outputs.gates_passed == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && 'true' || 'false' }}
+          # deploy-rehearsal is not in needs (waiting for it would hold every
+          # review up to 90 minutes), so the settlement waits for it instead:
+          # only when no review is coming, and the test run starts only once it
+          # succeeded. Must equal the deploy-rehearsal job's name.
+          SETTLE_AFTER_JOB: "Deploy rehearsal"
           # Marked with the remediation-cap status when the controller refuses
           # this pass for the per-PR cap, so the pull request's label shows it,
           # and with the dependent-repo status when the controller skips it
@@ -6624,6 +6757,7 @@ jobs:
       - duplicate-code-check
       - checkstyle
       - vendor-promotion-log
+      - private-reference-check
       - python-tests
       - python-evals
       - agent-volume-isolation
@@ -6662,6 +6796,7 @@ jobs:
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
           VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
+          PRIVATE_REFERENCE_RESULT: ${{ needs.private-reference-check.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
@@ -6707,6 +6842,7 @@ jobs:
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
           check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
+          check_job "private-reference-check" "$PRIVATE_REFERENCE_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
@@ -6752,6 +6888,7 @@ jobs:
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
           echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| private-reference-check | ${{ needs.private-reference-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"

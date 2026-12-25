@@ -25,19 +25,20 @@ import io.flowtree.channel.ChannelRegistry;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.channel.MemoryIntegration;
 import io.flowtree.channel.MemoryService;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.MailboxRegistry;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamMailbox;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.JsonString;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
 
 /**
  * Handles the conversation of a FlowTree memory channel:
@@ -90,11 +91,11 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
     /** The controller's memory integration, whose ar-memory server archives channel messages. */
     private final MemoryIntegration memory;
 
-    /** Reads the POST body. */
-    private final Function<IHTTPSession, String> readBody;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
 
-    /** Builds a 400 error response. */
-    private final Function<String, Response> errorResponse;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /** Send times within the window, per sending workstream. */
     private final Map<String, Deque<Long>> sends = new ConcurrentHashMap<>();
@@ -107,19 +108,19 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
      * @param mailboxes     the mailbox registry
      * @param memory        the memory integration; {@code null}, or an
      *                      unconfigured server, skips archiving
-     * @param readBody      body reader supplied by the parent endpoint
-     * @param errorResponse 400-error response factory
+     * @param bodyReader    reads the request body of a session
+     * @param badRequest    builds the 400 response for a rejected request
      */
     ChannelMessageHandler(ChannelRegistry registry, NotifierRegistry notifiers,
                           MailboxRegistry mailboxes, MemoryIntegration memory,
-                          Function<IHTTPSession, String> readBody,
-                          Function<String, Response> errorResponse) {
+                          GitHubProxyHandler.BodyReader bodyReader,
+                          GitHubProxyHandler.ErrorResponder badRequest) {
         this.registry = registry;
         this.notifiers = notifiers;
         this.mailboxes = mailboxes;
         this.memory = memory;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -135,23 +136,23 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
      *         archived one, 429 over the rate limit
      */
     public Response post(IHTTPSession session, String workspaceId, String rawName) {
-        String body = readBody.apply(session);
-        if (body == null) return errorResponse.apply("Failed to read request body");
+        String body = bodyReader.read(session);
+        if (body == null) return badRequest.respond("Failed to read request body");
         ChannelName name;
         try {
             name = ChannelName.of(rawName);
         } catch (IllegalArgumentException e) {
-            return errorResponse.apply(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
         String text = JsonFieldExtractor.extractString(body, "text");
-        if (text == null || text.isEmpty()) return errorResponse.apply("Missing required field: text");
+        if (text == null || text.isEmpty()) return badRequest.respond("Missing required field: text");
         if (text.length() > MAX_TEXT_LENGTH) {
-            return errorResponse.apply("text exceeds the channel message limit of "
+            return badRequest.respond("text exceeds the channel message limit of "
                     + MAX_TEXT_LENGTH + " characters");
         }
         String workstreamId = JsonFieldExtractor.extractString(body, "workstreamId");
         Workstream sender = workstreamId == null ? null : notifiers.workstreamFor(workstreamId);
-        if (sender == null) return errorResponse.apply("Unknown sending workstream: " + workstreamId);
+        if (sender == null) return badRequest.respond("Unknown sending workstream: " + workstreamId);
         String senderWorkspace = notifiers.workspaceOf(sender);
         if (senderWorkspace != null && !senderWorkspace.equals(workspaceId)) {
             return status(Response.Status.FORBIDDEN, "The sending workstream is not in workspace "
@@ -256,20 +257,20 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
         MemoryService service = memory == null ? null : memory.getService();
         if (service == null || !service.isConfigured()) return;
         StringBuilder payload = new StringBuilder("{\"content\":")
-                .append(FlowTreeApiEndpoint.escapeJsonValue(message.text()))
+                .append(new JsonString(message.text()))
                 .append(",\"namespace\":\"messages\",\"workspace_id\":")
-                .append(FlowTreeApiEndpoint.escapeJsonValue(workspaceId))
-                .append(",\"channel\":").append(FlowTreeApiEndpoint.escapeJsonValue(name.value()))
+                .append(new JsonString(workspaceId))
+                .append(",\"channel\":").append(new JsonString(name.value()))
                 .append(",\"origin_kind\":\"message\",\"origin_workstream_id\":")
-                .append(FlowTreeApiEndpoint.escapeJsonValue(workstreamId));
+                .append(new JsonString(workstreamId));
         if (message.jobId() != null) {
-            payload.append(",\"origin_job_id\":").append(FlowTreeApiEndpoint.escapeJsonValue(message.jobId()));
+            payload.append(",\"origin_job_id\":").append(new JsonString(message.jobId()));
         }
         payload.append(",\"tags\":[\"channel-message\"");
         if (message.activity() != null) {
-            payload.append(",").append(FlowTreeApiEndpoint.escapeJsonValue("activity:" + message.activity()));
+            payload.append(",").append(new JsonString("activity:" + message.activity()));
         }
-        payload.append("],\"source\":").append(FlowTreeApiEndpoint.escapeJsonValue(message.sender()))
+        payload.append("],\"source\":").append(new JsonString(message.sender()))
                 .append("}");
         String error = service.store(payload.toString());
         if (error != null) warn("Could not archive channel " + name + " message: " + error);
@@ -297,6 +298,6 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
     /** Builds an error response with the given status. */
     private static Response status(Response.Status status, String error) {
         return NanoHTTPD.newFixedLengthResponse(status, "application/json",
-                "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(error) + "}");
+                "{\"ok\":false,\"error\":" + new JsonString(error) + "}");
     }
 }

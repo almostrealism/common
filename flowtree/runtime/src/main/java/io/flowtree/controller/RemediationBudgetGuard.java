@@ -16,13 +16,16 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.JsonFieldExtractor;
 import io.flowtree.github.PullRequestEscalation;
 import io.flowtree.github.ReviewActivity;
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
@@ -70,6 +73,20 @@ import java.util.function.Function;
  * cap, which is what ends the loop on its own (a pass that finds nothing commits
  * nothing, so nothing triggers another pass).</p>
  *
+ * <p>Before either, an <em>owner-action hold</em> ({@link OwnerActionHold}):
+ * when the last pass of a kind ended {@code BLOCKED} with a verdict only the
+ * repository owner can clear ({@link #recordVerdict}), a later pass of the same
+ * kind for the same gate is not dispatched on a new head — another agent would
+ * only rediscover the verdict — and the owner is pinged once per verdict, not
+ * once per head. The hold is released, and the pass dispatched, when the head
+ * changed one of the paths the verdict named since the head it was given on;
+ * when a pass that names its failing gates no longer lists the held gate (an
+ * override or bypass reached it); or when the owner acts (a pass a person asked
+ * for by hand, or one sent with an owner grant). A pass for any other gate, or
+ * of any other kind, is never held, and any doubt — no head to compare, a
+ * comparison GitHub cannot answer — dispatches. Nothing a job reports can lift
+ * a gate; a hold only stops agents from being sent to it.</p>
+ *
  * @author Michael Murray
  * @see RemediationState
  * @see RemediationStateStore
@@ -100,6 +117,9 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
 
     /** Looks up a workstream's pull request; {@link PullRequestEscalation#NONE} when there is none. */
     private final Function<String, PullRequestEscalation> pullRequest;
+
+    /** Lists the files changed between two commits of a workstream's repository; see {@link ChangedFiles}. */
+    private final ChangedFiles changedFiles;
 
     /**
      * Creates a gate over {@code store} whose cap-reached ping is the plain
@@ -148,11 +168,35 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
                                   BiPredicate<String, String> notifier,
                                   Function<String, String> escalationMessage,
                                   Function<String, PullRequestEscalation> pullRequest) {
+        this(store, budget, notifier, escalationMessage, pullRequest, (workstreamId, from, to) -> null);
+    }
+
+    /**
+     * Creates a gate over {@code store} that also learns which files changed on
+     * a workstream's branch between two commits, so an owner-action hold is
+     * released when a new head changes one of the paths its verdict named.
+     *
+     * @param store             the remediation record store, or {@code null} to disable
+     * @param budget            the per-PR cap; non-positive disables the cap skip
+     * @param notifier          posts (workstreamId, message), returning delivery
+     * @param escalationMessage builds the ping text for a workstream
+     * @param pullRequest       looks up a workstream's pull request, returning
+     *                          {@link PullRequestEscalation#NONE} when there is none
+     * @param changedFiles      lists the files changed between two commits, given
+     *                          a workstream id; returns {@code null} when it
+     *                          cannot tell, which dispatches
+     */
+    public RemediationBudgetGuard(RemediationStateStore store, int budget,
+                                  BiPredicate<String, String> notifier,
+                                  Function<String, String> escalationMessage,
+                                  Function<String, PullRequestEscalation> pullRequest,
+                                  ChangedFiles changedFiles) {
         this.store = store;
         this.budget = budget;
         this.notifier = notifier;
         this.escalationMessage = escalationMessage;
         this.pullRequest = pullRequest;
+        this.changedFiles = changedFiles;
     }
 
     /**
@@ -167,11 +211,15 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param store      the remediation record store
      * @param notifiers  the registry resolving a workstream's channel and notifier
      * @param escalation builds the enriched ping body for a workstream's PR
+     * @param comparison  lists the files changed between two commits of a
+     *                    repository ({@code repoUrl, from, to}), or returns
+     *                    {@code null} when it cannot tell
      * @return a guard that pings the workstream channel when the cap is reached
      */
     public static RemediationBudgetGuard forChannel(RemediationStateStore store,
                                                     NotifierRegistry notifiers,
-                                                    RemediationEscalation escalation) {
+                                                    RemediationEscalation escalation,
+                                                    ChangedFiles comparison) {
         int budget = budgetFromEnv();
         BiPredicate<String, String> notifier = (workstreamId, message) -> {
             Workstream ws = notifiers.workstreamFor(workstreamId);
@@ -190,7 +238,11 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
             return ws == null ? PullRequestEscalation.NONE
                     : escalation.pullRequest(ws.getRepoUrl(), ws.getDefaultBranch(), ws.getDependentRepos());
         };
-        return new RemediationBudgetGuard(store, budget, notifier, message, pullRequest);
+        ChangedFiles changedFiles = (workstreamId, from, to) -> {
+            Workstream ws = notifiers.workstreamFor(workstreamId);
+            return ws == null ? null : comparison.between(ws.getRepoUrl(), from, to);
+        };
+        return new RemediationBudgetGuard(store, budget, notifier, message, pullRequest, changedFiles);
     }
 
     /**
@@ -323,16 +375,163 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      */
     public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
                            String passLabel, boolean requestedByPerson) {
+        return admit(workstreamId, new RemediationSubmission(remediationPass, triggerCommit, passLabel,
+                requestedByPerson, null, false));
+    }
+
+    /**
+     * Decides a submission as {@link #admit(String, boolean, String, String, boolean)}
+     * does, first applying any owner-action hold standing on the workstream's
+     * pull request (see the class javadoc). A held submission is skipped with a
+     * {@link Skip#hold() hold}, which the submitter records on the pull request
+     * as waiting on the owner; it is neither counted nor recorded as dispatched.
+     * A pass a person requested is the owner acting, so it releases every hold.
+     *
+     * @param workstreamId the workstream (branch / PR) key
+     * @param submission   the submission
+     * @return the admission; never {@code null}
+     */
+    public Admission admit(String workstreamId, RemediationSubmission submission) {
+        boolean remediationPass = submission.remediationPass();
+        String triggerCommit = submission.triggerCommit();
+        String passLabel = submission.passLabel();
         if (store == null || !remediationPass || workstreamId == null || workstreamId.isEmpty()) {
-            return new Admission(remediationPass, triggerCommit, null, null);
+            return new Admission(remediationPass, triggerCommit, null, null, passLabel, null);
+        }
+        OwnerActionHold hold = standingHold(workstreamId, submission);
+        if (hold != null) {
+            Skip skip = Skip.held(hold);
+            log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
+            return new Admission(true, triggerCommit, null, skip, passLabel, null);
         }
         String dispatchId = UUID.randomUUID().toString();
-        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId, requestedByPerson);
+        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId,
+                submission.requestedByPerson());
         if (skip != null) {
             log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
-            return new Admission(true, triggerCommit, null, skip);
+            return new Admission(true, triggerCommit, null, skip, passLabel, null);
         }
-        return new Admission(true, triggerCommit, dispatchId, null);
+        return new Admission(true, triggerCommit, dispatchId, null, passLabel, null);
+    }
+
+    /**
+     * Returns the owner-action hold that keeps {@code submission} from being
+     * dispatched, releasing the holds the submission shows to be over, or
+     * {@code null} to dispatch it.
+     *
+     * <p>The owner acting releases every hold on the pull request. Otherwise
+     * only holds on the submission's kind of pass apply. A submission that names
+     * its failing gates releases a held gate it no longer lists and is held only
+     * when every gate it lists is held; one that names none is identified by
+     * its kind alone. A hold whose paths the new head changed is released. Any
+     * doubt about the paths dispatches without releasing.</p>
+     *
+     * @param workstreamId the workstream (branch / PR) key
+     * @param submission   the remediation-pass submission
+     * @return the hold that stands, or {@code null} to dispatch
+     */
+    private OwnerActionHold standingHold(String workstreamId, RemediationSubmission submission) {
+        List<OwnerActionHold> holds = store.holds(workstreamId);
+        if (holds.isEmpty()) return null;
+        if (submission.isOwnerActing()) {
+            log("The owner acted on workstream " + workstreamId + "; releasing " + holds.size()
+                    + " owner-action hold(s)");
+            holds.forEach(store::releaseHold);
+            return null;
+        }
+        List<OwnerActionHold> ofKind = holds.stream().filter(h -> h.isFor(submission)).toList();
+        List<String> gates = submission.failingGates();
+        if (gates != null) {
+            ofKind.stream().filter(h -> !gates.contains(h.gate())).forEach(h -> {
+                log("Gate " + h.gate() + " no longer fails on workstream " + workstreamId
+                        + "; releasing its owner-action hold");
+                store.releaseHold(h);
+            });
+            List<OwnerActionHold> failing = ofKind.stream().filter(h -> gates.contains(h.gate())).toList();
+            boolean allHeld = !gates.isEmpty()
+                    && gates.stream().allMatch(g -> failing.stream().anyMatch(h -> h.gate().equals(g)));
+            if (!allHeld) return null;
+            ofKind = failing;
+        }
+        OwnerActionHold standing = null;
+        for (OwnerActionHold hold : ofKind) {
+            Boolean touched = pathsChanged(hold, submission.triggerCommit());
+            if (touched == null) return null;
+            if (touched) {
+                log("The head of workstream " + workstreamId + " changed a path the " + hold.gate()
+                        + " verdict named; releasing its owner-action hold");
+                store.releaseHold(hold);
+                return null;
+            }
+            if (standing == null) standing = hold;
+        }
+        return standing;
+    }
+
+    /**
+     * Returns whether {@code head} changed a path {@code hold} names since the
+     * head the verdict was given on, or {@code null} when that cannot be told.
+     *
+     * @param hold the standing hold
+     * @param head the head the new pass was triggered by, or {@code null}
+     * @return {@code true} when a named path changed, {@code false} when none
+     *         did, {@code null} when unknown
+     */
+    private Boolean pathsChanged(OwnerActionHold hold, String head) {
+        String verdict = hold.verdictCommit();
+        if (head == null || verdict == null) return null;
+        if (verdict.equalsIgnoreCase(head)) return false;
+        List<String> changed = changedFiles.between(hold.workstreamId(), verdict, head);
+        if (changed == null) return null;
+        return hold.isTouchedBy(changed);
+    }
+
+    /**
+     * Records the hold a remediation pass's terminal event establishes, when it
+     * ended with an owner-action verdict ({@link RemediationPass#holdFor}), and
+     * pings a person the first time that verdict is given. A later pass that
+     * reaches the same verdict (one dispatched for another gate that also saw
+     * this one) refreshes the hold without a second ping. The pass is the one
+     * the store registered for the event's job; an event of an unregistered
+     * job holds nothing. When the hold cannot be written, nothing is held and
+     * no ping is sent, but the verdict is still reported on the pull request,
+     * so a storage failure never silences it.
+     *
+     * @param event the terminal event
+     * @return {@code true} only when the event repeats a verdict already held,
+     *         so it needs no further report on the pull request
+     */
+    public boolean recordVerdict(JobCompletionEvent event) {
+        if (store == null || event == null) return false;
+        RemediationPass pass = store.registeredPass(event.getJobId());
+        if (pass == null) return false;
+        OwnerActionHold hold = pass.holdFor(event);
+        if (hold == null) return false;
+        RemediationStateStore.HoldRecord recorded = store.recordHold(hold);
+        if (recorded == RemediationStateStore.HoldRecord.REPEATED) return true;
+        if (recorded == RemediationStateStore.HoldRecord.FAILED) {
+            warn("Owner-action hold for workstream " + hold.workstreamId()
+                    + " could not be recorded; the verdict is reported without a hold");
+            return false;
+        }
+        if (notifier == null || !notifier.test(hold.workstreamId(), ownerActionMessage(hold))) {
+            warn("Owner-action alert for workstream " + hold.workstreamId() + " was not delivered");
+        }
+        return false;
+    }
+
+    /**
+     * The one-time ping for a new owner-action verdict.
+     *
+     * @param hold the new hold
+     * @return the ping text
+     */
+    static String ownerActionMessage(OwnerActionHold hold) {
+        return "Owner action required on this branch's pull request: the automated remediation pass "
+            + "ended BLOCKED because only the repository owner can clear `" + hold.gate() + "` (paths: "
+            + String.join(", ", hold.paths()) + "). Further `" + hold.gate() + "` passes are held until "
+            + "one of those paths changes or the owner acts (an override or bypass for the gate, or "
+            + "`/flowtree review`), so no agent is sent to rediscover this verdict on each new commit.";
     }
 
     /**
@@ -428,7 +627,7 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param remediationPass whether the submission was a remediation pass
      */
     public void dispatched(String jobId, String workstreamId, boolean remediationPass) {
-        dispatched(jobId, workstreamId, new Admission(remediationPass, null, null, null));
+        dispatched(jobId, workstreamId, new Admission(remediationPass, null, null, null, null, null));
     }
 
     /**
@@ -439,14 +638,19 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * so its end can settle the loop only while it is still the last dispatch. A
      * non-remediation job records nothing.
      *
+     * <p>The pass is registered on the admission's {@link Admission#head() head}:
+     * its trigger commit, or, when the submission named none, the commit it
+     * reports on ({@link Admission#reportedOn}). A pass that names neither is
+     * registered on no commit and is reported on none ({@link RemediationPass#isAbout}).</p>
+     *
      * @param jobId        the dispatched job's id
      * @param workstreamId the workstream the job remediates
      * @param admission    what {@link #admit} decided for the submission
      */
     public void dispatched(String jobId, String workstreamId, Admission admission) {
         if (store == null || !admission.remediationPass()) return;
-        store.registerJob(new RemediationPass(jobId, workstreamId, admission.triggerCommit(),
-                admission.dispatchId()));
+        store.registerJob(new RemediationPass(jobId, workstreamId, admission.head(),
+                admission.dispatchId(), admission.passLabel()));
     }
 
     /**
@@ -458,11 +662,52 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * thread since. The other skips — a repeat of a pass still running or one
      * that failed, the per-PR cap, an unreadable record — stop the loop.</p>
      *
+     * <p>A skip with a {@link #hold()} is an owner-action hold: the pass is not
+     * sent because its gate waits on the repository owner. It never settles the
+     * loop, and the submitter records it on the pull request as waiting on the
+     * owner ({@link #responseFields()}).</p>
+     *
      * @param reason  the human-readable reason, reported to the submitter
      * @param settled whether the pass repeats a finished, clean one with nothing
      *                new to look at
+     * @param hold    the owner-action hold that stopped the pass, or {@code null}
      */
-    public record Skip(String reason, boolean settled) { }
+    public record Skip(String reason, boolean settled, OwnerActionHold hold) {
+
+        /**
+         * Creates a skip that is not an owner-action hold.
+         *
+         * @param reason  the human-readable reason, reported to the submitter
+         * @param settled whether the pass repeats a finished, clean one
+         */
+        public Skip(String reason, boolean settled) {
+            this(reason, settled, null);
+        }
+
+        /**
+         * Creates the skip of a pass held by {@code hold}.
+         *
+         * @param hold the standing hold
+         * @return the skip
+         */
+        static Skip held(OwnerActionHold hold) {
+            return new Skip("Owner action required: only the repository owner can clear " + hold.gate()
+                    + " (" + String.join(", ", hold.paths()) + "); its remediation is held until those "
+                    + "paths change or the owner acts", false, hold);
+        }
+
+        /**
+         * Returns the fields this skip adds to the submit response, each with a
+         * leading comma: {@code ownerAction} and {@code gate} for an owner-action
+         * hold, nothing otherwise.
+         *
+         * @return the response fields, or an empty string
+         */
+        public String responseFields() {
+            if (hold == null) return "";
+            return ",\"ownerAction\":true,\"gate\":\"" + JsonFieldExtractor.escapeJson(hold.gate()) + "\"";
+        }
+    }
 
     /**
      * What {@link #admit} decided for a submission: the {@link Skip} when it is
@@ -474,6 +719,57 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param dispatchId      the identity of the recorded dispatch, or {@code null}
      *                        when nothing was recorded (a skip, or an ungated submission)
      * @param skip            why the submission is skipped, or {@code null} to dispatch it
+     * @param passLabel       the submitter's description of the pass, registered
+     *                        with its job so its verdict can be held by kind, or
+     *                        {@code null}
+     * @param reportedCommit  the pull request head the pass reports its outcome on
+     *                        when it names no trigger commit, or {@code null}
      */
-    public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip) { }
+    public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip,
+                            String passLabel, String reportedCommit) {
+
+        /**
+         * Returns this admission reporting on {@code commit}. A conflict-resolution
+         * pass names its head only this way: the head says which commit the pass's
+         * outcome may be reported on, but it is not a trigger commit, so it never
+         * fed the gate's evaluation.
+         *
+         * @param commit the pull request head the pass was sent for, or {@code null}
+         * @return a copy of this admission with {@code commit} as its reported commit
+         */
+        public Admission reportedOn(String commit) {
+            return new Admission(remediationPass, triggerCommit, dispatchId, skip, passLabel, commit);
+        }
+
+        /**
+         * The commit the dispatched pass is registered on: its trigger commit,
+         * or its reported commit when it names no trigger commit.
+         *
+         * @return the commit, or {@code null} when the submission names neither
+         */
+        public String head() {
+            return triggerCommit == null || triggerCommit.isEmpty() ? reportedCommit : triggerCommit;
+        }
+    }
+
+    /**
+     * Lists the files changed on a workstream's branch between two commits, for
+     * the owner-action hold's paths test.
+     */
+    @FunctionalInterface
+    public interface ChangedFiles {
+
+        /**
+         * Returns the repository-relative files changed between {@code from} and
+         * {@code to}.
+         *
+         * @param source the workstream (or, for the production comparison, the
+         *               repository URL) whose commits are compared
+         * @param from   the earlier commit
+         * @param to     the later commit
+         * @return the changed files, or {@code null} when they cannot be listed
+         *         completely
+         */
+        List<String> between(String source, String from, String to);
+    }
 }

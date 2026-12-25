@@ -20,6 +20,10 @@
 #     off, and STARTED_AFTER must be all digits (epoch millis) — a malformed
 #     value would otherwise break the submission's JSON.
 #   - DESCRIPTION is exported as a literal value.
+#   - FAILING_GATES must be a comma-separated list of gate (CI job) names;
+#     anything else is ignored. It only tells the controller which gates the
+#     pass is for, so it can hold a gate that awaits the owner while still
+#     dispatching for an unrelated one.
 #
 # Anything else (PATH, BASH_ENV, LD_PRELOAD, credentials, ...) is ignored with
 # a warning, so a crafted request cannot change how this script or
@@ -36,9 +40,9 @@
 # Optional environment (from the caller, never overridden by the request):
 #   PROTECT_TEST_FILES, ENFORCE_CHANGES, STARTED_AFTER, REQUIRED_LABELS,
 #   OBJECT_ORIENTED_REVIEW_ENABLED, REMEDIATION_PASS, SETTLE_WITHOUT_REVIEW,
-#   FALLBACK_PHASE_CONFIG, FALLBACK_PHASE_CONFIGS
+#   SETTLE_AFTER_JOB, FALLBACK_PHASE_CONFIG, FALLBACK_PHASE_CONFIGS
 #   (REQUIRED_LABELS, OBJECT_ORIENTED_REVIEW_ENABLED, REMEDIATION_PASS,
-#   SETTLE_WITHOUT_REVIEW and the
+#   SETTLE_WITHOUT_REVIEW, SETTLE_AFTER_JOB and the
 #   FALLBACK_PHASE_CONFIG/FALLBACK_PHASE_CONFIGS pair pass straight through to
 #   submit-agent-job.sh; a request that names any of them is ignored like any
 #   other unexpected key. The remediation submitters set
@@ -157,6 +161,13 @@ while IFS= read -r line || [ -n "$line" ]; do
                 export TRIGGER_COMMIT="$value"
             else
                 echo "::warning::Ignoring TRIGGER_COMMIT=${value} from the staged request; not a commit SHA"
+            fi
+            ;;
+        FAILING_GATES)
+            if [[ "$value" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]]; then
+                export FAILING_GATES="$value"
+            else
+                echo "::warning::Ignoring FAILING_GATES=${value} from the staged request; not a list of gate names"
             fi
             ;;
         BRANCH|BASE_BRANCH)

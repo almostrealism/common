@@ -55,7 +55,7 @@ is a thin orchestration facade that:
 | `workspace_get_config` | read | Read a workspace's non-credential config (name, slackTeamId, default channel, defaultPhaseConfig, phaseConfigs); never returns credentials |
 | `send_message` | write | Send a Slack message |
 | `mailbox_peek` | read | Show a workstream's conversation without waiting or consuming it |
-| `throughput_window` | read | Retrospective over a time window (`preset` of `1h`/`3h`/`6h`/`24h`/`7d`, or an ISO-8601 `start`/`end` pair): jobs by outcome, spend by runner/model/kind, agentic turns, agent wall-clock and per-node busy time, and token totals with a `coverage` label; a workspace-scoped token must name a `workstream_id` |
+| `throughput_window` | read | Retrospective over a time window (`preset` of `1h`/`3h`/`6h`/`24h`/`7d`, or an ISO-8601 `start`/`end` pair): jobs by outcome, spend by runner/model/kind, agentic turns, agent wall-clock and per-node busy time, token totals with a `coverage` label, `queueWait` (accepted-to-started waits: count, median, p90, max, still-waiting and lost jobs with the longest-waiting ids) and `syndication` (outcomes and summary cost per workspace, with cost coverage); a workspace-scoped token must name a `workstream_id` |
 | `job_report_blocked` | write | Report that the current job cannot proceed; ends it `BLOCKED` |
 
 ### Reporting a block
@@ -93,12 +93,31 @@ and **not** a PR per change. Registering one for a single-sentence or
 single-file change, a documentation tweak, or to record the owner's decisions
 about work that already has a workstream is **not permitted**: when the owner
 weighs in on active work, that is a task on the existing workstream for that
-work, not a reason to register a new one. `workstream_register` enforces this
-mechanically — it requires a `justification` (the project, why no existing
-workstream on the repo is its home, and the expected span of the work) and
-refuses, naming the workstream that already owns the plan, when a non-archived
-workstream on the same repository already targets the planning document the new
-branch would edit.
+work, not a reason to register a new one.
+
+The controller enforces this through its registration gate. ar-manager stamps
+every registration it forwards with the verified identity of the caller, so no
+caller can avoid the gate. That covers `workstream_register`,
+`project_create_branch` and `workstream_submit_task` with
+`create_workstream_if_missing`; the last of these can no longer create a
+workstream at all. The gate:
+
+- **Records every call permanently.** The record holds the `justification`
+  verbatim, the caller, the time, the branch and repository, and the outcome.
+  It is append-only and kept in the controller's data directory. Every call is
+  also posted to the owner's notification channel.
+- **Caps open workstreams.** A workspace with 20 open (non-archived) workstreams
+  refuses every registration. Nothing a caller passes lifts the cap.
+- **Refuses duplicate work.** It refuses work that already has a home, naming
+  the existing workstream and pointing to
+  `workstream_update_config(default_branch=...)`.
+- **Never accepts a first call.** The first call is refused with a token. Only
+  a second call that returns the token, together with `checked_workstreams`
+  explaining why each listed workstream is not the home, proceeds.
+
+The owner's override, verdicts and the split audit are controller routes under
+`/api/workstream-registrations`; no ar-manager tool reaches them. See
+`RegistrationGate` and `RegistrationEndpoints` in `flowtree/runtime`.
 
 Work an operator starts on purpose — as opposed to the merge-triggered
 `plan-next-task` automation that maintains a fixed number of active project
@@ -693,10 +712,29 @@ that `repo_url` must also pass the org and repository scope gates, because the c
 checks the job out in it. Anything outside that scope is
 neither read nor described in a refusal, and the controller decides the submission.
 
+To run *after* the in-flight work, submit with `queue_on_branch=true`. The controller
+holds a queue per repository branch (`io.flowtree.api.BranchQueue`, persisted in its data
+directory, so it survives a restart): it accepts the job at once, answers `queued=true`
+with a `queueId` (not a job id), its `position` and `behindJobId`/`behindQueueId`, and
+starts it through the normal submit path when nothing is running, pending or queued
+ahead of it on that branch, in any workstream that commits there. Queued jobs start one
+at a time in submission order. When the job ahead fails, is blocked or is lost, the
+queued job is `HELD` and the workstream is told; `run_if_ahead_fails=true` chosen at
+submit time starts it anyway after a failed or blocked job (never after a lost one,
+which may still be dispatched). While the branch has a queue, a submission without
+`queue_on_branch` (a CI dispatch, for example) is ordered behind it instead of running
+beside it. A queued job is not pending: it is never reported as `LOST`.
+`workstream_get_status` lists `queued_jobs` (with `queued_jobs_warning` for held ones),
+`workstream_get_job` answers for a `queueId`, and the controller serves `GET /api/queue`.
+`workstream_withdraw_queued_job` drops a waiting entry and `workstream_release_held_job`
+lets a held one start; both are for the owner or an orchestrator only (refused to a
+coding agent's harness and to a workstream that is not dispatch-capable) and are
+recorded in the action log. `queue_on_branch` is refused when the controller does not
+serve `GET /api/queue`, so it never starts a job beside the in-flight work.
+
 `concurrent_on_branch=true` submits anyway, for a caller who has decided the new job
 should run beside the in-flight one (for example, work on disjoint files). It does not
-reorder or wait: the job starts now. To run *after* the in-flight work, wait for that
-job to finish (`workstream_get_job`) and submit then. Unlike
+reorder or wait: the job starts now, and the controller never queues it. Unlike
 `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a normal
 caller decision, not a capability escalation, so an in-flight agent may set it. The
 removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is

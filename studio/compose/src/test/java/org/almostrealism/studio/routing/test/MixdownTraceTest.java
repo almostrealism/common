@@ -19,7 +19,6 @@ package org.almostrealism.studio.routing.test;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
-import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
@@ -258,8 +257,8 @@ public class MixdownTraceTest extends TestSuiteBase {
 
 		MixdownTrace trace = trace();
 		assertBuilt(trace);
-		Assert.assertTrue(trace.isRoutingFallback());
 		Assert.assertTrue(trace.getResolution().isFallback());
+		Assert.assertFalse("the trace must be the default's build", trace.getResolution().isCustom());
 		trace.getChannelAttrs().forEach(a ->
 				Assert.assertEquals(true, a.get(MixdownTrace.ATTR_ROUTING_FALLBACK)));
 		Assert.assertSame("the trace must not record its own resolution", status,
@@ -291,7 +290,9 @@ public class MixdownTraceTest extends TestSuiteBase {
 	/**
 	 * A trace whose build fails records the failure in the trace and nowhere else: the
 	 * accepted custom routing stays accepted in the resolver's cache, the scene's status is
-	 * untouched, and no listener hears of it.
+	 * untouched, and no listener hears of it. The build fails for real: a single channel the
+	 * scene does not have is a selection the PDSL mixdown supports, but its argument map cannot
+	 * be built from the scene's mixdown.
 	 */
 	@Test(timeout = 600000)
 	public void failedTraceIsNotARuntimeFailure() {
@@ -302,19 +303,13 @@ public class MixdownTraceTest extends TestSuiteBase {
 		Assert.assertTrue("expected the custom routing to be accepted: " + accepted, accepted.isCustom());
 		Assert.assertEquals(1, heard.size());
 
-		AudioSceneRealtimeRunner failing = new AudioSceneRealtimeRunner(scene) {
-			@Override
-			protected PdslLoader traceLoader(PdslTrace trace) {
-				return new PdslLoader(interpreter -> {
-					throw new IllegalStateException("injected build failure");
-				}, trace);
-			}
-		};
-		MixdownTrace trace = failing.traceMixdown(null, FRAMES);
+		List<Integer> missing = List.of(CHANNELS + 3);
+		Assert.assertTrue(MixdownManager.supportsPdslMixdown(missing));
+		MixdownTrace trace = new AudioSceneRealtimeRunner(scene).traceMixdown(missing, FRAMES);
 		Assert.assertTrue(trace.isAvailable());
 		Assert.assertNotNull("the failure must be recorded in the trace", trace.getTrace().getError());
 		Assert.assertEquals("built", trace.getTrace().getError().getStage());
-		Assert.assertFalse(trace.isRoutingFallback());
+		Assert.assertEquals(MixdownRoutingCheck.BUILD, trace.getResolution().getFailedCheck());
 
 		Assert.assertEquals("no listener may hear of a trace", 1, heard.size());
 		Assert.assertSame(accepted, scene.getMixdownRouting().getStatus());
