@@ -622,6 +622,24 @@ public class CollectionComputationTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Tests the index of the maximum of every window of an enumeration, whose elements are found
+	 * by integer arithmetic on the index the search holds.
+	 */
+	@Test(timeout = 30000)
+	public void indexOfMaxOfWindows() {
+		PackedCollection values = pack(1.0, 4.0, 2.0, 0.0, 3.0, 9.0, 5.0, 6.0, 8.0, 7.0);
+		int window = 6;
+		int count = values.getMemLength() - window + 1;
+		CollectionProducer windows = enumerate(0, window, 1, cp(values))
+				.reshape(shape(count, window)).traverse(1);
+
+		PackedCollection m = indexOfMax(windows).evaluate();
+		for (int i = 0; i < count; i++) {
+			assertEquals(5.0 - i, m.toDouble(i));
+		}
+	}
+
+	/**
 	 * Tests the index of the minimum when it is embedded in a kernel of a different size,
 	 * a one-hot mask over each row, where each row is short enough to be embedded rather
 	 * than isolated.

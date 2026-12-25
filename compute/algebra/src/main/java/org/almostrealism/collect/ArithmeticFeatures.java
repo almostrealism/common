@@ -601,7 +601,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer floor(Producer<PackedCollection> value) {
 		TraversalPolicy shape = shape(value);
 		return new DefaultTraversableExpressionComputation(
-				"floor", shape,
+				"floor", shape, true,
 				args -> new UniformCollectionExpression("floor", shape, in -> Floor.of(in[0]), args[1]),
 				value);
 	}
@@ -653,8 +653,23 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
+	 * Reduces each value to {@code [0, modulus)}, the floored counterpart of {@link #mod mod}, whose
+	 * remainder truncates toward zero and so takes the sign of the value. The first remainder lies in
+	 * {@code (-modulus, modulus)}, and a second one, after adding the modulus, in
+	 * {@code [0, modulus)}. The value is read once, and an integer stays an exact integer.
+	 *
+	 * @param value   the values
+	 * @param modulus the modulus, positive
+	 * @return a producer for {@code ((value mod modulus) + modulus) mod modulus}
+	 */
+	default CollectionProducer floorMod(Producer<PackedCollection> value, double modulus) {
+		return mod(value, c(modulus)).add(c(modulus)).mod(modulus);
+	}
+
+	/**
 	 * Computes the element-wise modulo of two collection producers, returning the remainder
-	 * of dividing each element of {@code a} by the corresponding element of {@code b}.
+	 * of dividing each element of {@code a} by the corresponding element of {@code b}, with the sign
+	 * of {@code a} (see {@link #floorMod(Producer, double)} for a remainder that is never negative).
 	 *
 	 * @param a the dividend collection producer
 	 * @param b the divisor collection producer
@@ -663,6 +678,39 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer mod(Producer<PackedCollection> a, Producer<PackedCollection> b) {
 		return CollectionFeatures.getInstance().compute("mod", shape -> args ->
 						mod(shape, args[1], args[2]), a, b);
+	}
+
+	/**
+	 * Describes {@code (a * b) mod n} for non-negative integers {@code a, b < n} without forming
+	 * the full product, which for {@code n} beyond {@code 2^12} can exceed the {@code 2^24}
+	 * exact-integer range of single-precision kernels and be rounded before the modulo.
+	 *
+	 * <p>When {@code (n - 1)^2} is below {@code 2^24} the plain product is already exact, and it is
+	 * used directly. Otherwise {@code b} is split at the radix {@code r = ceil(sqrt(n))} into
+	 * {@code b = high * r + low}, with {@code high, low < r}, and the result is
+	 * {@code (((a * high) mod n) * r mod n + (a * low) mod n) mod n}. Every intermediate is then
+	 * below {@code n * r}, which stays exact in single precision for every {@code n} up to
+	 * {@code 2^16}. The split itself is exact too: {@code b - low} is a multiple of {@code r}, so
+	 * dividing it by {@code r} leaves no remainder to round.</p>
+	 *
+	 * @param a the first factor, integers in {@code [0, n)}
+	 * @param b the second factor, integers in {@code [0, n)}
+	 * @param n the modulus
+	 * @return the producer of {@code (a * b) mod n}
+	 */
+	default CollectionProducer multiplyMod(CollectionProducer a, CollectionProducer b, int n) {
+		double modulus = n;
+		if ((long) (n - 1) * (n - 1) < (1L << 24)) {
+			return a.multiply(b).mod(modulus);
+		}
+
+		double radix = Math.ceil(Math.sqrt(n));
+		CollectionProducer low = b.mod(radix);
+		CollectionProducer high = b.subtract(low).divide(radix);
+
+		CollectionProducer highPart = a.multiply(high).mod(modulus).multiply(radix).mod(modulus);
+		CollectionProducer lowPart = a.multiply(low).mod(modulus);
+		return highPart.add(lowPart).mod(modulus);
 	}
 
 	/**

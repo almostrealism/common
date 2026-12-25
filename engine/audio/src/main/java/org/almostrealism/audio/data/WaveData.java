@@ -168,16 +168,6 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	}
 
 	/**
-	 * Cutoff of the low-pass {@link #mono(int)} applies before lowering the sample rate, as a
-	 * fraction of the new Nyquist frequency: below one, so the filter's transition band ends near
-	 * the frequencies the new rate can represent.
-	 */
-	public static final double ANTI_ALIASING_CUTOFF = 0.9;
-
-	/** Order of the windowed-sinc low-pass {@link #mono(int)} applies before lowering the sample rate. */
-	public static final int ANTI_ALIASING_ORDER = 128;
-
-	/**
 	 * The integers below this bound are all exactly representable in single precision
 	 * (2<sup>24</sup>); {@link #resample(int, int)} keeps every intermediate of its position
 	 * tables below it so they are exact on any backend.
@@ -254,13 +244,32 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @return a producer of the mono signal, shaped {@code [frames]}, one value per frame
 	 */
 	public CollectionProducer mono() {
+		return leadingMono(getFrameCount());
+	}
+
+	/**
+	 * Returns a producer of the first {@code frames} frames of this audio {@link #mono() mixed down
+	 * to one channel}. The frames are selected before the channels are averaged, so the computation
+	 * reads only those frames, however long this audio is. Single-channel audio is a view of its
+	 * channel data, without a mixdown.
+	 *
+	 * @param frames the number of leading frames to mix down
+	 * @return a producer of the mono signal, shaped {@code [frames]}, one value per frame
+	 * @throws IllegalArgumentException if {@code frames} is not positive or exceeds the
+	 *                                  {@link #getFrameCount() frame count}
+	 */
+	public CollectionProducer leadingMono(int frames) {
 		int channels = getChannelCount();
-		int frames = getFrameCount();
-		if (channels <= 1) {
-			return cp(getChannelData(0));
+		int length = getFrameCount();
+		if (frames <= 0 || frames > length) {
+			throw new IllegalArgumentException("Cannot keep " + frames + " of " + length + " frames");
+		} else if (channels <= 1) {
+			return cp(getData().range(shape(frames).traverseEach(), 0));
 		}
 
-		return cp(getData()).reshape(shape(channels, frames)).transpose().mean(1).reshape(shape(frames));
+		CollectionProducer data = cp(getData()).reshape(shape(channels, length));
+		if (frames < length) data = data.subset(shape(channels, frames), 0, 0);
+		return data.transpose().mean(1).reshape(shape(frames));
 	}
 
 	/**
@@ -513,7 +522,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * <p>No anti-aliasing filter is applied when downsampling, so content above the
 	 * target rate's Nyquist frequency folds back. Callers whose consumer ignores the
 	 * folded band (for example a mel front end with a low upper cutoff) can accept
-	 * that; others should filter first.</p>
+	 * that; others resample with {@link #bandLimitedResample}, as {@link #mono(int)} does.</p>
 	 *
 	 * <p>The interpolation is expressed as a producer computation so it runs through
 	 * the framework's compiled, device-resident path rather than copying the samples to
@@ -644,11 +653,13 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 	/**
 	 * Returns this audio mixed down to one channel at the given sample rate, as a model whose
-	 * front end expects mono audio at a fixed rate is fed. When the rate is lower than this
-	 * audio's, the mixdown is first low-passed at {@link #ANTI_ALIASING_CUTOFF} of the new Nyquist
-	 * frequency with a windowed-sinc filter of order {@link #ANTI_ALIASING_ORDER}, so the content
-	 * the new rate cannot represent is attenuated rather than folded into the band below it, as
-	 * {@link #resample(int, int)} alone would leave it.
+	 * front end expects mono audio at a fixed rate is fed. A change of rate is the
+	 * {@linkplain #bandLimitedResample band-limited resample} of the mixdown to
+	 * {@link #resampledFrameCount resampledFrameCount} frames, the same computation a pitch-shift
+	 * resamples with: when the rate is lower than this audio's, its pass band ends at
+	 * {@link #ANTI_ALIASING_CUTOFF} of the new Nyquist frequency, so the content the new rate cannot
+	 * represent is attenuated rather than folded into the band below it, as the linear
+	 * interpolation of {@link #resample(int, int)} would leave it.
 	 *
 	 * <p>Mono audio already at the given rate is returned itself; any other result is a new
 	 * {@link WaveData} the caller owns, so a caller releases the result only when it is not this
@@ -659,34 +670,17 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @throws IllegalArgumentException if either sample rate is not positive
 	 */
 	public WaveData mono(int sampleRate) {
-		if (sampleRate <= 0 || getSampleRate() <= 0) {
-			throw new IllegalArgumentException("Sample rates must be positive");
-		}
-
-		boolean filter = sampleRate < getSampleRate();
-		if (getChannelCount() == 1 && sampleRate == getSampleRate()) {
-			return this;
-		} else if (getChannelCount() == 1 && !filter) {
-			return resample(0, sampleRate);
-		}
-
-		CollectionProducer signal = filter ? c(lowPass(mono(), c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
-				getSampleRate(), ANTI_ALIASING_ORDER)) : mono();
-		WaveData mixdown = new WaveData(signal.evaluate(), getSampleRate());
-		if (sampleRate == getSampleRate()) return mixdown;
-
-		try (mixdown) {
-			return mixdown.resample(0, sampleRate);
-		}
+		return mono(sampleRate, resampledFrameCount(getFrameCount(), getSampleRate(), sampleRate));
 	}
 
 	/**
 	 * Returns at most the first {@code maxFrames} frames of {@link #mono(int) this audio mixed
 	 * down to one channel at the given sample rate}, without converting the rest of it: only the
-	 * source frames those output frames are computed from, plus {@link #ANTI_ALIASING_ORDER}
-	 * frames for the filter and the interpolation, are mixed down and resampled. The frames kept
-	 * are therefore the same as the beginning of {@link #mono(int)}, while the cost of a long
-	 * recording is bounded by {@code maxFrames} rather than by its length.
+	 * source frames those output frames are computed from, plus the half of the
+	 * {@linkplain TemporalFeatures#resamplingTaps resampling taps} that reach past the last of them,
+	 * are {@linkplain #leadingMono mixed down} and resampled, in one computation that is evaluated
+	 * once. The frames kept are therefore the same as the beginning of {@link #mono(int)}, while the
+	 * cost of a long recording is bounded by {@code maxFrames} rather than by its length.
 	 *
 	 * <p>Mono audio already at the given rate and no longer than {@code maxFrames} is returned
 	 * itself; any other result is a new {@link WaveData} the caller owns.</p>
@@ -703,16 +697,16 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			throw new IllegalArgumentException("Cannot keep " + maxFrames + " frames");
 		}
 
-		long needed = sampleRate == getSampleRate() ? maxFrames
-				: (long) Math.ceil(maxFrames * (double) getSampleRate() / sampleRate) + ANTI_ALIASING_ORDER;
-		WaveData source = needed < getFrameCount() ? leading((int) needed) : this;
-		WaveData converted = source.mono(sampleRate);
-		if (source != this && converted != source) source.destroy();
-		if (converted.getFrameCount() <= maxFrames) return converted;
+		int frames = Math.min(maxFrames, resampledFrameCount(getFrameCount(), getSampleRate(), sampleRate));
+		if (sampleRate == getSampleRate()) {
+			if (getChannelCount() == 1) return getFrameCount() <= maxFrames ? this : leading(maxFrames);
+			return new WaveData(leadingMono(frames).evaluate(), sampleRate);
+		}
 
-		WaveData result = converted.leading(maxFrames);
-		if (converted != this) converted.destroy();
-		return result;
+		long needed = (long) Math.ceil(frames * (double) getSampleRate() / sampleRate)
+				+ TemporalFeatures.resamplingTaps(getSampleRate(), sampleRate) / 2;
+		CollectionProducer source = leadingMono((int) Math.min(needed, getFrameCount()));
+		return new WaveData(bandLimitedResample(source, getSampleRate(), sampleRate, frames).evaluate(), sampleRate);
 	}
 
 	/**
@@ -871,7 +865,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 */
 	protected PackedCollection fft(int channel, boolean pooling, boolean sum, boolean includeAll) {
 		if (channel == -1 && getChannelCount() > 1) {
-			WaveData mixdown = new WaveData(mono().evaluate(), getSampleRate());
+			WaveData mixdown = mono(getSampleRate());
 
 			try {
 				return mixdown.fft(0, pooling, sum, includeAll);

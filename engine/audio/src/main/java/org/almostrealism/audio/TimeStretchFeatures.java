@@ -16,13 +16,13 @@
 
 package org.almostrealism.audio;
 
-import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.ResynthesisFeatures;
+import org.almostrealism.time.StreamingPhaseVocoder;
 import org.almostrealism.time.TemporalFeatures;
-import org.almostrealism.time.computations.WindowComputation;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Audio-facing time-stretch and pitch-shift primitives over {@link WaveData}. Time-stretch changes
@@ -34,16 +34,19 @@ import org.almostrealism.time.computations.WindowComputation;
  * phase-vocoder core: each channel is analysed with a {@linkplain TemporalFeatures#stft Short-Time
  * Fourier Transform}, re-phased by {@link ResynthesisFeatures#phaseVocoder phaseVocoder} for the
  * target hop ratio, and resynthesised by the COLA-normalised {@link ResynthesisFeatures#istft
- * istft}. The whole per-channel pipeline is one computation graph, evaluated once at the method's
- * host boundary (a {@link WaveData} is the boundary at which a result leaves the graph).</p>
+ * istft}. Each channel runs through a {@link StreamingPhaseVocoder}, which performs exactly that
+ * pipeline in fixed-size blocks of frames, so a clip of any length is stretched with the same
+ * compiled kernels, the same device memory and the same cost per second.</p>
  *
  * <h2>Pitch-shift is time-stretch plus resample</h2>
  * <p>A pitch-shift of {@code s} semitones is a time-stretch by {@code alpha = 2^(s/12)} followed by
  * a resample back to the original length: the stretch changes duration without touching pitch, and
  * resampling the stretched clip by {@code alpha} both restores the duration and multiplies every
- * frequency by {@code alpha}. The resample reuses {@link WaveData#resample}, which interpolates
- * linearly with no anti-aliasing, so an upward shift (which downsamples) can fold content above the
- * target Nyquist frequency; a higher-quality resampler is a tracked follow-up.</p>
+ * frequency by {@code alpha}. The resample is {@link TemporalFeatures#bandLimitedResample}, a
+ * windowed-sinc interpolator whose pass band ends below the lower of the two Nyquist frequencies, so
+ * an upward shift (which reads the stretched clip at fewer samples than it has) removes the content
+ * the shift carries above the Nyquist frequency instead of folding it back into the band, as linear
+ * interpolation would.</p>
  *
  * <h2>Multi-channel and stereo</h2>
  * <p>Each channel is stretched with the same analysis, hop and window, so a stereo image is
@@ -97,7 +100,11 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	}
 
 	/**
-	 * Time-stretches audio by a ratio with explicit STFT settings.
+	 * Time-stretches audio by a ratio with explicit STFT settings. The result has
+	 * {@code round(frames * synthesisHop / analysisHop)} frames, and source time {@code t} sits at
+	 * {@code t * synthesisHop / analysisHop} in it. {@code fftSize} is the largest frame used: a
+	 * source shorter than two frames is analysed with a frame halved until it spans two, at the
+	 * same overlap, so that a short clip is re-timed rather than only trimmed or padded.
 	 *
 	 * @param source  the audio to stretch
 	 * @param ratio   the duration ratio; must be positive and finite
@@ -133,7 +140,7 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 					synthesisHop + ", more than half of FFT size " + fftSize +
 					"; increase the overlap so synthesis frames cover every output sample");
 		}
-		return stretch(source, fftSize, analysisHop, (int) synthesisHop);
+		return stretch(source, ratio, fftSize, overlap);
 	}
 
 	/**
@@ -157,17 +164,32 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * Pitch-shifts audio by a frequency ratio (for callers who think in ratios or cents rather than
 	 * semitones): the pitch is multiplied by {@code alpha} while the duration is preserved.
 	 *
-	 * <p>The result has exactly the source's frame count. The intermediate stretch has the
-	 * frame-quantised length {@code (numFrames-1)*synthesisHop + fftSize} rather than
-	 * {@code alpha} times the source length, so its resampled form is cropped, or zero-extended at
-	 * the end, to the source length.</p>
+	 * <p>The result has exactly the source's frame count, and each source instant keeps its
+	 * position. The intermediate stretch places source time {@code t} at {@code alpha' * t}, where
+	 * {@code alpha'} is the integer-hop ratio {@code synthesisHop / analysisHop} closest to
+	 * {@code alpha}, and its length is the source length scaled by {@code alpha'}. The resampling
+	 * rate is chosen to map that length back onto the source length, so it undoes {@code alpha'}
+	 * exactly and a transient returns to within a sample of {@code t}; resampling by
+	 * {@code alpha} itself would leave a drift of {@code (alpha'/alpha - 1) * t}, about 15 samples
+	 * after 18000 frames at -7 semitones. The pitch is therefore multiplied by {@code alpha'}, which
+	 * differs from {@code alpha} only by the rounding of the synthesis hop. The resample produces
+	 * exactly the source's frame count; where the integer resampling rate places the last frame or
+	 * so past the end of the stretched clip, it reads the silence there.</p>
+	 *
+	 * <p>A source shorter than two frames of {@link #DEFAULT_FFT_SIZE} is analysed with a halved
+	 * frame (see {@link #timeStretch(WaveData, double, int, int)}). The stretched length, and so the
+	 * resampling rate and the pitch factor {@code alpha'}, are unchanged, but the content inside it
+	 * is re-timed at the halved hops' integer ratio, which may differ from {@code alpha'} by up to
+	 * 2%. For such a clip a source instant {@code t} therefore returns to within {@code 0.02 * t} of
+	 * {@code t} rather than within a sample: at most about 80 samples, since the clip is shorter
+	 * than {@code 2 * DEFAULT_FFT_SIZE} frames.</p>
 	 *
 	 * @param source the audio to shift
 	 * @param alpha  the frequency ratio; must be positive and finite
 	 * @return a new {@link WaveData} of the pitch-shifted audio at the source sample rate
-	 * @throws IllegalArgumentException if {@code alpha} is not positive and finite, or if
-	 *                                  {@code sampleRate / alpha} does not round to a positive
-	 *                                  {@code int} resampling rate
+	 * @throws IllegalArgumentException if {@code alpha} is not positive and finite, is rejected by
+	 *                                  {@link #timeStretch(WaveData, double)}, or gives a resampling
+	 *                                  rate beyond the {@code int} range
 	 */
 	default WaveData pitchShiftRatio(WaveData source, double alpha) {
 		if (!(alpha > 0) || !Double.isFinite(alpha)) {
@@ -175,31 +197,22 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		int sampleRate = source.getSampleRate();
-		long targetRate = Math.round(sampleRate / alpha);
-		if (targetRate < 1 || targetRate > Integer.MAX_VALUE) {
-			throw new IllegalArgumentException("Pitch-shift ratio " + alpha +
-					" gives a resampling rate outside the integer range for sample rate " + sampleRate);
-		}
-
 		WaveData stretched = timeStretch(source, alpha);
 		try {
 			int channels = source.getChannelCount();
 			int frames = source.getFrameCount();
-			int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, (int) targetRate);
-			int copy = Math.min(outFrames, frames);
-
-			// resample allocates a fresh buffer only when the rate actually changes; at an
-			// identity rate it returns an alias of stretched, which must not be destroyed here
-			boolean resamples = (int) targetRate != sampleRate;
-			TraversalPolicy channelShape = shape(frames);
+			long rate = Math.max(1, Math.round(
+					sampleRate * (double) Math.max(1, frames) / stretched.getFrameCount()));
+			if (rate > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("Pitch-shift ratio " + alpha + " gives resampling rate " +
+						rate + ", outside the integer range for sample rate " + sampleRate);
+			}
+			int resampleRate = (int) rate;
 			PackedCollection output =
-					new PackedCollection(channels == 1 ? channelShape : shape(channels, frames));
-
+					new PackedCollection(channels == 1 ? shape(frames) : shape(channels, frames));
 			for (int ch = 0; ch < channels; ch++) {
-				WaveData resampled = stretched.resample(ch, (int) targetRate);
-				pad(channelShape, c(resampled.getData().range(shape(copy), 0)), 0)
-						.into(output.range(channelShape.traverseEach(), ch * frames)).evaluate();
-				if (resamples) resampled.destroy();
+				bandLimitedResample(cp(stretched.getChannelData(ch)), sampleRate, resampleRate, frames)
+						.into(output.range(shape(frames).traverseEach(), ch * frames)).evaluate();
 			}
 			return new WaveData(output, sampleRate);
 		} finally {
@@ -208,100 +221,123 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	}
 
 	/**
-	 * Builds and evaluates the per-channel {@code stft -> phaseVocoder -> istft} pipeline that both
-	 * {@link #timeStretch} and {@link #pitchShift} use, assembling the reconstructed channels into a
-	 * {@link WaveData} at the source sample rate. The stretch factor is {@code synthesisHop /
-	 * analysisHop} and a source of at least one analysis frame yields
-	 * {@code (numFrames-1)*synthesisHop + fftSize} frames. A source shorter than one analysis frame
-	 * is zero-padded to one frame for analysis, and the result is trimmed back towards the stretched
-	 * length of the original source, {@code round(frames * synthesisHop / analysisHop)} (clamped to
-	 * {@code [1, fftSize]}). A single analysis frame gives the phase vocoder nothing to re-time, so
-	 * such a sub-frame source has its length adjusted but its content reconstructed at the original
-	 * timing (a stretch truncates or zero-extends rather than re-timing the spectrum); an upward
-	 * stretch whose requested length exceeds {@code fftSize} is capped at {@code fftSize}. This is a
-	 * known limitation for clips shorter than {@code fftSize}.
+	 * Re-times every channel with a {@link StreamingPhaseVocoder}, the block-wise
+	 * {@code stft -> phaseVocoder -> istft} pipeline that both {@link #timeStretch} and
+	 * {@link #pitchShift} use, assembling the reconstructed channels into a {@link WaveData} at the
+	 * source sample rate.
 	 *
-	 * <p>The padded copy of a sub-frame source is released once the result has been reconstructed
-	 * (see {@link WaveData#withMinimumFrames}); the caller's source is never released.</p>
+	 * <h3>Block-wise, at a flat cost per second</h3>
+	 * <p>Each channel is pushed through the stream, which analyses, re-phases and overlap-adds a
+	 * fixed number of frames at a time with kernels compiled once per frame size and hop pair, and
+	 * carries the wrapped synthesis phase and the overlap-add tail from one block to the next on the
+	 * device. The cost per second of audio and the device memory the stretch holds therefore do not
+	 * depend on the clip's length, and a clip of any length reuses the same kernels. The result is
+	 * the whole-signal {@code stft -> phaseVocoder -> istft} of the clip, up to rounding (see
+	 * {@link StreamingPhaseVocoder}). The only host work is copying each channel into the stream and
+	 * each completed block into the result.</p>
 	 *
-	 * @param source       the audio to re-time
-	 * @param fftSize      the STFT frame size
-	 * @param analysisHop  the analysis hop, in samples
-	 * @param synthesisHop the synthesis hop, in samples
+	 * <h3>Centred analysis</h3>
+	 * <p>The analysis frames are centred on the source positions {@code k * analysisHop}, so every
+	 * source sample, including the first and the last, lies under the centre region of several
+	 * frames, and the stream drops the half-frame delay of the analysis window from its output. Source
+	 * time {@code t} is therefore at {@code t * synthesisHop / analysisHop} in the result, rather
+	 * than displaced by {@code N/2 * (1 - ratio)}. The result has exactly
+	 * {@code round(frames * synthesisHop / analysisHop)} frames (at least one), computed from the
+	 * requested hops {@code fftSize / overlap} and {@code round(fftSize / overlap * ratio)} even when
+	 * a short source is analysed with a smaller frame, so the duration never depends on that choice.</p>
+	 *
+	 * <h3>Short sources</h3>
+	 * <p>A phase vocoder re-times only what changes from one frame to the next: the phase
+	 * propagation keeps a sound that lies wholly inside every analysis window at the same output
+	 * position, so a clip shorter than the window would have its length changed but its content
+	 * left where it was. The frame size is therefore reduced (see {@link #analysisFrameSize}) until
+	 * the source spans at least two frames, keeping the overlap, so that a short clip is analysed as
+	 * the quasi-stationary signal the method assumes and is re-timed like any other.</p>
+	 *
+	 * <p>The returned {@link WaveData} owns a fresh buffer that never shares memory with the source
+	 * or with the stream, whose buffers are released once each channel is done; the caller's source
+	 * is never released.</p>
+	 *
+	 * @param source  the audio to re-time
+	 * @param ratio   the duration ratio, already validated for {@code fftSize} and {@code overlap}
+	 * @param fftSize the requested STFT frame size
+	 * @param overlap the STFT overlap factor
 	 * @return the re-timed audio at the source sample rate
 	 * @throws IllegalArgumentException if the stretched length exceeds the integer range
 	 */
-	private WaveData stretch(WaveData source, int fftSize, int analysisHop, int synthesisHop) {
-		return source.withMinimumFrames(fftSize, work ->
-				stretchPadded(source.getFrameCount(), work, fftSize, analysisHop, synthesisHop));
-	}
+	private WaveData stretch(WaveData source, double ratio, int fftSize, int overlap) {
+		int sourceFrames = source.getFrameCount();
+		int channels = source.getChannelCount();
+		int frameSize = analysisFrameSize(sourceFrames, ratio, fftSize, overlap);
+		int analysisHop = frameSize / overlap;
+		int synthesisHop = (int) Math.round(analysisHop * ratio);
 
-	/**
-	 * Re-times audio that already spans at least one analysis frame, trimming the result towards
-	 * the stretched length of the original (unpadded) source when {@code work} was padded. The
-	 * returned {@link WaveData} owns a fresh buffer that never shares memory with {@code work} or
-	 * with any per-channel intermediate, and every such intermediate is released once it has been
-	 * copied into that buffer.
-	 *
-	 * @param sourceFrames the frame count of the original source, before any padding
-	 * @param work         the source audio, padded to at least {@code fftSize} frames
-	 * @param fftSize      the STFT frame size
-	 * @param analysisHop  the analysis hop, in samples
-	 * @param synthesisHop the synthesis hop, in samples
-	 * @return the re-timed audio at the source sample rate
-	 * @throws IllegalArgumentException if the stretched length exceeds the integer range
-	 */
-	private WaveData stretchPadded(int sourceFrames, WaveData work, int fftSize,
-								   int analysisHop, int synthesisHop) {
-		boolean padded = sourceFrames < work.getFrameCount();
-		int sampleRate = work.getSampleRate();
-		int channels = work.getChannelCount();
-		int numFrames = TemporalFeatures.computeNumFrames(work.getFrameCount(), fftSize, analysisHop);
-
-		long synthesized = (numFrames - 1) * (long) synthesisHop + fftSize;
-		if (synthesized * channels > Integer.MAX_VALUE) {
-			throw new IllegalArgumentException("Stretched length " + synthesized + " x " + channels +
+		int requestedHop = fftSize / overlap;
+		long outLength = StreamingPhaseVocoder.stretchedLength(sourceFrames, requestedHop,
+				(int) Math.round(requestedHop * ratio));
+		if (outLength * channels > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Stretched length " + outLength + " x " + channels +
 					" channels exceeds the supported buffer size");
 		}
 
-		int outLength = (int) synthesized;
-		if (padded) {
-			long requested = Math.round(sourceFrames * (double) synthesisHop / analysisHop);
-			outLength = (int) Math.max(1, Math.min(synthesized, requested));
-		}
-
-		TraversalPolicy channelShape = shape(outLength);
-		PackedCollection output =
-				new PackedCollection(channels == 1 ? channelShape : shape(channels, outLength));
+		int length = (int) outLength;
+		PackedCollection output = new PackedCollection(channels == 1 ? shape(length) : shape(channels, length));
 		for (int ch = 0; ch < channels; ch++) {
-			PackedCollection reconstructed = stretchChannel(work, ch, fftSize, analysisHop, synthesisHop, numFrames);
-			c(reconstructed.range(channelShape, 0))
-					.into(output.range(channelShape.traverseEach(), ch * outLength)).evaluate();
-			reconstructed.destroy();
+			AtomicInteger written = new AtomicInteger(ch * length);
+			try (StreamingPhaseVocoder stream = new StreamingPhaseVocoder(frameSize, analysisHop, synthesisHop,
+					block -> output.setFrom(written.getAndAdd(block.getMemLength()), block))) {
+				stream.push(source.getChannelData(ch));
+				stream.finish(length);
+			}
 		}
-		return new WaveData(output, sampleRate);
+		return new WaveData(output, source.getSampleRate());
 	}
 
 	/**
-	 * Builds and evaluates the {@code stft -> phaseVocoder -> istft} graph for one channel, returning
-	 * the reconstructed samples. The graph is evaluated through the optimizing path (plain
-	 * {@link org.almostrealism.collect.CollectionProducer#evaluate()}), which isolates the STFT, the
-	 * phase-propagation scan and the overlap-add reductions into their own kernels; evaluating
-	 * without optimisation would embed each reduction in every consumer and fail to compile.
+	 * Returns the analysis frame size for a source of {@code sourceFrames} samples: the requested
+	 * {@code fftSize}, halved while the source is shorter than two frames, as long as the halved
+	 * frame still holds at least one sample per overlap and its hop still stretches to a synthesis
+	 * hop of at least one sample. Sources of at least {@code 2 * fftSize} samples keep
+	 * {@code fftSize}. The overlap, and so the ratio of the synthesis hop to the frame, is unchanged,
+	 * which keeps the halved hop within the {@code frameSize / 2} limit that {@link #timeStretch}
+	 * validated for {@code fftSize}.
 	 *
-	 * @param work         the (possibly padded) source audio
-	 * @param channel      the channel to process
-	 * @param fftSize      the STFT frame size
-	 * @param analysisHop  the analysis hop, in samples
-	 * @param synthesisHop the synthesis hop, in samples
-	 * @param numFrames    the number of analysis frames
-	 * @return the reconstructed channel samples, shaped {@code [(numFrames-1)*synthesisHop + fftSize]}
+	 * <p>The output length is always the one the requested hops give (see {@link #stretch}); a
+	 * halved hop only changes how the content inside it is re-timed. Two further conditions stop the
+	 * halving. A hop of a few samples rounds the synthesis hop so coarsely that its ratio drifts
+	 * from the requested one (an analysis hop of 1 stretched by 0.5 rounds to a synthesis hop of 1, a
+	 * ratio of 1), so a halved hop whose ratio differs from the requested hops' ratio by more than
+	 * 2% is not used. Ordinary ratios such as 1.3 or 0.7 move by a fraction of a percent as the hop
+	 * halves and stay well inside that tolerance, which is why it is a tolerance and not exact
+	 * equality of the output lengths. And the halved reconstruction, after the {@code frameSize / 2}
+	 * samples that {@link #stretch} drops, must still hold the requested output length.</p>
+	 *
+	 * @param sourceFrames the number of source samples
+	 * @param ratio        the duration ratio
+	 * @param fftSize      the requested frame size, a power of two
+	 * @param overlap      the overlap factor, which divides {@code fftSize}
+	 * @return the frame size to analyse the source with, a power of two no larger than {@code fftSize}
 	 */
-	private PackedCollection stretchChannel(WaveData work, int channel, int fftSize,
-											int analysisHop, int synthesisHop, int numFrames) {
-		CollectionProducer frames = stft(fftSize, analysisHop, WindowComputation.Type.HANN,
-				c(work.getChannelData(channel)), numFrames);
-		CollectionProducer synthesis = phaseVocoder(frames, analysisHop, synthesisHop);
-		return istft(synthesis, WindowComputation.Type.HANN, synthesisHop).evaluate();
+	private int analysisFrameSize(int sourceFrames, double ratio, int fftSize, int overlap) {
+		int requestedHop = fftSize / overlap;
+		int requestedSynthesisHop = (int) Math.round(requestedHop * ratio);
+		double requestedRatio = requestedSynthesisHop / (double) requestedHop;
+		long requestedLength = StreamingPhaseVocoder.stretchedLength(sourceFrames, requestedHop, requestedSynthesisHop);
+		double tolerance = 0.02;
+
+		int frameSize = fftSize;
+		while (2L * frameSize > sourceFrames && frameSize / 2 >= overlap) {
+			int halvedFrame = frameSize / 2;
+			int halvedHop = halvedFrame / overlap;
+			long halvedSynthesisHop = Math.round(halvedHop * ratio);
+			double drift = Math.abs(halvedSynthesisHop / (double) halvedHop - requestedRatio) / requestedRatio;
+			long halvedSteps = (sourceFrames + (long) halvedHop - 1) / halvedHop;
+			if (halvedSynthesisHop < 1 || drift > tolerance
+					|| halvedSteps * halvedSynthesisHop + halvedFrame / 2 < requestedLength) {
+				break;
+			}
+			frameSize = halvedFrame;
+		}
+		return frameSize;
 	}
 }

@@ -372,6 +372,25 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 		return new PhaseUnwrapComputation(shape(size).traverseEach(), wrappedPhase);
 	}
 
+	/**
+	 * Wraps each value to the principal interval {@code [-period/2, period/2)} of a period, the
+	 * element-wise counterpart of {@link #unwrapPhase}: the result differs from the input by a whole
+	 * number of periods and is the smallest such value in magnitude. A period of {@code 2*pi} wraps
+	 * angles in radians; a period of one wraps phases measured in turns (cycles), which a
+	 * computation that wraps the same phase many times should prefer on a single-precision backend.
+	 * A single-precision {@code 2*pi} is about {@code 1.7e-7} from the true value, so every wrap in
+	 * radians shifts the phase by that much per turn removed, and a phase wrapped once per frame
+	 * drifts linearly; a period of one is exact, and the remainder it takes is exact.
+	 *
+	 * @param value  the values
+	 * @param period the period, positive
+	 * @return a producer for {@code floorMod(value + period/2, period) - period/2}
+	 */
+	default CollectionProducer wrapPhase(Producer<PackedCollection> value, double period) {
+		double half = period / 2.0;
+		return floorMod(c(value).add(c(half)), period).subtract(c(half));
+	}
+
 	// ==================== Short-Time Fourier Transform (STFT) ====================
 
 	/**

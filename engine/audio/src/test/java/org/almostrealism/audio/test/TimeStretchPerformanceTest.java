@@ -21,6 +21,7 @@ import org.almostrealism.audio.TimeStretchFeatures;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -34,10 +35,10 @@ import java.io.IOException;
  * {@link OperationProfileNode} saved to {@code results/}, so the operation tree and timing are
  * reproducible with ar-profile-analyzer.
  *
- * <p>The phase-propagation scan is quadratic in the frame count (a lower-triangular matrix
- * multiply), so per-second cost grows with input length. Whole-song offline processing at a flat
- * per-second cost needs a non-quadratic scan or block-wise processing, which is tracked as a
- * follow-up.</p>
+ * <p>The phase-propagation scan is quadratic in the number of frames it spans (a lower-triangular
+ * matrix multiply), so the stretch runs it over fixed-size blocks of frames; the long-clip test
+ * checks that the per-second cost therefore stays flat with input length, and logs the peak device
+ * memory the stretch holds as {@link MemoryPeakSampler} measures it.</p>
  */
 public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStretchFeatures {
 
@@ -76,6 +77,51 @@ public class TimeStretchPerformanceTest extends TestSuiteBase implements TimeStr
 		// where the richer transient-aware graph runs near real time; the CPU-media lane is faster
 		assertTrue("1s mono stretch took " + bestMillis + " ms, far slower than expected",
 				bestMillis < 4000.0);
+	}
+
+	/**
+	 * Stretches mono tones of increasing length, up to three minutes, and asserts that the warm
+	 * per-second cost of the longest stays within twice that of the one-second clip. Each length is
+	 * stretched once cold (compiling whatever that length needs) and then timed warm, while a sampler
+	 * records the peak device memory the stretch holds. A per-second cost that grows with length is
+	 * the signature of a phase-propagation scan that is quadratic in the frame count; a cold time that
+	 * stays far above the warm time at every length is the signature of kernels compiled per length.
+	 */
+	@Test(timeout = 2400000)
+	public void perSecondCostIsFlatWithLength() {
+		if (skipLongTests) return;
+
+		int[] seconds = {1, 5, 20, 60, 180};
+		double[] perSecond = new double[seconds.length];
+		for (int i = 0; i < seconds.length; i++) {
+			WaveData clip = tone(seconds[i] * SAMPLE_RATE);
+			long coldStart = System.nanoTime();
+			timeStretch(clip, 1.5).destroy();
+			double coldMillis = (System.nanoTime() - coldStart) / 1_000_000.0;
+
+			long peak;
+			double warmMillis;
+			try (MemoryPeakSampler sampler = new MemoryPeakSampler()) {
+				long baseline = sampler.trackedBytes();
+				sampler.start();
+				long warmStart = System.nanoTime();
+				WaveData stretched = timeStretch(clip, 1.5);
+				warmMillis = (System.nanoTime() - warmStart) / 1_000_000.0;
+				sampler.sampleTracked();
+				stretched.destroy();
+				peak = Math.max(0, sampler.getPeakTracked() - baseline);
+			}
+
+			perSecond[i] = warmMillis / seconds[i];
+			log("length=" + seconds[i] + "s cold=" + String.format("%.0f", coldMillis) + "ms warm=" +
+					String.format("%.0f", warmMillis) + "ms perSecond=" + String.format("%.1f", perSecond[i]) +
+					"ms peakDeviceMemory=" + (peak / (1024 * 1024)) + "MiB");
+			clip.destroy();
+		}
+
+		double growth = perSecond[seconds.length - 1] / perSecond[0];
+		log("per-second cost growth from 1s to " + seconds[seconds.length - 1] + "s: " + String.format("%.2f", growth) + "x");
+		assertTrue("per-second cost grew " + growth + "x with length", growth < 2.0);
 	}
 
 	/**

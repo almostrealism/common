@@ -71,4 +71,59 @@ public class CumulativeRowSumTests extends TestSuiteBase implements MatrixFeatur
 			}
 		}
 	}
+
+	/**
+	 * The lower-triangular mask is exact for row counts that are not powers of two. A mask whose row
+	 * and column come from a floating-point {@code floor(index / size)} misplaces entries at exact
+	 * multiples of such a size in single precision (16 entries at size 41); every entry must be one
+	 * exactly on and below the diagonal and zero above it.
+	 */
+	@Test(timeout = 60000)
+	public void lowerTriangularIsExact() {
+		for (int size : new int[] {1, 2, 3, 41, 63, 100}) {
+			PackedCollection mask = lowerTriangular(size).evaluate();
+			Assert.assertEquals(size * size, mask.getShape().getTotalSize());
+			for (int i = 0; i < size; i++) {
+				for (int j = 0; j < size; j++) {
+					Assert.assertEquals("size " + size + " entry (" + i + ", " + j + ")",
+							j <= i ? 1.0 : 0.0, mask.valueAt(i, j), 0.0);
+				}
+			}
+		}
+	}
+
+	/** A lower-triangular matrix of no rows, or a negative number, is rejected. */
+	@Test(timeout = 60000)
+	public void lowerTriangularRejectsNonPositiveSize() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> lowerTriangular(0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> lowerTriangular(-3));
+	}
+
+	/**
+	 * Running sums of small integers over a row count that is not a power of two are exact in every
+	 * column, the property the phase vocoder relies on when it sums the whole turns removed from each
+	 * bin's phase along the frame axis: a single misplaced mask entry adds or drops a turn there.
+	 */
+	@Test(timeout = 120000)
+	public void integerSumsOverManyRowsAreExact() {
+		int rows = 41;
+		int cols = 1024;
+
+		PackedCollection input = new PackedCollection(shape(rows, cols));
+		integers(0, rows).reshape(shape(rows)).traverse(1).repeat(cols).reshape(shape(rows * cols)).multiply(c(7.0))
+				.add(integers(0, cols).reshape(shape(cols)).repeat(rows).reshape(shape(rows * cols)).multiply(c(3.0)))
+				.mod(5.0).subtract(c(2.0))
+				.into(input.reshape(shape(rows * cols)).traverseEach()).evaluate();
+
+		PackedCollection result = cumulativeRowSum(cp(input)).evaluate();
+		Assert.assertEquals(rows * cols, result.getShape().getTotalSize());
+
+		for (int k = 0; k < cols; k++) {
+			double running = 0.0;
+			for (int t = 0; t < rows; t++) {
+				running += input.valueAt(t, k);
+				Assert.assertEquals("row " + t + " column " + k, running, result.valueAt(t, k), 0.0);
+			}
+		}
+	}
 }

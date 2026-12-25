@@ -17,9 +17,11 @@
 package org.almostrealism.algebra;
 
 import io.almostrealism.collect.Algebraic;
+import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.collect.WeightedSumExpression;
+import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.computations.DiagonalMatrixComputation;
@@ -28,6 +30,7 @@ import org.almostrealism.algebra.computations.SegmentedScatterAddComputation;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.hardware.OperationList;
 
 import java.util.Optional;
@@ -127,18 +130,34 @@ public interface MatrixFeatures extends AlgebraFeatures {
 			throw new IllegalArgumentException("cumulativeRowSum requires a 2D collection, not " + shape);
 		}
 
-		int rows = shape.length(0);
+		return matmul(lowerTriangular(shape.length(0)), c(input));
+	}
 
-		CollectionProducer position = integers(0, rows * rows);
-		CollectionProducer row = floor(position.divide(c((double) rows)));
-		CollectionProducer column = position.subtract(row.multiply(c((double) rows)));
+	/**
+	 * Creates the square lower-triangular matrix of ones: entry {@code (i, j)} is {@code 1} when
+	 * {@code j <= i} and {@code 0} otherwise, so multiplying a {@code [size, cols]} matrix by it
+	 * forms the running sums of its rows (see {@link #cumulativeRowSum}).
+	 *
+	 * <p>The row and column of each entry are the integer quotient and remainder of the kernel
+	 * index, so the mask is exact for every size. Deriving them instead with
+	 * {@code floor(index / size)} in floating point is not: the division is a multiplication by a
+	 * rounded reciprocal, and in single precision an exact multiple of a size that is not a power
+	 * of two can land just below its quotient, misplacing whole rows of the mask.</p>
+	 *
+	 * @param size the number of rows and columns; positive
+	 * @return a producer for the {@code [size, size]} lower-triangular matrix of ones
+	 * @throws IllegalArgumentException if {@code size} is not positive
+	 */
+	default CollectionProducer lowerTriangular(int size) {
+		if (size <= 0) {
+			throw new IllegalArgumentException("Lower-triangular matrix size must be positive, not " + size);
+		}
 
-		// floor((i - j)/rows) + 1 is 1 when column j precedes or matches row i (i - j in [0, rows))
-		// and 0 when it follows it (i - j in (-rows, 0)), the lower-triangular ones matrix
-		CollectionProducer lower = floor(row.subtract(column).divide(c((double) rows))).add(c(1.0))
-				.reshape(shape(rows, rows));
-
-		return matmul(lower, c(input));
+		TraversalPolicy shape = shape(size, size);
+		return new DefaultTraversableExpressionComputation("lowerTriangular_" + size, shape, true,
+				args -> CollectionExpression.create(shape, idx ->
+						idx.divide(size).greaterThanOrEqual(idx.imod(size))
+								.conditional(new DoubleConstant(1.0), new DoubleConstant(0.0))));
 	}
 
 	/**

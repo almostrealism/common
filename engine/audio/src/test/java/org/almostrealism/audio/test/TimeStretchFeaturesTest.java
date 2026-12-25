@@ -18,8 +18,9 @@ package org.almostrealism.audio.test;
 
 import org.almostrealism.audio.TimeStretchFeatures;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.time.TemporalFeatures;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -38,6 +39,9 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 
 	/** The sample rate of the synthetic test signals, in Hz. */
 	private static final int SAMPLE_RATE = 44100;
+
+	/** The signal-to-noise ratio of a full-scale sine quantised to 16 bits, {@code 6.02 * 16 + 1.76} dB. */
+	private static final double SIXTEEN_BIT_SNR = 6.02 * 16 + 1.76;
 
 	/**
 	 * A time-stretched sine keeps its frequency across a range of ratios. This is the defining
@@ -62,8 +66,8 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
-	 * The time-stretched output duration scales with the ratio. Measured over a signal much longer
-	 * than one analysis frame, so the frame-edge discrepancy is a small fraction of the length.
+	 * The time-stretched output duration scales with the ratio: it is exactly the source length
+	 * scaled by the integer-hop ratio {@code synthesisHop / analysisHop}, rounded to a whole frame.
 	 */
 	@Test(timeout = 240000)
 	public void stretchScalesDuration() {
@@ -72,11 +76,10 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 		int analysisHop = fftSize / overlap;
 		int length = 20000;
 		WaveData source = tone(440.0, length);
-		int numFrames = TemporalFeatures.computeNumFrames(length, fftSize, analysisHop);
 
 		for (double ratio : new double[] { 0.5, 1.5, 2.0 }) {
 			int synthesisHop = Math.max(1, (int) Math.round(analysisHop * ratio));
-			int expected = (numFrames - 1) * synthesisHop + fftSize;
+			int expected = (int) Math.round(length * synthesisHop / (double) analysisHop);
 
 			WaveData stretched = timeStretch(source, ratio, fftSize, overlap);
 			Assert.assertEquals("ratio " + ratio, expected, stretched.getFrameCount());
@@ -300,8 +303,7 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 		assertRejects(() -> timeStretch(source, 2000.0));
 
 		WaveData boundary = timeStretch(source, 2.0, 2048, 4);
-		int numFrames = TemporalFeatures.computeNumFrames(8192, 2048, 512);
-		Assert.assertEquals((numFrames - 1) * 1024 + 2048, boundary.getFrameCount());
+		Assert.assertEquals(2 * 8192, boundary.getFrameCount());
 	}
 
 	/**
@@ -343,9 +345,9 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	/**
 	 * Time-stretching a click train keeps its transients temporally resolvable: the output has the
 	 * same number of impulse peaks as the input, and their spacing scales by the ratio. This is the
-	 * property that justifies choosing a method that does not merge or lose percussive onsets; the
-	 * further sharpening of each onset (a transient-aware hop reset) is a tracked refinement that
-	 * does not change these counts.
+	 * property that justifies choosing a method that does not merge or lose percussive onsets. The
+	 * transient-aware hop reset also keeps most of each onset's energy near it; its pre-echo and
+	 * spread are measured against the plain phase vocoder by {@code PhaseVocoderTransientTest}.
 	 */
 	@Test(timeout = 240000)
 	public void clickTrainTransientsStayResolvable() {
@@ -428,6 +430,308 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * A clip only a few samples long keeps the duration the requested hops give,
+	 * {@code round(frames * round(512 * ratio) / 512)} at the default settings. Halving the frame
+	 * down to a one-sample hop would round the synthesis hop to a different ratio (0.5 to 1, 1.3 to
+	 * 1), so a 3-sample clip compressed by 0.5 must give 2 samples rather than 3.
+	 */
+	@Test(timeout = 120000)
+	public void tinyInputKeepsRequestedDuration() {
+		int[] lengths = {1, 3, 10, 37};
+		double[] ratios = {0.5, 0.7, 1.3, 2.0};
+		for (int length : lengths) {
+			WaveData source = tone(440.0, length);
+			for (double ratio : ratios) {
+				int expected = (int) Math.max(1, Math.round(length * (double) Math.round(512 * ratio) / 512));
+				WaveData stretched = timeStretch(source, ratio);
+				Assert.assertEquals("length " + length + " ratio " + ratio,
+						expected, stretched.getFrameCount());
+				assertNoNaN(stretched.getData(), stretched.getFrameCount());
+			}
+		}
+	}
+
+	/**
+	 * A clip shorter than one analysis frame is re-timed, not merely trimmed or zero-extended. A
+	 * 500-frame tone stretched by 2 must carry the tone through the second half of its 1000-frame
+	 * result instead of ending in silence, at the tone's frequency; and a clip whose two halves are
+	 * different tones, compressed by 0.5, must keep the second half's tone in its 250-frame result
+	 * instead of returning only the first 250 frames of the source.
+	 */
+	@Test(timeout = 120000)
+	public void shortInputContentIsRetimed() {
+		int length = 500;
+		double frequency = 2205.0;
+		WaveData source = tone(frequency, length);
+		double inputRms = rms(source.getData(), 0, length);
+
+		WaveData doubled = timeStretch(source, 2.0);
+		Assert.assertEquals(2 * length, doubled.getFrameCount());
+		double tailRms = rms(doubled.getData(), length, 2 * length);
+		log("sub-frame stretch x2: input rms=" + inputRms + ", second-half rms=" + tailRms);
+
+		double first = 2205.0;
+		double second = 6615.0;
+		int half = length / 2;
+		PackedCollection data = new PackedCollection(shape(length));
+		sin(integers(0, half).multiply(2.0 * Math.PI * first / SAMPLE_RATE))
+				.into(data.range(shape(half).traverseEach(), 0)).evaluate();
+		sin(integers(0, half).multiply(2.0 * Math.PI * second / SAMPLE_RATE))
+				.into(data.range(shape(half).traverseEach(), half)).evaluate();
+
+		WaveData halved = timeStretch(new WaveData(data, SAMPLE_RATE), 0.5);
+		int frames = halved.getFrameCount();
+		Assert.assertEquals(half, frames);
+		double firstLevel = toneLevel(halved.getData(), 0, frames, first);
+		double secondLevel = toneLevel(halved.getData(), 0, frames, second);
+		log("sub-frame stretch x0.5: first-tone level=" + firstLevel + ", second-tone level=" + secondLevel);
+
+		assertTrue("second half rms " + tailRms + " vs input rms " + inputRms, tailRms > 0.5 * inputRms);
+		assertCents("sub-frame x2 tail", frequency / SAMPLE_RATE,
+				measureFrequency(doubled.getData(), length, 2 * length - 50), 50.0);
+		assertTrue("second-half tone level " + secondLevel + " vs first-half tone level " + firstLevel,
+				secondLevel > 0.25 * firstLevel);
+	}
+
+	/**
+	 * A clip shorter than one analysis frame is re-timed at a ratio whose synthesis hop rounds
+	 * differently as the frame halves. At 1.3 the requested hops give 666/512 while a 32-sample hop
+	 * gives 42/32, so the output lengths differ by a few samples; the frame must still be halved
+	 * and the tone carried through the stretched tail at its frequency, at the duration the
+	 * requested hops give. The same holds for a compression by 0.7.
+	 */
+	@Test(timeout = 120000)
+	public void shortInputRetimedAtNonDyadicRatio() {
+		int length = 500;
+		double frequency = 2205.0;
+		WaveData source = tone(frequency, length);
+		double inputRms = rms(source.getData(), 0, length);
+
+		WaveData stretched = timeStretch(source, 1.3);
+		int frames = stretched.getFrameCount();
+		Assert.assertEquals(Math.round(length * 666.0 / 512), frames);
+		assertNoNaN(stretched.getData(), frames);
+		double tailRms = rms(stretched.getData(), length, frames);
+		log("sub-frame stretch x1.3: input rms=" + inputRms + ", tail rms=" + tailRms);
+		assertTrue("tail rms " + tailRms + " vs input rms " + inputRms, tailRms > 0.5 * inputRms);
+		assertCents("sub-frame x1.3 tail", frequency / SAMPLE_RATE,
+				measureFrequency(stretched.getData(), length / 2, frames - 50), 50.0);
+
+		WaveData compressed = timeStretch(source, 0.7);
+		Assert.assertEquals(Math.round(length * 358.0 / 512), compressed.getFrameCount());
+		assertNoNaN(compressed.getData(), compressed.getFrameCount());
+	}
+
+	/**
+	 * Stretching a click train places each onset at {@code ratio * t}, not offset by the half-frame
+	 * delay of the analysis window, and pitch-shifting it leaves each onset at {@code t}. The clicks
+	 * sit on the analysis-hop grid, so the frame that resets on an onset is centred on it, and each
+	 * output onset is located as the largest sample within half a click spacing of where it belongs.
+	 */
+	@Test(timeout = 300000)
+	public void clickTrainOnsetsAlignWithStretchedTime() {
+		int spacing = 4096;
+		int impulses = 5;
+		int length = spacing * impulses;
+		int first = spacing / 2;
+
+		PackedCollection data = new PackedCollection(shape(length));
+		greaterThan(c(0.5), mod(integers(0, length).subtract(c((double) first)).add(c((double) length)),
+				c((double) spacing)), c(1.0), c(0.0))
+				.into(data.traverseEach()).evaluate();
+		WaveData source = new WaveData(data, SAMPLE_RATE);
+		List<String> errors = new ArrayList<>();
+		boolean failed = false;
+
+		for (double ratio : new double[] { 0.5, 1.5, 2.0 }) {
+			WaveData stretched = timeStretch(source, ratio);
+			int error = onsetError(stretched.getData(), stretched.getFrameCount(), first, spacing, impulses, ratio);
+			log("stretch ratio " + ratio + ": largest onset displacement=" + error + " samples, frames=" +
+					stretched.getFrameCount());
+			errors.add("ratio " + ratio + " onset displacement " + error + ", frames " + stretched.getFrameCount());
+			if (error > 4 || stretched.getFrameCount() != Math.round(length * ratio)) failed = true;
+		}
+
+		for (double semitones : new double[] { -7.0, 7.0 }) {
+			WaveData shifted = pitchShift(source, semitones);
+			Assert.assertEquals(length, shifted.getFrameCount());
+			int error = onsetError(shifted.getData(), shifted.getFrameCount(), first, spacing, impulses, 1.0);
+			log("pitch shift " + semitones + " semitones: largest onset displacement=" + error + " samples");
+			errors.add("semitones " + semitones + " onset displacement " + error);
+			if (error > 4) failed = true;
+		}
+
+		assertFalse(String.join(", ", errors), failed);
+	}
+
+	/**
+	 * Three seconds of a high tone, stretched at unity ratio through the default settings, come back
+	 * as the same tone: its frequency within a few cents and its signal-to-noise ratio against the
+	 * source high, over the whole signal and over its final second alike. The tone's bin advances by
+	 * hundreds of radians per hop and by about a hundred and seventy thousand over the input, values
+	 * a single-precision backend rounds by between a ten-thousandth and a hundredth of a radian, so
+	 * this holds on such a backend only if the vocoder keeps every phase it forms bounded. Run with
+	 * {@code AR_HARDWARE_PRECISION=FP32} to exercise that path on a CPU backend.
+	 */
+	@Test(timeout = 1200000)
+	public void longToneKeepsFrequencyAndSnr() {
+		if (skipLongTests) return;
+
+		double frequency = 9000.0;
+		int length = 3 * SAMPLE_RATE;
+		WaveData source = tone(frequency, length);
+
+		WaveData stretched = timeStretch(source, 1.0);
+		Assert.assertEquals(length, stretched.getFrameCount());
+
+		double[] input = source.getData().toArray(0, length);
+		double[] output = stretched.getData().toArray(0, length);
+		int end = length - DEFAULT_FFT_SIZE;
+		double snr = snr(input, output, DEFAULT_FFT_SIZE, end);
+		double finalSnr = snr(input, output, length - SAMPLE_RATE, end);
+		double measured = measureFrequency(stretched.getData(), length - SAMPLE_RATE, end);
+		log("precision=" + Hardware.getLocalHardware().getPrecision() + ", snr=" + snr +
+				" dB, final-second snr=" + finalSnr + " dB, final-second frequency=" +
+				measured * SAMPLE_RATE + " Hz");
+		assertCents("final second", frequency / SAMPLE_RATE, measured, 5.0);
+		assertTrue("SNR " + snr + " dB", snr > 40.0);
+		assertTrue("final-second SNR " + finalSnr + " dB", finalSnr > 40.0);
+	}
+
+	/**
+	 * A minute of a high tone keeps its accuracy to the end. At unity ratio its signal-to-noise
+	 * ratio against the source, over the whole minute and over the final second alone, exceeds that
+	 * of 16-bit quantisation, so any phase drift stays below 16-bit resolution; stretched by 1.5, its
+	 * final second keeps the tone's frequency within a few cents and its RMS within 1% of
+	 * {@code 1/sqrt(2)}. On a single-precision backend this needs every phase bounded and nothing
+	 * rounded accumulated along the frame axis: an unbounded scan reaches millions of radians, and
+	 * wrapping in radians, or summing a rounded deviation every frame, drifts linearly (to final
+	 * seconds of 68 dB and 96 dB respectively). Run with {@code AR_HARDWARE_PRECISION=FP32}.
+	 */
+	@Test(timeout = 1200000)
+	public void minuteToneKeepsAccuracyToTheEnd() {
+		if (skipLongTests) return;
+
+		int frequency = 9000;
+		int length = 60 * SAMPLE_RATE;
+		WaveData source = exactTone(frequency, length);
+		double[] input = source.getData().toArray(0, length);
+		int end = length - DEFAULT_FFT_SIZE;
+
+		WaveData unity = timeStretch(source, 1.0);
+		double[] output = unity.getData().toArray(0, length);
+		double wholeSnr = snr(input, output, DEFAULT_FFT_SIZE, end);
+		double finalSnr = snr(input, output, length - SAMPLE_RATE, end);
+		unity.destroy();
+
+		WaveData stretched = timeStretch(source, 1.5);
+		int stretchedLength = stretched.getFrameCount();
+		int stretchedEnd = stretchedLength - DEFAULT_FFT_SIZE;
+		double measured = measureFrequency(stretched.getData(), stretchedEnd - SAMPLE_RATE, stretchedEnd);
+		double level = rms(stretched.getData(), stretchedEnd - SAMPLE_RATE, stretchedEnd);
+		log("precision=" + Hardware.getLocalHardware().getPrecision() + ", unity snr=" + wholeSnr +
+				" dB, final-second snr=" + finalSnr + " dB; ratio 1.5 final-second frequency=" +
+				measured * SAMPLE_RATE + " Hz, rms=" + level);
+		stretched.destroy();
+
+		assertTrue("SNR " + wholeSnr + " dB", wholeSnr > SIXTEEN_BIT_SNR);
+		assertTrue("final-second SNR " + finalSnr + " dB", finalSnr > SIXTEEN_BIT_SNR);
+		assertCents("final second at ratio 1.5", frequency / (double) SAMPLE_RATE, measured, 5.0);
+		assertEquals(Math.sqrt(0.5), level, 0.01 * Math.sqrt(0.5));
+	}
+
+	/**
+	 * Generates a unit sine of a whole number of hertz whose phase is exact at every sample on any
+	 * backend: the phase of sample {@code i}, in cycles, is {@code ((i mod SAMPLE_RATE) * frequency
+	 * mod SAMPLE_RATE) / SAMPLE_RATE}, formed from integers that a single-precision backend holds
+	 * exactly. {@link #tone} forms {@code i * 2*pi*f/SAMPLE_RATE} directly, an argument that single
+	 * precision rounds by a tenth of a radian after a minute, so its later samples are a jittered
+	 * rather than a steady tone.
+	 *
+	 * @param frequency the frequency, in hertz
+	 * @param length    the number of samples
+	 * @return the tone at {@link #SAMPLE_RATE}
+	 */
+	private WaveData exactTone(int frequency, int length) {
+		PackedCollection data = new PackedCollection(shape(length));
+		CollectionProducer cycle = multiplyMod(integers(0, length).mod((double) SAMPLE_RATE),
+				c((double) frequency), SAMPLE_RATE);
+		sin(cycle.multiply(2.0 * Math.PI / SAMPLE_RATE)).into(data.traverseEach()).evaluate();
+		return new WaveData(data, SAMPLE_RATE);
+	}
+
+	/**
+	 * Returns the signal-to-noise ratio, in decibels, of {@code output} against {@code reference}
+	 * over the samples in {@code [from, to)}.
+	 *
+	 * @param reference the reference signal
+	 * @param output    the signal to compare with it
+	 * @param from      the first sample compared
+	 * @param to        one past the last sample compared
+	 * @return the signal-to-noise ratio, in decibels
+	 */
+	private static double snr(double[] reference, double[] output, int from, int to) {
+		double signalEnergy = 0.0;
+		double noiseEnergy = 0.0;
+		for (int i = from; i < to; i++) {
+			double error = output[i] - reference[i];
+			signalEnergy += reference[i] * reference[i];
+			noiseEnergy += error * error;
+		}
+		return 10 * Math.log10(signalEnergy / noiseEnergy);
+	}
+
+	/**
+	 * Returns the largest displacement, in samples, between where each click of a train should sit
+	 * after a stretch by {@code ratio} and the largest-magnitude sample within half a stretched click
+	 * spacing of that position.
+	 *
+	 * @param signal   the stretched signal
+	 * @param frames   the number of samples in {@code signal}
+	 * @param first    the source position of the first click
+	 * @param spacing  the source spacing between clicks
+	 * @param impulses the number of clicks
+	 * @param ratio    the time ratio between source and output
+	 * @return the largest onset displacement
+	 */
+	private int onsetError(PackedCollection signal, int frames, int first, int spacing, int impulses, double ratio) {
+		double[] values = signal.toArray(0, frames);
+		int radius = (int) (spacing * ratio / 2);
+		int largest = 0;
+		for (int j = 0; j < impulses; j++) {
+			int expected = (int) Math.round((first + j * spacing) * ratio);
+			int best = Math.max(0, expected - radius);
+			for (int i = best; i < Math.min(frames, expected + radius); i++) {
+				if (Math.abs(values[i]) > Math.abs(values[best])) best = i;
+			}
+			largest = Math.max(largest, Math.abs(best - expected));
+		}
+		return largest;
+	}
+
+	/**
+	 * Measures the amplitude of one frequency in a region of a signal by correlating it with a
+	 * complex exponential at that frequency (a single-bin discrete Fourier transform).
+	 *
+	 * @param signal    the signal
+	 * @param start     the first sample of the region
+	 * @param end       one past the last sample of the region
+	 * @param frequency the frequency in Hz
+	 * @return the amplitude of that frequency component in the region
+	 */
+	private double toneLevel(PackedCollection signal, int start, int end, double frequency) {
+		double[] values = signal.toArray(start, end - start);
+		double re = 0.0;
+		double im = 0.0;
+		for (int i = 0; i < values.length; i++) {
+			double angle = 2.0 * Math.PI * frequency * i / SAMPLE_RATE;
+			re += values[i] * Math.cos(angle);
+			im += values[i] * Math.sin(angle);
+		}
+		return 2.0 * Math.hypot(re, im) / values.length;
+	}
+
+	/**
 	 * A stereo clip shorter than one analysis frame takes the path that releases both the padded
 	 * analysis copy and each channel's reconstructed intermediate. The caller's source must survive
 	 * unchanged, and the result must be live, two channels of the requested length, and finite.
@@ -497,10 +801,25 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 		assertRejects(() -> timeStretch(source, 1e10));
 		// a hop that fits in an int but exceeds half of any default frame size the overlap can reach
 		assertRejects(() -> timeStretch(source, 2e6));
-		// sampleRate / alpha exceeds the int range
+		// the intermediate stretch by alpha rounds to a zero synthesis hop
 		assertRejects(() -> pitchShiftRatio(source, 1e-6));
-		// sampleRate / alpha rounds to zero, which would previously have been clamped to one
+		// the intermediate stretch by alpha needs a synthesis hop beyond any covering overlap
 		assertRejects(() -> pitchShiftRatio(source, 1e6));
+	}
+
+	/**
+	 * The resampling rate that maps the stretched length back onto the source length is the rate
+	 * actually handed to the resampler, so it is the value range-checked: at a sample rate near the
+	 * top of the {@code int} range, a downward shift (which shortens the stretch and so raises the
+	 * rate) would overflow {@code int} and must be rejected rather than truncated by a cast.
+	 */
+	@Test(timeout = 60000)
+	public void resamplingRateOverflowIsRejected() {
+		int length = 4096;
+		WaveData source = new WaveData(new PackedCollection(shape(length)), Integer.MAX_VALUE / 2 + 1);
+
+		// alpha 0.5 halves the stretched length, so the resampling rate is about 2 * sampleRate
+		assertRejects(() -> pitchShiftRatio(source, 0.5));
 	}
 
 	/**

@@ -314,6 +314,34 @@ public class WaveDataResampleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link WaveData#mono(int)} at a higher rate interpolates mono audio with the band-limited
+	 * resample rather than linearly: from 8 kHz to 32 kHz, a 440 Hz tone comes out four times as
+	 * long and, away from the edges where the filter reads past the signal, within {@code 1e-3} of
+	 * the tone itself. Linear interpolation misses it by up to about {@code 4e-3} between samples.
+	 */
+	@Test(timeout = 60000)
+	public void monoAtAHigherRateInterpolatesWithTheBandLimitedResample() {
+		int frames = 8000;
+		WaveData audio = mono(sin(integers(0, frames).multiply(c(2 * Math.PI * 440.0 / 8000))).evaluate(), 8000);
+
+		WaveData mono = audio.mono(32000);
+		Assert.assertNotSame(audio, mono);
+		Assert.assertEquals(32000, mono.getSampleRate());
+		Assert.assertEquals(1, mono.getChannelCount());
+		Assert.assertEquals(4 * frames, mono.getFrameCount());
+
+		double[] output = mono.getChannelData(0).toArray(0, mono.getFrameCount());
+		int edge = 4 * 2 * 32;
+		double largest = 0.0;
+		for (int i = edge; i < output.length - edge; i++) {
+			largest = Math.max(largest, Math.abs(output[i] - Math.sin(2 * Math.PI * 440.0 * i / 32000)));
+		}
+
+		log("maxError=" + largest);
+		Assert.assertTrue("max error " + largest, largest < 1e-3);
+	}
+
+	/**
 	 * {@link WaveData#leading(int)} copies the first frames of every channel, in the layout of
 	 * the source, and refuses a length that is not positive or longer than the audio.
 	 */

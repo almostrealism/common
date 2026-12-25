@@ -592,6 +592,33 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that {@link WaveData#leadingMono(int)} averages only the first frames of
+	 * multichannel audio, reads a prefix of single-channel audio unchanged, returns the
+	 * whole mixdown when asked for every frame, and refuses a count that is not positive
+	 * or exceeds the frame count.
+	 */
+	@Test(timeout = 30000)
+	public void leadingMonoKeepsTheFirstFrames() {
+		WaveData stereo = waveData(2, 4,
+				0.2, -0.4, 1.0, 0.8,
+				0.6, 0.4, -1.0, 0.2);
+		PackedCollection head = stereo.leadingMono(2).evaluate();
+		Assert.assertEquals(2, head.getShape().getTotalSize());
+		Assert.assertArrayEquals(new double[] { 0.4, 0.0 }, head.toArray(0, 2), 1e-6);
+		Assert.assertArrayEquals(new double[] { 0.4, 0.0, 0.0, 0.5 },
+				stereo.leadingMono(4).evaluate().toArray(0, 4), 1e-6);
+
+		WaveData single = waveData(1, 4, 0.1, -0.2, 0.3, -0.4);
+		PackedCollection prefix = single.leadingMono(3).evaluate();
+		Assert.assertEquals(3, prefix.getShape().getTotalSize());
+		Assert.assertArrayEquals(new double[] { 0.1, -0.2, 0.3 }, prefix.toArray(0, 3), 1e-6);
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> stereo.leadingMono(0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> stereo.leadingMono(5));
+		Assert.assertThrows(IllegalArgumentException.class, () -> single.leadingMono(-1));
+	}
+
+	/**
 	 * Tests that {@link WaveData#monoPadded(int, int)} copies the first frames of
 	 * single-channel audio and leaves every later value zero, including the frames
 	 * of the audio it was not asked for.

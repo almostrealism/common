@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations;
 
+import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
@@ -49,6 +50,12 @@ import org.almostrealism.collect.PackedCollection;
  * @author Michael Murray
  */
 public abstract class IndexOfExtremumComputation extends TraversableRepeatedProducerComputation {
+	/**
+	 * The largest group whose search may be embedded in a consumer. The embedded expression holds
+	 * about {@code 2^count} reads of the input, so this keeps it to a handful.
+	 */
+	public static final int EMBEDDED_COUNT_LIMIT = 4;
+
 	/** The number of elements in each group of the input. */
 	private final int size;
 
@@ -95,7 +102,7 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	 * iteration count. Every step reads the input at the current index and also returns that
 	 * index, so the current index appears twice in each step and the expression doubles with
 	 * every iteration. The search is therefore embedded only when its iteration count is
-	 * within {@link #isolationCountThreshold}, as it was before the fusion floor existed.
+	 * within {@link #EMBEDDED_COUNT_LIMIT}.
 	 *
 	 * @param context the {@link ProcessContext} of the consumer
 	 * @return {@code false}
@@ -103,6 +110,21 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	@Override
 	protected boolean isEmbeddingFavored(ProcessContext context) {
 		return false;
+	}
+
+	/**
+	 * Determines whether this search should be isolated: whenever the parent class requires it, and
+	 * for every group of more than {@link #EMBEDDED_COUNT_LIMIT} elements. The iteration count the
+	 * parent class allows suits a reduction whose embedded expression grows by one term per element;
+	 * this one doubles, so the same count would put tens of thousands of reads in each consumer.
+	 *
+	 * @param context the {@link ProcessContext} in which the computation will execute
+	 * @return {@code true} if this search should be isolated
+	 */
+	@Override
+	public boolean isIsolationTarget(ProcessContext context) {
+		return super.isIsolationTarget(context) ||
+				(count > EMBEDDED_COUNT_LIMIT && getOutputSize() <= MemoryProvider.MAX_RESERVATION);
 	}
 
 	/**
@@ -140,7 +162,9 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	/**
 	 * Returns the index after comparing one element of a group with the element at the
 	 * current index: the element's own position if it is {@link #isReplacement more extreme},
-	 * otherwise the current index.
+	 * otherwise the current index. The current index is held in the output, a floating-point value,
+	 * so it is converted to an integer before it addresses the input: an input that projects its
+	 * index (an enumeration, a permutation) divides and takes remainders of it.
 	 *
 	 * @param args     the traversable arguments, where {@code args[1]} is the input
 	 * @param position the position of the output element whose group is searched
@@ -152,7 +176,7 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 							   Expression<?> current, Expression<?> element) {
 		Expression<?> group = position.multiply(size);
 		return conditional(isReplacement(args[1].getValueAt(group.add(element)),
-						args[1].getValueAt(group.add(current))),
+						args[1].getValueAt(group.add(current.toInt(true)))),
 				element, current);
 	}
 }

@@ -779,6 +779,53 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The overlap-add must itself reconstruct a held bin at one absolute amplitude, without the
+	 * final peak rescale hiding any error in it. With normalisation disabled, bin 32 is converted
+	 * at the non-constant-overlap hop of 441 samples and at a 256-sample hop, which is a
+	 * constant overlap-add for the 512-point periodic Hann window. Each output must have a flat
+	 * envelope, and the two must have the same RMS: an overlap-add that were not normalised by
+	 * its window sum would be louder where more frames overlap, and so louder at the shorter hop.
+	 */
+	@Test(timeout = 240000)
+	public void heldToneAmplitudeIsIndependentOfOverlap() {
+		double sparseRms = unnormalizedToneRms(STEADY_FREQ_SAMPLE_RATE, STEADY_FRAMES);
+		double denseRms = unnormalizedToneRms(STEADY_SAMPLE_RATE / 256.0, 345);
+
+		double differenceDb = 20 * Math.log10(denseRms / sparseRms);
+		log(String.format("Unnormalized tone RMS %.6g at hop 441, %.6g at hop 256 (%.4f dB)",
+				sparseRms, denseRms, differenceDb));
+		Assert.assertTrue("Converted tone is silent", sparseRms > 1e-6);
+		Assert.assertEquals("Tone level depends on the overlap", 0.0, differenceDb, 0.05);
+	}
+
+	/**
+	 * Converts bin 32 held for every frame, at the given frame rate and with normalisation
+	 * disabled, asserts that its envelope is flat, and returns the RMS of the interior.
+	 *
+	 * @param freqSampleRate the frame rate, which sets the hop
+	 * @param frames         the number of frames
+	 * @return the RMS of the output, one transform in from each end
+	 */
+	private double unnormalizedToneRms(double freqSampleRate, int frames) {
+		WaveDetails details = steadyDetails(frames, 32);
+		details.setFreqSampleRate(freqSampleRate);
+		new FrequencyToAudioConverter(new Random(1234)) {
+			/** Leaves the overlap-added amplitude unscaled, so it can be measured directly. */
+			@Override
+			protected void normalizeAudio(PackedCollection audio) {
+			}
+		}.convert(details);
+
+		double[] audio = details.getData().toArray(0, details.getData().getMemLength());
+		assertAllFinite("Audio contains a non-finite sample", details.getData());
+		assertFlatEnvelope(audio, 16, 16, 0.1);
+
+		double sum = 0.0;
+		for (int n = STEADY_FFT; n < audio.length - STEADY_FFT; n++) sum += audio[n] * audio[n];
+		return Math.sqrt(sum / (audio.length - 2 * STEADY_FFT));
+	}
+
+	/**
 	 * A high bin held over a long input must stay coherent: the per-frame phase advance
 	 * {@code t*k*hop mod N} is factored so that no intermediate leaves the exact-integer
 	 * range of a single-precision kernel. Here {@code t*k*hop} reaches about

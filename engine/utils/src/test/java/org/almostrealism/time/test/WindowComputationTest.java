@@ -105,6 +105,37 @@ public class WindowComputationTest extends TestSuiteBase {
 		};
 	}
 
+	// ==================== Rectangular Window Tests ====================
+
+	/**
+	 * Tests that the rectangular window is exactly one at every position, including both ends,
+	 * so that frames it describes are left unweighted.
+	 */
+	@Test(timeout = 30000)
+	public void testRectangularWindowIsAllOnes() {
+		int size = 64;
+		PackedCollection result =
+				new WindowComputation(WindowComputation.Type.RECTANGULAR, size).get().evaluate();
+
+		assertEquals(size, result.getShape().getTotalSize());
+		assertEquals(0.0, largestDeviation(shape(size), pos -> 1.0, result));
+	}
+
+	/**
+	 * Tests that applying a rectangular window to a signal leaves it unchanged.
+	 */
+	@Test(timeout = 30000)
+	public void testRectangularWindowLeavesSignalUnchanged() {
+		int size = 32;
+		PackedCollection signal = new PackedCollection(size);
+		integers(0, size).multiply(0.25).subtract(3.0).into(signal.traverseEach()).evaluate();
+
+		PackedCollection windowed =
+				applyWindow(cp(signal), WindowComputation.Type.RECTANGULAR).get().evaluate();
+
+		assertEquals(0.0, largestDeviation(shape(size), pos -> pos[0] * 0.25 - 3.0, windowed));
+	}
+
 	// ==================== Hann Window Tests ====================
 
 	/**

@@ -396,6 +396,24 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A search over a group small enough for an ordinary reduction to be embedded is isolated too:
+	 * the unrolled index of the maximum of 9 elements reads the input hundreds of times.
+	 */
+	@Test(timeout = 60000)
+	public void smallIndexOfMaxIsIsolated() {
+		int rows = 3;
+		int cols = 9;
+		PackedCollection x = new PackedCollection(shape(rows, cols)).randFill();
+
+		CollectionProducer graph = indexOfMax(cp(x.traverse(1))).reshape(shape(rows)).add(c(1.0));
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertTrue("The index of the maximum is isolated",
+				isolated.stream().flatMap(p -> p.getChildren().stream())
+						.anyMatch(c -> c instanceof IndexOfExtremumComputation));
+	}
+
+	/**
 	 * A small reduction inside another aggregation is still isolated, so that a chain of
 	 * reductions is never embedded in one another: the mean subtracted inside a variance
 	 * ({@code mean((x - mean(x))^2)}) is isolated even though its own work is small.

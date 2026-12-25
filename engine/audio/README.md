@@ -199,7 +199,7 @@ double duration = data.getDuration();
 // Get sample data
 PackedCollection samples = data.getCollection();
 
-// Mix down to one channel at a model's rate, low-passed first when the rate is lower
+// Mix down to one channel at a model's rate, with the band-limited resample a pitch-shift uses
 WaveData mono = data.mono(16000);
 
 // The same, converting only as much of the beginning as the first 480000 frames need
@@ -624,19 +624,22 @@ render paths, operating on `WaveData` and returning new `WaveData` at the same s
   pitch. `ratio = 2.0` doubles the length (half tempo); `0.5` halves it.
 - **`pitchShift(source, semitones)`** changes pitch by a number of semitones (fractional allowed)
   without changing duration. Pitch-shift is implemented as a time-stretch by `2^(semitones/12)`
-  followed by a resample back to the original length, so it reuses the stretch core and
-  `WaveData.resample`.
+  followed by a resample back to the original length, so it reuses the stretch core and a
+  band-limited resampler (`TemporalFeatures.bandLimitedResample` in the time module).
 
 Both are built on the domain-agnostic phase-vocoder core in the time module
 ([`ResynthesisFeatures`](../../compute/time/README.md)): each channel is analysed with an STFT,
 re-phased by `phaseVocoder` for the target hop ratio (propagating the instantaneous-frequency
-phase so pitch is preserved), and resynthesised by a COLA-normalised inverse STFT (`istft`). The
+phase so pitch is preserved), and resynthesised by a COLA-normalised inverse STFT (`istft`). Each
+channel runs through a `StreamingPhaseVocoder`, which performs that pipeline block by block (32
+frames at a time) with the phase and the overlap-add tail carried on the device, so a clip of any
+length uses the same compiled kernels and a fixed amount of device memory. The
 STFT frame size and overlap default to 2048 and 4x and are overridable. The synthesis hop
 (`ratio × fftSize / overlap`) must be at most half the frame size, so every output sample is covered
 by at least two synthesis windows; explicit settings that break this are rejected, and the default
 overload doubles the overlap as needed for large ratios (8x at a ratio of 4). Pitch-shift returns
-exactly the source's frame count: the frame-quantised intermediate stretch is resampled and then
-cropped or zero-extended to the source length.
+exactly the source's frame count: the frame-quantised intermediate stretch is resampled at the rate
+that maps its length back onto the source length.
 
 ### Quality on tonal vs percussive material
 
@@ -647,27 +650,57 @@ to 4x, and a pitch-shifted sine lands within ~30 cents of `440 · 2^(s/12)` over
 synthesis phase at each onset, so transients stay temporally resolvable and their energy stays
 concentrated near each onset: a stretched click train keeps its impulse count, scales their spacing
 by the ratio, and keeps most of its energy within one window of each onset rather than smeared
-across the gap. The onset detector is conservative, so steady tonal material is not disturbed by
-spurious resets. Further reducing tonal "phasiness" (identity phase locking of peak side-bins) is a
-tracked refinement that does not change the API.
+across the gap. The onset detector is local (it compares a frame with the lowest flux and power of
+the four frames before it) and conservative, so steady tonal material is not disturbed by spurious
+resets. Measured against the level before the onset, it keeps resetting while the analysis window
+fills with a new sound, so the phases carried forward describe the whole sound rather than a window
+it only partly fills. A steady unit sine keeps its RMS within 0.2% of `1/sqrt(2)` at ratios from
+1.5 to 4. Identity phase locking keeps the bins around each spectral peak coherent, which reduces
+tonal "phasiness": the fitted signal-to-residual ratio of a sum of separated sinusoids rises from
+33-41 dB to 68-76 dB at ratios 1.25 to 1.75, and that of partials 3.7 bins apart by 3-4 dB (see
+`PhaseVocoderQualityTest` in `engine/utils`).
 
 ### Performance
 
-Stretching is comfortably batched: each heavy step (STFT, the phase-propagation scan, the inverse
-STFT) is a single compiled kernel, not a per-frame loop. `TimeStretchPerformanceTest` measures a
-warm run of a one-second mono 1.5x stretch and saves an operation profile for `ar-profile-analyzer`.
-It asserts only a generous floor (well within a few times real time) that catches a gross regression
-such as per-frame recompilation, rather than promising a specific speed, since the wall-clock figure
-depends on the hardware lane.
+Stretching is block-wise. Each block of 32 frames is one step of a recurrent system: the STFT in
+polar form, the phase scan with its onset segments, the phase-locked overlap-add into the carried
+accumulator and the normalisation of the completed samples, followed by the copies that carry state
+to the next block, with the scans quadratic only in the block size. The step depends only on the
+frame size and hop pair, so every block of every clip runs the same compiled kernels, and the cost
+per second of audio and the device memory the vocoder holds do not depend on the clip's length.
+`TimeStretchPerformanceTest` measures a warm run
+of a one-second mono 1.5x stretch and saves an operation profile for `ar-profile-analyzer`. It
+asserts only a generous floor that catches a gross regression such as per-frame recompilation.
+With long tests enabled it also stretches tones of 1 s to 3 minutes and asserts that the warm cost
+per second of the longest stays within twice that of the shortest. On a CPU (double precision) it
+measured:
 
-The phase-propagation scan is a lower-triangular matrix multiply, so it is quadratic in the frame
-count and per-second cost grows for very long inputs; the transient-onset segment lookup does the
-same running-maximum over frames with a second frame-by-frame matrix, so it is quadratic in both
-time and memory as well. Whole-song offline processing at a flat per-second cost needs a
-non-quadratic scan or block-wise processing for both (tracked follow-up). The
-resample used by pitch-shift is linear with no anti-aliasing, so an upward shift (which downsamples)
-can fold content above the target Nyquist frequency; a higher-quality resampler is a tracked
-follow-up.
+| Clip | Warm time | Per second of audio | Peak device memory |
+|------|-----------|---------------------|--------------------|
+| 1 s  | 200 ms    | 200 ms              | 48 MiB             |
+| 5 s  | 672 ms    | 134 ms              | 76 MiB             |
+| 20 s | 2.1 s     | 107 ms              | 98 MiB             |
+| 60 s | 6.1 s     | 102 ms              | 129 MiB            |
+| 180 s | 19.1 s   | 106 ms              | 179 MiB            |
+
+The memory that grows with length is mostly the result itself (about 95 MiB for three minutes
+stretched by 1.5); the vocoder's own buffers are fixed. The best warm one-second stretch in the same
+run took 147 ms (6.8 times real time). The whole-signal scan this replaced cost 962 ms per second at
+1 s and 699 ms at 5 s, holding 811 MiB, and ran out of memory at 20 s.
+
+### Aliasing of pitch-shift
+
+The resample step of pitch-shift is band-limited (`TemporalFeatures.bandLimitedResample` in the time
+module): each output sample is a Blackman-windowed sinc of 32 zero crossings either side, its cutoff
+at 0.9 of the lower of the two Nyquist frequencies, and each channel is one evaluation of one
+computation. `PitchShiftAliasingTest` measures it
+against the linear interpolation of `WaveData.resample` that pitch-shift used before. Reading at two thirds of
+the rate, an 18 kHz tone and 16-20 kHz noise (all above the new 14.7 kHz Nyquist frequency) are left
+at -105 and -101 dB instead of -2.7 dB. A 15 kHz tone shifted up seven semitones leaves its folded
+image at 21.6 kHz at -106 dB instead of -30 dB, and the whole clip at -55 dB instead of -3 dB. An
+in-band tone at 1 or 5 kHz is reproduced with 119-135 dB SNR instead of 27-55 dB, and just as well at
+the end of a signal of several minutes. At equal rates (a shift of zero semitones) the resampler passes the whole
+band and returns its input.
 
 ## See Also
 

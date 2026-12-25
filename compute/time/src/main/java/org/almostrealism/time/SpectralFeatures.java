@@ -145,7 +145,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	}
 
 	/**
-	 * Extracts the real part of interleaved complex data.
+	 * Extracts the real part of interleaved complex data: the first value of each pair. Applied to
+	 * data in {@linkplain #polar polar form}, it reads the magnitudes.
 	 *
 	 * @param complex complex data shaped {@code [..., 2]}
 	 * @return the real parts, with the last dimension removed (shape {@code [1]} for a single value)
@@ -155,7 +156,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	}
 
 	/**
-	 * Extracts the imaginary part of interleaved complex data.
+	 * Extracts the imaginary part of interleaved complex data: the second value of each pair.
+	 * Applied to data in {@linkplain #polar polar form}, it reads the phases.
 	 *
 	 * @param complex complex data shaped {@code [..., 2]}
 	 * @return the imaginary parts, with the last dimension removed (shape {@code [1]} for a single value)
@@ -247,6 +249,20 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 */
 	default CollectionProducer complexMagnitude(Producer<PackedCollection> complex) {
 		return sqrt(powerSpectrum(complex));
+	}
+
+	/**
+	 * Converts complex data to polar form: each [real, imaginary] pair becomes a
+	 * [{@link #complexMagnitude magnitude}, {@link #phase phase}] pair. A computation that reads
+	 * both the magnitude and the phase of a spectrum many times can evaluate this once and read
+	 * the pairs, rather than recomputing the square root and arctangent for every reader.
+	 *
+	 * @param complex Producer of complex data with shape [..., 2] where the last
+	 *                dimension contains [real, imaginary] pairs
+	 * @return A producer of [magnitude, phase] pairs, shaped like {@code complex}
+	 */
+	default CollectionProducer polar(Producer<PackedCollection> complex) {
+		return complexFromParts(complexMagnitude(complex), phase(complex)).reshape(shape(complex));
 	}
 
 	/**
@@ -596,7 +612,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * subset of the {@code [count, 2]} view of the data.
 	 *
 	 * @param complex   complex data shaped {@code [..., 2]}
-	 * @param component 0 for the real part, 1 for the imaginary part
+	 * @param component 0 for the first value of each pair (the real part, or in polar form the
+	 *                  magnitude), 1 for the second (the imaginary part, or the phase)
 	 * @return the component, shaped like {@code complex} without its last dimension
 	 *         ({@code [1]} for a single value)
 	 * @throws IllegalArgumentException if the last dimension of {@code complex} is not 2

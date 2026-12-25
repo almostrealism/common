@@ -35,7 +35,9 @@ import org.almostrealism.hardware.computations.Loop;
 import org.almostrealism.time.computations.FourierTransform;
 import org.almostrealism.time.computations.Interpolate;
 import org.almostrealism.time.computations.MultiOrderFilter;
+import org.almostrealism.time.computations.SincResampleComputation;
 
+import java.math.BigInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -191,6 +193,21 @@ import java.util.stream.IntStream;
  * @author Michael Murray
  */
 public interface TemporalFeatures extends SpectrogramFeatures {
+	/**
+	 * Cutoff of a low-pass applied before or while lowering a sample rate, as a fraction of the new
+	 * Nyquist frequency: below one, so the filter's transition band ends near the frequencies the new
+	 * rate can represent.
+	 */
+	double ANTI_ALIASING_CUTOFF = 0.9;
+
+	/**
+	 * The number of zero crossings of the interpolating sinc of {@link #bandLimitedResample} each side
+	 * of an output sample. A Blackman-windowed sinc of this many crossings has a transition band about
+	 * {@code 5.5 / (4 * RESAMPLING_ZERO_CROSSINGS)} of the sample rate wide, so a pass band ending at
+	 * {@link #ANTI_ALIASING_CUTOFF} reaches full attenuation just below the Nyquist frequency.
+	 */
+	int RESAMPLING_ZERO_CROSSINGS = 32;
+
 	/**
 	 * When true, flattens setup operations in iteration (adds them directly to operation list).
 	 * When false, wraps setup in a single operation.
@@ -469,6 +486,62 @@ public interface TemporalFeatures extends SpectrogramFeatures {
 		coeff = equals(index, c(center), normalizedCutoff, coeff);
 
 		return coeff.multiply(hammingWindow(filterOrder + 1)).consolidate();
+	}
+
+	/**
+	 * Describes a signal converted from one sample rate to another by band-limited (windowed-sinc)
+	 * interpolation, so that reading a signal at a lower rate than it was sampled at low-pass filters
+	 * it rather than folding the content above the new Nyquist frequency back into the band.
+	 *
+	 * <p>Output sample {@code i} is the signal at input position {@code t = i * P / Q}, where
+	 * {@code P / Q} is the ratio of the input rate to the output rate in lowest terms:
+	 * {@code sum x[m] * cutoff * sinc(cutoff * (t - m)) * blackman(t - m)} over the
+	 * {@link #resamplingTaps} samples {@code m} nearest to {@code t}, where
+	 * {@code sinc(u) = sin(pi u) / (pi u)}. The filter spans {@link #RESAMPLING_ZERO_CROSSINGS} zero
+	 * crossings either side, widened by the step when it exceeds one, and its pass band ends at
+	 * {@link #ANTI_ALIASING_CUTOFF} of the lower of the two Nyquist frequencies. When the two rates
+	 * are equal there is nothing to remove: the whole band passes, every tap but the centre one falls
+	 * on a zero crossing, and the output is the input. Samples before the start and after the end of
+	 * the signal are zero.</p>
+	 *
+	 * <p>The position is exact for a signal of any length; see {@link SincResampleComputation}.</p>
+	 *
+	 * @param signal    the signal, a flat collection
+	 * @param fromRate  the sample rate of the signal; positive
+	 * @param toRate    the sample rate of the result; positive
+	 * @param outLength the number of output samples; positive
+	 * @return the resampled signal, shaped {@code [outLength]}
+	 * @throws IllegalArgumentException if a rate or {@code outLength} is not positive
+	 */
+	default CollectionProducer bandLimitedResample(Producer<PackedCollection> signal,
+												   int fromRate, int toRate, int outLength) {
+		if (outLength <= 0) {
+			throw new IllegalArgumentException("Resampled length must be positive, not " + outLength);
+		}
+
+		int taps = resamplingTaps(fromRate, toRate);
+		int divisor = BigInteger.valueOf(fromRate).gcd(BigInteger.valueOf(toRate)).intValue();
+		double cutoff = fromRate == toRate ? 1.0 : ANTI_ALIASING_CUTOFF * Math.min(1.0, (double) toRate / fromRate);
+		return new SincResampleComputation(shape(outLength).traverseEach(),
+				fromRate / divisor, toRate / divisor, cutoff, taps, signal).reshape(shape(outLength));
+	}
+
+	/**
+	 * Returns the number of input samples each output sample of {@link #bandLimitedResample} is formed
+	 * from: {@link #RESAMPLING_ZERO_CROSSINGS} either side, widened by the step, rounded up, when the
+	 * rate is reduced.
+	 *
+	 * @param fromRate the sample rate of the signal; positive
+	 * @param toRate   the sample rate of the result; positive
+	 * @return the number of taps, even
+	 * @throws IllegalArgumentException if a rate is not positive
+	 */
+	static int resamplingTaps(int fromRate, int toRate) {
+		if (fromRate <= 0 || toRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive, not " + fromRate + " and " + toRate);
+		}
+
+		return Math.multiplyExact(2 * RESAMPLING_ZERO_CROSSINGS, (int) Math.max(1, Math.ceil((double) fromRate / toRate)));
 	}
 
 	/**

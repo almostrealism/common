@@ -20,6 +20,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.TemporalFeatures;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -142,6 +143,79 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 			assertTrue("Unwrapped phase should be monotonically increasing",
 					unwrapped.toDouble(i) > unwrapped.toDouble(i - 1) - Math.PI);
 		}
+	}
+
+	/**
+	 * Tests that {@code wrapPhase} maps each angle to the principal interval by removing whole
+	 * turns: angles already inside it are unchanged, and angles beyond it on either side, by one
+	 * or by several turns, come back to the equivalent angle nearest zero.
+	 */
+	@Test(timeout = 30000)
+	public void testWrapPhase() {
+		double twoPi = 2.0 * Math.PI;
+		PackedCollection angles = pack(0.0, 1.0, -1.0, 3.0, -3.0, 3.3, -3.3, 7.0, -20.0, 50.0);
+		double[] expected = {0.0, 1.0, -1.0, 3.0, -3.0, 3.3 - twoPi, -3.3 + twoPi,
+				7.0 - twoPi, -20.0 + 3 * twoPi, 50.0 - 8 * twoPi};
+
+		PackedCollection wrapped = wrapPhase(cp(angles), twoPi).evaluate();
+
+		assertEquals(expected.length, angles.getShape().getTotalSize());
+		assertEquals(expected.length, wrapped.getShape().getTotalSize());
+		for (int i = 0; i < expected.length; i++) {
+			double value = wrapped.toDouble(i);
+			assertEquals("Wrapped angle of " + angles.toDouble(i), expected[i], value, 1e-4);
+			assertTrue("Wrapped angle " + value + " should lie in [-pi, pi]",
+					value >= -Math.PI - 1e-6 && value <= Math.PI + 1e-6);
+		}
+	}
+
+	/**
+	 * Tests that {@code polar} pairs each complex value's magnitude with its phase and keeps the
+	 * shape, including a zero value, whose magnitude and phase are both zero.
+	 */
+	@Test(timeout = 30000)
+	public void testPolar() {
+		PackedCollection complex = pack(3.0, 4.0, 0.0, -2.0, -1.0, 0.0, 0.0, 0.0).reshape(shape(2, 2, 2));
+		double[] expected = {5.0, Math.atan2(4.0, 3.0), 2.0, -Math.PI / 2.0, 1.0, Math.PI, 0.0, 0.0};
+
+		PackedCollection result = polar(cp(complex)).evaluate();
+
+		assertTrue("Shape " + result.getShape(), result.getShape().equalsIgnoreAxis(shape(2, 2, 2)));
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("Polar entry " + i, expected[i], result.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
+	 * Tests that {@code realPart} and {@code imaginaryPart} read the first and second value of
+	 * each [magnitude, phase] pair, dropping the last dimension (to {@code [1]} for a single pair),
+	 * and that both refuse data whose last dimension is not a pair.
+	 */
+	@Test(timeout = 30000)
+	public void testPolarComponents() {
+		PackedCollection polar = pack(5.0, 0.25, 2.0, -1.5, 1.0, 3.0, 0.0, 0.0).reshape(shape(2, 2, 2));
+
+		PackedCollection magnitude = realPart(cp(polar)).evaluate();
+		PackedCollection phase = imaginaryPart(cp(polar)).evaluate();
+		assertTrue("Shape " + magnitude.getShape(), magnitude.getShape().equalsIgnoreAxis(shape(2, 2)));
+		assertTrue("Shape " + phase.getShape(), phase.getShape().equalsIgnoreAxis(shape(2, 2)));
+
+		double[] magnitudes = {5.0, 2.0, 1.0, 0.0};
+		double[] phases = {0.25, -1.5, 3.0, 0.0};
+		for (int i = 0; i < magnitudes.length; i++) {
+			assertEquals("Magnitude " + i, magnitudes[i], magnitude.toDouble(i), TOLERANCE);
+			assertEquals("Phase " + i, phases[i], phase.toDouble(i), TOLERANCE);
+		}
+
+		PackedCollection single = pack(4.0, -0.5);
+		PackedCollection singlePhase = imaginaryPart(cp(single)).evaluate();
+		assertEquals(1, singlePhase.getShape().getTotalSize());
+		assertEquals(-0.5, singlePhase.toDouble(0), TOLERANCE);
+		assertEquals(4.0, realPart(cp(single)).evaluate().toDouble(0), TOLERANCE);
+
+		PackedCollection triples = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		Assert.assertThrows(IllegalArgumentException.class, () -> realPart(cp(triples)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> imaginaryPart(cp(triples)));
 	}
 
 	/**

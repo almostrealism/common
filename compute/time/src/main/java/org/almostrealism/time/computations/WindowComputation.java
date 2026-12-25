@@ -188,7 +188,13 @@ public class WindowComputation extends CollectionProducerComputationBase {
 		/**
 		 * Flat-top window for amplitude-accurate spectral analysis.
 		 */
-		FLATTOP
+		FLATTOP,
+
+		/**
+		 * Rectangular window: w[n] = 1. Describes frames that carry no window at all, such as
+		 * spectra synthesised directly rather than analysed from a signal.
+		 */
+		RECTANGULAR
 	}
 
 	/** The window function applied to the output samples. */
@@ -231,44 +237,53 @@ public class WindowComputation extends CollectionProducerComputationBase {
 		Scope<PackedCollection> scope = super.getScope(context);
 
 		Expression<?> n = kernel(context);
+		scope.getStatements().add(
+				getCollectionArgumentVariable(0).getValueAt(n).assign(valueAt(n))
+		);
+
+		return scope;
+	}
+
+	/**
+	 * Returns the value of this window at a position, which need not be a whole number: the window
+	 * functions are continuous, so an interpolating filter whose taps lie at fractional distances
+	 * from its centre reads the same window its coefficients would be generated from.
+	 *
+	 * @param n the position, in {@code [0, windowSize - 1]}
+	 * @return the window value at {@code n}
+	 */
+	public Expression<?> valueAt(Expression<?> n) {
 		// Use explicit double to ensure floating-point division
 		Expression<?> nMinus1 = e((double) (windowSize - 1));
 
 		// 2 * PI * n / (N-1)
 		Expression<?> angle = e(2.0).multiply(pi()).multiply(n).divide(nMinus1);
 
-		Expression<?> windowValue;
-
 		switch (windowType) {
 			case HANN:
 				// w[n] = 0.5 * (1 - cos(2*PI * n / (N-1)))
-				windowValue = e(0.5).multiply(e(1.0).subtract(angle.cos()));
-				break;
+				return e(0.5).multiply(e(1.0).subtract(angle.cos()));
 
 			case HANN_PERIODIC:
 				// w[n] = 0.5 * (1 - cos(2*PI * n / N))
 				Expression<?> periodicAngle = e(2.0).multiply(pi()).multiply(n).divide(e((double) windowSize));
-				windowValue = e(0.5).multiply(e(1.0).subtract(periodicAngle.cos()));
-				break;
+				return e(0.5).multiply(e(1.0).subtract(periodicAngle.cos()));
 
 			case HAMMING:
 				// w[n] = 0.54 - 0.46 * cos(2*PI * n / (N-1))
-				windowValue = e(0.54).subtract(e(0.46).multiply(angle.cos()));
-				break;
+				return e(0.54).subtract(e(0.46).multiply(angle.cos()));
 
 			case BLACKMAN:
 				// w[n] = 0.42 - 0.5 * cos(2*PI*n/(N-1)) + 0.08 * cos(4*PI*n/(N-1))
 				Expression<?> angle2 = e(4.0).multiply(pi()).multiply(n).divide(nMinus1);
-				windowValue = e(0.42)
+				return e(0.42)
 						.subtract(e(0.5).multiply(angle.cos()))
 						.add(e(0.08).multiply(angle2.cos()));
-				break;
 
 			case BARTLETT:
 				// w[n] = 1 - |2n/(N-1) - 1|
 				Expression<Double> normalized = (Expression<Double>) e(2.0).multiply(n).divide(nMinus1).subtract(e(1.0));
-				windowValue = e(1.0).subtract(Absolute.of(normalized));
-				break;
+				return e(1.0).subtract(Absolute.of(normalized));
 
 			case FLATTOP:
 				// Flat-top window with 5 terms for accurate amplitude measurement
@@ -284,23 +299,18 @@ public class WindowComputation extends CollectionProducerComputationBase {
 				Expression<?> angle6 = e(6.0).multiply(pi()).multiply(n).divide(nMinus1);
 				Expression<?> angle8 = e(8.0).multiply(pi()).multiply(n).divide(nMinus1);
 
-				windowValue = e(a0)
+				return e(a0)
 						.subtract(e(a1).multiply(angle.cos()))
 						.add(e(a2).multiply(angle4.cos()))
 						.subtract(e(a3).multiply(angle6.cos()))
 						.add(e(a4).multiply(angle8.cos()));
-				break;
+
+			case RECTANGULAR:
+				return e(1.0);
 
 			default:
 				throw new IllegalArgumentException("Unknown window type: " + windowType);
 		}
-
-		// Assign the computed window value to the output
-		scope.getStatements().add(
-				getCollectionArgumentVariable(0).getValueAt(n).assign(windowValue)
-		);
-
-		return scope;
 	}
 
 	@Override
