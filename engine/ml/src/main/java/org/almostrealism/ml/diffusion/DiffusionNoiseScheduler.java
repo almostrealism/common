@@ -236,12 +236,8 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		// Posterior mean coefficient for xt
 		double coef2 = Math.sqrt(alpha) * (1.0 - alphaBarPrev) / (1.0 - alphaBar);
 
-		// GPU-accelerated computation:
-		// x0_pred = (xt - sqrt(1-alpha_bar) * noise) / sqrt(alpha_bar)
-		CollectionProducer x0Pred = cp(xt).subtract(cp(predictedNoise).multiply(sqrtOneMinusAlphaBar))
-				.divide(sqrtAlphaBar);
-
-		// Clip x0 prediction to [-10, 10]
+		CollectionProducer x0Pred = PredictionType.EPSILON.cleanSample(xt, predictedNoise,
+				c(sqrtAlphaBar), c(sqrtOneMinusAlphaBar));
 		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
 
 		// mean = coef1 * x0_pred + coef2 * xt
@@ -272,45 +268,60 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * {@code sqrt(alphaBar[tPrev]) * clip(x0) + sqrt(1 - alphaBar[tPrev] - sigma^2) * eps + sigma * noise},
 	 * where {@code clip} bounds the clean-sample estimate to [-10, 10], {@code alphaBar[tPrev]} is one
 	 * for a negative {@code tPrev} (the final step), and
-	 * {@code sigma = eta * sqrt((1 - alphaBar[tPrev]) / (1 - alphaBar[t])) * sqrt(1 - alphaBar[t] / alphaBar[tPrev])}.</p>
+	 * {@code sigma = eta * sqrt((1 - alphaBar[tPrev]) / (1 - alphaBar[t])) * sqrt(1 - alphaBar[t] / alphaBar[tPrev])},
+	 * which is zero at the final step, so no noise is added there.</p>
+	 *
+	 * <p>The timesteps are producers, of one value for the whole sample or of one value per
+	 * element of it, and the schedule values are looked up from them on the device, so a step
+	 * in which every element has its own timestep is the same computation as one in which all
+	 * share a timestep.</p>
 	 *
 	 * @param xt Current noisy sample
 	 * @param modelOutput The model's prediction, interpreted according to {@code prediction}
-	 * @param t Current timestep
-	 * @param tPrev Previous timestep (can skip steps), or a negative value for the final step
+	 * @param t Current timestep index
+	 * @param tPrev Previous timestep index (can skip steps), or a negative value for the final
+	 *              step; in the shape of {@code t}
 	 * @param eta DDIM stochasticity parameter (0 = deterministic, 1 = DDPM)
 	 * @param noise Pre-sampled noise for stochastic step (may be null for deterministic)
 	 * @param prediction What the model output represents
 	 * @return Producer for the denoised sample
 	 */
 	public CollectionProducer stepDDIM(PackedCollection xt, PackedCollection modelOutput,
-									   int t, int tPrev, double eta, PackedCollection noise,
-									   PredictionType prediction) {
-		double alphaBar = alphasCumprod.toDouble(t);
-		double alphaBarPrev = tPrev >= 0 ? alphasCumprod.toDouble(tPrev) : 1.0;
+									   CollectionProducer t, CollectionProducer tPrev, double eta,
+									   PackedCollection noise, PredictionType prediction) {
+		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
+		CollectionProducer alphaBarPrev = greaterThan(tPrev, c(-0.5), scheduleAt(alphasCumprod, tPrev), c(1.0));
 
-		double sqrtAlphaBar = sqrtAlphasCumprod.toDouble(t);
-		double sqrtOneMinusAlphaBar = sqrtOneMinusAlphasCumprod.toDouble(t);
-
-		// Compute sigma for optional stochasticity
-		double sigma = eta * Math.sqrt((1.0 - alphaBarPrev) / (1.0 - alphaBar))
-				* Math.sqrt(1.0 - alphaBar / alphaBarPrev);
-
-		double sqrtAlphaBarPrev = Math.sqrt(alphaBarPrev);
-		double directionCoef = Math.sqrt(1.0 - alphaBarPrev - sigma * sigma);
-
-		CollectionProducer x0Pred = prediction.cleanSample(xt, modelOutput, sqrtAlphaBar, sqrtOneMinusAlphaBar);
-		CollectionProducer epsPred = prediction.noise(xt, modelOutput, sqrtAlphaBar, sqrtOneMinusAlphaBar);
+		CollectionProducer signal = scheduleAt(sqrtAlphasCumprod, t);
+		CollectionProducer noiseLevel = scheduleAt(sqrtOneMinusAlphasCumprod, t);
+		CollectionProducer x0Pred = prediction.cleanSample(xt, modelOutput, signal, noiseLevel);
+		CollectionProducer epsPred = prediction.noise(xt, modelOutput, signal, noiseLevel);
 
 		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
-		CollectionProducer result = x0Clamped.multiply(sqrtAlphaBarPrev).add(epsPred.multiply(directionCoef));
+		CollectionProducer direction = c(1.0).subtract(alphaBarPrev);
+		CollectionProducer sigma = eta <= 0 ? null : sqrt(direction.divide(c(1.0).subtract(alphaBar)))
+				.multiply(sqrt(c(1.0).subtract(alphaBar.divide(alphaBarPrev)))).multiply(c(eta));
+		CollectionProducer directionCoef = sigma == null ? sqrt(direction)
+				: sqrt(direction.subtract(sigma.multiply(sigma)));
 
-		// Add noise if eta > 0
-		if (eta > 0 && tPrev >= 0 && noise != null) {
-			result = result.add(cp(noise).multiply(sigma));
-		}
+		CollectionProducer result = x0Clamped.multiply(sqrt(alphaBarPrev)).add(epsPred.multiply(directionCoef));
+		return sigma == null || noise == null ? result : result.add(cp(noise).multiply(sigma));
+	}
 
-		return result;
+	/**
+	 * The values of a schedule at the given timestep indices, looked up on the device. A
+	 * negative index (the final-step marker) reads the first timestep; callers that give it a
+	 * meaning of its own select their value for it.
+	 *
+	 * @param schedule one value per training timestep
+	 * @param t the timestep indices
+	 * @return a producer of the schedule values, in the shape of {@code t}
+	 */
+	private CollectionProducer scheduleAt(PackedCollection schedule, CollectionProducer t) {
+		TraversalPolicy indices = shape(t);
+		int count = indices.getTotalSize();
+		CollectionProducer row = max(t, c(0.0)).reshape(shape(count));
+		return rows(shape(count, 1), cp(schedule).reshape(shape(numSteps, 1)), row).reshape(indices);
 	}
 
 	/**

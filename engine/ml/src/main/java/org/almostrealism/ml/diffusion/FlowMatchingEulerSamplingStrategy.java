@@ -83,13 +83,7 @@ public class FlowMatchingEulerSamplingStrategy implements SamplingStrategy, Code
 		return timesteps;
 	}
 
-	/** The step of a single time for the whole latent: the per-element step at that time. */
-	@Override
-	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-								   double t, double tPrev, PackedCollection noise) {
-		return step(x, modelOutput, c(t), c(tPrev), noise);
-	}
-
+	/** The Euler step {@code x + v * (tPrev - t)}; the noise is not used. */
 	@Override
 	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
 								   CollectionProducer t, CollectionProducer tPrev, PackedCollection noise) {

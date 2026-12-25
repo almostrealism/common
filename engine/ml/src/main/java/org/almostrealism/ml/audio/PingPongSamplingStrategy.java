@@ -114,19 +114,10 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 	}
 
 	/**
-	 * The step of a single time for the whole latent: the per-element step at that time, with no
-	 * noise injected at the final step (where {@code tPrev} is zero).
-	 */
-	@Override
-	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-									  double t, double tPrev, PackedCollection noise) {
-		return step(x, modelOutput, c(t), c(tPrev), tPrev > 0 ? noise : null);
-	}
-
-	/**
-	 * The ping-pong step with a time per element: {@code denoised = x - t * modelOutput}, then
+	 * The ping-pong step: {@code denoised = x - t * modelOutput}, then
 	 * {@code (1 - tPrev) * denoised + tPrev * noise}, which for an element whose next time is zero
-	 * is the denoised value alone.
+	 * is the denoised value alone. Without noise (as {@link org.almostrealism.ml.diffusion.DiffusionSampler} passes at the final
+	 * step of a run with one time for the whole latent) the step is the denoised value.
 	 */
 	@Override
 	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,

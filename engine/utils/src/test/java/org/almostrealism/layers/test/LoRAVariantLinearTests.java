@@ -135,11 +135,10 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 
 		for (LowRankAdapter.Type variant : VARIANTS) {
 			LoRAVariantLinear layer = new LoRAVariantLinear(inputShape, base, bias, variant, RANK, ALPHA);
-			train(layer);
-
 			Model model = new Model(inputShape);
 			model.add(layer);
 			CompiledModel compiled = model.compile();
+			train(layer);
 			double[] actual = compiled.forward(input).toArray(0, ROWS * OUT);
 
 			double[][] v = referenceAdaptedWeight(layer);
@@ -175,12 +174,11 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 
 		for (LowRankAdapter.Type variant : VARIANTS) {
 			LoRAVariantLinear layer = new LoRAVariantLinear(inputShape, base, bias, variant, RANK, ALPHA);
-			train(layer);
-
 			List<PackedCollection> captured = new ArrayList<>();
 			Model model = new Model(inputShape, capture(captured));
 			model.add(layer);
 			CompiledModel compiled = model.compile(true, true);
+			train(layer);
 			compiled.forward(input);
 			compiled.backward(upstream);
 
@@ -230,6 +228,63 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 
 			adapter.destroy();
 			Assert.assertArrayEquals(variant + " base after release", baseBefore, base.toArray(0, OUT * IN), 0.0);
+		}
+	}
+
+	/**
+	 * A factory without a configuration never adapts: every projection, including one a
+	 * configuration would have targeted, comes from the dense fallback and nothing is registered.
+	 * A factory without a list still adapts the targeted projections.
+	 */
+	@Test(timeout = 120000)
+	public void factoryWithoutConfigurationNeverAdapts() {
+		TraversalPolicy inputShape = shape(ROWS, IN);
+		PackedCollection base = gaussian(shape(OUT, IN), 0.5);
+
+		List<LoRAVariantLinear> layers = new ArrayList<>();
+		ProjectionFactory factory = ProjectionFactory.loraVariant(null, LowRankAdapter.Type.BORA, layers);
+		for (AdapterConfig.TargetLayer target : AdapterConfig.TargetLayer.values()) {
+			CellularLayer layer = factory.create(inputShape, base, target);
+			Assert.assertFalse(target + " adapted without a configuration", layer instanceof LoRAVariantLinear);
+		}
+		Assert.assertTrue(layers.isEmpty());
+
+		AdapterConfig config = new AdapterConfig().rank(RANK).alpha(ALPHA)
+				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV);
+		CellularLayer targeted = ProjectionFactory.loraVariant(config, LowRankAdapter.Type.BORA, null)
+				.create(inputShape, base, AdapterConfig.TargetLayer.SELF_ATTENTION_QKV);
+		Assert.assertTrue(targeted instanceof LoRAVariantLinear);
+		((LoRAVariantLinear) targeted).destroy();
+	}
+
+	/**
+	 * The layer rejects plain LoRA (which {@code LoRALinear} trains), a base weight that is not a
+	 * matrix, a rank below one, fixed bases for a form without a core, and bases of the wrong shape.
+	 */
+	@Test(timeout = 120000)
+	public void invalidConfigurationsAreRejected() {
+		TraversalPolicy inputShape = shape(ROWS, IN);
+		PackedCollection base = gaussian(shape(OUT, IN), 0.5);
+		PackedCollection flat = gaussian(shape(OUT * IN), 0.5);
+		PackedCollection downBasis = gaussian(shape(RANK, IN), 0.5);
+		PackedCollection wrongDown = gaussian(shape(RANK + 1, IN), 0.5);
+
+		List<Runnable> invalid = List.of(
+				() -> new LoRAVariantLinear(inputShape, base, null, LowRankAdapter.Type.LORA, RANK, ALPHA),
+				() -> new LoRAVariantLinear(inputShape, flat, null, LowRankAdapter.Type.BORA, RANK, ALPHA),
+				() -> new LoRAVariantLinear(inputShape, base, null, LowRankAdapter.Type.BORA, 0, ALPHA),
+				() -> new LoRAVariantLinear(inputShape, base, null, LowRankAdapter.Type.DORA_ROWS, RANK, ALPHA,
+						downBasis, null),
+				() -> new LoRAVariantLinear(inputShape, base, null, LowRankAdapter.Type.LORA_XS, RANK, ALPHA,
+						wrongDown, null));
+
+		for (int i = 0; i < invalid.size(); i++) {
+			try {
+				invalid.get(i).run();
+				Assert.fail("configuration " + i + " must be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertNotNull(expected.getMessage());
+			}
 		}
 	}
 

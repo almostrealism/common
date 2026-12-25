@@ -39,13 +39,13 @@ public enum PredictionType implements CollectionFeatures {
 	EPSILON {
 		@Override
 		public CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
-											  double signal, double noise) {
+											  CollectionProducer signal, CollectionProducer noise) {
 			return cp(xt).subtract(cp(output).multiply(noise)).divide(signal);
 		}
 
 		@Override
 		public CollectionProducer noise(PackedCollection xt, PackedCollection output,
-										double signal, double noise) {
+										CollectionProducer signal, CollectionProducer noise) {
 			return cp(output);
 		}
 	},
@@ -54,13 +54,13 @@ public enum PredictionType implements CollectionFeatures {
 	SAMPLE {
 		@Override
 		public CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
-											  double signal, double noise) {
+											  CollectionProducer signal, CollectionProducer noise) {
 			return cp(output);
 		}
 
 		@Override
 		public CollectionProducer noise(PackedCollection xt, PackedCollection output,
-										double signal, double noise) {
+										CollectionProducer signal, CollectionProducer noise) {
 			return cp(xt).subtract(cp(output).multiply(signal)).divide(noise);
 		}
 	},
@@ -69,13 +69,13 @@ public enum PredictionType implements CollectionFeatures {
 	VELOCITY {
 		@Override
 		public CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
-											  double signal, double noise) {
+											  CollectionProducer signal, CollectionProducer noise) {
 			return cp(xt).multiply(signal).subtract(cp(output).multiply(noise));
 		}
 
 		@Override
 		public CollectionProducer noise(PackedCollection xt, PackedCollection output,
-										double signal, double noise) {
+										CollectionProducer signal, CollectionProducer noise) {
 			return cp(output).multiply(signal).add(cp(xt).multiply(noise));
 		}
 	};
@@ -85,22 +85,26 @@ public enum PredictionType implements CollectionFeatures {
 	 *
 	 * @param xt the noisy sample the output was predicted from
 	 * @param output the model output, interpreted as this type
-	 * @param signal {@code sqrt(alphaBar)} at the timestep of {@code xt}
-	 * @param noise {@code sqrt(1 - alphaBar)} at the timestep of {@code xt}
+	 * @param signal {@code sqrt(alphaBar)} at the timestep of {@code xt}: one value, or one per
+	 *               element of {@code xt}
+	 * @param noise {@code sqrt(1 - alphaBar)} at the timestep of {@code xt}, in the shape of
+	 *              {@code signal}
 	 * @return a producer of the clean-sample estimate
 	 */
 	public abstract CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
-												   double signal, double noise);
+												   CollectionProducer signal, CollectionProducer noise);
 
 	/**
 	 * The estimate of the noise {@code eps} that a model output of this type implies.
 	 *
 	 * @param xt the noisy sample the output was predicted from
 	 * @param output the model output, interpreted as this type
-	 * @param signal {@code sqrt(alphaBar)} at the timestep of {@code xt}
-	 * @param noise {@code sqrt(1 - alphaBar)} at the timestep of {@code xt}
+	 * @param signal {@code sqrt(alphaBar)} at the timestep of {@code xt}: one value, or one per
+	 *               element of {@code xt}
+	 * @param noise {@code sqrt(1 - alphaBar)} at the timestep of {@code xt}, in the shape of
+	 *              {@code signal}
 	 * @return a producer of the noise estimate
 	 */
 	public abstract CollectionProducer noise(PackedCollection xt, PackedCollection output,
-											 double signal, double noise);
+											 CollectionProducer signal, CollectionProducer noise);
 }

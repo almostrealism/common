@@ -183,6 +183,59 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A schedule of a single training timestep: the linear and scaled-linear schedules hold the
+	 * start beta alone, and the cosine schedule's only alpha is its (clipped) cumulative alpha.
+	 */
+	@Test(timeout = 120000)
+	public void singleStepSchedules() {
+		double betaStart = 0.00085;
+		double betaEnd = 0.012;
+
+		for (BetaSchedule schedule : new BetaSchedule[] { BetaSchedule.LINEAR, BetaSchedule.SCALED_LINEAR }) {
+			DiffusionNoiseScheduler scheduler =
+					new DiffusionNoiseScheduler(1, schedule, betaStart, betaEnd, new Random(1));
+			assertEquals(1.0 - betaStart, scheduler.getAlpha(0));
+			assertEquals(1.0 - betaStart, scheduler.getAlphaCumprod(0));
+		}
+
+		DiffusionNoiseScheduler cosine = new DiffusionNoiseScheduler(1, new Random(1));
+		assertEquals(0.0001, cosine.getAlphaCumprod(0));
+		assertEquals(0.0001, cosine.getAlpha(0));
+		Assert.assertArrayEquals(new int[] { 0 }, cosine.getDDIMTimesteps(1, TimestepSpacing.LINSPACE, 0));
+	}
+
+	/**
+	 * Beta endpoints outside {@code [0, 1)} are rejected, as is an inference step count larger than
+	 * the training step count for the leading and trailing spacings; the linspace spacing accepts
+	 * such a count and repeats timesteps.
+	 */
+	@Test(timeout = 120000)
+	public void scheduleBoundsAreRejected() {
+		double[][] endpoints = { { -0.1, 0.01 }, { 0.001, 1.0 }, { Double.NaN, 0.01 } };
+		for (double[] ends : endpoints) {
+			try {
+				BetaSchedule.LINEAR.alphas(10, ends[0], ends[1]);
+				Assert.fail("endpoints " + ends[0] + " to " + ends[1] + " must be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertNotNull(expected.getMessage());
+			}
+		}
+
+		for (TimestepSpacing spacing : new TimestepSpacing[] { TimestepSpacing.LEADING, TimestepSpacing.TRAILING }) {
+			for (int invalid : new int[] { 0, 11 }) {
+				try {
+					spacing.timesteps(10, invalid);
+					Assert.fail(spacing + " with " + invalid + " inference steps must be rejected");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertNotNull(expected.getMessage());
+				}
+			}
+		}
+
+		Assert.assertArrayEquals(new int[] { 1, 1, 0, 0 }, TimestepSpacing.LINSPACE.timesteps(2, 4));
+	}
+
+	/**
 	 * Tests one deterministic DDIM update for each prediction type against the update computed
 	 * here from the published formulas, with {@code a = sqrt(alphaBar[t])}, {@code b = sqrt(1 - alphaBar[t])}:
 	 * the clean-sample and noise estimates are {@code ((x - b * e) / a, e)} for epsilon,
@@ -213,7 +266,7 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 				double b = Math.sqrt(1.0 - alphaBar[t]);
 				double prevBar = tPrev >= 0 ? alphaBar[tPrev] : 1.0;
 
-				PackedCollection result = scheduler.stepDDIM(x, output, t, tPrev, 0.0, null, prediction).evaluate();
+				PackedCollection result = scheduler.stepDDIM(x, output, c(t), c(tPrev), 0.0, null, prediction).evaluate();
 
 				for (int i = 0; i < size; i++) {
 					double xi = x.toDouble(i);
@@ -240,5 +293,52 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 				result.destroy();
 			}
 		}
+	}
+
+	/**
+	 * Tests a stochastic DDIM update in which every element has its own timesteps against the
+	 * update computed here from the published formulas: half of the sample steps from 501 to 481
+	 * and half takes the final step from 21, with
+	 * {@code sigma = eta * sqrt((1 - alphaBar[tPrev]) / (1 - alphaBar[t])) * sqrt(1 - alphaBar[t] / alphaBar[tPrev])}
+	 * scaling the added noise and reducing the noise direction to {@code sqrt(1 - alphaBar[tPrev] - sigma^2)}.
+	 * At the final step {@code sigma} is zero, so no noise is added there.
+	 */
+	@Test(timeout = 120000)
+	public void ddimStepPerElementTimesteps() {
+		int steps = 1000;
+		double eta = 0.5;
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(
+				steps, BetaSchedule.SCALED_LINEAR, 0.00085, 0.012, new Random(1));
+		double[] alphaBar = referenceAlphaCumprod(
+				referenceBetas(BetaSchedule.SCALED_LINEAR, steps, 0.00085, 0.012));
+
+		int size = 8;
+		Random random = new Random(11);
+		PackedCollection x = new PackedCollection(shape(size)).randnFill(random);
+		PackedCollection output = new PackedCollection(shape(size)).randnFill(random);
+		PackedCollection noise = new PackedCollection(shape(size)).randnFill(random);
+		int[] t = { 501, 501, 501, 501, 21, 21, 21, 21 };
+		int[] tPrev = { 481, 481, 481, 481, -1, -1, -1, -1 };
+
+		PackedCollection result = scheduler.stepDDIM(x, output,
+				c(shape(size), 501, 501, 501, 501, 21, 21, 21, 21),
+				c(shape(size), 481, 481, 481, 481, -1, -1, -1, -1),
+				eta, noise, PredictionType.EPSILON).evaluate();
+
+		for (int i = 0; i < size; i++) {
+			double a = Math.sqrt(alphaBar[t[i]]);
+			double b = Math.sqrt(1.0 - alphaBar[t[i]]);
+			double prevBar = tPrev[i] >= 0 ? alphaBar[tPrev[i]] : 1.0;
+			double sigma = eta * Math.sqrt((1.0 - prevBar) / (1.0 - alphaBar[t[i]]))
+					* Math.sqrt(1.0 - alphaBar[t[i]] / prevBar);
+
+			double eps = output.toDouble(i);
+			double x0 = Math.max(-10.0, Math.min(10.0, (x.toDouble(i) - b * eps) / a));
+			double expected = Math.sqrt(prevBar) * x0 + Math.sqrt(1.0 - prevBar - sigma * sigma) * eps
+					+ sigma * noise.toDouble(i);
+			assertEquals("element " + i + " t=" + t[i] + " tPrev=" + tPrev[i], expected, result.toDouble(i));
+		}
+
+		result.destroy();
 	}
 }

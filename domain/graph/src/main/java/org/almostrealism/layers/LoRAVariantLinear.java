@@ -24,6 +24,7 @@ import io.almostrealism.uml.Named;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -44,7 +45,9 @@ import java.util.function.Supplier;
  * ({@code getAdapter().adapt(getBaseWeights())}). The output is {@code V @ x + bias}, with the
  * base bias, which is not adapted.</p>
  *
- * <p>At initialization the layer computes what the base layer computes: the delta is exactly zero
+ * <p>The factors are initialized by the layer's {@link #setup() setup} operation, which runs when
+ * the model holding the layer is compiled or reset, as for {@link LayerFeatures#dense dense} layers.
+ * Once set up, the layer computes what the base layer computes: the delta is exactly zero
  * (the up projection, or the LoRA-XS core, starts at zero), and each magnitude starts at
  * {@link LowRankAdapter#rowNorms the norm} the forward pass divides it by, computed by the same
  * graph, so every rescaling factor is one. The forms without a column magnitude reproduce the
@@ -90,6 +93,9 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 	/** The layer that backs the forward and backward cells. */
 	private final CellularLayer delegate;
 
+	/** The fixed LoRA-XS bases this layer created, and so releases; empty for the other forms. */
+	private final List<PackedCollection> ownedBases;
+
 	/**
 	 * Creates an adapted linear layer with freshly initialized factors and, for the LoRA-XS forms,
 	 * random fixed bases.
@@ -111,9 +117,10 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 	 *
 	 * <p>For the LoRA-XS forms the fixed bases may be supplied; LoRA-XS takes them from the truncated
 	 * singular value decomposition of the base weight ({@code U} the leading left singular vectors,
-	 * {@code V^T} the leading right ones). Supplied bases remain the caller's: the layer copies them
-	 * into bases of its own, and never trains or releases the caller's. When they are not supplied,
-	 * random Gaussian bases are created. Either way the layer owns its bases.</p>
+	 * {@code V^T} the leading right ones). Supplied bases are shared with the caller by reference, as
+	 * the base weight is: the layer never trains, modifies or releases them, so they must remain
+	 * valid while the layer is used. A basis that is not supplied is created by the layer, filled
+	 * with random Gaussian values by its setup, and released by {@link #destroy()}.</p>
 	 *
 	 * @param inputShape shape of the input (the last dimension is the input size)
 	 * @param baseWeights the frozen base weight, {@code [out, in]}
@@ -158,61 +165,52 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 		this.baseWeights = baseWeights;
 		this.baseBias = baseBias;
 
-		PackedCollection down = initialized(shape(rank, in), downBasis != null ? cp(downBasis)
-				: gaussian(shape(rank, in), 1.0 / Math.sqrt(in)));
-		PackedCollection up = !type.hasCore() ? new PackedCollection(shape(out, rank))
-				: initialized(shape(out, rank), upBasis != null ? cp(upBasis)
-						: gaussian(shape(out, rank), 1.0 / Math.sqrt(rank)));
+		OperationList setup = new OperationList(name + " init");
+		this.ownedBases = new ArrayList<>();
+
+		PackedCollection down = downBasis;
+		if (down == null) {
+			down = new PackedCollection(shape(rank, in));
+			setup.add(randnInit(down, 1.0 / Math.sqrt(in)));
+			if (type.hasCore()) ownedBases.add(down);
+		}
+
+		PackedCollection up = upBasis;
+		if (up == null) {
+			up = new PackedCollection(shape(out, rank));
+			setup.add(type.hasCore() ? randnInit(up, 1.0 / Math.sqrt(rank)) : a(p(up.each()), c(0.0)));
+			if (type.hasCore()) ownedBases.add(up);
+		}
+
 		PackedCollection core = type.hasCore() ? new PackedCollection(shape(rank, rank)) : null;
+		if (core != null) setup.add(a(p(core.each()), c(0.0)));
+
 		PackedCollection rowMagnitude = type.hasRowMagnitude() ? new PackedCollection(shape(out)) : null;
 		PackedCollection columnMagnitude = type.hasColumnMagnitude() ? new PackedCollection(shape(in)) : null;
 		this.adapter = new LowRankAdapter(down, up, core, rowMagnitude, columnMagnitude, alpha);
-		initializeMagnitudes();
+
+		if (rowMagnitude != null) {
+			setup.add(a(p(rowMagnitude.each()), adapter.rowNorms(cp(baseWeights)).traverseEach()));
+		}
+
+		if (columnMagnitude != null) {
+			setup.add(a(p(columnMagnitude.each()), adapter.columnNorms(cp(baseWeights)).traverseEach()));
+		}
 
 		Factor<PackedCollection> operator = denseOperator(inputShape, baseWeights.getShape(),
 				adapter.adapted(cp(baseWeights)), baseBias);
 		this.delegate = layer(name, inputShape.traverseEach(), outputShape.traverseEach(),
-				operator, getWeights());
+				operator, getWeights(), setup);
 	}
 
 	/**
-	 * Fills each magnitude with the norm the forward pass divides it by, so that the initial layer
-	 * reproduces the base layer. The row magnitude is set first, because the column norms are taken
-	 * after the rows are rescaled.
-	 */
-	private void initializeMagnitudes() {
-		if (adapter.getRowMagnitude() != null) {
-			adapter.rowNorms(cp(baseWeights)).into(adapter.getRowMagnitude()).evaluate();
-		}
-
-		if (adapter.getColumnMagnitude() != null) {
-			adapter.columnNorms(cp(baseWeights)).into(adapter.getColumnMagnitude()).evaluate();
-		}
-	}
-
-	/**
-	 * Gaussian values with the given standard deviation, drawn from this class's random source.
+	 * Returns this class's seeded random source, from which {@link #randnInit} draws the initial
+	 * down projection and the default LoRA-XS bases.
 	 *
-	 * @param shape the shape of the values
-	 * @param std the standard deviation
-	 * @return a producer of the values
+	 * @return the random source
 	 */
-	private CollectionProducer gaussian(TraversalPolicy shape, double std) {
-		return randn(shape, random).multiply(c(std));
-	}
-
-	/**
-	 * Creates a collection, owned by this layer, holding the given values.
-	 *
-	 * @param shape the shape of the collection
-	 * @param values a producer of the initial values
-	 * @return the new collection
-	 */
-	private PackedCollection initialized(TraversalPolicy shape, CollectionProducer values) {
-		PackedCollection collection = new PackedCollection(shape);
-		values.into(collection).evaluate();
-		return collection;
-	}
+	@Override
+	public Random getInitializationRandom() { return random; }
 
 	@Override
 	public String getName() { return name; }
@@ -295,15 +293,12 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 
 	/**
 	 * Releases what this layer owns: its trained factors (held by the delegate as its weights) and,
-	 * for the LoRA-XS forms, its fixed bases, which are not among the weights. The base weight and
-	 * bias, and any bases the caller supplied, are the caller's and are left untouched.
+	 * for the LoRA-XS forms, the fixed bases it created, which are not among the weights. The base
+	 * weight and bias, and any bases the caller supplied, are the caller's and are left untouched.
 	 */
 	@Override
 	public void destroy() {
 		delegate.destroy();
-		if (adapter.getCore() != null) {
-			adapter.getDown().destroy();
-			adapter.getUp().destroy();
-		}
+		ownedBases.forEach(PackedCollection::destroy);
 	}
 }

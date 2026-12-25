@@ -17,6 +17,7 @@
 package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -396,6 +397,7 @@ public class DiffusionSampler implements CodeFeatures {
 			completed = true;
 		} finally {
 			tTensor.destroy();
+			times.destroy();
 			if (currentNoise != null) currentNoise.destroy();
 			if (currentModelOutput != null) currentModelOutput.destroy();
 			if (!completed) x.destroy();
@@ -442,9 +444,11 @@ public class DiffusionSampler implements CodeFeatures {
 	/**
 	 * The times a sampling run steps through, and how each step is made from them. A run of
 	 * {@link #steps()} steps has {@code steps() + 1} step boundaries; step {@code s} goes from
-	 * boundary {@code s} to boundary {@code s + 1}.
+	 * boundary {@code s} to boundary {@code s + 1}. Each step begins with
+	 * {@link #writeTime(PackedCollection, int)}, which makes it the current step, and the times
+	 * are {@linkplain #destroy() released} when the run ends.
 	 */
-	private abstract static class StepTimes {
+	private abstract static class StepTimes implements Destroyable {
 		/**
 		 * The number of steps in the run.
 		 *
@@ -461,7 +465,8 @@ public class DiffusionSampler implements CodeFeatures {
 		abstract TraversalPolicy timeShape(int batch);
 
 		/**
-		 * Writes the times of step boundary {@code step} into the model's time tensor.
+		 * Writes the times of step boundary {@code step} into the model's time tensor, and makes
+		 * {@code step} the current step.
 		 *
 		 * @param tTensor the time tensor, of {@link #timeShape(int)}
 		 * @param step the step boundary
@@ -486,7 +491,7 @@ public class DiffusionSampler implements CodeFeatures {
 		abstract boolean needsNoise(int step);
 
 		/**
-		 * Makes step {@code step} with the sampler's strategy.
+		 * Makes step {@code step}, which is the current step, with the sampler's strategy.
 		 *
 		 * @param x the current latent
 		 * @param modelOutput the model's prediction for the step
@@ -528,20 +533,27 @@ public class DiffusionSampler implements CodeFeatures {
 		@Override
 		CollectionProducer step(PackedCollection x, PackedCollection modelOutput, int step,
 								PackedCollection noise) {
-			return strategy.step(x, modelOutput, timesteps[step], timesteps[step + 1], noise);
+			return strategy.step(x, modelOutput, c(timesteps[step]), c(timesteps[step + 1]), noise);
 		}
 	}
 
 	/**
 	 * A time for each chunk of the latent's sequence axis at each step, held on the device as a
 	 * {@code (steps + 1, chunks)} collection; the times of {@link #sampleChunked}.
+	 *
+	 * <p>The row of a step boundary is selected by a position held in a collection that every step
+	 * reads, rather than by a view at an offset that differs from step to step, so the operations
+	 * that read the times are the same on every step and their compiled kernels are reused.</p>
 	 */
 	private class ChunkTimes extends StepTimes {
-		/** The time of every chunk at every step boundary. */
+		/** The time of every chunk at every step boundary, as one flat sequence of rows. */
 		private final PackedCollection times;
 
 		/** The number of chunks. */
 		private final int chunks;
+
+		/** The position in {@link #times} of the row of the current step boundary. */
+		private final PackedCollection position;
 
 		/**
 		 * Creates the times of a chunk-wise run.
@@ -549,19 +561,21 @@ public class DiffusionSampler implements CodeFeatures {
 		 * @param times the time of every chunk at every step boundary, {@code (steps + 1, chunks)}
 		 */
 		ChunkTimes(PackedCollection times) {
-			this.times = times;
 			this.chunks = times.getShape().length(1);
+			this.times = times.reshape(shape(times.getShape().getTotalSize()));
+			this.position = new PackedCollection(1);
 		}
 
 		@Override
-		int steps() { return times.getShape().length(0) - 1; }
+		int steps() { return times.getShape().getTotalSize() / chunks - 1; }
 
 		@Override
 		TraversalPolicy timeShape(int batch) { return new TraversalPolicy(batch, chunks); }
 
 		@Override
 		void writeTime(PackedCollection tTensor, int step) {
-			repeat(tTensor.getShape().length(0), boundary(step)).reshape(tTensor.getShape())
+			position.fill(step * chunks);
+			repeat(tTensor.getShape().length(0), boundary(cp(position))).reshape(tTensor.getShape())
 					.into(tTensor).evaluate();
 		}
 
@@ -576,30 +590,40 @@ public class DiffusionSampler implements CodeFeatures {
 		@Override
 		CollectionProducer step(PackedCollection x, PackedCollection modelOutput, int step,
 								PackedCollection noise) {
-			return strategy.step(x, modelOutput, elementTimes(step), elementTimes(step + 1), noise);
+			return strategy.step(x, modelOutput, elementTimes(cp(position)),
+					elementTimes(cp(position).add(c(chunks))), noise);
 		}
 
 		/**
-		 * The time of each chunk at a step boundary.
+		 * Releases the position of the current step boundary; the times are the caller's.
+		 */
+		@Override
+		public void destroy() {
+			position.destroy();
+		}
+
+		/**
+		 * The time of each chunk at the step boundary whose row starts at a position.
 		 *
-		 * @param step the step boundary
+		 * @param row the position in {@link #times} of the first time of the row
 		 * @return a producer of the {@code (chunks)} times
 		 */
-		private CollectionProducer boundary(int step) {
-			return cp(times.range(shape(chunks), step * chunks));
+		private CollectionProducer boundary(CollectionProducer row) {
+			return subset(shape(chunks), cp(times), row);
 		}
 
 		/**
-		 * The time of each element of the latent at a step boundary: every element of chunk
-		 * {@code c} of the sequence axis (the final axis) takes the time of that chunk.
+		 * The time of each element of the latent at the step boundary whose row starts at a
+		 * position: every element of chunk {@code c} of the sequence axis (the final axis) takes
+		 * the time of that chunk.
 		 *
-		 * @param step the step boundary
+		 * @param row the position in {@link #times} of the first time of the row
 		 * @return a producer of the latent's shape
 		 */
-		private CollectionProducer elementTimes(int step) {
+		private CollectionProducer elementTimes(CollectionProducer row) {
 			int sequence = latentSequenceLength();
 			CollectionProducer perChunk = repeat(sequence / chunks,
-					traverse(1, boundary(step).reshape(shape(chunks, 1))));
+					traverse(1, boundary(row).reshape(shape(chunks, 1))));
 			return repeat(latentSize / sequence, perChunk.reshape(shape(sequence))).reshape(latentShape);
 		}
 	}

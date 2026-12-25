@@ -73,46 +73,26 @@ public interface SamplingStrategy {
 	}
 
 	/**
-	 * Performs one sampling step.
+	 * Performs one sampling step, from the times {@code t} to the times {@code tPrev}.
+	 *
+	 * <p>The times are producers and stay on the device. They hold either one value, the time of
+	 * the whole latent, or one value per element of the latent, as in chunk-wise autoregressive
+	 * diffusion where each chunk of a sequence is at its own noise level (see
+	 * {@link DiffusionSampler#sampleChunked}). Both are the same computation: the update is an
+	 * element-wise function of the time.</p>
 	 *
 	 * <p>Returns a {@link CollectionProducer} for GPU-accelerated computation.
 	 * The caller should call {@code .evaluate()} when materialization is needed.</p>
 	 *
 	 * @param x Current noisy sample
 	 * @param modelOutput Model's prediction (noise or velocity depending on parameterization)
-	 * @param t Current timestep value
-	 * @param tPrev Next timestep value (lower noise level)
-	 * @param noise Pre-sampled noise for stochastic sampling (may be null for deterministic)
-	 * @return Producer for the updated sample at timestep tPrev
-	 */
-	CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-							   double t, double tPrev, PackedCollection noise);
-
-	/**
-	 * Performs one sampling step in which every element of the latent has its own time, as in
-	 * chunk-wise autoregressive diffusion where each chunk of a sequence is at its own noise level
-	 * (see {@link DiffusionSampler#sampleChunked}).
-	 *
-	 * <p>The times are producers of the latent's shape and stay on the device. With every element
-	 * at the same time this is the step of {@link #step(PackedCollection, PackedCollection, double,
-	 * double, PackedCollection)}. A strategy whose update is not an element-wise function of the
-	 * time (one that looks the time up in a discrete schedule, for example) cannot make this step
-	 * and keeps the default, which rejects it.</p>
-	 *
-	 * @param x Current noisy sample
-	 * @param modelOutput Model's prediction
-	 * @param t The current time of each element of {@code x}
-	 * @param tPrev The next time of each element of {@code x}
+	 * @param t The current time, one value or one per element of {@code x}
+	 * @param tPrev The next time (lower noise level), in the shape of {@code t}
 	 * @param noise Pre-sampled noise for stochastic sampling (may be null for deterministic)
 	 * @return Producer for the updated sample
-	 * @throws UnsupportedOperationException if the strategy has no per-element step
 	 */
-	default CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-									CollectionProducer t, CollectionProducer tPrev,
-									PackedCollection noise) {
-		throw new UnsupportedOperationException(getClass().getSimpleName()
-				+ " cannot step with a time per element");
-	}
+	CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
+							CollectionProducer t, CollectionProducer tPrev, PackedCollection noise);
 
 	/**
 	 * Whether {@link #step} consumes the noise it is given. The sampler samples noise for a step

@@ -119,8 +119,48 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * DDIM, whose update looks its schedule up at the training timestep each time stands for, makes
+	 * the same step for a time per element as for one time: a single chunk following DDIM's scalar
+	 * schedule reproduces the scalar run, and with a second chunk lagging a step behind it on the
+	 * same schedule, the leading chunk still follows the scalar run exactly.
+	 */
+	@Test(timeout = 120000)
+	public void ddimChunksFollowTheirOwnSchedules() {
+		DDIMSamplingStrategy strategy = new DDIMSamplingStrategy(new DiffusionNoiseScheduler(1000, new Random(1)));
+		DiffusionSampler sampler = new DiffusionSampler(new LinearVelocityModel(LATENT), strategy, 1000, LATENT)
+				.setNumInferenceSteps(4)
+				.setVerbose(false);
+
+		Assert.assertArrayEquals(new double[] { 0.999, 0.666, 0.333, 0.0, -0.001 },
+				strategy.getTimesteps(1000, 4, LATENT.length(2)), 1e-12);
+		PackedCollection scalar = sampler.sample(3L, null, null);
+
+		PackedCollection oneChunk = PackedCollection.of(0.999, 0.666, 0.333, 0.0, -0.001)
+				.reshape(new TraversalPolicy(5, 1));
+		PackedCollection chunked = sampler.sampleChunked(3L, oneChunk, null, null);
+		for (int i = 0; i < LATENT.getTotalSize(); i++) {
+			assertEquals("one chunk element " + i, scalar.toDouble(i), chunked.toDouble(i), 1e-5);
+		}
+
+		PackedCollection staggered = PackedCollection.of(
+				0.999, 0.999,
+				0.666, 0.999,
+				0.333, 0.666,
+				0.0, 0.333,
+				-0.001, -0.001).reshape(new TraversalPolicy(5, 2));
+		PackedCollection twoChunks = sampler.sampleChunked(3L, staggered, null, null);
+
+		int sequence = LATENT.length(2);
+		for (int i = 0; i < LATENT.getTotalSize(); i++) {
+			if ((i % sequence) < sequence / 2) {
+				assertEquals("leading chunk element " + i, scalar.toDouble(i), twoChunks.toDouble(i), 1e-5);
+			}
+		}
+	}
+
+	/**
 	 * Chunk times must be a {@code (steps + 1, chunks)} collection whose chunk count divides the
-	 * sequence length, the strategy must support a time per element, and classifier-free guidance,
+	 * sequence length, and classifier-free guidance,
 	 * which takes one time for the whole latent, cannot be combined with chunk times.
 	 */
 	@Test(timeout = 120000)
@@ -137,11 +177,6 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 
 		PackedCollection staggered = PackedCollection.of(1.0, 1.0, 0.0, 0.5)
 				.reshape(new TraversalPolicy(2, 2));
-		DiffusionSampler ddim = new DiffusionSampler(new LinearVelocityModel(LATENT),
-				new DDIMSamplingStrategy(new DiffusionNoiseScheduler(1000, new Random(1))), 1000, LATENT)
-				.setVerbose(false);
-		Assert.assertThrows(UnsupportedOperationException.class, () -> ddim.sampleChunked(1L, staggered, null, null));
-
 		sampler.setGuidance(new ClassifierFreeGuidance(2.0, 0.0), null, null);
 		Assert.assertThrows(IllegalStateException.class, () -> sampler.sampleChunked(1L, staggered, null, null));
 	}

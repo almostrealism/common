@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.diffusion;
 
+import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
@@ -37,7 +38,7 @@ import org.almostrealism.collect.PackedCollection;
  * @see DiffusionNoiseScheduler
  * @author Michael Murray
  */
-public class DDIMSamplingStrategy implements SamplingStrategy {
+public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 
 	/** Noise scheduler that provides alpha values and DDIM timestep conversion. */
 	private final DiffusionNoiseScheduler scheduler;
@@ -104,14 +105,26 @@ public class DDIMSamplingStrategy implements SamplingStrategy {
 		return timesteps;
 	}
 
+	/**
+	 * The DDIM step between the training timesteps the normalized times stand for, each rounded
+	 * to the nearest index on the device; the final-step indicator of {@link #getTimesteps(int, int)}
+	 * rounds to a negative index.
+	 */
 	@Override
 	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-									  double t, double tPrev, PackedCollection noise) {
-		// Convert normalized timesteps back to integer indices
-		int tInt = (int) Math.round(t * scheduler.getNumSteps());
-		int tPrevInt = tPrev >= 0 ? (int) Math.round(tPrev * scheduler.getNumSteps()) : -1;
+								   CollectionProducer t, CollectionProducer tPrev, PackedCollection noise) {
+		return scheduler.stepDDIM(x, modelOutput, timestepIndex(t), timestepIndex(tPrev), eta, noise, prediction);
+	}
 
-		return scheduler.stepDDIM(x, modelOutput, tInt, tPrevInt, eta, noise, prediction);
+	/**
+	 * The training timestep index a normalized time stands for: the time times the number of
+	 * training timesteps, rounded to the nearest integer.
+	 *
+	 * @param t the normalized times
+	 * @return a producer of the indices, in the shape of {@code t}
+	 */
+	private CollectionProducer timestepIndex(CollectionProducer t) {
+		return floor(t.multiply(c((double) scheduler.getNumSteps())).add(c(0.5)));
 	}
 
 	@Override
