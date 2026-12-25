@@ -243,8 +243,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *                                  positions, or the captioner refuses one of its clips
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
-		InstructionCache cache = new InstructionCache();
-		try {
+		return Destroyable.initialize(new InstructionCache(), cache -> {
 			for (InstructionExample example : examples) {
 				try {
 					append(cache, example);
@@ -252,12 +251,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 					example.destroy();
 				}
 			}
-
-			return cache;
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, cache::destroy);
-			throw e;
-		}
+		});
 	}
 
 	/**
@@ -287,25 +281,22 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		lengths.fill(prompt, length, verdictToken);
 		labelling().run();
 
+		List<TraversalPolicy> shapes = List.of(
+				lower.getInputShape(), labelTargets.getShape(), labelVerdicts.getShape());
 		List<PackedCollection> encodings = captioner.encode(example.getClips());
-		PackedCollection embedded = null;
-		PackedCollection hidden = new PackedCollection(lower.getInputShape());
-		PackedCollection targets = new PackedCollection(labelTargets.getShape());
-		PackedCollection verdict = new PackedCollection(labelVerdicts.getShape());
-		try {
-			embedded = captioner.embed(tokens, encodings, seqLen);
-			hidden.setFrom(0, lowerCompiled().forward(embedded));
-			targets.setFrom(0, labelTargets);
-			verdict.setFrom(0, labelVerdicts);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, () -> Destroyable.destroy(List.of(hidden, targets, verdict)));
-			throw e;
+		try (PackedCollection embedded = captioner.embed(tokens, encodings, seqLen)) {
+			Destroyable.initialize(shapes.size(), i -> new PackedCollection(shapes.get(i)), cached -> {
+				PackedCollection hidden = cached.get(0);
+				PackedCollection targets = cached.get(1);
+				PackedCollection verdict = cached.get(2);
+				hidden.setFrom(0, lowerCompiled().forward(embedded));
+				targets.setFrom(0, labelTargets);
+				verdict.setFrom(0, labelVerdicts);
+				cache.add(hidden, targets, verdict, tokens[promptLength]);
+			});
 		} finally {
 			Destroyable.destroy(encodings);
-			Destroyable.destroy(embedded);
 		}
-
-		cache.add(hidden, targets, verdict, tokens[promptLength]);
 	}
 
 	/**

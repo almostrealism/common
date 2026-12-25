@@ -299,12 +299,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@code [k]} collection.
 	 *
 	 * <p>The selection is made by rank rather than by repeated searches, so its expression does
-	 * not grow with {@code k}. The rank of position {@code i} is the number of positions that
-	 * beat it: those holding a larger value, and those holding an equal value at an earlier
-	 * position, so every position has a distinct rank and ties go to the earlier position. Slot
-	 * {@code s} of the result is the one position whose rank is {@code s}. The comparisons form
-	 * a {@code [size, size]} grid, which is small for the routing decisions this serves (a few
-	 * hundred candidates).</p>
+	 * not grow with {@code k}. {@link #ranks(Producer)} gives every position a distinct rank, with
+	 * ties going to the earlier position, and slot {@code s} of the result is the one position
+	 * whose rank is {@code s}. Its comparisons form a {@code [size, size]} grid, which is small for
+	 * the routing decisions this serves (a few hundred candidates).</p>
 	 *
 	 * <p>For {@code k = 1} this method <em>is</em> {@link AggregationFeatures#indexOfMax(Producer)}:
 	 * it returns the {@code indexOfMax} computation of the vector, not a rank grid that happens to
@@ -329,14 +327,7 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		CollectionProducer positions = integers(0, size).traverse(0);
-		CollectionProducer other = repeat(size, reshape(shape(size), input)).traverse(0);
-		CollectionProducer own = other.transpose();
-		CollectionProducer otherPosition = repeat(size, positions).traverse(0);
-		CollectionProducer ownPosition = otherPosition.transpose();
-		CollectionProducer earlier = greaterThan(ownPosition, otherPosition, c(1.0), c(0.0));
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(1).sum().reshape(shape(size));
+		CollectionProducer rank = ranks(reshape(shape(size), input));
 
 		CollectionProducer slot = repeat(size, integers(0, k).traverse(0)).traverse(0).transpose();
 		CollectionProducer chosen = equals(repeat(k, rank), slot, repeat(k, positions), c(0.0));

@@ -544,16 +544,9 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	private List<CompiledModel> features(List<PackedCollection> waveforms) {
 		List<CompiledModel> features = new ArrayList<>();
-		try {
-			for (PackedCollection waveform : waveforms) {
-				features.add(features(waveform.getShape().getTotalSize()));
-			}
-
-			return features;
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, () -> Destroyable.destroy(features));
-			throw e;
-		}
+		Destroyable.initialize(waveforms.size(),
+				i -> features(waveforms.get(i).getShape().getTotalSize()), features::addAll);
+		return features;
 	}
 
 	/**
@@ -567,27 +560,32 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	private List<PackedCollection> encode(List<PackedCollection> waveforms, List<CompiledModel> features) {
 		List<PackedCollection> encoded = new ArrayList<>();
-		try {
-			for (int i = 0; i < waveforms.size(); i++) {
-				int samples = waveforms.get(i).getShape().getTotalSize();
-				CompiledModel encoder = encoder(audio.frames(samples));
-				PackedCollection input = null;
-				try {
-					input = features.get(i).forward(waveforms.get(i).reshape(shape(samples)));
-					PackedCollection output = encoder.forward(input);
-					PackedCollection copy = new PackedCollection(output.getShape());
-					copy.setFrom(0, output);
-					encoded.add(copy);
-				} finally {
-					Destroyable.destroy(input);
-					encoder.destroy();
-				}
-			}
+		Destroyable.initialize(waveforms.size(),
+				i -> encode(waveforms.get(i), features.get(i)), encoded::addAll);
+		return encoded;
+	}
 
-			return encoded;
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, () -> Destroyable.destroy(encoded));
-			throw e;
+	/**
+	 * Runs one clip through its compiled features and an encoder compiled for its length, and
+	 * copies the encoder's output into a new collection. The encoder and the output of the
+	 * features are released before this returns.
+	 *
+	 * @param waveform the clip
+	 * @param features the clip's compiled features
+	 * @return the clip's encoding, owned by the caller
+	 */
+	private PackedCollection encode(PackedCollection waveform, CompiledModel features) {
+		int samples = waveform.getShape().getTotalSize();
+		CompiledModel encoder = encoder(audio.frames(samples));
+		PackedCollection input = null;
+		try {
+			input = features.forward(waveform.reshape(shape(samples)));
+			PackedCollection output = encoder.forward(input);
+			return Destroyable.initialize(new PackedCollection(output.getShape()),
+					copy -> copy.setFrom(0, output));
+		} finally {
+			Destroyable.destroy(input);
+			encoder.destroy();
 		}
 	}
 

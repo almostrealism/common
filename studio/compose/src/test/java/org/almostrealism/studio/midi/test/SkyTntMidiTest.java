@@ -194,6 +194,26 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	}
 
 	/**
+	 * A top-k limit that no step's range of permitted tokens exceeds suppresses nothing, so with
+	 * the same source of randomness it samples the events that generation without a limit samples.
+	 * The first ranks the candidates and the second does not, so this holds the two filters to the
+	 * same result.
+	 */
+	@Test(timeout = 120000)
+	public void topKBeyondEveryRangeSamplesAsWithoutLimit() {
+		SkyTntConfig config = syntheticConfig();
+
+		try (StateDictionary weights = createSyntheticWeights(config, new Random(89));
+			 SkyTntMidi unlimited = new SkyTntMidi(config, weights, new Random(97));
+			 SkyTntMidi limited = new SkyTntMidi(config, weights, new Random(97))) {
+			int[][] expected = unlimited.generate(bosPrompt(config), 4, 1.0, 0.95, 0);
+			Assert.assertTrue("no event was sampled", expected.length > 1);
+			Assert.assertArrayEquals("sampling with a top-k limit beyond every range",
+					expected, limited.generate(bosPrompt(config), 4, 1.0, 0.95, VOCAB - 1));
+		}
+	}
+
+	/**
 	 * Builds a model over {@code weights}, generates two events greedily from BOS and destroys it.
 	 *
 	 * @param config  the configuration of the weights
