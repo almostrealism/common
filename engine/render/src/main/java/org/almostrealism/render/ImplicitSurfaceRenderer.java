@@ -92,10 +92,9 @@ import java.util.List;
  * kernels of their own.</p>
  *
  * <p>The renderer owns the per-pixel state and the image it writes, declares them
- * {@link Owned}, and releases them when
- * it is {@link #destroy() destroyed}; the collections returned by {@link #getImage()},
- * {@link #getDistance()}, {@link #getReflectance()} and {@link #getBracketEnd()} are views
- * of that state and are no longer valid afterwards.</p>
+ * {@link Owned}, and releases them when it is {@link #destroy() destroyed}; the collections
+ * returned by {@link #getImage()}, {@link #getDistance()}, {@link #getReflectance()} and
+ * {@link #getBracketEnd()} are views of that state and are no longer valid afterwards.</p>
  *
  * @author Michael Murray
  */

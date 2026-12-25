@@ -68,9 +68,10 @@ import java.util.function.Supplier;
  * back over the rates. The population owns no loop; a {@code SimulationRunner} steps it.</p>
  *
  * <h2>Lifecycle</h2>
- * <p>The population owns its rates, next-state and input collections, declared
- * {@link Owned}, and {@link #destroy()} releases them. It borrows the weight matrix and the row scale; the caller manages their
- * lifetime and must keep them alive while a compiled step that reads them is in use.</p>
+ * <p>The population owns its rates, next-state and input collections, declared {@link Owned},
+ * and {@link #destroy()} releases them. It borrows the weight matrix and the row scale; the
+ * caller manages their lifetime and must keep them alive while a compiled step that reads them
+ * is in use.</p>
  *
  * <p>It is a stateful system rather than a single-signal graph element, so it is neither a
  * {@link org.almostrealism.graph.Cell} nor a block.</p>

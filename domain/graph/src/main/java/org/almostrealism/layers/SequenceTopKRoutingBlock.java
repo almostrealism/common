@@ -54,8 +54,8 @@ import java.util.function.Supplier;
  * read from it by the gate stages, so they are constants of the backward pass: the router weights and
  * the top-{@code k} selection receive no gradient, while the incoming gradient passes through this
  * stage unchanged and reaches every member's input through the gates. The scores and
- * {@link #getGates() gates} collections are this block's own {@link Owned} state, allocated when it is built and
- * released when it is {@linkplain #destroy() destroyed}.</p>
+ * {@link #getGates() gates} collections are this block's own {@link Owned} state, allocated when it
+ * is built and released when it is {@linkplain #destroy() destroyed}.</p>
  *
  * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, int, boolean)
  */

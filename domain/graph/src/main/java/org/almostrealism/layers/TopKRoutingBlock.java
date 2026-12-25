@@ -49,9 +49,9 @@ import java.util.function.Supplier;
  * gradient through it.</p>
  *
  * <p>The {@code chosen} and {@code gates} collections exist only to carry this stage's decision to
- * the stages that read it; they are this block's own {@link Owned} state, allocated when it is built and released
- * when it is {@linkplain #destroy() destroyed} with the {@link org.almostrealism.model.Model} that
- * contains it.</p>
+ * the stages that read it; they are this block's own {@link Owned} state, allocated when it is built
+ * and released when it is {@linkplain #destroy() destroyed} with the
+ * {@link org.almostrealism.model.Model} that contains it.</p>
  *
  * @see LayerRoutingFeatures#topKRouting(TraversalPolicy, PackedCollection, int, boolean)
  */
