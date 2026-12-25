@@ -388,7 +388,7 @@ public class SettledCiHandlerTest extends TestSuiteBase {
                 Collections.emptyMap(), null, session -> "",
                 msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{}"),
-                msg -> { }, (ownerRepo, branch) -> List.of(
+                (ownerRepo, branch) -> List.of(
                         new PullRequest(new ObjectMapper().createObjectNode().put("state", "open"))));
     }
 

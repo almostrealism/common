@@ -123,6 +123,22 @@ public interface WeightGroup extends CollectionFeatures {
 	}
 
 	/**
+	 * Returns the values of the weight with the given name as a {@link CollectionProducer}, the
+	 * form a computation reads a weight in. For a weight held in memory this reads that memory;
+	 * a group whose weights are stored in another form (quantised, for example) returns the
+	 * computation that produces the values from it, so the conversion becomes part of whatever
+	 * kernel reads the weight. This is the accessor that works for every weight a group holds,
+	 * where {@link #get(String)} works only for those it holds as collections.
+	 *
+	 * @param key the weight's name within this group
+	 * @return a producer of the weight's values
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
+	 */
+	default CollectionProducer producer(String key) {
+		return cp(require(key));
+	}
+
+	/**
 	 * Returns the weights under one name of this group's hierarchy, as a group of their own whose
 	 * names omit that name and the dot after it.
 	 *
