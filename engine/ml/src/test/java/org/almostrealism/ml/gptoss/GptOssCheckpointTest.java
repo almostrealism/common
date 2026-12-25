@@ -122,32 +122,67 @@ public class GptOssCheckpointTest extends TestSuiteBase {
 				checkpoint.setup().get().run();
 
 				for (int layer = 0; layer < config.layerCount; layer++) {
-					String prefix = GptOssSyntheticCheckpoint.layerPrefix(layer) + "mlp.experts.";
-					for (String projection : new String[] {GptOssConfig.GATE_UP_PROJ, GptOssConfig.DOWN_PROJ}) {
-						TraversalPolicy shape = config.expertProjectionShape(projection);
-						double[] blocks = published.get(prefix + projection + "_blocks").toArray();
-						double[] scales = published.get(prefix + projection + "_scales").toArray();
-						double[] biases = published.get(prefix + projection + "_bias").toArray();
-						int rows = shape.length(1);
-						int cols = shape.length(2);
-
-						for (int e = 0; e < config.experts; e++) {
-							double[] weight = checkpoint.require(prefix + e + "." + projection + ".weight").toArray();
-							double[] bias = checkpoint.require(prefix + e + "." + projection + ".bias").toArray();
-							for (int r = 0; r < rows; r++) {
-								for (int c = 0; c < cols; c++) {
-									double expected = decode(blocks, scales, (e * rows + r) * cols + c);
-									Assert.assertEquals(prefix + e + "." + projection + " [" + r + ", " + c + "]",
-											expected, weight[r * cols + c], 0.0);
-								}
-
-								Assert.assertEquals(biases[e * rows + r], bias[r], 0.0);
-							}
-						}
-					}
+					assertLayerDecoded(config, published, checkpoint, layer);
 				}
 			} finally {
 				checkpoint.destroy();
+			}
+		}
+	}
+
+	/**
+	 * The setup of one layer's group decodes that layer's experts, so a block built over the group
+	 * alone reads decoded weights once it is compiled with the group's setup ({@code Model.addSetup}).
+	 */
+	@Test(timeout = 120000)
+	public void layerGroupSetupDecodesItsExperts() {
+		GptOssConfig config = smallConfig();
+		GptOssSyntheticCheckpoint synthetic = new GptOssSyntheticCheckpoint(config, 15);
+
+		try (StateDictionary published = synthetic.toStateDictionary()) {
+			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
+			try {
+				checkpoint.group("model.layers.1").setup().get().run();
+				assertLayerDecoded(config, published, checkpoint, 1);
+			} finally {
+				checkpoint.destroy();
+			}
+		}
+	}
+
+	/**
+	 * Checks that every expert of one layer holds the MXFP4 values of the published blocks and
+	 * scales, decoded by hand here from the format's definition, and its rows of the published
+	 * stacked biases.
+	 *
+	 * @param config     the configuration
+	 * @param published  the checkpoint as published
+	 * @param checkpoint the checkpoint whose experts have been decoded
+	 * @param layer      the layer to check
+	 */
+	private static void assertLayerDecoded(GptOssConfig config, StateDictionary published,
+										   GptOssCheckpoint checkpoint, int layer) {
+		String prefix = GptOssSyntheticCheckpoint.layerPrefix(layer) + "mlp.experts.";
+		for (String projection : new String[] {GptOssConfig.GATE_UP_PROJ, GptOssConfig.DOWN_PROJ}) {
+			TraversalPolicy shape = config.expertProjectionShape(projection);
+			double[] blocks = published.get(prefix + projection + "_blocks").toArray();
+			double[] scales = published.get(prefix + projection + "_scales").toArray();
+			double[] biases = published.get(prefix + projection + "_bias").toArray();
+			int rows = shape.length(1);
+			int cols = shape.length(2);
+
+			for (int e = 0; e < config.experts; e++) {
+				double[] weight = checkpoint.require(prefix + e + "." + projection + ".weight").toArray();
+				double[] bias = checkpoint.require(prefix + e + "." + projection + ".bias").toArray();
+				for (int r = 0; r < rows; r++) {
+					for (int c = 0; c < cols; c++) {
+						double expected = decode(blocks, scales, (e * rows + r) * cols + c);
+						Assert.assertEquals(prefix + e + "." + projection + " [" + r + ", " + c + "]",
+								expected, weight[r * cols + c], 0.0);
+					}
+
+					Assert.assertEquals(biases[e * rows + r], bias[r], 0.0);
+				}
 			}
 		}
 	}

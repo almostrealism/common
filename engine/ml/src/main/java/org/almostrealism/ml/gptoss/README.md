@@ -130,7 +130,10 @@ equivalent multi-head checkpoint with each key/value head repeated.
    the device. `Mxfp4Tensor` does this; `GptOssCheckpoint.setup()` decodes each layer once into
    32-bit tensors it owns. That setup is part of the setup of a model built over the checkpoint
    (`WeightGroup` is a `Setup`, and `Model.addSetup` runs it), so it runs, optimized, when the
-   decoder is compiled.
+   decoder is compiled. Each decoded member weight carries its decoding into the
+   `StateDictionary` view (`restructured`), so a group of the checkpoint (one layer, say) has the
+   setup that decodes the experts it holds, and a block built over the group alone decodes them
+   when it is compiled.
 3. **bfloat16.** Everything else is bfloat16, which the reader already widens.
 4. **Memory.** Decoding every expert to 32 bits does not fit a 16 GB device. Until expert weights
    can stay in a compact form, the full model needs a host with roughly 90 GB for the decoded
@@ -142,10 +145,10 @@ equivalent multi-head checkpoint with each key/value head repeated.
 | Test | What it proves |
 |---|---|
 | `Llama2GroupedQueryAttentionTest` | Grouped-query llama2.c checkpoints load and equal the expanded multi-head model. |
-| `GptOssCheckpointTest` | The published names map to the layout the model reads, on a synthetic checkpoint with the published names and shapes; every decoded expert weight equals the MXFP4 definition computed by hand; misshapen tensors are reported; the published `config.json` is read and a non-alternating one rejected. |
+| `GptOssCheckpointTest` | The published names map to the layout the model reads, on a synthetic checkpoint with the published names and shapes; every decoded expert weight equals the MXFP4 definition computed by hand, and the setup of one layer's group decodes that layer's experts; misshapen tensors are reported; the published `config.json` is read and a non-alternating one rejected. |
 | `GptOssBlockTest` | One layer: with zero query/key projections the attention output has a closed form, `n / (n + exp(sink)) * b`, which checks the sinks, a three-row window (`n = min(t + 1, 3)`) and a full layer (`n = t + 1`); a router bias that selects experts 1 and 3 with hand-computed gates; the clamped SwiGLU of two experts computed by hand from the decoded weights, with both clamps taking effect. |
 | `GptOssModelTest` | A two-layer stack (sliding then full) through `GptOss`: finite logits of the vocabulary's size; replaying a sequence after a longer one has filled every cache row gives identical logits, so no position reads a later position's (or an expired) row; a token outside the window still reaches later positions through the full layer. |
-| `GptOssParityTest` | Logits of a decoder built from the released weights against the reference script's (skipped, saying why, without a fixture). |
+| `GptOssParityTest` | Logits of a decoder built from the released weights against the reference script's (outside the pipeline profile, fails, saying why, without a fixture). |
 | `GptOssBlockProfileTest` | Cost of one layer at gpt-oss-20b's sizes (a long, high-memory measurement). |
 
 ## Parity fixture
@@ -174,7 +177,7 @@ AR_GPT_OSS_FIXTURE=/path/to/gpt-oss-20b-parity AR_HARDWARE_MEMORY_SCALE=7 \
 ```
 
 Do not commit the fixture. Without `AR_GPT_OSS_FIXTURE`, or with a directory missing any of
-`config.json`, `weights/` and `reference.json`, the test is skipped with a message saying which.
+`config.json`, `weights/` and `reference.json`, the test fails with a message saying which.
 
 The script has not been run on the hosts this stage was developed on (they hold no weights and no
 numpy); its first run is part of the next stage.
@@ -186,15 +189,18 @@ stream, 64/8 heads of 64, 32 experts of 2880, 4096 cache rows) on synthetic weig
 
 | Measure | Value |
 |---|---|
-| Decoding both layers' MXFP4 experts (`GptOssCheckpoint.setup()`) | 246 ms |
-| Compiling the layer (`Model.compile`) | 289 ms |
+| Decoding both layers' MXFP4 experts (`GptOssCheckpoint.setup()`, measured apart) | 246 ms |
+| Compiling the layer (`Model.compile`, measured without the decoding) | 289 ms |
 | First token (includes building each kernel on first use) | 858 ms |
 | Each later token | 14 ms |
 | Forward steps in the compiled operation list (`MemorySharingRegime`) | 73 |
 | Operation nodes in the saved profile (`results/gpt_oss_block.xml`) | 1891 (740 leaves) |
 | Peak growth of tracked device memory from decoding to the last token | 6.2 GiB |
 
-Measured on an Apple M5 Ultra with the Metal backend, `AR_HARDWARE_MEMORY_SCALE=7`. The memory
+Measured on an Apple M5 Ultra with the Metal backend, `AR_HARDWARE_MEMORY_SCALE=7`, when the test
+decoded both layers by hand before compiling. The test now compiles the layer over its group of the
+checkpoint, whose setup decodes that layer's experts only, so its logged compile time includes that
+decoding. The memory
 figure starts after the published tensors were allocated, so it is the decoded experts of the whole
 two-layer checkpoint (a checkpoint needs an even number of layers; 32-bit experts are about
 3.2 GB per layer), the layer's 4096-row caches and the compiled layer's buffers. The published

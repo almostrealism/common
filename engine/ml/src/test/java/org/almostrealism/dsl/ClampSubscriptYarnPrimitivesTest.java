@@ -167,16 +167,8 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 		assertLayer("plain", args, input, expected);
 		Assert.assertEquals("an ordinary table is unscaled at position zero", 1.0, table[0], 1e-6);
 
-		try {
-			PdslLoader loader = new PdslLoader();
-			loader.buildLayer(loader.parseResource(FIXTURE), "partial_yarn", shape(1, 8), args);
-			Assert.fail("rope_freqs with five arguments was accepted");
-		} catch (PdslParseException expected5) {
-			String message = expected5.getMessage();
-			Assert.assertTrue(message, message.contains("rope_freqs() expects 3 arguments"));
-			Assert.assertTrue(message, message.contains("or 7 arguments"));
-			Assert.assertTrue(message, message.contains("got 5"));
-		}
+		assertLayerRejected("partial_yarn", shape(1, 8), args,
+				"rope_freqs() expects 3 arguments", "or 7 arguments", "got 5");
 	}
 
 	/**
@@ -209,12 +201,28 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 	 * @param fragment text the failure's message must contain
 	 */
 	private void assertLayerRejected(String name, Map<String, Object> args, String fragment) {
+		assertLayerRejected(name, shape(1, 4), args, fragment);
+	}
+
+	/**
+	 * Requires building a layer of {@link #FIXTURE} over the given input shape to fail with a
+	 * message containing every one of the given fragments.
+	 *
+	 * @param name       the layer
+	 * @param inputShape the shape of the layer's input
+	 * @param args       its arguments
+	 * @param fragments  text the failure's message must contain
+	 */
+	private void assertLayerRejected(String name, TraversalPolicy inputShape,
+									 Map<String, Object> args, String... fragments) {
 		try {
 			PdslLoader loader = new PdslLoader();
-			loader.buildLayer(loader.parseResource(FIXTURE), name, shape(1, 4), args);
-			Assert.fail("layer " + name + " was built, expected a failure on " + fragment);
+			loader.buildLayer(loader.parseResource(FIXTURE), name, inputShape, args);
+			Assert.fail("layer " + name + " was built, expected a failure on " + String.join(", ", fragments));
 		} catch (PdslParseException expected) {
-			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(fragment));
+			for (String fragment : fragments) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(fragment));
+			}
 		}
 	}
 

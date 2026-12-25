@@ -17,6 +17,7 @@
 package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -25,9 +26,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
- * Tests of {@link StateDictionary#restructured(Set, Map)}, the non-owning view a checkpoint is read
+ * Tests of {@link StateDictionary#restructured(Set, Map, Map)}, the non-owning view a checkpoint is read
  * through when a model reads its tensors in another layout, and of
  * {@link StateDictionary#require(String, io.almostrealism.collect.TraversalPolicy)}, which requires
  * a weight to have its published shape.
@@ -57,7 +59,7 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 		PackedCollection added = pack(-1, -2);
 		try (StateDictionary base = base()) {
 			PackedCollection a = base.get("a");
-			StateDictionary view = base.restructured(Set.of("b"), Map.of("d", added));
+			StateDictionary view = base.restructured(Set.of("b"), Map.of("d", added), Map.of());
 
 			Assert.assertEquals(Set.of("a", "c", "d"), view.keySet());
 			Assert.assertSame(a, view.get("a"));
@@ -80,7 +82,7 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 		PackedCollection replacement = pack(0.5);
 		try (StateDictionary base = base()) {
 			PackedCollection original = base.get("b");
-			StateDictionary view = base.restructured(Set.of("b"), Map.of("b", replacement));
+			StateDictionary view = base.restructured(Set.of("b"), Map.of("b", replacement), Map.of());
 			Assert.assertSame(replacement, view.get("b"));
 			Assert.assertSame(original, base.get("b"));
 		} finally {
@@ -92,7 +94,7 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void emptyRestructureIsTheSameWeights() {
 		try (StateDictionary base = base()) {
-			StateDictionary view = base.restructured(Collections.emptySet(), Collections.emptyMap());
+			StateDictionary view = base.restructured(Collections.emptySet(), Collections.emptyMap(), Collections.emptyMap());
 			Assert.assertEquals(base.keySet(), view.keySet());
 			for (String key : base.keySet()) {
 				Assert.assertSame(key, base.get(key), view.get(key));
@@ -109,20 +111,53 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 		PackedCollection added = pack(1.0);
 		try (StateDictionary base = base()) {
 			try {
-				base.restructured(Set.of("missing"), Collections.emptyMap());
+				base.restructured(Set.of("missing"), Collections.emptyMap(), Collections.emptyMap());
 				Assert.fail("a missing weight was removed");
 			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("missing"));
 			}
 
 			try {
-				base.restructured(Set.of("b"), Map.of("a", added));
+				base.restructured(Set.of("b"), Map.of("a", added), Map.of());
 				Assert.fail("a kept weight was replaced");
 			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("Cannot add a"));
 			}
 		} finally {
 			added.destroy();
+		}
+	}
+
+	/**
+	 * An added weight's fill is the setup of the view and of every group holding the weight, run
+	 * once however many weights share it; a group holding none of the computed weights has no
+	 * setup, and a fill naming a weight that is not added is rejected.
+	 */
+	@Test(timeout = 60000)
+	public void fillsFollowTheirWeightsIntoGroups() {
+		PackedCollection decoded = new PackedCollection(4);
+		try (StateDictionary base = base()) {
+			Supplier<Runnable> fill = a("fill", p(decoded), cp(base.get("b")).add(1.0));
+			Map<String, PackedCollection> added = new HashMap<>();
+			added.put("experts.0.w", decoded.range(shape(2), 0));
+			added.put("experts.1.w", decoded.range(shape(2), 2));
+			StateDictionary view = base.restructured(Set.of(), added,
+					Map.of("experts.0.w", fill, "experts.1.w", fill));
+
+			view.group("experts").setup().get().run();
+			Assert.assertArrayEquals(new double[] {8, 9, 10, 11}, decoded.toArray(), 0.0);
+			Assert.assertEquals(1, ((OperationList) view.setup()).size());
+			Assert.assertEquals(1, ((OperationList) view.group("experts").group("1").setup()).size());
+			Assert.assertTrue(((OperationList) base.setup()).isEmpty());
+
+			try {
+				base.restructured(Set.of(), Map.of(), Map.of("experts.0.w", fill));
+				Assert.fail("a fill of a weight that is not added was accepted");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("experts.0.w"));
+			}
+		} finally {
+			decoded.destroy();
 		}
 	}
 

@@ -23,6 +23,7 @@ import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.WeightGroup;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestProperties;
@@ -35,9 +36,9 @@ import java.util.Map;
 
 /**
  * Records the cost of one gpt-oss decoder layer at the sizes of gpt-oss-20b, on synthetic weights
- * with the published names and shapes: the time to decode its MXFP4 experts, the time to compile
- * the layer, the number of compiled kernels, the time of a token's forward pass, and the peak
- * growth of the device memory the framework tracks. The experts' codes are zero, which changes
+ * with the published names and shapes: the time to compile the layer, which includes decoding its
+ * MXFP4 experts (the layer's setup), the number of compiled kernels, the time of a token's forward
+ * pass, and the peak growth of the device memory the framework tracks. The experts' codes are zero, which changes
  * none of these costs; the other weights are random.
  *
  * <p>The profile is saved to {@code results/gpt_oss_block.xml} for the profile analyzer. The
@@ -84,37 +85,35 @@ public class GptOssBlockProfileTest extends TestSuiteBase implements RotationFea
 			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
 			CompiledModel compiled = null;
 			try {
-				long start = System.nanoTime();
-				checkpoint.setup().get().run();
-				long decodeMillis = (System.nanoTime() - start) / 1000000;
-
+				WeightGroup block = checkpoint.group("model.layers.1");
 				Map<String, Object> args = new HashMap<>();
 				args.put("settings", config.toPdslSettings());
-				args.put("block", checkpoint.group("model.layers.1"));
+				args.put("block", block);
 				args.put("rows", config.seqLen);
 				args.put("rope", rope);
 				args.put("position", p(position));
 
 				PdslLoader loader = new PdslLoader();
-				Model model = new Model(shape(1, config.dim));
+				Model model = new Model(shape(1, config.dim)).addSetup(block);
 				model.add(loader.buildLayer(loader.parseResource("/pdsl/gpt_oss.pdsl"),
 						"gpt_oss_block", shape(1, config.dim), args));
 
-				start = System.nanoTime();
+				long start = System.nanoTime();
 				compiled = model.compile(false, profile);
 				long compileMillis = (System.nanoTime() - start) / 1000000;
 
 				PackedCollection input = synthetic.normal(0.0, 1.0, 1, config.dim);
 				start = System.nanoTime();
-				double[] output = compiled.forward(input).toArray();
+				PackedCollection forward = compiled.forward(input);
 				long firstMillis = (System.nanoTime() - start) / 1000000;
 
 				start = System.nanoTime();
 				for (int step = 1; step <= STEPS; step++) {
 					position.fill(step);
-					output = compiled.forward(input).toArray();
+					forward = compiled.forward(input);
 				}
 				long stepMillis = (System.nanoTime() - start) / 1000000 / STEPS;
+				double[] output = forward.toArray();
 				sampler.sampleTracked();
 				long peak = sampler.getPeakTracked() - before;
 
@@ -123,7 +122,7 @@ public class GptOssBlockProfileTest extends TestSuiteBase implements RotationFea
 				}
 
 				profile.save("results/gpt_oss_block.xml");
-				log("decodeMillis=" + decodeMillis + " compileMillis=" + compileMillis
+				log("compileMillis=" + compileMillis
 						+ " firstForwardMillis=" + firstMillis + " stepMillis=" + stepMillis
 						+ " profiledLeafOperations=" + leaves(profile)
 						+ " peakTrackedGrowthMB=" + (peak / MemoryPeakSampler.MB));

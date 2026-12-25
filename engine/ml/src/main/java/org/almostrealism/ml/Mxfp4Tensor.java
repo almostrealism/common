@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -80,27 +81,12 @@ public class Mxfp4Tensor implements CollectionFeatures {
 	 *
 	 * @param blocks the packed values, {@code [..., groups, 16]}
 	 * @param scales the scale exponents, {@code [..., groups]}
-	 * @throws IllegalArgumentException if the blocks do not hold 16 bytes each, or there is not one
-	 *                                  scale for every block
+	 * @throws IllegalArgumentException if the blocks are not the scales' shape with an axis of
+	 *                                  {@value #BLOCK_BYTES} bytes appended: a block of 16 bytes
+	 *                                  for each scale
 	 */
 	public Mxfp4Tensor(PackedCollection blocks, PackedCollection scales) {
-		TraversalPolicy blockShape = blocks.getShape();
-		TraversalPolicy scaleShape = scales.getShape();
-		if (blockShape.getDimensions() < 2 || blockShape.length(blockShape.getDimensions() - 1) != BLOCK_BYTES) {
-			throw new IllegalArgumentException("MXFP4 blocks must be [..., groups, " + BLOCK_BYTES
-					+ "], not " + blockShape);
-		}
-
-		boolean matching = scaleShape.getDimensions() == blockShape.getDimensions() - 1;
-		for (int axis = 0; matching && axis < scaleShape.getDimensions(); axis++) {
-			matching = scaleShape.length(axis) == blockShape.length(axis);
-		}
-
-		if (!matching) {
-			throw new IllegalArgumentException("MXFP4 scales " + scaleShape
-					+ " do not hold one exponent for each block of " + blockShape);
-		}
-
+		Shape.requireShape("MXFP4 blocks", blocks, scales.getShape().appendDimension(BLOCK_BYTES));
 		this.blocks = blocks;
 		this.scales = scales;
 	}

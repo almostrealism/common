@@ -24,6 +24,7 @@ import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.WeightGroup;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -298,17 +299,16 @@ public class GptOssBlockTest extends TestSuiteBase implements RotationFeatures {
 			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
 			CompiledModel compiled = null;
 			try {
-				checkpoint.setup().get().run();
-
+				WeightGroup block = checkpoint.group("model.layers." + LAYER);
 				Map<String, Object> args = new HashMap<>();
 				args.put("settings", config.toPdslSettings());
-				args.put("block", checkpoint.group("model.layers." + LAYER));
+				args.put("block", block);
 				args.put("rows", rows);
 				args.put("rope", rope);
 				args.put("position", p(position));
 
 				PdslLoader loader = new PdslLoader();
-				Model model = new Model(shape(1, config.dim));
+				Model model = new Model(shape(1, config.dim)).addSetup(block);
 				model.add(loader.buildLayer(loader.parseResource("/pdsl/gpt_oss.pdsl"),
 						"gpt_oss_block", shape(1, config.dim), args));
 				compiled = model.compile(false);
