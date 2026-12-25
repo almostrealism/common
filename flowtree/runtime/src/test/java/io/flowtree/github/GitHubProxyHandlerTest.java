@@ -16,6 +16,7 @@
 
 package io.flowtree.github;
 
+import io.flowtree.git.RepositoryUrl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -263,8 +264,9 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     }
 
     /**
-     * Every GitHub URL form a workstream or CI system supplies reduces to the
-     * same {@code owner/repo} slug: SSH, HTTPS, {@code ssh://}, credentialed,
+     * Every GitHub URL form a workstream or CI system supplies reduces, through
+     * {@link RepositoryUrl#getGitHubSlug()} (the one parser the handler and its
+     * callers use), to the same {@code owner/repo} slug: SSH, HTTPS, {@code ssh://}, credentialed,
      * suffix-less, trailing-slash, uppercase-host and explicit-port forms.
      */
     @Test(timeout = 10000)
@@ -281,12 +283,12 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
         };
 
         for (String url : urls) {
-            assertEquals("almostrealism/common", GitHubProxyHandler.extractOwnerRepo(url));
+            assertEquals("almostrealism/common", new RepositoryUrl(url).getGitHubSlug());
         }
 
-        assertNull(GitHubProxyHandler.extractOwnerRepo(null));
-        assertNull(GitHubProxyHandler.extractOwnerRepo(""));
-        assertNull(GitHubProxyHandler.extractOwnerRepo("not-a-url"));
+        assertNull(new RepositoryUrl(null).getGitHubSlug());
+        assertNull(new RepositoryUrl("").getGitHubSlug());
+        assertNull(new RepositoryUrl("not-a-url").getGitHubSlug());
     }
 
     /**
@@ -299,10 +301,10 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void extractOwnerRepoRejectsNonGitHubHost() {
-        assertNull(GitHubProxyHandler.extractOwnerRepo("https://gitlab.com/almostrealism/common.git"));
-        assertNull(GitHubProxyHandler.extractOwnerRepo("git@gitlab.com:almostrealism/common.git"));
-        assertNull(GitHubProxyHandler.extractOwnerRepo("https://github.com.evil.example/almostrealism/common.git"));
-        assertNull(GitHubProxyHandler.extractOwnerRepo("git@github.com.evil.example:almostrealism/common.git"));
+        assertNull(new RepositoryUrl("https://gitlab.com/almostrealism/common.git").getGitHubSlug());
+        assertNull(new RepositoryUrl("git@gitlab.com:almostrealism/common.git").getGitHubSlug());
+        assertNull(new RepositoryUrl("https://github.com.evil.example/almostrealism/common.git").getGitHubSlug());
+        assertNull(new RepositoryUrl("git@github.com.evil.example:almostrealism/common.git").getGitHubSlug());
     }
 
     /**
