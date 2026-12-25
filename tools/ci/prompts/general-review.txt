@@ -35,6 +35,9 @@ governs the code it changes. That is the boundary.
   of this branch's scope), and note it in your summary rather than changing the
   code. A genuinely one-line, zero-risk fix adjacent to the work is fine to make;
   anything larger is a follow-up.
+  This never covers a line the branch itself wrote: host-side Java math added
+  beside existing host math is the branch's own defect (see "Java is
+  orchestration, not execution" in section 2).
 - **Always in scope — the vendor-promotion log.** An entry file added to
   `docs/internals/vendor-promotion-log/` is never scope creep, whatever the
   branch set out to do: the root `CLAUDE.md` rule requires any session that
@@ -174,6 +177,27 @@ correct tree.
 - Do the changes follow CLAUDE.md architectural principles (ModelOptimizer owns
   training loops, PackedCollection is not a Java array, StateDictionary for
   weights, etc.)?
+- **Java is orchestration, not execution.** This is the first rule of the root
+  CLAUDE.md, and a violation of it is a defect to fix, never a style note.
+  Numeric work must be expressed as `CollectionProducer` graphs (VectorFeatures:
+  `vector`, `x`/`y`/`z`, `dotProduct(a, b)`, `crossProduct(a, b)`,
+  `normalize(v)`; ArithmeticFeatures: `add`, `subtract`, `multiply`, `divide`,
+  `minus` on Producers), never computed in host Java. Flag and fix every line
+  this branch wrote that does host math: a call to a `Vector` arithmetic method
+  (`add`, `addTo`, `subtract`, `subtractFrom`, `multiply`, `multiplyBy`,
+  `divide`, `divideBy`, `minus`, `dotProduct`, `crossProduct`, `normalize()`),
+  arithmetic on `getX()`/`getY()`/`getZ()` results, a Java loop doing
+  element-wise math, or `.evaluate()`/`.get().evaluate(...)` inside a
+  `func(...)` lambda. **Host math in lines the branch wrote is in scope even
+  when the surrounding code already does it.** "The method was already
+  computing on the host" is not a reason to leave new host math in place: the
+  pre-existing code is a follow-up, the branch's own lines are not.
+- **An unbacked "tracked" claim is a finding.** A comment or javadoc that says
+  work is "tracked", "tracked in the backlog", "a known follow-up" or similar
+  must name the tracker task id that tracks it. If it names none, find the task
+  with `tracker_search_tasks` and cite its id, or file one with
+  `tracker_create_task` and cite that. Better still, do the work, if it is in
+  scope. Never leave a claim that something is tracked when nothing is.
 - Is the level of abstraction appropriate?
 - **An abstraction break is a defect, not a design question.** Flag and fix any
   change that lets calling code depend on which implementation sits behind an

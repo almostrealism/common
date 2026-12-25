@@ -335,6 +335,47 @@ a directory where every instruction of this kind is recorded as its own entry fi
 the [exfiltration guard](exfiltration-guard.md) already lets only an unmodified tracked file
 leave that way.
 
+## Host-math hook
+
+`block-host-math` (core `lib/host_math_check.py`, tests `lib/test_host_math_check.py`)
+applies the first rule of the root `CLAUDE.md`, "Java is orchestration, not execution", to
+Java edits. It **refuses** a `Write`, `Edit` or `MultiEdit` that adds, to a `.java` file
+under any `src/main/` tree, a line that:
+
+1. calls `addTo`, `subtractFrom`, `multiplyBy` or `divideBy` (names no Producer declares),
+   or `dotProduct`/`crossProduct` with one argument on a receiver (the `VectorFeatures`
+   forms take both operands, `dotProduct(a, b)`);
+2. calls `add`, `subtract`, `multiply`, `divide`, `minus` or `normalize` on a receiver known
+   to be a `Vector`: a name the file declares with that type, a `new Vector(...)`, or a
+   static `Vector` factory. These names are also the Producer API (and
+   `java.nio.file.Path.normalize()`), so a receiver of unknown type is not judged;
+3. does arithmetic on a `getX()`/`getY()`/`getZ()` result: a binary `+ - * / %`, its
+   compound assignment, or a negation. A `+` beside a string literal is concatenation, and
+   a receiver named like an input event (`e`, `evt`, `event`, `...Event`) holds pixels, so
+   neither is judged;
+4. calls `.evaluate(` inside the arguments of a `func(` call.
+
+Only lines the edit adds are judged, so an edit to a file that already does host math is
+not blocked unless it adds more. Test sources and `Vector.java`, which defines the
+deprecated methods, are exempt. Detection is textual, and these are its known blind spots:
+`add`/`subtract`/... on a `Vector` returned by a method call (`getLocation().subtract(p)`),
+arithmetic on a component copied into a local first, other component accessors
+(`getRed()`), and an edit fragment whose first line is a wrapped continuation starting
+with `*`, which cannot be told apart from the middle of a comment.
+
+The CI backstop is `HostMathDetector`, run by `CodePolicyViolationDetector` in the
+`code-policy-check` job. It applies the same rules to whole files in every `src/main/java`
+tree, so it catches host math written by any route (a shell command, another agent
+runtime, a person). Because it reads the whole file, it also judges host math wrapped
+over several lines and the `*` continuation the hook cannot place; the type-dependent
+blind spots above remain blind spots for it too. The sites that existed when it was introduced are grandfathered in
+`engine/utils/src/main/resources/org/almostrealism/util/host-math-violation-baseline.tsv`,
+together with the `.evaluate()`/`.toDouble()` sites exposed when `ProducerPatternDetector`
+was widened to the base, compute and domain layers. That ledger is in the
+enforcement-tampering check's `BURN_DOWN_FILES`, so rows may be removed as sites are
+migrated but never added. Regenerate it with
+`java org.almostrealism.util.HostMathDetector <rootDir> --generate <file>`.
+
 ## Pull request gate
 
 Every pull request runs the whole CI pipeline on the shared runner fleet, so one round of

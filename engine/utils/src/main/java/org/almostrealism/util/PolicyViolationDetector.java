@@ -111,6 +111,7 @@ public abstract class PolicyViolationDetector implements ConsoleFeatures {
 			"PackedCollectionDetector.java",           // Sub-detector
 			"SetMemLiteralsDetector.java",             // Sub-detector (scans for non-literal setMem)
 			"ProducerPatternDetector.java",            // Sub-detector
+			"HostMathDetector.java",
 			"NamingConventionDetector.java",           // Sub-detector
 			"VersionReferenceDetector.java",           // Sub-detector (scans for version markers)
 			"PlanningDocumentReferenceDetector.java",  // Sub-detector (scans for planning-doc refs)
@@ -561,5 +562,125 @@ public abstract class PolicyViolationDetector implements ConsoleFeatures {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Returns a copy of {@code text} with the contents of line, block, and Javadoc comments and
+	 * of string/char literals replaced by spaces, preserving length and newlines so that
+	 * character offsets and line numbers are unchanged. String and char literals keep their
+	 * quotes, so a masked literal is still recognisable as one. A text block
+	 * ({@code """ ... """}) is recognised before an ordinary quote, so the quotes inside it
+	 * never end it early and expose its contents.
+	 *
+	 * @param text  the source text
+	 * @return      the masked text
+	 */
+	protected static String maskCommentsAndStrings(String text) {
+		char[] out = text.toCharArray();
+		int n = text.length();
+		int i = 0;
+		while (i < n) {
+			char c = text.charAt(i);
+			if (c == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
+				while (i < n && text.charAt(i) != '\n') out[i++] = ' ';
+			} else if (c == '/' && i + 1 < n && text.charAt(i + 1) == '*') {
+				out[i++] = ' ';
+				if (i < n) out[i++] = ' ';
+				while (i < n && !(text.charAt(i) == '*' && i + 1 < n && text.charAt(i + 1) == '/')) {
+					if (text.charAt(i) != '\n') out[i] = ' ';
+					i++;
+				}
+				if (i < n) out[i++] = ' ';
+				if (i < n) out[i++] = ' ';
+			} else if (text.startsWith("\"\"\"", i)) {
+				i += 3;
+				while (i < n && !text.startsWith("\"\"\"", i)) {
+					if (text.charAt(i) == '\\' && i + 1 < n) {
+						out[i++] = ' ';
+						if (text.charAt(i) != '\n') out[i] = ' ';
+						i++;
+						continue;
+					}
+					if (text.charAt(i) != '\n') out[i] = ' ';
+					i++;
+				}
+				i = Math.min(n, i + 3);
+			} else if (c == '"' || c == '\'') {
+				char quote = c;
+				i++;
+				while (i < n && text.charAt(i) != quote) {
+					if (text.charAt(i) == '\\' && i + 1 < n) {
+						out[i++] = ' ';
+						out[i++] = ' ';
+						continue;
+					}
+					if (text.charAt(i) != '\n') out[i] = ' ';
+					i++;
+				}
+				if (i < n) i++;
+			} else {
+				i++;
+			}
+		}
+		return new String(out);
+	}
+
+	/**
+	 * Returns the index of the {@code )} that closes the {@code (} preceding {@code start},
+	 * accounting for nested parentheses. Assumes the opening parenthesis has already been
+	 * consumed (so {@code start} is the first character of the argument list).
+	 *
+	 * @param text   the text to scan
+	 * @param start  index of the first character after the opening {@code (}
+	 * @return       index of the matching {@code )}, or {@code -1} if unbalanced
+	 */
+	protected static int matchingParen(String text, int start) {
+		int depth = 1;
+		for (int i = start; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (c == '(') depth++;
+			else if (c == ')') {
+				depth--;
+				if (depth == 0) return i;
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Whether the call whose {@code (} is at {@code open} passes exactly one argument. Text
+	 * that ends before the call closes counts as one argument, so a call wrapped over several
+	 * lines is still judged from its first line.
+	 *
+	 * @param code  the masked source text
+	 * @param open  the index of the call's opening parenthesis
+	 * @return      whether the call has a single argument
+	 */
+	protected static boolean hasOneArgument(String code, int open) {
+		int depth = 0;
+		for (int i = open; i < code.length(); i++) {
+			char c = code.charAt(i);
+			if (c == '(' || c == '[' || c == '{') {
+				depth++;
+			} else if (c == ')' || c == ']' || c == '}') {
+				depth--;
+				if (depth == 0) return true;
+			} else if (c == ',' && depth == 1) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Returns the 1-based {@code lineNum} line of {@code content}, trimmed, for violation display.
+	 *
+	 * @param content  the file content
+	 * @param lineNum  the 1-based line number
+	 * @return         the trimmed line, or an empty string if out of range
+	 */
+	protected static String lineText(String content, int lineNum) {
+		String[] lines = content.split("\n", -1);
+		return lineNum >= 1 && lineNum <= lines.length ? lines[lineNum - 1].trim() : "";
 	}
 }

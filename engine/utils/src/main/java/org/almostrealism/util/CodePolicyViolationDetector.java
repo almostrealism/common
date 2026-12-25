@@ -30,6 +30,9 @@ import java.nio.file.Path;
  *       that defeat GPU parallelism</li>
  *   <li>{@link ProducerPatternDetector} — {@code .evaluate()} and {@code .toDouble()}
  *       calls inside computation source trees</li>
+ *   <li>{@link HostMathDetector} — host-side {@code Vector} arithmetic, arithmetic on
+ *       {@code getX()}/{@code getY()}/{@code getZ()} results, and {@code .evaluate()} inside
+ *       a {@code func(...)} lambda, in every main source tree</li>
  *   <li>{@link NamingConventionDetector} — {@code *Cell}/{@code *Block} interface contracts
  *       and {@code *Features} abstract-method violations</li>
  *   <li>{@link VersionReferenceDetector} — release version markers
@@ -53,7 +56,9 @@ import java.nio.file.Path;
  *   <li>CPU loops with toDouble()/toArray() followed by setMem() — forces GPU-CPU round trips</li>
  *   <li>System.arraycopy near PackedCollection — cannot move GPU data</li>
  *   <li>Interfaces named *Features with abstract methods — violates Features pattern convention</li>
- *   <li>.evaluate() calls in computation code (engine/ml/, studio/ source trees)</li>
+ *   <li>.evaluate() calls in computation code (base/, compute/, domain/, engine/ml/, studio/ main sources)</li>
+ *   <li>Host-side Vector arithmetic and getX()/getY()/getZ() arithmetic in any main source tree</li>
+ *   <li>.evaluate() inside a func(...) lambda in any main source tree</li>
  *   <li>.toDouble() calls in computation code</li>
  *   <li>Classes named *Cell that don't implement org.almostrealism.graph.Cell</li>
  *   <li>Classes named *Block that don't implement org.almostrealism.model.Block</li>
@@ -65,6 +70,7 @@ import java.nio.file.Path;
  *
  * @see PackedCollectionDetector
  * @see ProducerPatternDetector
+ * @see HostMathDetector
  * @see NamingConventionDetector
  * @see VersionReferenceDetector
  * @see PlanningDocumentReferenceDetector
@@ -108,6 +114,10 @@ public class CodePolicyViolationDetector extends PolicyViolationDetector {
 		ProducerPatternDetector producer = new ProducerPatternDetector(rootDir);
 		producer.scan();
 		violations.addAll(producer.getViolations());
+
+		HostMathDetector hostMath = new HostMathDetector(rootDir);
+		hostMath.scan();
+		violations.addAll(hostMath.getViolations());
 
 		NamingConventionDetector naming = new NamingConventionDetector(rootDir);
 		naming.scan();
@@ -153,6 +163,10 @@ public class CodePolicyViolationDetector extends PolicyViolationDetector {
 		ProducerPatternDetector producer = new ProducerPatternDetector(rootDir);
 		producer.scanFile(file);
 		violations.addAll(producer.getViolations());
+
+		HostMathDetector hostMath = new HostMathDetector(rootDir);
+		hostMath.scanFile(file);
+		violations.addAll(hostMath.getViolations());
 
 		NamingConventionDetector naming = new NamingConventionDetector(rootDir);
 		naming.scanFile(file);

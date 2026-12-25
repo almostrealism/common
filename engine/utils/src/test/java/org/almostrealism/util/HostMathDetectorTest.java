@@ -1,0 +1,238 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.util;
+
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Collectors;
+
+/**
+ * Pins the contract of {@link HostMathDetector}: each host-math shape added to a main
+ * source tree is reported, the Producer forms that share a method name are not, a
+ * violation grandfathered in the ledger passes while one occurrence beyond the ledger's
+ * count (or an edited grandfathered line) fails, and the ledger regenerates verbatim.
+ */
+public class HostMathDetectorTest extends PolicyDetectorTestBase {
+
+	/** A main-source path in a tree the original detectors never scanned. */
+	private static final String MAIN = "domain/space/src/main/java/org/almostrealism/space/Shape.java";
+
+	/**
+	 * A class whose single method body is {@code lines}.
+	 *
+	 * @param lines  the statements of the method body
+	 * @return the class source
+	 */
+	private static String body(String... lines) {
+		StringBuilder out = new StringBuilder("public class Shape {\n\tObject f(Vector a, Vector b) {\n");
+		for (String line : lines) out.append("\t\t").append(line).append('\n');
+		return out.append("\t\treturn null;\n\t}\n}\n").toString();
+	}
+
+	/**
+	 * Scans {@code content}, written at {@code path}, with the given ledger.
+	 *
+	 * @param path      the repository-relative path to write
+	 * @param content   the file content
+	 * @param baseline  the ledger the detector tolerates
+	 * @return the violations reported
+	 * @throws IOException if the file cannot be written
+	 */
+	private List<PolicyViolationDetector.Violation> scan(String path, String content,
+														  ViolationBaseline baseline) throws IOException {
+		Path file = writeSourceAt(path, content);
+		HostMathDetector detector = new HostMathDetector(file.getParent(), baseline);
+		detector.scanFile(file);
+		return detector.getViolations();
+	}
+
+	/**
+	 * The rules reported for {@code content} at {@link #MAIN} with no ledger.
+	 *
+	 * @param content  the file content
+	 * @return the reported rule codes, in order
+	 * @throws IOException if the file cannot be written
+	 */
+	private List<String> rules(String content) throws IOException {
+		return scan(MAIN, content, ViolationBaseline.empty()).stream()
+				.map(PolicyViolationDetector.Violation::getRule).collect(Collectors.toList());
+	}
+
+	/** Every deprecated Vector arithmetic shape is reported. */
+	@Test(timeout = 10000)
+	public void detectsVectorArithmetic() throws IOException {
+		for (String line : new String[] {
+				"color.addTo(other);", "q.subtractFrom(origin);", "v.multiplyBy(2.0);",
+				"getNormal().divideBy(len);", "Vector n = edge1.crossProduct(edge2);",
+				"double d = n.dotProduct(q);", "Object r = a.subtract(b);", "Object r = b.minus();",
+				"a.normalize();", "Vector r = new Vector(1, 2, 3).add(b);",
+				"Vector r = Vector.xAxis().multiply(2.0);"}) {
+			Assert.assertEquals(line, List.of(HostMathDetector.VECTOR_RULE), rules(body(line)));
+		}
+	}
+
+	/** Component arithmetic, compound assignment and negation are reported. */
+	@Test(timeout = 10000)
+	public void detectsComponentArithmetic() throws IOException {
+		for (String line : new String[] {
+				"double nn = a.getX() * a.getX() + a.getY() * a.getY();", "double d = b.getZ() - 1.0;",
+				"double d = 1.0 / a.getY();", "sum += a.getX();", "double d = -a.getX();"}) {
+			Assert.assertEquals(line, List.of(HostMathDetector.COMPONENT_RULE), rules(body(line)));
+		}
+	}
+
+	/**
+	 * Host math written inside a text block is string content, not code: the quotes within
+	 * the block must not end it early, on one line or across several.
+	 */
+	@Test(timeout = 10000)
+	public void ignoresTextBlockContents() throws IOException {
+		String q = "\"";
+		Assert.assertEquals(List.of(), rules(body("String s = " + q + q + q,
+				q + " a.getX() * 2 " + q, "a.addTo(b);", q + q + q + ";")));
+		Assert.assertEquals(List.of(HostMathDetector.VECTOR_RULE), rules(body(
+				"String s = " + q + q + q, q + " x " + q + q + q + ";", "a.addTo(b);")));
+	}
+
+	/** {@code .evaluate()} inside a multi-line {@code func(...)} lambda is reported. */
+	@Test(timeout = 10000)
+	public void detectsEvaluateInsideFunc() throws IOException {
+		String content = body("return func(shape(3), args -> {",
+				"\tPackedCollection v = p.get().evaluate(args);", "\treturn v;", "});");
+		Assert.assertEquals(List.of(HostMathDetector.FUNC_RULE), rules(content));
+	}
+
+	/**
+	 * Host math wrapped over several lines is reported on the line of the call: an operator on
+	 * the line after a component, a component on the line after an operator, a Vector call
+	 * whose method name is on the line after its receiver, and a one-argument product whose
+	 * receiver ends the previous line.
+	 */
+	@Test(timeout = 10000)
+	public void detectsHostMathWrappedAcrossLines() throws IOException {
+		String content = body("double x = a.getX()", "\t\t* 2.0;");
+		List<PolicyViolationDetector.Violation> found = scan(MAIN, content, ViolationBaseline.empty());
+		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE),
+				found.stream().map(PolicyViolationDetector.Violation::getRule).collect(Collectors.toList()));
+		Assert.assertEquals(3, found.get(0).getLineNumber());
+
+		found = scan(MAIN, body("double y = 2.0 *", "\t\tb.getY();"), ViolationBaseline.empty());
+		Assert.assertEquals(1, found.size());
+		Assert.assertEquals(4, found.get(0).getLineNumber());
+
+		found = scan(MAIN, body("Object r = a", "\t\t.subtract(b);"), ViolationBaseline.empty());
+		Assert.assertEquals(HostMathDetector.VECTOR_RULE, found.get(0).getRule());
+		Assert.assertEquals(4, found.get(0).getLineNumber());
+
+		found = scan(MAIN, body("double d = a", "\t\t.dotProduct(", "\t\t\tb);"), ViolationBaseline.empty());
+		Assert.assertEquals(1, found.size());
+		Assert.assertEquals(4, found.get(0).getLineNumber());
+	}
+
+	/**
+	 * Wrapping does not turn a Producer form into a violation: a two-argument product whose
+	 * arguments start on the next line, a component followed by a statement on the next line,
+	 * and an {@code .evaluate()} after the {@code func(...)} call has closed.
+	 */
+	@Test(timeout = 10000)
+	public void allowsWrappedProducerForms() throws IOException {
+		String content = body("Object c = Ops.o().crossProduct(", "\t\tp, q);",
+				"double x = a.getX();", "-- count;",
+				"Object v = func(shape(3), args -> p).get().evaluate();");
+		Assert.assertEquals(List.of(), rules(content));
+	}
+
+	/** Producer forms that share a name with the Vector API, and other look-alikes, pass. */
+	@Test(timeout = 10000)
+	public void allowsProducerFormsAndLookAlikes() throws IOException {
+		String content = body(
+				"Object r = p.add(q).multiply(2.0);", "Object d = dotProduct(p, q);",
+				"Object c = Ops.o().crossProduct(p, q);", "Object n = normalize(p);",
+				"Object t = destination.resolve(relative).normalize();", "double x = a.getX();",
+				"log(\"x=\" + a.getX());", "int dx = e.getX() - lastX;",
+				"// edge1.crossProduct(edge2) is host math", "warn(\"call a.addTo(b) instead\");",
+				"PackedCollection out = p.get().evaluate();");
+		Assert.assertEquals(List.of(), rules(content));
+	}
+
+	/** Test sources and {@code Vector.java} itself are not judged. */
+	@Test(timeout = 10000)
+	public void ignoresTestSourcesAndVector() throws IOException {
+		String content = body("a.addTo(b);");
+		Assert.assertEquals(List.of(), scan("domain/space/src/test/java/ShapeTest.java", content,
+				ViolationBaseline.empty()));
+		Assert.assertEquals(List.of(), scan("compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java",
+				content, ViolationBaseline.empty()));
+	}
+
+	/** A grandfathered site passes; a second occurrence and an edited line fail. */
+	@Test(timeout = 10000)
+	public void baselinedSitePassesAndGrowthFails() throws IOException {
+		ViolationBaseline ledger = ViolationBaseline.parse(
+				HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\ta.addTo(b);\n");
+		Assert.assertEquals(List.of(), scan(MAIN, body("a.addTo(b);"), ledger));
+
+		ledger = ViolationBaseline.parse(HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\ta.addTo(b);\n");
+		List<PolicyViolationDetector.Violation> twice = scan(MAIN, body("a.addTo(b);", "a.addTo(b);"), ledger);
+		Assert.assertEquals(1, twice.size());
+		Assert.assertEquals(4, twice.get(0).getLineNumber());
+
+		ledger = ViolationBaseline.parse(HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\ta.addTo(b);\n");
+		Assert.assertEquals(1, scan(MAIN, body("a.addTo( b);"), ledger).size());
+	}
+
+	/** A ledger row grandfathers only the rule it names. */
+	@Test(timeout = 10000)
+	public void baselineRowIsScopedToItsRule() throws IOException {
+		String line = "double d = a.getX() * 2;";
+		ViolationBaseline ledger = ViolationBaseline.parse(
+				HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\t" + line + "\n");
+		Assert.assertEquals(1, scan(MAIN, body(line), ledger).size());
+	}
+
+	/** A ledger generated from a scan tolerates exactly that scan's violations. */
+	@Test(timeout = 10000)
+	public void generatedLedgerRoundTrips() throws IOException {
+		Path root = sourceDir();
+		Path file = write(root, MAIN, body("a.addTo(b);", "double d = a.getX() * 2;"));
+		HostMathDetector first = new HostMathDetector(root, ViolationBaseline.empty());
+		first.scanFile(file);
+		Assert.assertEquals(2, first.getViolations().size());
+
+		String text = ViolationBaseline.of(root, first.getViolations()).toText();
+		Assert.assertTrue(text, text.contains(HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\ta.addTo(b);"));
+
+		HostMathDetector second = new HostMathDetector(root, ViolationBaseline.parse(text));
+		second.scanFile(file);
+		Assert.assertFalse(second.hasViolations());
+	}
+
+	/** The composite detector reports a new violation in any main tree. */
+	@Test(timeout = 10000)
+	public void compositeDetectorReportsHostMath() throws IOException {
+		Path file = writeSourceAt("engine/render/src/main/java/org/almostrealism/render/Lens.java",
+				body("a.addTo(b);"));
+		CodePolicyViolationDetector detector = new CodePolicyViolationDetector(file.getParent());
+		detector.scanFile(file);
+		Assert.assertTrue(detector.getViolations().stream()
+				.anyMatch(v -> HostMathDetector.VECTOR_RULE.equals(v.getRule())));
+	}
+}
