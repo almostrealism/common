@@ -1031,11 +1031,11 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
             String base = workstream.getBaseBranch();
             String def = workstream.getDefaultBranch();
             if (base != null && !base.isEmpty() && base.equals(def)) {
-                workstream.setKind("orchestrator");
+                workstream.setKind(Workstream.KIND_ORCHESTRATOR);
             } else if (def != null && def.startsWith("orchestration/")) {
-                workstream.setKind("standing");
+                workstream.setKind(Workstream.KIND_STANDING);
             } else {
-                workstream.setKind("feature");
+                workstream.setKind(Workstream.KIND_FEATURE);
             }
         }
 
@@ -1111,9 +1111,7 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      *         a workstream for the submitting repository instead
      */
     private boolean dependentMatchStillCovers(Workstream candidate, String branch) {
-        String primaryRepo = candidate.getRepoUrl();
-        if (primaryRepo == null || primaryRepo.isEmpty()) return true;
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(primaryRepo);
+        String ownerRepo = candidate.getGitHubSlug();
         if (ownerRepo == null) return true;
         List<PullRequest> prs = branchPullRequestLookup.apply(ownerRepo, branch);
         if (prs == null) return true;

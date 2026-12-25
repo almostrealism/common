@@ -139,9 +139,9 @@ Tests the stateless utility class:
 
 Tests URL parsing and precondition checking without making real HTTP calls:
 
-**SSH extraction**: Verifies `extractOwnerRepo("git@github.com:owner/repo.git")` returns `"owner/repo"`.
+**SSH extraction**: Verifies `new RepositoryUrl("git@github.com:owner/repo.git").getGitHubSlug()` returns `"owner/repo"`.
 
-**HTTPS extraction**: Verifies `extractOwnerRepo("https://github.com/owner/repo.git")` returns `"owner/repo"`.
+**HTTPS extraction**: Verifies `new RepositoryUrl("https://github.com/owner/repo.git").getGitHubSlug()` returns `"owner/repo"`.
 
 **Non-GitHub returns null**: Verifies that non-GitHub URLs (e.g., GitLab) return `null`.
 
