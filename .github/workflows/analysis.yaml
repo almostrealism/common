@@ -554,14 +554,17 @@ jobs:
           # validator. Gate it on the specific inputs it checks so it is
           # skipped (treated as passing) when none of them change. DockerNode
           # and DockerCliContainerLauncher own the per-job launch isolation the
-          # compose file used to express, so a change to them runs it too. This
-          # is a path-based flag, not a layer flag — it does not participate in
-          # the Maven layer graph.
+          # compose file used to express, so a change to them runs it too. They
+          # are matched by file name in any flowtree module (a pathspec `*`
+          # crosses `/`), so the gate still sees them if the controller
+          # separation moves them out of the runtime. This is a path-based
+          # flag, not a layer flag — it does not participate in the Maven
+          # layer graph.
           ISO_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/docker-compose.yml' \
             'flowtree/runtime/agent/entrypoint.sh' \
-            'flowtree/runtime/src/main/java/io/flowtree/node/DockerNode.java' \
-            'flowtree/runtime/src/main/java/io/flowtree/node/DockerCliContainerLauncher.java' \
+            'flowtree/*/DockerNode.java' \
+            'flowtree/*/DockerCliContainerLauncher.java' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
             '.github/workflows/analysis.yaml' | filter_ignored)
@@ -2459,7 +2462,9 @@ jobs:
         run: python3 -m unittest discover -v -s tools/tests -p "test_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The failure classifier and the Copilot quota detector are scripts the
-      # remediation jobs run; their suites live beside them in tools/ci, which
+      # remediation jobs run, and test-flowtree's module list, its barrier-test
+      # check and the agent-e2e class lookup are scripts the test jobs run;
+      # their suites live beside them in tools/ci, which
       # none of the discoveries above reach. Named one by one because
       # tools/ci also holds pytest-only suites run by their own jobs.
       - name: Run remediation script tests
@@ -2472,6 +2477,9 @@ jobs:
           python3 -m unittest discover -v -s tools/ci -p "test_extract_branch_todos.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_extract_crash_reports.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_ftignore.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/ci -p "test_flowtree_modules.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/ci -p "test_require_tests_ran.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/ci -p "test_agent_e2e_sources.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The shared infrastructure-failure classifier (tools/ci/infra-failure.sh)
       # is a shell script, so its INFRA_SIGNATURES regex is exercised against
@@ -2947,15 +2955,42 @@ jobs:
           mkdir -p "$REPO"
           cp -R "${RUNNER_TEMP}/maven-installed-artifacts/." "$REPO/"
 
+      # Every module of the flowtree family, read from the root pom.xml's reactor
+      # rather than written out here, so a module added to the family (the
+      # controller split out of the runtime, a module for the coding-agent jobs)
+      # is tested from the commit that adds it. --require is a floor: it fails the
+      # job if one of today's modules leaves the reactor, which the explicit list
+      # used to do by failing Maven. --planned only reports, with a notice, whether
+      # a module the controller separation is expected to add exists yet. A
+      # family directory with a pom.xml the reactor does not list is an error.
+      - name: Resolve the flowtree modules
+        id: flowtree-modules
+        run: |
+          MODULES=$(python3 tools/ci/flowtree-modules.py \
+            --require flowtree/api,flowtree/base,flowtree/python,flowtree/agents,flowtree/graphpersist,flowtree/runtime \
+            --planned flowtree/controller,flowtree/jobs)
+          echo "list=${MODULES}" >> "$GITHUB_OUTPUT"
+
       - name: Flowtree Tests
-        # Every module of the flowtree family, not just runtime. api and python carry no
-        # tests today; they are listed so a test added there runs from the first commit
-        # rather than silently never executing. Maven orders the reactor itself.
+        # api and python carry no tests today; they are included so a test added
+        # there runs from the first commit rather than silently never executing.
+        # Maven orders the reactor itself.
+        env:
+          FLOWTREE_MODULES: ${{ steps.flowtree-modules.outputs.list }}
         run: |
           mvn test -Dcheckstyle.skip=true \
-           -pl flowtree/api,flowtree/base,flowtree/python,flowtree/agents,flowtree/graphpersist,flowtree/runtime \
+           -pl "${FLOWTREE_MODULES}" \
            -DAR_HARDWARE_NATIVE_DIRECT_BUFFERS=disabled \
            -DAR_TEST_PROFILE=pipeline
+
+      # The FlowTree platform barriers that are tests (the reference ban, and the
+      # suite that runs Servers and Nodes with no controller on the class path)
+      # must not be switched off by a skip flag, an assumption or a move out of
+      # the test path while this job stays green. Each class named here, once its
+      # source exists, must have a surefire report with every case run and
+      # passing; until then the step prints a notice and passes.
+      - name: Require the platform barrier tests to have run
+        run: python3 tools/ci/require-tests-ran.py --test PlatformIndependenceTest
 
       - name: Upload Surefire Reports
         # Without this, a test-flowtree failure has no parseable surefire XML for

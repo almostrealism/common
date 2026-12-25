@@ -207,7 +207,10 @@ The `agent_isolation_changed` flag is likewise path-based and gates
 - Determine which layer it belongs to based on its dependencies.
 - If it introduces a new top-level directory, add a `*_changed` flag to the
   `changes` job and gate the appropriate test job on it.
-- If it depends on the `flowtree` family, add its tests to `test-flowtree`
+- If it lives under `flowtree/`, `test-flowtree` tests it as soon as the root
+  `pom.xml` lists it: the job reads its module list from the reactor
+  (`tools/ci/flowtree-modules.py`), so no CI change is needed. A module elsewhere
+  that depends on the `flowtree` family needs its tests added to `test-flowtree`
   (this job runs on every code change) — do NOT create a separately-gated job.
 - If it depends on `tools`, add its tests to the appropriate tools-using
   job (`code-policy-check` or `test-timeout-check`).

@@ -207,7 +207,7 @@ final class RegistrationGate {
         Map<String, String> verdicts = record.verdicts();
         List<SplitAudit.Suspect> suspects = new ArrayList<>();
         for (Workstream ws : workstreams.get()) {
-            if (ws.isArchived() || !"feature".equals(ws.getKind())) continue;
+            if (ws.isArchived() || ws.isLongLived()) continue;
             Entry created = record.creationOf(ws.getWorkstreamId());
             Instant registeredAt = created == null ? now : created.time();
             List<Overlap> related = new ArrayList<>();
@@ -668,7 +668,7 @@ final class RegistrationGate {
             if (ws.isArchived() || ws.getWorkstreamId().equals(excludeId)) continue;
             boolean sameRepo = request.repoUrl() == null || request.repoUrl().isEmpty()
                     || ws.matchesRepo(request.repoUrl());
-            boolean feature = "feature".equals(ws.getKind());
+            boolean feature = !ws.isLongLived();
             List<String> reasons = new ArrayList<>();
             int strong = 0;
             String id = ws.getWorkstreamId();
