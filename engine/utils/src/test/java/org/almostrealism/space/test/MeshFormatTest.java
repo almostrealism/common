@@ -398,7 +398,8 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		MeshFile f = new MeshFile();
 		f.setFile(file.getPath());
 		f.setFormat(ModelData.XMLEncoding);
-		Assert.assertThrows(IllegalArgumentException.class, f::getSurface);
+		IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class, f::getSurface);
+		Assert.assertEquals("No surface was decoded from the data", e.getMessage());
 	}
 
 	/** Triangulating a triangle gives a one-triangle mesh over its three vertices. */

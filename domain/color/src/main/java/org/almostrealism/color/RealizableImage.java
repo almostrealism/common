@@ -16,11 +16,12 @@
 
 package org.almostrealism.color;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
-import org.almostrealism.collect.CollectionFeatures;
+import org.almostrealism.calculus.FieldCalculusFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareOperator;
@@ -47,7 +48,7 @@ import java.util.function.Function;
  * @see RGB
  * @author Michael Murray
  */
-public class RealizableImage implements Producer<RGB[][]>, CollectionFeatures, ConsoleFeatures {
+public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures, ConsoleFeatures {
 	/** The producer-based color source evaluated over a grid of pixel coordinates. */
 	private Producer<PackedCollection> source;
 
@@ -174,9 +175,9 @@ public class RealizableImage implements Producer<RGB[][]>, CollectionFeatures, C
 	 * <p>Element {@code k = j * width + i} is the pixel at grid position {@code (i, j)} of
 	 * the region and holds {@code (x + i, imageHeight - 1 - (y + j))}: the vertical
 	 * coordinate counts up from the bottom row of the full image, so a region receives
-	 * exactly the coordinates the same pixels receive in a full render. Both coordinates
-	 * are derived from the element index, {@code i = k mod width} and
-	 * {@code j = (k - i) / width}.</p>
+	 * exactly the coordinates the same pixels receive in a full render. The column and row
+	 * of each element are the {@link #gridIndex(TraversalPolicy, int)} fields of the
+	 * {@code (height, width)} grid of the region.</p>
 	 *
 	 * @return the computation of one coordinate pair per pixel of the region
 	 * @throws IllegalArgumentException if the region extends outside the image vertically
@@ -193,9 +194,9 @@ public class RealizableImage implements Producer<RGB[][]>, CollectionFeatures, C
 		}
 
 		int size = width * height;
-		CollectionProducer index = integers(0, size).reshape(size, 1);
-		CollectionProducer column = index.mod(width);
-		CollectionProducer row = index.subtract(column).divide(width);
+		TraversalPolicy grid = shape(height, width);
+		CollectionProducer column = gridIndex(grid, 1).reshape(size, 1);
+		CollectionProducer row = gridIndex(grid, 0).reshape(size, 1);
 		return concat(1, column.add(x), row.multiply(-1.0).add(imageHeight - 1 - y));
 	}
 
