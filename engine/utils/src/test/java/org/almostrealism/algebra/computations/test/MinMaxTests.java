@@ -68,14 +68,13 @@ public class MinMaxTests extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void roundHalvesAndNegatives() {
-		double[] values = {2.5, -2.5, -2.6, 2.4, -2.4, 0.5, -0.5, 0.0, 1.0, -3.0, 3.49999, 1e6 + 0.5};
-		double[] expected = {3.0, -2.0, -3.0, 2.0, -2.0, 1.0, 0.0, 0.0, 1.0, -3.0, 3.0, 1e6 + 1.0};
+		double[] expected = {3.0, -2.0, -3.0, 2.0, -2.0, 1.0, 0.0, 0.0, 1.0, -3.0, 3.0, 1000001.0};
 
-		try (PackedCollection input = pack(values);
+		try (PackedCollection input = pack(2.5, -2.5, -2.6, 2.4, -2.4, 0.5, -0.5, 0.0, 1.0, -3.0, 3.49999, 1000000.5);
 			 PackedCollection out = round(cp(input)).evaluate()) {
-			assertEquals(values.length, out.getShape().getTotalSize());
+			assertEquals(expected.length, out.getShape().getTotalSize());
 
-			for (int i = 0; i < values.length; i++) {
+			for (int i = 0; i < expected.length; i++) {
 				assertEquals(expected[i], out.toDouble(i));
 			}
 		}

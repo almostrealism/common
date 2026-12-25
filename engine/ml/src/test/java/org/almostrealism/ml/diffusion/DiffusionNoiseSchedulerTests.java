@@ -258,6 +258,21 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A stochastic DDIM step (positive eta) without noise is refused rather than silently made
+	 * deterministic.
+	 */
+	@Test(timeout = 120000)
+	public void stochasticDdimRequiresNoise() {
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(10, new Random(1));
+		try {
+			scheduler.stepDDIM(c(1.0), c(0.5), c(5.0), c(4.0), 0.5, null, PredictionType.EPSILON);
+			Assert.fail("a stochastic DDIM step without noise must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNotNull(expected.getMessage());
+		}
+	}
+
+	/**
 	 * Tests one deterministic DDIM update for each prediction type against the update computed
 	 * here from the published formulas, with {@code a = sqrt(alphaBar[t])}, {@code b = sqrt(1 - alphaBar[t])}:
 	 * the clean-sample and noise estimates are {@code ((x - b * e) / a, e)} for epsilon,

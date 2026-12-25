@@ -131,8 +131,7 @@ public class ClassifierFreeGuidance implements CodeFeatures {
 		} else {
 			CollectionProducer denoised = cp(x).subtract(cp(conditional).multiply(sigma)).reshape(vectors);
 			CollectionProducer direction = normalize(denoised);
-			CollectionProducer parallel = direction.multiply(
-					repeat(width, dotProduct(difference, direction)).reshape(vectors));
+			CollectionProducer parallel = scale(direction, dotProduct(difference, direction));
 			CollectionProducer orthogonal = difference.subtract(parallel);
 			guided = apgScale == 1.0 ? orthogonal :
 					orthogonal.multiply(apgScale).add(difference.multiply(1.0 - apgScale));

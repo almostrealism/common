@@ -18,6 +18,7 @@ package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
+import org.almostrealism.calculus.GridBoundary;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
@@ -191,8 +192,8 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @return Producer for the noisy sample at timestep t
 	 */
 	public CollectionProducer addNoise(PackedCollection x0, PackedCollection noise, CollectionProducer t) {
-		return cp(x0).multiply(scheduleAt(sqrtAlphasCumprod, t))
-				.add(cp(noise).multiply(scheduleAt(sqrtOneMinusAlphasCumprod, t)));
+		return cp(x0).multiply(scheduleAt(cp(sqrtAlphasCumprod), t))
+				.add(cp(noise).multiply(scheduleAt(cp(sqrtOneMinusAlphasCumprod), t)));
 	}
 
 	/**
@@ -213,10 +214,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 */
 	public CollectionProducer step(CollectionProducer xt, CollectionProducer predictedNoise,
 								   CollectionProducer t, CollectionProducer noise) {
-		CollectionProducer alpha = scheduleAt(alphas, t);
-		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
-		CollectionProducer alphaBarPrev = greaterThan(t, c(0.5),
-				scheduleAt(alphasCumprod, t.subtract(c(1.0))), c(1.0));
+		CollectionProducer alpha = scheduleAt(cp(alphas), t);
+		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
+		CollectionProducer alphaBarPrev = scheduleAt(previousAlphasCumprod(), t);
 
 		CollectionProducer beta = c(1.0).subtract(alpha);
 		CollectionProducer variance = c(1.0).subtract(alphaBar);
@@ -227,7 +227,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		CollectionProducer coef2 = sqrt(alpha).multiply(variancePrev).divide(variance);
 
 		CollectionProducer x0Pred = PredictionType.EPSILON.cleanSample(xt, predictedNoise,
-				scheduleAt(sqrtAlphasCumprod, t), scheduleAt(sqrtOneMinusAlphasCumprod, t));
+				scheduleAt(cp(sqrtAlphasCumprod), t), scheduleAt(cp(sqrtOneMinusAlphasCumprod), t));
 		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
 		CollectionProducer mean = x0Clamped.multiply(coef1).add(xt.multiply(coef2));
 
@@ -272,18 +272,24 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @param tPrev Previous timestep index (can skip steps), or a negative value for the final
 	 *              step; in the shape of {@code t}
 	 * @param eta DDIM stochasticity parameter (0 = deterministic, 1 = DDPM)
-	 * @param noise Pre-sampled noise for stochastic step (may be null for deterministic)
+	 * @param noise Pre-sampled noise for the stochastic term; required when {@code eta} is positive,
+	 *              and unused (may be null) when it is not
 	 * @param prediction What the model output represents
 	 * @return Producer for the denoised sample
+	 * @throws IllegalArgumentException if {@code eta} is positive and no noise is given
 	 */
 	public CollectionProducer stepDDIM(CollectionProducer xt, CollectionProducer modelOutput,
 									   CollectionProducer t, CollectionProducer tPrev, double eta,
 									   CollectionProducer noise, PredictionType prediction) {
-		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
-		CollectionProducer alphaBarPrev = greaterThan(tPrev, c(-0.5), scheduleAt(alphasCumprod, tPrev), c(1.0));
+		if (eta > 0 && noise == null) {
+			throw new IllegalArgumentException("A stochastic DDIM step (eta = " + eta + ") requires noise");
+		}
 
-		CollectionProducer signal = scheduleAt(sqrtAlphasCumprod, t);
-		CollectionProducer noiseLevel = scheduleAt(sqrtOneMinusAlphasCumprod, t);
+		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
+		CollectionProducer alphaBarPrev = scheduleAt(previousAlphasCumprod(), tPrev.add(c(1.0)));
+
+		CollectionProducer signal = scheduleAt(cp(sqrtAlphasCumprod), t);
+		CollectionProducer noiseLevel = scheduleAt(cp(sqrtOneMinusAlphasCumprod), t);
 		CollectionProducer x0Pred = prediction.cleanSample(xt, modelOutput, signal, noiseLevel);
 		CollectionProducer epsPred = prediction.noise(xt, modelOutput, signal, noiseLevel);
 
@@ -295,7 +301,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 				: sqrt(direction.subtract(sigma.multiply(sigma)));
 
 		CollectionProducer result = x0Clamped.multiply(sqrt(alphaBarPrev)).add(epsPred.multiply(directionCoef));
-		if (sigma != null && noise != null) {
+		if (sigma != null) {
 			result = result.add(noise.multiply(sigma));
 		}
 
@@ -303,16 +309,28 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	}
 
 	/**
-	 * The values of a schedule at the given timestep indices, looked up on the device. A
-	 * negative index (the final-step marker) reads the first timestep; callers that give it a
-	 * meaning of its own select their value for it.
+	 * The values of a schedule at the given timestep indices, looked up on the device. The
+	 * gather reads only indices inside the schedule, so a negative index reads the first
+	 * timestep; that value is only ever used for an element the step leaves unchanged.
 	 *
 	 * @param schedule one value per training timestep
 	 * @param t the timestep indices
 	 * @return a producer of the schedule values, in the shape of {@code t}
 	 */
-	private CollectionProducer scheduleAt(PackedCollection schedule, CollectionProducer t) {
-		return c(shape(t), cp(schedule), max(t, c(0.0)));
+	private CollectionProducer scheduleAt(CollectionProducer schedule, CollectionProducer t) {
+		return c(shape(t), schedule, max(t, c(0.0)));
+	}
+
+	/**
+	 * The cumulative alpha of the timestep before each training timestep: {@code alphaBar[t - 1]}
+	 * at index {@code t}, with the fixed boundary value one at index zero, which is the cumulative
+	 * alpha before the first step (no noise). Index {@code t + 1} of it is therefore
+	 * {@code alphaBar[t]} for every {@code t >= -1}, the final-step marker included.
+	 *
+	 * @return a producer of the {@code numSteps} previous cumulative alphas
+	 */
+	private CollectionProducer previousAlphasCumprod() {
+		return shift(cp(alphasCumprod), 0, -1, GridBoundary.fixed(1.0));
 	}
 
 	/**
