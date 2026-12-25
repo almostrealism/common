@@ -98,15 +98,8 @@ public interface OperationInfo extends Describable {
 	 * @return the display name if available, otherwise the string representation
 	 */
 	static <T> String name(T value) {
-		if (value instanceof OperationInfo) {
-			if (((OperationInfo) value).getMetadata() == null) {
-				return String.valueOf(value);
-			}
-
-			return ((OperationInfo) value).getMetadata().getDisplayName();
-		} else {
-			return String.valueOf(value);
-		}
+		OperationMetadata metadata = metadataForValue(value);
+		return metadata == null ? String.valueOf(value) : metadata.getDisplayName();
 	}
 
 	/**
@@ -121,16 +114,8 @@ public interface OperationInfo extends Describable {
 	 * @return the display name with id if available, otherwise the string representation
 	 */
 	static <T> String nameWithId(T value) {
-		if (value instanceof OperationInfo) {
-			if (((OperationInfo) value).getMetadata() == null) {
-				return String.valueOf(value);
-			}
-
-			return ((OperationInfo) value).getMetadata().getDisplayName() + ":" +
-					((OperationInfo) value).getMetadata().getId();
-		} else {
-			return String.valueOf(value);
-		}
+		OperationMetadata metadata = metadataForValue(value);
+		return metadata == null ? String.valueOf(value) : metadata.getDisplayName() + ":" + metadata.getId();
 	}
 
 	/**

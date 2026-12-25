@@ -20,13 +20,22 @@ def _fixtures():
         return json.load(handle)
 
 
-def _node(bodies, resolved=False, author="owner"):
+def _node(bodies, resolved=False, author="owner", association="OWNER"):
     comments = [{"url": "u%d" % i, "path": "A.java", "body": body,
                  "createdAt": "2026-12-16T0%d:00:00Z" % i,
                  "author": {"login": author}} for i, body in enumerate(bodies)]
+    for comment in comments:
+        if association is not None:
+            comment["authorAssociation"] = association
     return {"isResolved": resolved,
             "comments": {"totalCount": len(comments), "nodes": comments[:1]},
             "latest": {"nodes": comments[-1:]}}
+
+
+def _latest_association(case):
+    """The ``authorAssociation`` of a fixture case's latest comment, or None
+    when the case's latest comment was read without one."""
+    return case["comments"][-1].get("association") if case["comments"] else None
 
 
 class SharedFixtureTest(unittest.TestCase):
@@ -37,8 +46,11 @@ class SharedFixtureTest(unittest.TestCase):
     def test_every_case(self):
         for case in _fixtures()["cases"]:
             bodies = [c["body"] for c in case["comments"]]
-            self.assertEqual(case["answered"], state.is_answered(bodies), case["name"])
-            waiting = state.unanswered([_node(bodies)]) if bodies else []
+            association = _latest_association(case)
+            self.assertEqual(case["answered"],
+                             state.is_answered(bodies, latest_association=association),
+                             case["name"])
+            waiting = state.unanswered([_node(bodies, association=association)]) if bodies else []
             self.assertEqual(not case["answered"] and bool(bodies), bool(waiting), case["name"])
 
 
@@ -206,7 +218,9 @@ class AcceptAnyReplyTest(unittest.TestCase):
         for case in _fixtures()["cases"]:
             bodies = [c["body"] for c in case["comments"]]
             self.assertEqual(case["answered"],
-                             state.is_answered(bodies, accept_any_reply=False), case["name"])
+                             state.is_answered(bodies, accept_any_reply=False,
+                                               latest_association=_latest_association(case)),
+                             case["name"])
 
     def test_read_unanswered_passes_it_on(self):
         page = {"data": {"repository": {"pullRequest": {"reviewThreads": {
