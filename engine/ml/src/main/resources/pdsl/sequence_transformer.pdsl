@@ -65,3 +65,20 @@ layer sequence_transformer_qk_norm_mixture(batch: int, seq_len: int, heads: int,
         }
     }
 }
+
+/**
+ * The head of a Qwen3-style decoder over a whole sequence: the final RMSNorm and the output
+ * projection, with one row of vocabulary logits per position, which is the layout a token loss
+ * reads: [1, seq_len, dim] -> [seq_len, vocab_size]. It is the end of qwen3_moe.pdsl, run for
+ * every position at once.
+ *
+ *   rmsnorm(norm, epsilon)       each position divided by its root mean square, then scaled
+ *   dense(output)                one logit per vocabulary entry            [1, seq_len, vocab_size]
+ *   reshape                      one row per position                      [seq_len, vocab_size]
+ */
+layer sequence_decoder_head(seq_len: int, vocab_size: int, norm: weight, output: weight,
+                            epsilon: float) {
+    rmsnorm(norm, epsilon)
+    dense(output)
+    reshape([seq_len, vocab_size])
+}
