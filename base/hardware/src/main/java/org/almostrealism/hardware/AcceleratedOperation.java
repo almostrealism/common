@@ -959,7 +959,7 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * @return process details containing execution state and the completion semaphore
 	 * @throws UnsupportedOperationException if the operation was not compiled
 	 */
-	synchronized AcceleratedProcessDetails apply(ProcessDetailsFactory.PreparedArguments prepared, Semaphore dependsOn) {
+	synchronized AcceleratedProcessDetails apply(PreparedArguments prepared, Semaphore dependsOn) {
 		return apply(prepared.getOutput(), dependsOn, () -> getDetailsFactory().construct(prepared, dependsOn));
 	}
 

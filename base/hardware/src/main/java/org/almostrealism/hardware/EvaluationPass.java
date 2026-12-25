@@ -21,8 +21,6 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.Semaphore;
-import org.almostrealism.hardware.ProcessDetailsFactory.DestinationSlot;
-import org.almostrealism.hardware.ProcessDetailsFactory.PreparedArguments;
 import org.almostrealism.hardware.instructions.InstructionSetManager;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
