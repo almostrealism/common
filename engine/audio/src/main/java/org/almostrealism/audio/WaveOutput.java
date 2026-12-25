@@ -17,7 +17,6 @@
 package org.almostrealism.audio;
 
 import io.almostrealism.code.Computation;
-import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
@@ -378,18 +377,27 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 	/**
 	 * Creates a runnable that copies captured audio from a channel into the destination collection.
 	 *
+	 * <p>The copy covers the smaller of the channel buffer and the destination. When the
+	 * channel is longer, only its leading frames are copied (a subset of the channel
+	 * producer); when the destination is longer, only its leading range is written and
+	 * the rest of it is left untouched. Both sides of the copy are producers, so the
+	 * channel is never evaluated on the host inside a supplier.</p>
+	 *
 	 * @param channel     channel index to export
 	 * @param destination target PackedCollection to receive the audio data
 	 * @return supplier of a Runnable that performs the copy when executed
 	 */
 	public Supplier<Runnable> export(int channel, PackedCollection destination) {
-		TraversalPolicy shape = shape(getChannelData(channel));
-		int len = destination.getMemLength();
-		if (shape.getTotalSize() > 1 && shape.getTotalSize() > len)
-			len = shape.getTotalSize();
+		CollectionProducer source = getChannelData(channel);
+		int sourceLength = shape(source).getTotalSize();
+		int destinationLength = destination.getMemLength();
+		int length = Math.min(sourceLength, destinationLength);
 
-		Evaluable<PackedCollection> d = getChannelData(channel).get();
-		return copy("WaveOutput Export", d::evaluate, () -> destination, len);
+		Producer<PackedCollection> from = length < sourceLength ?
+				subset(shape(length), source, 0) : source;
+		PackedCollection to = length < destinationLength ?
+				destination.range(shape(length)) : destination;
+		return copy("WaveOutput Export", from, p(to), length);
 	}
 
 	/**

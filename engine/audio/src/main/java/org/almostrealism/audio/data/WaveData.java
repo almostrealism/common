@@ -390,13 +390,24 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 *         or audio with no frames
 	 */
 	public double peakDbfs() {
-		int length = getData().getMemLength();
-		if (length == 0) return Double.NEGATIVE_INFINITY;
-
-		try (PackedCollection result = cp(getData().reshape(length)).abs().max().evaluate()) {
+		try (PackedCollection result = peak().evaluate()) {
 			double peak = result.toDouble(0);
 			return peak > 0 ? 20 * Math.log10(peak) : Double.NEGATIVE_INFINITY;
 		}
+	}
+
+	/**
+	 * Returns a producer for the peak absolute sample across all channels, as a linear
+	 * amplitude: a single reduction over the whole collection.
+	 *
+	 * @return a producer shaped {@code [1]} for the largest absolute sample, which is
+	 *         zero for audio with no frames
+	 */
+	public CollectionProducer peak() {
+		int length = getData().getMemLength();
+		if (length == 0) return c(0.0);
+
+		return cp(getData().reshape(length)).abs().max();
 	}
 
 	/**

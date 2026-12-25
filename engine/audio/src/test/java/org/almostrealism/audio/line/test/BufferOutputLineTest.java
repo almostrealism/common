@@ -20,7 +20,9 @@ import org.almostrealism.audio.AudioTestFeatures;
 import org.almostrealism.audio.line.BufferOutputLine;
 import org.almostrealism.audio.line.LineUtilities;
 import org.almostrealism.audio.line.OutputLine;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -374,5 +376,102 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		PackedCollection similar = generateTestSine(440.0, 1.0, 0.1);
 
 		assertAudioSimilar(reference, similar, 0.99);
+	}
+
+	/**
+	 * Peak and RMS cover only the captured frames: a value placed in the buffer beyond
+	 * the frames written does not contribute to either.
+	 */
+	@Test(timeout = 30000)
+	public void levelsIgnoreFramesBeyondTheCapture() {
+		BufferOutputLine buffer = new BufferOutputLine(16);
+		buffer.write(pack(0.3, -0.4));
+		buffer.getBuffer().setMem(10, 5.0);
+
+		assertEquals(0.4, buffer.getPeakAmplitude(), 1e-6);
+		assertEquals(Math.sqrt((0.09 + 0.16) / 2), buffer.getRmsAmplitude(), 1e-6);
+	}
+
+	/**
+	 * The measurement producers are built once and read the capture when they are
+	 * evaluated: a producer built before a write measures the frames that write added,
+	 * and a sign change beyond the captured frames is not counted as a zero crossing.
+	 */
+	@Test(timeout = 30000)
+	public void measurementProducersFollowTheCapture() {
+		BufferOutputLine buffer = new BufferOutputLine(16);
+		CollectionProducer peak = buffer.peak();
+		CollectionProducer crossings = buffer.zeroCrossings();
+
+		assertEquals(0.0, peak.evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, buffer.rms().evaluate().toDouble(0), 0.0);
+
+		buffer.write(pack(0.5, -0.25, 0.75));
+		buffer.getBuffer().setMem(3, -2.0);
+
+		assertEquals(0.75, peak.evaluate().toDouble(0), 1e-6);
+		assertEquals(2.0, crossings.evaluate().toDouble(0), 0.0);
+	}
+
+	/**
+	 * The device peak and RMS of a generated two-partial tone agree with the same
+	 * quantities computed on the host, in double precision, from the same samples. The
+	 * bound, {@code 1e-6}, allows for accumulation of the sum of squares in single
+	 * precision on the device.
+	 */
+	@Test(timeout = 30000)
+	public void levelsMatchADoublePrecisionHostSum() {
+		int frames = 4410;
+		CollectionProducer time = integers(0, frames).divide(OutputLine.sampleRate);
+		PackedCollection tone = sin(time.multiply(2 * Math.PI * 440.0)).multiply(0.7)
+				.add(sin(time.multiply(2 * Math.PI * 3000.0)).multiply(0.05))
+				.evaluate();
+
+		double peak = 0.0;
+		double sumSquares = 0.0;
+		for (double sample : tone.toArray(0, frames)) {
+			peak = Math.max(peak, Math.abs(sample));
+			sumSquares += sample * sample;
+		}
+
+		BufferOutputLine buffer = new BufferOutputLine(8192);
+		buffer.write(tone);
+
+		assertEquals(peak, buffer.getPeakAmplitude(), 1e-6);
+		assertEquals(Math.sqrt(sumSquares / frames), buffer.getRmsAmplitude(), 1e-6);
+	}
+
+	/**
+	 * After the first measurements compile the level kernels, measuring again, for any
+	 * number of captured frames, compiles no kernel: each measurement reuses the compiled
+	 * kernel, and it writes into the same result, so a repeated measurement of unchanged
+	 * audio returns the same value.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedMeasurementCompilesNothing() {
+		BufferOutputLine buffer = new BufferOutputLine(1024);
+		PackedCollection frame = new PackedCollection(1);
+		frame.fill(0.25);
+		buffer.write(frame);
+		assertEquals(0.25, buffer.getPeakAmplitude(), 1e-6);
+		assertEquals(0.25, buffer.getRmsAmplitude(), 1e-6);
+
+		long compiles = 0;
+		for (int i = 1; i <= 50; i++) {
+			frame.fill(i / 100.0);
+			buffer.write(frame);
+
+			long compilesBefore = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
+			double peak = buffer.getPeakAmplitude();
+			double rms = buffer.getRmsAmplitude();
+			double again = buffer.getRmsAmplitude();
+			compiles += HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount - compilesBefore;
+
+			assertEquals(Math.max(0.25, i / 100.0), peak, 1e-6);
+			assertTrue(rms > 0.0);
+			assertEquals(rms, again, 0.0);
+		}
+
+		assertEquals("kernels compiled by repeated measurement", 0, compiles);
 	}
 }

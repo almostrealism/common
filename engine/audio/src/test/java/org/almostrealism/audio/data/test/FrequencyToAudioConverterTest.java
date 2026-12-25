@@ -413,6 +413,42 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The synthesis window is {@link WindowComputation.Type#HANN_PERIODIC}, which must be the
+	 * same convention as the window the converter used to build for itself,
+	 * {@code 0.5 * (1 - cos(2 * pi * n / N))}: the periodic window, zero at {@code n = 0},
+	 * one at {@code n = N / 2} and nonzero at {@code n = N - 1}, unlike the symmetric
+	 * {@link WindowComputation.Type#HANN}. Every coefficient is compared with that formula
+	 * evaluated on the host in double precision and with the former construction evaluated
+	 * on the device; the bound allows only for single-precision rounding.
+	 */
+	@Test(timeout = 60000)
+	public void synthesisWindowIsThePeriodicHann() {
+		for (int size : new int[] { 64, 1024, FrequencyToAudioConverter.MAX_FFT_SIZE }) {
+			PackedCollection periodic = window(WindowComputation.Type.HANN_PERIODIC, size).evaluate();
+			PackedCollection former = c(1.0).subtract(cos(integers(0, size).multiply(2 * Math.PI / size)))
+					.multiply(0.5).evaluate();
+
+			try {
+				double[] actual = periodic.toArray(0, size);
+				double[] previous = former.toArray(0, size);
+				for (int n = 0; n < size; n++) {
+					double expected = 0.5 * (1 - Math.cos(2 * Math.PI * n / size));
+					Assert.assertEquals("coefficient " + n + " of " + size, expected, actual[n], 1e-6);
+					Assert.assertEquals("former coefficient " + n + " of " + size,
+							previous[n], actual[n], 1e-6);
+				}
+
+				Assert.assertEquals(0.0, actual[0], 1e-6);
+				Assert.assertEquals(1.0, actual[size / 2], 1e-6);
+				Assert.assertTrue("periodic window is nonzero at N - 1", actual[size - 1] > 0.0);
+			} finally {
+				periodic.destroy();
+				former.destroy();
+			}
+		}
+	}
+
+	/**
 	 * The transform only grows when the hop would otherwise leave gaps: below the hop it
 	 * doubles until it exceeds it, and it never passes
 	 * {@link FrequencyToAudioConverter#MAX_FFT_SIZE}.
