@@ -16,6 +16,7 @@
 
 package io.flowtree.github;
 
+import io.flowtree.jobs.ReviewThread;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -120,7 +121,7 @@ public record ReviewThreadListing(List<ReviewThread> threads, boolean complete) 
      * @return the findings, in listing order
      */
     public List<PullRequestEscalation.Finding> findings() {
-        return threads.stream().map(ReviewThread::toFinding).toList();
+        return threads.stream().map(PullRequestEscalation.Finding::of).toList();
     }
 
     /**

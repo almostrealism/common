@@ -18,7 +18,7 @@ package io.flowtree.channel;
 
 import org.almostrealism.io.ConsoleFeatures;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.workstream.WorkspaceEntry;
 import io.flowtree.workstream.Workstream;
