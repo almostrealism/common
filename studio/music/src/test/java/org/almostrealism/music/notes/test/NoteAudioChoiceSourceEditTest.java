@@ -23,11 +23,13 @@ import org.almostrealism.music.notes.NoteAudioChoice;
 import org.almostrealism.music.notes.NoteAudioSource;
 import org.almostrealism.music.notes.PatternNoteAudio;
 import org.almostrealism.music.notes.SimplePatternNote;
+import org.almostrealism.music.pattern.PatternSystemManager;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -157,5 +159,26 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		Assert.assertEquals(List.of(first, last), choice.getSources());
 		Assert.assertEquals(1, first.released.get());
 		Assert.assertEquals(1, last.released.get());
+	}
+
+	/**
+	 * Removing a choice from the pattern manager that holds it releases each of its sources
+	 * once; a choice the manager does not hold is left alone.
+	 */
+	@Test(timeout = 10000)
+	public void removeChoiceReleasesTheRemovedChoice() {
+		CountingSource removedSource = new CountingSource("/a.wav");
+		CountingSource keptSource = new CountingSource("/b.wav");
+		CountingSource absentSource = new CountingSource("/c.wav");
+		NoteAudioChoice removed = choice(removedSource);
+		NoteAudioChoice kept = choice(keptSource);
+		PatternSystemManager manager = new PatternSystemManager(
+				new ArrayList<>(List.of(removed, kept)), new ArrayList<>());
+
+		Assert.assertTrue(manager.removeChoice(removed));
+		Assert.assertFalse(manager.removeChoice(choice(absentSource)));
+		Assert.assertEquals(List.of(kept), manager.getChoices());
+		Assert.assertEquals(1, removedSource.released.get());
+		Assert.assertEquals(0, keptSource.released.get() + absentSource.released.get());
 	}
 }
