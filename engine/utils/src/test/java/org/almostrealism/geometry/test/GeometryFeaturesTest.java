@@ -31,7 +31,8 @@ import org.junit.Test;
  * mirror law computed by hand: {@link GeometryFeatures#refract} entering a medium, leaving it,
  * under total internal reflection and with an index of 1, the glossy
  * {@link GeometryFeatures#reflect(Producer, Producer, double)}, and the offset
- * {@link org.almostrealism.geometry.RayFeatures#ray(Producer, Producer, double)}.
+ * {@link org.almostrealism.geometry.RayFeatures#ray(Producer, Producer, double)}; and the pixel
+ * screen positions of {@link GeometryFeatures#pixelPositions(int, int, int, int, int)}.
  *
  * <p>Every case uses the surface normal {@code (0, 0, 1)}; a viewer vector with a positive z
  * component is outside the medium, one with a negative z component is inside it.</p>
@@ -232,5 +233,53 @@ public class GeometryFeaturesTest extends TestSuiteBase {
 
 		Assert.assertTrue("every ray in the batch received the same blur perturbation",
 				distinct > count / 2);
+	}
+
+	/**
+	 * The screen positions of a whole 4 by 3 image, the region {@code (0, 0, 4, 3, 3)}: element
+	 * {@code k = j * 4 + i} is column {@code i} of row {@code j} counted from the top, so it
+	 * holds {@code (i, 2 - j)}; the top row has screen {@code y} 2 and the bottom row 0.
+	 */
+	@Test(timeout = 60000)
+	public void pixelPositionsOfWholeImage() {
+		int width = 4;
+		int height = 3;
+		PackedCollection positions = pixelPositions(0, 0, width, height, height).evaluate();
+
+		Assert.assertEquals(width * height, positions.getShape().length(0));
+		Assert.assertEquals(2, positions.getShape().length(1));
+
+		for (int j = 0; j < height; j++) {
+			for (int i = 0; i < width; i++) {
+				int k = j * width + i;
+				Assert.assertEquals("x of " + k, i, positions.toDouble(2 * k), EPSILON);
+				Assert.assertEquals("y of " + k, height - 1 - j, positions.toDouble(2 * k + 1), EPSILON);
+			}
+		}
+	}
+
+	/**
+	 * A region whose last row is the bottom row of the image is accepted, and its pixels keep
+	 * the positions they have in the whole image: the 2 by 2 region at {@code (5, 3)} of an
+	 * image 5 rows high holds {@code (5, 1), (6, 1), (5, 0), (6, 0)}.
+	 */
+	@Test(timeout = 60000)
+	public void pixelPositionsOfBottomRegion() {
+		PackedCollection positions = pixelPositions(5, 3, 2, 2, 5).evaluate();
+		double[] expected = {5, 1, 6, 1, 5, 0, 6, 0};
+
+		for (int n = 0; n < expected.length; n++) {
+			Assert.assertEquals("component " + n, expected[n], positions.toDouble(n), EPSILON);
+		}
+	}
+
+	/**
+	 * A region that starts above the top row, or ends below the bottom row, of the image is
+	 * refused rather than given screen positions outside the image.
+	 */
+	@Test(timeout = 60000)
+	public void pixelPositionsOutsideImageAreRefused() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> pixelPositions(0, -1, 2, 2, 5));
+		Assert.assertThrows(IllegalArgumentException.class, () -> pixelPositions(0, 4, 2, 2, 5));
 	}
 }
