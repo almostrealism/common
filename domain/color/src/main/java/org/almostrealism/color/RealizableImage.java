@@ -16,14 +16,13 @@
 
 package org.almostrealism.color;
 
-import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
-import org.almostrealism.calculus.FieldCalculusFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.geometry.GeometryFeatures;
 import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -33,14 +32,14 @@ import org.almostrealism.io.ConsoleFeatures;
  * {@link PackedCollection} of pixel coordinates and produces a flat RGB bank, which is then
  * reshaped into a 2D array.
  *
- * <p>The {@link #get()} method evaluates the pixel coordinates of {@link #pixelCoordinates()}
+ * <p>The {@link #get()} method evaluates the screen positions of {@link #pixelPositions()}
  * into a bank of {@link org.almostrealism.algebra.Pair}s, evaluates the source over them, and
  * returns the result as a 2D {@code RGB[width][height]} array.</p>
  *
  * @see RGB
  * @author Michael Murray
  */
-public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures, ConsoleFeatures {
+public class RealizableImage implements Producer<RGB[][]>, GeometryFeatures, ConsoleFeatures {
 	/** The producer-based color source evaluated over a grid of pixel coordinates. */
 	private Producer<PackedCollection> source;
 
@@ -111,7 +110,7 @@ public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures
 
 	/**
 	 * Returns an {@link Evaluable} that renders the region by evaluating the color source
-	 * over the coordinates of {@link #pixelCoordinates()}. This is the boundary at which the
+	 * over the screen positions of {@link #pixelPositions()}. This is the boundary at which the
 	 * image is realized: the coordinates and the colors are evaluated here, once per call.
 	 * The result is a 2D {@code RGB[width][height]} array.
 	 *
@@ -132,7 +131,7 @@ public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures
 			int h = (int) dim.getY();
 			int size = w * h;
 			PackedCollection input = Pair.bank(size);
-			Process.optimized(pixelCoordinates()).get().into(input).evaluate();
+			Process.optimized(pixelPositions()).get().into(input).evaluate();
 			PackedCollection output = RGB.bank(size);
 			Process.optimized(source).get().into(output).evaluate(input);
 
@@ -141,36 +140,17 @@ public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures
 	}
 
 	/**
-	 * Returns the computation of the pixel coordinate pairs for the region this image
+	 * Returns the computation of the screen positions of the pixels of the region this image
 	 * renders, whose top-left pixel is {@link #getOffset()} within the full image of height
-	 * {@link #getImageHeight()}, as a collection of shape {@code (width * height, 2)}.
+	 * {@link #getImageHeight()}: the {@link #pixelPositions(int, int, int, int, int)} of that
+	 * region, of shape {@code (width * height, 2)}.
 	 *
-	 * <p>Element {@code k = j * width + i} is the pixel at grid position {@code (i, j)} of
-	 * the region and holds {@code (x + i, imageHeight - 1 - (y + j))}: the vertical
-	 * coordinate counts up from the bottom row of the full image, so a region receives
-	 * exactly the coordinates the same pixels receive in a full render. The column and row
-	 * of each element are the {@link #gridIndex(TraversalPolicy, int)} fields of the
-	 * {@code (height, width)} grid of the region.</p>
-	 *
-	 * @return the computation of one coordinate pair per pixel of the region
+	 * @return the computation of one screen position per pixel of the region
 	 * @throws IllegalArgumentException if the region extends outside the image vertically
 	 */
-	public CollectionProducer pixelCoordinates() {
-		int x = (int) offset.getX();
-		int y = (int) offset.getY();
-		int width = (int) dim.getX();
-		int height = (int) dim.getY();
-
-		if (y < 0 || y + height > imageHeight) {
-			throw new IllegalArgumentException("Rows " + y + " to " + (y + height)
-					+ " are outside an image of height " + imageHeight);
-		}
-
-		int size = width * height;
-		TraversalPolicy grid = shape(height, width);
-		CollectionProducer column = gridIndex(grid, 1).reshape(size, 1);
-		CollectionProducer row = gridIndex(grid, 0).reshape(size, 1);
-		return concat(1, column.add(x), row.multiply(-1.0).add(imageHeight - 1 - y));
+	public CollectionProducer pixelPositions() {
+		return pixelPositions((int) offset.getX(), (int) offset.getY(),
+				(int) dim.getX(), (int) dim.getY(), imageHeight);
 	}
 
 	/**

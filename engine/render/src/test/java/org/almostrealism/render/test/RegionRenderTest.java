@@ -67,7 +67,7 @@ public class RegionRenderTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void regionReceivesFullImagePositions() {
-		PackedCollection input = region(Y).pixelCoordinates().evaluate();
+		PackedCollection input = region(Y).pixelPositions().evaluate();
 
 		for (int i = 0; i < DX; i++) {
 			for (int j = 0; j < DY; j++) {
@@ -84,7 +84,21 @@ public class RegionRenderTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void regionOutsideImageIsRefused() {
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> region(HEIGHT - 1).pixelCoordinates());
+				() -> region(HEIGHT - 1).pixelPositions());
+	}
+
+	/**
+	 * An image with no colour source has nothing to render: evaluating it fails with an
+	 * explanation instead of producing pixels, while its pixel coordinates stay readable.
+	 */
+	@Test(timeout = 30000)
+	public void imageWithoutSourceRefusesToRender() {
+		RealizableImage image = region(Y);
+		Assert.assertEquals(DX * DY, image.pixelPositions().evaluate().getShape().length(0));
+
+		UnsupportedOperationException e = Assert.assertThrows(UnsupportedOperationException.class,
+				() -> image.get().evaluate());
+		Assert.assertEquals("No color source to render", e.getMessage());
 	}
 
 	/**

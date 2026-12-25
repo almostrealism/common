@@ -21,7 +21,6 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.color.RealizableImage;
 import org.almostrealism.geometry.Intersection;
 import org.almostrealism.geometry.Ray;
 import org.almostrealism.geometry.computations.RankedChoiceEvaluable;
@@ -107,8 +106,7 @@ public class MeshIntersectionTest extends TestSuiteBase {
 		CachedMeshIntersectionKernel kernel = new CachedMeshIntersectionKernel(data, ray);
 
 		PackedCollection input = Pair.bank(width * height);
-		new RealizableImage((Producer<PackedCollection>) null,
-				new Pair(width, height)).pixelCoordinates().get().into(input).evaluate();
+		pixelPositions(0, 0, width, height, height).get().into(input).evaluate();
 		PackedCollection distances = new PackedCollection(shape(input.getCount(), 2));
 		kernel.setDimensions(width, height, 1, 1);
 		kernel.into(distances).evaluate(input);
