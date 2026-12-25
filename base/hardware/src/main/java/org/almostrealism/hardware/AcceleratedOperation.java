@@ -46,6 +46,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Abstract base class for all hardware-accelerated operations, managing compilation, argument processing, and execution.
@@ -737,6 +738,52 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	}
 
 	/**
+	 * Returns the {@link ProcessDetailsFactory} for this operation, first obtaining the compiled
+	 * instructions its arguments are bound from if this operation does not have them, or if they
+	 * have been evicted.
+	 *
+	 * @return The process details factory
+	 * @throws UnsupportedOperationException if the operation was not compiled
+	 */
+	synchronized ProcessDetailsFactory<?> loadDetailsFactory() {
+		requireLiveContext();
+
+		InstructionSetManager<?> manager = retainInstructions();
+
+		try {
+			return getDetailsFactory();
+		} finally {
+			manager.releaseAfterDispatch();
+		}
+	}
+
+	/**
+	 * Retains the {@link InstructionSetManager} the arguments of this operation are bound from, so
+	 * that it is not destroyed until a matching {@link InstructionSetManager#releaseAfterDispatch()}.
+	 * If the bindings are absent, or are cleared before the manager is retained, they are obtained
+	 * again, so the manager retained is always the one the bindings come from.
+	 *
+	 * @return the retained manager
+	 * @throws UnsupportedOperationException if the operation was not compiled
+	 */
+	private InstructionSetManager<?> retainInstructions() {
+		while (true) {
+			if (getArguments() == null) {
+				if (getInstructionSetManager() == null) {
+					throw new UnsupportedOperationException("Operation was not compiled");
+				}
+
+				load();
+			}
+
+			InstructionSetManager<?> manager = getInstructionSetManager();
+			manager.retainForDispatch();
+			if (getArguments() != null) return manager;
+			manager.releaseAfterDispatch();
+		}
+	}
+
+	/**
 	 * Creates {@link AcceleratedProcessDetails} for executing this operation with the specified arguments.
 	 *
 	 * <p>Process details contain all information needed for execution: argument arrays, memory buffers,
@@ -902,33 +949,45 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * @throws UnsupportedOperationException if the operation was not compiled
 	 */
 	protected synchronized AcceleratedProcessDetails apply(MemoryBank output, Object[] args, Semaphore dependsOn) {
+		return apply(output, dependsOn, () -> getProcessDetails(output, args, dependsOn));
+	}
+
+	/**
+	 * Applies this operation to arguments that have already been prepared, some of which an
+	 * {@link EvaluationPass} may have evaluated, exactly as
+	 * {@link #apply(MemoryBank, Object[], Semaphore)} applies it to arguments it prepares itself.
+	 *
+	 * @param prepared  the arguments, prepared by the {@link #loadDetailsFactory() details factory}
+	 * @param dependsOn the prior operation's completion to chain on, or null
+	 * @return process details containing execution state and the completion semaphore
+	 * @throws UnsupportedOperationException if the operation was not compiled
+	 */
+	synchronized AcceleratedProcessDetails apply(ProcessDetailsFactory.PreparedArguments prepared, Semaphore dependsOn) {
+		return apply(prepared.getOutput(), dependsOn, () -> getDetailsFactory().construct(prepared, dependsOn));
+	}
+
+	/**
+	 * Performs {@link #apply(MemoryBank, Object[], Semaphore)} for the invocation the given supplier
+	 * constructs. The instructions the invocation binds to are retained before it is constructed.
+	 *
+	 * @param output    the destination memory bank of the invocation, or null
+	 * @param dependsOn the prior operation's completion to chain on, or null
+	 * @param details   constructs the invocation
+	 * @return the invocation, with its dispatch registered
+	 */
+	private AcceleratedProcessDetails apply(MemoryBank output, Semaphore dependsOn,
+											Supplier<AcceleratedProcessDetails> details) {
 		requireLiveContext();
 
-		// Retain the manager this dispatch binds to so an eviction firing mid-dispatch defers
-		// destroying it until completion; if a reset clears the bindings before the retain,
-		// rebind and retry so the retained manager is the one the bindings come from.
-		InstructionSetManager<?> manager;
-		while (true) {
-			if (getArguments() == null) {
-				if (getInstructionSetManager() == null) {
-					throw new UnsupportedOperationException("Operation was not compiled");
-				}
-
-				load();
-			}
-
-			manager = getInstructionSetManager();
-			manager.retainForDispatch();
-			if (getArguments() != null) break;
-			manager.releaseAfterDispatch();
-		}
+		// An eviction firing mid-dispatch defers destroying the manager until completion
+		InstructionSetManager<?> manager = retainInstructions();
 
 		AtomicBoolean dispatchReleased = new AtomicBoolean();
 		boolean registered = false;
 
 		try {
 		// Load the inputs, ordering argument evaluation after the prior completion
-		AcceleratedProcessDetails process = getProcessDetails(output, args, dependsOn);
+		AcceleratedProcessDetails process = details.get();
 		process.setReadyLatch(new DefaultLatchSemaphore(getMetadata(), 1));
 
 		// See the class/method javadoc above for why both of these are captured here.

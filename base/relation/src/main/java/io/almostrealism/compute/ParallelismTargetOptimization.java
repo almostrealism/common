@@ -247,7 +247,7 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 
 		long distributed = (max + parallelism - 1) / parallelism;
 		long own = Math.max(context.getAggregationCount(), Process.expansionWidth(parent));
-		long aggregated = own * context.getInheritedExpansionWidth();
+		long aggregated = context.amplifiedByInheritedWidth(own);
 		return ParallelismSettings.isFusionFavored(parallelism, Math.max(distributed, aggregated));
 	}
 

@@ -29,7 +29,9 @@ import org.almostrealism.collect.PackedCollection;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -98,6 +100,18 @@ public abstract class TransitiveDeltaExpressionComputation
 	public static final boolean enableAtomicKernel = true;
 
 	/**
+	 * Whether every input of this computation is zero, once {@link #isZero()} has determined it,
+	 * or {@code null} before then. Setting the inputs clears it.
+	 */
+	private volatile Boolean zeroInputs;
+
+	/**
+	 * Whether every input of this computation is diagonal for each width {@link #isDiagonal(int)}
+	 * has been asked about, or {@code null} before then. Setting the inputs clears it.
+	 */
+	private volatile Map<Integer, Boolean> diagonalInputs;
+
+	/**
 	 * Constructs a new transitive delta expression computation with the specified parameters.
 	 *
 	 * @param name The name of this computation, used for debugging and code generation
@@ -128,20 +142,38 @@ public abstract class TransitiveDeltaExpressionComputation
 	 * Checks whether this computation always produces zero values.
 	 * A transitive delta computation is zero if either the base implementation
 	 * determines it's zero, or if all child arguments (excluding the destination)
-	 * are algebraically zero.
+	 * are algebraically zero. The inputs are asked once, until they are set again.
 	 *
 	 * @return {@code true} if this computation produces only zero values, {@code false} otherwise
 	 * @see Algebraic#isZero()
 	 */
 	@Override
 	public boolean isZero() {
-		return super.isZero() || getInputs().stream().skip(1).allMatch(Algebraic::isZero);
+		if (super.isZero()) return true;
+
+		Boolean zero = zeroInputs;
+
+		if (zero == null) {
+			zero = getInputs().stream().skip(1).allMatch(Algebraic::isZero);
+			zeroInputs = zero;
+		}
+
+		return zero;
+	}
+
+	/** {@inheritDoc} Forgets the algebraic properties of the previous inputs. */
+	@Override
+	protected void setInputs(List<Producer<PackedCollection>> inputs) {
+		super.setInputs(inputs);
+		zeroInputs = null;
+		diagonalInputs = null;
 	}
 
 	/**
 	 * Checks whether this computation represents a diagonal matrix operation of the specified width.
 	 * A transitive delta computation is diagonal if it represents an identity matrix or if all
-	 * child arguments (excluding the destination) are diagonal.
+	 * child arguments (excluding the destination) are diagonal. The inputs are asked once for each
+	 * width, until they are set again.
 	 *
 	 * @param width The width of the target diagonal matrix
 	 * @return {@code true} if this computation represents a diagonal matrix, {@code false} otherwise
@@ -149,8 +181,19 @@ public abstract class TransitiveDeltaExpressionComputation
 	 */
 	@Override
 	public boolean isDiagonal(int width) {
-		return isIdentity(width) || getInputs().stream().skip(1)
-				.allMatch(p -> Algebraic.isDiagonal(width, p));
+		if (isIdentity(width)) return true;
+
+		Map<Integer, Boolean> known = diagonalInputs;
+		if (known == null) diagonalInputs = known = new ConcurrentHashMap<>();
+
+		Boolean diagonal = known.get(width);
+
+		if (diagonal == null) {
+			diagonal = getInputs().stream().skip(1).allMatch(p -> Algebraic.isDiagonal(width, p));
+			known.put(width, diagonal);
+		}
+
+		return diagonal;
 	}
 
 	/**

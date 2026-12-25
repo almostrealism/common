@@ -425,6 +425,13 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 		}
 	}
 
+	/** {@inheritDoc} The kernel is compiled first if it has not been ({@link #confirmLoad()}). */
+	@Override
+	synchronized ProcessDetailsFactory<?> loadDetailsFactory() {
+		confirmLoad();
+		return super.loadDetailsFactory();
+	}
+
 	/**
 	 * Evaluates this computation synchronously with the specified arguments.
 	 *

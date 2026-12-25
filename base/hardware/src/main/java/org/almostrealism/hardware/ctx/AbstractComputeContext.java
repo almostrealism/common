@@ -26,8 +26,6 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.KernelMemoryGuard;
 
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -63,7 +61,10 @@ import java.util.function.Supplier;
  *
  * <p>All threads created by compute contexts are organized in a {@link ThreadGroup} named
  * "ComputeContext" and individually named "ComputeContext-N" where N is a unique incrementing
- * ID. This aids debugging and profiling.</p>
+ * ID. This aids debugging and profiling. The group does not identify the pool: a thread that is
+ * started by a pool thread, to do work which must not occupy the pool, joins the same group.
+ * {@link #isExecutorThread()} and {@link #isAnyExecutorThread()} recognize the threads of the pool
+ * alone.</p>
  *
  * <h2>Compilation Timing</h2>
  *
@@ -125,19 +126,10 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 	 */
 	public static int threadId = 0;
 
-	/**
-	 * Every {@link ThreadGroup} created by any {@link AbstractComputeContext} instance,
-	 * so that {@link #isAnyExecutorThread()} can recognize a thread belonging to a
-	 * <em>different</em> context's bounded pool, not only the one it is called through.
-	 */
-	private static final Set<ThreadGroup> executorGroups = ConcurrentHashMap.newKeySet();
-
 	/** The data context for memory operations. */
 	private final T dc;
 	/** Thread pool for asynchronous kernel operations. */
 	private final ExecutorService executor;
-	/** Thread group containing all executor threads for identification. */
-	private final ThreadGroup executorGroup;
 
 	/** Set as soon as {@link #destroy()} begins; see {@link #isDestroyed()}. */
 	private volatile boolean destroyed;
@@ -152,10 +144,10 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 	 */
 	protected AbstractComputeContext(T dc) {
 		this.dc = dc;
-		this.executorGroup = new ThreadGroup("ComputeContext");
+
+		ThreadGroup group = new ThreadGroup("ComputeContext");
 		this.executor = Executors.newFixedThreadPool(KernelPreferences.getEvaluationParallelism(),
-				r -> new Thread(executorGroup, r, "ComputeContext-" + (threadId++)));
-		executorGroups.add(executorGroup);
+				r -> new ExecutorThread(this, group, r, "ComputeContext-" + (threadId++)));
 	}
 
 	/**
@@ -173,27 +165,25 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 
 	/**
 	 * Marks this context destroyed, stops accepting new asynchronous work, and shuts down
-	 * this context's executor thread pool, removing its {@link ThreadGroup} from the
-	 * {@link #isAnyExecutorThread()} registry.
+	 * this context's executor thread pool, whose threads {@link #isAnyExecutorThread()} no
+	 * longer recognizes.
 	 *
 	 * <p>Subclasses that hold backend resources override this to call {@code super.destroy()}
 	 * first &mdash; so that nothing observes the context as alive, and no further work is
 	 * accepted, while those resources are going away &mdash; and then release their own
 	 * resources.</p>
 	 *
-	 * <p>Shutting down the executor and deregistering its group is an unconditional part of
-	 * destruction, not an independently invokable operation: a context created for the lifetime
-	 * of a single {@code computeContext(...)} scope (see {@code
+	 * <p>Shutting down the executor is an unconditional part of destruction, not an
+	 * independently invokable operation: a context created for the lifetime of a single {@code
+	 * computeContext(...)} scope (see {@code
 	 * HardwareDataContext#computeContext(Callable, ComputeRequirement...)}) is destroyed when
-	 * that scope ends, and without this its executor and {@link #executorGroup} would remain
-	 * permanently reachable from {@link #executorGroups} even though nothing can use them again
-	 * &mdash; a leak that accumulates with every scoped context created over the process
-	 * lifetime.</p>
+	 * that scope ends, and without this its idle worker threads, and the context they belong
+	 * to, would remain reachable even though nothing can use them again &mdash; a leak that
+	 * accumulates with every scoped context created over the process lifetime.</p>
 	 */
 	@Override
 	public void destroy() {
 		destroyed = true;
-		executorGroups.remove(executorGroup);
 		executor.shutdown();
 	}
 
@@ -277,7 +267,7 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 	 */
 	@Override
 	public boolean isExecutorThread() {
-		return Thread.currentThread().getThreadGroup() == executorGroup;
+		return Thread.currentThread() instanceof ExecutorThread thread && thread.context == this;
 	}
 
 	/**
@@ -290,11 +280,33 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 	 * thread. Issuing a blocking request directly on such a thread risks starving that
 	 * other context's pool exactly as issuing it on this context's own pool would.</p>
 	 *
+	 * <p>A thread that an executor thread has started is not one itself, and may be blocked:
+	 * starting it is how work that has to wait leaves the pool.</p>
+	 *
 	 * @return true if the current thread is a bounded executor thread of any compute
-	 *         context, false otherwise
+	 *         context that has not been destroyed, false otherwise
 	 */
 	public static boolean isAnyExecutorThread() {
-		return executorGroups.contains(Thread.currentThread().getThreadGroup());
+		return Thread.currentThread() instanceof ExecutorThread thread && !thread.context.isDestroyed();
+	}
+
+	/** One of the threads that make up the bounded pool of a context. */
+	private static class ExecutorThread extends Thread {
+		/** The context whose pool this thread belongs to. */
+		private final AbstractComputeContext<?> context;
+
+		/**
+		 * Creates a thread for the pool of a context.
+		 *
+		 * @param context the context whose pool the thread belongs to
+		 * @param group   the group the thread is organized in
+		 * @param work    the work of the pool
+		 * @param name    the name of the thread
+		 */
+		private ExecutorThread(AbstractComputeContext<?> context, ThreadGroup group, Runnable work, String name) {
+			super(group, work, name);
+			this.context = context;
+		}
 	}
 
 	/**

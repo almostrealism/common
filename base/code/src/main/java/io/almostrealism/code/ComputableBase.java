@@ -25,6 +25,7 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Argument;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Named;
+import io.almostrealism.uml.TraversalMemo;
 import io.almostrealism.util.DescribableParent;
 
 import java.util.ArrayList;
@@ -74,6 +75,9 @@ public abstract class ComputableBase<I, T> implements
 		ComputableParallelProcess<Process<?, ?>, T>,
 		DescribableParent<Process<?, ?>>,
 		Destroyable, OperationInfo, Named, NamedFunction {
+
+	/** The inputs already destroyed by the {@link #destroy()} in progress on the current thread. */
+	private static final TraversalMemo<Producer<?>, Boolean> destroyedInputs = new TraversalMemo<>();
 
 	/**
 	 * The name of the function that will be generated for this computation.
@@ -291,6 +295,7 @@ public abstract class ComputableBase<I, T> implements
 	/**
 	 * Destroys this computation and releases associated resources.
 	 * This method recursively destroys all input producers and resets the arguments.
+	 * An input that several computations share is destroyed once.
 	 *
 	 * <p>After calling this method, the computation should not be used without
 	 * re-initialization.
@@ -298,9 +303,14 @@ public abstract class ComputableBase<I, T> implements
 	@Override
 	public void destroy() {
 		if (getInputs() != null) {
-			getInputs().stream().map(in -> in instanceof Producer ? (Producer) in : null)
-					.filter(Objects::nonNull)
-					.forEach(Producer::destroy);
+			destroyedInputs.during(() -> {
+				getInputs().stream().filter(Objects::nonNull)
+						.forEach(in -> destroyedInputs.visit(in, () -> {
+							in.destroy();
+							return true;
+						}));
+				return true;
+			});
 		}
 
 		resetArguments();

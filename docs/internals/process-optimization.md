@@ -337,6 +337,42 @@ backend alike, without changing any isolation decision. A new strategy should ke
 same rule: apply its cheap tests first, and ask each child for a metric at most once per
 decision.
 
+### Shared Intermediates
+
+A producer read by two consumers is one node with two paths to it. When that repeats at each
+level of a graph the number of paths doubles per level, so an operation that follows paths
+rather than nodes takes exponential time. The operations below visit each node once instead, and
+nodes are told apart by identity: two nodes that are merely equal are both visited, and are never
+merged.
+
+- `TraversalMemo` holds what one traversal has found, on the thread that performs it, and
+  forgets it when the outermost call returns. Signatures (`Signature.of`), input matching
+  (`Producer.cannotMatch`) and `destroy()` use it. A signature is not kept on the node, because
+  the compute requirements and dependent lifecycles it reflects can change after construction.
+- An answer that follows from the inputs alone (`isConstant()`, `isZero()`, `isDiagonal()`) is
+  kept by the computation and dropped in `setInputs`.
+- `ProcessArgumentMap` records one position for each node, and `Tree.countDepth`,
+  `Tree.countNodes` and `Tree.sumByPosition` measure each node once per call.
+- An evaluation dispatches each isolated kernel once. `EvaluationPass` finds the kernels beneath
+  the one being evaluated, dispatches them in dependency order without recursion, and gives each
+  result to every reader that needs it in the same form. It releases the result after the last of
+  them, and keeps nothing for the next evaluation.
+
+Some operations still repeat work for a node that is shared:
+
+- While a graph is optimized, every node asks for the depth beneath it. Each answer visits a node
+  once, but the answers are not kept, so together they are quadratic in the depth of the graph.
+- An argument that is evaluated on the host, rather than being the result of a compiled kernel, is
+  evaluated once by each kernel that reads it, along with any kernels beneath it. When that is
+  repeated at every level of a graph, the evaluations grow with the number of paths.
+- An evaluation that begins on an executor thread of a `ComputeContext` moves each argument to a
+  thread of its own, and each is the root of a separate pass. A kernel is then dispatched once for
+  each of those passes that reaches it.
+
+`SharedSubgraphScalingTest` pins the operations above as visits and dispatches per node. The traversals other
+than the evaluation and the argument map are still recursive, so a chain of a thousand or more
+nested operations can exhaust the call stack.
+
 ## Configuration Points
 
 ### Global Strategy

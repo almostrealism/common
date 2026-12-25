@@ -30,6 +30,8 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareFeatures;
 
+import java.util.List;
+
 /**
  * A {@link TraversableExpressionComputation} provides a framework for computations that operate on
  * multi-dimensional collections using traversable expressions. This abstract class serves as a base
@@ -103,6 +105,12 @@ public abstract class TraversableExpressionComputation
 		extends CollectionProducerComputationAdapter implements HardwareFeatures {
 
 	/**
+	 * Whether every input of this computation is constant, once {@link #isConstant()} has
+	 * determined it, or {@code null} before then. Setting the inputs clears it.
+	 */
+	private volatile Boolean constantInputs;
+
+	/**
 	 * Constructs a new TraversableExpressionComputation.
 	 *
 	 * @param name The name of this computation, used for debugging and identification.
@@ -164,14 +172,32 @@ public abstract class TraversableExpressionComputation
 	 * Checks if this computation produces constant values.
 	 * A computation is considered constant if all its inputs (excluding the first destination input)
 	 * are constant. This information is used for optimization purposes.
-	 * 
+	 *
+	 * <p>Like {@link #isFixedCount()}, whether an input is constant is decided by what it is built
+	 * from, so it is determined on the first call and remembered until the inputs are set again.
+	 * It is asked while graphs are constructed and optimized, and an answer that walked the graph
+	 * below this computation every time would follow every path through it.</p>
+	 *
 	 * @return true if all input computations are constant, false otherwise
 	 */
 	@Override
 	public boolean isConstant() {
-		return getInputs().stream().skip(1)
-				.map(c -> c instanceof Computable && c.isConstant())
-				.reduce(true, (a, b) -> a && b);
+		Boolean constant = constantInputs;
+
+		if (constant == null) {
+			constant = getInputs().stream().skip(1)
+					.allMatch(c -> c instanceof Computable && c.isConstant());
+			constantInputs = constant;
+		}
+
+		return constant;
+	}
+
+	/** {@inheritDoc} Forgets whether the previous inputs were all constant. */
+	@Override
+	protected void setInputs(List<Producer<PackedCollection>> inputs) {
+		super.setInputs(inputs);
+		constantInputs = null;
 	}
 
 	/**

@@ -1,0 +1,475 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.almostrealism.compute.test;
+
+import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Process;
+import io.almostrealism.compute.test.TraversalCounts.Visit;
+import io.almostrealism.profile.OperationMetadata;
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
+import io.almostrealism.streams.StreamingEvaluable;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.AcceleratedOperation;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.KernelBindingListener;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * Measures how the work of building, optimizing and evaluating a computation grows with the depth
+ * of a graph whose nodes are shared, and requires each distinct node to be handled a bounded
+ * number of times.
+ *
+ * <p>The graph is a chain in which every level reads the level before it twice. A graph of depth
+ * {@code d} has {@code d} distinct computations and {@code 2^d} paths from the last to the first,
+ * so an operation that follows paths is easily told apart from one that visits nodes, at depths
+ * where it would not merely be slow but would never finish. The limits are numbers of calls into
+ * the nodes, and numbers of kernels dispatched, which do not depend on the machine. Times are
+ * logged, never compared.</p>
+ */
+public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBindingListener {
+	/** The number of elements each node of a chain computes. */
+	private static final int SIZE = 4;
+
+	/** The depths at which the operations that do not involve a compiled kernel are measured. */
+	private static final int[] DEPTHS = {4, 8, 16, 32};
+
+	/** The listener that was installed before the test. */
+	private KernelBindingListener previousListener;
+
+	/** The number of kernels dispatched since the last {@link #measure}. */
+	private int dispatches;
+
+	/** The height of the call stack at the highest dispatch since the last {@link #measure}. */
+	private int stackHeight;
+
+	/** Observes the kernels dispatched by each test. */
+	@Before
+	public void installListener() {
+		previousListener = AcceleratedOperation.bindingListener;
+		AcceleratedOperation.bindingListener = this;
+	}
+
+	/** Restores the listener that was installed before the test. */
+	@After
+	public void restoreListener() {
+		AcceleratedOperation.bindingListener = previousListener;
+	}
+
+	@Override
+	public synchronized void dispatched(OperationMetadata metadata, boolean aggregating) {
+		dispatches++;
+		stackHeight = Math.max(stackHeight, Thread.currentThread().getStackTrace().length);
+	}
+
+	/**
+	 * Creates a chain in which each level adds the level before it to itself, so that every
+	 * element of the result is {@code 2^depth}.
+	 *
+	 * @param counts   receives the calls made into the nodes
+	 * @param boundary true if every level is compiled as a kernel of its own
+	 * @param depth    the number of levels, and of distinct computations
+	 * @return the last level
+	 */
+	private CountedAddComputation chain(TraversalCounts counts, boolean boundary, int depth) {
+		Producer<PackedCollection> level = cp(new PackedCollection(shape(SIZE)).fill(1.0));
+
+		for (int i = 0; i < depth; i++) {
+			level = new CountedAddComputation(counts, boundary, shape(SIZE), level, level);
+		}
+
+		return (CountedAddComputation) level;
+	}
+
+	/**
+	 * Performs one operation and logs what it took.
+	 *
+	 * @param description describes the graph and the operation
+	 * @param counts      receives the calls made into the nodes, and is reset first
+	 * @param operation   the operation
+	 * @param <T>         the type of result
+	 * @return the result of the operation
+	 */
+	private <T> T measure(String description, TraversalCounts counts, Supplier<T> operation) {
+		counts.reset();
+		dispatches = 0;
+		stackHeight = 0;
+
+		long start = System.nanoTime();
+		T result = operation.get();
+		log(description + ": msec=" + (System.nanoTime() - start) / 1000000 +
+				" dispatches=" + dispatches + " stackHeight=" + stackHeight + counts.summary());
+		return result;
+	}
+
+	/**
+	 * Requires that there were at most the given number of calls of one kind per distinct node.
+	 *
+	 * @param counts the calls made into the nodes
+	 * @param visit  the kind of call
+	 * @param nodes  the number of distinct nodes
+	 * @param limit  the most calls allowed for each of them
+	 */
+	private void assertVisits(TraversalCounts counts, Visit visit, int nodes, int limit) {
+		Assert.assertTrue(visit + " was performed " + counts.getCount(visit) + " times for " + nodes +
+				" nodes, which is more than " + limit + " for each", counts.getCount(visit) <= (long) nodes * limit);
+	}
+
+	/**
+	 * Requires that every element of a value is as expected.
+	 *
+	 * @param expected the expected value of each element
+	 * @param value    the actual value
+	 */
+	private void assertElements(double expected, PackedCollection value) {
+		for (int i = 0; i < value.getMemLength(); i++) {
+			assertEquals(expected, value.toDouble(i));
+		}
+	}
+
+	/** Building a graph asks nothing of its nodes; describing it asks each of them once. */
+	@Test(timeout = 60000)
+	public void signatureVisitsEachNodeOnce() {
+		for (int depth : DEPTHS) {
+			TraversalCounts counts = new TraversalCounts();
+			CountedAddComputation chain = measure("construct depth=" + depth, counts, () -> chain(counts, false, depth));
+			Assert.assertEquals(0, counts.getCount(Visit.SIGNATURE));
+
+			Assert.assertNotNull(measure("signature depth=" + depth, counts, chain::signature));
+			Assert.assertEquals(depth, counts.getCount(Visit.SIGNATURE));
+		}
+	}
+
+	/** A long chain in which each step reads the one before it directly and through a second node. */
+	@Test(timeout = 60000)
+	public void signatureOfResidualChainVisitsEachNodeOnce() {
+		int steps = 40;
+		TraversalCounts counts = new TraversalCounts();
+		Producer<PackedCollection> offset = cp(new PackedCollection(shape(SIZE)).fill(1.0));
+
+		Producer<PackedCollection> state = offset;
+		for (int i = 0; i < steps; i++) {
+			Producer<PackedCollection> update = new CountedAddComputation(counts, false, shape(SIZE), state, offset);
+			state = new CountedAddComputation(counts, false, shape(SIZE), state, update);
+		}
+
+		CountedAddComputation chain = (CountedAddComputation) state;
+		Assert.assertNotNull(measure("signature steps=" + steps, counts, chain::signature));
+		Assert.assertEquals(2L * steps, counts.getCount(Visit.SIGNATURE));
+	}
+
+	/** A search for something the graph does not contain cannot end early, so it reaches every node. */
+	@Test(timeout = 60000)
+	public void queriesVisitEachNodeOnce() {
+		for (int depth : DEPTHS) {
+			TraversalCounts counts = new TraversalCounts();
+			CountedAddComputation chain = chain(counts, false, depth);
+			Producer<PackedCollection> absent = cp(new PackedCollection(shape(SIZE)));
+
+			Assert.assertTrue(measure("match depth=" + depth, counts, () -> chain.cannotMatch(absent)));
+			assertVisits(counts, Visit.MATCH, depth, 2);
+
+			measure("constant depth=" + depth, counts, chain::isConstant);
+			assertVisits(counts, Visit.CONSTANT, depth, 2);
+		}
+	}
+
+	/** Optimizing a graph, whether or not its nodes are kernels of their own, and destroying it. */
+	@Test(timeout = 60000)
+	public void optimizationVisitsEachNodeABoundedNumberOfTimes() {
+		for (boolean boundary : new boolean[] {false, true}) {
+			for (int depth : DEPTHS) {
+				TraversalCounts counts = new TraversalCounts();
+				Process<?, ?> chain = chain(counts, boundary, depth);
+
+				Process<?, ?> optimized = measure("optimize boundary=" + boundary + " depth=" + depth,
+						counts, () -> chain.optimize());
+				assertVisits(counts, Visit.OPTIMIZE, depth, 2);
+				assertVisits(counts, Visit.ISOLATE, depth, 2);
+				assertVisits(counts, Visit.CONSTANT, depth, 4);
+				assertVisits(counts, Visit.ZERO, depth, 4);
+
+				// Every node asks for the depth beneath it, which visits each node there once
+				assertVisits(counts, Visit.CHILDREN, depth, 8 + 2 * depth);
+
+				measure("destroy boundary=" + boundary + " depth=" + depth, counts, () -> {
+					((Producer<?>) optimized).destroy();
+					return null;
+				});
+				assertVisits(counts, Visit.DESTROY, depth, 12);
+			}
+		}
+	}
+
+	/** Every level of the graph is one kernel, which each evaluation dispatches once. */
+	@Test(timeout = 120000)
+	public void evaluationDispatchesEachKernelOnce() {
+		for (int depth : new int[] {4, 8, 16}) {
+			TraversalCounts counts = new TraversalCounts();
+			Producer<PackedCollection> chain =
+					(Producer<PackedCollection>) ((Process<?, ?>) chain(counts, true, depth)).optimize();
+			Evaluable<PackedCollection> evaluable = chain.get();
+
+			for (int i = 0; i < 2; i++) {
+				assertElements(Math.pow(2, depth), measure("evaluate depth=" + depth, counts, evaluable::evaluate));
+				Assert.assertEquals(depth, dispatches);
+				assertVisits(counts, Visit.SIGNATURE, depth, 1);
+				assertVisits(counts, Visit.PREPARE, depth, 1);
+				assertVisits(counts, Visit.SCOPE, depth, 2);
+				assertVisits(counts, Visit.CONSTANT, depth, 12);
+			}
+
+			measure("destroy evaluated depth=" + depth, counts, () -> {
+				chain.destroy();
+				return null;
+			});
+			assertVisits(counts, Visit.DESTROY, depth, 12);
+		}
+	}
+
+	/**
+	 * Nodes that are compiled together are each prepared and generated a fixed number of times. The
+	 * optimizer puts no more than eight levels in one kernel (see
+	 * {@link io.almostrealism.compute.TraversableDepthTargetOptimization}), so a deeper chain is
+	 * compiled as one kernel for every eight.
+	 */
+	@Test(timeout = 60000)
+	public void compilationVisitsEachNodeABoundedNumberOfTimes() {
+		for (int depth : DEPTHS) {
+			TraversalCounts counts = new TraversalCounts();
+			Evaluable<PackedCollection> evaluable =
+					((Producer<PackedCollection>) ((Process<?, ?>) chain(counts, false, depth)).optimize()).get();
+
+			assertElements(Math.pow(2, depth), measure("compile depth=" + depth, counts, evaluable::evaluate));
+			Assert.assertEquals((depth + 7) / 8, dispatches);
+			assertVisits(counts, Visit.SIGNATURE, depth, 1);
+			assertVisits(counts, Visit.PREPARE, depth, 2);
+			assertVisits(counts, Visit.SCOPE, depth, 1);
+			assertVisits(counts, Visit.VALUE, depth, 2);
+		}
+	}
+
+	/** Every path to a node counts as a node of the tree, but the node is asked for its children once. */
+	@Test(timeout = 60000)
+	public void nodeCountVisitsEachNodeOnce() {
+		for (int depth : DEPTHS) {
+			TraversalCounts counts = new TraversalCounts();
+			CountedAddComputation chain = chain(counts, false, depth);
+
+			int nodes = measure("count depth=" + depth, counts, chain::countNodes);
+			assertVisits(counts, Visit.CHILDREN, depth, 2);
+
+			// There are more than 2^32 paths through the deepest chain, which is too many to follow
+			Assert.assertEquals(depth < 32 ? countPaths(chain) : Integer.MAX_VALUE, nodes);
+		}
+	}
+
+	/**
+	 * Counts the nodes of a tree by following every path to each of them.
+	 *
+	 * @param node the root of the tree
+	 * @return the number of nodes, including the root
+	 */
+	private int countPaths(Process<?, ?> node) {
+		return 1 + node.getChildren().stream().mapToInt(child -> countPaths((Process<?, ?>) child)).sum();
+	}
+
+	/**
+	 * An evaluation that begins on an executor thread of a compute context cannot perform one pass
+	 * for the whole graph, but still dispatches no more than two kernels for each level.
+	 */
+	@Test(timeout = 120000)
+	public void evaluationOnExecutorThreadDispatchesLinearlyInDepth() throws Exception {
+		for (int depth : new int[] {4, 8, 16}) {
+			TraversalCounts counts = new TraversalCounts();
+			Evaluable<PackedCollection> evaluable =
+					((Producer<PackedCollection>) ((Process<?, ?>) chain(counts, true, depth)).optimize()).get();
+			evaluable.evaluate();
+
+			CompletableFuture<PackedCollection> result = new CompletableFuture<>();
+			CompletableFuture<PackedCollection> delivered = measure("executor depth=" + depth, counts, () -> {
+				Hardware.getLocalHardware().getComputeContext().runLater(() -> {
+					try {
+						((StreamingEvaluable<PackedCollection>) evaluable)
+								.request(new Object[0], null, (Consumer<PackedCollection>) result::complete);
+					} catch (Throwable t) {
+						result.completeExceptionally(t);
+					}
+				});
+				return result;
+			});
+
+			assertElements(Math.pow(2, depth), delivered.get(60, TimeUnit.SECONDS));
+			log("executor depth=" + depth + " dispatches=" + dispatches);
+			Assert.assertTrue(dispatches + " dispatches for " + depth + " kernels", dispatches <= 2 * depth);
+		}
+	}
+
+	/** The kernels beneath a kernel are dispatched from a call stack that does not grow with their depth. */
+	@Test(timeout = 120000)
+	public void evaluationStackDoesNotGrowWithDepth() {
+		int[] depths = {4, 64};
+		int[] heights = new int[depths.length];
+
+		for (int i = 0; i < depths.length; i++) {
+			TraversalCounts counts = new TraversalCounts();
+			Producer<PackedCollection> one = cp(new PackedCollection(shape(SIZE)).fill(1.0));
+			Producer<PackedCollection> level = one;
+			for (int j = 0; j < depths[i]; j++) {
+				level = new CountedAddComputation(counts, true, shape(SIZE), level, one);
+			}
+
+			Evaluable<PackedCollection> evaluable =
+					((Producer<PackedCollection>) ((Process<?, ?>) level).optimize()).get();
+			evaluable.evaluate();
+			assertElements(depths[i] + 1, measure("deep evaluate depth=" + depths[i], counts, evaluable::evaluate));
+			Assert.assertEquals(depths[i], dispatches);
+			heights[i] = stackHeight;
+		}
+
+		Assert.assertEquals(heights[0], heights[1]);
+	}
+
+	/** Two nodes that compute the same thing are both evaluated: only the same node is shared. */
+	@Test(timeout = 60000)
+	public void equalNodesAreEvaluatedSeparately() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = new PackedCollection(shape(SIZE)).fill(1.0);
+		Producer<PackedCollection> a = new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+		Producer<PackedCollection> b = new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+
+		Producer<PackedCollection> separate = new CountedAddComputation(counts, true, shape(SIZE), a, b);
+		assertElements(4.0, measure("separate", counts, separate::evaluate));
+		Assert.assertEquals(3, dispatches);
+
+		Producer<PackedCollection> shared = new CountedAddComputation(counts, true, shape(SIZE), a, a);
+		assertElements(4.0, measure("shared", counts, shared::evaluate));
+		Assert.assertEquals(2, dispatches);
+	}
+
+	/** Each evaluation reads its inputs as they are, however recently the same graph was evaluated. */
+	@Test(timeout = 60000)
+	public void sharedResultsDoNotOutliveAnEvaluation() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = new PackedCollection(shape(SIZE)).fill(1.0);
+		Producer<PackedCollection> a = new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+		Producer<PackedCollection> b = new CountedAddComputation(counts, true, shape(SIZE), a, a);
+		Evaluable<PackedCollection> evaluable =
+				((Producer<PackedCollection>) ((Process<?, ?>) b).optimize()).get();
+
+		assertElements(4.0, evaluable.evaluate());
+		values.fill(3.0);
+		assertElements(12.0, evaluable.evaluate());
+	}
+
+	/** Readers that present a shared result in different forms each receive the form they expect. */
+	@Test(timeout = 60000)
+	public void sharedResultIsPresentedInEachForm() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> shared =
+				new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+
+		CollectionProducer total = c(shared).sum().repeat(SIZE).reshape(shape(SIZE));
+		CollectionProducer pairs = c(shared).reshape(shape(2, 2)).traverse(1).sum()
+				.traverse(1).repeat(2).reshape(shape(SIZE));
+		PackedCollection result = measure("forms", counts,
+				() -> c(shared).multiply(total).add(pairs).evaluate());
+
+		// The shared values are 2, 4, 6 and 8; their sum is 20, and the sums of the pairs are 6 and 14
+		double[] expected = {46, 86, 134, 174};
+		for (int i = 0; i < SIZE; i++) {
+			assertEquals(expected[i], result.toDouble(i));
+		}
+	}
+
+	/** A signature describes a node as it is when it is requested, not as it was the last time. */
+	@Test(timeout = 60000)
+	public void signatureReflectsLaterModification() {
+		TraversalCounts counts = new TraversalCounts();
+		CountedAddComputation inner = chain(counts, false, 1);
+		CountedAddComputation outer = new CountedAddComputation(counts, false, shape(SIZE), inner, inner);
+
+		String before = outer.signature();
+		inner.setComputeRequirements(List.of(ComputeRequirement.CPU));
+		Assert.assertNotEquals(before, outer.signature());
+		inner.setComputeRequirements(null);
+		Assert.assertEquals(before, outer.signature());
+	}
+
+	/**
+	 * Layers written as one graph, each of which normalizes its input, reads the result through
+	 * four projections and adds the normalized sum of them to its input. Every level has several
+	 * paths to the one before, so evaluating a result for each path that leads to it takes minutes
+	 * at a depth of three.
+	 */
+	@Test(timeout = 240000)
+	public void residualLayersDispatchLinearlyInDepth() {
+		int rows = 192;
+		int columns = 128;
+		PackedCollection input = new PackedCollection(shape(rows, columns)).randnFill();
+		PackedCollection weights = new PackedCollection(shape(columns, columns)).randnFill();
+		TraversalCounts counts = new TraversalCounts();
+		int[] layers = {3, 6};
+		int[] kernels = new int[layers.length];
+
+		for (int i = 0; i < layers.length; i++) {
+			CollectionProducer state = cp(input);
+
+			for (int layer = 0; layer < layers[i]; layer++) {
+				CollectionProducer normalized = standardize(state, rows, columns);
+				CollectionProducer projected = matmul(normalized, cp(weights));
+				for (int j = 1; j < 4; j++) {
+					projected = projected.add(matmul(normalized, cp(weights).multiply(j + 1.0)));
+				}
+
+				state = state.add(standardize(projected, rows, columns));
+			}
+
+			PackedCollection result = measure("residual layers=" + layers[i], counts, state::evaluate);
+			Assert.assertEquals(0, result.count(v -> Double.isNaN(v)));
+			kernels[i] = dispatches;
+		}
+
+		Assert.assertTrue("Twice the layers required " + kernels[1] + " dispatches rather than " + kernels[0],
+				kernels[1] <= 2 * kernels[0] + 4);
+	}
+
+	/**
+	 * Returns the rows of a matrix with their mean removed, divided by their standard deviation.
+	 *
+	 * @param values  the matrix
+	 * @param rows    the number of rows
+	 * @param columns the number of columns
+	 * @return the standardized matrix
+	 */
+	private CollectionProducer standardize(CollectionProducer values, int rows, int columns) {
+		CollectionProducer deviation = values.reshape(shape(rows, columns)).traverse(1).subtractMean();
+		return deviation.divide(deviation.sq().mean().add(c(1e-5)).sqrt()).reshape(shape(rows, columns));
+	}
+}

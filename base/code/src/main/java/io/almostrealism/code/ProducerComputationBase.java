@@ -23,6 +23,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
 import io.almostrealism.util.DescribableParent;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -80,8 +81,7 @@ public abstract class ProducerComputationBase<I, O> extends ComputationBase<I, O
 	 */
 	@Override
 	public String signature() {
-		List<String> signatures = getInputs().stream().skip(1)
-				.map(Signature::of).collect(Collectors.toList());
+		List<String> signatures = Signature.signatureTraversal.during(this::collectInputSignatures);
 		if (signatures.stream().anyMatch(Objects::isNull)) {
 			// If any of the inputs do not provide signatures,
 			// it is not possible to be certain about the signature
@@ -96,6 +96,22 @@ public abstract class ProducerComputationBase<I, O> extends ComputationBase<I, O
 
 		return Signature.md5(getName() + "/" + requirements +
 				"|" + String.join(":", signatures));
+	}
+
+	/**
+	 * Returns the signature of each input except the first (assumed to be the destination). The
+	 * recursion through the inputs of a deep computation passes through here, so the inputs are
+	 * visited directly: a stream would more than double the stack every level requires.
+	 *
+	 * @return the signatures, with null for an input that does not provide one
+	 */
+	private List<String> collectInputSignatures() {
+		List<String> signatures = new ArrayList<>();
+		for (int i = 1; i < getInputs().size(); i++) {
+			signatures.add(Signature.of(getInputs().get(i)));
+		}
+
+		return signatures;
 	}
 
 	@Override
