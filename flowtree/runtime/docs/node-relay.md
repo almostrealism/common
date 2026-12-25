@@ -227,8 +227,11 @@ Change it with the environment variable `FLOWTREE_RELAY_PEERS_MAX`
 (passed to the `flowtree-controller` service in
 `flowtree/runtime/controller/docker-compose.yml`, defaulting to 100); no
 image rebuild is needed, only a container restart. An unset or blank
-value gives 100. A value that is not a positive integer is ignored with a
-warning naming the variable and the rejected value, and 100 is used.
+value gives 100, as does a value that is not an integer (reported with a
+warning naming the variable and the value). A zero or negative integer is
+not replaced: the `NodeGroup` refuses to start with an error naming
+`nodes.relay.peers.max`, so the controller does not start until the
+value is corrected.
 
 Note that `nodes.peers.max` limits worker Nodes only; it has no effect
 on the relay Node.

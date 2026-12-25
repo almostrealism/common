@@ -18,7 +18,6 @@ package io.flowtree.controller;
 
 import io.flowtree.Server;
 import io.flowtree.node.NodeGroup;
-import org.almostrealism.io.Console;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.Properties;
@@ -38,7 +37,10 @@ import java.util.Properties;
  *
  * <p>The limit is written as {@link NodeGroup#RELAY_PEERS_MAX_PROPERTY}, which applies
  * to the relay Node; {@link NodeGroup#NODE_PEERS_MAX_PROPERTY} applies only to worker
- * Nodes.</p>
+ * Nodes. This class does not validate the limit: {@link NodeGroup} owns that contract
+ * and refuses to start with a limit that is not positive, so a misconfigured
+ * {@value #RELAY_PEERS_MAX_VARIABLE} stops the controller with an error naming the
+ * property rather than being replaced.</p>
  *
  * @author Michael Murray
  */
@@ -46,8 +48,22 @@ public class ControllerServerConfig {
 	/** Environment variable (or system property) that overrides the relay peer limit. */
 	public static final String RELAY_PEERS_MAX_VARIABLE = "FLOWTREE_RELAY_PEERS_MAX";
 
-	/** Relay peer limit used when {@link #RELAY_PEERS_MAX_VARIABLE} is unset, blank or invalid. */
+	/** Relay peer limit used when {@link #RELAY_PEERS_MAX_VARIABLE} is unset, blank or not an integer. */
 	public static final int DEFAULT_RELAY_PEERS_MAX = 100;
+
+	/**
+	 * Job queue depth of the controller's Nodes. With no worker Nodes this is the queue
+	 * of the relay Node, which holds every submitted job until a peer takes it, so it is
+	 * far deeper than the general {@code NodeGroup} default of 4.
+	 */
+	public static final int RELAY_JOBS_MAX = 100;
+
+	/**
+	 * Requested milliseconds between iterations of the controller's group thread, below
+	 * the general {@code NodeGroup} default of 10000. {@code Node.setSleep} raises any
+	 * request to the Node minimum sleep of 5000, so that minimum is what takes effect.
+	 */
+	public static final int GROUP_SLEEP_MILLIS = 2000;
 
 	/** Port on which the Server accepts inbound agent connections. */
 	private final int port;
@@ -59,14 +75,10 @@ public class ControllerServerConfig {
 	 * Creates a configuration with an explicit relay peer limit.
 	 *
 	 * @param port          the port on which the Server accepts inbound agent connections
-	 * @param relayPeersMax the maximum number of remote Nodes the relay Node will peer with
-	 * @throws IllegalArgumentException if {@code relayPeersMax} is not positive
+	 * @param relayPeersMax the maximum number of remote Nodes the relay Node will peer
+	 *                      with; validated by {@link NodeGroup} when the Server is built
 	 */
 	public ControllerServerConfig(int port, int relayPeersMax) {
-		if (relayPeersMax <= 0) {
-			throw new IllegalArgumentException("relayPeersMax must be positive: " + relayPeersMax);
-		}
-
 		this.port = port;
 		this.relayPeersMax = relayPeersMax;
 	}
@@ -74,23 +86,17 @@ public class ControllerServerConfig {
 	/**
 	 * Creates the configuration for the given port, reading the relay peer limit from
 	 * {@value #RELAY_PEERS_MAX_VARIABLE} through {@link SystemUtils#getInt(String)}. A
-	 * missing, blank or invalid value gives {@link #DEFAULT_RELAY_PEERS_MAX}, as does a
-	 * value that is not positive, with a warning naming the variable and the value, so a
-	 * typo never stops the controller from starting or leaves its relay unable to accept
-	 * peers.
+	 * missing or blank value gives {@link #DEFAULT_RELAY_PEERS_MAX}, as does a value that
+	 * is not an integer, which {@link SystemUtils#getInt(String)} reports with a warning.
+	 * Any integer is passed through unchanged; {@link NodeGroup} rejects one that is not
+	 * positive.
 	 *
 	 * @param port the port on which the Server accepts inbound agent connections
 	 * @return the configuration
 	 */
 	public static ControllerServerConfig fromEnvironment(int port) {
-		int limit = SystemUtils.getInt(RELAY_PEERS_MAX_VARIABLE).orElse(DEFAULT_RELAY_PEERS_MAX);
-		if (limit <= 0) {
-			Console.root().warn("Ignoring " + RELAY_PEERS_MAX_VARIABLE + "=" + limit
-					+ ": not positive; using " + DEFAULT_RELAY_PEERS_MAX);
-			limit = DEFAULT_RELAY_PEERS_MAX;
-		}
-
-		return new ControllerServerConfig(port, limit);
+		return new ControllerServerConfig(port,
+				SystemUtils.getInt(RELAY_PEERS_MAX_VARIABLE).orElse(DEFAULT_RELAY_PEERS_MAX));
 	}
 
 	/** Returns the port on which the Server accepts inbound agent connections. */
@@ -102,7 +108,8 @@ public class ControllerServerConfig {
 	/**
 	 * Builds the {@link Properties} the controller's {@link Server} is constructed with:
 	 * no worker Nodes, so the relay Node is the sole connection point, with its peer
-	 * limit set to {@link #getRelayPeersMax()}.
+	 * limit set to {@link #getRelayPeersMax()}, its queue depth to {@link #RELAY_JOBS_MAX}
+	 * and the group thread sleep to {@link #GROUP_SLEEP_MILLIS}.
 	 *
 	 * @return a new properties object describing the Server
 	 */
@@ -110,9 +117,9 @@ public class ControllerServerConfig {
 		Properties p = new Properties();
 		p.setProperty(Server.PORT_PROPERTY, String.valueOf(port));
 		p.setProperty(NodeGroup.INITIAL_NODES_PROPERTY, "0");
-		p.setProperty(NodeGroup.NODE_JOBS_MAX_PROPERTY, "100");
+		p.setProperty(NodeGroup.NODE_JOBS_MAX_PROPERTY, String.valueOf(RELAY_JOBS_MAX));
 		p.setProperty(NodeGroup.RELAY_PEERS_MAX_PROPERTY, String.valueOf(relayPeersMax));
-		p.setProperty(NodeGroup.SLEEP_PROPERTY, "2000");
+		p.setProperty(NodeGroup.SLEEP_PROPERTY, String.valueOf(GROUP_SLEEP_MILLIS));
 		return p;
 	}
 }

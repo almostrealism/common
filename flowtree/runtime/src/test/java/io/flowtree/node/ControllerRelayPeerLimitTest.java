@@ -28,9 +28,9 @@ import java.util.Properties;
 /**
  * Verifies the relay peer limit of the FlowTree controller's Server: the default of
  * {@link ControllerServerConfig#DEFAULT_RELAY_PEERS_MAX}, the
- * {@value ControllerServerConfig#RELAY_PEERS_MAX_VARIABLE} override and its fallback for
- * invalid values, and that a {@link NodeGroup} built from the controller's properties
- * gives its relay Node that limit. The override is supplied as a system property, which
+ * {@value ControllerServerConfig#RELAY_PEERS_MAX_VARIABLE} override, and that a
+ * {@link NodeGroup} built from the controller's properties gives its relay Node that
+ * limit, or refuses to start when the limit is not positive. The override is supplied as a system property, which
  * {@code SystemUtils.getProperty} consults before the environment. Lives in the node
  * package to reach the package-private relay Node; no Server is started and no port is
  * bound, and offline mode keeps the group from contacting a live controller.
@@ -96,13 +96,18 @@ public class ControllerRelayPeerLimitTest extends OfflineNodeTestBase {
 		Assert.assertEquals(7, configuredLimit(" 7 "));
 	}
 
-	/** A non-numeric, zero or negative override falls back to the default. */
+	/** An override that is not an integer gives the default, per {@code SystemUtils.getInt}. */
 	@Test(timeout = 20000)
-	public void invalidOverrideFallsBackToDefault() {
+	public void nonIntegerOverrideGivesDefault() {
 		Assert.assertEquals(100, configuredLimit("lots"));
 		Assert.assertEquals(100, configuredLimit("12.5"));
-		Assert.assertEquals(100, configuredLimit("0"));
-		Assert.assertEquals(100, configuredLimit("-3"));
+	}
+
+	/** A zero or negative override is passed through unchanged, for NodeGroup to reject. */
+	@Test(timeout = 20000)
+	public void nonPositiveOverrideIsPassedThrough() {
+		Assert.assertEquals(0, configuredLimit("0"));
+		Assert.assertEquals(-3, configuredLimit("-3"));
 	}
 
 	/** The controller's Server runs no worker Nodes, so the relay is its only Node. */
@@ -111,6 +116,15 @@ public class ControllerRelayPeerLimitTest extends OfflineNodeTestBase {
 		Properties p = ControllerServerConfig.fromEnvironment(7766).toProperties();
 		Assert.assertEquals("7766", p.getProperty(Server.PORT_PROPERTY));
 		Assert.assertEquals("0", p.getProperty(NodeGroup.INITIAL_NODES_PROPERTY));
+		Assert.assertEquals("100", p.getProperty(NodeGroup.NODE_JOBS_MAX_PROPERTY));
+		Assert.assertEquals("2000", p.getProperty(NodeGroup.SLEEP_PROPERTY));
+	}
+
+	/** The relay queue depth reaches the relay Node of the group built from the properties. */
+	@Test(timeout = 20000)
+	public void relayNodeUsesControllerQueueDepth() {
+		NodeGroup group = new NodeGroup(ControllerServerConfig.fromEnvironment(0).toProperties(), null);
+		Assert.assertEquals(ControllerServerConfig.RELAY_JOBS_MAX, group.getRelayNode().getMaxJobs());
 	}
 
 	/** A group built from the default controller properties gives its relay 100 peers. */
@@ -129,10 +143,15 @@ public class ControllerRelayPeerLimitTest extends OfflineNodeTestBase {
 		Assert.assertEquals(37, group.getRelayNode().getMaxPeers());
 	}
 
-	/** An explicit configuration rejects a non-positive limit. */
+	/** A non-positive override stops the controller's group from starting, naming the property. */
 	@Test(timeout = 20000)
-	public void constructorRejectsNonPositiveLimit() {
-		Assert.assertThrows(IllegalArgumentException.class, () -> new ControllerServerConfig(0, 0));
-		Assert.assertThrows(IllegalArgumentException.class, () -> new ControllerServerConfig(0, -1));
+	public void nonPositiveOverrideIsRejectedByNodeGroup() {
+		for (String value : new String[] { "0", "-1" }) {
+			System.setProperty(ControllerServerConfig.RELAY_PEERS_MAX_VARIABLE, value);
+			Properties p = ControllerServerConfig.fromEnvironment(0).toProperties();
+			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+					() -> new NodeGroup(p, null));
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(NodeGroup.RELAY_PEERS_MAX_PROPERTY));
+		}
 	}
 }
