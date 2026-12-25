@@ -18,7 +18,6 @@ package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.flowtree.github.ReviewThread;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -181,7 +180,8 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 		String root = "{\"url\":\"" + url + "\",\"path\":\"src/Thing.java\",\"body\":\"Please fix.\","
 				+ "\"author\":{\"login\":\"" + author + "\"}}";
 		String latest = comments > 1
-				? "{\"url\":\"" + url + "-latest\",\"body\":\"" + latestBody.replace("\"", "\\\"") + "\"}"
+				? "{\"url\":\"" + url + "-latest\",\"body\":\"" + latestBody.replace("\"", "\\\"")
+						+ "\",\"authorAssociation\":\"OWNER\"}"
 				: root;
 		return "{\"isResolved\":" + resolved + ",\"comments\":{\"totalCount\":" + comments
 				+ ",\"nodes\":[" + root + "]},\"latest\":{\"nodes\":[" + latest + "]}}";

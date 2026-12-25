@@ -17,7 +17,7 @@
 package io.flowtree.tracker;
 
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -120,7 +120,7 @@ public class TaskCloseOutReconciler implements ConsoleFeatures {
         Map<String, List<String>> changed = new LinkedHashMap<>();
         for (String workstreamId : tracker.workstreamsAwaitingCloseOut()) {
             Workstream ws = workstreams.apply(workstreamId);
-            if (ws == null || !"feature".equals(ws.getKind())) continue;
+            if (ws == null || ws.isLongLived()) continue;
             String branch = ws.getDefaultBranch();
             // TODO(review): the "master" default duplicates a pervasive idiom; hoist onto
             // Workstream as getEffectiveBaseBranch() once that file is under its length cap.
@@ -129,7 +129,7 @@ public class TaskCloseOutReconciler implements ConsoleFeatures {
 
             // No slug for a repository hosted anywhere but github.com: its branch
             // must not be queried against a same-named GitHub repository.
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+            String ownerRepo = ws.getGitHubSlug();
             if (ownerRepo == null) continue;
 
             List<PullRequest> prs = pullRequests.apply(ownerRepo, branch);

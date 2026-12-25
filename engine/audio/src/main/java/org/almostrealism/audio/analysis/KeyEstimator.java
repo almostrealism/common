@@ -16,6 +16,9 @@
 
 package org.almostrealism.audio.analysis;
 
+import io.almostrealism.compute.Process;
+import org.almostrealism.CodeFeatures;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.tone.MusicalKey;
@@ -61,14 +64,16 @@ import org.almostrealism.time.computations.WindowComputation;
  * template matching is prone to turns into a low margin and therefore a low confidence rather than a
  * wrong high-confidence key.</p>
  *
- * <p>All spectral work is a computation graph; the only host read is the twenty-four correlations
- * and the summed energy, at the estimator's boundary, from which the winner, margin and thresholds
- * are decided. The estimator is constructed with a sample rate and a profile and is reusable across
- * samples.</p>
+ * <p>All spectral work is a computation graph; the only host read is the signal level, the chroma
+ * and the twenty-four correlations, at the estimator's boundary, from which the winner, margin and
+ * thresholds are decided. The audio is analysed in fixed-size blocks of {@value #BLOCK_FRAMES}
+ * STFT frames (see {@link #scores(WaveData)}), so the estimator compiles its kernels once and
+ * analyses samples of every length with them. It is constructed with a sample
+ * rate and a profile and is reusable across samples.</p>
  *
  * @author Michael Murray
  */
-public class KeyEstimator implements TemporalFeatures {
+public class KeyEstimator implements CodeFeatures {
 
 	/** The STFT and window size. At 44.1&nbsp;kHz this gives about 5.4&nbsp;Hz frequency bins. */
 	public static final int FFT_SIZE = 8192;
@@ -102,11 +107,20 @@ public class KeyEstimator implements TemporalFeatures {
 	/** The longest span of a sample analysed, in seconds; longer samples are truncated. */
 	public static final double MAX_ANALYSIS_SECONDS = 60.0;
 
+	/** The number of STFT frames one analysis block transforms. */
+	public static final int BLOCK_FRAMES = 32;
+
+	/** The number of samples one analysis block reads: its frames' span. */
+	public static final int BLOCK_LENGTH = (BLOCK_FRAMES - 1) * HOP_SIZE + FFT_SIZE;
+
+	/** The number of samples between the starts of consecutive blocks, so their frames continue one hop grid. */
+	public static final int BLOCK_ADVANCE = BLOCK_FRAMES * HOP_SIZE;
+
 	/**
 	 * The identifier of this estimator's method and calibration, advanced when either changes. The
-	 * choice of {@link KeyProfile} is part of the calibration: switching the profile that estimates a
-	 * library's keys changes the computed templates and so must advance this version, otherwise records
-	 * estimated under the previous profile are treated as current and not re-estimated.
+	 * choice of {@link KeyProfile} is identified separately: {@link #getVersion()} qualifies this
+	 * version with the estimator's profile, so switching the profile re-estimates a library's keys
+	 * without this constant changing.
 	 */
 	public static final String VERSION = "key1";
 
@@ -119,14 +133,26 @@ public class KeyEstimator implements TemporalFeatures {
 	/** The constant {@code [24, 12]} {@link KeyProfile#template() template matrix} of {@link #profile}. */
 	private final PackedCollection template;
 
+	/** The length of the zero-padded mono buffer every sample is analysed from, in samples. */
+	private final int bufferLength;
+
+	/** The number of frames the frame table holds: the most the analysis cap admits, in whole blocks. */
+	private final int frameCapacity;
+
+	/** The compiled per-block computation, {@link #frameChroma(Producer)}. */
+	private final Evaluable<? extends PackedCollection> blockKernel;
+
+	/** The compiled reduction to the scores, {@link #keyScores(Producer, Producer, Producer, Producer)}. */
+	private final Evaluable<? extends PackedCollection> scoreKernel;
+
 	/**
-	 * Creates an estimator at the given sample rate using the default
+	 * Creates an estimator at the given sample rate using the {@link KeyProfile#DEFAULT default}
 	 * {@link KeyProfile#KRUMHANSL_KESSLER} profiles.
 	 *
 	 * @param sampleRate the sample rate of the audio to analyse, in Hz
 	 */
 	public KeyEstimator(int sampleRate) {
-		this(sampleRate, KeyProfile.KRUMHANSL_KESSLER);
+		this(sampleRate, KeyProfile.DEFAULT);
 	}
 
 	/**
@@ -139,6 +165,16 @@ public class KeyEstimator implements TemporalFeatures {
 		this.sampleRate = sampleRate;
 		this.profile = profile;
 		this.template = profile.template().evaluate();
+
+		int cap = (int) (MAX_ANALYSIS_SECONDS * sampleRate);
+		int maxFrames = TemporalFeatures.computeNumFrames(cap, FFT_SIZE, HOP_SIZE);
+		int maxBlocks = Math.max(1, (maxFrames + BLOCK_FRAMES - 1) / BLOCK_FRAMES);
+		this.frameCapacity = maxBlocks * BLOCK_FRAMES;
+		this.bufferLength = Math.max(cap, (maxBlocks - 1) * BLOCK_ADVANCE + BLOCK_LENGTH);
+		this.blockKernel = Process.optimized(frameChroma(v(shape(BLOCK_LENGTH), 0))).get();
+		this.scoreKernel = Process.optimized(keyScores(
+				v(shape(frameCapacity, KeyProfile.PITCH_CLASSES), 0), v(shape(bufferLength), 1), v(shape(1), 2),
+				v(shape(KeyProfile.KEYS, KeyProfile.PITCH_CLASSES), 3))).get();
 	}
 
 	/**
@@ -156,14 +192,15 @@ public class KeyEstimator implements TemporalFeatures {
 	 * Returns the identifier of this estimator's method and calibration, which advances when either
 	 * changes. The computed key and this version are stored together on a record, and the background
 	 * analysis re-estimates a record whose stored version differs from the configured estimator's, so
-	 * the version read here is what the factory writes and compares against. The default is the
-	 * class-wide {@link #VERSION}; it is an instance accessor so a differently calibrated estimator
-	 * reports its own identity rather than the current build's.
+	 * the version read here is what the factory writes and compares against. It is the class-wide
+	 * {@link #VERSION} {@link KeyProfile#qualify qualified} by this estimator's profile: the default
+	 * profile reports {@link #VERSION} itself, and any other profile a distinct version, so keys
+	 * estimated under one profile are re-estimated when the library switches to another.
 	 *
 	 * @return this estimator's version identifier
 	 */
 	public String getVersion() {
-		return VERSION;
+		return profile.qualify(VERSION);
 	}
 
 	/**
@@ -176,7 +213,8 @@ public class KeyEstimator implements TemporalFeatures {
 	}
 
 	/**
-	 * Estimates the key of a mono signal.
+	 * Estimates the key of a mono signal. The signal is evaluated once, at this boundary, and analysed
+	 * as {@link #estimate(WaveData)} analyses a sample.
 	 *
 	 * @param signal the mono signal, one value per sample
 	 * @param length the number of samples in {@code signal}
@@ -188,9 +226,35 @@ public class KeyEstimator implements TemporalFeatures {
 	}
 
 	/**
-	 * Computes the raw key scores of a mono signal and reads them back from the graph: the
-	 * mean-square level of the analysed signal, the twelve-bin weighted chroma, and the twenty-four
-	 * key correlations.
+	 * Estimates the key of an audio sample, mixing it down to mono first.
+	 *
+	 * @param data the audio sample
+	 * @return the estimated key, or {@code null} for no key
+	 */
+	public MusicalKey estimate(WaveData data) {
+		double[] scores = scores(data);
+		return scores == null ? null : decide(scores);
+	}
+
+	/**
+	 * Computes the raw key scores of a mono signal, as {@link #scores(WaveData)} computes them for a
+	 * sample.
+	 *
+	 * @param signal the mono signal, one value per sample
+	 * @param length the number of samples in {@code signal}
+	 * @return a {@code [37]} array (mean-square level, twelve chroma, twenty-four correlations), or
+	 *         {@code null} when the signal is too short to produce a spectrum
+	 */
+	double[] scores(Producer<PackedCollection> signal, int length) {
+		try (WaveData data = new WaveData(c(signal).reshape(shape(length)).evaluate(), sampleRate)) {
+			return scores(data);
+		}
+	}
+
+	/**
+	 * Computes the raw key scores of a sample and reads them back from the graph: the mean-square
+	 * level of the analysed signal, the twelve-bin weighted chroma, and the twenty-four key
+	 * correlations.
 	 *
 	 * <p>Each pitch class of the weighted chroma is divided by its total weight in the chroma filter
 	 * bank. Frequency bins are linearly spaced while pitch classes are logarithmic, so within the band
@@ -199,66 +263,108 @@ public class KeyEstimator implements TemporalFeatures {
 	 * into a chroma slope that follows those bin counts and can outweigh the tonal
 	 * peaks; balanced, a flat spectrum folds to a flat chroma, which mean-centering removes.</p>
 	 *
+	 * <p>The audio is analysed in fixed-size blocks, so no compiled shape depends on the sample's
+	 * length. The first analysed samples are mixed down into a zero-padded buffer of
+	 * {@link #bufferLength} samples; each block of {@value #BLOCK_FRAMES} STFT frames, a view of that
+	 * buffer, is folded into per-frame chroma weighted by each frame's spectral energy by one compiled kernel, written into
+	 * a zero-filled table of {@link #frameCapacity} frames; and one compiled kernel reduces the
+	 * table and the buffer to the scores. The number of analysed samples is read by that kernel at run
+	 * time: a frame counts only when it lies wholly inside the analysed samples, exactly the frames a
+	 * transform of the analysed samples alone would have, and the level is the mean square over the
+	 * analysed samples.</p>
+	 *
 	 * <p>This is the estimator's host boundary, exposed package-private so a test can inspect the
 	 * chroma and correlations behind an estimate.</p>
 	 *
-	 * @param signal the mono signal, one value per sample
-	 * @param length the number of samples in {@code signal}
+	 * @param data the audio sample
 	 * @return a {@code [37]} array (mean-square level, twelve chroma, twenty-four correlations), or
-	 *         {@code null} when the signal is too short to produce a spectrum
+	 *         {@code null} when the sample is too short to produce a spectrum
 	 */
-	double[] scores(Producer<PackedCollection> signal, int length) {
-		int cap = (int) (MAX_ANALYSIS_SECONDS * sampleRate);
-		int analysed = Math.min(length, cap);
+	double[] scores(WaveData data) {
+		int analysed = Math.min(data.getFrameCount(), (int) (MAX_ANALYSIS_SECONDS * sampleRate));
 		int frames = TemporalFeatures.computeNumFrames(analysed, FFT_SIZE, HOP_SIZE);
 		if (frames <= 0) {
 			return null;
 		}
 
-		int freqBins = FFT_SIZE / 2 + 1;
-		CollectionProducer mono = c(signal).reshape(shape(length));
-		if (analysed < length) {
-			mono = mono.subset(shape(analysed), 0);
+		int blocks = (frames + BLOCK_FRAMES - 1) / BLOCK_FRAMES;
+		try (PackedCollection mono = data.monoPadded(analysed, bufferLength);
+			 PackedCollection frameTable = new PackedCollection(shape(frameCapacity, KeyProfile.PITCH_CLASSES));
+			 PackedCollection count = new PackedCollection(shape(1)).fill(analysed)) {
+			for (int block = 0; block < blocks; block++) {
+				blockKernel.into(frameTable.range(shape(BLOCK_FRAMES, KeyProfile.PITCH_CLASSES), block * BLOCK_FRAMES * KeyProfile.PITCH_CLASSES))
+						.evaluate(mono.range(shape(BLOCK_LENGTH), block * BLOCK_ADVANCE));
+			}
+
+			try (PackedCollection scores = scoreKernel.evaluate(frameTable, mono, count, template)) {
+				return scores.doubleStream().toArray();
+			}
 		}
-
-		CollectionProducer spectrum = stft(FFT_SIZE, HOP_SIZE, WindowComputation.Type.HANN, mono, frames);
-		CollectionProducer magnitude = sqrt(powerSpectrum(spectrum.subset(shape(frames, freqBins, 2), 0, 0, 0)))
-				.reshape(shape(frames, freqBins));
-
-		CollectionProducer bank = chromaFilterBank(FFT_SIZE, sampleRate, F_MIN, F_MAX);
-		CollectionProducer classWeight = bank.transpose().sum(1).reshape(shape(KeyProfile.PITCH_CLASSES));
-		CollectionProducer chroma = matmul(magnitude, bank).reshape(shape(frames, KeyProfile.PITCH_CLASSES));
-		CollectionProducer frameEnergy = magnitude.sum(1).reshape(shape(frames, 1));
-		CollectionProducer weighted = matmul(chroma.transpose(), frameEnergy)
-				.reshape(shape(KeyProfile.PITCH_CLASSES)).divide(classWeight);
-
-		CollectionProducer level = mono.multiply(mono).mean();
-		CollectionProducer centered = subtractMean(weighted);
-		CollectionProducer normalized = centered.divide(magnitude(centered).add(c(1e-12)));
-		CollectionProducer correlations = matmul(cp(template), normalized).reshape(shape(KeyProfile.KEYS));
-
-		return concat(level.reshape(shape(1)), weighted, correlations).evaluate().doubleStream().toArray();
 	}
 
 	/**
-	 * Estimates the key of an audio sample, mixing it down to mono first.
+	 * Builds the per-block computation: the {@value #BLOCK_FRAMES} Hann-windowed STFT frames of one
+	 * {@value #BLOCK_LENGTH}-sample block, each folded onto the chroma filter bank and weighted by the
+	 * frame's spectral energy, the sum of its magnitudes.
 	 *
-	 * @param data the audio sample
-	 * @return the estimated key, or {@code null} for no key
+	 * @param block the block of mono samples, shape {@code [}{@value #BLOCK_LENGTH}{@code ]}
+	 * @return the energy-weighted chroma of each frame, shape {@code [}{@value #BLOCK_FRAMES}{@code , 12]}
 	 */
-	public MusicalKey estimate(WaveData data) {
-		return estimate(data.mono(), data.getFrameCount());
+	private CollectionProducer frameChroma(Producer<PackedCollection> block) {
+		int freqBins = FFT_SIZE / 2 + 1;
+		CollectionProducer spectrum = stft(FFT_SIZE, HOP_SIZE, WindowComputation.Type.HANN, block, BLOCK_FRAMES);
+		CollectionProducer magnitude = sqrt(powerSpectrum(spectrum.subset(shape(BLOCK_FRAMES, freqBins, 2), 0, 0, 0)))
+				.reshape(shape(BLOCK_FRAMES, freqBins));
+		CollectionProducer chroma = matmul(magnitude, chromaFilterBank(FFT_SIZE, sampleRate, F_MIN, F_MAX))
+				.reshape(shape(BLOCK_FRAMES, KeyProfile.PITCH_CLASSES));
+		CollectionProducer energy = magnitude.sum(1).reshape(shape(BLOCK_FRAMES)).traverse(1)
+				.repeat(KeyProfile.PITCH_CLASSES).reshape(shape(BLOCK_FRAMES, KeyProfile.PITCH_CLASSES));
+		return chroma.multiply(energy);
+	}
+
+	/**
+	 * Builds the reduction from the frame table and the mono buffer to the scores. A frame
+	 * {@code f} counts when {@code f * hop + fftSize} does not exceed the number of analysed samples,
+	 * and the chroma is the energy-weighted sum of the counted frames' chroma, balanced by each pitch
+	 * class's weight in the filter bank, then mean-centred, scaled to unit norm and correlated with
+	 * the template.
+	 *
+	 * @param frameTable the energy-weighted chroma of each frame, shape {@code [frameCapacity, 12]}
+	 * @param mono       the zero-padded mono buffer, shape {@code [bufferLength]}
+	 * @param count      the number of analysed samples, shape {@code [1]}
+	 * @param templates  the key templates, shape {@code [24, 12]}
+	 * @return the scores, shape {@code [37]}
+	 */
+	private CollectionProducer keyScores(Producer<PackedCollection> frameTable, Producer<PackedCollection> mono,
+										 Producer<PackedCollection> count, Producer<PackedCollection> templates) {
+		CollectionProducer frameEnd = integers(0, frameCapacity).multiply(c((double) HOP_SIZE)).add(c((double) FFT_SIZE));
+		CollectionProducer counted = lessThanOrEqual(frameEnd,
+				c(count).repeat(frameCapacity).reshape(shape(frameCapacity)));
+		CollectionProducer bank = chromaFilterBank(FFT_SIZE, sampleRate, F_MIN, F_MAX);
+		CollectionProducer classWeight = bank.transpose().sum(1).reshape(shape(KeyProfile.PITCH_CLASSES));
+		CollectionProducer countedFrames = counted.reshape(shape(frameCapacity)).traverse(1)
+				.repeat(KeyProfile.PITCH_CLASSES).reshape(shape(frameCapacity, KeyProfile.PITCH_CLASSES));
+		CollectionProducer weighted = c(frameTable).multiply(countedFrames).transpose().sum(1)
+				.reshape(shape(KeyProfile.PITCH_CLASSES)).divide(classWeight);
+
+		CollectionProducer level = c(mono).multiply(c(mono)).traverse(0).sum().divide(c(count));
+		CollectionProducer centered = subtractMean(weighted);
+		CollectionProducer normalized = centered.divide(magnitude(centered).add(c(1e-12)));
+		CollectionProducer correlations = matmul(templates, normalized).reshape(shape(KeyProfile.KEYS));
+		return concat(level.reshape(shape(1)), weighted, correlations);
 	}
 
 	/**
 	 * Decides the key from the signal level and twenty-four correlations read back from the graph.
+	 * This is part of the estimator's host boundary, exposed package-private so a test can decide
+	 * from scores computed another way.
 	 *
 	 * @param result a {@code [37]} array: the mean-square level of the analysed signal, the twelve-bin weighted chroma,
 	 *               and the twenty-four key correlations in template-row order, read back from the
 	 *               graph
 	 * @return the key, or {@code null} for silent, atonal or ambiguous material
 	 */
-	private MusicalKey decide(double[] result) {
+	MusicalKey decide(double[] result) {
 		int offset = 1 + KeyProfile.PITCH_CLASSES;
 		if (result[0] < SILENCE_FLOOR) {
 			return null;

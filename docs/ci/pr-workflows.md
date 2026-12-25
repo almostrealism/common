@@ -8,8 +8,9 @@ labels. Part of the CI reference indexed by
 ## The `pr-target-*.yaml` naming convention
 
 Every workflow triggered by `pull_request_target` is named `pr-target-*.yaml`.
-Today that is exactly three: `pr-target-register-workstream.yaml`,
-`pr-target-ready-plan.yaml` and `pr-target-cancel-merged-pr-runs.yaml`.
+Today that is exactly four: `pr-target-register-workstream.yaml`,
+`pr-target-ready-plan.yaml`, `pr-target-cancel-merged-pr-runs.yaml` and
+`pr-target-hpc-review-gate.yaml`.
 
 The convention exists because of how GitHub governs this trigger on a **public**
 repository. The default Actions event policy blocks `pull_request_target`, and
@@ -134,6 +135,82 @@ so a change to it takes effect only once merged, and cannot be exercised from
 the pull request that makes it. `tools/tests/test_register_workstream_conflict.py`
 pins the trigger, the checkout, the fork guard, the permissions and the `env`
 rule; `WorkstreamRegistrationHandlerTest` pins the controller half.
+
+## What the `HPC Review Gate` workflow does
+
+Lives in `.github/workflows/pr-target-hpc-review-gate.yaml` and runs
+`tools/ci/hpc_review_gate.py` on every push to a pull request against `master`.
+It asks one question: is every class that the HPC design review's risk gate
+flags on this pull request settled at its head? The review itself runs inside
+FlowTree jobs (`HpcDesignReviewRule`, see `flowtree/runtime/docs/coding-agent.md`);
+before this gate, a class it left open only produced an unusual job status.
+
+### What it reads
+
+- **The ledger.** The review records a settled class in a per-branch ledger,
+  `ObjectOrientedReviewLedger`, with the suffix `-hpc.tsv`. It is a plain
+  tab-separated file, one line per verdict: `<git blob id>\t<verdict>\t<path>`.
+  Only `CLEAN` and `FIXED` are ever written; an `UNRESOLVED` class or one with
+  an open hypothesis gets no line. The file lives on the agent host that ran the
+  job, beside the workspace lock (`<workspace parent>/.flowtree-locks/oop-verdicts/<repository directory>/<branch>-hpc.tsv`,
+  with every character of the branch outside `[A-Za-z0-9._-]` replaced by `-`),
+  outside the git tree and outside the controller.
+- **How a verdict is tied to content.** The key is the path plus the git blob id
+  of the file's content (`git hash-object`) when the class was selected, and
+  again for the content the hunt session left. Any later edit changes the blob
+  id, so the verdict no longer applies.
+- **How a class is flagged.** `HpcRiskGate` reads the lines the branch added to a
+  changed `.java` type under `src/main/java` (every signal) or `src/test/java`
+  (skips only), whether the type is new, and its current source. Package and
+  module descriptors are skipped, and so is harness scratch
+  (`GitOperations.isExcludedPath`). The gate recomputes this itself: it reads the
+  regular expressions, limits and signal list out of the target branch's
+  `HpcRiskGate.java`, ports the logic around them, and fails when the Java class
+  declares a constant or signal the port does not know.
+  `tools/ci/test_hpc_review_gate.py` replays `HpcRiskGateTest`'s cases against
+  the port, and the `changes` job counts a change to `HpcRiskGate.java` as a
+  Python change so that suite runs.
+- **Which diff.** The head against its merge base with the target, with renames
+  off. The job's review diffs its working tree against the target's tip at the
+  time; the two agree whenever the branch contains that tip.
+- **Rebase and merging `master`.** The ledger is keyed by branch name and blob id,
+  never by commit, so a rebase or a merge of `master` that leaves a file's content
+  alone keeps its verdict. A file whose content changes (a conflict resolution, or
+  `master` touching the same file) has a new blob id and must be reviewed again.
+  Renaming the branch starts an empty ledger.
+
+### Where it runs, and the switch
+
+`pull_request_target`, so the workflow, the script and the rules all come from
+the target branch; the pull request's commits are fetched as git objects and
+nothing from them is checked out or executed. The job has a read-only token and
+no secret. `HPC_REVIEW_GATE_ENFORCE`, set in the workflow file, is the only
+switch: while it is not `true` the gate prints what it found and passes; at
+`true` an unsettled flagged class fails the check. Making the check required is a
+branch-protection setting of the owner's (the status is
+`HPC Review Gate / HPC review gate`). A run that cannot judge (a git failure,
+rules it cannot read) fails in both modes.
+
+**It is reporting-only, and should stay so until the ledger reaches CI.**
+Nothing publishes the ledger where a CI job can read it, so the workflow passes
+none, and every flagged class reports as unreviewed. Enforcing now would block
+every pull request with a flagged class, with no action an agent could take to
+clear it. When the gate was added, 13 of the 30 open pull requests added a new
+production class (always flagged), and all 30 changed production or test Java.
+
+### Bypasses considered
+
+| Bypass | Status |
+|---|---|
+| Edit or delete the ledger on the branch | Closed: the ledger is not in the tree, and the gate reads only the files it is given. A ledger committed to the branch is ignored |
+| A ledger line whose blob does not match the head | Closed: the key is path and head blob |
+| Change a file after its verdict | Closed: the head blob differs; the class reports `changed-after-verdict` |
+| Switch the review off on a job | Closed: the gate never reads a job's configuration; a disabled review writes no line. A ledger not named `*-hpc.tsv` (the object-oriented review's) is refused |
+| Rename or move a class | Closed for moves inside a source root: the moved file is new, so `PARALLEL_TYPE` flags it, and the old path's verdict does not follow it. **Not closed** for a `.java` file moved outside `src/main/java`/`src/test/java`: the risk gate does not read it either; the gate lists such files in its report |
+| Change the gate, its configuration or the rules in the same pull request | Closed for that pull request: the target's copy judges it, and the gate reports the change. Once merged the change applies to later pull requests; the tamper step protects the script, its tests and the workflow on non-`ci/` branches, but `HpcRiskGate.java` itself is only protected by review |
+| Write a `CLEAN` line by hand without a review | **Not closed.** A ledger line carries no job id, head commit, catalogue version or signature, and it is written by the agent host as the same user that runs agent sessions. Nothing proves who wrote it. Closing it needs the controller to receive verdicts from the harness, record the head commit, job and configuration with each, sign them with a key agent sessions cannot reach, and serve them to this job, which verifies the signature |
+| Run the review on one host and the gate on another | Today the ledger is per host: a branch worked on two hosts has two ledgers. Publishing must union them |
+| Two branch names that sanitise to the same file (`ci/a-b`, `ci-a/b`) | **Not closed** on the host: they share a ledger, so content judged on one is settled on the other. A controller-side ledger keyed by the exact branch name closes it |
 
 ## What the `Conflict Resolution` workflow does
 

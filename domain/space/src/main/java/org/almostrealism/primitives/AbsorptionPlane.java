@@ -158,8 +158,8 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 		
 		double a = x.dotProduct(new Vector(across)) / this.pixel;
 		double b = x.dotProduct(new Vector(this.up)) / this.pixel;
-		a = (this.h / 2.0) - a;
-		b = (this.w / 2.0) + b;
+		a = (this.w / 2.0) - a;
+		b = (this.h / 2.0) + b;
 		
 //		if (r < AbsorptionPlane.displayCoords * AbsorptionPlane.verbose)
 //			System.out.println("AbsorptionPlane: " + a + ", " + b);
