@@ -75,4 +75,23 @@ public class RemediationTargetTest extends TestSuiteBase {
         Assert.assertEquals(COMPANION, read.repository(workstream()));
         Assert.assertEquals(List.of(PRIMARY), read.companions(workstream()));
     }
+
+    /**
+     * A repository the workstream does not list is still a pull request of its
+     * own: it is keyed by the name it was given, without surrounding blanks,
+     * and every repository the workstream lists is its companion.
+     */
+    @Test(timeout = 10000)
+    public void anUnlistedRepositoryIsKeyedByTheNameItWasGiven() {
+        String other = "https://github.com/acme/sprockets.git";
+        RemediationTarget target = RemediationTarget.of(workstream(), "  " + other + " ");
+        Assert.assertEquals("ws-1", target.workstreamId());
+        Assert.assertEquals(other, target.repoUrl());
+        Assert.assertEquals("ws-1 " + other, target.key());
+
+        RemediationTarget read = RemediationTarget.parse(target.key());
+        Assert.assertEquals(target, read);
+        Assert.assertEquals(other, read.repository(workstream()));
+        Assert.assertEquals(List.of(PRIMARY, COMPANION), read.companions(workstream()));
+    }
 }
