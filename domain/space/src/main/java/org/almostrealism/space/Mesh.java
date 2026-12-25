@@ -169,6 +169,19 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		int[] getTriangle(int index);
 
 		/**
+		 * Returns the vertex indices of a triangle in packed connectivity: a collection of
+		 * triangles shaped {@code (n, 3)}, one row of three vertex indices per triangle.
+		 *
+		 * @param triangles the packed connectivity
+		 * @param index     the index of the triangle
+		 * @return the indices of its three vertices
+		 */
+		static int[] triangle(PackedCollection triangles, int index) {
+			double[] t = triangles.toArray(index * 3, 3);
+			return new int[] { (int) t[0], (int) t[1], (int) t[2] };
+		}
+
+		/**
 		 * Returns the total number of triangles in the mesh.
 		 * @return the triangle count
 		 */
@@ -674,8 +687,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @return the indices of its three vertices
 	 */
 	private int[] vertexIndices(int face) {
-		double[] t = triangleBank.toArray(face * 3, 3);
-		return new int[] { (int) t[0], (int) t[1], (int) t[2] };
+		return VertexData.triangle(triangleBank, face);
 	}
   	
 	/**

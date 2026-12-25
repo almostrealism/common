@@ -380,7 +380,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 
 		RigidBodySystem system = rigidBodySystem(getRigidBodies());
 		Evaluable<? extends PackedCollection> speed = system == null || this.vdt <= 0.0
-				? null : Process.optimized(getAverageLinearVelocity()).get();
+				? null : Process.optimized(system.meanSpeed()).get();
 		SimulationRunner runner = new SimulationRunner(
 				system == null ? () -> new OperationList("No Rigid Bodies") : system, this.dt);
 

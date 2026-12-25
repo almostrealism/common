@@ -17,6 +17,7 @@
 package org.almostrealism.space.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.geometry.ContinuousField;
@@ -102,14 +103,9 @@ public class MeshTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void positionTensorLargerThanBankThenGrows() {
 		int rows = 40;
-		double[] values = new double[rows * 3];
-		for (int i = 0; i < rows; i++) {
-			values[i * 3] = i;
-			values[i * 3 + 1] = 2.0 * i;
-			values[i * 3 + 2] = -i;
-		}
-
-		PackedCollection points = pack(values).reshape(rows, 3);
+		CollectionProducer index = integers(0, rows).reshape(rows, 1);
+		PackedCollection points = vector(index, index.multiply(2.0), index.minus())
+				.evaluate().reshape(rows, 3);
 
 		Mesh m = new Mesh(points, new int[][] {{0, 1, 2}, {37, 38, 39}});
 		points.destroy();

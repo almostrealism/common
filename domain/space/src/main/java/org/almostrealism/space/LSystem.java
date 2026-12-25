@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.ArrayDeque;
+import java.util.function.UnaryOperator;
 
 /**
  * An L-System (Lindenmayer System) that generates fractal 3D surface arrangements
@@ -210,7 +211,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 		Producer<PackedCollection> dir = cp(d);
 		ArrayDeque<Producer<PackedCollection>> pstack = new ArrayDeque<>();
 		ArrayDeque<Producer<PackedCollection>> dstack = new ArrayDeque<>();
-		Map<Object, TransformMatrix> turns = Map.of(
+		Map<Object, UnaryOperator<Producer<PackedCollection>>> turns = Map.of(
 				LSystem.FORWARD, turn(this.forward), LSystem.BACKWARD, turn(this.backward),
 				LSystem.LEFT, turn(this.left), LSystem.RIGHT, turn(this.right));
 
@@ -223,7 +224,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 				locations.add(reshape(shape(1, 3), p));
 				base = next;
 			} else if (turns.containsKey(symbol)) {
-				dir = turns.get(symbol).transform(dir, TransformMatrix.TRANSFORM_AS_OFFSET);
+				dir = turns.get(symbol).apply(dir);
 			} else if (symbol.equals(LSystem.PUSH)) {
 				pstack.addFirst(p);
 				dstack.addFirst(dir);
@@ -248,17 +249,21 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the transform of a turn: a rotation about the X axis by the X component of
-	 * {@code rotation}, then about the Y axis by its Y component, then about the Z axis by its
-	 * Z component. It applies to a direction as an offset.
+	 * Returns a turn: the computation that rotates a direction about the X axis by the X
+	 * component of {@code rotation}, then about the Y axis by its Y component, then about the Z
+	 * axis by its Z component. Each rotation is applied to the direction as an offset within the
+	 * graph, so no product of the rotation matrices is evaluated on the host.
 	 *
 	 * @param rotation the rotation angles about each axis, in radians
-	 * @return the combined rotation
+	 * @return the turn, from a direction to the rotated direction
 	 */
-	private TransformMatrix turn(Vector rotation) {
-		return TransformMatrix.createRotateZMatrix(rotation.getZ())
-				.multiply(TransformMatrix.createRotateYMatrix(rotation.getY()))
-				.multiply(TransformMatrix.createRotateXMatrix(rotation.getX()));
+	private UnaryOperator<Producer<PackedCollection>> turn(Vector rotation) {
+		TransformMatrix x = TransformMatrix.createRotateXMatrix(rotation.getX());
+		TransformMatrix y = TransformMatrix.createRotateYMatrix(rotation.getY());
+		TransformMatrix z = TransformMatrix.createRotateZMatrix(rotation.getZ());
+		return direction -> z.transform(y.transform(x.transform(direction,
+				TransformMatrix.TRANSFORM_AS_OFFSET), TransformMatrix.TRANSFORM_AS_OFFSET),
+				TransformMatrix.TRANSFORM_AS_OFFSET);
 	}
 	
 	/**
