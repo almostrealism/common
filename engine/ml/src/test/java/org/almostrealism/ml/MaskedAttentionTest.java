@@ -175,11 +175,64 @@ public class MaskedAttentionTest extends TestSuiteBase implements AttentionFeatu
 			alone.add(selfAttentionGradients(1, dim, weights,
 					input.range(shape(1, KEYS, dim), b * size),
 					gradient.range(shape(1, KEYS, dim), b * size)));
+		}
+
+		assertGradientsMatchEachEntry(batched, alone, size, batched.size() - 1);
+	}
+
+	/**
+	 * The backward pass of normalized cross-attention over a batch gives each entry the query gradient
+	 * it has with its own context alone, and every weight, including the key-value projection that the
+	 * context passes through, the sum of the gradients the entries give it. The bias of the key
+	 * normalization moves every logit of a query by the same amount, which the softmax ignores, so its
+	 * gradient is zero; every other weight gradient must not be.
+	 */
+	@Test(timeout = 300000)
+	public void batchedCrossAttentionGradientsMatchEachEntryAlone() {
+		Random random = new Random(43);
+		int dim = HEADS * 4;
+		PackedCollection[] weights = {
+				randn(shape(dim, dim), 0.0, 0.5, random).evaluate(),
+				randn(shape(2 * dim, dim), 0.0, 0.5, random).evaluate(),
+				randn(shape(dim, dim), 0.0, 0.5, random).evaluate(),
+				randn(shape(dim / HEADS), 1.0, 0.1, random).evaluate(),
+				randn(shape(dim / HEADS), 0.0, 0.1, random).evaluate()
+		};
+		PackedCollection input = randn(shape(BATCH, QUERIES, dim), 0.0, 1.0, random).evaluate();
+		PackedCollection context = randn(shape(BATCH, KEYS, dim), 0.0, 1.0, random).evaluate();
+		PackedCollection gradient = randn(shape(BATCH, QUERIES, dim), 0.0, 1.0, random).evaluate();
+
+		List<double[]> batched = crossAttentionGradients(BATCH, dim, weights, input, context, gradient);
+		int size = QUERIES * dim;
+		List<List<double[]>> alone = new ArrayList<>();
+		for (int b = 0; b < BATCH; b++) {
+			alone.add(crossAttentionGradients(1, dim, weights,
+					input.range(shape(1, QUERIES, dim), b * size),
+					context.range(shape(1, KEYS, dim), b * KEYS * dim),
+					gradient.range(shape(1, QUERIES, dim), b * size)));
+		}
+
+		assertGradientsMatchEachEntry(batched, alone, size, batched.size() - 2);
+	}
+
+	/**
+	 * Asserts that the gradients of a batched backward pass are those of each entry alone: the input
+	 * gradient of every entry is its own, and every weight gradient is the sum over the entries.
+	 *
+	 * @param batched    the gradient of the batched input, followed by that of each weight
+	 * @param alone      the same gradients for each entry run alone
+	 * @param size       the input values of one entry
+	 * @param nontrivial the number of weight gradients that must not be zero
+	 */
+	private void assertGradientsMatchEachEntry(List<double[]> batched, List<List<double[]>> alone, int size,
+											   int nontrivial) {
+		for (int b = 0; b < BATCH; b++) {
 			assertClose("input gradient of entry " + b, alone.get(b).get(0),
 					Arrays.copyOfRange(batched.get(0), b * size, (b + 1) * size), TOLERANCE);
 		}
 
 		Assert.assertTrue("no weight gradient was recorded", batched.size() > 2);
+		int nonzero = 0;
 		for (int w = 1; w < batched.size(); w++) {
 			double[] expected = new double[batched.get(w).length];
 			double largest = 0.0;
@@ -187,9 +240,12 @@ public class MaskedAttentionTest extends TestSuiteBase implements AttentionFeatu
 				for (int b = 0; b < BATCH; b++) expected[i] += alone.get(b).get(w)[i];
 				largest = Math.max(largest, Math.abs(expected[i]));
 			}
-			Assert.assertTrue("weight gradient " + w + " is trivially zero", largest > 1e-3);
+			if (largest > 1e-3) nonzero++;
 			assertClose("weight gradient " + w, expected, batched.get(w), TOLERANCE * Math.max(1.0, largest));
 		}
+
+		Assert.assertTrue(nonzero + " weight gradients are not trivially zero, fewer than " + nontrivial,
+				nonzero >= nontrivial);
 	}
 
 	/** Cross-attention over a batch gives each entry the output it has with its own context alone. */
@@ -259,6 +315,36 @@ public class MaskedAttentionTest extends TestSuiteBase implements AttentionFeatu
 				NormalizationType.LAYER, null, null, 2.0, true));
 		CompiledModel compiled = model.compile(true, true);
 		compiled.forward(input);
+
+		List<double[]> gradients = new ArrayList<>();
+		gradients.add(compiled.backward(gradient).doubleStream().toArray());
+		recorded.forEach(g -> gradients.add(g.doubleStream().toArray()));
+		return gradients;
+	}
+
+	/**
+	 * Runs normalized cross-attention over a context forward and backward.
+	 *
+	 * @param batch    the batch entries
+	 * @param dim      the model dimension
+	 * @param weights  the query, key-value and output projections, and the scale and bias of the
+	 *                 query and key normalization
+	 * @param input    the queries' sequence
+	 * @param context  the context
+	 * @param gradient the gradient of the output
+	 * @return the gradient of the queries' sequence, followed by that of each weight
+	 */
+	private List<double[]> crossAttentionGradients(int batch, int dim, PackedCollection[] weights,
+												   PackedCollection input, PackedCollection context,
+												   PackedCollection gradient) {
+		List<PackedCollection> recorded = new ArrayList<>();
+		SequentialBlock contextInput = new SequentialBlock(shape(batch, KEYS, dim));
+		Model model = new Model(shape(batch, QUERIES, dim), gradientRecorder(recorded));
+		model.addInput(contextInput);
+		model.add(sequenceCrossAttention(batch, QUERIES, KEYS, dim, HEADS, weights[0], weights[1],
+				weights[2], weights[3], weights[4], weights[3], weights[4], contextInput, null));
+		CompiledModel compiled = model.compile(true, true);
+		compiled.forward(input, context);
 
 		List<double[]> gradients = new ArrayList<>();
 		gradients.add(compiled.backward(gradient).doubleStream().toArray());

@@ -1073,7 +1073,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * frequencyShift))}, the row of position {@code t} holds {@code sin(scale * t * w_i)} in its
 	 * first {@code h} entries and {@code cos(scale * t * w_i)} in the next {@code h}, or the cosines
 	 * first when {@code cosineFirst} is set; an odd {@code channels} leaves a final zero. Each cosine
-	 * is computed as the sine a quarter turn ahead, so the table is one element-wise expression.
+	 * is computed as the sine a quarter turn ahead, so the table is one element-wise expression. A
+	 * table of a single frequency ({@code h = 1}) has no spacing: its frequency is one for any shift.
 	 *
 	 * @param positions      the {@code n} positions, of any shape
 	 * @param channels       the width of each position's embedding, at least two
@@ -1084,13 +1085,13 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *                       places after it; below one, the frequencies rise instead of falling
 	 * @return the producer of the {@code [n, channels]} table
 	 * @throws IllegalArgumentException if {@code channels} is smaller than two, or the shift leaves
-	 *                                  no frequency spacing
+	 *                                  a table of several frequencies with no spacing
 	 */
 	default CollectionProducer sinusoidalPositions(Producer<PackedCollection> positions, int channels,
 												   boolean cosineFirst, double frequencyShift,
 												   double scale, double maxPeriod) {
 		int half = channels / 2;
-		if (half < 1 || half == frequencyShift) {
+		if (half < 1 || (half > 1 && half == frequencyShift)) {
 			throw new IllegalArgumentException("A sinusoidal table of width " + channels
 					+ " has no frequency spacing with a shift of " + frequencyShift);
 		}
@@ -1100,8 +1101,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		CollectionProducer position = broadcast(shape(count, 1, width), 1,
 				c(positions).reshape(shape(count, 1))).reshape(shape(count * width));
 		CollectionProducer channel = integers(0, count * width).mod((double) width);
-		CollectionProducer frequency = channel.mod((double) half)
-				.multiply(c(-Math.log(maxPeriod) / (half - frequencyShift))).exp();
+		double spacing = half == 1 ? 0.0 : -Math.log(maxPeriod) / (half - frequencyShift);
+		CollectionProducer frequency = channel.mod((double) half).multiply(c(spacing)).exp();
 		CollectionProducer secondHalf = floor(channel.divide(c((double) half)));
 		CollectionProducer quarterTurns = cosineFirst ? c(1.0).subtract(secondHalf) : secondHalf;
 		CollectionProducer table = sin(position.multiply(frequency).multiply(c(scale))

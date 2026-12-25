@@ -280,9 +280,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 			throw new IllegalArgumentException("Output features must be even for Fourier features");
 		}
 
-		// A single frequency has no spacing, so the shift that ends the ladder at maxFreq does not apply
-		double shift = outFeatures == 2 ? 0.0 : 1.0;
-		return sinusoidalPositions(input, outFeatures, true, shift,
+		return sinusoidalPositions(input, outFeatures, true, 1.0,
 				2.0 * Math.PI * minFreq, minFreq / maxFreq);
 	}
 
