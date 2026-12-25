@@ -496,6 +496,43 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A source WAV rewritten in place with different audio, at a path whose
+	 * identity was read before the rewrite, is identified by the bytes it holds
+	 * when the group is saved. The member's {@code audio_ref}, the file written
+	 * to the library and the record analysed all name the new content, rather
+	 * than recording the new bytes under the identity cached for the old ones.
+	 */
+	@Test(timeout = 180000)
+	public void rewrittenSourceIsIdentifiedByItsCurrentContent() throws Exception {
+		File source = stagingWav("rewritten", 261.0);
+		String oldId = identifier(source);
+		stagingWav("rewritten", 392.0);
+		String newId = DigestUtils.md5Hex(Files.readAllBytes(source.toPath()));
+		Assert.assertNotEquals("The rewrite must change the content", oldId, newId);
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("rewritten-source")
+				.addLayers(audioLayer("take", newId))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Optional<String> key = ctx.coordinator.includeGroup(group,
+					byLayerId(Map.of("take", source)), null);
+			Assert.assertTrue("The save should succeed", key.isPresent());
+
+			assertSlimLayers(ctx.groupStore.get(key.get()), Map.of("take", newId));
+			File resolved = ctx.library.indexedFileFor(newId);
+			Assert.assertNotNull("The new content must be indexed under its own identifier", resolved);
+			Assert.assertEquals("The indexed file must hold the new content",
+					newId, DigestUtils.md5Hex(Files.readAllBytes(resolved.toPath())));
+			Assert.assertNull("The old content must not be recorded", ctx.library.indexedFileFor(oldId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
 	 * A target path that already exists is identified by the bytes it holds now,
 	 * not by an identity cached for an earlier file at that path. The path held
 	 * take A (and its identity was read), was then overwritten with take B, and

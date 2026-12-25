@@ -178,6 +178,7 @@ def _node(comment_id, user, created, reply_to=None):
     return {
         "databaseId": comment_id, "path": "A.java", "line": 10, "originalLine": 10,
         "body": body, "author": {"login": user},
+        "authorAssociation": "OWNER" if user in ("owner", "agent-account") else "NONE",
         "createdAt": created,
         "replyTo": {"databaseId": reply_to} if reply_to else None,
     }
@@ -361,7 +362,9 @@ class TestAnsweredByMarker(unittest.TestCase):
             cases = json.load(handle)["cases"]
         for case in cases:
             bodies = [c["body"] for c in case["comments"]]
-            self.assertEqual(case["answered"], review_threads.is_answered(bodies),
+            association = case["comments"][-1].get("association") if bodies else None
+            self.assertEqual(case["answered"],
+                             review_threads.is_answered(bodies, latest_association=association),
                              msg=case["name"])
 
     @patch.object(server, "_github_graphql_request")
@@ -410,6 +413,24 @@ class TestAnsweredByMarker(unittest.TestCase):
                     if c["id"] == 10)
 
         self.assertTrue(root["thread_answered"])
+
+    @patch.object(server, "_github_graphql_request")
+    def test_marked_reply_from_an_outside_account_is_unanswered(self, mock_gql, *_):
+        for association in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", None):
+            with self.subTest(association=association):
+                reply = _node(11, "outsider", "2026-12-16T01:00:00Z", reply_to=10)
+                reply["body"] = review_threads.with_marker("Looks fine to me.")
+                if association is None:
+                    del reply["authorAssociation"]
+                else:
+                    reply["authorAssociation"] = association
+                mock_gql.return_value = _response([_thread(False, [
+                    _node(10, "owner", "2026-12-16T00:00:00Z"), reply])], viewer="owner")
+
+                root = next(c for c in server.github_pr_review_comments(pr_number=7)["comments"]
+                            if c["id"] == 10)
+
+                self.assertFalse(root["thread_answered"])
 
     def test_marker_is_added_once(self, *_):
         once = review_threads.with_marker("Fixed.")
