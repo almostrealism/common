@@ -677,6 +677,18 @@ public class HardwareEvaluable<T> implements
 		return Collections.emptyList();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the short-circuit evaluable, when there is one, and to every compiled
+	 * kernel evaluable that has been created; none is created for the purpose.</p>
+	 */
+	@Override
+	public void releaseCachedValues() {
+		if (shortCircuit != null) shortCircuit.releaseCachedValues();
+		kernel.forEachAvailable(Evaluable::releaseCachedValues);
+	}
+
 	@Override
 	public void destroy() {
 		Destroyable.destroy(kernel);

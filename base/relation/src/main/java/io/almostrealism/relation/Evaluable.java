@@ -154,6 +154,19 @@ public interface Evaluable<T> extends Computable {
 	T evaluate(Object... args);
 
 	/**
+	 * Releases the memory this evaluable keeps between evaluations only so that later
+	 * evaluations can skip work, such as the values of constant arguments it evaluated once
+	 * and cached. This evaluable remains usable: a later evaluation recomputes whatever it
+	 * needs. Nothing an evaluation returned is released.
+	 *
+	 * <p>{@link Producer#evaluate(Object...)} calls this once its single evaluation has
+	 * produced the result, since nothing else would ever release those values. It must not be
+	 * called while another evaluation of this evaluable is in progress, as that evaluation may
+	 * be reading them. The default, for an evaluable that keeps nothing, does nothing.</p>
+	 */
+	default void releaseCachedValues() { }
+
+	/**
 	 * Returns an {@link Evaluable} that writes results directly into the
 	 * specified destination object.
 	 *

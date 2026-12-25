@@ -669,6 +669,19 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	}
 
 	/**
+	 * Releases the values of constant arguments that this operation's
+	 * {@link ProcessDetailsFactory} evaluated and cached, which nothing else would release
+	 * before this operation is destroyed; see {@link ProcessDetailsFactory#releaseConstants()}.
+	 * The operation remains usable, and its next invocation evaluates them again. This is the
+	 * implementation of {@link io.almostrealism.relation.Evaluable#releaseCachedValues()} for
+	 * the subclasses that are evaluables.
+	 */
+	public void releaseCachedValues() {
+		ProcessDetailsFactory factory = detailsFactory;
+		if (factory != null) factory.releaseConstants();
+	}
+
+	/**
 	 * Creates a {@link MemoryReplacementManager} for managing memory aggregation and replacement
 	 * during kernel execution. The manager handles input/output buffer allocation and consolidation,
 	 * and copies a staged argument back after the kernel only when the kernel

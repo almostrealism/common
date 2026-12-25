@@ -1,0 +1,131 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.hardware.test;
+
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Evaluable;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.util.AllocationTestFeatures;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Test;
+
+import java.util.List;
+import java.util.Set;
+
+/**
+ * A top-level {@link io.almostrealism.relation.Producer#evaluate(Object...)} of an expression with
+ * an input-free sub-computation leaves nothing allocated but its result. The sub-computation
+ * compiles to a constant argument of the outer kernel, which the outer operation evaluates once
+ * and caches; the operation built for a single evaluation must release that cached value once
+ * the result has been produced, without help from the garbage collector.
+ */
+public class ProducerEvaluateReleaseTest extends TestSuiteBase implements AllocationTestFeatures {
+	/** Rows of the evaluated value. */
+	private static final int ROWS = 256;
+
+	/** Columns of the evaluated value. */
+	private static final int COLUMNS = 256;
+
+	/** How long a reading may take to settle after a release, in milliseconds. */
+	private static final long SETTLE_MILLIS = 2000;
+
+	/** How many evaluations are repeated to show that nothing accumulates. */
+	private static final int REPEATS = 5;
+
+	/**
+	 * After the evaluation only the result is held, after destroying the result nothing is held,
+	 * and the result read before it was destroyed has the expected values, so nothing it depends
+	 * on was released underneath it.
+	 */
+	@Test(timeout = 120000)
+	public void evaluationKeepsOnlyItsResult() {
+		TraversalPolicy shape = shape(ROWS, COLUMNS);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		PackedCollection result = constantExpression(shape).evaluate();
+		long resultBytes = allocatedMemoryOf(List.of(result));
+		assertTrue("the result must be allocated", resultBytes > 0);
+
+		long held = settledAllocatedSince(baseline, resultBytes, SETTLE_MILLIS);
+		assertEquals("only the result may remain allocated after the evaluation: " +
+				describeAllocatedMemory(5), resultBytes, held);
+
+		for (int i : new int[] { 0, 1, ROWS * COLUMNS / 2 + 7, ROWS * COLUMNS - 1 }) {
+			assertEquals(Math.cos(i) * 0.01, result.toDouble(i), 1e-5);
+		}
+
+		result.destroy();
+		assertEquals("nothing may remain allocated after the result is destroyed: " +
+				describeAllocatedMemory(5), 0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
+	}
+
+	/**
+	 * Repeating the evaluation and destroying each result does not grow the memory allocated,
+	 * which is what the leak of one constant per evaluation looked like.
+	 */
+	@Test(timeout = 120000)
+	public void repeatedEvaluationsDoNotAccumulate() {
+		TraversalPolicy shape = shape(ROWS, COLUMNS);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		for (int r = 0; r < REPEATS; r++) {
+			PackedCollection result = constantExpression(shape).evaluate();
+			assertEquals(0.01, result.toDouble(0), 1e-5);
+			result.destroy();
+		}
+
+		assertEquals("repeated evaluations must not accumulate memory: " + describeAllocatedMemory(5),
+				0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
+	}
+
+	/**
+	 * The released constant belongs to the operation, which is shared by every evaluation of the
+	 * same producer: after the release, both another top-level evaluation and an evaluable held
+	 * by a caller evaluate it again and produce correct values, and every earlier result is
+	 * still intact.
+	 */
+	@Test(timeout = 120000)
+	public void sharedOperationRemainsUsableAfterRelease() {
+		CollectionProducer producer = constantExpression(shape(ROWS, COLUMNS));
+		int last = ROWS * COLUMNS - 1;
+
+		PackedCollection first = producer.evaluate();
+		Evaluable<? extends PackedCollection> held = Process.optimized(producer).get();
+		PackedCollection second = held.evaluate();
+		PackedCollection third = producer.evaluate();
+		PackedCollection fourth = held.evaluate();
+
+		for (PackedCollection result : List.of(first, second, third, fourth)) {
+			assertEquals(Math.cos(last) * 0.01, result.toDouble(last), 1e-5);
+		}
+
+		List.of(first, second, third, fourth).forEach(PackedCollection::destroy);
+	}
+
+	/**
+	 * An expression whose input-free sub-computation compiles to a constant kernel argument.
+	 *
+	 * @param shape the shape of the value
+	 * @return the expression
+	 */
+	private CollectionProducer constantExpression(TraversalPolicy shape) {
+		return cos(integers(0, shape.getTotalSize())).multiply(0.01).reshape(shape);
+	}
+}

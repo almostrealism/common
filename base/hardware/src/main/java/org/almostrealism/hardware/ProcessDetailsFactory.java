@@ -325,6 +325,19 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	private DestinationSlot[] destinationSlots;
 
 	/**
+	 * The values of constant arguments this factory evaluated for the {@link #enableConstantCache
+	 * constant cache}. Each was allocated by an evaluation this factory requested without a
+	 * destination, so this factory owns it. A value stays alive only while the
+	 * {@link #prepared} snapshot can carry it over: {@link #reset()}, {@link #setEvaluator},
+	 * {@link #releaseConstants()} and {@link #destroy()} each supersede it and destroy every value
+	 * in this list.</p>
+	 *
+	 * <p>Destroying a value that an invocation of this operation on another thread is still
+	 * reading is not prevented: the factory does not count invocations in flight.</p>
+	 */
+	private final List<MemoryData> constants = new ArrayList<>();
+
+	/**
 	 * Constructs a factory for producing {@link AcceleratedProcessDetails} instances, treating
 	 * the calling thread of every request as though it might always be one of {@code executor}'s
 	 * own (see {@link #ProcessDetailsFactory(boolean, int, List, int, int, Supplier, Executor,
@@ -404,12 +417,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 	/**
 	 * Sets the evaluator that resolves argument {@link Evaluable}s. A snapshot prepared with
-	 * another evaluator is discarded, since {@link #prepare} carries a snapshot's evaluables over.
+	 * another evaluator is discarded, since {@link #prepare} carries a snapshot's evaluables over,
+	 * and the constant values it held are destroyed.
 	 *
 	 * @param evaluator the evaluator
 	 */
 	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
-		if (this.evaluator != evaluator) prepared = null;
+		if (this.evaluator != evaluator) replacePrepared(null);
 		this.evaluator = evaluator;
 	}
 
@@ -495,6 +509,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				kernelArgs[i] = carried ? existing.getConstant(i) : null;
 				if (kernelArgs[i] == null) {
 					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
+					synchronized (constants) {
+						constants.add(kernelArgs[i]);
+					}
 				}
 			}
 		}
@@ -688,12 +705,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Clears the prepared argument snapshot so the next {@link #init} call fully re-evaluates all arguments.
+	 * Clears the prepared argument snapshot so the next {@link #init} call fully re-evaluates all
+	 * arguments, and destroys the constant values it held, which nothing can carry over any more.
 	 *
 	 * <p>Call this when argument producers may have changed since the last {@link #init} call.</p>
 	 */
 	public void reset() {
-		this.prepared = null;
+		replacePrepared(null);
 	}
 
 	/**
@@ -1090,6 +1108,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * immutable, a construction that overlaps with the preparation of different
 	 * arguments — from another thread, or from an argument evaluation that
 	 * reenters the same operation — always observes consistent state.</p>
+	 *
+	 * <p>The one exception is the snapshot {@link #withoutConstants()} returns, which holds
+	 * only evaluables and never {@link #matches matches} an invocation, so no invocation uses
+	 * it; a preparation only carries its evaluables over.</p>
 	 */
 	protected static class PreparedArguments {
 		/** The output {@link MemoryBank} this snapshot was prepared for. */
@@ -1102,6 +1124,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		private final MemoryData kernelArgs[];
 		/** {@link Evaluable} instances for kernel arguments that could not be statically resolved. */
 		private final Evaluable kernelArgEvaluables[];
+		/**
+		 * Whether an invocation can use this snapshot as it is. A snapshot whose constant values
+		 * were released only carries its evaluables over to the next preparation.
+		 */
+		private final boolean complete;
 
 		/**
 		 * Captures a fully resolved argument snapshot.
@@ -1114,11 +1141,41 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 */
 		private PreparedArguments(MemoryBank output, Object args[], long kernelSize,
 								  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[]) {
+			this(output, args, kernelSize, kernelArgs, kernelArgEvaluables, true);
+		}
+
+		/**
+		 * Captures an argument snapshot.
+		 *
+		 * @param output Output {@link MemoryBank} the snapshot was prepared for; may be null
+		 * @param args Positional arguments the snapshot was prepared for
+		 * @param kernelSize Resolved kernel size for the invocation
+		 * @param kernelArgs Pre-resolved {@link MemoryData} for each argument slot
+		 * @param kernelArgEvaluables {@link Evaluable} for each argument slot not covered by kernelArgs
+		 * @param complete whether every slot is resolved, so that an invocation may use it
+		 */
+		private PreparedArguments(MemoryBank output, Object args[], long kernelSize,
+								  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[],
+								  boolean complete) {
 			this.output = output;
 			this.args = args;
 			this.kernelSize = kernelSize;
 			this.kernelArgs = kernelArgs;
 			this.kernelArgEvaluables = kernelArgEvaluables;
+			this.complete = complete;
+		}
+
+		/**
+		 * Returns a snapshot that keeps the {@link #getEvaluable(int) evaluable} of every slot
+		 * and no value: the start of the next preparation once the constant values of this one
+		 * are released. It never {@link #matches matches} an invocation, so the next preparation
+		 * binds every value again, carrying the evaluables over and evaluating each constant anew.
+		 *
+		 * @return the snapshot without values
+		 */
+		protected PreparedArguments withoutConstants() {
+			return new PreparedArguments(output, args, kernelSize,
+					new MemoryData[kernelArgs.length], kernelArgEvaluables, false);
 		}
 
 		/**
@@ -1130,7 +1187,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 * @return True if this snapshot can be reused for the invocation
 		 */
 		protected boolean matches(MemoryBank output, Object args[]) {
-			return output == this.output &&
+			return complete && output == this.output &&
 					Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1);
 		}
 
@@ -1161,6 +1218,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		protected MemoryData getConstant(int index) {
 			// Known limitation: a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over rather than re-evaluated
 			return kernelArgEvaluables[index] == null ? null : kernelArgs[index];
+		}
+
+		/**
+		 * Asks the evaluable of every slot this snapshot resolved by evaluating a constant
+		 * (see {@link #getConstant(int)}) to {@link Evaluable#releaseCachedValues() release}
+		 * what it cached while producing that value.
+		 */
+		protected void releaseConstantEvaluables() {
+			for (int i = 0; i < kernelArgEvaluables.length; i++) {
+				if (getConstant(i) != null) kernelArgEvaluables[i].releaseCachedValues();
+			}
 		}
 	}
 
@@ -1289,9 +1357,53 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Destroys the destination buffers held by this factory's reuse slots. Called when
-	 * the owning operation is destroyed; a buffer still leased to an in-flight
-	 * invocation is left for garbage collection rather than destroyed underneath it.
+	 * Releases the values of constant arguments this factory evaluated and cached, so that the
+	 * next invocation evaluates them again. The prepared snapshot is replaced by one that keeps
+	 * the {@link Evaluable} of every argument, so nothing is resolved or compiled again; only
+	 * the constant values are. The evaluables of those constant arguments are asked to
+	 * {@link Evaluable#releaseCachedValues() release} what they cached in turn, since they were
+	 * evaluated only to produce the values released here. The output and the other arguments of
+	 * an invocation are not owned by this factory and are left alone.
+	 *
+	 * <p>Called after a single evaluation of the owning operation (see
+	 * {@link io.almostrealism.relation.Producer#evaluate(Object...)}), so it must not run while
+	 * another invocation of the operation is in progress.</p>
+	 */
+	public void releaseConstants() {
+		PreparedArguments current = prepared;
+		replacePrepared(current == null ? null : current.withoutConstants());
+		if (current != null) current.releaseConstantEvaluables();
+	}
+
+	/**
+	 * Replaces the prepared snapshot and destroys the constant argument values this factory
+	 * evaluated, which no snapshot prepared from {@code replacement} carries over: every
+	 * constant is owned by the snapshots that refer to it, and they are all superseded here.
+	 *
+	 * @param replacement the snapshot later preparations start from, or {@code null} to
+	 *                    resolve every argument again
+	 */
+	private void replacePrepared(PreparedArguments replacement) {
+		prepared = replacement;
+		destroyConstants();
+	}
+
+	/** Destroys the constant argument values this factory evaluated and forgets them. */
+	private void destroyConstants() {
+		List<MemoryData> evaluated;
+		synchronized (constants) {
+			evaluated = new ArrayList<>(constants);
+			constants.clear();
+		}
+
+		evaluated.forEach(MemoryData::destroy);
+	}
+
+	/**
+	 * Destroys the destination buffers held by this factory's reuse slots and the constant
+	 * argument values it evaluated. Called when the owning operation is destroyed; a buffer
+	 * still leased to an in-flight invocation is left for garbage collection rather than
+	 * destroyed underneath it.
 	 */
 	public void destroy() {
 		DestinationSlot[] slots;
@@ -1306,6 +1418,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				slot.destroy();
 			}
 		}
+
+		destroyConstants();
 	}
 
 	/**

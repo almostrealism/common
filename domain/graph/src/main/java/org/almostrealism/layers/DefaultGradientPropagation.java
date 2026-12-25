@@ -18,6 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationWithInfo;
 import io.almostrealism.relation.Evaluable;
@@ -59,6 +60,15 @@ import java.util.stream.Stream;
  * forms its full Jacobian. Computations without a reduced delta contract their full
  * Jacobian instead.</p>
  *
+ * <h2>Ownership</h2>
+ * <p>Each {@link #propagate} allocates the buffers its operations write gradients into: the
+ * gradient with respect to the input, any weight gradient that must be stored before the weights
+ * are updated, and the buffers of the diagnostic mode. Nothing else refers to them, so this
+ * propagation owns them and {@link #destroy()} releases all of them. It is destroyed with the
+ * {@link BackPropagationCell} that owns it, once the backward passes that run the operations are
+ * no longer used (when the model the layer belongs to is destroyed). The weights, the upstream
+ * gradient and the layer input belong to others and are never released here.</p>
+ *
  * <p>Diagnostic flags ({@link #enableDiagnosticGrad}, {@link #enableDiagnosticWeight})
  * can be enabled to wrap operations in {@code OperationWithInfo} for profiling.</p>
  *
@@ -97,6 +107,13 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 	/** The human-readable name used for logging and operation metadata. */
 	private String name;
+
+	/**
+	 * The gradient buffers allocated by {@link #propagate}, released by {@link #destroy()};
+	 * {@code null} once this propagation has been destroyed.
+	 */
+	@Owned
+	private List<PackedCollection> buffers = new ArrayList<>();
 
 	/**
 	 * Creates a new gradient propagation strategy.
@@ -193,8 +210,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		TraversalPolicy shape = shape(input);
 
 		Supplier<CollectionProducer> function = () -> (CollectionProducer) operator.getResultant(input);
-		PackedCollection gradIn = new PackedCollection(shape(gradient));
-		PackedCollection gradOut = next == null ? null : new PackedCollection(shape);
+		PackedCollection gradOut = next == null ? null : allocate(shape);
 
 		int inSize = shape.getTotalSize();
 		int outSize = shape(gradient).getTotalSize();
@@ -206,7 +222,8 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 					function.get().delta(input, ReduceAxis.OUT, gradient).reshape(inSize).each();
 
 			if (enableDiagnosticGrad) {
-				PackedCollection deltaOut = new PackedCollection(shape(outSize, inSize)).traverse(1);
+				PackedCollection gradIn = allocate(shape(gradient));
+				PackedCollection deltaOut = allocate(shape(outSize, inSize)).traverse(1);
 				Producer<PackedCollection> delta = function.get().delta(input).reshape(outSize, inSize).traverse(1);
 
 				op.add(OperationWithInfo.of(new OperationMetadata(getName() + " delta", getName() + " (\u03B4Out/\u03B4In)"), () -> {
@@ -238,7 +255,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			Producer<PackedCollection> deltaOutDeltaWeight = weightGradient(gradient, input, i);
 
 			if (readsEarlierWeight(deltaOutDeltaWeight, i)) {
-				PackedCollection weightGradient = new PackedCollection(shape(weightSize));
+				PackedCollection weightGradient = allocate(shape(weightSize));
 				op.add(a(getName() + " (\u03b4Out/\u03b4Weights " + i + ")",
 						traverseEach(p(weightGradient)), deltaOutDeltaWeight));
 				deltaOutDeltaWeight = traverseEach(p(weightGradient));
@@ -265,6 +282,24 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 		if (next != null) op.add(next.push(p(gradOut)));
 		return op;
+	}
+
+	/**
+	 * Allocates a buffer for the operations of a backward pass and records it as owned by this
+	 * propagation, which releases it in {@link #destroy()}.
+	 *
+	 * @param shape the shape of the buffer
+	 * @return the new buffer
+	 * @throws IllegalStateException if this propagation has already been destroyed
+	 */
+	private synchronized PackedCollection allocate(TraversalPolicy shape) {
+		if (buffers == null) {
+			throw new IllegalStateException(getName() + " has been destroyed");
+		}
+
+		PackedCollection buffer = new PackedCollection(shape);
+		buffers.add(buffer);
+		return buffer;
 	}
 
 	/**

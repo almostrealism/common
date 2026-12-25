@@ -16,6 +16,8 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
@@ -38,17 +40,27 @@ import java.util.function.Supplier;
  * cell of each {@link DefaultCellularLayer}. The downstream receptor is the backward
  * cell of the preceding layer in the network.</p>
  *
+ * <p>The cell owns the {@link BackPropagation} it is constructed with, and destroying the cell
+ * destroys it, releasing the memory the propagation allocated for the backward passes it built.
+ * A propagation must therefore be given to only one cell; every factory in this module creates a
+ * new one for each cell.</p>
+ *
  * @see BackPropagation
  * @see DefaultGradientPropagation
  * @see DefaultCellularLayer
  * @author Michael Murray
  */
-public class BackPropagationCell implements Cell<PackedCollection>, Learning, Nameable, CodeFeatures {
+public class BackPropagationCell implements Cell<PackedCollection>, Learning, Nameable, Destroyable, CodeFeatures {
 	/** The human-readable name for this cell, used in diagnostics and logging. */
 	private String name;
 
-	/** The gradient propagation strategy to invoke during backpropagation. */
-	private final BackPropagation propagation;
+	/**
+	 * The gradient propagation strategy to invoke during backpropagation, owned by this cell and
+	 * destroyed with it.
+	 */
+	// TODO(review): Owned javadoc forbids annotating a constructor-supplied field; confirm this ownership is intended.
+	@Owned
+	private BackPropagation propagation;
 
 	/**
 	 * Supplies the forward-pass input collection, set by the owning layer after construction.

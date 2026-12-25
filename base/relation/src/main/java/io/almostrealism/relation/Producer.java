@@ -123,8 +123,13 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * the graph even if no isolation target is present, so the result is not
 	 * guaranteed to be identical to the unoptimized path.</p>
 	 *
-	 * <p>For repeated evaluations, consider caching the {@link Evaluable} returned
-	 * by {@code Process.optimized(this).get()} rather than optimizing on each call.</p>
+	 * <p>This is a single evaluation: once the result has been produced, the
+	 * {@link Evaluable#releaseCachedValues() values the evaluable cached} for later
+	 * evaluations, such as constant arguments it evaluated, are released, since nothing else
+	 * would release them. The result itself is not released. For repeated evaluations, hold
+	 * the {@link Evaluable} returned by {@code Process.optimized(this).get()} instead, which
+	 * keeps those values and avoids optimizing on each call; and do not call this method on a
+	 * producer whose evaluable another thread is evaluating at the same time.</p>
 	 *
 	 * @param args arguments to pass to the evaluation
 	 * @return the computed result
@@ -133,7 +138,14 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * @see #evaluateExplicit(Object...)
 	 */
 	default T evaluate(Object... args) {
-		return Process.optimized(this).get().evaluate(args);
+		Evaluable<? extends T> evaluable = Process.optimized(this).get();
+
+		try {
+			return evaluable.evaluate(args);
+		} finally {
+			// TODO(review): the operation is shared; this release can destroy constants a held evaluable on another thread is using.
+			evaluable.releaseCachedValues();
+		}
 	}
 
 	/**

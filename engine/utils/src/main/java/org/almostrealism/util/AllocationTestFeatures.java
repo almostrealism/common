@@ -17,10 +17,12 @@
 package org.almostrealism.util;
 
 import io.almostrealism.code.DataContext;
+import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.junit.Assert;
 
 import java.util.ArrayList;
@@ -29,6 +31,8 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 /**
@@ -51,10 +55,57 @@ public interface AllocationTestFeatures {
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long allocatedMemory() {
-		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
+		assertAccountingMemoryProviders();
+		return accountedBytes(HardwareMemoryProvider::getAllocatedMemory);
+	}
+
+	/**
+	 * The high-water mark of {@link #allocatedMemory()} since the last
+	 * {@link #resetPeakAllocatedMemory()}: the sum of the
+	 * {@link HardwareMemoryProvider#getPeakAllocatedMemory() marks} of every accounting memory
+	 * provider. Each provider raises its mark on every allocation, so unlike a sample of
+	 * {@link #allocatedMemory()} this cannot miss a buffer that was allocated and released
+	 * between two readings. With several providers the marks need not have been reached at the
+	 * same moment, so the sum is an upper bound on the most they held together.
+	 *
+	 * @return the peak allocated bytes
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	default long peakAllocatedMemory() {
+		assertAccountingMemoryProviders();
+		return accountedBytes(HardwareMemoryProvider::getPeakAllocatedMemory);
+	}
+
+	/**
+	 * The sum of {@code reading} over every accounting memory provider, such as
+	 * {@link HardwareMemoryProvider#getAllocatedMemory()}. Unlike {@link #allocatedMemory()} and
+	 * {@link #peakAllocatedMemory()}, this reads 0 rather than failing on a backend that does not
+	 * account for its allocations, for a measurement that runs on any backend.
+	 *
+	 * @param reading the bytes to read from each provider
+	 * @return the sum of the readings
+	 */
+	default long accountedBytes(ToLongFunction<HardwareMemoryProvider<?>> reading) {
+		return accountingMemoryProviders().stream().mapToLong(reading).sum();
+	}
+
+	/**
+	 * Fails unless some configured memory provider accounts for its allocations, so that a
+	 * reading of 0 bytes cannot pass for a measurement.
+	 *
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	private void assertAccountingMemoryProviders() {
 		Assert.assertFalse("No memory provider of the configured backends accounts for its allocations",
-				providers.isEmpty());
-		return providers.stream().mapToLong(HardwareMemoryProvider::getAllocatedMemory).sum();
+				accountingMemoryProviders().isEmpty());
+	}
+
+	/**
+	 * Restarts the high-water mark of every accounting memory provider from what it holds now,
+	 * so that {@link #peakAllocatedMemory()} measures only the operation that follows.
+	 */
+	default void resetPeakAllocatedMemory() {
+		accountingMemoryProviders().forEach(HardwareMemoryProvider::resetPeakAllocatedMemory);
 	}
 
 	/**
@@ -95,8 +146,60 @@ public interface AllocationTestFeatures {
 	 * @return the last reading
 	 */
 	default long settledAllocatedMemory(long limit, long timeoutMillis) {
+		return settled(this::allocatedMemory, limit, timeoutMillis);
+	}
+
+	/**
+	 * The blocks every accounting memory provider currently holds, identified by reference: a
+	 * baseline for {@link #allocatedSince(Set)}. Unlike a reading of {@link #allocatedMemory()},
+	 * it is not disturbed by memory that earlier work releases while the measured work runs.
+	 *
+	 * @return the blocks allocated now
+	 */
+	default Set<NativeRef<?>> allocatedBlocks() {
+		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
+		accountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
+		return blocks;
+	}
+
+	/**
+	 * The bytes held by the blocks allocated since {@code baseline} was taken and not yet
+	 * released: the memory the work done since then still holds.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @return the bytes held by the blocks that are not in {@code baseline}
+	 */
+	default long allocatedSince(Set<NativeRef<?>> baseline) {
+		return allocatedBlocks().stream()
+				.filter(block -> !baseline.contains(block))
+				.mapToLong(NativeRef::getSize)
+				.sum();
+	}
+
+	/**
+	 * Reads {@link #allocatedSince(Set)} until it is at most {@code limit} or
+	 * {@code timeoutMillis} have passed, for the reason {@link #settledAllocatedMemory} waits.
+	 *
+	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param limit         the reading that ends the wait early
+	 * @param timeoutMillis the longest time to keep reading, in milliseconds
+	 * @return the last reading
+	 */
+	default long settledAllocatedSince(Set<NativeRef<?>> baseline, long limit, long timeoutMillis) {
+		return settled(() -> allocatedSince(baseline), limit, timeoutMillis);
+	}
+
+	/**
+	 * Takes {@code reading} until it is at most {@code limit} or {@code timeoutMillis} have passed.
+	 *
+	 * @param reading       the reading to take
+	 * @param limit         the reading that ends the wait early
+	 * @param timeoutMillis the longest time to keep reading, in milliseconds
+	 * @return the last reading
+	 */
+	private static long settled(LongSupplier reading, long limit, long timeoutMillis) {
 		long deadline = System.currentTimeMillis() + timeoutMillis;
-		long allocated = allocatedMemory();
+		long allocated = reading.getAsLong();
 
 		while (allocated > limit && System.currentTimeMillis() < deadline) {
 			try {
@@ -106,7 +209,7 @@ public interface AllocationTestFeatures {
 				break;
 			}
 
-			allocated = allocatedMemory();
+			allocated = reading.getAsLong();
 		}
 
 		return allocated;
@@ -132,15 +235,29 @@ public interface AllocationTestFeatures {
 	 * @return the providers
 	 */
 	default List<HardwareMemoryProvider<?>> accountingMemoryProviders() {
-		Set<MemoryProvider<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
 		List<HardwareMemoryProvider<?>> providers = new ArrayList<>();
 
-		for (DataContext<MemoryData> context : Hardware.getLocalHardware().getAllDataContexts()) {
-			for (MemoryProvider<?> provider : context.getMemoryProviders()) {
-				if (provider instanceof HardwareMemoryProvider && seen.add(provider)) {
-					providers.add((HardwareMemoryProvider<?>) provider);
-				}
+		for (MemoryProvider<?> provider : memoryProviders()) {
+			if (provider instanceof HardwareMemoryProvider) {
+				providers.add((HardwareMemoryProvider<?>) provider);
 			}
+		}
+
+		return providers;
+	}
+
+	/**
+	 * The distinct memory providers of every configured {@link DataContext}, whether or not
+	 * they account for their allocations; a provider shared by several contexts is listed once.
+	 *
+	 * @return the providers
+	 */
+	default List<MemoryProvider<? extends Memory>> memoryProviders() {
+		Set<MemoryProvider<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+		List<MemoryProvider<? extends Memory>> providers = new ArrayList<>();
+
+		for (DataContext<MemoryData> context : Hardware.getLocalHardware().getAllDataContexts()) {
+			context.getMemoryProviders().stream().filter(seen::add).forEach(providers::add);
 		}
 
 		return providers;

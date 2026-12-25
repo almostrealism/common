@@ -136,7 +136,6 @@ public class WideProjectionGradientTest extends TestSuiteBase
 			compiled = model.compile(true, true);
 			compiled.forward(input);
 			inputGradient = compiled.backward(gradient);
-			sampler.sampleTracked();
 			peakGrowth = sampler.getPeakTracked() - before;
 		}
 

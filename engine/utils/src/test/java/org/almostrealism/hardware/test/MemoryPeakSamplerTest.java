@@ -48,7 +48,6 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 			buffer.fill(1.0);
 			long bufferBytes = allocatedMemory() - before;
 			assertTrue("the buffer must be tracked", bufferBytes > 0);
-			sampler.sampleTracked();
 			buffer.destroy();
 
 			long after = settledAllocatedMemory(before, SETTLE_MILLIS);

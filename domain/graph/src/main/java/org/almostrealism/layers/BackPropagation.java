@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
@@ -33,11 +34,16 @@ import java.util.function.Supplier;
  * automatic differentiation to compute gradients. Custom implementations can be
  * provided for layers that require specialized gradient computation.</p>
  *
+ * <p>A propagation owns the memory it allocates for the operations it returns (buffers for
+ * gradients, for example) and releases it when it is {@link #destroy() destroyed}, which its
+ * {@link BackPropagationCell} does when the cell is destroyed. It is destroyed only after the
+ * operations it returned are no longer run.</p>
+ *
  * @see DefaultGradientPropagation
  * @see BackPropagationCell
  * @author Michael Murray
  */
-public interface BackPropagation {
+public interface BackPropagation extends Destroyable {
 	/**
 	 * Computes and propagates gradients for a layer backward pass.
 	 *

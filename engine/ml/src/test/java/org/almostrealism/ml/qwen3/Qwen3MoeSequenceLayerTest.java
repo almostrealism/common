@@ -278,7 +278,6 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 			compiled = model.compile(true, true);
 			output = compiled.forward(input).toArray(0, LONG_ROWS * DIM);
 			compiled.backward(gradient);
-			sampler.sampleTracked();
 			peakGrowth = sampler.getPeakTracked() - before;
 		}
 

@@ -258,6 +258,18 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 	public abstract SuppliedValue<T> createValue(Supplier<T> supply);
 
 	/**
+	 * Applies {@code action} to every value this holds that has already been created, for any
+	 * context, without creating one where none exists yet.
+	 *
+	 * @param action the action to apply to each created value
+	 */
+	public synchronized void forEachAvailable(Consumer<T> action) {
+		for (ContextValue<T> value : val) {
+			if (value.isAvailable()) action.accept(value.getValue());
+		}
+	}
+
+	/**
 	 * Called when a context starts. Pushes a new value for it.
 	 *
 	 * @param ctx The context that started
