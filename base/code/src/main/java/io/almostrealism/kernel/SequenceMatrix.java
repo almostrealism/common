@@ -120,6 +120,7 @@ public class SequenceMatrix<T> extends ExpressionMatrix<T> {
 	 */
 	@Override
 	public int getValueCount() {
+		// TODO(review): change unrelated to time-stretch, committed under a log-only message; move to its own branch
 		if (seq.getType() != Double.class) {
 			long max = seq.max();
 			if (max < Integer.MAX_VALUE) return Math.toIntExact(max + 1);
