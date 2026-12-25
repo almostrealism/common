@@ -427,6 +427,7 @@ class EvaluationPass implements AutoCloseable {
 							  Semaphore dependsOn) {
 			AcceleratedProcessDetails details = kernel.apply(prepared, dependsOn);
 			details.awaitReady();
+			kernel.monitorOutput(details);
 
 			this.value = destination != null ? destination :
 					kernel.postProcessOutput(details.getOutputArgument(), details.getOutputOffset());
