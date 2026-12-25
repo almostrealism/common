@@ -17,9 +17,11 @@
 package org.almostrealism.layers.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.CellularLayer;
+// TODO(review): the Learning and ParameterUpdate imports are unused; remove them
 import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.CompiledModel;
@@ -28,11 +30,15 @@ import org.almostrealism.util.CompilationMeasurement;
 import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Tests {@link org.almostrealism.layers.ConvolutionLayerFeatures#convTransposeOperator} over three
@@ -62,8 +68,11 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 		void accept(int out, int in, int filter);
 	}
 
-	/** One transposed convolution over three volume axes, with random input, filters and biases. */
-	private class Case {
+	/**
+	 * One transposed convolution over three volume axes, with random input, filters and biases, which
+	 * it owns.
+	 */
+	private class Case implements Destroyable {
 		/** The input shape, {@code (batch, inChannels, depth, height, width)}. */
 		private final TraversalPolicy inputShape;
 		/** The output shape. */
@@ -214,8 +223,15 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 				assertClose(label + " input", inputGradient, compiled.backward(upstream).toArray());
 				assertClose(label + " filters", updated, filters.toArray());
 			} finally {
-				compiled.destroy();
+				Destroyable.destroy(List.of(compiled, upstream));
 			}
+		}
+
+		/** Releases the input, the filters and the biases. */
+		@Override
+		public void destroy() {
+			Destroyable.destroy(List.of(input, filters, biases));
+			Destroyable.super.destroy();
 		}
 	}
 
@@ -242,70 +258,151 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 	/** A kernel that is a multiple of the stride on two axes only, cropped on both sides, with a batch. */
 	@Test(timeout = 120000)
 	public void croppedOutput() {
-		new Case(shape(2, 3, 2, 3, 3), shape(3, 2, 3, 4, 4),
-				new int[] { 2, 2, 2 }, new int[] { 1, 1, 1 }, new int[] { 1, 1, 1 }).assertOutput("cropped");
+		try (Case cropped = new Case(shape(2, 3, 2, 3, 3), shape(3, 2, 3, 4, 4),
+				new int[] { 2, 2, 2 }, new int[] { 1, 1, 1 }, new int[] { 1, 1, 1 })) {
+			cropped.assertOutput("cropped");
+		}
 	}
 
 	/** A kernel shorter than the stride leaves positions that hold only the bias. */
 	@Test(timeout = 120000)
 	public void kernelShorterThanStride() {
-		new Case(shape(1, 2, 2, 3, 2), shape(2, 2, 1, 2, 2),
-				new int[] { 3, 2, 3 }, new int[3], new int[3]).assertOutput("gaps");
+		try (Case gaps = new Case(shape(1, 2, 2, 3, 2), shape(2, 2, 1, 2, 2),
+				new int[] { 3, 2, 3 }, new int[3], new int[3])) {
+			gaps.assertOutput("gaps");
+		}
 	}
 
 	/** A negative crop extends an axis past the full result, whose added positions hold only the bias. */
 	@Test(timeout = 120000)
 	public void extendedOutput() {
-		new Case(shape(1, 2, 2, 2, 3), shape(2, 3, 3, 3, 3),
-				new int[] { 2, 2, 1 }, new int[] { 0, 2, 1 }, new int[] { -5, 1, 0 }).assertOutput("extended");
+		try (Case extended = new Case(shape(1, 2, 2, 2, 3), shape(2, 3, 3, 3, 3),
+				new int[] { 2, 2, 1 }, new int[] { 0, 2, 1 }, new int[] { -5, 1, 0 })) {
+			extended.assertOutput("extended");
+		}
 	}
 
 	/** The gradients of a strided, cropped case, whose depth kernel is not a multiple of the stride. */
 	@Test(timeout = 240000)
 	public void croppedGradients() {
-		new Case(shape(1, 2, 2, 2, 3), shape(2, 2, 3, 4, 2),
-				new int[] { 2, 2, 2 }, new int[] { 0, 1, 0 }, new int[] { 1, 1, 0 }).assertGradients("cropped");
+		try (Case cropped = new Case(shape(1, 2, 2, 2, 3), shape(2, 2, 3, 4, 2),
+				new int[] { 2, 2, 2 }, new int[] { 0, 1, 0 }, new int[] { 1, 1, 0 })) {
+			cropped.assertGradients("cropped");
+		}
 	}
 
 	/**
 	 * Upsampling 64 channels of 4 frames of 16x16 by 2 on every axis with a 3x4x4 kernel, the size of
 	 * a video decoder stage, generates a kernel within {@link #SOURCE_LIMIT}.
 	 */
-	// TODO(review): the compiled models and collections of the realistic tests are never destroyed
 	@Test(timeout = 240000)
 	@TestDepth(2)
 	public void realisticKernelSize() {
-		Case stage = new Case(shape(1, 64, 4, 16, 16), shape(64, 64, 3, 4, 4),
-				new int[] { 2, 2, 2 }, new int[] { 0, 1, 1 }, new int[] { 1, 1, 1 });
-
-		CompilationMeasurement measurement = measureCompilation("convTranspose 64x4x16x16", () -> {
-			Model model = new Model(stage.inputShape);
-			model.add(stage.layer());
-			return model.compile(false).forward(stage.input);
-		});
-
-		log(measurement.summary());
-		assertClose("realistic", stage.expected(), measurement.getOutput().toArray());
-		assertTrue("maxSourceChars=" + measurement.getMaxSourceChars(),
-				measurement.getMaxSourceChars() < SOURCE_LIMIT);
+		try (Case stage = new Case(shape(1, 64, 4, 16, 16), shape(64, 64, 3, 4, 4),
+				new int[] { 2, 2, 2 }, new int[] { 0, 1, 1 }, new int[] { 1, 1, 1 })) {
+			assertKernelSize("convTranspose 64x4x16x16", () -> {
+				Model model = new Model(stage.inputShape);
+				model.add(stage.layer());
+				return model;
+			}, stage.input, output -> assertClose("realistic", stage.expected(), output.toArray()));
+		}
 	}
 
 	/** Records what the one-axis layer costs at the size of an audio decoder stage. */
 	@Test(timeout = 240000)
 	@TestDepth(2)
 	public void realisticSequenceKernelSize() {
-		PackedCollection input = rand(shape(1, 64, 256), new Random(5)).evaluate();
-		PackedCollection filters = rand(shape(64, 32, 16), new Random(6)).evaluate();
+		try (PackedCollection input = rand(shape(1, 64, 256), new Random(5)).evaluate();
+			 PackedCollection filters = rand(shape(64, 32, 16), new Random(6)).evaluate()) {
+			assertKernelSize("convTranspose1d 64x256", () -> {
+				Model model = new Model(shape(1, 64, 256));
+				model.add(convTranspose1d(1, 64, 32, 256, 16, 8, 4, filters, null));
+				return model;
+			}, input, output -> log("sequence hash=" + Arrays.hashCode(output.toArray())));
+		}
+	}
 
-		CompilationMeasurement measurement = measureCompilation("convTranspose1d 64x256", () -> {
-			Model model = new Model(shape(1, 64, 256));
-			model.add(convTranspose1d(1, 64, 32, 256, 16, 8, 4, filters, null));
-			return model.compile(false).forward(input);
-		});
+	/**
+	 * Measures a cold build and inference pass of a model, checks its output, and asserts that its
+	 * largest kernel is within {@link #SOURCE_LIMIT}. The compiled model is destroyed only after its
+	 * output has been checked.
+	 *
+	 * @param label the name of the workload
+	 * @param build builds the model
+	 * @param input the input of the pass
+	 * @param check checks the output of the pass
+	 */
+	private void assertKernelSize(String label, Supplier<Model> build, PackedCollection input,
+								  Consumer<PackedCollection> check) {
+		List<CompiledModel> compiled = new ArrayList<>();
+		try {
+			CompilationMeasurement measurement = measureCompilation(label, () -> {
+				compiled.add(build.get().compile(false));
+				return compiled.get(0).forward(input);
+			});
 
-		log(measurement.summary());
-		log("sequence hash=" + Arrays.hashCode(measurement.getOutput().toArray()));
-		assertTrue("maxSourceChars=" + measurement.getMaxSourceChars(),
-				measurement.getMaxSourceChars() < SOURCE_LIMIT);
+			log(measurement.summary());
+			check.accept(measurement.getOutput());
+			assertTrue("maxSourceChars=" + measurement.getMaxSourceChars(),
+					measurement.getMaxSourceChars() < SOURCE_LIMIT);
+		} finally {
+			Destroyable.destroy(compiled);
+		}
+	}
+
+	/** Each axis has its documented output length, down to a single position. */
+	@Test(timeout = 60000)
+	public void outputShape() {
+		Assert.assertEquals(shape(2, 5, 4, 1),
+				convTransposeOutputShape(shape(2, 3, 2, 1), shape(3, 5, 3, 4),
+						new int[] { 2, 3 }, new int[] { 1, 0 }, new int[] { 0, 3 }));
+	}
+
+	/**
+	 * Per-axis arguments that are missing, of the wrong length or out of range, shapes that do not
+	 * describe a transposed convolution, and crops that leave nothing are refused, each with a
+	 * message naming what is wrong.
+	 */
+	@Test(timeout = 60000)
+	public void invalidShapesAreRefused() {
+		TraversalPolicy input = shape(1, 2, 4);
+		TraversalPolicy filter = shape(2, 3, 3);
+		int[] one = { 1 };
+		int[] zero = { 0 };
+
+		assertRefused("strides", () -> convTransposeOutputShape(input, filter, zero, zero, zero));
+		assertRefused("cropBefore",
+				() -> convTransposeOutputShape(input, filter, one, new int[] { -1 }, zero));
+		assertRefused("cropBefore", () -> convTransposeOutputShape(input, filter, one, null, zero));
+		assertRefused("cropAfter", () -> convTransposeOutputShape(input, filter, one, zero, new int[2]));
+		assertRefused("0 volume axes", () -> convTransposeOutputShape(shape(1, 2), shape(2, 3),
+				new int[0], new int[0], new int[0]));
+		assertRefused("3-D input",
+				() -> convTransposeOutputShape(shape(1, 2, 4, 4), filter, one, zero, zero));
+		assertRefused("input channels",
+				() -> convTransposeOutputShape(input, shape(3, 2, 3), one, zero, zero));
+		assertRefused("leaves no output",
+				() -> convTransposeOutputShape(input, filter, one, new int[] { 3 }, new int[] { 3 }));
+	}
+
+	/** The operator refuses biases that are not one per output channel. */
+	@Test(timeout = 60000)
+	public void mismatchedBiasesAreRefused() {
+		try (PackedCollection filters = new PackedCollection(shape(2, 3, 3));
+			 PackedCollection biases = new PackedCollection(shape(2))) {
+			assertRefused("one bias per output channel", () -> convTransposeOperator(shape(1, 2, 4),
+					filters, biases, new int[] { 1 }, new int[] { 0 }, new int[] { 0 }));
+		}
+	}
+
+	/**
+	 * Asserts that a call is refused with an {@link IllegalArgumentException}.
+	 *
+	 * @param message text the exception's message must contain
+	 * @param call    the call
+	 */
+	private void assertRefused(String message, Runnable call) {
+		IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class, call::run);
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains(message));
 	}
 }

@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.TemporalFeatures;
@@ -26,6 +27,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 import java.util.function.Supplier;
 
@@ -76,10 +79,17 @@ public class BatchedChainCompilationTest extends TestSuiteBase
 		PackedCollection volume = rand(shape(NOTES, TARGET_LENGTH), random).evaluate();
 		PackedCollection offsets = integers(0, NOTES).multiply(100.0).evaluate();
 
-		assertCompiles("aligned", () -> renderer.buildBatchedSssChain(
-				sources, ratios, envelopes, cutoffs, volume).get().evaluate());
-		assertCompiles("placed", () -> renderer.buildBatchedSssChainPlaced(
-				sources, ratios, envelopes, cutoffs, volume, offsets, TARGET_LENGTH).get().evaluate());
+		try {
+			assertCompiles("aligned", () -> renderer.buildBatchedSssChain(
+					sources, ratios, envelopes, cutoffs, volume).get().evaluate());
+			assertCompiles("placed", () -> renderer.buildBatchedSssChainPlaced(
+					sources, ratios, envelopes, cutoffs, volume, offsets, TARGET_LENGTH).get().evaluate());
+		} finally {
+			Destroyable.destroy(Arrays.asList(sources));
+			Destroyable.destroy(Arrays.asList(ratios));
+			Destroyable.destroy(Arrays.asList(envelopes));
+			Destroyable.destroy(List.of(cutoffs, volume, offsets, renderer));
+		}
 	}
 
 	/**
