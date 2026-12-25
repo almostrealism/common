@@ -419,9 +419,9 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * The weights of a per-frame latent projection: the group under {@code key}, holding
 	 * {@code weight} of the given shape and, when the checkpoint stores one, {@code bias}, as
 	 * {@link #weightShapes()} lists them. The projection itself is the {@code channel_projection} layer
-	 * that {@value #AUTOENCODER_ASSET} calls; this method only rejects a weight whose shape differs
-	 * from {@code expected} in any dimension, including a transposed one of the same size, which the
-	 * dense projection would otherwise read with the wrong extents.
+	 * that {@value #AUTOENCODER_ASSET} calls, and its dense layer rejects a weight whose row width is
+	 * not the input's channel count. This method checks the checkpoint as it is loaded, naming the key
+	 * and the shape {@link #weightShapes()} gives it when the tensor stored there has another shape.
 	 *
 	 * @param key      weight key prefix
 	 * @param expected the weight shape, {@code [out, in]}

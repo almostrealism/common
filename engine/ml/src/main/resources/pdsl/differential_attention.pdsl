@@ -70,8 +70,9 @@
  *
  * Every differential attention layer takes the indices of the five sections of the fused projection,
  * since checkpoints lay them out in different orders (see differential_attention). The
- * cross-attention forms, differential_cross_attention_qk_*, attend over an external context with two
- * query sections and a context projected to K1 K2 V.
+ * cross-attention form, differential_cross_attention, attends over an external context with two
+ * query sections and a context projected to K1 K2 V; its two maps are the cross-attention maps of
+ * SequenceAttentionFeatures.crossAttentionMap, the one definition standard cross-attention uses too.
  *
  * Both query sections share the query normalization weights and both key sections share the key
  * normalization weights. LayerNorm and RMSNorm use an epsilon of 1e-6; DynamicTanh computes no
@@ -334,114 +335,43 @@ layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, he
 }
 
 /**
- * One map of a differential cross-attention: the queries of one section of the projected sequence
- * attend over keys and values computed from a context the caller binds.
- * [batch, query_len, 2, dim] -> [batch, heads, query_len, head_dim].
- *
- *   head_rows(query)                  the query section, one row per head    [batch, heads, query_len, head_dim]
- *   layernorm(q norm, 1e-6)           each head_dim row normalized; no rotation (context positions
- *                                     carry no order the queries could be rotated against)
- *   sdpa_scores(keys)                 softmax over the context of Q Kᵀ / sqrt(head_dim)
- *                                                                            [batch, heads, query_len, context_len]
- *   sdpa_context(values)              the weights times the values           [batch, heads, query_len, head_dim]
- *
- * keys and values are [batch, heads, context_len, head_dim] blocks of the same graph (branches of
- * the context input), which the score and context products read as operands so a backward pass
- * reaches their projection. Each block feeds one product, so the two maps of one
- * differential cross-attention take separate value blocks.
- */
-layer cross_attention_map_qk_layernorm(batch: int, query_len: int, heads: int, head_dim: int,
-                                       query: int, q_norm_weight: weight, q_norm_bias: weight,
-                                       keys: block, values: block, key_mask: weight) {
-    head_rows(batch, query_len, heads, head_dim, query)
-    layernorm(q_norm_weight, q_norm_bias, 1e-6)
-    sdpa_scores(keys, key_mask, head_dim)
-    sdpa_context(values)
-}
-
-/**
- * One map of a differential cross-attention with an RMSNorm of every query row:
- * [batch, query_len, 2, dim] -> [batch, heads, query_len, head_dim]. As
- * cross_attention_map_qk_layernorm, with rmsnorm(q norm weight, q norm bias, 1e-6) in place of
- * the LayerNorm.
- */
-layer cross_attention_map_qk_rmsnorm(batch: int, query_len: int, heads: int, head_dim: int,
-                                     query: int, q_norm_weight: weight, q_norm_bias: weight,
-                                     keys: block, values: block, key_mask: weight) {
-    head_rows(batch, query_len, heads, head_dim, query)
-    rmsnorm(q_norm_weight, q_norm_bias, 1e-6)
-    sdpa_scores(keys, key_mask, head_dim)
-    sdpa_context(values)
-}
-
-/**
- * Differential cross-attention with a LayerNorm of every query and key row: the sequence attends
- * over an external context through two maps whose difference, the second weighted by λ per head,
- * forms the output. [batch, query_len, dim] -> same.
+ * Differential cross-attention: the sequence attends over an external context through two maps whose
+ * difference, the second weighted by λ per head, forms the output. [batch, query_len, dim] -> same.
  *
  *   q_projection                   Q1 and Q2 side by side                    [batch, query_len, 2 * dim]
  *   reshape                        one dim-wide section each                 [batch, query_len, 2, dim]
  *   accum_blocks:
- *     cross_attention_map(0, k1, v1)   Q1 over K1 and the values             [batch, heads, query_len, head_dim]
- *     cross_attention_map(1, k2, v2)   Q2 over K2 and the values             [batch, heads, query_len, head_dim]
- *       scale(lambda, 1)               each head's map times its λ
- *       scale(-1)                      negated
+ *     slice(0), reshape, map1        Q1 over K1 and the values               [batch, heads, query_len, head_dim]
+ *     slice(1), reshape, map2        Q2 over K2 and the values               [batch, heads, query_len, head_dim]
+ *       scale(lambda, 1)             each head's map times its λ
+ *       scale(-1)                    negated
  *   merge_heads                    the first map minus λ times the second    [batch, query_len, dim]
  *   out_projection                 the output projection                     [batch, query_len, dim]
  *
- * The context's fused projection (to_kv, sections K1 K2 V in the reference's
- * to_kv(context).chunk(3) order) runs on the caller's side, on a branch of the context input, and
- * arrives here as the key blocks k1 and k2, already normalized, and two value blocks v1 and v2 that
- * both carry the V section, v1 being a branch of v2. The query normalization weights are shared by both query sections, as the
- * key normalization weights are by both key sections.
+ * map1 and map2 are cross-attention maps, [batch, query_len, dim] -> [batch, heads, query_len, head_dim],
+ * that the caller builds with SequenceAttentionFeatures.crossAttentionMap: the same map standard
+ * cross-attention runs once (the query rows split into heads and normalized, then the score and
+ * context halves of /pdsl/sdpa.pdsl over the context's keys and values), so a map is defined once
+ * whichever attention runs it. Each map reads its own key section of the context (K1, K2) and the one
+ * value section V, whose fused projection (to_kv, sections K1 K2 V in the reference's
+ * to_kv(context).chunk(3) order) runs on the caller's side, on a branch of the context input.
  */
-layer differential_cross_attention_qk_layernorm(batch: int, query_len: int, heads: int, head_dim: int,
-                                                q_projection: projection, out_projection: projection,
-                                                q_norm_weight: weight, q_norm_bias: weight,
-                                                k1: block, k2: block, v1: block, v2: block,
-                                                key_mask: weight, lambda: producer([batch, heads])) {
+layer differential_cross_attention(batch: int, query_len: int, heads: int, head_dim: int,
+                                   q_projection: projection, out_projection: projection,
+                                   map1: block, map2: block, lambda: producer([batch, heads])) {
     q_projection
     reshape([batch, query_len, 2, heads * head_dim])
 
     accum_blocks(
         {
-            cross_attention_map_qk_layernorm(batch, query_len, heads, head_dim, 0,
-                                             q_norm_weight, q_norm_bias, k1, v1, key_mask)
+            slice([batch, query_len, 1, heads * head_dim], 0, 0, 0, 0)
+            reshape([batch, query_len, heads * head_dim])
+            map1
         },
         {
-            cross_attention_map_qk_layernorm(batch, query_len, heads, head_dim, 1,
-                                             q_norm_weight, q_norm_bias, k2, v2, key_mask)
-            scale(lambda, 1)
-            scale(-1)
-        }
-    )
-
-    merge_heads(batch, query_len, heads, head_dim)
-    out_projection
-}
-
-/**
- * Differential cross-attention with an RMSNorm of every query and key row (the cross-attention of
- * the Stable Audio 3 Medium diffusion transformer, with a lambda of one):
- * [batch, query_len, dim] -> same. As differential_cross_attention_qk_layernorm, with both maps
- * built by cross_attention_map_qk_rmsnorm.
- */
-layer differential_cross_attention_qk_rmsnorm(batch: int, query_len: int, heads: int, head_dim: int,
-                                              q_projection: projection, out_projection: projection,
-                                              q_norm_weight: weight, q_norm_bias: weight,
-                                              k1: block, k2: block, v1: block, v2: block,
-                                              key_mask: weight, lambda: producer([batch, heads])) {
-    q_projection
-    reshape([batch, query_len, 2, heads * head_dim])
-
-    accum_blocks(
-        {
-            cross_attention_map_qk_rmsnorm(batch, query_len, heads, head_dim, 0,
-                                           q_norm_weight, q_norm_bias, k1, v1, key_mask)
-        },
-        {
-            cross_attention_map_qk_rmsnorm(batch, query_len, heads, head_dim, 1,
-                                           q_norm_weight, q_norm_bias, k2, v2, key_mask)
+            slice([batch, query_len, 1, heads * head_dim], 0, 0, 1, 0)
+            reshape([batch, query_len, heads * head_dim])
+            map2
             scale(lambda, 1)
             scale(-1)
         }

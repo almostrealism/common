@@ -191,6 +191,69 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * Building the forward pass again starts a new backward pass, so a child that did not contribute
+	 * to the previous pass is accepted when its gradient arrives first in the next one, before the
+	 * main path's. Without that boundary it would be mistaken for a gradient arriving after the
+	 * previous pass sent its sum upstream.
+	 */
+	@Test(timeout = 60000)
+	public void forwardPassStartsNewBackwardPass() {
+		TraversalPolicy shape = shape(SIZE);
+		BranchBlock split = new BranchBlock(shape);
+		split.getBackward().setReceptor(in -> new OperationList());
+
+		try (PackedCollection grad = new PackedCollection(shape)) {
+			SequentialBlock first = split.append(new SequentialBlock(shape));
+			SequentialBlock second = split.append(new SequentialBlock(shape));
+			first.getForward().setReceptor(in -> new OperationList());
+			second.getForward().setReceptor(in -> new OperationList());
+
+			split.getForward().push(cp(grad));
+			first.getBackward().push(cp(grad));
+			split.getBackward().push(cp(grad));
+
+			split.getForward().push(cp(grad));
+			Assert.assertNotNull(second.getBackward().push(cp(grad)));
+			Assert.assertNotNull(first.getBackward().push(cp(grad)));
+			split.getBackward().push(cp(grad));
+
+			IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
+					() -> second.getBackward().push(cp(grad)));
+			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("branch 1 of"));
+		} finally {
+			split.destroy();
+		}
+	}
+
+	/**
+	 * A child that contributes both before and after the main path within one backward pass is
+	 * rejected on its second, late gradient: contributing again does not start a new pass, so the
+	 * late gradient cannot silently miss the sum the main path already sent upstream.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedChildAfterMainPathIsRejected() {
+		TraversalPolicy shape = shape(SIZE);
+		BranchBlock split = new BranchBlock(shape);
+		split.getBackward().setReceptor(in -> new OperationList());
+
+		try (PackedCollection grad = new PackedCollection(shape)) {
+			SequentialBlock first = split.append(new SequentialBlock(shape));
+			first.getForward().setReceptor(in -> new OperationList());
+
+			split.getForward().push(cp(grad));
+			first.getBackward().push(cp(grad));
+			split.getBackward().push(cp(grad));
+
+			IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
+					() -> first.getBackward().push(cp(grad)));
+			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("branch 0 of"));
+			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("arrives last"));
+		} finally {
+			split.destroy();
+		}
+	}
+
+	/**
 	 * A {@link BranchBlock} compiled for inference only never builds a backward pass, so it never
 	 * allocates the gradient accumulation buffer that only the backward pass reads. The forward pass
 	 * still runs and the block destroys cleanly even though the buffer was never created.

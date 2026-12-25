@@ -475,30 +475,64 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		// 1. Project main input to queries
 		crossAttention.add(projectionFactory.create(queryShape, toQWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_Q));
-		crossAttention.reshape(batchSize, querySeqLen, heads, dimHead);
-		crossAttention.permute(0, 2, 1, 3); // (batch, heads, querySeqLen, dimHead)
 
-		// 2. Apply Q normalization
-		crossAttention.add(norm(normType, qNormWeight, qNormBias, 1e-6));
-
-		// 3. Project the context on a branch into normalized keys and values, one row per head
+		// 2. Project the context on a branch into normalized keys and values, one row per head
 		List<Block> kv = crossAttentionOperands(batchSize, contextSeqLen, dim, heads, toKvWeight,
 				1, kNormWeight, kNormBias, contextInput, projectionFactory, normType);
 
-		// 4. Attend over the context, with K and V as gradient-carrying graph operands
-		crossAttention.add(scaledDotProductAttention(
-				batchSize, querySeqLen, contextSeqLen,
-				heads, dimHead, kv.get(0), kv.get(1), attentionScores));
+		// 3. Attend over the context, with K and V as gradient-carrying graph operands
+		crossAttention.add(crossAttentionMap(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
+				qNormWeight, qNormBias, normType, kv.get(0), kv.get(1), attentionScores));
 
-		// 5. Rearrange back to (batch, querySeqLen, dim)
+		// 4. Rearrange back to (batch, querySeqLen, dim)
 		crossAttention.permute(0, 2, 1, 3)
 				.reshape(batchSize, querySeqLen, dim);
 
-		// 6. Output projection
+		// 5. Output projection
 		crossAttention.add(projectionFactory.create(queryShape, toOutWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_OUT));
 
 		return crossAttention;
+	}
+
+	/**
+	 * Builds one cross-attention map, {@code softmax(norm(Q) Kᵀ / √d) V}: the projected queries
+	 * {@code [batch, querySeqLen, heads * dimHead]} are laid out one row per head, each row normalized
+	 * with the query normalization (and not rotated, since context positions carry no order the queries
+	 * could be rotated against), and attended over the given keys and values with
+	 * {@link #scaledDotProductAttention(int, int, int, int, int, Block, Block, Receptor)}. The output is
+	 * {@code [batch, heads, querySeqLen, dimHead]}.
+	 *
+	 * <p>This is the single definition of a cross-attention map: {@link #sequenceCrossAttention} runs
+	 * one, and differential cross-attention
+	 * ({@link DifferentialAttentionFeatures#differentialCrossAttention}) runs two and combines them, so
+	 * both build the same computation for a map.</p>
+	 *
+	 * @param batchSize       batch dimension
+	 * @param querySeqLen     query sequence length
+	 * @param contextSeqLen   context sequence length
+	 * @param heads           number of attention heads
+	 * @param dimHead         dimension per head
+	 * @param qNormWeight     query normalization weights
+	 * @param qNormBias       query normalization biases ({@code null} for none)
+	 * @param normType        family of the query normalization
+	 * @param keys            block producing the keys, {@code [batch, heads, contextSeqLen, dimHead]}
+	 * @param values          block producing the values, {@code [batch, heads, contextSeqLen, dimHead]}
+	 * @param attentionScores optional receptor to capture the attention weights; may be {@code null}
+	 * @return the map, {@code [batch, querySeqLen, heads * dimHead]} to
+	 *         {@code [batch, heads, querySeqLen, dimHead]}
+	 */
+	default Block crossAttentionMap(int batchSize, int querySeqLen, int contextSeqLen, int heads, int dimHead,
+									PackedCollection qNormWeight, PackedCollection qNormBias,
+									NormalizationType normType, Block keys, Block values,
+									Receptor<PackedCollection> attentionScores) {
+		SequentialBlock map = new SequentialBlock(shape(batchSize, querySeqLen, heads * dimHead));
+		map.reshape(batchSize, querySeqLen, heads, dimHead);
+		map.permute(0, 2, 1, 3);
+		map.add(norm(normType, qNormWeight, qNormBias, 1e-6));
+		map.add(scaledDotProductAttention(batchSize, querySeqLen, contextSeqLen,
+				heads, dimHead, keys, values, attentionScores));
+		return map;
 	}
 
 	/**

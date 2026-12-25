@@ -957,7 +957,7 @@ one, configured differently. The sizes come from the published reference ports o
 | Transformer (`StableAudio3.smallTransformer` / `mediumTransformer`) | width 1024, 20 blocks, 16 heads | width 1536, 24 blocks, 24 heads of 64 |
 | Attention | standard | `AttentionVariant.PAIRED_DIFFERENTIAL`, self and cross |
 | Autoencoder (`SAMEAutoEncoder.small` / `large`) | SAME-S: width 768, 6 layers, chunked attention with midpoint shift | SAME-L: width 1536, 12 layers, sliding window of one latent frame, sine-gated decoder layers 5 to 11 |
-| Conditioner | `smallConditioner` | the same |
+| Conditioner | `releasedConditioner` | the same |
 
 What the medium model adds is general, not medium-specific:
 
@@ -968,9 +968,9 @@ What the medium model adds is general, not medium-specific:
   difference. Both differential variants build the `differential_attention*` layers of
   `pdsl/differential_attention.pdsl`, which take the indices of the five sections, so the two
   layouts differ only in the indices bound, which each variant carries
-  (`AttentionVariant.getDifferentialSections()`); the cross-attention is `differential_cross_attention*`, whose
-  context projection is laid out by the same `crossAttentionOperands` stage standard
-  cross-attention uses. The older `DIFFERENTIAL` variant (learned weight, standard cross-attention)
+  (`AttentionVariant.getDifferentialSections()`); the cross-attention is `differential_cross_attention`,
+  which combines two maps built by `SequenceAttentionFeatures.crossAttentionMap` over a context laid
+  out by `crossAttentionOperands`, the same map and context stage standard cross-attention uses. The older `DIFFERENTIAL` variant (learned weight, standard cross-attention)
   is unchanged.
 - `ResamplingConfig.sliding(...)` — a resampling block whose attention sees `window · (stride + 1)`
   positions on either side, expressed as a band mask on the logits

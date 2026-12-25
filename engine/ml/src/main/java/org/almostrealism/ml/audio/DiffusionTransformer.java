@@ -173,51 +173,12 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	/** Highest frequency of the deterministic timestep features ({@link TimestepEncoding#EXPO}). */
 	private static final double EXPO_TIMESTEP_MAX_FREQ = 10000.0;
 
-	/** Number of input and output audio channels (e.g., 64 for latent stereo). */
-	private final int ioChannels;
-
-	/** Transformer embedding dimension. */
-	private final int embedDim;
-
-	/** Number of transformer blocks. */
-	private final int depth;
-
-	/** Number of self-attention heads. */
-	private final int numHeads;
-
-	/** Patch size for splitting the audio sequence before embedding. */
-	private final int patchSize;
-
-	/** Dimension of cross-attention conditioning tokens (0 disables cross-attention). */
-	private final int condTokenDim;
-
-	/** Dimension of the global conditioning vector (0 disables global conditioning). */
-	private final int globalCondDim;
-
-	/** How timestep and global conditioning are injected into the transformer stack. */
-	private final ConditioningMode conditioningMode;
-
-	/** Number of learned memory/register tokens prepended to the sequence (0 disables them). */
-	private final int numMemoryTokens;
-
-	/** Channel count of the local additive conditioning input (0 means the path is absent). */
-	private final int localAddCondDim;
-
-	/** How the scalar timestep is turned into Fourier features. */
-	private final TimestepEncoding timestepEncoding;
-
 	/**
-	 * The configuration this model was built from: the family of its normalization layers, the
-	 * attention variant of its blocks and the names of the checkpoint keys it reads.
+	 * The configuration this model was built from, the one source of its dimensions, its conditioning,
+	 * the family of its normalization layers, the attention variant of its blocks and the names and
+	 * shapes of the checkpoint keys it reads ({@link DiffusionTransformerConfig#weightShapes()}).
 	 */
 	private final DiffusionTransformerConfig config;
-
-	/**
-	 * Every parameter this model reads, mapped to its shape: the configuration's
-	 * {@link DiffusionTransformerConfig#weightShapes() weight manifest}, from which
-	 * {@link #createWeight(String)} takes the shape of each weight.
-	 */
-	private final Map<String, int[]> weightShapes;
 
 	/**
 	 * Per-position validity of the latent sequence, shape {@code [batch, audioSeqLen]} with one for
@@ -247,12 +208,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * backend, and released in {@link #destroy()}.
 	 */
 	private final PackedCollection localAddCond;
-
-	/** Length of the latent sequence in positions; it folds into {@link #tokenCount()} tokens. */
-	private final int audioSeqLen;
-
-	/** Number of conditioning tokens in the cross-attention sequence. */
-	private final int condSeqLen;
 
 	/** Pre-trained weights accessed by key. */
 	private final StateDictionary stateDictionary;
@@ -482,23 +437,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 */
 	public DiffusionTransformer(DiffusionTransformerConfig config, StateDictionary stateDictionary,
 								boolean captureAttentionScores) {
-		this.ioChannels = config.getIoChannels();
-		this.embedDim = config.getEmbedDim();
-		this.depth = config.getDepth();
-		this.numHeads = config.getNumHeads();
-		this.patchSize = config.getPatchSize();
-		this.condTokenDim = config.getCondTokenDim();
-		this.globalCondDim = config.getGlobalCondDim();
-		this.conditioningMode = config.getConditioningMode();
-		this.numMemoryTokens = config.getNumMemoryTokens();
-		this.localAddCondDim = config.getLocalAddCondDim();
-		this.timestepEncoding = config.getTimestepEncoding();
+		int audioSeqLen = config.getAudioSeqLen();
 		this.config = config;
-		this.weightShapes = config.weightShapes();
-		this.audioSeqLen = config.getAudioSeqLen();
-		this.condSeqLen = config.getCondSeqLen();
-		this.localAddCond = localAddCondDim > 0 ?
-				new PackedCollection(shape(batchSize, localAddCondDim, audioSeqLen)) : null;
+		this.localAddCond = config.getLocalAddCondDim() > 0 ?
+				new PackedCollection(shape(batchSize, config.getLocalAddCondDim(), audioSeqLen)) : null;
 		if (this.localAddCond != null) {
 			this.localAddCond.clear();
 		}
@@ -528,27 +470,27 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return The assembled transformer model
 	 */
 	protected Model buildModel() {
-		Model model = new Model(shape(batchSize, ioChannels, audioSeqLen));
+		Model model = new Model(shape(batchSize, config.getIoChannels(), config.getAudioSeqLen()));
 
 		Block timestampEmbed = timestampEmbedding();
 		model.addInput(timestampEmbed);
 
 		// Bias-free dense -> SiLU -> dense: the silu_mlp asset with null biases.
 		Block condEmbed = null;
-		if (condTokenDim > 0 && condSeqLen > 0) {
-			condEmbed = siluMlp(shape(batchSize, condSeqLen, condTokenDim),
+		if (config.getCondTokenDim() > 0 && config.getCondSeqLen() > 0) {
+			condEmbed = siluMlp(shape(batchSize, config.getCondSeqLen(), config.getCondTokenDim()),
 					createWeight(COND_EMBED_KEYS.get(0)), null,
 					createWeight(COND_EMBED_KEYS.get(1)), null);
 			model.addInput(condEmbed);
-		} else if (condTokenDim > 0) {
+		} else if (config.getCondTokenDim() > 0) {
 			// Cross-attention conditioning weights exist in the StateDictionary but
 			// are not used when condSeqLen is 0 - mark them as expected-unused
 			unusedWeights.removeAll(COND_EMBED_KEYS);
 		}
 
 		Block globalEmbed = null;
-		if (globalCondDim > 0) {
-			globalEmbed = siluMlp(shape(batchSize, globalCondDim),
+		if (config.getGlobalCondDim() > 0) {
+			globalEmbed = siluMlp(shape(batchSize, config.getGlobalCondDim()),
 					createWeight(GLOBAL_EMBED_KEYS.get(0)), null,
 					createWeight(GLOBAL_EMBED_KEYS.get(1)), null);
 			model.addInput(globalEmbed);
@@ -558,7 +500,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		int seqLen = tokenCount() + prefixLength();
 
 		model.add(inputStage(conditioning, seqLen));
-		addTransformerBlocks(model, condEmbed, conditioning, embedDim, seqLen);
+		addTransformerBlocks(model, condEmbed, conditioning, config.getEmbedDim(), seqLen);
 		model.add(outputStage(seqLen));
 		return model;
 	}
@@ -572,17 +514,17 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return the length of the prefix
 	 */
 	private int prefixLength() {
-		return (conditioningMode == ConditioningMode.PREPEND ? 1 : 0) + numMemoryTokens;
+		return (config.getConditioningMode() == ConditioningMode.PREPEND ? 1 : 0) + config.getNumMemoryTokens();
 	}
 
 	/**
-	 * The number of tokens the latent's {@link #audioSeqLen} positions fold into: one for every patch
-	 * of {@link #patchSize} consecutive positions.
+	 * The number of tokens the latent's {@link #getAudioSeqLen() audioSeqLen} positions fold into: one for every patch
+	 * of {@link #getPatchSize() patchSize} consecutive positions.
 	 *
 	 * @return the number of the latent's own tokens
 	 */
 	private int tokenCount() {
-		return audioSeqLen / patchSize;
+		return config.getAudioSeqLen() / config.getPatchSize();
 	}
 
 	/**
@@ -596,12 +538,12 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return the input stage
 	 */
 	private Block inputStage(Producer<PackedCollection> conditioning, int seqLen) {
-		boolean conditioned = conditioningMode == ConditioningMode.PREPEND;
-		boolean memory = numMemoryTokens > 0;
+		boolean conditioned = config.getConditioningMode() == ConditioningMode.PREPEND;
+		boolean memory = config.getNumMemoryTokens() > 0;
 
 		Map<String, Object> args = stageArguments();
-		args.put("dim", embedDim);
-		args.put("memory", numMemoryTokens);
+		args.put("dim", config.getEmbedDim());
+		args.put("memory", config.getNumMemoryTokens());
 		args.put("preprocess_conv", createWeight(PREPROCESS_CONV_KEY));
 		args.put("project_in", createWeight(PROJECT_IN_KEY));
 		args.put("conditioning", conditioning);
@@ -613,7 +555,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			unusedWeights.remove(MEMORY_TOKENS_KEY);
 		}
 
-		preTransformerState = new PackedCollection(shape(batchSize, seqLen, embedDim));
+		preTransformerState = new PackedCollection(shape(batchSize, seqLen, config.getEmbedDim()));
 		args.put("pre_transformer", preTransformerState);
 
 		String layer;
@@ -623,7 +565,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			layer = memory ? "dit_input_memory" : "dit_input";
 		}
 
-		return stage(layer, shape(batchSize, ioChannels, audioSeqLen), args);
+		return stage(layer, shape(batchSize, config.getIoChannels(), config.getAudioSeqLen()), args);
 	}
 
 	/**
@@ -643,11 +585,11 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		args.put("project_out", createWeight(PROJECT_OUT_KEY));
 		args.put("postprocess_conv", createWeight(POSTPROCESS_CONV_KEY));
 
-		postTransformerState = new PackedCollection(shape(batchSize, seqLen, ioChannels * patchSize));
+		postTransformerState = new PackedCollection(shape(batchSize, seqLen, config.getIoChannels() * config.getPatchSize()));
 		args.put("post_transformer", postTransformerState);
 
 		return stage(prefix > 0 ? "dit_output_prefixed" : "dit_output",
-				shape(batchSize, seqLen, embedDim), args);
+				shape(batchSize, seqLen, config.getEmbedDim()), args);
 	}
 
 	/**
@@ -659,9 +601,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	private Map<String, Object> stageArguments() {
 		Map<String, Object> args = new HashMap<>();
 		args.put("batch", batchSize);
-		args.put("channels", ioChannels);
-		args.put("length", audioSeqLen);
-		args.put("patch_size", patchSize);
+		args.put("channels", config.getIoChannels());
+		args.put("length", config.getAudioSeqLen());
+		args.put("patch_size", config.getPatchSize());
 		return args;
 	}
 
@@ -683,7 +625,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	/**
 	 * Builds the timestep embedding input block that maps a scalar timestep to an embedding vector.
 	 *
-	 * @return A block that takes a scalar diffusion timestep and returns an embedding of size {@link #embedDim}
+	 * @return A block that takes a scalar diffusion timestep and returns an embedding of size {@link #getEmbedDim() embedDim}
 	 */
 	protected Block timestampEmbedding() {
 		PackedCollection timestampEmbeddingInWeight = createWeight(TIMESTEP_EMBED_KEYS.get(0));
@@ -693,7 +635,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		Block features;
 
-		if (timestepEncoding == TimestepEncoding.EXPO) {
+		if (config.getTimestepEncoding() == TimestepEncoding.EXPO) {
 			unusedWeights.remove(TIMESTEP_FEATURES_KEY);
 			features = expoFourierFeatures(batchSize, TIMESTEP_FEATURE_DIM,
 					EXPO_TIMESTEP_MIN_FREQ, EXPO_TIMESTEP_MAX_FREQ);
@@ -702,7 +644,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 					createWeight(TIMESTEP_FEATURES_KEY));
 		}
 
-		return timestepEmbedding(batchSize, embedDim, features,
+		return timestepEmbedding(batchSize, config.getEmbedDim(), features,
 				timestampEmbeddingInWeight, timestampEmbeddingInBias,
 				timestampEmbeddingOutWeight, timestampEmbeddingOutBias);
 	}
@@ -751,12 +693,12 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 										int dim, int seqLen) {
 		PackedCollection invFreq = createWeight(ROTARY_INV_FREQ_KEY);
 
-		boolean hasCrossAttention = condTokenDim > 0 && condEmbed != null;
+		boolean hasCrossAttention = config.getCondTokenDim() > 0 && condEmbed != null;
 
 		// When cross-attention is disabled, mark those weight keys (of either normalization family)
 		// as expected-unused so that validateWeights() does not reject them
 		if (!hasCrossAttention) {
-			for (int i = 0; i < depth; i++) {
+			for (int i = 0; i < config.getDepth(); i++) {
 				unusedWeights.remove(layerKey(i, CROSS_ATTEND_NORM + ".gamma"));
 				unusedWeights.remove(layerKey(i, CROSS_ATTEND_NORM + ".beta"));
 				unusedWeights.remove(layerKey(i, CROSS_ATTN + TO_Q));
@@ -773,12 +715,12 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		// Under PREPEND the conditioning is a token of the sequence (the input stage places it), while
 		// ADALN embeds the conditioning vector and drives per-block scale/shift/gate modulation instead.
-		boolean adaLN = conditioningMode == ConditioningMode.ADALN;
+		boolean adaLN = config.getConditioningMode() == ConditioningMode.ADALN;
 
 		// When adaLN conditioning is disabled, the adaLN weights are irrelevant; mark those keys as
 		// expected-unused so that validateWeights() does not reject checkpoints that include them.
 		if (!adaLN) {
-			for (int i = 0; i < depth; i++) {
+			for (int i = 0; i < config.getDepth(); i++) {
 				unusedWeights.remove(layerKey(i, SCALE_SHIFT_GATE));
 			}
 
@@ -797,19 +739,19 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		}
 
 		int prependedTokens = seqLen - tokenCount();
-		Producer<PackedCollection> localCondInput = localAddCondDim > 0 ?
-				cp(localAddCond).reshape(batchSize, localAddCondDim, audioSeqLen).permute(0, 2, 1) : null;
+		Producer<PackedCollection> localCondInput = config.getLocalAddCondDim() > 0 ?
+				cp(localAddCond).reshape(batchSize, config.getLocalAddCondDim(), config.getAudioSeqLen()).permute(0, 2, 1) : null;
 		Producer<PackedCollection> attentionMask = paddingMask == null ? null :
 				extendedPaddingMask(prependedTokens);
 
 		// Disabled local-add conditioning leaves to_local_embed weights expected-unused.
 		if (localCondInput == null) {
-			for (int i = 0; i < depth; i++) {
+			for (int i = 0; i < config.getDepth(); i++) {
 				unusedWeights.removeAll(layerKeys(i, LOCAL_EMBED_KEYS));
 			}
 		}
 
-		for (int i = 0; i < depth; i++) {
+		for (int i = 0; i < config.getDepth(); i++) {
 			// Create and track all weights for this transformer block
 			String selfAttention = layerKey(i, SELF_ATTN);
 			PackedCollection preNormWeight = createWeight(config.normScaleKey(layerKey(i, PRE_NORM)));
@@ -855,7 +797,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			Receptor<PackedCollection> attentionCapture = null;
 
 			if (attentionScores != null && hasCrossAttention) {
-				PackedCollection scores = new PackedCollection(shape(batchSize, numHeads, seqLen, condSeqLen));
+				PackedCollection scores = new PackedCollection(shape(batchSize, config.getNumHeads(), seqLen, config.getCondSeqLen()));
 				attentionScores.put(i, scores);
 				attentionCapture = into(scores);
 			}
@@ -877,13 +819,13 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 						createWeight(local.get(1)),
 						createWeight(local.get(2)),
 						createWeight(local.get(3)),
-						batchSize, audioSeqLen, prependedTokens, dim);
+						batchSize, config.getAudioSeqLen(), prependedTokens, dim);
 			}
 
 			// Add transformer block with updated sequence length
 			model.add(transformerBlock(
-					batchSize, dim, seqLen, numHeads,
-					hasCrossAttention, condSeqLen, condEmbed,
+					batchSize, dim, seqLen, config.getNumHeads(),
+					hasCrossAttention, config.getCondSeqLen(), condEmbed,
 					// Self-attention weights
 					preNormWeight, preNormBias,
 					qkv, wo,
@@ -926,18 +868,18 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		// The argument order must match what buildModel() added as model inputs:
 		// cross-attention is only present when condSeqLen > 0 (not just condTokenDim > 0)
-		boolean hasCrossAttn = condTokenDim > 0 && condSeqLen > 0;
+		boolean hasCrossAttn = config.getCondTokenDim() > 0 && config.getCondSeqLen() > 0;
 
 		// Provide a zero tensor for null conditioning when the model expects the input
-		if (globalCondDim > 0 && globalCond == null) {
-			globalCond = new PackedCollection(globalCondDim);
+		if (config.getGlobalCondDim() > 0 && globalCond == null) {
+			globalCond = new PackedCollection(config.getGlobalCondDim());
 		}
 
-		if (hasCrossAttn && globalCondDim > 0) {
+		if (hasCrossAttn && config.getGlobalCondDim() > 0) {
 			return compiled.forward(x, t, crossAttnCond, globalCond);
 		} else if (hasCrossAttn) {
 			return compiled.forward(x, t, crossAttnCond);
-		} else if (globalCondDim > 0) {
+		} else if (config.getGlobalCondDim() > 0) {
 			return compiled.forward(x, t, globalCond);
 		} else {
 			return compiled.forward(x, t);
@@ -997,8 +939,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @param frames the number of valid positions, between zero and the latent sequence length
 	 */
 	public void setValidLength(int frames) {
-		if (frames < 0 || frames > audioSeqLen) {
-			throw new IllegalArgumentException("Valid length " + frames + " is outside [0, " + audioSeqLen + "]");
+		if (frames < 0 || frames > config.getAudioSeqLen()) {
+			throw new IllegalArgumentException("Valid length " + frames + " is outside [0, " + config.getAudioSeqLen() + "]");
 		}
 
 		if (paddingMask == null) {
@@ -1008,9 +950,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		validLength.fill(frames);
 
 		if (paddingMaskUpdate == null) {
-			TraversalPolicy maskShape = shape(batchSize, audioSeqLen);
-			CollectionProducer position = integers(0, audioSeqLen).repeat(batchSize).reshape(maskShape);
-			CollectionProducer limit = cp(validLength).repeat(batchSize * audioSeqLen).reshape(maskShape);
+			TraversalPolicy maskShape = shape(batchSize, config.getAudioSeqLen());
+			CollectionProducer position = integers(0, config.getAudioSeqLen()).repeat(batchSize).reshape(maskShape);
+			CollectionProducer limit = cp(validLength).repeat(batchSize * config.getAudioSeqLen()).reshape(maskShape);
 			paddingMaskUpdate = a("paddingMask", p(paddingMask), lessThan(position, limit)).get();
 		}
 
@@ -1032,17 +974,17 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	protected void setPostTransformerState(PackedCollection state) { this.postTransformerState = state; }
 
 	// Protected getters for subclass access
-	protected int getIoChannels() { return ioChannels; }
-	protected int getEmbedDim() { return embedDim; }
-	protected int getDepth() { return depth; }
-	protected int getNumHeads() { return numHeads; }
-	protected int getPatchSize() { return patchSize; }
-	protected int getCondTokenDim() { return condTokenDim; }
-	protected int getGlobalCondDim() { return globalCondDim; }
-	protected ConditioningMode getConditioningMode() { return conditioningMode; }
-	protected int getNumMemoryTokens() { return numMemoryTokens; }
-	protected int getAudioSeqLen() { return audioSeqLen; }
-	protected int getCondSeqLen() { return condSeqLen; }
+	protected int getIoChannels() { return config.getIoChannels(); }
+	protected int getEmbedDim() { return config.getEmbedDim(); }
+	protected int getDepth() { return config.getDepth(); }
+	protected int getNumHeads() { return config.getNumHeads(); }
+	protected int getPatchSize() { return config.getPatchSize(); }
+	protected int getCondTokenDim() { return config.getCondTokenDim(); }
+	protected int getGlobalCondDim() { return config.getGlobalCondDim(); }
+	protected ConditioningMode getConditioningMode() { return config.getConditioningMode(); }
+	protected int getNumMemoryTokens() { return config.getNumMemoryTokens(); }
+	protected int getAudioSeqLen() { return config.getAudioSeqLen(); }
+	protected int getCondSeqLen() { return config.getCondSeqLen(); }
 	protected int getBatchSize() { return batchSize; }
 	protected Map<Integer, PackedCollection> getAttentionScores() { return attentionScores; }
 
@@ -1118,7 +1060,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return the mask producer, shape {@code [batch, prependedTokens + audioSeqLen]}
 	 */
 	private Producer<PackedCollection> extendedPaddingMask(int prependedTokens) {
-		CollectionProducer latentMask = cp(paddingMask).reshape(batchSize, audioSeqLen);
+		CollectionProducer latentMask = cp(paddingMask).reshape(batchSize, config.getAudioSeqLen());
 		if (prependedTokens == 0) {
 			return latentMask;
 		}
@@ -1168,7 +1110,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 *                               transformer reads a parameter its configuration does not declare
 	 */
 	protected PackedCollection createWeight(String key) {
-		int[] dims = weightShapes.get(key);
+		int[] dims = config.weightShapes().get(key);
 		if (dims == null) {
 			throw new IllegalStateException(key + " is read by the transformer but is not in the weight "
 					+ "manifest of its configuration");

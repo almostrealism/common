@@ -173,13 +173,14 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * queries nor the keys are rotated; both query sections share the query normalization and both key
 	 * sections the key normalization.
 	 *
-	 * <p>The context is projected by {@link #crossAttentionOperands}, the context stage standard
-	 * cross-attention uses as well: its key sections (normalized, one row per head) and its value section
-	 * are graph operands of the two maps' products, so a backward pass reaches the context projection.
-	 * Both maps read the one value section, the first map on a {@link Block#branch() branch} of it,
-	 * because the first map runs backward first and the section's main path must end that pass. The
-	 * structure is the {@code differential_cross_attention} layer of
-	 * {@link #DIFFERENTIAL_ATTENTION_ASSET} for the normalization family.</p>
+	 * <p>The context is projected by {@link #crossAttentionOperands}, and each map is built by
+	 * {@link #crossAttentionMap}: the context stage and the map standard cross-attention uses as well, so
+	 * the two attentions share one definition of a map. The key sections (normalized, one row per head)
+	 * and the value section are graph operands of the maps' products, so a backward pass reaches the
+	 * context projection. Both maps read the one value section, the first map on a
+	 * {@link Block#branch() branch} of it, because the first map runs backward first and the section's
+	 * main path must end that pass. The combination of the two maps is the
+	 * {@code differential_cross_attention} layer of {@link #DIFFERENTIAL_ATTENTION_ASSET}.</p>
 	 *
 	 * @param batchSize         batch dimension
 	 * @param querySeqLen       query sequence length
@@ -236,19 +237,15 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_Q));
 		args.put("out_projection", projectionFactory.create(queryShape, toOutWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_OUT));
-		args.put("q_norm_weight", qNormWeight);
-		args.put("q_norm_bias", qNormBias);
-		args.put("k1", operands.get(0));
-		args.put("k2", operands.get(1));
-		args.put("v1", operands.get(2).branch());
-		args.put("v2", operands.get(2));
-		args.put("key_mask", everyPositionValid(batchSize, contextSeqLen));
+		args.put("map1", crossAttentionMap(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
+				qNormWeight, qNormBias, normType, operands.get(0), operands.get(2).branch(), null));
+		args.put("map2", crossAttentionMap(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
+				qNormWeight, qNormBias, normType, operands.get(1), operands.get(2), null));
 		args.put("lambda", lambda);
 
 		PdslLoader loader = new PdslLoader();
 		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
-				"differential_cross_attention" + queryKeyNormalization(qNormWeight, normType),
-				queryShape, args);
+				"differential_cross_attention", queryShape, args);
 	}
 
 	/**

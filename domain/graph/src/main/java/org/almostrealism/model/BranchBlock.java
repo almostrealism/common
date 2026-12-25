@@ -32,9 +32,7 @@ import org.almostrealism.layers.Tracking;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -90,9 +88,6 @@ public class BranchBlock implements Block, Learning, Tracking {
 	/** Receptor that adds each child's gradient into the {@link #gradient() accumulation buffer}. */
 	private final Receptor<PackedCollection> aggregator;
 
-	/** The children whose gradients have arrived in the backward pass being built. */
-	private final Set<Block> contributors;
-
 	/** Whether the backward pass being built has already sent the accumulated gradient upstream. */
 	private boolean released;
 
@@ -105,6 +100,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 		this.shape = shape;
 
 		this.push = in -> {
+			startBackwardPass();
 			OperationList op = new OperationList();
 			children.stream().map(CellularPropagation::getForward).forEach(r -> op.add(r.push(in)));
 			if (downstream != null) op.add(downstream.push(in));
@@ -112,7 +108,6 @@ public class BranchBlock implements Block, Learning, Tracking {
 		};
 
 		this.children = new ArrayList<>();
-		this.contributors = Collections.newSetFromMap(new IdentityHashMap<>());
 
 		if (DefaultGradientPropagation.enableDiagnosticGrad) {
 			this.aggregator = (input) -> {
@@ -191,7 +186,9 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 *
 	 * <p>Returns a lazily constructed entry cell that fans out each push to all child forward
 	 * cells and any downstream receptor. The receptor set on the returned cell becomes
-	 * the optional downstream pass-through.</p>
+	 * the optional downstream pass-through. Each push starts a new backward pass for the
+	 * ordering check of {@link #requireUnreleased}, since a compilation builds the forward
+	 * pass before the backward pass.</p>
 	 */
 	@Override
 	public Cell<PackedCollection> getForward() {
@@ -254,21 +251,18 @@ public class BranchBlock implements Block, Learning, Tracking {
 	}
 
 	/**
-	 * Notes that the backward pass being built has reached the given child, and rejects the child when
-	 * the sum it belongs to has already been sent upstream. A child that contributes again starts
-	 * another backward pass, as when the model is compiled a second time; so does
-	 * {@link #append(Block) appending} a child (see {@link #startBackwardPass()}).
+	 * Rejects the gradient of the given child when the sum it belongs to has already been sent upstream
+	 * in the backward pass being built. Passes are delimited explicitly rather than inferred from the
+	 * children that contribute: building the forward pass, which every compilation does before it
+	 * builds the backward pass, starts a new one, and so does {@link #append(Block) appending} a child
+	 * (see {@link #startBackwardPass()}). A child may therefore contribute first in a new pass whether or
+	 * not it contributed to the previous one, and a child whose gradient arrives after the main path's
+	 * is rejected even if it also contributed before it.
 	 *
 	 * @param child the child whose gradient has arrived
 	 * @throws IllegalStateException if the main path's gradient arrived before this one
 	 */
-	private void recordContribution(Block child) {
-		// TODO(review): a child absent from the previous pass that arrives first in a recompile is wrongly rejected
-		if (!contributors.add(child)) {
-			startBackwardPass();
-			contributors.add(child);
-		}
-
+	private void requireUnreleased(Block child) {
 		if (released) {
 			throw new IllegalStateException("The gradient of branch " + children.indexOf(child) + " of " + shape
 					+ " arrived after the gradient of the main path had sent the sum upstream; "
@@ -277,11 +271,10 @@ public class BranchBlock implements Block, Learning, Tracking {
 	}
 
 	/**
-	 * Forgets the contributions and the release of the backward pass built so far, so that the next
-	 * gradient to arrive is treated as the first of a new pass.
+	 * Forgets that the backward pass built so far has sent its sum upstream, so that the gradients
+	 * which arrive next are accepted as those of a new pass.
 	 */
 	private void startBackwardPass() {
-		contributors.clear();
 		released = false;
 	}
 
@@ -290,7 +283,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 *
 	 * <p>The child's backward cell is wired to push its gradient into the shared
 	 * {@link #aggregator} for accumulation, which must happen before the main path's gradient
-	 * arrives (see {@link #recordContribution}). Appending changes the structure of the branch,
+	 * arrives (see {@link #requireUnreleased}). Appending changes the structure of the branch,
 	 * so any backward pass built before it is over and the next one starts afresh. If this branch
 	 * already holds a {@link ParameterUpdate} and the child implements {@link Learning}, the child
 	 * receives it too.</p>
@@ -303,7 +296,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 		children.add(l);
 		startBackwardPass();
 		l.getBackward().setReceptor(input -> {
-			recordContribution(l);
+			requireUnreleased(l);
 			return aggregator.push(input);
 		});
 		if (parameterUpdate != null && l instanceof Learning) {

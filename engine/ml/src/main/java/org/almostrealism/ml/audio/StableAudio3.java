@@ -214,8 +214,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 		this.sampleRate = sampleRate;
 		this.maxSeconds = maxSeconds;
 		this.headroomSeconds = headroomSeconds;
-		this.samples = Math.min(maxSamples,
-				autoencoder.alignedAudioLength(seconds(maxSeconds + headroomSeconds)));
+		this.samples = autoencoder.alignedAudioLength(seconds(maxSeconds + headroomSeconds));
 		this.latentLen = autoencoder.latentLength(samples);
 
 		if (seconds(maxSeconds) > samples) {
@@ -281,7 +280,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	}
 
 	/**
-	 * Creates a released model: the conditioner every release shares ({@link #smallConditioner}), whose
+	 * Creates a released model: the conditioner every release shares ({@link #releasedConditioner}), whose
 	 * T5Gemma prompt encoder fixes the width and number of the context tokens the transformer is built
 	 * for, around the transformer and autoencoder in which the releases differ.
 	 *
@@ -302,7 +301,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 		T5GemmaConfig config = T5GemmaConfig.baseUl2();
 
 		return new StableAudio3(transformer.apply(config.getHiddenSize(), config.getMaxLength() + 1),
-				transformerWeights, smallConditioner(conditionerWeights, promptEncoderWeights),
+				transformerWeights, releasedConditioner(conditionerWeights, promptEncoderWeights),
 				autoencoder, SAMPLE_RATE, maxSeconds, HEADROOM_SECONDS, maxSamples);
 	}
 
@@ -312,7 +311,7 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 * Fourier duration embedder, which together produce the cross-attention context and the global
 	 * conditioning the transformer reads.
 	 *
-	 * <p>Separate from {@link #small} so the conditioner can be built, and compared against a
+	 * <p>Separate from {@link #small} and {@link #medium} so the conditioner can be built, and compared against a
 	 * reference, without also loading the transformer and the autoencoder.</p>
 	 *
 	 * @param conditionerWeights   the conditioner weights, as extracted with the
@@ -320,8 +319,8 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	 * @param promptEncoderWeights the T5Gemma encoder weights
 	 * @return the conditioner
 	 */
-	public static StableAudio3Conditioner smallConditioner(StateDictionary conditionerWeights,
-														   StateDictionary promptEncoderWeights) {
+	public static StableAudio3Conditioner releasedConditioner(StateDictionary conditionerWeights,
+															  StateDictionary promptEncoderWeights) {
 		T5GemmaEncoder encoder = new T5GemmaEncoder(T5GemmaConfig.baseUl2(), promptEncoderWeights);
 		int hidden = encoder.getConfig().getHiddenSize();
 		NumberConditioner duration = NumberConditioner.expo(0.0, MAX_CONDITIONED_SECONDS, hidden,
