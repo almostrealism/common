@@ -278,7 +278,9 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 */
 	@Override
 	public List<NeighborResult> searchNeighbors(PackedCollection queryVector, int topK) {
-		return search(queryVector, 0, topK, NeighborVector.CONTENT_SCALE);
+		try (PackedCollection vector = NeighborVector.of(queryVector, 0)) {
+			return search(vector, topK, NeighborVector.CONTENT_SCALE);
+		}
 	}
 
 	/**
@@ -289,32 +291,24 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 */
 	@Override
 	public List<NeighborResult> searchNeighbors(WaveDetails query, String modelId, int topK) {
-		PackedCollection embedding = query.meanPooledEmbedding(modelId);
-		if (embedding == null) return List.of();
-
-		try {
-			return search(embedding, WaveFeatures.soundingFrames(query, modelId), topK, 1.0f);
-		} finally {
-			embedding.destroy();
+		try (PackedCollection vector = NeighborVector.of(query, modelId)) {
+			return vector == null ? List.of() : search(vector, topK, 1.0f);
 		}
 	}
 
 	/**
-	 * Searches the nearest-neighbor index with a pooled embedding and a length.
+	 * Searches the nearest-neighbor index with a vector built by {@link NeighborVector}.
 	 * Only identifiers and scores are reported, so no record is loaded.
 	 *
-	 * @param embedding the pooled embedding
-	 * @param frames    the length in feature frames, or {@code 0} to ignore lengths
-	 * @param topK      maximum number of results
-	 * @param scale     factor applied to each reported score
+	 * @param vector the query vector, which stays owned by the caller
+	 * @param topK   maximum number of results
+	 * @param scale  factor applied to each reported score
 	 * @return results ordered by descending score
 	 */
-	private List<NeighborResult> search(PackedCollection embedding, int frames, int topK, float scale) {
-		try (PackedCollection vector = NeighborVector.of(embedding, frames)) {
-			return diskStore.searchIdentifiers(vector, topK).stream()
-					.map(result -> new NeighborResult(result.id, result.score * scale))
-					.toList();
-		}
+	private List<NeighborResult> search(PackedCollection vector, int topK, float scale) {
+		return diskStore.searchIdentifiers(vector, topK).stream()
+				.map(result -> new NeighborResult(result.id, result.score * scale))
+				.toList();
 	}
 
 	@Override
@@ -412,9 +406,8 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			WaveDetails details = get(identifier);
 			if (details == null || details.getFeatures(modelIdentifier) == null) continue;
 
-			details.setActiveModelIdentifier(modelIdentifier);
-			try (PackedCollection embedding = details.meanPooledEmbedding()) {
-				if (embedding != null) insertEmbedding(identifier, embedding, WaveFeatures.soundingFrames(details, null));
+			try (PackedCollection vector = NeighborVector.of(details, modelIdentifier)) {
+				if (vector != null) diskStore.insertEmbedding(identifier, vector);
 			} finally {
 				// The record is this method's own copy, so a large store is not held in memory
 				details.releaseAllData();

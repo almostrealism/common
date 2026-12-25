@@ -369,8 +369,19 @@ The store then appends the record's length (`NeighborVector`), because the simil
 the candidates for is the frame-by-frame cosine *multiplied by the ratio of the lengths*. An index
 of embeddings alone fills the candidates with records that sound alike and are much longer or
 shorter. `searchNeighbors(details, model, topK)` ranks by both; `searchNeighbors(vector, topK)` has
-no length and ranks by the embeddings alone. `NearestCandidateRecallTest` measures the share of
-the best matches the candidates contain.
+no length and ranks by the embeddings alone. `NeighborVector.of(details, model)` builds the vector
+of a record, so anything that keeps an index of its own finds the same candidates as the store.
+
+`NearestCandidateRecallTest` measures the share of the best matches the candidates contain, on a
+synthetic library of 4400 sounds (40 timbres, each at 10 lengths, 11 takes of each) whose best
+matches are the other takes of the same timbre and length by construction. Of the ten best matches
+that scoring the whole library finds for a sound, 100 candidates hold 99.5%; candidates chosen by
+the mean of every frame, padding included and with no length, hold 67.5%. Both figures are logged
+by the test, which fails if the candidates hold less than 95%, or the whole-clip means 80% or more. The cost is in the search: on an
+Apple-silicon Mac Studio, finding a sound's candidates took 1.5 ms (pooling its sounding frames,
+building its vector and searching), against 0.5 ms to search an index of whole-clip means with an
+embedding already pooled, while scoring the candidates took 4 ms in all against 123 ms for scoring
+every sound.
 
 The way vectors are built is part of the name the store records in `hnsw.model`: the model
 identifier followed by a suffix for the vector layout. An index recorded without the current

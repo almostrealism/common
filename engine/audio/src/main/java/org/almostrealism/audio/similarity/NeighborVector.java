@@ -18,6 +18,8 @@ package org.almostrealism.audio.similarity;
 
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
@@ -68,6 +70,25 @@ public final class NeighborVector {
 
 	/** Not instantiated. */
 	private NeighborVector() { }
+
+	/**
+	 * Builds the vector of a record: the pooled embedding of the feature frames it
+	 * sounds for, with that number of frames as its length. This is the vector a
+	 * store indexes for a record and searches with for it, so a caller that keeps an
+	 * index of its own finds the candidates a store's index finds.
+	 *
+	 * @param details the record
+	 * @param modelId the model whose features are pooled, or {@code null} for the
+	 *                record's active model
+	 * @return the vector, owned by the caller, or {@code null} when the record has
+	 *         no features for the model
+	 * @see WaveFeatures#soundingFrames(WaveDetails, String)
+	 */
+	public static PackedCollection of(WaveDetails details, String modelId) {
+		try (PackedCollection embedding = details.meanPooledEmbedding(modelId)) {
+			return embedding == null ? null : of(embedding, WaveFeatures.soundingFrames(details, modelId));
+		}
+	}
 
 	/**
 	 * Builds the vector for a pooled embedding and a length. The length is an
