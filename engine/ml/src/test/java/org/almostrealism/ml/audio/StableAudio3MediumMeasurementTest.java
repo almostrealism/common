@@ -213,6 +213,7 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 			rows.add(failure);
 			failures.add(failure);
 		} finally {
+			// TODO(review): run the stage's release here too, so a failed stage does not leak into later baselines
 			weights.destroy();
 		}
 	}
