@@ -273,12 +273,17 @@ public final class JsonFieldExtractor {
 	 * otherwise. This is how a request applies an optional override: presence decides, so an
 	 * explicit {@code false} is applied while an absent field leaves the default untouched.
 	 *
+	 * <p>Presence and value are both read from the top-level object, as
+	 * {@link #getBoolean(String, String, boolean)} reads them, so a same-named key nested in
+	 * another field neither marks the override nor supplies its value. A present value that is
+	 * not a JSON boolean is applied as {@code false}.</p>
+	 *
 	 * @param json   the JSON string
 	 * @param field  the field name
 	 * @param action receives the field's value when it is present
 	 */
 	public static void ifBooleanPresent(String json, String field, Consumer<Boolean> action) {
-		if (hasField(json, field)) action.accept(extractBoolean(json, field));
+		if (hasField(json, field)) action.accept(getBoolean(json, field, false));
 	}
 
 	/**
