@@ -1130,7 +1130,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         // Start from the workstream's job defaults, then apply request overrides
-        CodingAgentJob.Factory factory = workstream.newJobFactory(prompt, targetBranch);
+        CodingAgentJob.Factory factory = workstream.newJobFactory(prompt, targetBranch, repoUrl);
         if (jobDescription != null && !jobDescription.isEmpty()) {
             factory.setDescription(jobDescription);
         }
@@ -1140,7 +1140,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         limits.getClamped().forEach((field, value) -> log("Clamped " + field + " to the workstream limit "
                 + value + " for workstream " + workstreamId));
         if (baseBranch != null) factory.setBaseBranch(baseBranch);
-        workstream.configureCheckouts(factory, repoUrl);
 
         // Default workspace path from listener (global config)
         if (listener != null && listener.getDefaultWorkspacePath() != null) {

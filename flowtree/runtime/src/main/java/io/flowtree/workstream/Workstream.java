@@ -664,12 +664,7 @@ public class Workstream {
     /** Sets the CI started when the review loop settles, {@code null} for none. */
     public void setSettledCiTrigger(CiTrigger trigger) { repositories.setSettledCiTrigger(trigger); }
 
-    /** Starts the settled CI for {@code branch} at {@code expectedHead} ({@code null}: any head); see {@link RepositoryBinding#startSettledCi}. */
-    public CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String branch, String expectedHead) {
-        return startSettledCi(github, branch, null, expectedHead);
-    }
-
-    /** Starts the settled CI after the review of {@code settledRepo} settled; see {@link RepositoryBinding#startSettledCi}. */
+    /** Starts the settled CI for {@code branch} after the review of {@code settledRepo} ({@code null}: the primary) settled at {@code expectedHead} ({@code null}: any head); see {@link RepositoryBinding#startSettledCi}. */
     public CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String branch, String settledRepo, String expectedHead) {
         return repositories.startSettledCi(github, githubOrg, baseBranch, branch, settledRepo, expectedHead);
     }
@@ -890,10 +885,10 @@ public class Workstream {
      *
      * @param prompt the prompt the job will run
      * @return a factory configured from this workstream
-     * @see #newJobFactory(String, String)
+     * @see #newJobFactory(String, String, String)
      */
     public CodingAgentJob.Factory newJobFactory(String prompt) {
-        return newJobFactory(prompt, null);
+        return newJobFactory(prompt, null, null);
     }
 
     /**
@@ -910,9 +905,11 @@ public class Workstream {
      * @param prompt       the prompt the job will run
      * @param targetBranch the branch the job targets, or {@code null} for this
      *                     workstream's default branch
+     * @param primaryRepo  the repository the job works in, or {@code null} for this
+     *                     workstream's own; see {@link #configureCheckouts}
      * @return a factory configured from this workstream
      */
-    public CodingAgentJob.Factory newJobFactory(String prompt, String targetBranch) {
+    public CodingAgentJob.Factory newJobFactory(String prompt, String targetBranch, String primaryRepo) {
         CodingAgentJob.Factory factory = new CodingAgentJob.Factory(prompt);
         factory.setAllowedTools(allowedTools);
         factory.setAgentEnv(agentEnv);
@@ -929,7 +926,7 @@ public class Workstream {
         if (gitUserName != null) factory.setGitUserName(gitUserName);
         if (gitUserEmail != null) factory.setGitUserEmail(gitUserEmail);
         if (planningDocument != null) factory.setPlanningDocument(planningDocument);
-        repositories.configureCheckouts(factory, null);
+        repositories.configureCheckouts(factory, primaryRepo);
         factory.setUseTmux(useTmux);
         if (maxWallClockHours != null) factory.setMaxWallClockHours(maxWallClockHours);
         return factory;
@@ -945,7 +942,7 @@ public class Workstream {
      * @param targetBranch the branch the job checks out, or {@code null} for
      *                     this workstream's default branch
      * @return a factory configured from this workstream
-     * @see #newJobFactory(String, String)
+     * @see #newJobFactory(String, String, String)
      */
     public ShellCommandJob.Factory newShellJobFactory(String command, String targetBranch) {
         ShellCommandJob.Factory factory = new ShellCommandJob.Factory(command);

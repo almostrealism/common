@@ -905,7 +905,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
 
     /**
      * Sets the job-wide wall-clock ceiling in hours. Seeded from the workstream
-     * default by {@link Workstream#newJobFactory(String, String)}; a per-job
+     * default by {@link Workstream#newJobFactory(String, String, String)}; a per-job
      * value overrides it.
      *
      * @param maxWallClockHours the ceiling in hours, {@code 0} to disable the

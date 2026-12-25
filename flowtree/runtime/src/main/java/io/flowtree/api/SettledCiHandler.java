@@ -137,7 +137,7 @@ final class SettledCiHandler implements ConsoleFeatures {
     CiTrigger.Outcome onJobCompleted(String workstreamId, JobCompletionEvent event) {
         if (!event.isSettledWithoutReview()) return null;
         Workstream settled = workstreams.apply(workstreamId);
-        return settled == null ? null : settled.startSettledCi(github, event.getTargetBranch(), null);
+        return settled == null ? null : settled.startSettledCi(github, event.getTargetBranch(), null, null);
     }
 
     /**
@@ -166,7 +166,7 @@ final class SettledCiHandler implements ConsoleFeatures {
             return error(Response.Status.BAD_REQUEST, "Missing required field: branch");
         }
 
-        CiTrigger.Outcome outcome = workstream.startSettledCi(github, branch, null);
+        CiTrigger.Outcome outcome = workstream.startSettledCi(github, branch, null, null);
         log("Settled CI requested for workstream " + workstreamId + " branch "
                 + branch + ": " + (outcome == null ? NOT_ATTEMPTED : outcome));
         return outcomeResponse(outcome, workstreamId, branch);

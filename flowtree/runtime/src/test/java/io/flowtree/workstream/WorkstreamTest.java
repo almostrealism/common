@@ -129,16 +129,16 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setBaseBranch("master");
 
         assertNull("no trigger, nothing to start",
-                ws.startSettledCi(github, "feature/shared", null));
+                ws.startSettledCi(github, "feature/shared", null, null));
 
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         assertNull("the base branch has its own CI and no review loop",
-                ws.startSettledCi(github, "master", null));
-        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null));
+                ws.startSettledCi(github, "master", null, null));
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null, null));
 
         GitHubProxyHandler tokenless = new GitHubProxyHandler(Map.of(), "http://127.0.0.1:1");
         assertNull("no org token, nothing to start",
-                ws.startSettledCi(tokenless, "feature/shared", null));
+                ws.startSettledCi(tokenless, "feature/shared", null, null));
     }
 
     /**
@@ -159,7 +159,7 @@ public class WorkstreamTest extends TestSuiteBase {
         };
         Console.root().addListener(listener);
         try {
-            assertNull(ws.startSettledCi(tokenless, "feature/shared", null));
+            assertNull(ws.startSettledCi(tokenless, "feature/shared", null, null));
         } finally {
             Console.root().removeListener(listener);
         }
@@ -195,7 +195,7 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
-        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null));
+        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null, null));
         assertTrue("the primary repo gets its test deployment",
                 github.deployed.contains("almostrealism/ringsdesktop"));
         assertTrue("the dependent repo with an open PR gets its own test deployment",
@@ -215,7 +215,7 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
-        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null));
+        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null, null));
         assertTrue("the primary repo is still deployed",
                 github.deployed.contains("almostrealism/ringsdesktop"));
         assertFalse("a dependent repo with no open PR on the branch is not deployed",
@@ -238,7 +238,7 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
-        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null));
+        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null, null));
         assertEquals("deploy:almostrealism/common@c0ffee", github.tasks.get("acme/app"));
         assertTrue("the dependent is deployed", github.deployed.contains("almostrealism/common"));
         assertNull("the dependent is tested alone", github.tasks.get("almostrealism/common"));
@@ -260,7 +260,7 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
-        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null));
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null, null));
         assertTrue("nothing is deployed", github.deployed.isEmpty());
     }
 
@@ -280,7 +280,7 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git",
                 "https://example.com/acme/lib.git"));
 
-        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null));
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null, null));
         assertTrue("nothing is deployed", github.deployed.isEmpty());
     }
 
@@ -300,7 +300,7 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
-        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null));
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared", null, null));
         assertTrue("nothing is deployed", github.deployed.isEmpty());
     }
 
@@ -319,7 +319,7 @@ public class WorkstreamTest extends TestSuiteBase {
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
-        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null));
+        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null, null));
         assertTrue("the primary is deployed", github.deployed.contains("acme/app"));
         assertNull("the primary is keyed on no companion", github.tasks.get("acme/app"));
         assertFalse("the dependent is not deployed", github.deployed.contains("almostrealism/common"));

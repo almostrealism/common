@@ -30,7 +30,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Tests for {@link Workstream#newJobFactory(String, String)} and
+ * Tests for {@link Workstream#newJobFactory(String, String, String)} and
  * {@link Workstream#newShellJobFactory(String, String)}, the single places every
  * submission path takes its workstream job defaults from, and for the
  * per-job values derived from workstream state.
@@ -82,7 +82,7 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 	/** An explicit target branch replaces the workstream default. */
 	@Test(timeout = 10000)
 	public void explicitTargetBranchOverridesDefault() {
-		CodingAgentJob.Factory factory = configuredWorkstream().newJobFactory("prompt", "ci/explicit");
+		CodingAgentJob.Factory factory = configuredWorkstream().newJobFactory("prompt", "ci/explicit", null);
 		assertEquals("ci/explicit", factory.getTargetBranch());
 		assertFalse(factory.isPushToOrigin());
 	}
@@ -115,6 +115,18 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 		assertEquals("https://github.com/owner/only.git", factory.getRepoUrl());
 		List<String> left = factory.getDependentRepos();
 		assertTrue("no stale dependent checkout: " + left, left == null || left.isEmpty());
+	}
+
+	/**
+	 * A factory created for the repository a job works in checks that repository
+	 * out as its primary, with the workstream's own primary beside it.
+	 */
+	@Test(timeout = 10000)
+	public void newJobFactoryChecksOutTheNamedPrimary() {
+		CodingAgentJob.Factory factory = configuredWorkstream()
+				.newJobFactory("prompt", null, "https://github.com/owner/dep.git");
+		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
+		assertEquals(List.of("https://github.com/owner/repo.git"), factory.getDependentRepos());
 	}
 
 	/** A shell-job factory carries the repository, branch, and checkout location. */
