@@ -337,7 +337,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * model.add(layer("scale", shape, shape, in -> c(in).multiply(cp(time))));
 	 * }</pre>
 	 *
-	 * <p>The model writes the memory before the main chain runs. When it is trained, the gradients of
+	 * <p>The model writes the memory before the main chain runs, by an assignment of the block's
+	 * output that is part of the forward pass like any other operation. When it is trained, the gradients of
 	 * all the layers that read the memory are added up and sent back through the block, so its weights
 	 * train like those of the main chain. A block that merely writes its output to memory, with
 	 * {@link Block#andThen(org.almostrealism.graph.Receptor)}, receives no gradient from the layers
@@ -358,8 +359,10 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 				new CapturedGradientCell("captured input " + inputs.size(), b.getOutputShape());
 		captures.add(capture);
 		capture.setReceptor(b.getBackward());
-		b.andThen(into(capture.getValue()));
-		return capture.getValue();
+		PackedCollection value = capture.getValue();
+		Receptor<PackedCollection> write = output -> a(capture.getName(), p(value.each()), traverseEach(output));
+		b.andThen(write);
+		return value;
 	}
 
 	/**

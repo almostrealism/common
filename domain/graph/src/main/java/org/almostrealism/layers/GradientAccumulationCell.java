@@ -108,13 +108,7 @@ public class GradientAccumulationCell implements Cell<PackedCollection>, Named, 
 			pass.open(this);
 
 			PackedCollection sum = gradient().range(part, offset);
-			Supplier<Runnable> add = a(name + " aggregate", p(sum.each()), add(p(sum.each()), input));
-			if (!DefaultGradientPropagation.enableDiagnosticGrad) return add;
-
-			OperationList op = new OperationList(name + " aggregate");
-			op.add(add);
-			op.add(() -> () -> gradient().print());
-			return op;
+			return a(name + " aggregate", p(sum.each()), add(p(sum.each()), input));
 		});
 	}
 

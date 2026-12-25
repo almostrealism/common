@@ -229,12 +229,12 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	@Override
 	public Cell<PackedCollection> getBackward() {
 		if (backward == null) {
-			if (SequentialBlock.enableWarnings) {
-				for (Block child : children) {
-					if (child.getBackward() == null) {
-						warn("No backward Cell for " + Named.nameOf(child)
-								+ "; it contributes no input gradient");
-					}
+			for (Block child : children) {
+				if (child.getBackward() != null) {
+					child.getBackward().setReceptor(inputGradient);
+				} else if (SequentialBlock.enableWarnings) {
+					warn("No backward Cell for " + Named.nameOf(child)
+							+ "; it contributes no input gradient");
 				}
 			}
 
@@ -270,7 +270,6 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 		for (int i = 0; i < children.size(); i++) {
 			Cell<PackedCollection> childBackward = children.get(i).getBackward();
 			if (childBackward != null) {
-				childBackward.setReceptor(inputGradient);
 				ops.add(childBackward.push(distribute(outputGradient, i)));
 			}
 		}
