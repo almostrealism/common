@@ -117,7 +117,14 @@ public class ControllerRelayPeerLimitTest extends OfflineNodeTestBase {
 		Assert.assertEquals("7766", p.getProperty(Server.PORT_PROPERTY));
 		Assert.assertEquals("0", p.getProperty(NodeGroup.INITIAL_NODES_PROPERTY));
 		Assert.assertEquals("100", p.getProperty(NodeGroup.NODE_JOBS_MAX_PROPERTY));
-		Assert.assertEquals("2000", p.getProperty(NodeGroup.SLEEP_PROPERTY));
+		Assert.assertEquals(String.valueOf(Node.MIN_SLEEP_MILLIS), p.getProperty(NodeGroup.SLEEP_PROPERTY));
+	}
+
+	/** The group built from the controller's properties actually sleeps the requested interval. */
+	@Test(timeout = 20000)
+	public void groupUsesControllerSleep() {
+		NodeGroup group = new NodeGroup(ControllerServerConfig.fromEnvironment(0).toProperties(), null);
+		Assert.assertEquals(ControllerServerConfig.GROUP_SLEEP_MILLIS, group.getSleep());
 	}
 
 	/** The relay queue depth reaches the relay Node of the group built from the properties. */

@@ -101,6 +101,18 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	/** Property naming the peer limit of the relay Node; must be positive. */
 	public static final String RELAY_PEERS_MAX_PROPERTY = "nodes.relay.peers.max";
 
+	/** Group thread sleep, in milliseconds, used when {@link #SLEEP_PROPERTY} is unset. */
+	public static final int DEFAULT_SLEEP_MILLIS = 10000;
+
+	/** Maximum concurrent jobs per Node used when {@link #NODE_JOBS_MAX_PROPERTY} is unset. */
+	public static final int DEFAULT_NODE_JOBS_MAX = 4;
+
+	/**
+	 * Peer limit used when {@link #NODE_PEERS_MAX_PROPERTY} or
+	 * {@link #RELAY_PEERS_MAX_PROPERTY} is unset.
+	 */
+	public static final int DEFAULT_PEERS_MAX = 10;
+
 	/**
 	 * Additive offset applied to the raw average-activity computation in
 	 * {@link #getAverageActivityRating()}. A negative value biases the reported
@@ -229,7 +241,7 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	private int jobWasNull = 1;
 
 	/**
-	 * Reads a Node peer limit, which defaults to 10. A Node with no peer slots could
+	 * Reads a Node peer limit, which defaults to {@link #DEFAULT_PEERS_MAX}. A Node with no peer slots could
 	 * never connect and would report an undefined connectivity, so a limit that is
 	 * not positive is rejected here rather than accepted silently.
 	 *
@@ -239,7 +251,7 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * @throws IllegalArgumentException if the limit is not a positive integer
 	 */
 	private static int parsePeerLimit(Properties p, String key) {
-		int limit = Integer.parseInt(p.getProperty(key, "10"));
+		int limit = Integer.parseInt(p.getProperty(key, String.valueOf(DEFAULT_PEERS_MAX)));
 		if (limit <= 0) {
 			throw new IllegalArgumentException(key + " must be positive: " + limit);
 		}
@@ -260,13 +272,14 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 		
 		this.defaultFactory = f;
 		
-		this.setSleep(Integer.parseInt(p.getProperty(SLEEP_PROPERTY, "10000")));
+		this.setSleep(Integer.parseInt(p.getProperty(SLEEP_PROPERTY, String.valueOf(DEFAULT_SLEEP_MILLIS))));
 
 		String pass = p.getProperty("group.proxy.password");
 		char[] passwd = pass == null ? null : pass.toCharArray();
 
 		int nodeCount = Integer.parseInt(p.getProperty(INITIAL_NODES_PROPERTY, "1"));
-		int nodeMaxJobs = Integer.parseInt(p.getProperty(NODE_JOBS_MAX_PROPERTY, "4"));
+		int nodeMaxJobs = Integer.parseInt(p.getProperty(NODE_JOBS_MAX_PROPERTY,
+				String.valueOf(DEFAULT_NODE_JOBS_MAX)));
 		int nodeMaxPeers = parsePeerLimit(p, NODE_PEERS_MAX_PROPERTY);
 		int relayMaxPeers = parsePeerLimit(p, RELAY_PEERS_MAX_PROPERTY);
 		

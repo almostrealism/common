@@ -17,6 +17,7 @@
 package io.flowtree.controller;
 
 import io.flowtree.Server;
+import io.flowtree.node.Node;
 import io.flowtree.node.NodeGroup;
 import org.almostrealism.io.SystemUtils;
 
@@ -30,17 +31,19 @@ import java.util.Properties;
  * agents can peer with, and jobs reach an agent only over such a peer connection.
  * The relay's peer limit therefore bounds the whole fleet. Peers are counted per
  * remote Node rather than per host, so a host running several Nodes uses several
- * slots. The general {@code NodeGroup} default of 10 is far too small for that role,
- * so the controller uses {@link #DEFAULT_RELAY_PEERS_MAX} unless the
+ * slots. The general {@link NodeGroup#DEFAULT_PEERS_MAX} is far too small for that
+ * role, so the controller uses {@link #DEFAULT_RELAY_PEERS_MAX} unless the
  * {@value #RELAY_PEERS_MAX_VARIABLE} environment variable (or system property, per
  * {@link SystemUtils#getProperty(String)}) names another positive integer.</p>
  *
  * <p>The limit is written as {@link NodeGroup#RELAY_PEERS_MAX_PROPERTY}, which applies
  * to the relay Node; {@link NodeGroup#NODE_PEERS_MAX_PROPERTY} applies only to worker
  * Nodes. This class does not validate the limit: {@link NodeGroup} owns that contract
- * and refuses to start with a limit that is not positive, so a misconfigured
+ * and refuses to start with a limit that is not positive, so a zero or negative
  * {@value #RELAY_PEERS_MAX_VARIABLE} stops the controller with an error naming the
- * property rather than being replaced.</p>
+ * property rather than being replaced. A value that is not an integer at all follows
+ * the shared {@link SystemUtils#getInt(String)} contract, as described on
+ * {@link #fromEnvironment(int)}.</p>
  *
  * @author Michael Murray
  */
@@ -54,16 +57,17 @@ public class ControllerServerConfig {
 	/**
 	 * Job queue depth of the controller's Nodes. With no worker Nodes this is the queue
 	 * of the relay Node, which holds every submitted job until a peer takes it, so it is
-	 * far deeper than the general {@code NodeGroup} default of 4.
+	 * far deeper than the general {@link NodeGroup#DEFAULT_NODE_JOBS_MAX}.
 	 */
 	public static final int RELAY_JOBS_MAX = 100;
 
 	/**
-	 * Requested milliseconds between iterations of the controller's group thread, below
-	 * the general {@code NodeGroup} default of 10000. {@code Node.setSleep} raises any
-	 * request to the Node minimum sleep of 5000, so that minimum is what takes effect.
+	 * Milliseconds between iterations of the controller's group thread: the shortest
+	 * sleep a Node accepts, {@link Node#MIN_SLEEP_MILLIS}, rather than the general
+	 * {@link NodeGroup#DEFAULT_SLEEP_MILLIS}, so the relay is serviced as often as a
+	 * Node allows.
 	 */
-	public static final int GROUP_SLEEP_MILLIS = 2000;
+	public static final int GROUP_SLEEP_MILLIS = Node.MIN_SLEEP_MILLIS;
 
 	/** Port on which the Server accepts inbound agent connections. */
 	private final int port;

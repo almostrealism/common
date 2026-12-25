@@ -191,6 +191,7 @@ by `ControllerServerConfig`:
 nodes.initial=0
 nodes.jobs.max=100
 nodes.relay.peers.max=100   # from FLOWTREE_RELAY_PEERS_MAX, default 100
+group.thread.sleep=5000     # Node.MIN_SLEEP_MILLIS, the shortest sleep a Node accepts
 ```
 
 With no worker Nodes, the group's built-in relay Node (labeled
