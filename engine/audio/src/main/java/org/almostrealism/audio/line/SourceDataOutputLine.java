@@ -22,6 +22,7 @@ import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.DataLine;
 import javax.sound.sampled.LineUnavailableException;
+import javax.sound.sampled.Mixer;
 import javax.sound.sampled.SourceDataLine;
 
 /**
@@ -51,6 +52,9 @@ public class SourceDataOutputLine implements OutputLine {
 	/** Audio format describing sample rate, bit depth, and channel configuration. */
 	private final AudioFormat format;
 
+	/** The device the line is on, or {@code null} for the system default device. */
+	private final Mixer.Info device;
+
 	/** When true, the line is in the process of being reset to recover from an error. */
 	private volatile boolean resetting;
 
@@ -72,8 +76,21 @@ public class SourceDataOutputLine implements OutputLine {
 	 * @param bufferSize The buffer size in frames
 	 */
 	public SourceDataOutputLine(SourceDataLine line, int bufferSize) {
+		this(line, bufferSize, null);
+	}
+
+	/**
+	 * Creates a new SourceDataOutputLine wrapping a line opened on a particular
+	 * device, which {@link #reset()} opens the line on again.
+	 *
+	 * @param line       The underlying SourceDataLine for audio playback
+	 * @param bufferSize The buffer size in frames
+	 * @param device     The device the line is on, or {@code null} for the system default device
+	 */
+	public SourceDataOutputLine(SourceDataLine line, int bufferSize, Mixer.Info device) {
 		this.line = line;
 		this.bufferSize = bufferSize;
+		this.device = device;
 		this.format = line.getFormat();
 	}
 
@@ -100,7 +117,7 @@ public class SourceDataOutputLine implements OutputLine {
 	 */
 	@Override
 	public void write(PackedCollection sample) {
-		if (resetting) {
+		if (resetting || line == null) {
 			return;
 		}
 
@@ -213,7 +230,7 @@ public class SourceDataOutputLine implements OutputLine {
 
 	/**
 	 * Resets the audio line by closing the current {@link SourceDataLine} and
-	 * creating a new one with the same format and buffer configuration.
+	 * creating a new one with the same format and buffer configuration, on the same device.
 	 * <p>
 	 * This method can be used to recover from audio issues caused by device
 	 * switching (e.g., when Bluetooth audio devices are connected/disconnected).
@@ -247,8 +264,9 @@ public class SourceDataOutputLine implements OutputLine {
 			// Create new line with same format
 			DataLine.Info info = new DataLine.Info(SourceDataLine.class, format);
 			try {
-				line = (SourceDataLine) AudioSystem.getLine(info);
-				line.open(format, Math.max(1024, bufferSize * 4));
+				line = (SourceDataLine) (device == null ? AudioSystem.getLine(info)
+						: AudioSystem.getMixer(device).getLine(info));
+				line.open(format, Math.max(1024, bufferSize * format.getFrameSize()));
 
 				if (wasActive) {
 					// Start the line automatically if the previous line

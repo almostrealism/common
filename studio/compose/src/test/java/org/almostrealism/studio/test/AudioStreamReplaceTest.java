@@ -16,15 +16,21 @@
 
 package org.almostrealism.studio.test;
 
+import org.almostrealism.audio.line.DelegatedAudioLine;
+import org.almostrealism.audio.line.LineUtilities;
 import org.almostrealism.audio.line.MockOutputLine;
+import org.almostrealism.audio.line.SourceDataOutputLine;
 import org.almostrealism.studio.StreamingAudioPlayer;
 import org.almostrealism.studio.stream.AudioStreamManager;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import javax.sound.sampled.SourceDataLine;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -126,10 +132,93 @@ public class AudioStreamReplaceTest extends TestSuiteBase {
 		Assert.assertTrue(second.destroyed);
 	}
 
-	/** A simulated output line that records whether it was destroyed. */
+	/**
+	 * A multi-device stream that cannot be built closes the lines it was given and
+	 * leaves nothing registered, so the devices are free for the next attempt.
+	 */
+	@Test(timeout = 120000)
+	public void aMultiDeviceStreamThatFailsClosesItsLines() throws IOException {
+		AudioStreamManager manager = manager();
+		ClosableLine line = new ClosableLine();
+
+		// The mixer has no channel 7 for the group to take
+		Map<String, AudioStreamManager.DeviceGroup> groups = new LinkedHashMap<>();
+		groups.put("first", new AudioStreamManager.DeviceGroup(line, new int[] { 7 }));
+
+		Assert.assertThrows(RuntimeException.class, () -> manager.createMultiDeviceStream(STREAM, 2, null,
+				StreamingAudioPlayer.OutputMode.SHARED, groups));
+		Assert.assertTrue("the line is closed", line.destroyed);
+		Assert.assertFalse("nothing is registered", manager.hasStream(STREAM));
+		Assert.assertFalse(manager.getServer().containsStream(STREAM));
+	}
+
+	/**
+	 * Lines opened for groups whose stream was never created can be closed, once
+	 * each, although several groups may play through one device.
+	 */
+	@Test(timeout = 120000)
+	public void linesWithNoStreamCanBeClosed() throws IOException {
+		ClosableLine line = new ClosableLine();
+
+		Map<String, AudioStreamManager.DeviceGroup> groups = new LinkedHashMap<>();
+		groups.put("first", new AudioStreamManager.DeviceGroup(line, new int[] { 0 }));
+		groups.put("second", new AudioStreamManager.DeviceGroup(line, new int[] { 1 }));
+
+		manager().destroyDeviceLines(groups);
+		Assert.assertTrue(line.destroyed);
+	}
+
+	/**
+	 * Resetting a stream built on device lines resets each of those lines, which are
+	 * the ones it plays through, and not in {@link StreamingAudioPlayer.OutputMode#SHARED}
+	 * mode, where the client owns the output.
+	 */
+	@Test(timeout = 120000)
+	public void resettingAMultiDeviceStreamResetsItsLines() {
+		ClosableLine first = new ClosableLine();
+		ClosableLine second = new ClosableLine();
+		StreamingAudioPlayer stream = new StreamingAudioPlayer(null, new DelegatedAudioLine(), null,
+				List.of(first, second)) {
+			@Override
+			public SourceDataOutputLine getOrCreateDirectOutput() {
+				return new SourceDataOutputLine(silentLine(), 1024) {
+					@Override
+					public void reset() { Assert.fail("The stream does not play through this line"); }
+				};
+			}
+		};
+
+		stream.setDawMode();
+		Assert.assertFalse(stream.resetOutputLine());
+		Assert.assertEquals(0, first.resets);
+
+		stream.setDirectMode();
+		Assert.assertTrue(stream.resetOutputLine());
+		Assert.assertEquals(1, first.resets);
+		Assert.assertEquals(1, second.resets);
+	}
+
+	/** Returns a stereo line that plays nothing. */
+	private static SourceDataLine silentLine() {
+		return (SourceDataLine) Proxy.newProxyInstance(AudioStreamReplaceTest.class.getClassLoader(),
+				new Class<?>[] { SourceDataLine.class }, (proxy, method, args) ->
+						method.getName().equals("getFormat") ? LineUtilities.getDefaultFormat(2)
+								: method.getReturnType() == boolean.class ? false : null);
+	}
+
+	/** A simulated output line that records its resets and whether it was destroyed. */
 	private static final class ClosableLine extends MockOutputLine {
 		/** Whether {@link #destroy()} was called. */
 		private volatile boolean destroyed;
+
+		/** How many times {@link #reset()} was called. */
+		private volatile int resets;
+
+		@Override
+		public void reset() {
+			resets++;
+			super.reset();
+		}
 
 		@Override
 		public void destroy() {

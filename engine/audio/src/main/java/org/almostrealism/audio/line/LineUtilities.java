@@ -304,7 +304,9 @@ public class LineUtilities {
 	}
 	
 	/**
-	 * Returns a SourceDataOutputLine opened on the specified mixer device.
+	 * Returns a SourceDataOutputLine opened on the specified mixer device. A device
+	 * that is busy, that is no longer installed, or that does not offer the format is
+	 * unavailable.
 	 *
 	 * @param mixerInfo   the mixer device to open the line on
 	 * @param format      the audio format for the line
@@ -321,8 +323,8 @@ public class LineUtilities {
 			SourceDataLine line = (SourceDataLine) mixer.getLine(info);
 			line.open(format, Math.max(1024, bufferFrames * 4));
 			line.start();
-			return new SourceDataOutputLine(line, bufferFrames);
-		} catch (LineUnavailableException ex) {
+			return new SourceDataOutputLine(line, bufferFrames, mixerInfo);
+		} catch (LineUnavailableException | IllegalArgumentException ex) {
 			Console.root().warn("Unavailable on " + mixerInfo.getName()
 					+ " (" + ex.getMessage() + ")");
 			return null;

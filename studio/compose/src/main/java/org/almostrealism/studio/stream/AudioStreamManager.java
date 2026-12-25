@@ -325,14 +325,14 @@ public class AudioStreamManager implements ConsoleFeatures {
 	 * directly to its assigned device output line. OutputMode only controls
 	 * DAW registration for single-device streams.</p>
 	 *
-	 * @param channel      the channel name for DAW registration
-	 * @param playerCount  number of audio sources this player can mix
-	 * @param inputRecord  optional output line for recording the mixed output
-	 * @param initialMode  the initial output mode (DIRECT or DAW)
 	 * <p>The stream takes ownership of the groups' output lines (for a
 	 * {@link ChannelPairView}, of its parent {@link MultiChannelOutputLine}): they
 	 * are closed when the stream is destroyed, and when this method fails.</p>
 	 *
+	 * @param channel      the channel name for DAW registration
+	 * @param playerCount  number of audio sources this player can mix
+	 * @param inputRecord  optional output line for recording the mixed output
+	 * @param initialMode  the initial output mode (DIRECT or DAW)
 	 * @param deviceGroups map from device/group name to (output line, channel indices)
 	 * @return the unified player configuration
 	 */
@@ -349,15 +349,26 @@ public class AudioStreamManager implements ConsoleFeatures {
 		} catch (RuntimeException e) {
 			// A stream that was built and registered closed the lines when register
 			// destroyed it; closing them again is harmless, and covers a failure before
-			for (OutputLine line : deviceLines) {
-				try {
-					line.destroy();
-				} catch (RuntimeException closeFailure) {
-					e.addSuppressed(closeFailure);
-				}
-			}
-
+			destroyDeviceLines(deviceGroups);
 			throw e;
+		}
+	}
+
+	/**
+	 * Closes the device lines behind a set of device groups. For the lines of groups
+	 * that no stream owns: {@link #createMultiDeviceStream} calls it when it fails,
+	 * and a caller that opened some of its groups' lines but cannot open the rest
+	 * calls it so the devices are free for the next attempt.
+	 *
+	 * @param deviceGroups the device groups
+	 */
+	public void destroyDeviceLines(Map<String, DeviceGroup> deviceGroups) {
+		for (OutputLine line : deviceLines(deviceGroups)) {
+			try {
+				line.destroy();
+			} catch (RuntimeException e) {
+				warn("Could not close a device output line", e);
+			}
 		}
 	}
 

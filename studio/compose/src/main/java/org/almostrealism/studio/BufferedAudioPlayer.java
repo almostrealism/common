@@ -42,6 +42,7 @@ import org.almostrealism.graph.temporal.WaveCell;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -312,7 +313,9 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 	 * Resets the channel buffer and updates level controls.
 	 *
 	 * @param player the zero-based channel index to load into
-	 * @param file   the path to the WAV file to load
+	 * @param file   the path to the WAV file to load, or {@code null} to clear the channel
+	 * @throws UncheckedIOException if the file cannot be read, including a file already
+	 *                              found unreadable; the channel keeps what it held
 	 */
 	public synchronized void load(int player, String file) {
 		update(player, file);
@@ -393,6 +396,8 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 	 *
 	 * @param player the zero-based channel index
 	 * @param file   the path to the WAV file to load, or {@code null} to clear
+	 * @throws UncheckedIOException if the file cannot be read, including a file already
+	 *                              found unreadable; the channel keeps what it held
 	 */
 	protected void update(int player, String file) {
 		if (file == null) {
@@ -402,8 +407,7 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 
 		WaveData data = new FileWaveDataProvider(file).get(sampleRate);
 		if (data == null) {
-			warn("Could not load " + file + " to player");
-			return;
+			throw new UncheckedIOException(new IOException("Could not load " + file + " to player"));
 		}
 
 		int frames = resetPlayer(player, data.getFrameCount());

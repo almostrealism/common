@@ -306,11 +306,12 @@ public class StreamingAudioPlayer implements ConsoleFeatures {
 	}
 
 	/**
-	 * Resets the direct output line to recover from audio issues.
+	 * Resets the output lines to recover from audio issues.
 	 * <p>
 	 * This method is useful when switching audio destinations (e.g., Bluetooth
 	 * devices) causes the SourceDataLine to enter a corrupted state. It closes
-	 * the current line and creates a new one with the same configuration.
+	 * each line the player writes to and opens it again on the same device with the
+	 * same configuration.
 	 * <p>
 	 * This only affects direct mode. In DAW mode, this method has no effect
 	 * since the DAW manages its own audio output.
@@ -318,25 +319,30 @@ public class StreamingAudioPlayer implements ConsoleFeatures {
 	 * If the scheduler is currently suspended, the new line
 	 * will be stopped immediately after creation to maintain
 	 * the suspended state.
-	 *
+	 * <p>
 	 * A stream built on device lines (see
 	 * {@link org.almostrealism.studio.stream.AudioStreamManager#createMultiDeviceStream})
-	 * plays through those lines rather than the direct output line, so it is not
-	 * reset: the caller has to rebuild the stream to reopen its devices.
+	 * plays through those lines rather than the direct output line, so they are the
+	 * lines reset.
 	 *
-	 * @return true if the reset was performed, false if not in direct mode,
-	 *         no direct output exists, or the stream plays through device lines
+	 * @return true if the reset was performed, false if not in direct mode or
+	 *         no output line exists
+	 * @throws RuntimeException if a line cannot be opened again; the stream then has to
+	 *                          be rebuilt
 	 */
 	public synchronized boolean resetOutputLine() {
-		if (activeMode != OutputMode.DIRECT || directOutput == null || !deviceLines.isEmpty()) {
+		if (activeMode != OutputMode.DIRECT || (directOutput == null && deviceLines.isEmpty())) {
 			log("Cannot reset output line: " +
-					(activeMode != OutputMode.DIRECT ? "not in direct mode"
-							: directOutput == null ? "no direct output"
-							: "the stream plays through device lines"));
+					(activeMode != OutputMode.DIRECT ? "not in direct mode" : "no output line"));
 			return false;
 		}
 
-		directOutput.reset();
+		if (deviceLines.isEmpty()) {
+			directOutput.reset();
+		} else {
+			deviceLines.forEach(OutputLine::reset);
+		}
+
 		return true;
 	}
 
