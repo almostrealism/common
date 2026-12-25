@@ -21,10 +21,12 @@ import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
 import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.studio.AudioScene;
 import org.almostrealism.studio.AudioSceneRealtimeRunner;
 import org.almostrealism.studio.arrange.MixdownManager;
+import org.almostrealism.studio.arrange.MixdownManagerPdslAdapter;
 import org.almostrealism.studio.routing.MixdownRouting;
 import org.almostrealism.studio.routing.MixdownRoutingCheck;
 import org.almostrealism.studio.routing.MixdownRoutingResolution;
@@ -47,7 +49,7 @@ import java.util.function.Consumer;
  * per-channel annotations that follow the scene's effects and reverb lists, reports "not
  * available" where no routing document is built, and is never a playback build — it records
  * nothing on the scene's routing state, reports no runtime failure to the resolver, and leaves
- * no device memory allocated.
+ * none of the blocks and argument collections it built allocated.
  */
 public class MixdownTraceTest extends TestSuiteBase {
 	/** The scene's channel count. */
@@ -65,11 +67,15 @@ public class MixdownTraceTest extends TestSuiteBase {
 	/** The PDSL mixdown switch as it was before the test. */
 	private boolean pdsl;
 
+	/** The hardware layer's constant cache switch as it was before the test. */
+	private boolean constantCache;
+
 	/** Creates a two-channel scene and forgets cached routing outcomes. */
 	@Before
 	public void createScene() {
 		efx = MixdownManager.enableEfx;
 		pdsl = MixdownManager.enablePdslMixdown;
+		constantCache = ProcessDetailsFactory.enableConstantCache;
 		MixdownManager.enablePdslMixdown = true;
 		MixdownRoutingResolver.clearCache();
 		scene = new AudioScene<>(120.0, CHANNELS, AudioScene.DEFAULT_DELAY_LAYERS, OutputLine.sampleRate);
@@ -81,6 +87,7 @@ public class MixdownTraceTest extends TestSuiteBase {
 	public void destroyScene() {
 		MixdownManager.enableEfx = efx;
 		MixdownManager.enablePdslMixdown = pdsl;
+		ProcessDetailsFactory.enableConstantCache = constantCache;
 		MixdownRoutingResolver.clearCache();
 		if (scene != null) scene.destroy();
 	}
@@ -183,11 +190,33 @@ public class MixdownTraceTest extends TestSuiteBase {
 		assertBuilt(second);
 		assertSends(second, new boolean[] { true, false }, new boolean[] { true, true });
 
-		// With effects off there is no effects bus, so no channel feeds it
+		// With effects off the layer has no reverb bus, so the reverb list marks no channel either
 		MixdownManager.enableEfx = false;
 		MixdownTrace dry = trace();
 		assertBuilt(dry);
-		assertSends(dry, new boolean[] { false, false }, new boolean[] { true, true });
+		assertSends(dry, new boolean[] { false, false }, new boolean[] { false, false });
+	}
+
+	/**
+	 * Each annotation carries the scene's own name for its channel, selected by scene channel
+	 * index rather than by position in the selection, and no name for a channel without one.
+	 */
+	@Test(timeout = 600000)
+	public void annotationsCarryChannelNames() {
+		scene.getChannelNames().add("Kick");
+		MixdownTrace partlyNamed = trace();
+		assertBuilt(partlyNamed);
+		Assert.assertEquals("Kick",
+				partlyNamed.getChannelAttrs().get(0).get(MixdownTrace.ATTR_CHANNEL_NAME));
+		Assert.assertNull(partlyNamed.getChannelAttrs().get(1).get(MixdownTrace.ATTR_CHANNEL_NAME));
+
+		scene.getChannelNames().add("Bass");
+		MixdownTrace single = new AudioSceneRealtimeRunner(scene).traceMixdown(List.of(1), FRAMES);
+		assertBuilt(single);
+		Assert.assertEquals(1, single.getChannelAttrs().size());
+		Map<String, Object> bass = single.getChannelAttrs().get(0);
+		Assert.assertEquals(1, bass.get(MixdownTrace.ATTR_CHANNEL));
+		Assert.assertEquals("Bass", bass.get(MixdownTrace.ATTR_CHANNEL_NAME));
 	}
 
 	/**
@@ -210,6 +239,28 @@ public class MixdownTraceTest extends TestSuiteBase {
 			Assert.assertEquals("reverb send of channel " + c, reverb[c], a.get(MixdownTrace.ATTR_REVERB_SEND));
 		}
 		Assert.assertFalse(trace.getResolution().isFallback());
+	}
+
+	/**
+	 * The reverb annotation is the mixdown adapter's own answer, so it follows the static reverb
+	 * trim as the built argument map does: with the trim at zero the layer sends no channel to
+	 * the reverb, and no channel in the reverb list is marked as a send.
+	 */
+	@Test(timeout = 600000)
+	public void reverbAnnotationFollowsTheReverbTrim() {
+		MixdownManager.enableEfx = true;
+		scene.getEfxManager().setWetChannels(new ArrayList<>(List.of(1)));
+		scene.getMixdownManager().setReverbChannels(new ArrayList<>(List.of(0, 1)));
+
+		double trim = MixdownManagerPdslAdapter.reverbSend;
+		try {
+			MixdownManagerPdslAdapter.reverbSend = 0.0;
+			MixdownTrace trimmed = trace();
+			assertBuilt(trimmed);
+			assertSends(trimmed, new boolean[] { false, true }, new boolean[] { false, false });
+		} finally {
+			MixdownManagerPdslAdapter.reverbSend = trim;
+		}
 	}
 
 	/**
@@ -247,8 +298,8 @@ public class MixdownTraceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A routing that fell back to the bundled default is reported on every channel, and the
-	 * trace is the default's build.
+	 * A routing that fell back to the bundled default is reported by the trace's resolution, and
+	 * the trace is the default's build.
 	 */
 	@Test(timeout = 600000)
 	public void fallenBackRoutingIsReported() {
@@ -327,9 +378,14 @@ public class MixdownTraceTest extends TestSuiteBase {
 	 * nothing refers to — such as the temporary results of evaluating the scene's automation
 	 * into its argument map — so a block or argument collection a trace failed to release, being
 	 * still referred to by the held trace, would remain in the reading.
+	 *
+	 * <p>The hardware layer's constant cache is off here: it keeps the constant arguments of the
+	 * last invocation on each shared compiled operation, which outlives any trace, so whether
+	 * they are in a reading depends on what else ran in the JVM.</p>
 	 */
 	@Test(timeout = 600000)
 	public void traceReleasesBuiltBlocks() throws InterruptedException {
+		ProcessDetailsFactory.enableConstantCache = false;
 		for (boolean effects : new boolean[] { true, false }) {
 			MixdownManager.enableEfx = effects;
 			assertBuilt(trace());

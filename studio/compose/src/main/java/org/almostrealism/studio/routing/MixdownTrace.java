@@ -33,9 +33,10 @@ import java.util.Objects;
  * and is read from {@link #getResolution()}, not repeated on each channel.
  *
  * <p>Obtained from {@code AudioSceneRealtimeRunner.traceMixdown}. A trace is not a playback
- * build: producing one records nothing into the scene's {@link MixdownRoutingState} (so none of its listeners hear of it),
- * never reports a runtime failure to {@link MixdownRoutingResolver}, and releases every block and
- * argument collection it built before it is returned. Its blocks are therefore never evaluated;
+ * build: producing one records nothing into the scene's {@link MixdownRoutingState} (so none of
+ * its listeners hear of it), never reports a runtime failure to
+ * {@link MixdownRoutingResolver}, and releases every block and argument collection it built
+ * before it is returned. Its blocks are therefore never evaluated;
  * the trace carries shapes and structure, not audio.</p>
  *
  * <p>A trace is <em>not available</em> when the mixdown is not built from a routing document at
@@ -55,10 +56,10 @@ public final class MixdownTrace {
 	/** Annotation key: the scene's name for the channel, or {@code null} when it has none. */
 	public static final String ATTR_CHANNEL_NAME = "channelName";
 
-	/** Annotation key: whether the channel feeds the effects bus. */
+	/** Annotation key: whether the traced layer sends the channel through the effects. */
 	public static final String ATTR_EFFECTS_SEND = "effectsSend";
 
-	/** Annotation key: whether the channel feeds the reverb. */
+	/** Annotation key: whether the traced layer sends the channel to its reverb bus. */
 	public static final String ATTR_REVERB_SEND = "reverbSend";
 
 	/** The channel selection traced. */
@@ -136,8 +137,8 @@ public final class MixdownTrace {
 	 *
 	 * @param channel         the scene channel index
 	 * @param channelName     the scene's name for it, or {@code null}
-	 * @param effectsSend     whether it feeds the effects bus
-	 * @param reverbSend      whether it feeds the reverb
+	 * @param effectsSend     whether it is sent through the effects
+	 * @param reverbSend      whether it is sent to the reverb
 	 * @return the annotation
 	 */
 	public static Map<String, Object> channelAttrs(int channel, String channelName, boolean effectsSend,

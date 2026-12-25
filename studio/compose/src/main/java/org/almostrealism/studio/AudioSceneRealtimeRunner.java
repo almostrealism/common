@@ -264,7 +264,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		List<Integer> resolved = channels != null ? channels :
 				IntStream.range(0, scene.getChannelCount()).boxed().collect(Collectors.toList());
 
-		if (MixdownManager.enablePdslMixdown && MixdownManager.supportsPdslMixdown(resolved)) {
+		if (MixdownRoutingResolver.capabilityViolation(resolved) == null) {
 			return createPdsl(output, resolved, bufferSize, options);
 		}
 
@@ -369,13 +369,17 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * <p>A trace is not a playback build. It records nothing into the scene's
 	 * {@link org.almostrealism.studio.routing.MixdownRoutingState} (none of its listeners hear
 	 * of it), and a failure to build is recorded in the returned trace rather than reported to
-	 * {@link MixdownRoutingResolver#recordRuntimeFailure}, so tracing can never turn the live
-	 * routing into a cached fallback. Only an {@link Error} propagates.</p>
+	 * {@link MixdownRoutingResolver#recordRuntimeFailure}, so a failure of the traced build never
+	 * turns the live routing into a cached fallback. Only an {@link Error} propagates.</p>
 	 *
-	 * <p>Each channel is annotated with its index and name, whether it feeds the effects bus
-	 * (it is in {@link EfxManager#getWetChannels()} and effects are on,
-	 * {@link MixdownManager#enableEfx}), whether it feeds the reverb (it is in
-	 * {@link MixdownManager#getReverbChannels()}). Whether the traced routing fell back to the
+	 * <p>Resolving goes through the resolver's shared cache, as any resolution does: a custom
+	 * routing not validated before is validated here, and the outcome (accepted or not) is the
+	 * one a later runner build with the same configuration uses.</p>
+	 *
+	 * <p>Each channel is annotated with its index and name, whether it is sent through the
+	 * effects ({@link MixdownManagerPdslAdapter#isEffectsSend}) and whether it is sent to the
+	 * reverb ({@link MixdownManagerPdslAdapter#isReverbSend}), as answered by the adapter that
+	 * supplied the traced layer's arguments. Whether the traced routing fell back to the
 	 * bundled default is a property of the whole trace, read from its resolution
 	 * ({@link MixdownRoutingResolution#isFallback()}).</p>
 	 *
@@ -398,7 +402,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 				resolveRouting(scene.getMixdownRouting().getSource(), resolved, bufferSize);
 		String layerName = mixdownLayerName();
 		TraversalPolicy shape = new TraversalPolicy(perSideRows(resolved.size()), bufferSize);
-		EfxManager efx = MixdownManager.enableEfx ? scene.getEfxManager() : null;
+		MixdownManagerPdslAdapter adapter = new MixdownManagerPdslAdapter(scene.getMixdownManager(),
+				MixdownManager.enableEfx ? scene.getEfxManager() : null,
+				pdslConfig(resolved, bufferSize), ChannelInfo.StereoChannel.LEFT);
 
 		PdslTrace trace = new PdslTrace();
 		PdslLoader loader = MixdownRoutingResolver.newLoader(trace);
@@ -407,9 +413,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		try {
 			PdslNode.Program program = routing.parseWith(loader);
 			stage = "built";
-			MixdownLayer layer = buildMixdownLayer(ChannelInfo.StereoChannel.LEFT,
-					scene.getMixdownManager(), efx, pdslConfig(resolved, bufferSize),
-					loader, program, layerName, shape, releases, false);
+			MixdownLayer layer = buildMixdownLayer(adapter, loader, program, layerName, shape,
+					releases, false);
 			releases.add(() -> Destroyable.destroy(layer.block));
 		} catch (PdslParseException e) {
 			trace.recordError(stage, e);
@@ -420,25 +425,26 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			Try.runAll(releases);
 		}
 
-		return MixdownTrace.of(resolved, layerName, trace, routing, channelAttrs(resolved, efx));
+		return MixdownTrace.of(resolved, layerName, trace, routing, channelAttrs(resolved, adapter));
 	}
 
 	/**
-	 * Builds the per-channel annotations of a {@link #traceMixdown trace}.
+	 * Builds the per-channel annotations of a {@link #traceMixdown trace}. The adapter that
+	 * supplied the layer's arguments decides the sends, so an annotation never contradicts the
+	 * traced layer.
 	 *
 	 * @param channels the traced channels
-	 * @param efx      the effects manager when effects are on, else {@code null}
+	 * @param adapter  the adapter that supplied the traced layer's arguments
 	 * @return one annotation per channel, in selection order
 	 */
-	private List<Map<String, Object>> channelAttrs(List<Integer> channels, EfxManager efx) {
+	private List<Map<String, Object>> channelAttrs(List<Integer> channels,
+												   MixdownManagerPdslAdapter adapter) {
 		List<String> names = scene.getChannelNames();
-		List<Integer> reverb = scene.getMixdownManager().getReverbChannels();
 		List<Map<String, Object>> attrs = new ArrayList<>();
 		for (int channel : channels) {
 			String name = channel < names.size() ? names.get(channel) : null;
-			boolean effects = efx != null && efx.getWetChannels().contains(channel);
-			attrs.add(MixdownTrace.channelAttrs(channel, name, effects,
-					reverb != null && reverb.contains(channel)));
+			attrs.add(MixdownTrace.channelAttrs(channel, name,
+					adapter.isEffectsSend(channel), adapter.isReverbSend(channel)));
 		}
 		return attrs;
 	}
@@ -1228,59 +1234,53 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 							   PdslLoader loader, PdslNode.Program program, String layerName,
 							   TraversalPolicy shape, PackedCollection sideInput,
 							   int bufferSize, List<Runnable> rollback) {
-		MixdownLayer layer = buildMixdownLayer(side, mixdown, efx, config, loader, program,
-				layerName, shape, rollback, true);
+		MixdownManagerPdslAdapter adapter =
+				new MixdownManagerPdslAdapter(mixdown, efx, config, side);
+		MixdownLayer layer = buildMixdownLayer(adapter, loader, program, layerName, shape,
+				rollback, true);
 		Map<String, Object> args = layer.args;
 		CompiledModel compiled = compileMixdownModel(layer.block, shape);
 		rollback.add(compiled::destroy);
-		Supplier<Runnable> automationRefresh = layer.adapter.automationRefresh(args);
+		Supplier<Runnable> automationRefresh = adapter.automationRefresh(args);
 		PackedCollection output = buildTime.measure(BUILD_FIRST_FORWARD,
 				() -> compiled.forward(sideInput));
-		return new PdslSide(layer.adapter, args, compiled, automationRefresh, output, bufferSize);
+		return new PdslSide(adapter, args, compiled, automationRefresh, output, bufferSize);
 	}
 
 	/**
-	 * What the layer-building step produces for one stereo side: the adapter carrying the side's
-	 * pan gain, the argument map it built, and the uncompiled mixdown block.
+	 * What the layer-building step produces for one stereo side: the argument map the side's
+	 * adapter built, and the uncompiled mixdown block.
 	 *
-	 * @param adapter the side's adapter
-	 * @param args    the side's argument map
-	 * @param block   the built, uncompiled mixdown layer
+	 * @param args  the side's argument map
+	 * @param block the built, uncompiled mixdown layer
 	 */
-	private record MixdownLayer(MixdownManagerPdslAdapter adapter, Map<String, Object> args,
-								Block block) { }
+	private record MixdownLayer(Map<String, Object> args, Block block) { }
 
 	/**
 	 * The layer-building step shared by a runner build ({@link #buildSide}) and a
-	 * {@link #traceMixdown trace}: creates the side's adapter, builds its argument map,
+	 * {@link #traceMixdown trace}: builds the argument map of the side's adapter,
 	 * registers the map's release in {@code releases} as soon as it exists, and interprets the
 	 * mixdown layer into an uncompiled {@link Block}. The block is not registered; the caller
 	 * owns it (a runner build hands it to the compiled model, a trace destroys it).
 	 *
-	 * @param side      the stereo side this mixdown renders
-	 * @param mixdown   the scene mixdown manager
-	 * @param efx       the effects manager for the wet layer, or {@code null} for the base layer
-	 * @param config    the structural configuration
+	 * @param adapter   the side's adapter, which supplies the layer's arguments
 	 * @param loader    the PDSL loader (a traced loader records the build)
 	 * @param program   the parsed PDSL program
 	 * @param layerName the mixdown layer to build
 	 * @param shape     the per-side model input shape
 	 * @param releases  receives the release of the argument map
 	 * @param timed     whether to record the steps in {@link #buildTime}, as a runner build does
-	 * @return the adapter, argument map and block
+	 * @return the argument map and block
 	 */
-	private MixdownLayer buildMixdownLayer(ChannelInfo.StereoChannel side, MixdownManager mixdown,
-										   EfxManager efx, MixdownManagerPdslAdapter.Config config,
+	private MixdownLayer buildMixdownLayer(MixdownManagerPdslAdapter adapter,
 										   PdslLoader loader, PdslNode.Program program,
 										   String layerName, TraversalPolicy shape,
 										   List<Runnable> releases, boolean timed) {
-		MixdownManagerPdslAdapter adapter =
-				new MixdownManagerPdslAdapter(mixdown, efx, config, side);
 		Map<String, Object> args = timedStep(timed, BUILD_ARGS, adapter::buildArgsMap);
 		releases.add(() -> MixdownRoutingResolver.releaseArguments(args));
 		Block block = timedStep(timed, BUILD_LAYER,
 				() -> loader.buildLayer(program, layerName, shape, args));
-		return new MixdownLayer(adapter, args, block);
+		return new MixdownLayer(args, block);
 	}
 
 	/**

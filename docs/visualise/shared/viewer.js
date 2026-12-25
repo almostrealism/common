@@ -132,7 +132,7 @@ function prefersReducedMotion() {
  *   brightens and labels the neighbourhood without enlarging any one node;
  * - `refreshLabels()` — rewrite the text of the labels on screen from `labelOf`, in place,
  *   without rebuilding the meshes or moving the camera;
- * - `clearFocus()` — undo the focus; `dispose()` — release GPU resources.
+ * - `clearFocus()` — undo the focus; `dispose()` — remove the labels and release GPU resources.
  *
  * @param {HTMLCanvasElement} canvas the canvas to draw into
  * @param {object} [options]
@@ -551,6 +551,8 @@ export function createViewer(canvas, options = {}) {
       clearMeshes();
       clearRegions();
       clearEdgeLines();
+      // TODO(review): cover label removal on a second embed load(); the tests stub the viewer
+      for (const element of state.labels.values()) element.remove();
       pickTarget.dispose();
       controls.dispose();
       renderer.dispose();
