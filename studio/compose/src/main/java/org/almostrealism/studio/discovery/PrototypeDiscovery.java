@@ -637,7 +637,7 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 			int positiveCount = 0;
 			for (WaveDetailsStore.NeighborResult neighbor : neighbors) {
 				if (!neighbor.identifier().equals(details.getIdentifier())) {
-					double sim = (double) neighbor.similarity();
+					double sim = neighbor.similarity();
 					details.getSimilarities().put(neighbor.identifier(), sim);
 					if (DIAGNOSTICS_ENABLED) {
 						neighborCount++;

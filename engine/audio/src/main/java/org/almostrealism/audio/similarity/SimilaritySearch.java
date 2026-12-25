@@ -64,9 +64,10 @@ public class SimilaritySearch implements ConsoleFeatures {
 	public static final double NEIGHBOR_INDEX_COVERAGE = 0.9;
 
 	/**
-	 * Fewest nearest items {@link #ranked} scores exactly, however few matches are
-	 * asked for, so that the order of the first few is not decided by the
-	 * nearest-neighbor index alone.
+	 * Fewest nearest items a search for the closest matches ({@link #ranked}, and the
+	 * children of a {@link org.almostrealism.audio.data.WaveDetailsNode}) scores exactly,
+	 * however few matches are asked for, so that the order of the first few is not
+	 * decided by the nearest-neighbor index alone.
 	 */
 	public static final int RANKED_CANDIDATES = 100;
 
@@ -85,16 +86,22 @@ public class SimilaritySearch implements ConsoleFeatures {
 	/**
 	 * Computes the similarity scores missing from the given details' similarity
 	 * map for each of the given targets. Each score is stored in both items'
-	 * maps. The details' own identifier is skipped.
+	 * maps. The details' own identifier is skipped. This fills in the map as far as it
+	 * can: a failure is logged, and the scores computed before it are kept.
 	 *
 	 * @param details   the details to compute similarities for
 	 * @param targetIds identifiers of the items to compare against
 	 * @return the same WaveDetails instance with its similarity map updated
 	 */
 	public WaveDetails compute(WaveDetails details, Collection<String> targetIds) {
-		score(details, targetIds.stream()
-				.filter(id -> !details.getSimilarities().containsKey(id))
-				.toList());
+		try {
+			score(details, targetIds.stream()
+					.filter(id -> !details.getSimilarities().containsKey(id))
+					.toList());
+		} catch (RuntimeException e) {
+			warn("Failed to load similarities for " + details.getIdentifier(), e);
+		}
+
 		return details;
 	}
 
@@ -108,54 +115,55 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * discarded with it, and each batch's snapshots are released once the batch is
 	 * scored (or fails), so repeated searches do not accumulate their tensors.
 	 *
+	 * <p>A failure is thrown rather than answered with the scores computed so far, so
+	 * that a search which could not run is not mistaken for one that found little or
+	 * nothing.</p>
+	 *
 	 * @param details   the details to compute similarities for
 	 * @param targetIds identifiers of the items to compare against
-	 * @return the computed scores, by target identifier
+	 * @return the computed scores, by target identifier, without the targets that
+	 *         cannot be compared with the details (no features for the same model)
 	 */
 	private Map<String, Double> score(WaveDetails details, Collection<String> targetIds) {
 		Map<String, Double> scores = new HashMap<>();
 
-		try {
-			List<String> targets = new ArrayList<>(targetIds);
-			targets.remove(details.getIdentifier());
+		List<String> targets = new ArrayList<>(targetIds);
+		targets.remove(details.getIdentifier());
 
-			int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
+		int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
 
-			for (int start = 0; start < targets.size(); start += batchSize) {
-				List<WaveDetails> batch = new ArrayList<>();
+		for (int start = 0; start < targets.size(); start += batchSize) {
+			List<WaveDetails> batch = new ArrayList<>();
 
-				try {
-					for (String id : targets.subList(start, Math.min(start + batchSize, targets.size()))) {
-						WaveDetails target = library.get(id);
-						if (target != null) batch.add(target);
-					}
-
-					if (batch.isEmpty()) continue;
-
-					double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
-
-					for (int i = 0; i < batch.size(); i++) {
-						WaveDetails target = batch.get(i);
-						double similarity = similarities[i];
-
-						if (details.getIdentifier() != null && Math.abs(similarity - 1.0) < 1e-5) {
-							warn("Identical features for distinct files");
-						}
-
-						scores.put(target.getIdentifier(), similarity);
-						details.getSimilarities().put(target.getIdentifier(), similarity);
-
-						if (details.getIdentifier() != null)
-							target.getSimilarities().put(details.getIdentifier(), similarity);
-					}
-				} finally {
-					// A store hands out a caller-owned snapshot per read (WaveDetailsStore#get), so
-					// they are released here; an in-memory library's shared records are kept
-					if (library.getStore() != null) batch.forEach(WaveDetails::releaseAllData);
+			try {
+				for (String id : targets.subList(start, Math.min(start + batchSize, targets.size()))) {
+					WaveDetails target = library.get(id);
+					if (target != null) batch.add(target);
 				}
+
+				if (batch.isEmpty()) continue;
+
+				double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
+
+				for (int i = 0; i < batch.size(); i++) {
+					WaveDetails target = batch.get(i);
+					double similarity = similarities[i];
+
+					if (details.getIdentifier() != null && Math.abs(similarity - 1.0) < 1e-5) {
+						warn("Identical features for distinct files");
+					}
+
+					if (similarity > -Double.MAX_VALUE) scores.put(target.getIdentifier(), similarity);
+					details.getSimilarities().put(target.getIdentifier(), similarity);
+
+					if (details.getIdentifier() != null)
+						target.getSimilarities().put(details.getIdentifier(), similarity);
+				}
+			} finally {
+				// A store hands out a caller-owned snapshot per read (WaveDetailsStore#get), so
+				// they are released here; an in-memory library's shared records are kept
+				if (library.getStore() != null) batch.forEach(WaveDetails::releaseAllData);
 			}
-		} catch (Exception e) {
-			warn("Failed to load similarities for " + details.getIdentifier(), e);
 		}
 
 		return scores;
@@ -183,7 +191,9 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * @param candidates how many nearest items to score
 	 * @param excluded   identifiers of items to leave out
 	 * @return a map from item identifiers to similarity scores, covering the
-	 *         scored items and no excluded item
+	 *         scored items and no excluded item; an item that cannot be compared,
+	 *         such as one not analysed for the current model yet, is left out
+	 * @throws RuntimeException if the items could not be read or scored
 	 */
 	public Map<String, Double> nearest(WaveDetails details, int candidates, Set<String> excluded) {
 		if (details == null) return Collections.emptyMap();
@@ -220,15 +230,26 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * @param excluded identifiers of items to leave out
 	 * @return at most {@code count} matches, most similar first
 	 */
-	public List<Match> ranked(WaveDetails details, int count, Set<String> excluded) {
+	public List<WaveDetailsStore.NeighborResult> ranked(WaveDetails details, int count, Set<String> excluded) {
 		if (details == null || count <= 0) return Collections.emptyList();
 
-		return nearest(details, Math.max(count, RANKED_CANDIDATES), excluded).entrySet().stream()
-				.filter(e -> e.getValue() > -Double.MAX_VALUE)
-				.map(e -> new Match(e.getKey(), e.getValue()))
-				.sorted(Comparator.comparingDouble(Match::similarity).reversed()
-						.thenComparing(Match::identifier))
-				.limit(count)
+		return mostSimilarFirst(nearest(details, Math.max(count, RANKED_CANDIDATES), excluded))
+				.stream().limit(count).toList();
+	}
+
+	/**
+	 * Puts similarity scores in the order every list of similar sounds uses: most similar
+	 * first, and items that score the same by identifier, so the same query always lists
+	 * them alike.
+	 *
+	 * @param scores similarity scores by item identifier, such as those {@link #nearest} returns
+	 * @return every scored item, in order
+	 */
+	public static List<WaveDetailsStore.NeighborResult> mostSimilarFirst(Map<String, Double> scores) {
+		return scores.entrySet().stream()
+				.map(e -> new WaveDetailsStore.NeighborResult(e.getKey(), e.getValue()))
+				.sorted(Comparator.comparingDouble(WaveDetailsStore.NeighborResult::similarity).reversed()
+						.thenComparing(WaveDetailsStore.NeighborResult::identifier))
 				.toList();
 	}
 
@@ -271,12 +292,4 @@ public class SimilaritySearch implements ConsoleFeatures {
 				.toList();
 		return nearest.isEmpty() ? null : nearest;
 	}
-
-	/**
-	 * One item of the library and its similarity to a query.
-	 *
-	 * @param identifier the item's identifier
-	 * @param similarity its similarity to the query; higher is closer
-	 */
-	public record Match(String identifier, double similarity) { }
 }

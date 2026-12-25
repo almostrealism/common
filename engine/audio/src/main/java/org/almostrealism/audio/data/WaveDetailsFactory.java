@@ -29,6 +29,7 @@ import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -468,6 +469,11 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * released here, since a provider may share it with other readers of the same source; a
 	 * copy resampled for this call is owned by it alone and is destroyed once described.
 	 *
+	 * <p>Audio that cannot be read is an answer rather than a failure, whether that shows in
+	 * the file's header or only once its samples are decoded: the result is {@code null} and the
+	 * cause is logged. Any other failure is thrown, so {@code null} always means the clip itself
+	 * could not be used.</p>
+	 *
 	 * @param provider the audio to describe
 	 * @return the query details, or {@code null} if the provider is {@code null},
 	 *         unreadable, or supplies no audio
@@ -478,7 +484,14 @@ public class WaveDetailsFactory implements CodeFeatures {
 
 		// WaveDataProvider.get(int) returns the shared native data at the same rate, else a new copy
 		boolean resampled = provider.getSampleRate() != getSampleRate();
-		WaveData data = provider.get(getSampleRate());
+		WaveData data;
+		try {
+			data = provider.get(getSampleRate());
+		} catch (UncheckedIOException e) {
+			warn("Could not read " + provider.getKey() + " (" + e.getMessage() + ")");
+			return null;
+		}
+
 		if (data == null) return null;
 
 		try {

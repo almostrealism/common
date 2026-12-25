@@ -41,6 +41,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -231,7 +232,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 
 		WaveDetails query = described(library.getWaveDetailsFactory().forClip(clip(tone(233.0))));
 		for (int run = 0; run < 2; run++) {
-			List<SimilaritySearch.Match> matches = new SimilaritySearch(library).ranked(query, 3, Set.of());
+			List<WaveDetailsStore.NeighborResult> matches = new SimilaritySearch(library).ranked(query, 3, Set.of());
 			Assert.assertEquals("every stored sound is ranked: " + matches, 3, matches.size());
 			Assert.assertEquals("the closest pitch ranks first: " + matches, "tone-220", matches.get(0).identifier());
 		}
@@ -248,6 +249,144 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		}
 
 		Assert.assertNotNull("the query's own features are untouched", query.getFeatureData());
+	}
+
+	/**
+	 * After a change of feature model, a sound the library has analysed only for the earlier
+	 * model cannot be compared with a clip until it is analysed again, so it is not listed as one of the sounds most like it: neither by the ranked
+	 * search nor among the children of a root made from the clip.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 120000)
+	public void soundsOfAnEarlierModelAreNotListed() throws IOException {
+		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE));
+		String low = addSample(samples.resolve("Low.wav"), tone(220.0));
+
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider() {
+			@Override
+			public String getModelIdentifier() { return "earlier-model"; }
+		});
+		String waiting = addSample(samples.resolve("Waiting.wav"), tone(233.0));
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+		Assert.assertTrue("the library still lists the sound as analysed",
+				library.getAllIdentifiers().contains(new FileWaveDataProvider(waiting).getIdentifier()));
+
+		FileWaveDataProvider query = new FileWaveDataProvider(
+				write(tempDir.resolve("outside/Query.wav"), tone(233.0)).getPath());
+		Assert.assertEquals("only the analysed sound is ranked",
+				List.of(new FileWaveDataProvider(low).getIdentifier()),
+				library.findSimilar(query, 4).stream().map(WaveDetailsStore.NeighborResult::identifier).toList());
+
+		WaveDetailsNode root = WaveDetailsNode.forClip(library, query, query.getResourcePath(), 20);
+		described(root.getDetails());
+		Assert.assertEquals("only the analysed sound is a child", List.of(low),
+				root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList());
+	}
+
+	/**
+	 * Sounds that score the same against a clip are listed in order of identifier, by the
+	 * ranked search and as the children of a root alike, so repeating a search gives the
+	 * same list.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 120000)
+	public void equallySimilarSoundsKeepOneOrder() throws IOException {
+		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE) {
+			@Override
+			public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates,
+															  Set<String> excluded) {
+				// Every sound equally similar, handed over in the reverse of the expected order
+				Map<String, Double> scores = new LinkedHashMap<>();
+				getAllIdentifiers().stream().sorted(Comparator.reverseOrder()).forEach(id -> scores.put(id, 0.5));
+				return scores;
+			}
+		});
+
+		for (int i = 0; i < 6; i++) {
+			addSample(samples.resolve("Tone" + i + ".wav"), tone(220.0 + 40.0 * i));
+		}
+
+		FileWaveDataProvider query = new FileWaveDataProvider(
+				write(tempDir.resolve("outside/Query.wav"), tone(233.0)).getPath());
+		WaveDetailsNode root = WaveDetailsNode.forClip(library, query, query.getResourcePath(), 4);
+		described(root.getDetails());
+		Assert.assertEquals("the first four identifiers are listed, in order",
+				library.getAllIdentifiers().stream().sorted().limit(4).toList(),
+				root.getChildren().stream().map(child -> child.getDetails().getIdentifier()).toList());
+	}
+
+	/**
+	 * Audio that cannot be read describes nothing, whether its header or only its samples
+	 * cannot be read; any other failure to supply it is thrown, so a missing description
+	 * always means the clip itself could not be used.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void onlyUnreadableAudioIsNotDescribed() throws IOException {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(new SpectralFeatureProvider());
+
+		File garbage = Files.writeString(tempDir.resolve("Garbage.wav"), "not a sound").toFile();
+		FileWaveDataProvider unreadable = new FileWaveDataProvider(garbage);
+		Assert.assertFalse("a file whose header cannot be read is not readable", unreadable.isReadable());
+		FileWaveDataProvider.forgetFile(garbage);
+		Assert.assertNull("a file with no readable header", factory.forClip(unreadable));
+
+		File sound = write(tempDir.resolve("Sound.wav"), tone(233.0));
+		Assert.assertNull("a file whose samples cannot be read", factory.forClip(
+				failingProvider(sound, new UncheckedIOException(new IOException("truncated")))));
+		assertRejects(IllegalStateException.class, () -> factory.forClip(
+				failingProvider(sound, new IllegalStateException("not the file"))));
+	}
+
+	/**
+	 * Returns a provider of a file whose header can be read but whose samples cannot.
+	 *
+	 * @param file    the file
+	 * @param failure what loading the samples fails with
+	 * @return the provider
+	 */
+	private static FileWaveDataProvider failingProvider(File file, RuntimeException failure) {
+		return new FileWaveDataProvider(file) {
+			@Override
+			protected WaveData load() { throw failure; }
+		};
+	}
+
+	/**
+	 * When the library's records cannot be read, the search for the sounds most like one of
+	 * the library's own fails just as a search by a clip does, while the pass that fills in a
+	 * sound's similarity map keeps what it has and carries on.
+	 *
+	 * @throws IOException if the library folder cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void failedLibrarySoundSearchIsNotReportedAsNoMatches() throws IOException {
+		startUnreadableLibrary();
+
+		WaveDetails sound = described(new WaveDetails("library-sound", SAMPLE_RATE));
+		sound.getSimilarities().put("scored-earlier", 0.5);
+		assertRejects(IllegalStateException.class,
+				() -> library.getNearestSimilarities(sound, 4, Set.of()));
+		Assert.assertEquals("scores computed earlier are kept", Map.of("scored-earlier", 0.5),
+				library.computeSimilarities(sound).getSimilarities());
+	}
+
+	/**
+	 * When the library's records cannot be read, a search by a clip fails rather than
+	 * reporting that nothing matches.
+	 *
+	 * @throws IOException if the library folder cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void failedClipSearchIsNotReportedAsNoMatches() throws IOException {
+		startUnreadableLibrary();
+
+		WaveDetails query = described(library.getWaveDetailsFactory().forClip(clip(tone(233.0))));
+		assertRejects(IllegalStateException.class, () -> new SimilaritySearch(library).ranked(query, 4, Set.of()));
 	}
 
 	/**
@@ -388,7 +527,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		File query = write(tempDir.resolve("outside/Query.wav"), tone(233.0));
 		String lowId = new FileWaveDataProvider(low).getIdentifier();
 
-		List<SimilaritySearch.Match> matches = library.findSimilar(new FileWaveDataProvider(query.getPath()), 4);
+		List<WaveDetailsStore.NeighborResult> matches = library.findSimilar(new FileWaveDataProvider(query.getPath()), 4);
 		Assert.assertEquals("every library sound is ranked: " + matches, 4, matches.size());
 		Assert.assertEquals("the closest pitch ranks first: " + matches, lowId, matches.get(0).identifier());
 		for (int i = 1; i < matches.size(); i++) {
@@ -470,6 +609,21 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 				new FileWaveDataProvider(query.getPath()), query.getPath(), 20));
 		Assert.assertEquals("the clip was described again", 2, describedFeatures.size());
 		Assert.assertTrue("the failed root's features are released", describedFeatures.get(1).isDestroyed());
+	}
+
+	/**
+	 * Makes a library whose only record cannot be read the test's library.
+	 *
+	 * @throws IOException if the library folder cannot be created
+	 */
+	private void startUnreadableLibrary() throws IOException {
+		startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE) {
+			@Override
+			public Set<String> getAllIdentifiers() { return Set.of("unreadable"); }
+
+			@Override
+			public WaveDetails get(String identifier) { throw new IllegalStateException("record lost"); }
+		});
 	}
 
 	/**
@@ -601,7 +755,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	 * of the frame's spectrum at eight octave-spaced frequencies, so sounds of a similar pitch
 	 * have features pointing the same way and a tone and noise do not.
 	 */
-	private static final class SpectralFeatureProvider implements WaveDataFeatureProvider, CodeFeatures {
+	private static class SpectralFeatureProvider implements WaveDataFeatureProvider, CodeFeatures {
 		/** Audio frames per feature frame. */
 		private static final int HOP = 2048;
 

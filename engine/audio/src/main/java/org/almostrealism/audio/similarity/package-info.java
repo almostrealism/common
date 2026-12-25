@@ -41,7 +41,7 @@
  * <h2>Searching with a sound from outside the library</h2>
  * <pre>{@code
  * AudioLibrary library = ...;
- * List<SimilaritySearch.Match> matches =
+ * List<WaveDetailsStore.NeighborResult> matches =
  *     library.findSimilar(new FileWaveDataProvider("/path/to/clip.wav"), 20);
  * }</pre>
  *

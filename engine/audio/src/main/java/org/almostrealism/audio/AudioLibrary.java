@@ -1062,7 +1062,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return at most {@code count} matches, most similar first; empty if there is no audio
 	 * @throws IllegalStateException if no feature provider is configured
 	 */
-	public List<SimilaritySearch.Match> findSimilar(WaveDataProvider provider, int count) {
+	public List<WaveDetailsStore.NeighborResult> findSimilar(WaveDataProvider provider, int count) {
 		WaveDetails query = describeClip(provider);
 		if (query == null) return Collections.emptyList();
 		try {

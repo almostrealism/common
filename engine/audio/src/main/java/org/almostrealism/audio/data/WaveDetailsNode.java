@@ -20,6 +20,7 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Tree;
 import io.almostrealism.util.FrequencyCache;
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.similarity.SimilaritySearch;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 
@@ -28,7 +29,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -86,18 +86,8 @@ import java.util.stream.Collectors;
  * @see Tree
  */
 public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, ConsoleFeatures {
-	/**
-	 * Comparator for sorting similarity scores in descending order.
-	 * Higher similarity values appear first.
-	 */
-	private static final Comparator<Map.Entry<String, Double>> comparator =
-			Map.Entry.<String, Double>comparingByValue().reversed();
-
 	/** How many similar items a node lists under it unless a child limit is given. */
 	public static final int DEFAULT_CHILD_LIMIT = 20;
-
-	/** Fewest nearest items scored when computing a node's children. */
-	private static final int MIN_CANDIDATES = 100;
 
 	/** Nearest items scored per child the node may list. */
 	private static final int CANDIDATES_PER_CHILD = 5;
@@ -338,7 +328,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 *   <li>Retrieves similarity scores for the nearest items from
 	 *       {@link AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)}</li>
 	 *   <li>Filters out any samples in the exclusion set</li>
-	 *   <li>Sorts samples by similarity (highest first)</li>
+	 *   <li>Sorts samples by similarity ({@link SimilaritySearch#mostSimilarFirst})</li>
 	 *   <li>Skips samples with no file in the library, files already listed, and
 	 *       other copies of a sound already listed (or of this node's own file)</li>
 	 *   <li>Selects the top {@link #childLimit} matches</li>
@@ -352,7 +342,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	protected void refreshChildren() {
 		Set<String> excluded = excludedIdentifiers == null ? Collections.emptySet() : excludedIdentifiers;
 		Map<String, Double> similarities = library.getNearestSimilarities(details,
-				Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit), excluded);
+				Math.max(SimilaritySearch.RANKED_CANDIDATES, CANDIDATES_PER_CHILD * childLimit), excluded);
 
 		PathResolver paths = new PathResolver();
 		Set<String> listedPaths = new HashSet<>();
@@ -360,38 +350,38 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 		if (resourcePath != null) listedSounds.add(ListedSound.of(details.getIdentifier(), resourcePath, 1.0));
 
 		List<WaveDetailsNode> nodes = new ArrayList<>();
-		for (Map.Entry<String, Double> entry : similarities.entrySet().stream().sorted(comparator).toList()) {
+		for (WaveDetailsStore.NeighborResult entry : SimilaritySearch.mostSimilarFirst(similarities)) {
 			if (nodes.size() >= childLimit) break;
-			if (excluded.contains(entry.getKey())) continue;
+			if (excluded.contains(entry.identifier())) continue;
 
-			String path = paths.pathFor(entry.getKey());
+			String path = paths.pathFor(entry.identifier());
 			if (path == null) {
-				logCandidate("Dropped (no file)", entry.getKey(), null, entry.getValue());
+				logCandidate("Dropped (no file)", entry.identifier(), null, entry.similarity());
 				continue;
 			} else if (!listedPaths.add(path)) {
-				logCandidate("Dropped (path already listed)", entry.getKey(), path, entry.getValue());
+				logCandidate("Dropped (path already listed)", entry.identifier(), path, entry.similarity());
 				continue;
 			}
 
 			// The same sound saved under another path has its own identifier, and
 			// so its own record, but it is the same file as far as the user can tell
-			ListedSound sound = ListedSound.of(entry.getKey(), path, entry.getValue());
+			ListedSound sound = ListedSound.of(entry.identifier(), path, entry.similarity());
 			List<ListedSound> sameName = listedSounds.stream().filter(sound::sameName).toList();
 			ListedSound same = sameName.stream().filter(listed -> sameSound(sound, listed)).findFirst().orElse(null);
 			if (same != null) {
-				logCandidate("Dropped (same sound as " + same.path() + ")", entry.getKey(), path, entry.getValue());
+				logCandidate("Dropped (same sound as " + same.path() + ")", entry.identifier(), path, entry.similarity());
 				continue;
 			}
 
-			WaveDetails d = library.get(entry.getKey());
+			WaveDetails d = library.get(entry.identifier());
 			if (d == null) {
-				logCandidate("Dropped (no details)", entry.getKey(), path, entry.getValue());
+				logCandidate("Dropped (no details)", entry.identifier(), path, entry.similarity());
 				continue;
 			}
 
 			if (!sameName.isEmpty()) {
 				logCandidate("Kept (name already listed at " + sameName.get(0).path() + ")",
-						entry.getKey(), path, entry.getValue());
+						entry.identifier(), path, entry.similarity());
 			}
 
 			listedSounds.add(sound);
