@@ -116,8 +116,7 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 	/**
 	 * The ping-pong step: {@code denoised = x - t * modelOutput}, then
 	 * {@code (1 - tPrev) * denoised + tPrev * noise}, which for an element whose next time is zero
-	 * is the denoised value alone. Without noise (as {@link org.almostrealism.ml.diffusion.DiffusionSampler} passes at the final
-	 * step of a run with one time for the whole latent) the step is the denoised value.
+	 * is the denoised value alone. Without noise the step is the denoised value.
 	 */
 	@Override
 	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,

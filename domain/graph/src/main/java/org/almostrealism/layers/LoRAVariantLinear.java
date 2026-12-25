@@ -18,18 +18,14 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
-import io.almostrealism.uml.Named;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.graph.Cell;
 import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
-import java.util.function.Supplier;
 
 /**
  * A linear layer whose frozen base weight {@code W} ({@code [out, in]}) is adapted by one of the
@@ -38,18 +34,19 @@ import java.util.function.Supplier;
  * {@link LoRALinear}'s, which applies its delta to the activations without forming the weight.
  *
  * <p>The layer owns the adapter's factors and holds them as a {@link LowRankAdapter}, whose
- * {@link LowRankAdapter#adapted(CollectionProducer) adapted weight} is the weight of the forward
+ * {@link LowRankAdapter#adapt(CollectionProducer) adapted weight} is the weight of the forward
  * pass: built in the computation graph on every forward pass, in the factor layout an adapter
- * checkpoint holds, so the weight trained here is the one {@link LowRankAdapter#adapt} applies
- * at inference, and that deploys the trained weight as a plain dense layer
- * ({@code getAdapter().adapt(getBaseWeights())}). The output is {@code V @ x + bias}, with the
+ * checkpoint holds, so the weight trained here is the one a checkpoint applies at inference, and
+ * {@code getAdapter().adapt(getBaseWeights())} is the trained weight to deploy as a plain dense
+ * layer. The output is {@code V @ x + bias}, with the
  * base bias, which is not adapted.</p>
  *
  * <p>The factors are initialized by the layer's {@link #setup() setup} operation, which runs when
- * the model holding the layer is compiled or reset, as for {@link LayerFeatures#dense dense} layers.
+ * the model holding the layer is compiled or reset, as for {@link LayerFeatures#dense dense} layers;
+ * compiling or resetting the model again therefore discards what the factors have learned.
  * Once set up, the layer computes what the base layer computes: the delta is exactly zero
  * (the up projection, or the LoRA-XS core, starts at zero), and each magnitude starts at
- * {@link LowRankAdapter#rowNorms the norm} the forward pass divides it by, computed by the same
+ * {@linkplain LowRankAdapter#rowDivisors the norm} the forward pass divides it by, computed by the same
  * graph, so every rescaling factor is one. The forms without a column magnitude reproduce the
  * base output bit for bit; a column norm recomputed inside the forward kernel may round
  * differently, by a unit in its last place, which moves the output by a few units of
@@ -67,25 +64,10 @@ import java.util.function.Supplier;
  * @see LoRAVariantProjectionFactory
  * @see LoRALinear
  */
-public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerFeatures {
+public class LoRAVariantLinear extends AdapterLinear {
 
 	/** Random source for the initial down projection and the default LoRA-XS bases. */
 	private static final Random random = new Random(42);
-
-	/** The human-readable name of this layer. */
-	private final String name;
-
-	/** The shape of data arriving at this layer's forward cell. */
-	private final TraversalPolicy inputShape;
-
-	/** The shape produced by this layer's forward cell. */
-	private final TraversalPolicy outputShape;
-
-	/** The frozen base weight, {@code [out, in]}, shared with the caller. */
-	private final PackedCollection baseWeights;
-
-	/** The frozen base bias, {@code [out]}, shared with the caller, or {@code null}. */
-	private final PackedCollection baseBias;
 
 	/** The adapter over the factors this layer owns and trains. */
 	private final LowRankAdapter adapter;
@@ -137,20 +119,15 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 	public LoRAVariantLinear(TraversalPolicy inputShape, PackedCollection baseWeights,
 							 PackedCollection baseBias, LowRankAdapter.Type type, int rank, double alpha,
 							 PackedCollection downBasis, PackedCollection upBasis) {
-		if (type == LowRankAdapter.Type.LORA) {
-			throw new IllegalArgumentException("Plain LoRA is trained by LoRALinear");
-		}
-
-		if (baseWeights.getShape().getDimensions() != 2) {
-			throw new IllegalArgumentException("Base weights must be 2D [outputSize, inputSize]");
-		}
+		super(type.getName(), rank, inputShape, baseWeights, baseBias);
+		type.requireVariant();
 
 		if (rank < 1) {
 			throw new IllegalArgumentException("The rank must be positive, was " + rank);
 		}
 
-		int out = baseWeights.getShape().length(0);
-		int in = baseWeights.getShape().length(1);
+		int out = getOutputSize();
+		int in = getInputSize();
 
 		if ((downBasis != null || upBasis != null) && !type.hasCore()) {
 			throw new IllegalArgumentException(type.getName() + " trains both projections and takes no fixed bases");
@@ -159,13 +136,7 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 		if (downBasis != null) Shape.requireShape("LoRA-XS down basis", downBasis, shape(rank, in));
 		if (upBasis != null) Shape.requireShape("LoRA-XS up basis", upBasis, shape(out, rank));
 
-		this.name = "LoRAVariantLinear[" + type.getName() + ", " + in + "->" + out + ", r=" + rank + "]";
-		this.inputShape = inputShape;
-		this.outputShape = inputShape.replaceDimension(inputShape.getDimensions() - 1, out);
-		this.baseWeights = baseWeights;
-		this.baseBias = baseBias;
-
-		OperationList setup = new OperationList(name + " init");
+		OperationList setup = new OperationList(getName() + " init");
 		this.ownedBases = new ArrayList<>();
 
 		PackedCollection down = downBasis;
@@ -190,16 +161,16 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 		this.adapter = new LowRankAdapter(down, up, core, rowMagnitude, columnMagnitude, alpha);
 
 		if (rowMagnitude != null) {
-			setup.add(a(p(rowMagnitude.each()), adapter.rowNorms(cp(baseWeights)).traverseEach()));
+			setup.add(a(p(rowMagnitude.each()), adapter.rowDivisors(cp(baseWeights)).traverseEach()));
 		}
 
 		if (columnMagnitude != null) {
-			setup.add(a(p(columnMagnitude.each()), adapter.columnNorms(cp(baseWeights)).traverseEach()));
+			setup.add(a(p(columnMagnitude.each()), adapter.columnDivisors(cp(baseWeights)).traverseEach()));
 		}
 
 		Factor<PackedCollection> operator = denseOperator(inputShape, baseWeights.getShape(),
-				adapter.adapted(cp(baseWeights)), baseBias);
-		this.delegate = layer(name, inputShape.traverseEach(), outputShape.traverseEach(),
+				adapter.adapt(cp(baseWeights)), baseBias);
+		this.delegate = layer(getName(), getInputShape(), getOutputShape(),
 				operator, getWeights(), setup);
 	}
 
@@ -213,13 +184,7 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 	public Random getInitializationRandom() { return random; }
 
 	@Override
-	public String getName() { return name; }
-
-	@Override
-	public TraversalPolicy getInputShape() { return inputShape.traverseEach(); }
-
-	@Override
-	public TraversalPolicy getOutputShape() { return outputShape.traverseEach(); }
+	protected CellularLayer getDelegate() { return delegate; }
 
 	/**
 	 * Returns the adapter's trained factors only: the down and up projections (or, for LoRA-XS, the
@@ -252,53 +217,13 @@ public class LoRAVariantLinear implements CellularLayer, Learning, Named, LayerF
 	public LowRankAdapter getAdapter() { return adapter; }
 
 	/**
-	 * Returns the frozen base weight, which is the caller's.
-	 *
-	 * @return the base weight
-	 */
-	public PackedCollection getBaseWeights() { return baseWeights; }
-
-	/**
-	 * Returns the frozen base bias, which is the caller's.
-	 *
-	 * @return the base bias, or {@code null}
-	 */
-	public PackedCollection getBaseBias() { return baseBias; }
-
-	@Override
-	public Supplier<Runnable> setup() { return delegate.setup(); }
-
-	@Override
-	public Cell<PackedCollection> getForward() { return delegate.getForward(); }
-
-	@Override
-	public Cell<PackedCollection> getBackward() { return delegate.getBackward(); }
-
-	@Override
-	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
-		if (delegate instanceof Learning) {
-			((Learning) delegate).setParameterUpdate(update);
-		}
-	}
-
-	@Override
-	public void setComputeRequirements(List<ComputeRequirement> requirements) {
-		delegate.setComputeRequirements(requirements);
-	}
-
-	@Override
-	public String describe() {
-		return name + " " + inputShape + "->" + outputShape;
-	}
-
-	/**
 	 * Releases what this layer owns: its trained factors (held by the delegate as its weights) and,
 	 * for the LoRA-XS forms, the fixed bases it created, which are not among the weights. The base
 	 * weight and bias, and any bases the caller supplied, are the caller's and are left untouched.
 	 */
 	@Override
 	public void destroy() {
-		delegate.destroy();
+		super.destroy();
 		ownedBases.forEach(PackedCollection::destroy);
 	}
 }

@@ -25,8 +25,8 @@ package org.almostrealism.ml.diffusion;
  *       last training timestep down to zero.</li>
  *   <li>{@link #LEADING}: {@code i * floor(N / n)} for {@code i = n - 1 .. 0}, starting at zero, as the
  *       latent diffusion family samples (usually with a steps offset of one).</li>
- *   <li>{@link #TRAILING}: {@code round(N - i * N / n) - 1} for {@code i = 0 .. n - 1}, ending at the
- *       last training timestep.</li>
+ *   <li>{@link #TRAILING}: {@code round(N - i * N / n) - 1} for {@code i = 0 .. n - 1}, starting at
+ *       the last training timestep, with halves rounded to the even integer as in the reference.</li>
  * </ul>
  *
  * @see DiffusionNoiseScheduler#getDDIMTimesteps(int, TimestepSpacing, int)
@@ -66,11 +66,11 @@ public enum TimestepSpacing {
 		}
 	},
 
-	/** Evenly spaced backwards from the last training timestep. */
+	/** Evenly spaced backwards from the last training timestep, rounding halves to even. */
 	TRAILING {
 		@Override
 		protected int timestep(int index, int trainingSteps, int inferenceSteps) {
-			return (int) Math.round(trainingSteps - index * ((double) trainingSteps / inferenceSteps)) - 1;
+			return (int) Math.rint(trainingSteps - index * ((double) trainingSteps / inferenceSteps)) - 1;
 		}
 	};
 

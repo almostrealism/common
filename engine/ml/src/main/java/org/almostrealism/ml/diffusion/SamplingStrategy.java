@@ -39,6 +39,7 @@ import java.util.Random;
  * <h2>Available Strategies</h2>
  * <ul>
  *   <li>{@link DDIMSamplingStrategy} - Deterministic/accelerated DDIM sampling</li>
+ *   <li>{@link FlowMatchingEulerSamplingStrategy} - Deterministic Euler integration of a flow-matching velocity</li>
  *   <li>{@link org.almostrealism.ml.audio.PingPongSamplingStrategy} - Ping-pong (rectified flow) sampling</li>
  * </ul>
  *

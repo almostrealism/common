@@ -159,9 +159,109 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Stochastic DDIM receives fresh noise for every step, including the one that arrives at training
+	 * timestep zero, where {@code sigma} is not zero: the scalar run equals the steps made here one
+	 * by one from the sampler's own noise sequence, and equals the run of a single chunk.
+	 */
+	@Test(timeout = 120000)
+	public void stochasticDdimGetsNoiseAtEveryStep() {
+		DDIMSamplingStrategy strategy = new DDIMSamplingStrategy(
+				new DiffusionNoiseScheduler(1000, new Random(1)), 1.0);
+		DiffusionSampler sampler = new DiffusionSampler(new LinearVelocityModel(LATENT), strategy, 1000, LATENT)
+				.setNumInferenceSteps(4)
+				.setVerbose(false);
+
+		double[] times = strategy.getTimesteps(1000, 4);
+		Random random = new Random(19L);
+		PackedCollection expected = strategy.sampleInitialNoise(LATENT.extent(), random);
+		for (int i = 0; i < 4; i++) {
+			PackedCollection output = cp(expected).multiply(RATE).evaluate();
+			PackedCollection noise = new PackedCollection(LATENT).randnFill(random);
+			expected = strategy.step(expected, output, c(times[i]), c(times[i + 1]), noise).evaluate();
+		}
+
+		PackedCollection chunkTimes = PackedCollection.of(0.999, 0.666, 0.333, 0.0, -0.001)
+				.reshape(new TraversalPolicy(5, 1));
+		Assert.assertArrayEquals(expected.toArray(), sampler.sample(19L, null, null).toArray(), 1e-4);
+		Assert.assertArrayEquals(expected.toArray(),
+				sampler.sampleChunked(19L, chunkTimes, null, null).toArray(), 1e-4);
+	}
+
+	/**
+	 * Classifier-free guidance applies to a run of a single chunk exactly as it does to the scalar
+	 * run, whose one time it is.
+	 */
+	@Test(timeout = 120000)
+	public void oneChunkCanBeGuided() {
+		DiffusionSampler sampler = new DiffusionSampler(new LinearVelocityModel(LATENT),
+				new FlowMatchingEulerSamplingStrategy(), 1000, LATENT)
+				.setNumInferenceSteps(2)
+				.setVerbose(false)
+				.setGuidance(new ClassifierFreeGuidance(2.0), null, null);
+
+		PackedCollection times = PackedCollection.of(1.0, 0.5, 0.0).reshape(new TraversalPolicy(3, 1));
+		Assert.assertArrayEquals(sampler.sample(23L, null, null).toArray(),
+				sampler.sampleChunked(23L, times, null, null).toArray(), 1e-5);
+	}
+
+	/**
+	 * The Euler strategy in the convention in which a larger time is cleaner: the schedule runs from
+	 * zero to one, {@code addNoise} at a time {@code t} keeps the fraction {@code t} of the clean
+	 * sample, and integrating {@code v = RATE * x} over four steps of a quarter multiplies the
+	 * initial noise by {@code (1 + RATE / 4)^4}. In the default convention {@code addNoise} keeps the
+	 * fraction {@code 1 - t}. Equal noise and clean times are rejected.
+	 */
+	@Test(timeout = 120000)
+	public void eulerTimeConventions() {
+		FlowMatchingEulerSamplingStrategy rising = new FlowMatchingEulerSamplingStrategy(0.0, 1.0);
+		Assert.assertArrayEquals(new double[] { 0.0, 0.25, 0.5, 0.75, 1.0 }, rising.getTimesteps(1000, 4), 1e-12);
+
+		PackedCollection clean = PackedCollection.of(2.0, -4.0);
+		PackedCollection noise = PackedCollection.of(10.0, 8.0);
+		Assert.assertArrayEquals(new double[] { 8.0, 5.0 },
+				rising.addNoise(clean, 0.25, noise).evaluate().toArray(), 1e-5);
+		Assert.assertArrayEquals(new double[] { 4.0, -1.0 },
+				new FlowMatchingEulerSamplingStrategy().addNoise(clean, 0.25, noise).evaluate().toArray(), 1e-5);
+
+		PackedCollection result = new DiffusionSampler(new LinearVelocityModel(LATENT), rising, 1000, LATENT)
+				.setNumInferenceSteps(4).setVerbose(false).sample(17L, null, null);
+		PackedCollection initial = rising.sampleInitialNoise(LATENT.extent(), new Random(17L));
+		for (int i = 0; i < LATENT.getTotalSize(); i++) {
+			assertEquals("element " + i, initial.toDouble(i) * Math.pow(1.0 + RATE / 4, 4), result.toDouble(i), 1e-5);
+		}
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> new FlowMatchingEulerSamplingStrategy(1.0, 1.0));
+	}
+
+	/**
+	 * DDIM leaves a chunk whose time does not change over a step exactly as it is, for every
+	 * prediction type and with or without stochasticity: here chunk 0 is already finished (at the
+	 * final-step marker) and chunk 1 waits at the noisiest timestep, where the clean-sample estimate
+	 * of the test model lies outside the range it is clipped to.
+	 */
+	@Test(timeout = 120000)
+	public void ddimLeavesIdleChunksUnchanged() {
+		PackedCollection idle = PackedCollection.of(-0.001, 0.999, -0.001, 0.999)
+				.reshape(new TraversalPolicy(2, 2));
+
+		for (PredictionType prediction : PredictionType.values()) {
+			for (double eta : new double[] { 0.0, 1.0 }) {
+				DDIMSamplingStrategy strategy = new DDIMSamplingStrategy(
+						new DiffusionNoiseScheduler(1000, new Random(1)), eta, prediction, TimestepSpacing.LINSPACE, 0);
+				DiffusionSampler sampler = new DiffusionSampler(new LinearVelocityModel(LATENT), strategy, 1000, LATENT)
+						.setVerbose(false);
+
+				PackedCollection result = sampler.sampleChunked(13L, idle, null, null);
+				PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(13L));
+				Assert.assertArrayEquals(prediction + " eta=" + eta, noise.toArray(), result.toArray(), 0.0);
+			}
+		}
+	}
+
+	/**
 	 * Chunk times must be a {@code (steps + 1, chunks)} collection whose chunk count divides the
-	 * sequence length, and classifier-free guidance,
-	 * which takes one time for the whole latent, cannot be combined with chunk times.
+	 * sequence length, and classifier-free guidance, which takes one time for the whole latent,
+	 * cannot be combined with more than one chunk.
 	 */
 	@Test(timeout = 120000)
 	public void invalidChunkSamplingIsRejected() {

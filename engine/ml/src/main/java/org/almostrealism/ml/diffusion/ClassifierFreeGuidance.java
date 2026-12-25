@@ -110,12 +110,13 @@ public class ClassifierFreeGuidance implements CodeFeatures {
 	 * Builds the guided model output from the conditional and unconditional predictions.
 	 *
 	 * @param x             the noisy latent the predictions were made for
-	 * @param sigma         the noise level of {@code x}
+	 * @param sigma         the noise level of {@code x}: one value, or one per element of {@code x}
+	 *                      that is the same for every element of a batch entry
 	 * @param conditional   the model output under the intended conditioning
 	 * @param unconditional the model output under the negative conditioning
 	 * @return a producer for the guided model output, in the same space as the inputs
 	 */
-	public CollectionProducer guide(PackedCollection x, double sigma,
+	public CollectionProducer guide(PackedCollection x, CollectionProducer sigma,
 									PackedCollection conditional, PackedCollection unconditional) {
 		TraversalPolicy shape = conditional.getShape();
 		int batch = shape.length(0);

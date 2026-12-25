@@ -76,6 +76,7 @@ public class FlowMatchingEulerSamplingStrategy implements SamplingStrategy, Code
 	 */
 	@Override
 	public double[] getTimesteps(int numSteps, int numInferenceSteps) {
+		// TODO(review): DistributionShift is domain-neutral; move the interface here so this package does not depend on ml.audio
 		double[] timesteps = DistributionShift.identity().schedule(numInferenceSteps, 1.0, 0);
 		for (int i = 0; i < timesteps.length; i++) {
 			timesteps[i] = cleanTime + (noiseTime - cleanTime) * timesteps[i];

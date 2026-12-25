@@ -58,10 +58,11 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 	/** Adapter scaling numerator; the delta is scaled by {@code ALPHA / RANK}. */
 	private static final double ALPHA = 4.0;
 
-	/** The forms the task requires: DoRA over rows and columns, BoRA and LoRA-XS. */
+	/** Every form the layer trains: all but plain LoRA. */
 	private static final LowRankAdapter.Type[] VARIANTS = {
 			LowRankAdapter.Type.DORA_ROWS, LowRankAdapter.Type.DORA_COLS, LowRankAdapter.Type.BORA,
-			LowRankAdapter.Type.LORA_XS
+			LowRankAdapter.Type.LORA_XS, LowRankAdapter.Type.DORA_ROWS_XS, LowRankAdapter.Type.DORA_COLS_XS,
+			LowRankAdapter.Type.BORA_XS
 	};
 
 	/** Deterministic random source for the synthetic weights and inputs. */
@@ -258,6 +259,38 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 	}
 
 	/**
+	 * Fixed LoRA-XS bases supplied by the caller are used by reference: compiling the model does not
+	 * reinitialize them, only the core is trainable, and releasing the layer leaves them intact.
+	 */
+	@Test(timeout = 120000)
+	public void suppliedBasesAreShared() {
+		TraversalPolicy inputShape = shape(ROWS, IN);
+		PackedCollection base = gaussian(shape(OUT, IN), 0.5);
+		PackedCollection down = gaussian(shape(RANK, IN), 0.5);
+		PackedCollection up = gaussian(shape(OUT, RANK), 0.5);
+		double[] downBefore = down.toArray(0, RANK * IN);
+		double[] upBefore = up.toArray(0, OUT * RANK);
+
+		LoRAVariantLinear layer = new LoRAVariantLinear(inputShape, base, null,
+				LowRankAdapter.Type.LORA_XS, RANK, ALPHA, down, up);
+		Assert.assertSame(down, layer.getAdapter().getDown());
+		Assert.assertSame(up, layer.getAdapter().getUp());
+		Assert.assertEquals(1, layer.getWeights().size());
+		Assert.assertSame(layer.getAdapter().getCore(), layer.getWeights().get(0));
+
+		Model model = new Model(inputShape);
+		model.add(layer);
+		CompiledModel compiled = model.compile();
+		Assert.assertArrayEquals("down after setup", downBefore, down.toArray(0, RANK * IN), 0.0);
+		Assert.assertArrayEquals("up after setup", upBefore, up.toArray(0, OUT * RANK), 0.0);
+
+		compiled.destroy();
+		layer.destroy();
+		Assert.assertArrayEquals("down after release", downBefore, down.toArray(0, RANK * IN), 0.0);
+		Assert.assertArrayEquals("up after release", upBefore, up.toArray(0, OUT * RANK), 0.0);
+	}
+
+	/**
 	 * The layer rejects plain LoRA (which {@code LoRALinear} trains), a base weight that is not a
 	 * matrix, a rank below one, fixed bases for a form without a core, and bases of the wrong shape.
 	 */
@@ -276,7 +309,8 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 				() -> new LoRAVariantLinear(inputShape, base, null, LowRankAdapter.Type.DORA_ROWS, RANK, ALPHA,
 						downBasis, null),
 				() -> new LoRAVariantLinear(inputShape, base, null, LowRankAdapter.Type.LORA_XS, RANK, ALPHA,
-						wrongDown, null));
+						wrongDown, null),
+				() -> ProjectionFactory.loraVariant(new AdapterConfig(), LowRankAdapter.Type.LORA, null));
 
 		for (int i = 0; i < invalid.size(); i++) {
 			try {

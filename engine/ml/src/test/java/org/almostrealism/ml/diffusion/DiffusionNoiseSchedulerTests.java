@@ -59,9 +59,9 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 			assertEquals(expectedAlpha, scheduler.getAlpha(t));
 
 			assertEquals(Math.sqrt(expected[t]),
-					scheduler.addNoise(one, zero, t).get().evaluate().toDouble(0));
+					scheduler.addNoise(one, zero, c(t)).get().evaluate().toDouble(0));
 			assertEquals(Math.sqrt(1.0 - expected[t]),
-					scheduler.addNoise(zero, one, t).get().evaluate().toDouble(0));
+					scheduler.addNoise(zero, one, c(t)).get().evaluate().toDouble(0));
 		}
 	}
 
@@ -180,6 +180,28 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 		assertEquals(0.901, normalized[0]);
 		assertEquals(0.001, normalized[9]);
 		Assert.assertTrue(normalized[10] < 0);
+	}
+
+	/**
+	 * When the training step count is not a multiple of the inference step count, the trailing
+	 * spacing rounds a timestep halfway between two integers to the even one, as the reference
+	 * {@code round(arange(N, 0, -N / n)) - 1} does: 937.5 becomes 938 and 812.5 becomes 812.
+	 */
+	@Test(timeout = 120000)
+	public void trailingSpacingRoundsHalfToEven() {
+		Assert.assertArrayEquals(
+				new int[] { 999, 937, 874, 811, 749, 687, 624, 561, 499, 437, 374, 311, 249, 187, 124, 61 },
+				TimestepSpacing.TRAILING.timesteps(1000, 16));
+	}
+
+	/**
+	 * DDIM asks the sampler for noise only when it is stochastic.
+	 */
+	@Test(timeout = 120000)
+	public void ddimUsesNoiseOnlyWhenStochastic() {
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(10, new Random(1));
+		Assert.assertFalse(new DDIMSamplingStrategy(scheduler).usesNoise());
+		Assert.assertTrue(new DDIMSamplingStrategy(scheduler, 0.5).usesNoise());
 	}
 
 	/**
@@ -340,5 +362,46 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 		}
 
 		result.destroy();
+	}
+
+	/**
+	 * Tests the DDPM step against the posterior of Ho et al. (equations 6 and 7) computed here:
+	 * with {@code beta = 1 - alpha[t]} and {@code alphaBar[-1] = 1}, the mean is
+	 * {@code sqrt(alphaBar[t-1]) * beta / (1 - alphaBar[t]) * clip(x0) + sqrt(alpha[t]) * (1 - alphaBar[t-1]) / (1 - alphaBar[t]) * x}
+	 * and the variance {@code beta * (1 - alphaBar[t-1]) / (1 - alphaBar[t])}. The first timestep has no
+	 * variance, so the noise given to it must have no effect, and without noise every step is the mean.
+	 */
+	@Test(timeout = 120000)
+	public void ddpmStepReference() {
+		int steps = 1000;
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(
+				steps, BetaSchedule.SCALED_LINEAR, 0.00085, 0.012, new Random(1));
+		double[] betas = referenceBetas(BetaSchedule.SCALED_LINEAR, steps, 0.00085, 0.012);
+		double[] alphaBar = referenceAlphaCumprod(betas);
+
+		int size = 8;
+		Random random = new Random(13);
+		PackedCollection x = new PackedCollection(shape(size)).randnFill(random);
+		PackedCollection output = new PackedCollection(shape(size)).randnFill(random);
+		PackedCollection noise = new PackedCollection(shape(size)).randnFill(random);
+
+		for (int t : new int[] { 501, 1, 0 }) {
+			double prevBar = t > 0 ? alphaBar[t - 1] : 1.0;
+			double variance = 1.0 - alphaBar[t];
+			double cleanCoef = Math.sqrt(prevBar) * betas[t] / variance;
+			double sampleCoef = Math.sqrt(1.0 - betas[t]) * (1.0 - prevBar) / variance;
+			double deviation = Math.sqrt(betas[t] * (1.0 - prevBar) / variance);
+
+			PackedCollection stochastic = scheduler.step(x, output, c(t), noise).evaluate();
+			PackedCollection mean = scheduler.step(x, output, c(t), null).evaluate();
+
+			for (int i = 0; i < size; i++) {
+				double x0 = (x.toDouble(i) - Math.sqrt(variance) * output.toDouble(i)) / Math.sqrt(alphaBar[t]);
+				double expected = cleanCoef * Math.max(-10.0, Math.min(10.0, x0)) + sampleCoef * x.toDouble(i);
+				Assert.assertEquals("mean t=" + t + " i=" + i, expected, mean.toDouble(i), 1e-3);
+				Assert.assertEquals("stochastic t=" + t + " i=" + i,
+						expected + deviation * noise.toDouble(i), stochastic.toDouble(i), 1e-3);
+			}
+		}
 	}
 }

@@ -37,7 +37,7 @@ import java.util.function.Consumer;
  * @see LoRAProjectionFactory
  * @see LoRAVariantProjectionFactory
  */
-public abstract class AdapterProjectionFactory<T extends CellularLayer> implements ProjectionFactory {
+public abstract class AdapterProjectionFactory<T extends AdapterLinear> implements ProjectionFactory {
 
 	/** Adapter configuration specifying which layers to wrap; {@code null} means never adapt. */
 	private final AdapterConfig config;
@@ -76,7 +76,7 @@ public abstract class AdapterProjectionFactory<T extends CellularLayer> implemen
 	 * Creates a projection layer, wrapping it with an adapter when targeted.
 	 *
 	 * <p>When the configured {@link AdapterConfig} targets {@code targetLayer}, this builds the
-	 * adapter layer with {@link #adapt} and registers it through the registration {@link Consumer}
+	 * adapter layer with {@link #createAdapter} and registers it through the registration {@link Consumer}
 	 * supplied at construction. Otherwise &mdash; including when the config is {@code null} &mdash;
 	 * it delegates to the fallback {@link ProjectionFactory}. The weights and bias are passed on
 	 * unchanged in either case. The shared parameter contract is documented on
@@ -93,7 +93,7 @@ public abstract class AdapterProjectionFactory<T extends CellularLayer> implemen
 			return fallback.create(inputShape, weights, bias, targetLayer);
 		}
 
-		T layer = adapt(inputShape, weights, bias);
+		T layer = createAdapter(inputShape, weights, bias);
 		registry.accept(layer);
 		return layer;
 	}
@@ -107,5 +107,5 @@ public abstract class AdapterProjectionFactory<T extends CellularLayer> implemen
 	 * @param bias The frozen base bias, {@code [outputSize]}, or {@code null}
 	 * @return the adapter layer
 	 */
-	protected abstract T adapt(TraversalPolicy inputShape, PackedCollection weights, PackedCollection bias);
+	protected abstract T createAdapter(TraversalPolicy inputShape, PackedCollection weights, PackedCollection bias);
 }

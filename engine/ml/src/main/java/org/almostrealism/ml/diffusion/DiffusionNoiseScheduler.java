@@ -27,8 +27,8 @@ import java.util.Random;
  * Noise scheduler for diffusion model training and sampling.
  *
  * <p>Implements the cosine noise schedule of improved diffusion models, and the linear and
- * scaled-linear beta schedules (see {@link BetaSchedule}). The scheduler handles adding noise during training and denoising during
- * inference (sampling).</p>
+ * scaled-linear beta schedules (see {@link BetaSchedule}). The scheduler handles adding noise
+ * during training and denoising during inference (sampling).</p>
  *
  * <p>All operations use the Producer pattern for GPU-accelerated computation.
  * Schedule values are stored as {@link PackedCollection} objects and computed
@@ -39,7 +39,7 @@ import java.util.Random;
  * DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000);
  *
  * // For each training step
- * int t = scheduler.sampleTimestep();
+ * CollectionProducer t = scheduler.c(scheduler.sampleTimestep());
  * PackedCollection noise = scheduler.sampleNoiseLike(latent).evaluate();
  * PackedCollection noisyLatent = scheduler.addNoise(latent, noise, t).evaluate();
  *
@@ -57,8 +57,8 @@ import java.util.Random;
  * // Iteratively denoise (but prefer DiffusionSampler over manual loops)
  * for (int t = scheduler.getNumSteps() - 1; t >= 0; t--) {
  *     PackedCollection predictedNoise = model.forward(x, t);
- *     PackedCollection noise = (t > 0) ? scheduler.sampleNoiseLike(x).evaluate() : null;
- *     x = scheduler.step(x, predictedNoise, t, noise).evaluate();
+ *     PackedCollection noise = scheduler.sampleNoiseLike(x).evaluate();
+ *     x = scheduler.step(x, predictedNoise, scheduler.c(t), noise).evaluate();
  * }
  * }</pre>
  *
@@ -73,7 +73,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	/** Random number generator used for noise sampling and timestep selection. */
 	private final Random random;
 
-	/** Per-step alpha values derived from the cosine schedule. */
+	/** Per-step alpha values derived from the beta schedule. */
 	private final PackedCollection alphas;
 
 	/** Cumulative product of alphas, representing signal retention at each timestep. */
@@ -102,8 +102,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * singularity at t = 0), alphas_cumprod[t] = cos((p(t) + s) / (1 + s) * pi/2)^2
 	 * clipped to [0.0001, 0.9999]. The square roots follow directly, and
 	 * alpha[t] = alphas_cumprod[t] / alphas_cumprod[t - 1] with alpha[0] equal to
-	 * alphas_cumprod[0] (expressed by dividing against the schedule shifted one
-	 * position with a leading one).</p>
+	 * alphas_cumprod[0] (see {@link BetaSchedule#COSINE}).</p>
 	 *
 	 * @param numSteps Number of diffusion timesteps
 	 * @param random Random number generator
@@ -193,63 +192,55 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 *
 	 * @param x0 Clean sample
 	 * @param noise Gaussian noise (same shape as x0)
-	 * @param t Timestep
+	 * @param t Timestep index, one value for the whole sample or one per element of it; the
+	 *          schedule values are looked up from it on the device
 	 * @return Producer for the noisy sample at timestep t
 	 */
-	public CollectionProducer addNoise(PackedCollection x0, PackedCollection noise, int t) {
-		double sqrtAlpha = sqrtAlphasCumprod.toDouble(t);
-		double sqrtOneMinusAlpha = sqrtOneMinusAlphasCumprod.toDouble(t);
-
-		// GPU-accelerated: x_t = sqrt(alpha) * x_0 + sqrt(1-alpha) * noise
-		return cp(x0).multiply(sqrtAlpha).add(cp(noise).multiply(sqrtOneMinusAlpha));
+	public CollectionProducer addNoise(PackedCollection x0, PackedCollection noise, CollectionProducer t) {
+		return cp(x0).multiply(scheduleAt(sqrtAlphasCumprod, t))
+				.add(cp(noise).multiply(scheduleAt(sqrtOneMinusAlphasCumprod, t)));
 	}
 
 	/**
 	 * Performs one reverse diffusion step (DDPM sampling).
 	 *
-	 * <p>Given x_t and predicted noise, computes x_{t-1}.</p>
+	 * <p>Given x_t and predicted noise, computes x_{t-1} as the posterior mean, with the
+	 * clean-sample estimate bounded to [-10, 10], plus the noise scaled by the square root of the
+	 * posterior variance. That variance is zero at timestep zero, so no noise is added there.</p>
 	 *
 	 * <p>Returns a {@link CollectionProducer} for GPU-accelerated computation.
 	 * Caller decides when to materialize with {@code .evaluate()}.</p>
 	 *
 	 * @param xt Current noisy sample
 	 * @param predictedNoise Model's noise prediction
-	 * @param t Current timestep
-	 * @param noise Pre-sampled noise for stochastic step (may be null for t=0)
+	 * @param t Current timestep index, one value for the whole sample or one per element of it
+	 * @param noise Pre-sampled noise for the step, or null to compute the posterior mean alone
 	 * @return Producer for the denoised sample at timestep t-1
 	 */
 	public CollectionProducer step(PackedCollection xt, PackedCollection predictedNoise,
-								   int t, PackedCollection noise) {
-		double alpha = alphas.toDouble(t);
-		double alphaBar = alphasCumprod.toDouble(t);
-		double alphaBarPrev = t > 0 ? alphasCumprod.toDouble(t - 1) : 1.0;
+								   CollectionProducer t, PackedCollection noise) {
+		CollectionProducer alpha = scheduleAt(alphas, t);
+		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
+		CollectionProducer alphaBarPrev = greaterThan(t, c(0.5),
+				scheduleAt(alphasCumprod, t.subtract(c(1.0))), c(1.0));
 
-		double sqrtAlphaBar = sqrtAlphasCumprod.toDouble(t);
-		double sqrtOneMinusAlphaBar = sqrtOneMinusAlphasCumprod.toDouble(t);
+		CollectionProducer beta = c(1.0).subtract(alpha);
+		CollectionProducer variance = c(1.0).subtract(alphaBar);
+		CollectionProducer variancePrev = c(1.0).subtract(alphaBarPrev);
 
-		// Posterior variance
-		double betaT = 1.0 - alpha;
-		double posteriorVariance = betaT * (1.0 - alphaBarPrev) / (1.0 - alphaBar);
-
-		// Posterior mean coefficient for x0
-		double coef1 = Math.sqrt(alphaBarPrev) * betaT / (1.0 - alphaBar);
-		// Posterior mean coefficient for xt
-		double coef2 = Math.sqrt(alpha) * (1.0 - alphaBarPrev) / (1.0 - alphaBar);
+		// Posterior mean coefficients for x0 and xt
+		CollectionProducer coef1 = sqrt(alphaBarPrev).multiply(beta).divide(variance);
+		CollectionProducer coef2 = sqrt(alpha).multiply(variancePrev).divide(variance);
 
 		CollectionProducer x0Pred = PredictionType.EPSILON.cleanSample(xt, predictedNoise,
-				c(sqrtAlphaBar), c(sqrtOneMinusAlphaBar));
+				scheduleAt(sqrtAlphasCumprod, t), scheduleAt(sqrtOneMinusAlphasCumprod, t));
 		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
-
-		// mean = coef1 * x0_pred + coef2 * xt
 		CollectionProducer mean = x0Clamped.multiply(coef1).add(cp(xt).multiply(coef2));
 
-		// Add noise (except at t=0)
-		if (t > 0 && noise != null) {
-			double noiseScale = Math.sqrt(posteriorVariance);
-			return mean.add(cp(noise).multiply(noiseScale));
-		} else {
-			return mean;
-		}
+		if (noise == null) return mean;
+
+		CollectionProducer posteriorVariance = beta.multiply(variancePrev).divide(variance);
+		return mean.add(cp(noise).multiply(sqrt(posteriorVariance)));
 	}
 
 	/**
@@ -270,6 +261,11 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * for a negative {@code tPrev} (the final step), and
 	 * {@code sigma = eta * sqrt((1 - alphaBar[tPrev]) / (1 - alphaBar[t])) * sqrt(1 - alphaBar[t] / alphaBar[tPrev])},
 	 * which is zero at the final step, so no noise is added there.</p>
+	 *
+	 * <p>Where {@code t} equals {@code tPrev} there is no step to make, and the sample is returned
+	 * unchanged: the update would otherwise clip the clean-sample estimate of an element that is
+	 * waiting at its timestep, and denoise once more an element that is already past the final step
+	 * (both timesteps negative).</p>
 	 *
 	 * <p>The timesteps are producers, of one value for the whole sample or of one value per
 	 * element of it, and the schedule values are looked up from them on the device, so a step
@@ -305,7 +301,11 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 				: sqrt(direction.subtract(sigma.multiply(sigma)));
 
 		CollectionProducer result = x0Clamped.multiply(sqrt(alphaBarPrev)).add(epsPred.multiply(directionCoef));
-		return sigma == null || noise == null ? result : result.add(cp(noise).multiply(sigma));
+		if (sigma != null && noise != null) {
+			result = result.add(cp(noise).multiply(sigma));
+		}
+
+		return equals(t, tPrev, cp(xt), result);
 	}
 
 	/**
@@ -318,10 +318,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @return a producer of the schedule values, in the shape of {@code t}
 	 */
 	private CollectionProducer scheduleAt(PackedCollection schedule, CollectionProducer t) {
-		TraversalPolicy indices = shape(t);
-		int count = indices.getTotalSize();
-		CollectionProducer row = max(t, c(0.0)).reshape(shape(count));
-		return rows(shape(count, 1), cp(schedule).reshape(shape(numSteps, 1)), row).reshape(indices);
+		return c(shape(t), cp(schedule), max(t, c(0.0)));
 	}
 
 	/**
@@ -362,8 +359,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * from pure noise; {@link TimestepSpacing#LEADING} with an offset of one is the schedule of the
 	 * latent diffusion family.
 	 *
-	 * @param numInferenceSteps Number of steps for inference; at least one and at most the number
-	 *                          of training timesteps
+	 * @param numInferenceSteps Number of steps for inference; at least one, and for
+	 *                          {@link TimestepSpacing#LEADING} and {@link TimestepSpacing#TRAILING}
+	 *                          at most the number of training timesteps
 	 * @param spacing How the inference steps are spread over the training timesteps
 	 * @param stepsOffset Added to every timestep; must not move any timestep outside
 	 *                    {@code [0, numSteps - 1]}

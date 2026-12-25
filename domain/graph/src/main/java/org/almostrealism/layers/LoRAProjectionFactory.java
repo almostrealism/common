@@ -72,7 +72,7 @@ public class LoRAProjectionFactory extends AdapterProjectionFactory<LoRALinear> 
 	 * @return a {@link LoRALinear} sharing the given weights and bias
 	 */
 	@Override
-	protected LoRALinear adapt(TraversalPolicy inputShape, PackedCollection weights, PackedCollection bias) {
+	protected LoRALinear createAdapter(TraversalPolicy inputShape, PackedCollection weights, PackedCollection bias) {
 		return new LoRALinear(inputShape, weights, bias, getConfig().getRank(), getConfig().getAlpha());
 	}
 }

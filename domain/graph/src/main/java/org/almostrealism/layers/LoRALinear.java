@@ -20,15 +20,12 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Factor;
-import io.almostrealism.uml.Named;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.graph.Cell;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
-import java.util.function.Supplier;
 
 /**
  * Low-Rank Adaptation (LoRA) layer for parameter-efficient fine-tuning.
@@ -83,19 +80,10 @@ import java.util.function.Supplier;
  * @see LayerFeatures#dense(PackedCollection, PackedCollection, ComputeRequirement...)
  * @author Michael Murray
  */
-public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures {
+public class LoRALinear extends AdapterLinear {
 
 	/** Random number generator used to initialize the LoRA A matrix with Gaussian values. */
 	private static final Random random = new Random(42);
-
-	/** The human-readable name identifying this layer, including rank and dimensions. */
-	private final String name;
-
-	/** The shape of data arriving at this layer's forward cell. */
-	private final TraversalPolicy inputShape;
-
-	/** The shape produced by this layer's forward cell. */
-	private final TraversalPolicy outputShape;
 
 	/** The low-rank dimension used for both LoRA matrices. */
 	private final int rank;
@@ -105,12 +93,6 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 
 	/** The pre-computed scaling factor ({@code alpha / rank}). */
 	private final double scale;
-
-	/** The frozen base weight matrix of shape {@code [outputSize, inputSize]}. */
-	private final PackedCollection baseWeights;
-
-	/** The frozen base bias vector of shape {@code [outputSize]}, or {@code null} if there is no bias. */
-	private final PackedCollection baseBias;
 
 	/** The trainable LoRA A matrix of shape {@code [inputSize, rank]}, initialized from a Gaussian. */
 	private final PackedCollection loraA;
@@ -157,22 +139,14 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 					  PackedCollection baseBias,
 					  int rank, double alpha,
 					  PackedCollection[] existingLoraWeights) {
-		if (baseWeights.getShape().getDimensions() != 2) {
-			throw new IllegalArgumentException("Base weights must be 2D [outputSize, inputSize]");
-		}
+		super(null, rank, inputShape, baseWeights, baseBias);
+		int outputSize = getOutputSize();
+		int inputSize = getInputSize();
+		TraversalPolicy outputShape = inputShape.replaceDimension(inputShape.getDimensions() - 1, outputSize);
 
-		int outputSize = baseWeights.getShape().length(0);
-		int inputSize = baseWeights.getShape().length(1);
-
-		this.name = "LoRALinear[" + inputSize + "->" + outputSize + ", r=" + rank + "]";
-		this.inputShape = inputShape;
-		this.outputShape = inputShape.replaceDimension(inputShape.getDimensions() - 1, outputSize);
 		this.rank = rank;
 		this.alpha = alpha;
 		this.scale = alpha / rank;
-
-		this.baseWeights = baseWeights;
-		this.baseBias = baseBias;
 
 		if (existingLoraWeights != null) {
 			this.loraA = existingLoraWeights[0];
@@ -213,7 +187,7 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 		};
 
 		// Create the delegate using the layer() helper for proper initialization
-		this.delegate = layer(name, inputShape.traverseEach(), outputShape.traverseEach(),
+		this.delegate = layer(getName(), getInputShape(), getOutputShape(),
 				forwardOp, Arrays.asList(loraA, loraB));
 	}
 
@@ -229,19 +203,7 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 	}
 
 	@Override
-	public String getName() {
-		return name;
-	}
-
-	@Override
-	public TraversalPolicy getInputShape() {
-		return inputShape.traverseEach();
-	}
-
-	@Override
-	public TraversalPolicy getOutputShape() {
-		return outputShape.traverseEach();
-	}
+	protected CellularLayer getDelegate() { return delegate; }
 
 	/**
 	 * Returns only the LoRA weights, not the base weights.
@@ -252,24 +214,6 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 	@Override
 	public List<PackedCollection> getWeights() {
 		return Arrays.asList(loraA, loraB);
-	}
-
-	/**
-	 * Returns the base (frozen) weights for inspection or merging.
-	 *
-	 * @return The frozen base weight matrix
-	 */
-	public PackedCollection getBaseWeights() {
-		return baseWeights;
-	}
-
-	/**
-	 * Returns the base (frozen) bias for inspection or merging.
-	 *
-	 * @return The frozen base bias, or null if no bias
-	 */
-	public PackedCollection getBaseBias() {
-		return baseBias;
 	}
 
 	/**
@@ -308,39 +252,6 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 		return alpha;
 	}
 
-	@Override
-	public Supplier<Runnable> setup() {
-		return delegate.setup();
-	}
-
-	@Override
-	public Cell<PackedCollection> getForward() {
-		return delegate.getForward();
-	}
-
-	@Override
-	public Cell<PackedCollection> getBackward() {
-		return delegate.getBackward();
-	}
-
-	@Override
-	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
-		if (delegate instanceof Learning) {
-			((Learning) delegate).setParameterUpdate(update);
-		}
-	}
-
-	/**
-	 * Sets compute requirements to apply to operations in the delegate layer.
-	 *
-	 * @param requirements the list of {@link ComputeRequirement} constraints, or {@code null}
-	 *                     to use the defaults
-	 */
-	@Override
-	public void setComputeRequirements(List<ComputeRequirement> requirements) {
-		delegate.setComputeRequirements(requirements);
-	}
-
 	/**
 	 * Merges LoRA weights into the base weights, producing a single weight matrix
 	 * that can be used without LoRA runtime overhead.
@@ -350,15 +261,12 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 	 * @return A new PackedCollection containing the merged weights [outputSize, inputSize]
 	 */
 	public PackedCollection mergeWeights() {
-		int outputSize = baseWeights.getShape().length(0);
-		int inputSize = baseWeights.getShape().length(1);
-
-		PackedCollection merged = new PackedCollection(shape(outputSize, inputSize));
+		PackedCollection merged = new PackedCollection(shape(getOutputSize(), getInputSize()));
 
 		// Optimizing ahead of compilation isolates the matrix product into its
 		// own kernel; embedding it would unroll the inner-product sums into
 		// every element of the generated expression
-		Process.optimized(a(cp(merged), lowRankUpdate(cp(baseWeights),
+		Process.optimized(a(cp(merged), lowRankUpdate(cp(getBaseWeights()),
 				cp(loraB).transpose(), cp(loraA).transpose(), scale))).get().run();
 		return merged;
 	}
@@ -371,27 +279,6 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 	 */
 	public CellularLayer toMergedLayer() {
 		PackedCollection mergedWeights = mergeWeights();
-		return dense(inputShape, mergedWeights, baseBias, false);
-	}
-
-	@Override
-	public String describe() {
-		return name + " " + inputShape + "->" + outputShape;
-	}
-
-	/**
-	 * Releases the resources this layer owns.
-	 *
-	 * <p>The trainable {@code loraA} and {@code loraB} matrices are owned by this layer &mdash;
-	 * either allocated fresh in the constructor or adopted from the {@code existingLoraWeights}
-	 * passed to the checkpoint-loading constructor, whose ownership transfers to this layer. They
-	 * are held by the delegate as that delegate's weights, so destroying the delegate frees them
-	 * along with the delegate's forward, backward and setup operations. The frozen base weights and
-	 * bias are supplied by the caller and are not owned here, so they are left untouched. After this
-	 * call the layer is no longer usable.</p>
-	 */
-	@Override
-	public void destroy() {
-		delegate.destroy();
+		return dense(getInputShape().traverse(0), mergedWeights, getBaseBias(), false);
 	}
 }

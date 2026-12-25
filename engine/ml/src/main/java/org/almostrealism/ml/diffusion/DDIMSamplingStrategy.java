@@ -127,10 +127,15 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 		return floor(t.multiply(c((double) scheduler.getNumSteps())).add(c(0.5)));
 	}
 
+	/** DDIM injects noise only when it is stochastic (eta greater than zero). */
+	@Override
+	public boolean usesNoise() {
+		return eta > 0;
+	}
+
 	@Override
 	public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
-		int tInt = (int) Math.round(t * scheduler.getNumSteps());
-		return scheduler.addNoise(cleanSample, noise, tInt);
+		return scheduler.addNoise(cleanSample, noise, timestepIndex(c(t)));
 	}
 
 	/**
