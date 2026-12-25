@@ -39,6 +39,11 @@ import org.almostrealism.collect.PackedCollection;
  * Like {@link MockOutputLine}, this class simulates read position advancement
  * based on elapsed time to support realistic testing with {@link BufferedOutputScheduler}.
  * </p>
+ * <p>
+ * Measurements of the captured audio are producers ({@link #peak()}, {@link #rms()},
+ * {@link #zeroCrossings()}, {@link #frequency()}): a caller composes them into its own
+ * graph or realizes them at the top of its call stack, such as a test assertion.
+ * </p>
  *
  * @see MockOutputLine for testing without data capture
  * @see BufferedOutputScheduler for scheduled output management
@@ -307,70 +312,5 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 		CollectionProducer cyclesPerSecond = crossings.multiply(c(getSampleRate()))
 				.divide(cp(capturedFrameCount).multiply(c(2.0)));
 		return greaterThan(crossings, c(1.5), cyclesPerSecond, c(0.0));
-	}
-
-	/**
-	 * Returns the peak absolute amplitude in the captured audio, the realized value of
-	 * {@link #peak()}.
-	 *
-	 * @return The peak amplitude (0.0 to 1.0+ range)
-	 */
-	public double getPeakAmplitude() {
-		return measure(peak());
-	}
-
-	/**
-	 * Returns the RMS (root mean square) amplitude of the captured audio, the realized
-	 * value of {@link #rms()}.
-	 *
-	 * @return The RMS amplitude
-	 */
-	public double getRmsAmplitude() {
-		return measure(rms());
-	}
-
-	/**
-	 * Checks if the captured audio contains any non-zero samples, which is the case
-	 * exactly when the {@link #peak()} is positive.
-	 *
-	 * @return true if any sample is non-zero
-	 */
-	public boolean hasAudio() {
-		return getPeakAmplitude() > 0.0;
-	}
-
-	/**
-	 * Counts zero crossings in the captured audio, which can be used
-	 * to estimate frequency content. This is the realized value of {@link #zeroCrossings()}.
-	 *
-	 * @return The number of zero crossings
-	 */
-	public int countZeroCrossings() {
-		return (int) Math.round(measure(zeroCrossings()));
-	}
-
-	/**
-	 * Estimates the fundamental frequency of the captured audio using
-	 * zero-crossing analysis, the realized value of {@link #frequency()}. This is a
-	 * simple approximation suitable for testing periodic waveforms.
-	 *
-	 * @return The estimated frequency in Hz, or 0 if insufficient data
-	 */
-	public double estimateFrequency() {
-		return measure(frequency());
-	}
-
-	/**
-	 * Evaluates a one-element measurement and returns its value. This is where the
-	 * measurement accessors, which tests and their assertion helpers call, realize the
-	 * corresponding producer.
-	 *
-	 * @param measurement a producer shaped {@code [1]}
-	 * @return the measured value
-	 */
-	private double measure(CollectionProducer measurement) {
-		try (PackedCollection result = measurement.evaluate()) {
-			return result.toDouble(0);
-		}
 	}
 }

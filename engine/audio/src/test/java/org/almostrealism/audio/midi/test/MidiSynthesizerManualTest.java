@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.midi.test;
 
+import org.almostrealism.audio.AudioTestFeatures;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.WaveOutput;
@@ -88,7 +89,7 @@ import java.util.List;
  */
 @Ignore("Manual test class — requires real MIDI controller and audio output hardware. "
 		+ "Run individually with -Dtest=MidiSynthesizerManualTest#<methodName>.")
-public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeatures {
+public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeatures, AudioTestFeatures {
 
 	/**
 	 * System property to specify a MIDI device name pattern.
@@ -678,8 +679,8 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		log("AudioBuffer max: " + audioBufferMax);
 
 		log("Frames written so far: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + bufferLine.getPeakAmplitude());
+		log("Has audio: " + (measure(bufferLine.peak()) > 0.0));
+		log("Peak amplitude: " + measure(bufferLine.peak()));
 
 		// Release the note
 		log("\nReleasing note...");
@@ -695,11 +696,11 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		log("\n=== Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
 		log("Duration written: " + String.format("%.3f", bufferLine.getDurationWritten()) + " seconds");
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
-		log("RMS amplitude: " + String.format("%.6f", bufferLine.getRmsAmplitude()));
-		log("Zero crossings: " + bufferLine.countZeroCrossings());
-		log("Estimated frequency: " + String.format("%.1f", bufferLine.estimateFrequency()) + " Hz");
+		log("Has audio: " + (measure(bufferLine.peak()) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", measure(bufferLine.peak())));
+		log("RMS amplitude: " + String.format("%.6f", measure(bufferLine.rms())));
+		log("Zero crossings: " + Math.round(measure(bufferLine.zeroCrossings())));
+		log("Estimated frequency: " + String.format("%.1f", measure(bufferLine.frequency())) + " Hz");
 
 		// Sample some values from the buffer
 		log("\nFirst 10 samples:");
@@ -717,7 +718,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		}
 
 		// Verify we got audio
-		if (bufferLine.hasAudio()) {
+		if (measure(bufferLine.peak()) > 0.0) {
 			log("\n[OK] SUCCESS: Synthesizer is producing audio output!");
 			log("  If you're not hearing sound through speakers, the issue is in");
 			log("  the audio output device selection or system audio routing.");
@@ -859,8 +860,8 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Mid-test Check ===");
 		log("Frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
+		log("Has audio: " + (measure(bufferLine.peak()) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", measure(bufferLine.peak())));
 
 		// Continue for another 500ms
 		Thread.sleep(500);
@@ -869,9 +870,9 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Final Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
-		log("RMS amplitude: " + String.format("%.6f", bufferLine.getRmsAmplitude()));
+		log("Has audio: " + (measure(bufferLine.peak()) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", measure(bufferLine.peak())));
+		log("RMS amplitude: " + String.format("%.6f", measure(bufferLine.rms())));
 
 		// Sample first 20 values
 		log("\nFirst 20 samples:");
@@ -879,7 +880,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 			log("  [" + i + "] = " + bufferLine.getSample(i));
 		}
 
-		if (bufferLine.hasAudio()) {
+		if (measure(bufferLine.peak()) > 0.0) {
 			log("\n[OK] SUCCESS: SineWaveCell produces audio through CellList + BufferedOutputScheduler!");
 			log("  This means the scheduler works fine with simple cells.");
 			log("  The issue is specific to PolyphonicSynthesizer integration.");
@@ -996,8 +997,8 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
+		log("Has audio: " + (measure(bufferLine.peak()) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", measure(bufferLine.peak())));
 
 		// Sample first 20 values
 		log("\nFirst 20 samples:");
@@ -1005,7 +1006,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 			log("  [" + i + "] = " + bufferLine.getSample(i));
 		}
 
-		if (bufferLine.hasAudio()) {
+		if (measure(bufferLine.peak()) > 0.0) {
 			log("\n[OK] SUCCESS: WaveCell works through scheduler (as expected)");
 		} else {
 			log("\n[FAIL] FAILURE: Even WaveCell fails through scheduler!");

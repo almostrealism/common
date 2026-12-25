@@ -483,10 +483,10 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	@Test(timeout = 30000)
 	public void peakDbfsMono() {
 		WaveData data = waveData(1, 4, 0.1, -0.5, 0.25, 0.0);
-		Assert.assertEquals(20 * Math.log10(0.5), data.peakDbfs(), 1e-6);
+		Assert.assertEquals(20 * Math.log10(0.5), data.peakDbfs().evaluate().toDouble(0),1e-6);
 
 		WaveData fullScale = waveData(1, 2, 0.0, 1.0);
-		Assert.assertEquals(0.0, fullScale.peakDbfs(), 1e-6);
+		Assert.assertEquals(0.0, fullScale.peakDbfs().evaluate().toDouble(0),1e-6);
 	}
 
 	/**
@@ -560,13 +560,28 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Audio always holds at least one sample: allocating a {@link WaveData} with no
+	 * frames is rejected, so {@link WaveData#peak()} never reduces an empty collection.
+	 */
+	@Test(timeout = 30000)
+	public void zeroFrameAudioCannotBeAllocated() {
+		try {
+			new WaveData(1, 0, TEST_SAMPLE_RATE);
+		} catch (RuntimeException e) {
+			return;
+		}
+
+		Assert.fail("A WaveData with no samples was allocated");
+	}
+
+	/**
 	 * Tests that digital silence reports negative infinity rather than a
 	 * finite level.
 	 */
 	@Test(timeout = 30000)
 	public void peakDbfsSilence() {
 		WaveData data = waveData(2, 3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-		Assert.assertEquals(Double.NEGATIVE_INFINITY, data.peakDbfs(), 0.0);
+		Assert.assertEquals(Double.NEGATIVE_INFINITY, data.peakDbfs().evaluate().toDouble(0),0.0);
 	}
 
 	/**
@@ -579,7 +594,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 				0.01, 0.02,
 				-0.03, 0.04,
 				0.0, -0.8);
-		Assert.assertEquals(20 * Math.log10(0.8), data.peakDbfs(), 1e-6);
+		Assert.assertEquals(20 * Math.log10(0.8), data.peakDbfs().evaluate().toDouble(0),1e-6);
 	}
 
 	/**
