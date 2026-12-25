@@ -337,6 +337,71 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase implements 
 	}
 
 	/**
+	 * Continuation with the released weights keeps the source: a latent the model generated is
+	 * continued from its middle with the kept half left entirely to the model, as the released
+	 * pipeline leaves it, and the kept half of the decoded clip is closer to the decoded source than
+	 * the generated half is. With {@link StableAudio3#setPreserveSource(boolean) source preservation}
+	 * the kept frames are the source's, so the kept half is closer still.
+	 *
+	 * <p>Gated like the rest of this class. To run it:</p>
+	 * <pre>
+	 * AR_SA3_DIT_WEIGHTS=... AR_SA3_AE_WEIGHTS=... AR_SA3_CONDITIONER_WEIGHTS=... AR_T5GEMMA_WEIGHTS=... \
+	 * AR_HARDWARE_MEMORY_SCALE=7 \
+	 * mvn test -pl engine/ml -Dtest=StableAudio3GenerationTest#continuationKeepsTheSource
+	 * </pre>
+	 *
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void continuationKeepsTheSource() throws IOException {
+		withModel(model -> {
+			long[] prompt = {5, 7, 9, 11};
+			int half = (int) (SECONDS / 2 * StableAudio3.SAMPLE_RATE);
+			PackedCollection source = model.sampleLatent(7, prompt, SECONDS, 1.0, null, null, null);
+			try (PackedCollection decoded = model.generateFrom(7, prompt, SECONDS, 0.0, source).evaluate();
+				 PackedCollection learned = model.setPreserveSource(false)
+						 .continuation(11, prompt, SECONDS, source, SECONDS / 2).evaluate();
+				 PackedCollection preserved = model.setPreserveSource(true)
+						 .continuation(11, prompt, SECONDS, source, SECONDS / 2).evaluate()) {
+				double[] reference = decoded.toArray();
+				double[] keptLearned = relativeDifference(reference, learned.toArray(), half);
+				double[] keptPreserved = relativeDifference(reference, preserved.toArray(), half);
+				log(String.format("kept/generated relative difference: learned %.4f/%.4f, preserved %.4f/%.4f",
+						keptLearned[0], keptLearned[1], keptPreserved[0], keptPreserved[1]));
+
+				assertTrue("the kept half must be closer to the source than the generated half",
+						keptLearned[0] < keptLearned[1]);
+				assertTrue("preservation must keep the kept half at least as close",
+						keptPreserved[0] <= keptLearned[0]);
+			} finally {
+				source.destroy();
+			}
+		});
+	}
+
+	/**
+	 * The relative difference of two stereo clips over the samples before and from a split point
+	 * of each channel: {@code ||a - b|| / ||a||} over each part.
+	 *
+	 * @param a     the reference clip, row by row
+	 * @param b     the compared clip, row by row
+	 * @param split the first sample of the second part
+	 * @return the relative differences of the first and the second part
+	 */
+	private double[] relativeDifference(double[] a, double[] b, int split) {
+		int length = a.length / 2;
+		double[] difference = new double[2];
+		double[] reference = new double[2];
+		for (int i = 0; i < a.length; i++) {
+			int part = i % length < split ? 0 : 1;
+			difference[part] += (a[i] - b[i]) * (a[i] - b[i]);
+			reference[part] += a[i] * a[i];
+		}
+
+		return new double[] {Math.sqrt(difference[0] / reference[0]), Math.sqrt(difference[1] / reference[1])};
+	}
+
+	/**
 	 * Asserts that generated audio has the requested length, is finite, stays within the clamp and
 	 * is not silent, then releases it.
 	 *
