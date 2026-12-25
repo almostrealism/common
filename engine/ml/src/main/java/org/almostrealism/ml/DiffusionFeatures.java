@@ -170,9 +170,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * <p>With {@code h = inputCount / 2} frequencies {@code w_i = exp(-ln(maxPeriod) * i / (h -
 	 * downscaleFreqShift))}, the embedding of timestep {@code t} is {@code sin(scale * t * w_i)} in
 	 * its first {@code h} entries and {@code cos(scale * t * w_i)} in the next {@code h}, or the
-	 * cosines first when {@code flip} is set; an odd {@code inputCount} leaves a final zero. Each
-	 * cosine is computed as the sine a quarter turn ahead, so the embedding is one element-wise
-	 * expression over its indices.</p>
+	 * cosines first when {@code flip} is set; an odd {@code inputCount} leaves a final zero. It is
+	 * the {@link #sinusoidalPositions(io.almostrealism.relation.Producer, int, boolean, double,
+	 * double, double) sinusoidal table} of the timesteps, the one a Transformer's position table is built from.</p>
 	 *
 	 * @param inputCount Output embedding dimension (uses inputCount/2 frequencies)
 	 * @param flip Whether the cosines come before the sines
@@ -182,23 +182,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @return Factor that maps {@code n} timesteps to their {@code [n, inputCount]} embeddings
 	 */
 	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, int maxPeriod) {
-		int hDim = inputCount / 2;
-		int width = 2 * hDim;
-
-		return input -> {
-			int count = shape(input).getTotalSize();
-			CollectionProducer time = broadcast(shape(count, 1, width), 1, c(input).reshape(shape(count, 1)))
-					.reshape(shape(count * width));
-			CollectionProducer channel = integers(0, count * width).mod((double) width);
-			CollectionProducer frequency = channel.mod((double) hDim)
-					.multiply(c(-Math.log(maxPeriod) / (hDim - downscaleFreqShift))).exp();
-			CollectionProducer secondHalf = floor(channel.divide(c((double) hDim)));
-			CollectionProducer quarterTurns = flip ? c(1.0).subtract(secondHalf) : secondHalf;
-			CollectionProducer embedding = sin(time.multiply(frequency).multiply(c(scale))
-					.add(quarterTurns.multiply(c(Math.PI / 2))))
-					.reshape(shape(count, width));
-			return width == inputCount ? embedding : pad(shape(count, inputCount), embedding, 0, 0);
-		};
+		return input -> sinusoidalPositions(input, inputCount, flip, downscaleFreqShift, scale, maxPeriod);
 	}
 
 	/**
