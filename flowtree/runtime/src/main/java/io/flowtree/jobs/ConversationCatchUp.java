@@ -18,7 +18,6 @@ package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.JsonFieldExtractor;
-import io.flowtree.workstream.WorkstreamMailbox;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.IOException;
@@ -38,7 +37,8 @@ import java.util.function.Function;
  * <p>A job that is relaunched — after an inactivity kill, an enforcement
  * retry, or a guardrail violation — starts a fresh agent session that
  * remembers nothing. The conversation it was holding with a collaborator is
- * durable on the controller ({@link WorkstreamMailbox}), but nothing handed it
+ * durable on the controller, as a log of {@link MailboxMessage} records served at
+ * the job's workstream URL, but nothing handed it
  * back: the relaunch prompt pointed the agent at its memories and the user
  * request, and the agent redid preparatory work it had been told to skip while
  * instructions addressed to it sat unread. This class reads the mailbox
@@ -51,7 +51,6 @@ import java.util.function.Function;
  * proceeds as it would have without this.</p>
  *
  * @author Michael Murray
- * @see WorkstreamMailbox
  * @see InstructionPromptBuilder#setConversationCatchUp(String)
  */
 public final class ConversationCatchUp implements ConsoleFeatures {
@@ -133,19 +132,19 @@ public final class ConversationCatchUp implements ConsoleFeatures {
      * @return the missed messages; empty when nothing followed or nothing
      *         could be read
      */
-    public List<WorkstreamMailbox.Message> missedMessages() {
+    public List<MailboxMessage> missedMessages() {
         if (mailboxUrl == null) return List.of();
 
         String body = fetch.apply(mailboxUrl);
         if (body == null || body.isEmpty()) return List.of();
 
-        List<WorkstreamMailbox.Message> all = new ArrayList<>();
+        List<MailboxMessage> all = new ArrayList<>();
 
         try {
             JsonNode root = JsonFieldExtractor.MAPPER.readTree(body);
 
             for (JsonNode node : root.path("messages")) {
-                WorkstreamMailbox.Message message = WorkstreamMailbox.Message.fromJson(node.toString());
+                MailboxMessage message = MailboxMessage.fromJson(node.toString());
                 if (message != null) all.add(message);
             }
         } catch (IOException e) {
@@ -162,7 +161,7 @@ public final class ConversationCatchUp implements ConsoleFeatures {
             }
         }
 
-        List<WorkstreamMailbox.Message> missed = all.subList(cut, all.size());
+        List<MailboxMessage> missed = all.subList(cut, all.size());
         if (missed.size() > MAX_MESSAGES) {
             missed = missed.subList(missed.size() - MAX_MESSAGES, missed.size());
         }
@@ -177,12 +176,12 @@ public final class ConversationCatchUp implements ConsoleFeatures {
      * @return the block, oldest message first
      */
     public String render() {
-        List<WorkstreamMailbox.Message> missed = missedMessages();
+        List<MailboxMessage> missed = missedMessages();
         if (missed.isEmpty()) return "";
 
         StringBuilder sb = new StringBuilder();
 
-        for (WorkstreamMailbox.Message message : missed) {
+        for (MailboxMessage message : missed) {
             sb.append("- [").append(Instant.ofEpochMilli(message.createdAtMillis()))
                     .append("] ").append(message.sender());
             if (message.activity() != null && !message.activity().isEmpty()) {

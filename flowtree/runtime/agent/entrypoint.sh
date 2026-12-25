@@ -4,7 +4,7 @@
 #
 # The agent image is the per-job worker a host Server's docker/colima Node
 # starts, once per job. This entrypoint checks the container's mounts,
-# applies the git identity, and runs one io.flowtree.jobs.CodingAgentJobWorker:
+# applies the git identity, and runs one io.flowtree.node.JobWorker:
 # the worker reads the encoded job from standard input, runs it, writes its
 # framed result to standard output, and exits. It never starts a FlowTree
 # Server — the Server runs on the host and owns this container's Node.
@@ -135,4 +135,4 @@ JAVA_OPTS="${MAVEN_OPTS:--Xmx2048m}"
 # shellcheck disable=SC2086
 exec java --enable-native-access=ALL-UNNAMED ${JAVA_OPTS} \
     -cp "/app/lib/*" \
-    io.flowtree.jobs.CodingAgentJobWorker
+    io.flowtree.node.JobWorker
