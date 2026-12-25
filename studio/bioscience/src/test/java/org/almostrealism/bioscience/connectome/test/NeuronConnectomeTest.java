@@ -16,8 +16,6 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.PackedCollection;
 import org.junit.Assert;
@@ -388,58 +386,31 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 	}
 
 	/**
-	 * The shuffle lookup the dataset tests share accepts a shuffle written from the connectome by
-	 * the named mode and seed, and fails a shuffle whose metadata records another seed or whose
-	 * totals differ from the connectome's. The shuffles are copies of the synthetic connectome
-	 * whose metadata records a weight shuffle, written to a temporary directory.
+	 * The shuffle lookup the dataset tests share resolves the directory named
+	 * {@code <mode>-<seed>} under the shuffles' directory when it holds the connectome tensors.
+	 * The shuffles are copies of the synthetic connectome's tensors, written to a temporary
+	 * directory.
 	 */
 	@Test(timeout = 120000)
-	public void shuffleLookupChecksProvenance() throws IOException {
+	public void shuffleDirectoryResolvesModeAndSeed() throws IOException {
 		Path shuffles = Files.createTempDirectory("connectome-shuffles");
 		try {
-			writeShuffle(shuffles, "weights-0", 0, 0);
-			writeShuffle(shuffles, "weights-1", 0, 0);
-			writeShuffle(shuffles, "weights-2", 2, 1);
-			String property = "AR_SYNTHETIC_SHUFFLES_UNSET";
-			File accepted = requireShuffle(synthetic(), property, shuffles.toString(), "weights", 0);
-			Assert.assertEquals(shuffles.resolve("weights-0").toFile(), accepted);
-
-			for (int seed : new int[] { 1, 2 }) {
-				try {
-					requireShuffle(synthetic(), property, shuffles.toString(), "weights", seed);
-					Assert.fail("Accepted shuffle weights-" + seed);
-				} catch (AssertionError expected) {
-					log("rejected=" + expected.getMessage());
-				}
+			for (String name : new String[] { "weights-0", "degree-3" }) {
+				Path directory = Files.createDirectory(shuffles.resolve(name));
+				Files.copy(new File(synthetic(), NeuronConnectome.TENSORS_FILE).toPath(),
+						directory.resolve(NeuronConnectome.TENSORS_FILE));
 			}
+
+			String property = "AR_SYNTHETIC_SHUFFLES_UNSET";
+			Assert.assertEquals(shuffles.resolve("weights-0").toFile(),
+					shuffleDirectory(property, shuffles.toString(), "weights", 0));
+			Assert.assertEquals(shuffles.resolve("degree-3").toFile(),
+					shuffleDirectory(property, shuffles.toString(), "degree", 3));
 		} finally {
 			try (Stream<Path> paths = Files.walk(shuffles)) {
 				paths.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
 			}
 		}
-	}
-
-	/**
-	 * Writes a copy of the synthetic connectome whose metadata records a weight shuffle.
-	 *
-	 * @param shuffles     the directory of the shuffles
-	 * @param name         the name of the shuffle's directory
-	 * @param seed         the seed the metadata records
-	 * @param extraSynapse the number added to the recorded synapse total
-	 * @throws IOException if a file cannot be copied or written
-	 */
-	private void writeShuffle(Path shuffles, String name, int seed, int extraSynapse) throws IOException {
-		Path directory = Files.createDirectory(shuffles.resolve(name));
-		File[] files = synthetic().listFiles();
-		Assert.assertNotNull(files);
-		for (File file : files) {
-			Files.copy(file.toPath(), directory.resolve(file.getName()));
-		}
-
-		ObjectNode metadata = (ObjectNode) json(directory.toFile(), METADATA_FILE);
-		metadata.put("synapses", metadata.get("synapses").asLong() + extraSynapse);
-		metadata.putObject("shuffle").put("mode", "weights").put("seed", seed);
-		new ObjectMapper().writeValue(directory.resolve(METADATA_FILE).toFile(), metadata);
 	}
 
 	/**

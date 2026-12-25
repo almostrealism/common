@@ -24,7 +24,6 @@ import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
-import org.junit.Assert;
 
 import java.io.File;
 import java.io.IOException;
@@ -223,38 +222,24 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	}
 
 	/**
-	 * Returns the directory of one shuffle of a converted connectome, failing the test when it is
-	 * absent or was not written from that connectome by the given mode and seed. A shuffle of
-	 * either mode preserves the edge count and the multiset of signed entries, so its
-	 * {@link #SHUFFLE_PROVENANCE_KEYS} must equal those of the real connectome, and its stored
-	 * tensors must agree with its own totals; a shuffle of a different source, filter or
-	 * connectome fails here.
+	 * Returns the directory of one shuffle of a converted connectome, named {@code <mode>-<seed>},
+	 * failing the test on every host when its tensors are absent. It only locates the shuffle;
+	 * the caller verifies that it was written from the real connectome by the given mode and seed:
+	 * a shuffle of either mode preserves the edge count and the multiset of signed entries, so its
+	 * {@link #SHUFFLE_PROVENANCE_KEYS} must equal those of the real connectome, its stored tensors
+	 * must agree with its own totals ({@link #assertTotals}), and its {@code shuffle} record must
+	 * name the mode and seed.
 	 *
-	 * @param real             the directory of the real connectome the shuffle was written from
 	 * @param property         the property or environment variable naming the shuffles' directory
 	 * @param defaultDirectory the shuffles' directory when it is not set
 	 * @param mode             the shuffle mode, as {@code connectome_csr.py --shuffle} names it
 	 * @param seed             the shuffle seed
-	 * @return the directory of the shuffle, named {@code <mode>-<seed>}
-	 * @throws IOException if the metadata or tensors cannot be read
+	 * @return the directory of the shuffle
 	 */
-	protected File requireShuffle(File real, String property, String defaultDirectory,
-								  String mode, int seed) throws IOException {
+	protected File shuffleDirectory(String property, String defaultDirectory, String mode, int seed) {
 		String name = mode + "-" + seed;
-		File directory = new File(requireResourceIn(property, defaultDirectory,
+		return new File(requireResourceIn(property, defaultDirectory,
 				name + "/" + NeuronConnectome.TENSORS_FILE, ComputeRequirement.GPU, ComputeRequirement.CPU), name);
-		JsonNode provenance = json(real, METADATA_FILE);
-		JsonNode metadata = json(directory, METADATA_FILE);
-		for (String key : SHUFFLE_PROVENANCE_KEYS) {
-			Assert.assertEquals(name + " " + key, provenance.get(key), metadata.get(key));
-		}
-
-		assertTotals(directory);
-		assertTrue(name + " records no shuffle", metadata.has("shuffle"));
-		JsonNode record = metadata.get("shuffle");
-		Assert.assertEquals(name, mode, record.get("mode").asText());
-		assertEquals(name, seed, record.get("seed").asInt());
-		return directory;
 	}
 
 	/**

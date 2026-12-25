@@ -17,7 +17,6 @@
 package org.almostrealism.bioscience.connectome.test;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.CollectionProducer;
@@ -251,18 +250,28 @@ public class DescendingMotorRecruitmentTest extends NeuronConnectomeChecks {
 
 	/**
 	 * Returns the directories of the first weight shuffles, failing the test when one is absent or
-	 * was not written from MaleCNS by the weight shuffle with its seed, as
-	 * {@link #requireShuffle} checks every shuffle: its provenance and totals against the real
-	 * MaleCNS conversion, and its stored tensors against its own totals.
+	 * was not written from MaleCNS by the weight shuffle with its seed: its
+	 * {@link #SHUFFLE_PROVENANCE_KEYS} must equal those of the real MaleCNS conversion, and its
+	 * stored tensors must agree with its own totals.
 	 *
 	 * @param count the number of shuffles, seeds 0 to {@code count - 1}
 	 * @return the directories
 	 * @throws IOException if a shuffle's metadata or tensors cannot be read
 	 */
 	private File[] shuffles(int count) throws IOException {
+		JsonNode real = json(maleCns(), METADATA_FILE);
 		File[] directories = new File[count];
 		for (int seed = 0; seed < count; seed++) {
-			directories[seed] = requireShuffle(maleCns(), SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, "weights", seed);
+			String name = "weights-" + seed;
+			directories[seed] = shuffleDirectory(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, "weights", seed);
+			JsonNode metadata = json(directories[seed], METADATA_FILE);
+			for (String key : SHUFFLE_PROVENANCE_KEYS) {
+				Assert.assertEquals(name + " " + key, real.get(key), metadata.get(key));
+			}
+			assertTotals(directories[seed]);
+			Assert.assertTrue(name + " records no shuffle", metadata.has("shuffle"));
+			Assert.assertEquals(name, "weights", metadata.get("shuffle").get("mode").asText());
+			Assert.assertEquals(name, seed, metadata.get("shuffle").get("seed").asInt());
 		}
 		return directories;
 	}

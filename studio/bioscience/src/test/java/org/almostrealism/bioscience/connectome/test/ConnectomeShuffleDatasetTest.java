@@ -220,7 +220,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 
 		for (String mode : new String[] { "weights", "degree" }) {
 			for (int seed = 0; seed < shuffles; seed++) {
-				File directory = requireShuffle(flywire630(), SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, mode, seed);
+				File directory = experiment.shuffle(mode, seed);
 				double[] activity = experiment.activity(directory, SHUFFLED_POISSON_SEED,
 						"shuffleMode=" + mode + " shuffleSeed=" + seed);
 				Assert.assertTrue(mode + " shuffle " + seed + ": the stimulated neurons are silent",
@@ -429,7 +429,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		/**
 		 * Returns MN9's rate in runs 0 to {@code count - 1} of a kind: the real connectome with
 		 * those Poisson seeds, or the shuffles of a mode with those seeds and Poisson seed
-		 * {@link #SHUFFLED_POISSON_SEED}. Every shuffle is checked by {@link #requireShuffle}
+		 * {@link #SHUFFLED_POISSON_SEED}. Every shuffle is checked by {@link #shuffle(String, int)}
 		 * before any run is simulated. A run the ledger has recorded for the same data and
 		 * experiment is read from it; any other is simulated, if the allowance permits, and
 		 * recorded. A run the allowance did not permit is {@link Double#NaN}.
@@ -444,8 +444,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			boolean real = REAL.equals(kind);
 			File[] directories = new File[count];
 			for (int seed = 0; seed < count; seed++) {
-				directories[seed] = real ? flywire630()
-						: requireShuffle(flywire630(), SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, kind, seed);
+				directories[seed] = real ? flywire630() : shuffle(kind, seed);
 			}
 
 			double[] rates = new double[count];
@@ -498,6 +497,33 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 						Instant.now().toString()));
 				return rate;
 			}
+		}
+
+		/**
+		 * Returns the directory of one shuffle, failing the test when it is absent or was not
+		 * written from FlyWire 630 by the given mode and seed. A shuffle preserves the edge count
+		 * and the multiset of signed entries, so its {@link #SHUFFLE_PROVENANCE_KEYS} must equal
+		 * those of the real connectome, and its stored tensors must agree with its own totals; a
+		 * shuffle of a different source, filter or connectome fails here.
+		 *
+		 * @param mode the shuffle mode
+		 * @param seed the shuffle seed
+		 * @return the directory
+		 * @throws IOException if its metadata cannot be read
+		 */
+		File shuffle(String mode, int seed) throws IOException {
+			String name = mode + "-" + seed;
+			File directory = shuffleDirectory(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, mode, seed);
+			JsonNode metadata = json(directory, METADATA_FILE);
+			for (String key : SHUFFLE_PROVENANCE_KEYS) {
+				Assert.assertEquals(name + " " + key, provenance.get(key), metadata.get(key));
+			}
+			assertTotals(directory);
+			Assert.assertTrue(name + " records no shuffle", metadata.has("shuffle"));
+			JsonNode record = metadata.get("shuffle");
+			Assert.assertEquals(name, mode, record.get("mode").asText());
+			Assert.assertEquals(name, seed, record.get("seed").asInt());
+			return directory;
 		}
 
 		/**
