@@ -185,6 +185,59 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 	}
 
 	/**
+	 * Creates a factory for a section of a different length that reads the very same
+	 * genes as {@code source}. No gene is added to or removed from any chromosome; only
+	 * the clock and the duration buffer, which belong to one factory, are new.
+	 *
+	 * @param source the factory whose genes and settings are shared
+	 * @param length the new section length in measures
+	 */
+	private DefaultChannelSectionFactory(DefaultChannelSectionFactory source, int length) {
+		this.clock = new TimeCell();
+		this.duration = new PackedCollection(1);
+
+		this.channels = source.channels;
+		this.wetChannels = source.wetChannels;
+		this.repeatChannels = source.repeatChannels;
+		this.tempo = source.tempo;
+		this.measureDuration = source.measureDuration;
+		this.length = length;
+		this.sampleRate = source.sampleRate;
+
+		this.volume = source.volume;
+		this.volumeExp = source.volumeExp;
+		this.lowPassFilter = source.lowPassFilter;
+		this.lowPassFilterExp = source.lowPassFilterExp;
+		this.simpleDuration = source.simpleDuration;
+		this.simpleDurationSpeedUp = source.simpleDurationSpeedUp;
+	}
+
+	/**
+	 * Returns a factory for sections of the given length that shares this factory's
+	 * genes, so a section can change length without changing its automation. The new
+	 * factory has not created any channel sections yet.
+	 *
+	 * @param length the section length in measures
+	 * @return the new factory
+	 */
+	public DefaultChannelSectionFactory withLength(int length) {
+		return new DefaultChannelSectionFactory(this, length);
+	}
+
+	/** Returns the length, in measures, of the sections this factory creates. */
+	public int getLength() { return length; }
+
+	/**
+	 * Returns the gene chromosomes this factory's sections read, in a fixed order:
+	 * volume, volume exponent, low-pass filter, low-pass filter exponent, repeat
+	 * duration and repeat speed-up.
+	 */
+	public List<Chromosome<PackedCollection>> getGenes() {
+		return List.of(volume, volumeExp, lowPassFilter, lowPassFilterExp,
+				simpleDuration, simpleDurationSpeedUp);
+	}
+
+	/**
 	 * Creates the next channel section at the given measure position.
 	 *
 	 * @param position the starting measure position of the section

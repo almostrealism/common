@@ -391,7 +391,7 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	 * @return {@code true} if the path is used
 	 */
 	public boolean checkResourceUsed(String canonicalPath) {
-		return getSources().stream().anyMatch(s -> s.checkResourceUsed(canonicalPath));
+		return NoteAudioSource.checkResourceUsed(getSources(), canonicalPath);
 	}
 
 	/**

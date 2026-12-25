@@ -26,6 +26,7 @@ import io.almostrealism.uml.Named;
 import org.almostrealism.audio.tone.KeyboardTuned;
 import org.almostrealism.audio.tone.KeyboardTuning;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -155,4 +156,19 @@ public interface NoteAudioSource extends KeyboardTuned, Named {
 	 * @return {@code true} if the path is in use
 	 */
 	boolean checkResourceUsed(String canonicalPath);
+
+	/**
+	 * Returns {@code true} if any of the given sources references the given file path
+	 * (see {@link #checkResourceUsed(String)}). This is what
+	 * {@link NoteAudioChoice#checkResourceUsed(String)} asks of a choice's sources; a
+	 * caller that asks away from the thread that edits a choice passes a copy of the
+	 * choice's sources instead of the live list.
+	 *
+	 * @param sources       the sources to ask
+	 * @param canonicalPath the canonical file path to check
+	 * @return {@code true} if any of the sources uses the path
+	 */
+	static boolean checkResourceUsed(Collection<? extends NoteAudioSource> sources, String canonicalPath) {
+		return sources.stream().anyMatch(source -> source.checkResourceUsed(canonicalPath));
+	}
 }
