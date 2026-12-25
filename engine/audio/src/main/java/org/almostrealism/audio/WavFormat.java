@@ -18,9 +18,11 @@ package org.almostrealism.audio;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
+import java.util.UUID;
 
 /**
  * The sample layout of a WAV file, as its {@code fmt } chunk declares it: channel count,
@@ -160,7 +162,11 @@ final class WavFormat {
 
 			boolean standard = Arrays.equals(bytes, 26, EXTENSIBLE_SIZE, GUID_SUFFIX, 0, GUID_SUFFIX.length);
 			if (!standard || (format != PCM && format != IEEE_FLOAT)) {
-				throw new IOException("The extensible sub-format " + guid(chunk)
+				long high = (Integer.toUnsignedLong(chunk.getInt(24)) << 32)
+						| ((long) Short.toUnsignedInt(chunk.getShort(28)) << 16)
+						| Short.toUnsignedInt(chunk.getShort(30));
+				UUID subFormat = new UUID(high, ByteBuffer.wrap(bytes).getLong(32));
+				throw new IOException("The extensible sub-format " + subFormat
 						+ " is neither integer PCM nor IEEE float");
 			}
 
@@ -214,22 +220,30 @@ final class WavFormat {
 	}
 
 	/**
-	 * Formats the sub-format GUID of an extensible chunk, held at offset 24 of
-	 * {@code chunk}, in its registry form.
+	 * Writes this layout as the body of a basic integer PCM {@code fmt } chunk, the
+	 * {@link #getWrittenSize()} bytes that follow the chunk header, which is the only
+	 * layout {@link WavFile} writes.
 	 *
-	 * @param chunk the little-endian chunk bytes
-	 * @return the GUID, e.g. {@code 00000001-0000-0010-8000-00AA00389B71}
+	 * @param stream the stream, positioned where the chunk body begins
+	 * @throws IOException if this layout is not plain PCM in the fewest whole bytes, or the stream fails
 	 */
-	private static String guid(ByteBuffer chunk) {
-		StringBuilder guid = new StringBuilder(String.format("%08X-%04X-%04X-",
-				Integer.toUnsignedLong(chunk.getInt(24)),
-				Short.toUnsignedInt(chunk.getShort(28)), Short.toUnsignedInt(chunk.getShort(30))));
-		for (int i = 32; i < EXTENSIBLE_SIZE; i++) {
-			if (i == 34) guid.append('-');
-			guid.append(String.format("%02X", chunk.get(i) & 0xFF));
+	void write(OutputStream stream) throws IOException {
+		if (floatingPoint || channelMask != 0 || bytesPerSample != (validBits + 7) / 8) {
+			throw new IOException("Only plain integer PCM in the fewest whole bytes can be written");
 		}
-		return guid.toString();
+
+		ByteBuffer body = ByteBuffer.allocate(BASE_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+		body.putShort((short) PCM);
+		body.putShort((short) channels);
+		body.putInt((int) sampleRate);
+		body.putInt((int) (sampleRate * blockAlign));
+		body.putShort((short) blockAlign);
+		body.putShort((short) validBits);
+		stream.write(body.array());
 	}
+
+	/** Returns the number of bytes {@link #write(OutputStream)} produces. */
+	int getWrittenSize() { return BASE_SIZE; }
 
 	/** Returns the number of channels. */
 	int getChannels() { return channels; }

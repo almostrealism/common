@@ -409,7 +409,7 @@ public class WavFile implements AutoCloseable {
 				8 + SMPL_CHUNK_BASE_SIZE + (long) samplerInfo.getLoopCount() * SMPL_LOOP_SIZE;
 		long mainChunkSize = 4 +    // Riff Type
 				8 +    // Format ID and size
-				16 +   // Format data
+				wavFile.format.getWrittenSize() +   // Format data
 				smplChunkSize +    // Sampler chunk (ID, size and data), when present
 				8 +    // Data ID and size
 				dataChunkSize;
@@ -431,21 +431,12 @@ public class WavFile implements AutoCloseable {
 		// Write out the header
 		wavFile.oStream.write(wavFile.buffer, 0, 12);
 
-		// Put format data in buffer
+		// Write the format chunk header, then the format itself
 		WavFormat format = wavFile.format;
-		long averageBytesPerSecond = format.getSampleRate() * format.getBlockAlign();
-
 		putLE(FMT_CHUNK_ID, wavFile.buffer, 0, 4);        // Chunk ID
-		putLE(16, wavFile.buffer, 4, 4);        // Chunk Data Size
-		putLE(1, wavFile.buffer, 8, 2);        // Compression Code (Uncompressed)
-		putLE(format.getChannels(), wavFile.buffer, 10, 2);        // Number of channels
-		putLE(format.getSampleRate(), wavFile.buffer, 12, 4);        // Sample Rate
-		putLE(averageBytesPerSecond, wavFile.buffer, 16, 4);        // Average Bytes Per Second
-		putLE(format.getBlockAlign(), wavFile.buffer, 20, 2);        // Block Align
-		putLE(format.getValidBits(), wavFile.buffer, 22, 2);        // Valid Bits
-
-		// Write Format Chunk
-		wavFile.oStream.write(wavFile.buffer, 0, 24);
+		putLE(format.getWrittenSize(), wavFile.buffer, 4, 4);        // Chunk Data Size
+		wavFile.oStream.write(wavFile.buffer, 0, 8);
+		format.write(wavFile.oStream);
 
 		// Write the sampler chunk, before the data chunk, when sampler metadata was supplied
 		if (samplerInfo != null) wavFile.writeSamplerChunk(samplerInfo);

@@ -128,4 +128,28 @@ public class GenerationManagerTest extends TestSuiteBase {
 			scene.destroy();
 		}
 	}
+
+	/**
+	 * Cloning is the first operation on a scene whose settings were never restored, as
+	 * when an interactive client clones its scene to start live pattern playback. The
+	 * clone reads the scene's settings, including its generation settings, and must
+	 * complete with the scene's sizes and no generators.
+	 */
+	@Test(timeout = 120_000)
+	public void sceneWithoutRestoredSettingsClonesFirst() {
+		AudioScene<?> scene = new AudioScene<>(120.0, 2, 2, OutputLine.sampleRate);
+		AudioScene<?> clone = null;
+
+		try {
+			clone = scene.clone();
+			Assert.assertNotSame(scene, clone);
+			Assert.assertEquals(scene.getChannelCount(), clone.getChannelCount());
+			Assert.assertTrue(clone.getGenerationManager().getGenerators().isEmpty());
+			Assert.assertNotSame(scene.getGenerationManager().getGenerators(),
+					clone.getGenerationManager().getGenerators());
+		} finally {
+			if (clone != null) clone.destroy();
+			scene.destroy();
+		}
+	}
 }
