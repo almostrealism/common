@@ -271,6 +271,7 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 	 * Upsampling 64 channels of 4 frames of 16x16 by 2 on every axis with a 3x4x4 kernel, the size of
 	 * a video decoder stage, generates a kernel within {@link #SOURCE_LIMIT}.
 	 */
+	// TODO(review): the compiled models and collections of the realistic tests are never destroyed
 	@Test(timeout = 240000)
 	@TestDepth(2)
 	public void realisticKernelSize() {

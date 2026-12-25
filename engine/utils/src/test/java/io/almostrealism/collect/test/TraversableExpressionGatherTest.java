@@ -149,6 +149,28 @@ public class TraversableExpressionGatherTest extends TestSuiteBase implements Ex
 	}
 
 	/**
+	 * Unknown data scaled by a diagonal mask is zero off the diagonal, so the overlap probe does
+	 * not count those entries as non-zero and leaves the decision to the full analysis, while the
+	 * same data scaled by a mask that admits two columns of every row is found to overlap.
+	 */
+	@Test(timeout = 30000)
+	public void scaledByMaskOverlapsOnlyWhereTheMaskDoes() {
+		DefaultIndex row = new DefaultIndex("scaledRow", 8);
+		DefaultIndex column = new DefaultIndex("scaledColumn", 8);
+		Expression<?> target = row.multiply(8).add(column);
+		Variable<Double, ?> data = new Variable<>("scaledData", Double.class);
+
+		TraversableExpression<Double> diagonal = index -> (Expression) new InstanceReference<>(data)
+				.multiply(conditional(index.imod(9).eq(0), e(1.0), e(0.0)));
+		TraversableExpression<Double> band = index -> (Expression) new InstanceReference<>(data)
+				.multiply(conditional(index.imod(8).lessThan(2), e(1.0), e(0.0)));
+
+		Assert.assertFalse(diagonal.hasOverlappingValues(row, column, target));
+		Assert.assertTrue(band.hasOverlappingValues(row, column, target));
+		Assert.assertNull(band.uniqueNonZeroOffset(row, column, target));
+	}
+
+	/**
 	 * The overlap probe reads a value along every path through its tree, so a value that
 	 * shares its subexpressions down a deep chain is not read once its node count, which
 	 * counts those paths, exceeds {@link ScopeSettings#maxGatherAnalysisNodes}: the probe
