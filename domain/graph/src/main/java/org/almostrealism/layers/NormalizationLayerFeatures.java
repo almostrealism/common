@@ -417,21 +417,24 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * features {@code c * size / n} up to {@code (c + 1) * size / n}. The second form is the
 	 * per-channel affine of a channel-first {@code [batch, channels, ...]} layout, where a run is
 	 * one batch entry ({@code size = channels * positions}) and every channel spans its
-	 * positions: PyTorch's {@code GroupNorm}.</p>
+	 * positions: PyTorch's {@code GroupNorm}. Each such span lies within one group, so {@code n} is a
+	 * multiple of {@code groups}. The weights and biases describe the same spans, so they hold equally
+	 * many values: a bias of another length than its weight is a mismatched parameter.</p>
 	 *
 	 * @param shape        the input and output shape
 	 * @param size         the number of consecutive values that form one normalized run
 	 * @param groups       the number of normalization groups
-	 * @param weights      the normalization scale parameters, {@code size} values or a divisor of
-	 *                     {@code size} (may be null for no scaling)
-	 * @param biases       the normalization shift parameters, {@code size} values or a divisor of
-	 *                     {@code size} (may be null for no bias)
+	 * @param weights      the normalization scale parameters, {@code size} values or one per span
+	 *                     (may be null for no scaling)
+	 * @param biases       the normalization shift parameters, {@code size} values or one per span
+	 *                     (may be null for no bias)
 	 * @param eps          small constant added to variance for numerical stability
 	 * @param init         when {@code true}, scale parameters are initialized to 1 and bias to 0
 	 * @param requirements optional compute requirements
 	 * @return the constructed norm {@link CellularLayer}
-	 * @throws IllegalArgumentException if a parameter's size does not divide {@code size}, or the
-	 *                                  groups divide neither {@code size} nor the input
+	 * @throws IllegalArgumentException if a parameter holds neither {@code size} values nor one per
+	 *                                  equal span within the groups, the weights and biases differ in
+	 *                                  size, or the groups divide neither {@code size} nor the input
 	 */
 	default CellularLayer norm(TraversalPolicy shape,
 							   int size, int groups,
@@ -443,10 +446,18 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 			if (parameter == null) continue;
 
 			int values = shape(parameter).getTotalSize();
-			if (values == 0 || size % values != 0) {
+			boolean spans = values > 0 && size % values == 0 && values % groups == 0;
+			if (values != size && !spans) {
 				throw new IllegalArgumentException("Normalization parameters " + parameter.getShape()
-						+ " cover neither every feature nor equal spans of a run of " + size);
+						+ " cover neither every feature nor equal spans of the " + groups
+						+ " groups of a run of " + size);
 			}
+		}
+
+		if (weights != null && biases != null
+				&& shape(weights).getTotalSize() != shape(biases).getTotalSize()) {
+			throw new IllegalArgumentException("Normalization weights " + weights.getShape()
+					+ " and biases " + biases.getShape() + " differ in size");
 		}
 
 		if (size % groups != 0) {

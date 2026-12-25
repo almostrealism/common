@@ -191,6 +191,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * the validity mask filled by {@link #loadPrompt(long[])}.
 	 *
 	 * @return the encoder block
+	 * @throws IllegalStateException if the dictionary holds a weight the encoder does not read
 	 */
 	public Block block() {
 		if (encoder == null) {
@@ -235,12 +236,14 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	/**
 	 * Reads every weight the architecture requires — the embedding table, the rotary frequencies,
 	 * each layer's eight tensors and the final norm — through {@link #weight(String, int...)}, which
-	 * rejects a missing or wrongly shaped weight, and then rejects, through
-	 * {@link StateDictionary#requireAllRead(String)}, any weight of the dictionary this pass did not
-	 * read. The per-layer tensors are read by
+	 * rejects a missing or wrongly shaped weight, and then rejects any weight of the dictionary this
+	 * pass left unread ({@link StateDictionary#requireAllRead}). The per-layer tensors are read by
 	 * reusing the same {@link #selfAttentionArguments} and {@link #feedForwardArguments} enumerations
 	 * the sub-layer branches use; the argument maps they return are not needed here, only their
 	 * weight reads. The asset build that follows reads the same validated weights from the checkpoint.
+	 *
+	 * @throws IllegalArgumentException if a weight is missing or has the wrong shape
+	 * @throws IllegalStateException    if the dictionary holds a weight the encoder does not read
 	 */
 	private void validateWeights() {
 		int hidden = config.getHiddenSize();
@@ -253,6 +256,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 			feedForwardArguments(blockShape, prefix);
 		}
 		weight("encoder.norm.weight", hidden);
+
 		weights.requireAllRead("the encoder");
 	}
 

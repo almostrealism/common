@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.SAMEResamplingTestBase;
 import org.almostrealism.ml.StateDictionary;
@@ -32,10 +33,10 @@ import java.util.Arrays;
  * at the middle of the schedule, conditioned on a seeded context whose last tokens are masked out as
  * padding.
  *
- * <p>Gated on the exported U-Net weights ({@code AR_TANGO_UNET_WEIGHTS}) and the reference
+ * <p>Needs the exported U-Net weights ({@code AR_TANGO_UNET_WEIGHTS}) and the reference
  * directory ({@code AR_TANGO_UNET_REFERENCES}); system property first, then environment variable,
- * then the script's default output directories under {@code target/test-classes}. The test reports
- * a skip naming what it looked for when either is absent. The fixtures come from the published
+ * then the script's default output directories under {@code target/test-classes}. The test fails on
+ * every host, naming what it looked for, when either is absent. The fixtures come from the published
  * weights and are produced on a host that has them; see {@code engine/ml/scripts/README.md}.</p>
  */
 public class TangoUNetParityTest extends SAMEResamplingTestBase {
@@ -75,10 +76,10 @@ public class TangoUNetParityTest extends SAMEResamplingTestBase {
 	public void forwardMatchesReference() throws IOException {
 		File weightDir = firstExisting(WEIGHT_DIRS, "conv_in.weight");
 		File refDir = firstExisting(REFERENCE_DIRS, "tango_unet_output");
-		requireLocalResource("Tango U-Net weights (tried " + Arrays.toString(WEIGHT_DIRS) + ")",
-				"AR_TANGO_UNET_WEIGHTS", weightDir != null);
-		requireLocalResource("Tango U-Net reference activations (tried " + Arrays.toString(REFERENCE_DIRS) + ")",
-				"AR_TANGO_UNET_REFERENCES", refDir != null);
+		requireResource("Tango U-Net weights (tried " + Arrays.toString(WEIGHT_DIRS) + ")",
+				"AR_TANGO_UNET_WEIGHTS", weightDir != null, ComputeRequirement.GPU, ComputeRequirement.CPU);
+		requireResource("Tango U-Net reference activations (tried " + Arrays.toString(REFERENCE_DIRS) + ")",
+				"AR_TANGO_UNET_REFERENCES", refDir != null, ComputeRequirement.GPU, ComputeRequirement.CPU);
 
 		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.tango(CONTEXT_LENGTH);
 		int channels = config.getInChannels();

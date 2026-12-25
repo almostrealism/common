@@ -17,18 +17,23 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.AudioEncoderPrimitivesTest;
 import org.almostrealism.dsl.GroupNormPrimitiveTest;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
+import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 
 /**
@@ -38,7 +43,8 @@ import java.util.function.Function;
  *
  * <ul>
  *   <li>the sinusoidal timestep features, with and without the cosines first</li>
- *   <li>the residual block with the timestep shift, keeping its channels and changing them</li>
+ *   <li>the residual block with the timestep shift, keeping its channels and changing them, and the
+ *       gradient it passes to the layers that compute the shift</li>
  *   <li>the strided 3x3 downsampler and the nearest-neighbour upsampler</li>
  *   <li>projected cross-attention to a context with one masked token</li>
  *   <li>the spatial transformer around a self-attention, cross-attention and GELU-gated
@@ -153,9 +159,61 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		Assert.assertThrows(IllegalArgumentException.class, () -> unetResnetBlock(shape, 2, GROUP_NORM_EPSILON,
 				gaussian(shape(4), random), gaussian(shape(4), random),
 				gaussian(shape(8, 4, 3, 3), random), gaussian(shape(8), random),
-				cp(gaussian(shape(1, 8), random)),
+				passThrough(shape(1, 8)),
 				gaussian(shape(8), random), gaussian(shape(8), random),
 				gaussian(shape(8, 8, 3, 3), random), gaussian(shape(8), random), null, null));
+	}
+
+	/**
+	 * The timestep shift is an operand of the residual block, so a backward pass through the block
+	 * trains both the projection of the embedding to the shift and the layer that produces the
+	 * embedding: their gradients match finite differences and are not zero, which they would be if the
+	 * embedding were copied to a buffer and read back as a constant.
+	 */
+	@Test(timeout = 600000)
+	public void resnetBlockTrainsItsTimestepProjection() {
+		Random random = new Random(19);
+		int channels = 4;
+		TraversalPolicy shape = shape(1, channels, 3, 3);
+		TraversalPolicy timeShape = shape(1, 3);
+		PackedCollection embedWeight = gaussian(shape(5, 3), random);
+		PackedCollection projWeight = gaussian(shape(channels, 5), random);
+		PackedCollection input = gaussian(shape, random);
+		PackedCollection time = gaussian(timeShape, random);
+		PackedCollection outputGradient = gaussian(shape, random);
+
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(shape, recorder);
+		SequentialBlock shift = new SequentialBlock(timeShape);
+		model.addInput(shift);
+		shift.add(dense(embedWeight));
+		shift.add(silu());
+		shift.add(dense(projWeight, gaussian(shape(channels), random)));
+		model.add(unetResnetBlock(shape, 2, GROUP_NORM_EPSILON,
+				gaussian(shape(channels), random), gaussian(shape(channels), random),
+				gaussian(shape(channels, channels, 3, 3), random), gaussian(shape(channels), random), shift,
+				gaussian(shape(channels), random), gaussian(shape(channels), random),
+				gaussian(shape(channels, channels, 3, 3), random), gaussian(shape(channels), random), null, null));
+
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input, time);
+			compiled.backward(outputGradient);
+
+			Evaluable<PackedCollection> loss = multiply(cv(shape, 0), cv(shape, 1)).sum().get();
+			DoubleSupplier objective = () ->
+					loss.evaluate(compiled.forward(input, time), outputGradient).toDouble();
+			for (PackedCollection weight : List.of(projWeight, embedWeight)) {
+				double[] numeric = extrapolatedDifferences(weight, 1e-2, objective);
+				double[] analytic = recorder.gradientOfSize(numeric.length);
+				double magnitude = maxDifference(numeric, new double[numeric.length]);
+				double difference = maxDifference(numeric, analytic);
+				log("weight of " + numeric.length + " values: max |numeric|=" + magnitude
+						+ " max |diff|=" + difference);
+				Assert.assertTrue("the gradient must not be trivially zero", magnitude > 1e-3);
+				Assert.assertTrue("the gradient of a weight of " + numeric.length + " values differs by "
+						+ difference + " of " + magnitude, difference <= 0.02 * magnitude);
+			}
+		}
 	}
 
 	/**
@@ -171,7 +229,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection bias = gaussian(shape(3), random);
 
 		assertMatches("downsample", conv2d(values(input), 1, 2, 4, 6, values(weight), values(bias), 3, 3, 2, 1),
-				run(stridedDownsample(shape, weight, bias), input));
+				run(convolution2d(shape, weight, bias, 2, 1), input));
 
 		double[] x = values(input);
 		double[] repeated = new double[x.length * 4];
@@ -345,10 +403,6 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection shortcutWeight = shortcut ? gaussian(shape(outChannels, inChannels, 1, 1), random) : null;
 		PackedCollection shortcutBias = shortcut ? gaussian(shape(outChannels), random) : null;
 
-		Block block = unetResnetBlock(shape, groups, GROUP_NORM_EPSILON, norm1Weight, norm1Bias,
-				conv1Weight, conv1Bias, cp(timeShift), norm2Weight, norm2Bias, conv2Weight, conv2Bias,
-				shortcutWeight, shortcutBias);
-
 		double[] x = values(input);
 		double[] h = silu(GroupNormPrimitiveTest.hostGroupNorm(shape, groups, x,
 				values(norm1Weight), values(norm1Bias)));
@@ -368,8 +422,13 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			h[i] += skip[i];
 		}
 
-		Assert.assertArrayEquals(outShape.extent(), block.getOutputShape().extent());
-		assertMatches("resnet block " + inChannels + "->" + outChannels, h, run(block, input));
+		assertMatches("resnet block " + inChannels + "->" + outChannels, h, run(shift -> {
+			Block block = unetResnetBlock(shape, groups, GROUP_NORM_EPSILON, norm1Weight, norm1Bias,
+					conv1Weight, conv1Bias, shift, norm2Weight, norm2Bias, conv2Weight, conv2Bias,
+					shortcutWeight, shortcutBias);
+			Assert.assertArrayEquals(outShape.extent(), block.getOutputShape().extent());
+			return block;
+		}, shape, input, timeShift));
 	}
 
 	/**

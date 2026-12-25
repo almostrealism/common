@@ -18,7 +18,6 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.layers.NormalizationType;
@@ -35,8 +34,6 @@ import java.util.Map;
  * cross-attention, on an encoder context such as the hidden states of a text encoder.
  *
  * <ul>
- *   <li>{@link #unetInput} and {@link #unetOutput}: the convolutions into and out of the first
- *       resolution level</li>
  *   <li>{@link #unetResnetBlock}: the residual block with the timestep injected as a per-channel
  *       shift (the {@code unet_resnet_block} layers of {@link #UNET_BLOCKS_ASSET})</li>
  *   <li>{@link #unetSpatialTransformer}: a transformer over the positions of the map, added back to
@@ -44,11 +41,14 @@ import java.util.Map;
  *   <li>{@link #crossAttentionTransformerBlock}: the transformer block such a spatial transformer
  *       runs: self-attention, cross-attention to the context and a GELU-gated feed-forward, each
  *       a pre-norm residual sub-layer of {@link TransformerBlockFeatures}</li>
+ *   <li>{@link #unetOutput}: the closing normalization, activation and convolution (the
+ *       {@code unet_output} layer)</li>
  * </ul>
  *
- * <p>The resampling stages between resolution levels are those of {@link DiffusionFeatures}
- * ({@link #upsample(TraversalPolicy, PackedCollection, PackedCollection)} and
- * {@link #stridedDownsample}), and the timestep features those of
+ * <p>The convolution into the first resolution level and the strided 3x3 downsampler between levels
+ * are plain convolutions ({@code convolution2d} with stride 1 and 2). The upsampler is
+ * {@link #upsample(TraversalPolicy, PackedCollection, PackedCollection)} of
+ * {@link DiffusionFeatures}, and the timestep features are
  * {@link #timestepFeatures(int, int, boolean, double, double)}. A skip connection from the encoder
  * half to the decoder half is a {@link org.almostrealism.model.SequentialBlock#branch() branch} of
  * the encoder's main path that the decoder appends to its input with
@@ -74,10 +74,15 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	 * {@code skip(x) + conv2(silu(norm2(conv1(silu(norm1(x))) + shift)))}, where the skip path is
 	 * the identity when the block keeps its channels and a 1x1 convolution when it changes them, and
 	 * {@code shift} is the per-channel timestep shift, the block's projection of the timestep
-	 * embedding {@code linear(silu(embedding))} (see {@link #siluMlp(CollectionProducer,
-	 * PackedCollection, PackedCollection, PackedCollection, PackedCollection)}). Both
-	 * convolutions are 3x3 with zero padding 1, and both normalizations are channel-first group
-	 * normalizations.
+	 * embedding {@code linear(silu(embedding))}. Both convolutions are 3x3 with zero padding 1, and
+	 * both normalizations are channel-first group normalizations.
+	 *
+	 * <p>The shift is an operand of the graph, computed by an input of the same
+	 * {@link org.almostrealism.model.Model}, so a backward pass reaches the projection and the
+	 * embedding behind it. When several residual blocks share an embedding, a
+	 * {@link org.almostrealism.model.BranchBlock} sums the gradients of its branches and passes them on
+	 * only with the gradient of the chain it is on, so the first residual block to run, whose gradient
+	 * arrives last, takes its shift from that chain and the others from the branches.</p>
 	 *
 	 * @param inputShape     the input shape {@code [batch, inChannels, height, width]}
 	 * @param groups         the number of normalization groups
@@ -86,7 +91,8 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	 * @param norm1Bias      first normalization shift, {@code [inChannels]}
 	 * @param conv1Weight    first convolution, {@code [outChannels, inChannels, 3, 3]}
 	 * @param conv1Bias      first convolution bias, {@code [outChannels]}
-	 * @param timeShift      the per-channel timestep shift, {@code [batch, outChannels]}
+	 * @param timeShift      the block producing the per-channel timestep shift,
+	 *                       {@code [batch, outChannels]}, which no other block consumes
 	 * @param norm2Weight    second normalization scale, {@code [outChannels]}
 	 * @param norm2Bias      second normalization shift, {@code [outChannels]}
 	 * @param conv2Weight    second convolution, {@code [outChannels, outChannels, 3, 3]}
@@ -101,7 +107,7 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	default Block unetResnetBlock(TraversalPolicy inputShape, int groups, double epsilon,
 								  PackedCollection norm1Weight, PackedCollection norm1Bias,
 								  PackedCollection conv1Weight, PackedCollection conv1Bias,
-								  Producer<PackedCollection> timeShift,
+								  Block timeShift,
 								  PackedCollection norm2Weight, PackedCollection norm2Bias,
 								  PackedCollection conv2Weight, PackedCollection conv2Bias,
 								  PackedCollection shortcutWeight, PackedCollection shortcutBias) {
@@ -255,22 +261,6 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 				norm3Weight, norm3Bias, null, null, null, feedForward);
 
 		return transformerBlockStack(blockShape, selfSublayer, crossSublayer, null, feedForwardSublayer);
-	}
-
-	/**
-	 * Builds the input stage of the U-Net: a 3x3 convolution with zero padding 1 from the latent's
-	 * channels to the first resolution level's (the {@code unet_input} layer).
-	 *
-	 * @param inputShape the latent shape {@code [batch, inChannels, height, width]}
-	 * @param convWeight the convolution, {@code [channels, inChannels, 3, 3]}
-	 * @param convBias   the convolution bias, {@code [channels]}
-	 * @return the input stage, {@code [batch, inChannels, h, w] -> [batch, channels, h, w]}
-	 */
-	default Block unetInput(TraversalPolicy inputShape, PackedCollection convWeight, PackedCollection convBias) {
-		Map<String, Object> args = new HashMap<>();
-		args.put("conv_weight", convWeight);
-		args.put("conv_bias", convBias);
-		return unetLayer("unet_input", inputShape, args);
 	}
 
 	/**

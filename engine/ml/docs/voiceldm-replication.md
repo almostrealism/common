@@ -86,7 +86,7 @@ projection layout are options of the shared U-Net, and dual guidance is a sample
 
 | Component | Status | Where |
 |---|---|---|
-| GroupNorm, residual block with timestep injection, spatial transformer with cross-attention, strided down-sampling, up-sampling, skip connections, timestep features | **Reused** from the Tango replication | `UNetFeatures`, `unet_blocks.pdsl`, `unet_resampling.pdsl`, `NormalizationLayerFeatures.norm`, `DiffusionFeatures` |
+| GroupNorm, residual block with timestep injection, spatial transformer with cross-attention, strided down-sampling, up-sampling, skip connections, timestep features | **Reused** from the Tango replication | `UNetFeatures`, `unet_blocks.pdsl`, `unet_resampling.pdsl`, `NormalizationLayerFeatures.norm`, `ConvolutionLayerFeatures.convolution2d`, `DiffusionFeatures` |
 | U-Net assembly and `diffusers` checkpoint mapping | **Reused** from the Tango replication | `LatentDiffusionUNet`, `LatentDiffusionUNetConfig` |
 | Global (class) conditioning: linear projection, concatenated with or added to the timestep embedding | **New** in stage 1, a general option of the U-Net | `LatentDiffusionUNetConfig.withClassEmbedding`, `LatentDiffusionUNet` |
 | Transformer projections stored as 1x1 convolutions | **Reused** loading: the weights load as matrices, and the size check covers both layouts, so the configuration does not record the layout | `LatentDiffusionUNet` (weight loading) |
@@ -109,8 +109,9 @@ Delivered:
 * **Class conditioning** in the shared U-Net: `class_embedding` (a linear layer from the global
   conditioning vector to the timestep width), concatenated with the timestep embedding or added
   to it, and every residual block's timestep projection widened accordingly. The global vector is
-  the `globalCond` of `DiffusionModel.forward`, a third input of the compiled network. Nothing
-  changes for a configuration without it (Tango's).
+  the `globalCond` of `DiffusionModel.forward`, a third input of the compiled network, joined to
+  the timestep input so that a backward pass reaches both projections. Nothing changes for a
+  configuration without it (Tango's).
 * **`LatentDiffusionUNetConfig.voiceLdm(c, N)`**, the published network for either variant.
 * **Dual classifier-free guidance** as published, in `DiffusionSampler`: every step runs the model
   with both conditions, with each null condition in turn and with both, and combines the four
@@ -129,11 +130,16 @@ Delivered:
   `DiffusionSampler` in which zero guidance weights reproduce the unguided sample and non-zero
   weights change it.
 * **Parity test** (`VoiceLDMUNetParityTest`) against a reference dual-guided step of the published
-  weights — the four predictions and the guided prediction — skipped with a message naming the
-  missing fixture, and the script `engine/ml/scripts/dump_voiceldm_unet_reference.py` with
+  weights — the four predictions and the guided prediction — which fails with a message naming
+  the missing fixture on a host without it, and the script `engine/ml/scripts/dump_voiceldm_unet_reference.py` with
   instructions in `engine/ml/scripts/README.md`. The reference conditions come from the package's
   own encoders for neutral prompts, so the parity covers the network alone while using realistic
   inputs, including the padded null content.
+* **What CI covers.** As for Tango, CI excludes high-memory tests, so neither the parity test nor
+  the measurement runs there, and the names and shapes the unit tests check are enumerated from
+  the module's description. Agreement with a published checkpoint is established only by the
+  parity test, and **no run of it against a published checkpoint has been recorded yet**, so that
+  agreement is not established.
 
 ### Producing the parity fixture
 
@@ -159,7 +165,13 @@ update, through `DiffusionSampler`) at VoiceLDM-M (416M parameters, `[1, 8, 256,
 `VoiceLDMUNetTest.voiceLdmGuidedStepMeasurement`:
 
 Measured on an Apple silicon host (unified memory, the backend selected automatically) with
-`AR_HARDWARE_MEMORY_SCALE=6` and long-running tests enabled:
+`AR_HARDWARE_MEMORY_SCALE=6` and long-running tests enabled. The figures were taken when the
+timestep and class embeddings were copied into buffers the residual blocks read, and have not been
+taken again on that host since they became edges of the graph, so the kernel and dispatch counts in
+particular may differ now. The full-size measurement of the present graph was run on a CPU-only
+host, where the figures are not comparable: it completes with a finite latent, compiling the
+network in 22 s, with 408 distinct kernels, 6473 dispatches and about 135 s per guided step.
+The Apple silicon figures:
 
 | Quantity | Value |
 |---|---|

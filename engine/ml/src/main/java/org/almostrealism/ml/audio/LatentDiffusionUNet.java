@@ -18,11 +18,11 @@ package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfile;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.UNetFeatures;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
@@ -84,8 +84,9 @@ import java.util.List;
  * <p>Each skip connection is a {@link SequentialBlock#branch() branch} of the encoder half that the
  * decoder half {@link #concat(int, Block, io.almostrealism.compute.ComputeRequirement...) joins}
  * along the channels, an edge of the graph. The context is an input of the same model, and every
- * cross-attention projects its keys and values on a branch of it, so those projections are graph
- * edges as well.</p>
+ * cross-attention projects its keys and values on a branch of it; the timestep embedding is an input
+ * as well, which every residual block projects its shift from. Those projections are therefore graph
+ * edges too, and gradients reach the embedding and projection weights through them.</p>
  */
 public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, DiffusionTransformerFeatures {
 
@@ -110,14 +111,22 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	/** The caller's validity of every context token, {@code [1, contextLength]}, or {@code null}. */
 	private final PackedCollection contextMask;
 
-	/** The timestep embedding of the current call, captured from the timestep input. */
-	private PackedCollection timeEmbedding;
+	/**
+	 * The timestep input: the timestep embedding, joined with the projected global conditioning, if
+	 * any, and then the first residual block's shift.
+	 *
+	 * @see #timeShift(String, int)
+	 */
+	private SequentialBlock embedding;
+
+	/**
+	 * The point of {@link #embedding} every residual block after the first branches its shift from,
+	 * or {@code null} until the first one is added.
+	 */
+	private BranchBlock embeddingSplit;
 
 	/** The context input, whose branches the cross-attention keys and values are projected on. */
 	private Block context;
-
-	/** The class embedding of the current call, projected from the global conditioning input. */
-	private PackedCollection classEmbedding;
 
 	/** The assembled network, built on first use. */
 	private Model model;
@@ -205,7 +214,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 *
 	 * @param profile the profile to compile with, or {@code null}
 	 * @return this U-Net
-	 * @throws IllegalArgumentException if the weights hold a tensor the network does not use
+	 * @throws IllegalStateException if the weights hold a tensor the network does not use
 	 */
 	public LatentDiffusionUNet compile(OperationProfile profile) {
 		if (compiled == null) {
@@ -255,9 +264,10 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	}
 
 	/**
-	 * Assembles the network: the timestep input, whose embedding is captured for the residual blocks
-	 * to read, the context input, which every cross-attention branches, then the encoder half, the
-	 * middle block, the decoder half and the output stage.
+	 * Assembles the network: the timestep input, the context input, which every cross-attention
+	 * branches, and the global conditioning input, if any; then the encoder half, the middle block,
+	 * the decoder half and the output stage. A forward pass runs the inputs last to first, so the
+	 * global conditioning input, which the timestep input reads, is added after it.
 	 *
 	 * @return the network
 	 */
@@ -274,25 +284,20 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 				weight("time_embedding.linear_1.bias", timeDim),
 				weight("time_embedding.linear_2.weight", timeDim, timeDim),
 				weight("time_embedding.linear_2.bias", timeDim));
-		timeEmbedding = buffer(time.getOutputShape());
-		time.andThen(into(timeEmbedding));
-		network.addInput(time);
+		embedding = new SequentialBlock(time.getInputShape());
+		embedding.add(time);
+		network.addInput(embedding);
 
 		context = passThrough(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
 		network.addInput(context);
 
 		if (config.hasClassEmbedding()) {
-			int classDim = config.getClassEmbedInputDim();
-			Block classInput = dense(weight("class_embedding.weight", timeDim, classDim),
-					weight("class_embedding.bias", timeDim)).apply(shape(BATCH, classDim));
-			classEmbedding = buffer(classInput.getOutputShape());
-			classInput.andThen(into(classEmbedding));
-			network.addInput(classInput);
+			network.addInput(joinGlobalConditioning());
 		}
 
 		SequentialBlock unet = new SequentialBlock(latent);
-		unet.add(unetInput(latent, weight("conv_in.weight", firstChannels, config.getInChannels(), 3, 3),
-				weight("conv_in.bias", firstChannels)));
+		unet.add(convolution2d(latent, weight("conv_in.weight", firstChannels, config.getInChannels(), 3, 3),
+				weight("conv_in.bias", firstChannels), 1, 1));
 
 		Deque<Block> skips = new ArrayDeque<>();
 		saveSkip(unet, skips);
@@ -330,9 +335,9 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 			}
 
 			if (level < config.getLevels() - 1) {
-				unet.add(stridedDownsample(current(unet),
+				unet.add(convolution2d(current(unet),
 						weight(prefix + ".downsamplers.0.conv.weight", channels, channels, 3, 3),
-						weight(prefix + ".downsamplers.0.conv.bias", channels)));
+						weight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
 				saveSkip(unet, skips);
 			}
 
@@ -407,9 +412,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 				weight(prefix + ".norm1.weight", inChannels), weight(prefix + ".norm1.bias", inChannels),
 				weight(prefix + ".conv1.weight", outChannels, inChannels, 3, 3),
 				weight(prefix + ".conv1.bias", outChannels),
-				siluMlp(blocksEmbedding(), null, null,
-						weight(prefix + ".time_emb_proj.weight", outChannels, config.getBlocksTimeEmbedDim()),
-						weight(prefix + ".time_emb_proj.bias", outChannels)),
+				timeShift(prefix, outChannels),
 				weight(prefix + ".norm2.weight", outChannels), weight(prefix + ".norm2.bias", outChannels),
 				weight(prefix + ".conv2.weight", outChannels, outChannels, 3, 3),
 				weight(prefix + ".conv2.bias", outChannels),
@@ -463,19 +466,51 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	}
 
 	/**
-	 * The embedding every residual block receives: the timestep embedding, with the class
-	 * embedding concatenated to it or added to it when the network has class conditioning.
+	 * Builds the global conditioning input, the projection of the conditioning vector to the width
+	 * of the timestep embedding, and joins its output to the {@link #embedding}: appended along the
+	 * features or added.
 	 *
-	 * @return the embedding, {@code [1, blocksTimeEmbedDim]}
+	 * @return the input, {@code [1, classEmbedInputDim]} to {@code [1, timeEmbedDim]}
 	 */
-	private CollectionProducer blocksEmbedding() {
-		if (!config.hasClassEmbedding()) {
-			return cp(timeEmbedding);
+	private Block joinGlobalConditioning() {
+		int timeDim = config.getTimeEmbedDim();
+		int classDim = config.getClassEmbedInputDim();
+
+		SequentialBlock global = new SequentialBlock(shape(BATCH, classDim));
+		global.add(dense(weight("class_embedding.weight", timeDim, classDim),
+				weight("class_embedding.bias", timeDim)));
+		embedding.add(config.isClassEmbeddingsConcat()
+				? concat(1, global).apply(shape(BATCH, timeDim))
+				: accum(shape(BATCH, timeDim), global));
+		return global;
+	}
+
+	/**
+	 * Projects the embedding to a residual block's per-channel shift,
+	 * {@code linear(silu(embedding))}.
+	 *
+	 * <p>The shift of the first residual block stays on the embedding's own chain and every later one
+	 * is projected on a branch of it. The backward pass reaches the first residual block last, so the
+	 * gradient of its shift is the one that carries the sum of all of them on to the timestep and
+	 * class embedding weights. The residual blocks must therefore be added in the order they run.</p>
+	 *
+	 * @param prefix      the residual block's weight prefix
+	 * @param outChannels the residual block's output channels
+	 * @return the block producing the shift, {@code [1, outChannels]}
+	 */
+	private Block timeShift(String prefix, int outChannels) {
+		SequentialBlock shift;
+		if (embeddingSplit == null) {
+			embeddingSplit = embedding.add(new BranchBlock(embedding.getOutputShape()));
+			shift = embedding;
+		} else {
+			shift = embeddingSplit.append(new SequentialBlock(embeddingSplit.getOutputShape()));
 		}
 
-		return config.isClassEmbeddingsConcat()
-				? concat(1, cp(timeEmbedding), cp(classEmbedding))
-				: cp(timeEmbedding).add(cp(classEmbedding));
+		shift.add(silu());
+		shift.add(dense(weight(prefix + ".time_emb_proj.weight", outChannels, config.getBlocksTimeEmbedDim()),
+				weight(prefix + ".time_emb_proj.bias", outChannels)));
+		return shift;
 	}
 
 	/**
@@ -497,24 +532,13 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 * @return the current shape
 	 */
 	private TraversalPolicy current(SequentialBlock unet) {
-		return shape(unet.getOutputShape().extent());
-	}
-
-	/**
-	 * Allocates a collection this model owns and releases on {@link #destroy()}.
-	 *
-	 * @param shape the shape
-	 * @return the collection
-	 */
-	private PackedCollection buffer(TraversalPolicy shape) {
-		PackedCollection collection = new PackedCollection(shape(shape.extent()));
-		allocated.add(collection);
-		return collection;
+		return unet.getOutputShape().traverse(0);
 	}
 
 	/**
 	 * Reads a weight from the dictionary under its published name, checking that it holds the
-	 * shape the configuration implies, or allocates an empty one when there is no dictionary.
+	 * shape the configuration implies, or allocates an empty one, which this model releases on
+	 * {@link #destroy()}, when there is no dictionary.
 	 *
 	 * @param key  the weight's name
 	 * @param dims the expected shape
@@ -526,7 +550,9 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	private PackedCollection weight(String key, int... dims) {
 		TraversalPolicy expected = shape(dims);
 		if (stateDictionary == null) {
-			return buffer(expected);
+			PackedCollection empty = new PackedCollection(expected);
+			allocated.add(empty);
+			return empty;
 		}
 
 		return stateDictionary.require(key, expected);
@@ -535,7 +561,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	/**
 	 * Checks that the network read every weight of the dictionary.
 	 *
-	 * @throws IllegalArgumentException naming a weight the network did not use
+	 * @throws IllegalStateException naming a weight the network did not use
 	 * @see StateDictionary#requireAllRead(String)
 	 */
 	protected void validateWeights() {

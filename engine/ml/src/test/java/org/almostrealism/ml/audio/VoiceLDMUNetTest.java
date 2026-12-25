@@ -19,9 +19,14 @@ package org.almostrealism.ml.audio;
 import io.almostrealism.code.DataContext;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Evaluable;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
+import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestProperties;
 import org.almostrealism.util.TestSuiteBase;
@@ -29,6 +34,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +42,8 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.DoubleSupplier;
+import java.util.stream.Collectors;
 
 /**
  * Tests of the VoiceLDM latent diffusion network, a {@link LatentDiffusionUNet} conditioned on
@@ -53,11 +61,12 @@ import java.util.concurrent.locks.LockSupport;
  *   <li>each condition reaches the output, and changing neither changes nothing</li>
  *   <li>a description embedding summed with the timestep embedding, rather than concatenated,
  *       adds exactly its projection</li>
+ *   <li>a backward pass trains the description projection and the timestep embedding</li>
  *   <li>dual classifier-free guidance equals a hand-computed combination of the four network
  *       predictions, and drives {@link DiffusionSampler}</li>
  * </ul>
  */
-public class VoiceLDMUNetTest extends TestSuiteBase {
+public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures {
 
 	/** Seed of the synthetic weights. */
 	private static final long WEIGHT_SEED = 53;
@@ -115,7 +124,9 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The published layouts hold what the published configuration implies: the class embedding
+	 * The layouts {@link LatentDiffusionUNetWeightFixture} enumerates (agreement with a published file
+	 * is established only by {@link VoiceLDMUNetParityTest}) hold what the published configuration
+	 * implies: the class embedding
 	 * projecting 512 description features to the timestep width, residual blocks reading the
 	 * doubled (concatenated) embedding, no transformers on the first level, cross-attention to 768
 	 * content features, and 1x1 convolution kernels as projections. The key mapping of the small
@@ -293,6 +304,85 @@ public class VoiceLDMUNetTest extends TestSuiteBase {
 			zeroProjection.destroy();
 			unconditioned.destroy();
 		}
+	}
+
+	/**
+	 * The timestep and class embeddings are edges of the graph in both ways of joining them, so a
+	 * backward pass through the whole network reaches the projection of the description and the
+	 * first layer of the timestep embedding. The recorded gradient {@code g} of each weight {@code w}
+	 * is checked along its own direction: {@code (L(w + e g) - L(w - e g)) / 2e} must be
+	 * {@code |g|^2}, which must not be zero.
+	 */
+	@Test(timeout = 1200000)
+	public void backwardPassTrainsTheEmbeddings() {
+		for (boolean concat : new boolean[] { true, false }) {
+			LatentDiffusionUNetConfig config = unconditionedConfig().withClassEmbedding(CLASS_DIM, concat);
+			Map<String, PackedCollection> weights = new LatentDiffusionUNetWeightFixture(config, true).weights(WEIGHT_SEED);
+			LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(weights));
+			try {
+				Random random = new Random(17);
+				PackedCollection x = new PackedCollection(unet.getLatentShape()).randnFill(random);
+				PackedCollection t = pack(0.4).reshape(shape(1, 1));
+				PackedCollection content = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(random);
+				PackedCollection description = new PackedCollection(shape(1, CLASS_DIM)).randnFill(random);
+				PackedCollection outputGradient = new PackedCollection(unet.getLatentShape()).randnFill(random);
+
+				List<String> trained = List.of("class_embedding.weight", "time_embedding.linear_1.weight");
+				List<PackedCollection> recorded = new ArrayList<>();
+				Model model = unet.getModel();
+				// Other weights share these sizes, by which a recorded gradient is matched to its weight
+				model.freeze(weights.entrySet().stream().filter(e -> !trained.contains(e.getKey()))
+						.map(Map.Entry::getValue).collect(Collectors.toList()));
+				model.setParameterUpdate(gradientRecorder(recorded));
+				try (CompiledModel compiled = model.compile(true, true)) {
+					compiled.forward(x, t, content, description);
+					compiled.backward(outputGradient);
+
+					TraversalPolicy shape = unet.getLatentShape();
+					Evaluable<PackedCollection> loss = multiply(cv(shape, 0), cv(shape, 1)).sum().get();
+					DoubleSupplier objective = () -> loss.evaluate(
+							compiled.forward(x, t, content, description), outputGradient).toDouble();
+					for (String key : trained) {
+						PackedCollection weight = weights.get(key);
+						List<PackedCollection> gradients = recorded.stream()
+								.filter(g -> g.getMemLength() == weight.getMemLength()).collect(Collectors.toList());
+						Assert.assertEquals(key + " gradients recorded", 1, gradients.size());
+						assertDirectionalGradient(key + " concat=" + concat, weight, gradients.get(0), objective);
+					}
+				}
+			} finally {
+				unet.destroy();
+			}
+		}
+	}
+
+	/**
+	 * Asserts that a weight's gradient is not zero and that the loss changes along it at the rate it
+	 * predicts, its squared length.
+	 *
+	 * @param label     the weight, for the messages
+	 * @param weight    the weight, which is restored
+	 * @param gradient  the recorded gradient
+	 * @param objective evaluates the loss at the current weight
+	 */
+	private void assertDirectionalGradient(String label, PackedCollection weight, PackedCollection gradient,
+										   DoubleSupplier objective) {
+		PackedCollection direction = gradient.reshape(weight.getShape());
+		CollectionProducer flat = cp(gradient.reshape(shape(gradient.getMemLength())));
+		double squared = flat.multiply(flat).sum().evaluate().toDouble();
+		Assert.assertTrue(label + " gradient is trivially zero", Math.sqrt(squared) > 1e-3);
+
+		double step = 1e-2 / Math.sqrt(squared);
+		PackedCollection original = weight.clone();
+		weight.setFrom(0, cp(original).add(cp(direction).multiply(step)).evaluate());
+		double above = objective.getAsDouble();
+		weight.setFrom(0, cp(original).subtract(cp(direction).multiply(step)).evaluate());
+		double below = objective.getAsDouble();
+		weight.setFrom(0, original);
+
+		double rate = (above - below) / (2 * step);
+		log(label + " gradient: squared length " + squared + ", rate " + rate);
+		Assert.assertEquals(label + " gradient", squared, rate, 0.02 * squared);
 	}
 
 	/**

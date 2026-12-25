@@ -78,7 +78,11 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 				4, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 16, 8, true, 0.0, 1000);
 	}
 
-	/** Every published tensor is read, and the published Tango layout has its published size. */
+	/**
+	 * Every tensor of the layout {@link LatentDiffusionUNetWeightFixture} enumerates is read, and the
+	 * Tango layout has the published size. The enumeration is not a published file, so agreement with
+	 * a real checkpoint is established only by {@link TangoUNetParityTest}.
+	 */
 	@Test(timeout = 120000)
 	public void keyMappingReadsEveryPublishedWeight() {
 		LatentDiffusionUNetConfig config = smallConfig();
@@ -119,8 +123,8 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		extra.put("down_blocks.3.attentions.0.norm.weight", new PackedCollection(shape(16)));
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(extra));
 		unet.getModel();
-		error = Assert.assertThrows(IllegalArgumentException.class, unet::validateWeights);
-		Assert.assertTrue(error.getMessage(), error.getMessage().contains("down_blocks.3.attentions.0.norm.weight"));
+		IllegalStateException unread = Assert.assertThrows(IllegalStateException.class, unet::validateWeights);
+		Assert.assertTrue(unread.getMessage(), unread.getMessage().contains("down_blocks.3.attentions.0.norm.weight"));
 	}
 
 	/**

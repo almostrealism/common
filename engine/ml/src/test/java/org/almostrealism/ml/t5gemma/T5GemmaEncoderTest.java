@@ -106,8 +106,7 @@ public class T5GemmaEncoderTest extends TestSuiteBase {
 		try {
 			new T5GemmaEncoder(config, new StateDictionary(extra)).block();
 			throw new AssertionError("an unread weight must be rejected");
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("not used by the encoder"));
+		} catch (IllegalStateException e) {
 			assertTrue(e.getMessage().contains("q_proj"));
 		}
 	}

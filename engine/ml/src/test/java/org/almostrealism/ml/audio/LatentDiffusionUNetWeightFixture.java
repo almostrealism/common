@@ -37,8 +37,10 @@ import java.util.Random;
  * output channels differ. A configuration with class conditioning adds the {@code class_embedding}
  * projection and widens every residual block's {@code time_emb_proj} to the blocks' embedding, and
  * a checkpoint storing its projections as convolutions (as the VoiceLDM checkpoints do) gives
- * {@code proj_in} and {@code proj_out} the {@code [channels, channels, 1, 1]} kernel shape. The tests compare {@link LatentDiffusionUNet} against this layout, so a
- * naming or shape mistake in either shows up.</p>
+ * {@code proj_in} and {@code proj_out} the {@code [channels, channels, 1, 1]} kernel shape. The tests
+ * compare {@link LatentDiffusionUNet} against this layout, so a naming or shape mistake in either
+ * shows up. A mistake made in both does not: that a published checkpoint has this layout is
+ * established only by {@link TangoUNetParityTest} and {@link VoiceLDMUNetParityTest}.</p>
  */
 public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
 
@@ -99,7 +101,8 @@ public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
 			boolean vector = shape.getDimensions() == 1;
 			double scale = vector ? 0.1 : 1.0 / Math.sqrt(shape.getTotalSize() / (double) shape.length(0));
 			double offset = vector && key.endsWith(".weight") ? 1.0 : 0.0;
-			weights.put(key, cp(value).multiply(scale).add(offset).into(value.traverseEach()).evaluate());
+			cp(value).multiply(scale).add(offset).into(value.traverseEach()).evaluate();
+			weights.put(key, value);
 		});
 		return weights;
 	}

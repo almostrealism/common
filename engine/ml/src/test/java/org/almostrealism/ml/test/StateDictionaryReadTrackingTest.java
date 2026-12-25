@@ -64,7 +64,7 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 			Assert.assertEquals(List.of("b.weight"), block.unreadKeys());
 			Assert.assertEquals(List.of("block.b.weight"), dictionary.unreadKeys());
 
-			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+			IllegalStateException error = Assert.assertThrows(IllegalStateException.class,
 					() -> dictionary.requireAllRead("the test model"));
 			Assert.assertTrue(error.getMessage(), error.getMessage().contains("block.b.weight"));
 			Assert.assertTrue(error.getMessage(), error.getMessage().contains("the test model"));
@@ -135,7 +135,7 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 			Assert.assertEquals(List.of(), block.unreadKeys());
 			Assert.assertEquals(List.of("head.weight"), dictionary.unreadKeys());
 
-			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+			IllegalStateException error = Assert.assertThrows(IllegalStateException.class,
 					() -> dictionary.requireAllRead("the test model"));
 			Assert.assertTrue(error.getMessage(), error.getMessage().contains("head.weight"));
 

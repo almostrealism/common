@@ -9,10 +9,9 @@
  *   unet_upsample     nearest-neighbour 2x upsampling, then a 3x3 convolution (zero padding 1)
  *   unet_downsample   pixel unshuffle (each 2x2 block of pixels folded into the channels), then a
  *                     1x1 convolution
- *   unet_downsample_strided
- *                     a 3x3 convolution with stride 2 (zero padding 1), with no reshuffle: the
- *                     downsampler of the latent diffusion U-Nets, whose checkpoints carry a
- *                     [out_channels, channels, 3, 3] weight for it
+ *
+ * The downsampler of the latent diffusion U-Nets has no reshuffle: it is a plain 3x3 convolution with
+ * stride 2, conv2d(weight, bias, 2, 1), and needs no stage of its own.
  *
  * This file replaces the Java assembly that used to live in DiffusionFeatures.upsample and
  * DiffusionFeatures.downsample, which built each direction as a SequentialBlock of one rearranging
@@ -93,16 +92,4 @@ layer unet_downsample(batch: int, channels: int, height: int, width: int,
                       conv_weight: weight, conv_bias: weight) {
     pixel_unshuffle(batch, channels, height, width)
     conv2d(conv_weight, conv_bias, 1, 0)
-}
-
-/**
- * Strided downsampling stage: halve the resolution with a learned 3x3 convolution that moves two
- * pixels at a time, the downsampler of the latent diffusion U-Nets of image and audio diffusion
- * models (and of their variational autoencoders' encoders).
- * [batch, channels, height, width] -> [batch, out_channels, height / 2, width / 2].
- *
- *   conv2d   3x3, stride 2, zero padding 1               [batch, out_channels, height / 2, width / 2]
- */
-layer unet_downsample_strided(conv_weight: weight, conv_bias: weight) {
-    conv2d(conv_weight, conv_bias, 2, 1)
 }

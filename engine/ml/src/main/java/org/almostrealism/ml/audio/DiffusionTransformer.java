@@ -1241,7 +1241,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	/**
 	 * Validates that all weights from the state dictionary were actually consumed during model construction.
 	 *
-	 * @throws IllegalArgumentException if any weight key was loaded but not referenced during model building
+	 * @throws IllegalStateException if any weight key was loaded but not referenced during model building
 	 * @see StateDictionary#requireAllRead(String)
 	 */
 	protected void validateWeights() {

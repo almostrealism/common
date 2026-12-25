@@ -587,12 +587,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * configuration or of a checkpoint of another architecture).
 	 *
 	 * @param reader the name of what was built from the dictionary, for the failure message
-	 * @throws IllegalArgumentException naming the number of unread weights and the first of them
+	 * @throws IllegalStateException naming the number of unread weights and the first of them
 	 */
 	public void requireAllRead(String reader) {
 		List<String> unread = unreadKeys();
 		if (!unread.isEmpty()) {
-			throw new IllegalArgumentException(unread.size() + " weights were not used by "
+			throw new IllegalStateException(unread.size() + " weights were not used by "
 					+ reader + ", such as " + unread.get(0));
 		}
 	}

@@ -58,9 +58,10 @@ loads one loads the other. The parity script takes any of them.
 | Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
 | Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) | `DiffusionFeatures.timesteps/timestepFeatures` |
 | Timestep MLP | Existing | `DiffusionTransformerFeatures.timestepEmbedding` |
-| Residual block with timestep injection | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock` |
+| Residual block with timestep injection | **New** general layer; the timestep shift is projected from the timestep input, a gradient-carrying graph edge | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock` |
 | Spatial transformer with cross-attention | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetSpatialTransformer` |
-| Strided down-sampling, nearest up-sampling + conv | **New** / existing | `unet_resampling.pdsl`, `DiffusionFeatures.stridedDownsample/upsample` |
+| Strided down-sampling | Existing: a 3x3 convolution with stride 2 | `ConvolutionLayerFeatures.convolution2d` |
+| Nearest up-sampling + conv | Existing stage, **extended** to take a checkpoint's weights | `unet_resampling.pdsl`, `DiffusionFeatures.upsample` |
 | Skip connections (concatenate along channels) | **Reused**: a `SequentialBlock.branch()` of the encoder joined by `concat(axis, Block)`, a gradient-carrying graph edge | `LatentDiffusionUNet`, `LayerRoutingFeatures.concat` |
 | U-Net assembly + checkpoint mapping | **New** | `LatentDiffusionUNet`, `LatentDiffusionUNetConfig` |
 | Sampling loop, DDIM step | Existing | `DiffusionSampler`, `DDIMSamplingStrategy` |
@@ -100,17 +101,25 @@ Delivered:
   context, the timestep and each valid context token, and insensitivity to a masked token;
   one DDIM step through `DiffusionSampler`.
 * **Parity test** (`TangoUNetParityTest`) against a reference forward pass of the published
-  weights, skipped with a message naming the missing fixture and how to produce it, and the
+  weights, which fails with a message naming the missing fixture on a host without it, and the
   script `engine/ml/scripts/dump_tango_unet_reference.py` with instructions in
   `engine/ml/scripts/README.md`. It builds the full-size network, so like the measurement
   below it is marked high-memory and needs `AR_HARDWARE_MEMORY_SCALE=7`.
+* **What CI covers.** CI runs the `pipeline` test profile, which excludes high-memory tests, so
+  neither the parity test nor the measurement runs there: CI checks the network at the small
+  width only. The key names and shapes the unit tests check come from an enumeration of the
+  module's description, not from a published file; that a real checkpoint has exactly those names
+  is established only by the parity test. **No run of the parity test against a published
+  checkpoint has been recorded yet**, so agreement with the published model is not established.
 
 ### Measurements
 
 One denoising step at the published configuration (866M parameters, `[1, 8, 256, 16]`
 latent, 16 context tokens), on the network's own zero-initialized weight buffers, measured by
 `LatentDiffusionUNetTest.tangoDenoisingStepMeasurement` on a CUDA host (NVIDIA GB10, unified
-memory) with `AR_HARDWARE_MEMORY_SCALE=7`. Two runs:
+memory) with `AR_HARDWARE_MEMORY_SCALE=7`. The figures were taken when the timestep embedding was
+copied into a buffer the residual blocks read, and have not been taken again since it became an edge
+of the graph, so the kernel and dispatch counts in particular may differ now. Two runs:
 
 | Quantity | Value |
 |---|---|
@@ -140,7 +149,9 @@ has not been analysed; the test saves the step's profile to `results/tango_unet_
   conditional and unconditional branches as two calls rather than as one batch of two. Training
   the U-Net is out of scope for the replication, although the graph does not prevent it: the
   context is a model input whose branches the cross-attention keys and values are projected on,
-  and the skip connections are branches joined by `concat`, so both are graph edges.
+  the timestep embedding is an input the residual blocks' shifts are projected from,
+  and the skip connections are branches joined by `concat`, so all of them are graph edges
+  (`VoiceLDMUNetTest.backwardPassTrainsTheEmbeddings`).
 * **The published sampling schedule cannot be expressed yet** (`scaled_linear` betas,
   v-prediction): the sampler step in the tests uses the framework's DDIM step on its cosine
   schedule. This exercises the network inside the sampler machinery but is not Tango's

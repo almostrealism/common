@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.SAMEResamplingTestBase;
 import org.almostrealism.ml.StateDictionary;
@@ -35,10 +36,10 @@ import java.util.List;
  * reference pipeline computes for neutral prompts, their null values, the four network
  * predictions of dual classifier-free guidance and the guided prediction.
  *
- * <p>Gated on the exported U-Net weights ({@code AR_VOICELDM_UNET_WEIGHTS}) and the reference
+ * <p>Needs the exported U-Net weights ({@code AR_VOICELDM_UNET_WEIGHTS}) and the reference
  * directory ({@code AR_VOICELDM_UNET_REFERENCES}); system property first, then environment
  * variable, then the script's default output directories under {@code target/test-classes}. The
- * test reports a skip naming what it looked for when either is absent. The fixtures come from the
+ * test fails on every host, naming what it looked for, when either is absent. The fixtures come from the
  * published weights and are produced on a host that has them; see
  * {@code engine/ml/scripts/README.md} and {@code engine/ml/docs/voiceldm-replication.md}.</p>
  */
@@ -77,10 +78,10 @@ public class VoiceLDMUNetParityTest extends SAMEResamplingTestBase {
 	public void guidedStepMatchesReference() throws IOException {
 		File weightDir = firstExisting(WEIGHT_DIRS, "conv_in.weight");
 		File refDir = firstExisting(REFERENCE_DIRS, "voiceldm_unet_guided");
-		requireLocalResource("VoiceLDM U-Net weights (tried " + Arrays.toString(WEIGHT_DIRS) + ")",
-				"AR_VOICELDM_UNET_WEIGHTS", weightDir != null);
-		requireLocalResource("VoiceLDM U-Net reference activations (tried " + Arrays.toString(REFERENCE_DIRS) + ")",
-				"AR_VOICELDM_UNET_REFERENCES", refDir != null);
+		requireResource("VoiceLDM U-Net weights (tried " + Arrays.toString(WEIGHT_DIRS) + ")",
+				"AR_VOICELDM_UNET_WEIGHTS", weightDir != null, ComputeRequirement.GPU, ComputeRequirement.CPU);
+		requireResource("VoiceLDM U-Net reference activations (tried " + Arrays.toString(REFERENCE_DIRS) + ")",
+				"AR_VOICELDM_UNET_REFERENCES", refDir != null, ComputeRequirement.GPU, ComputeRequirement.CPU);
 
 		float[] settings = loadFlat(refDir, "voiceldm_unet_settings");
 		int baseChannels = Math.round(settings[0]);

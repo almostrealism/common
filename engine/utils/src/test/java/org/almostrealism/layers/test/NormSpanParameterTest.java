@@ -32,7 +32,8 @@ import org.junit.Test;
  * PackedCollection, PackedCollection, double, boolean, io.almostrealism.compute.ComputeRequirement...)}:
  * a weight or bias holding fewer values than the normalized run, a divisor of it, applies each
  * value to an equal span of consecutive features, the per-channel affine of a channel-first group
- * norm. Sizes that neither equal nor divide the run are rejected.
+ * norm. Sizes that neither equal nor divide the run, spans that cross a group boundary, and weights
+ * and biases of different sizes are rejected.
  */
 public class NormSpanParameterTest extends TestSuiteBase implements LayerFeatures {
 
@@ -91,6 +92,27 @@ public class NormSpanParameterTest extends TestSuiteBase implements LayerFeature
 				norm(shape, size, GROUPS, new PackedCollection(shape(7)), null, EPS, false));
 		Assert.assertThrows(IllegalArgumentException.class, () ->
 				norm(shape, size, GROUPS, null, new PackedCollection(shape(size + 1)), EPS, false));
+	}
+
+	/**
+	 * A parameter that divides the run but not the groups (two values for four groups, so each span
+	 * would cover two groups) is rejected, as is a bias holding another number of values than the
+	 * weight, both through the explicit-size form and through the form that derives the run from the
+	 * weights: a checkpoint's truncated bias must not be stretched over the features.
+	 */
+	@Test(timeout = 60000)
+	public void mismatchedParametersAreRejected() {
+		TraversalPolicy shape = shape(CHANNELS, POSITIONS);
+		int size = CHANNELS * POSITIONS;
+
+		Assert.assertThrows(IllegalArgumentException.class, () ->
+				norm(shape, size, GROUPS, new PackedCollection(shape(2)), null, EPS, false));
+		Assert.assertThrows(IllegalArgumentException.class, () ->
+				norm(shape, size, GROUPS, new PackedCollection(shape(CHANNELS)),
+						new PackedCollection(shape(GROUPS)), EPS, false));
+		Assert.assertThrows(IllegalArgumentException.class, () ->
+				norm(shape, GROUPS, new PackedCollection(shape(size)),
+						new PackedCollection(shape(CHANNELS)), false));
 	}
 
 	/**

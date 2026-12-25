@@ -16,8 +16,6 @@
 
 package org.almostrealism.studio.optimize;
 
-import io.almostrealism.code.Memory;
-import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.OutputFeatures;
@@ -25,9 +23,7 @@ import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.cl.CLMemoryProvider;
 import org.almostrealism.hardware.mem.Heap;
-import org.almostrealism.hardware.metal.MetalMemoryProvider;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.music.pattern.PatternLayerManager;
 import org.almostrealism.heredity.TemporalCellular;
@@ -197,7 +193,7 @@ public final class RealtimeContinuousRenderer {
 						double wall = (System.nanoTime() - wallStart) / 1e9;
 						log.log(String.format("audio=%.0fs(%.3fh) wall=%.0fs buffers=%d loop=%d ratio=%.3f peak=%.3f worstWindow=%.3f mem=%dMB %s",
 								audioSec[0], audioSec[0] / 3600.0, wall, count[0], loopIdx[0], roll, peak[0],
-								worstRoll[0], allocatedNativeBytes() / (1024 * 1024),
+								worstRoll[0], Hardware.getLocalHardware().getDataContext().getAllocatedMemory() / (1024 * 1024),
 								roll < 1.0 ? "realtime" : "slower-than-realtime"));
 					}
 				}
@@ -240,26 +236,6 @@ public final class RealtimeContinuousRenderer {
 			scene.destroy();
 			if (heap != null) heap.destroy();
 		}
-	}
-
-	/**
-	 * Returns the total native (GPU/accelerator) memory currently allocated across
-	 * all hardware memory providers, in bytes. Used to monitor for leaks during a
-	 * long continuous render.
-	 *
-	 * @return total allocated native memory in bytes
-	 */
-	private static long allocatedNativeBytes() {
-		long total = 0;
-		for (MemoryProvider<? extends Memory> provider :
-				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
-			if (provider instanceof MetalMemoryProvider) {
-				total += ((MetalMemoryProvider) provider).getAllocatedMemory();
-			} else if (provider instanceof CLMemoryProvider) {
-				total += ((CLMemoryProvider) provider).getAllocatedMemory();
-			}
-		}
-		return total;
 	}
 
 	/**

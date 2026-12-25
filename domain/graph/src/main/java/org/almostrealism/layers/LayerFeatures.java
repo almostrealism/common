@@ -894,28 +894,19 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 	/**
 	 * The producer-level two-layer perceptron {@code linear(silu(linear(x)))}, where
-	 * {@code silu(z) = z * sigmoid(z)}, applied over the last axis of {@code x}. Without a first
-	 * linear weight the input is activated directly, {@code linear(silu(x))}: the projection of an
-	 * embedding that is activated before it is projected, such as the per-channel timestep shift of
-	 * a diffusion U-Net's residual blocks.
+	 * {@code silu(z) = z * sigmoid(z)}, applied over the last axis of {@code x}.
 	 *
 	 * @param x         the input, shape {@code [..., in]}
-	 * @param weightIn  first linear weight, shape {@code [hidden, in]}, or {@code null} to activate
-	 *                  the input itself (then {@code hidden} is {@code in})
+	 * @param weightIn  first linear weight, shape {@code [hidden, in]}
 	 * @param biasIn    first linear bias, shape {@code [hidden]}, or {@code null} for none
 	 * @param weightOut second linear weight, shape {@code [out, hidden]}
 	 * @param biasOut   second linear bias, shape {@code [out]}, or {@code null} for none
 	 * @return a producer of shape {@code [..., out]}
-	 * @throws IllegalArgumentException if a first linear bias is given without a first linear weight
 	 */
 	default CollectionProducer siluMlp(CollectionProducer x,
 									  PackedCollection weightIn, PackedCollection biasIn,
 									  PackedCollection weightOut, PackedCollection biasOut) {
-		if (weightIn == null && biasIn != null) {
-			throw new IllegalArgumentException("A first linear bias requires a first linear weight");
-		}
-
-		CollectionProducer hidden = weightIn == null ? x : linear(x, weightIn, biasIn);
+		CollectionProducer hidden = linear(x, weightIn, biasIn);
 		return linear(hidden.multiply(sigmoid(hidden)), weightOut, biasOut);
 	}
 
