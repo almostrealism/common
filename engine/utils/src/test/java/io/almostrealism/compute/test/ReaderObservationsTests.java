@@ -193,6 +193,42 @@ public class ReaderObservationsTests extends TestSuiteBase {
 	}
 
 	/**
+	 * When the decisions nested observations cover end in an exception, try-with-resources
+	 * closes the observations innermost first: the exception that ended them is the one that
+	 * propagates, what the nested ones observed reaches the enclosing ones, and the reader
+	 * counts of the pass keep no observations open, so a later answer is recorded by neither.
+	 *
+	 * <p>The pass is over a graph that, like {@link #shared}, gives {@link #total} two readers,
+	 * and also has a quotient with a single reader that {@link #shared} does not contain. An
+	 * observation still open when the quotient is asked about would record that answer and no
+	 * longer agree with {@link #shared}.</p>
+	 */
+	@Test(timeout = 60000)
+	public void observationsEndedByAnExceptionCloseInOrder() {
+		CollectionProducer quotient = cp(x).divide(total);
+		ProcessReaders readers = readersOf(consumer.add(quotient));
+		IllegalArgumentException failure = new IllegalArgumentException("optimization failed");
+		ReaderObservations[] opened = new ReaderObservations[2];
+
+		try (ReaderObservations outer = readers.observe()) {
+			opened[0] = outer;
+			try (ReaderObservations inner = readers.observe()) {
+				opened[1] = inner;
+				readers.hasSingleReader(Process.asProcess(total));
+				throw failure;
+			}
+		} catch (IllegalArgumentException e) {
+			Assert.assertSame(failure, e);
+			Assert.assertEquals(0, e.getSuppressed().length);
+		}
+
+		Assert.assertFalse(opened[0].agreeWith(readersOf(consumer)));
+		Assert.assertTrue(readers.hasSingleReader(Process.asProcess(quotient)));
+		Assert.assertTrue(opened[0].agreeWith(readersOf(shared)));
+		Assert.assertTrue(opened[1].agreeWith(readersOf(shared)));
+	}
+
+	/**
 	 * Closed observations record nothing further, and closing them again does nothing, even
 	 * after the reader counts of their pass have opened and closed other observations.
 	 */
