@@ -19,6 +19,7 @@ package io.flowtree;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.msg.Message;
 import io.flowtree.msg.NodeProxy;
+import io.flowtree.node.NodeGroup;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -121,8 +122,8 @@ public class CodingAgentClient implements ConsoleFeatures {
 		}
 
 		Properties p = new Properties();
-		p.setProperty("server.port", "-1"); // Don't listen
-		p.setProperty("nodes.initial", "0"); // No local nodes
+		p.setProperty(Server.PORT_PROPERTY, "-1"); // Don't listen
+		p.setProperty(NodeGroup.INITIAL_NODES_PROPERTY, "0"); // No local nodes
 		p.setProperty("servers.total", "0"); // No eager connections
 
 		server = new Server(p);

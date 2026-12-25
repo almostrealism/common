@@ -19,7 +19,7 @@
 # nodes.<i>.context when set, otherwise the ambient context.
 #
 # Each container Node starts one container per job from nodes.<i>.image,
-# whose entrypoint runs a single CodingAgentJobWorker and exits. install.sh
+# whose entrypoint runs a single JobWorker and exits. install.sh
 # builds that image into each Node's daemon (Colima's VM does not see images
 # built by Docker Desktop, nor by another account's Colima) and refuses to
 # install a container Node whose daemon `docker info` cannot reach.
