@@ -1188,6 +1188,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * interrupted and this waits that long again. The store is flushed either way. Stopping
 	 * a stopped library only flushes again. When this returns {@code false}, a job that
 	 * ignored the interrupt may still {@code put} a record, so the store must stay open.
+	 * Details asked for once the library has begun to stop (and until it is
+	 * {@link #start() started} again) are not analysed: the request is answered as an
+	 * analysis that failed (empty, or {@code null}), and nothing is written to the store.
 	 *
 	 * @param timeout the maximum number of seconds to wait, and again after interrupting
 	 * @return {@code true} if the worker has terminated (or never ran), {@code false} if
