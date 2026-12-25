@@ -102,8 +102,9 @@ consumer skips it as an input that `cannotMatch` the target — no zero-valued t
 
 It is for a value whose dependence on the variables does not contribute to the derivative being
 taken. `CollectionFeatures.softmax` (and with it every softmax layer, the PDSL `softmax()` built-in,
-the top-k routers and the cross-entropy gradient) and `ActivationFeatures.logSoftmax` each hold the
-maximum they subtract constant: the result is invariant to that shift, so the derivative through the maximum is
+the top-k routers and the cross-entropy gradient) and `CollectionFeatures.logSoftmax` (and with it
+the log-softmax layers and the cross-entropy loss) shift their logits by one step,
+`CollectionFeatures.subtractMax`, which holds the maximum it subtracts constant: the result is invariant to that shift, so the derivative through the maximum is
 exactly zero, and taking it anyway selects the largest element and builds terms that cancel (for a
 small classifier, about half of the kernels of each training step). The constancy holds for the
 producer graph; a consumer whose Jacobian falls through to differentiating its own expression as a

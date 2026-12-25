@@ -79,8 +79,8 @@ public class MaskedTokenCrossEntropy implements LossProvider, CollectionFeatures
 		int vocab = logits.length(1);
 		CollectionProducer z = c(output).reshape(logits);
 
-		CollectionProducer picked = z.multiply(oneHot(target, rows, vocab)).traverse(1).sum().reshape(shape(rows));
-		return logSumExp(z, rows, vocab).subtract(picked).multiply(rowWeights(target, rows)).multiply(c(rows));
+		CollectionProducer picked = logSoftmax(z).multiply(oneHot(target, rows, vocab)).traverse(1).sum().reshape(shape(rows));
+		return picked.minus().multiply(rowWeights(target, rows)).multiply(c(rows));
 	}
 
 	/**
@@ -104,22 +104,6 @@ public class MaskedTokenCrossEntropy implements LossProvider, CollectionFeatures
 		CollectionProducer z = c(output).reshape(logits);
 		return softmax(traverse(1, z)).subtract(oneHot(target, rows, vocab)).multiply(perRow(rowWeights(target, rows), rows, vocab))
 				.reshape(Shape.requireShape("Masked Token Cross Entropy", output));
-	}
-
-	/**
-	 * Returns the log of the sum of the exponentials of each row of logits, in the numerically
-	 * stable form {@code m + log(sum(exp(z - m)))} where {@code m} is the row maximum. The maximum
-	 * is held constant for differentiation, since the result does not depend on it.
-	 *
-	 * @param z     the logits, of shape {@code (rows, vocabulary)}
-	 * @param rows  the number of rows
-	 * @param vocab the size of the vocabulary
-	 * @return a producer of the log-sum-exp of each row, of shape {@code (rows)}
-	 */
-	private CollectionProducer logSumExp(CollectionProducer z, int rows, int vocab) {
-		CollectionProducer max = stopGradient(traverse(1, z).max());
-		return z.subtract(perRow(max, rows, vocab)).exp().traverse(1).sum()
-				.log().reshape(shape(rows)).add(max.reshape(shape(rows)));
 	}
 
 	/**

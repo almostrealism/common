@@ -184,42 +184,6 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Computes the log-softmax of {@code input} over its last axis, independently for every
-	 * position of the leading axes, in the numerically stable log-sum-exp form
-	 * {@code (x - m) - log(sum(exp(x - m)))} where {@code m} is the maximum of each row.
-	 *
-	 * <p>Subtracting the row maximum keeps every exponent at or below zero, so a single
-	 * large logit cannot overflow {@code exp} and a row of large negative logits cannot
-	 * underflow it to a zero sum. The subtracted maximum does not change the result, or its
-	 * gradient: the derivative through it is exactly zero, because the result is invariant
-	 * to any shift of a row. It is therefore held constant for differentiation
-	 * ({@link #stopGradient(Producer)}), so a backward pass neither selects the maximum nor
-	 * builds the terms through it that would cancel.</p>
-	 *
-	 * <p>For the softmax itself use {@link #softmax(Producer, boolean)} rather than the
-	 * {@code exp()} of this producer: it builds the same values with one exponential per element
-	 * instead of two and a logarithm, and it is the program every softmax entry point builds.</p>
-	 *
-	 * @param input the logits; must have at least 2 dimensions
-	 * @return the log-softmax of each row of {@code input}, with the shape of {@code input}
-	 * @throws IllegalArgumentException if {@code input} has fewer than 2 dimensions
-	 */
-	default CollectionProducer logSoftmax(Producer<PackedCollection> input) {
-		TraversalPolicy shape = shape(input);
-		if (shape.getDimensions() < 2) {
-			throw new IllegalArgumentException("logSoftmax requires at least 2 dimensions, got " + shape);
-		}
-
-		int axis = shape.getDimensions() - 1;
-		int size = shape.length(axis);
-
-		CollectionProducer max = stopGradient(traverse(axis, input).max());
-		CollectionProducer stable = traverse(axis + 1, input).subtract(max.expand(size));
-		CollectionProducer logSum = stable.exp().traverse(axis).sum().log().expand(size);
-		return stable.subtract(logSum);
-	}
-
-	/**
 	 * Creates a ReLU (Rectified Linear Unit) activation layer factory.
 	 * ReLU returns max(0, x) for each element.
 	 *

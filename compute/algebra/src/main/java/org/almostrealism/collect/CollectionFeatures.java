@@ -939,9 +939,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * zero: a large logit cannot overflow {@code exp}, and since the largest term of the sum is
 	 * {@code exp(0) = 1}, an item whose logits are all large and negative cannot underflow to a zero
 	 * sum. Because the result is invariant to the shift, the derivative through {@code m} is zero,
-	 * and it is held constant for differentiation ({@link #stopGradient(Producer)}), as the
-	 * log-softmax of {@code ActivationFeatures} holds its own. Without {@code subtractMax}, a logit
-	 * above about 88 overflows single precision and the item becomes {@code NaN}.</p>
+	 * and it is held constant for differentiation ({@link #stopGradient(Producer)}); the shift is
+	 * {@link #subtractMax(Producer)}, the same step {@link #logSoftmax(Producer)} takes. Without
+	 * {@code subtractMax} the graph holds no reduction other than the sum, which suits logits known
+	 * to be bounded, but a logit above about 88 overflows single precision and the item becomes
+	 * {@code NaN}.</p>
 	 *
 	 * <p>It is the quotient of one exponential by its sum, rather than the exponential of the
 	 * log-softmax {@code exp((x - m) - log(sum(exp(x - m))))}, which computes the same values with a
@@ -954,13 +956,61 @@ public interface CollectionFeatures extends GradientFeatures {
 	default CollectionProducer softmax(Producer<PackedCollection> input, boolean subtractMax) {
 		CollectionProducer logits = c(input);
 		int size = shape(logits).getSize();
-		CollectionProducer o = logits.traverse();
-		if (subtractMax) {
-			o = o.subtract(stopGradient(logits.max()).expand(size));
-		}
-
+		CollectionProducer o = subtractMax ? subtractMax(logits) : logits.traverse();
 		o = o.exp().consolidate();
 		return o.divide(o.sum().expand(size));
+	}
+
+	/**
+	 * Computes the log-softmax of {@code input} over its last axis, independently for every
+	 * position of the leading axes, in the numerically stable log-sum-exp form
+	 * {@code (x - m) - log(sum(exp(x - m)))} where {@code m} is the maximum of each row.
+	 *
+	 * <p>The shifted logits {@code x - m} are {@link #subtractMax(Producer)}, the step
+	 * {@link #softmax(Producer, boolean)} also takes, so the two share one shift and one gradient
+	 * rule for it. Subtracting the row maximum keeps every exponent at or below zero, so a single
+	 * large logit cannot overflow {@code exp} and a row of large negative logits cannot underflow it
+	 * to a zero sum.</p>
+	 *
+	 * <p>For the softmax itself use {@link #softmax(Producer, boolean)} rather than the
+	 * {@code exp()} of this producer: it builds the same values with one exponential per element
+	 * instead of two and a logarithm, and it is the program every softmax entry point builds.</p>
+	 *
+	 * @param input the logits; must have at least 2 dimensions
+	 * @return the log-softmax of each row of {@code input}, with the shape of {@code input}
+	 * @throws IllegalArgumentException if {@code input} has fewer than 2 dimensions
+	 */
+	default CollectionProducer logSoftmax(Producer<PackedCollection> input) {
+		TraversalPolicy shape = shape(input);
+		if (shape.getDimensions() < 2) {
+			throw new IllegalArgumentException("logSoftmax requires at least 2 dimensions, got " + shape);
+		}
+
+		int axis = shape.getDimensions() - 1;
+		int size = shape.length(axis);
+
+		CollectionProducer stable = subtractMax(traverse(axis, input));
+		CollectionProducer logSum = stable.exp().traverse(axis).sum().log().expand(size);
+		return stable.subtract(logSum);
+	}
+
+	/**
+	 * Subtracts the maximum of each item at the traversal axis of {@code input} from every element
+	 * of that item: {@code x_i - m}. The result is traversed one axis further than the input, with
+	 * one element per position.
+	 *
+	 * <p>The maximum is held constant for differentiation ({@link #stopGradient(Producer)}). The
+	 * functions this shift serves, the softmax and the log-softmax, are invariant to any shift of an
+	 * item, so the derivative through {@code m} is exactly zero; holding it constant leaves the
+	 * gradient unchanged and keeps the backward pass from selecting the maximum.</p>
+	 *
+	 * @param input the values, traversed so that each item is one group to shift
+	 * @return the shifted values, every one at or below zero
+	 */
+	default CollectionProducer subtractMax(Producer<PackedCollection> input) {
+		CollectionProducer values = c(input);
+		int size = shape(values).getSize();
+		return values.traverse().subtract(stopGradient(values.max()).expand(size));
 	}
 
 	/**

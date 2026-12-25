@@ -471,23 +471,6 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	}
 
 	/**
-	 * Numerically-stable softmax over the trailing axis: the framework's one softmax computation,
-	 * {@link #softmax(io.almostrealism.relation.Producer, boolean)}, over each row of the last axis,
-	 * which subtracts each row's maximum before exponentiating. No zero-masking is applied. A
-	 * rank-1 input is treated as a single row. The resampling block's attention maps no longer
-	 * use it: their softmax is the {@code softmax()} stage of the attention asset
-	 * {@link #resamplingLayerBlock} builds, which is the same computation.
-	 *
-	 * @param input the logits; the softmax is taken over the last dimension
-	 * @return the softmax probabilities, same shape as {@code input}
-	 */
-	default CollectionProducer softmaxLastAxis(CollectionProducer input) {
-		TraversalPolicy s = input.getShape();
-		TraversalPolicy rows = padDimensions(s, 2);
-		return softmax(traverse(rows.getDimensions() - 1, input.reshape(rows))).reshape(s);
-	}
-
-	/**
 	 * A PyTorch-style linear projection {@code y = x W^T + b}, where {@code W} has logical shape
 	 * {@code [out, in]} (any shape whose flat size is {@code out * in} is accepted and reshaped). The
 	 * leading dimensions of {@code x} are preserved; only the trailing feature dimension changes from

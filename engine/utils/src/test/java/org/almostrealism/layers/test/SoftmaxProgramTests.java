@@ -173,6 +173,31 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 	}
 
 	/**
+	 * Holding the subtracted maximum constant leaves the gradient exactly as it is when the shift is
+	 * differentiated: the gradient of the softmax of logits shifted by their unstopped row maximum,
+	 * which does select the largest element in its backward graph, has the same values.
+	 */
+	@Test(timeout = 60000)
+	public void stoppedMaximumLeavesTheGradientUnchanged() {
+		int rows = 2;
+		int size = 3;
+		PackedCollection input = pack(0.3, -1.2, 2.0, 0.7, 1.1, -0.4).reshape(shape(rows, size));
+		PackedCollection gradient = pack(0.5, -1.0, 0.25, 2.0, 0.0, -0.75).reshape(shape(rows, size));
+		CollectionProducer in = cp(input);
+
+		CollectionProducer shifted = traverse(1, in).traverse()
+				.subtract(traverse(1, in).max().expand(size)).reshape(shape(rows, size));
+		CollectionProducer throughMax = softmax(traverse(1, shifted), false)
+				.delta(in, ReduceAxis.OUT, cp(gradient));
+		Assert.assertTrue("the unstopped shift is differentiated through the maximum",
+				((Process<?, ?>) throughMax).all().anyMatch(IndexOfExtremumComputation.class::isInstance));
+
+		double[] stopped = softmax(traverse(1, in), true).delta(in, ReduceAxis.OUT, cp(gradient))
+				.evaluate().toArray();
+		assertValues(stopped, throughMax.evaluate().toArray(), 1e-5);
+	}
+
+	/**
 	 * Counts the distinct computations of a type in a graph; a computation read by several others
 	 * is counted once.
 	 *
