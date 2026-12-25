@@ -26,7 +26,8 @@ READY_STATE = (labels.READY, "2026-12-16T00:00:00Z", "both runs passed")
 def thread(*bodies, resolved=False):
     """A ``reviewThreads`` node as ``THREADS_QUERY`` reads it."""
     comments = [{"url": "https://github.test/o/r/pull/1#c%d" % i, "path": "A.java",
-                 "body": body, "createdAt": "2026-12-16T0%d:00:00Z" % i}
+                 "body": body, "createdAt": "2026-12-16T0%d:00:00Z" % i,
+                 "authorAssociation": "OWNER"}
                 for i, body in enumerate(bodies)]
     return {"isResolved": resolved,
             "comments": {"totalCount": len(comments), "nodes": comments[:1]},
@@ -68,6 +69,12 @@ class HoldForReviewThreadsTest(unittest.TestCase):
         client = Client([thread("Rename this.", "Renamed.\n\n" + MARKER)])
         self.assertEqual(READY_STATE, labels.hold_for_review_threads(
             client, {"number": 1}, READY_STATE))
+
+    def test_marker_from_an_outside_account_is_not_ready(self):
+        node = thread("Rename this.", "Looks fine.\n\n" + MARKER)
+        node["latest"]["nodes"][0]["authorAssociation"] = "CONTRIBUTOR"
+        label, _, _ = labels.hold_for_review_threads(Client([node]), {"number": 1}, READY_STATE)
+        self.assertEqual(labels.NEEDS_ATTENTION, label)
 
     def test_resolved_thread_keeps_ready(self):
         client = Client([thread("Rename this.", resolved=True)])
