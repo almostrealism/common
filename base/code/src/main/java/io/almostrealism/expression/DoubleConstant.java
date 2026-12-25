@@ -32,7 +32,7 @@ import java.util.OptionalLong;
  * A constant {@link Double} expression node that holds a literal floating-point value.
  *
  * <p>Renders to the language-specific representation of the value via
- * {@link io.almostrealism.lang.LanguageOperations#getPrecision()}. The value is
+ * {@link io.almostrealism.lang.LanguageOperations#stringForDouble(double)}. The value is
  * also exposed as an {@link java.util.OptionalDouble} and a {@link io.almostrealism.sequence.KernelSeries}
  * with constant periodicity.</p>
  */

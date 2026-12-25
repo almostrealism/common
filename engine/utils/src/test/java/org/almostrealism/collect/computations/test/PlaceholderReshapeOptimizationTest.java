@@ -50,8 +50,8 @@ public class PlaceholderReshapeOptimizationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The column sums of the transposed placeholder, {@code c(v).transpose().sum(1)}, are
-	 * the row sums of the input.
+	 * The row sums of the transposed placeholder, {@code c(v).transpose().sum(1)}, are
+	 * the column sums of the input.
 	 */
 	@Test(timeout = 120000)
 	public void transposedPlaceholderOptimizes() {

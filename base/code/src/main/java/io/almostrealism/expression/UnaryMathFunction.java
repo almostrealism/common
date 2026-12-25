@@ -135,14 +135,15 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 	 * when the function's value at it is finite.
 	 *
 	 * <p>A fold that would yield a non-finite value ({@code NaN} or an infinity) is skipped and
-	 * {@code node} builds the expression instead, so the device emits a real function call. This
-	 * matters because {@link DoubleConstant} rendering masks non-finite literals (an infinity
-	 * becomes the largest finite value, a {@code NaN} becomes {@code 0.0}; see
-	 * {@link io.almostrealism.code.NumberSystem#rawStringForDouble(double)}), so folding such a
-	 * value would silently change the result the kernel computes. For a finite operand the
-	 * retained call reproduces the IEEE-754 result; a non-finite operand is itself a masked
-	 * {@link DoubleConstant}, so this guard cannot restore its value — it only ensures the fold
-	 * introduces no masking of its own.</p>
+	 * {@code node} builds the expression instead, so the device emits a real function call
+	 * rather than a non-finite literal. A {@link DoubleConstant} renders a non-finite value as
+	 * the IEEE-754 division that yields it (see
+	 * {@link io.almostrealism.lang.LanguageOperations#stringForDouble(double)}), and a program
+	 * containing one must be compiled without the assumption of finite math (see
+	 * {@link Expression#containsNonFiniteLiteral()}); this guard keeps the fold from introducing
+	 * such a literal. For a finite operand the retained call reproduces the IEEE-754 result; a
+	 * non-finite operand is itself a non-finite {@link DoubleConstant} whether or not this
+	 * fold applies.</p>
 	 *
 	 * @param fold  the {@link Math} operation applied when the operand is a compile-time constant
 	 * @param input the operand
