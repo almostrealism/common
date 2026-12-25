@@ -62,7 +62,12 @@ Before migrating a site, classify it:
    and the memory providers) are the sanctioned write surface. Migrate their *callers*.
 2. **A whole operation** → one `CollectionProducer` over the whole buffer.
 3. **A short-circuit** ("don't compile a kernel" path) → `setFrom`, or delete the
-   short-circuit. Never compile a kernel inside it.
+   short-circuit. Never compile a kernel inside it. A short-circuit whose destination is
+   necessarily host memory (`JVMMemory`) is a different case: there is no device copy to
+   avoid, and a kernel would only add compilation and staging. `Assignment` writes a constant
+   into such a destination with `JVMMemory.fill`, which is measured by
+   `AssignmentHeapDestinationTimingTest` and is kept deliberately. Removing a short-circuit
+   like this needs a measurement, not a baseline row.
 4. **Genuine external ingest** → the ingest surface, from an allowlisted file.
 5. **A tiny constant** → `fill(value)`.
 6. **Anything else** → the value comes from the graph: `integers(a, b)` ramps, on-device
