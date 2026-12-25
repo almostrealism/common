@@ -804,8 +804,12 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * into blocks as long as the larger side of the window, and every block is attended as a batch
 	 * entry over the run of keys that covers the windows of its queries, with {@code sdpa_scores_masked}
 	 * and {@code sdpa_context}. Each query is then scored against at most three times the larger side
-	 * of its window. A window that reaches the whole sequence from every position is full attention,
-	 * and is built as such.</p>
+	 * of its window. A window that reaches the whole sequence on either side would score each query
+	 * against more keys than full attention does, so it is built as full attention under
+	 * {@link #bandedLogitMask}, or under no mask when it reaches the whole sequence on both sides. A
+	 * window of every earlier position and none later is therefore built exactly as
+	 * {@link #scaledDotProductAttention(int, int, int, int, int, PackedCollection, PackedCollection,
+	 * Receptor, double, Producer, boolean) causal attention} is.</p>
 	 *
 	 * <p>The producers are constants to the backward pass; keys and values that train are given to the
 	 * {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Block, Block, Producer)
@@ -862,9 +866,10 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	/**
 	 * Builds banded attention over keys and values of either kind of operand, which both public
 	 * overloads of {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Producer,
-	 * Producer, Producer) windowedScaledDotProductAttention} are. A window that reaches the whole
-	 * sequence from every position is full attention, built by {@code scaledDotProductAttentionOver}.
-	 * Any other window has each side reduced to the longest reach the sequence allows, and is the
+	 * Producer, Producer) windowedScaledDotProductAttention} are. Each side of the window is reduced to
+	 * the longest reach the sequence allows. A window that then reaches the whole sequence on either
+	 * side is full attention under its {@link #bandedLogitMask band}, or under no mask when both sides
+	 * reach it, built by {@code scaledDotProductAttentionOver}. Any other window is the
 	 * {@code sdpa_windowed} layer of {@link #SDPA_ASSET} over the runs of keys and values that its
 	 * blocks of queries read, with the per-key mask cut into the same runs and the band of each
 	 * block's queries bound as its window mask.
@@ -888,15 +893,17 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 															int before, int after, T k, T v,
 															Producer<PackedCollection> keyMask,
 															BiFunction<Integer, Integer, UnaryOperator<T>> runs) {
-		if (before >= seqLen - 1 && after >= seqLen - 1) {
-			return scaledDotProductAttentionOver(batchSize, seqLen, seqLen, heads, dimHead,
-					k, v, null, 0.0, keyMask, null);
-		}
-
 		int lead = Math.min(before, seqLen - 1);
 		int trail = Math.min(after, seqLen - 1);
-		UnaryOperator<T> cut = runs.apply(lead, trail);
 		int blockLength = attentionBlockLength(lead, trail);
+		if (lead == seqLen - 1 || trail == seqLen - 1) {
+			Producer<PackedCollection> band = lead == trail ? null :
+					bandedLogitMask(shape(batchSize, heads, seqLen, seqLen), -lead, trail);
+			return scaledDotProductAttentionOver(batchSize, seqLen, seqLen, heads, dimHead,
+					k, v, null, 0.0, keyMask, band);
+		}
+
+		UnaryOperator<T> cut = runs.apply(lead, trail);
 		int blocks = attentionBlockCount(seqLen, blockLength);
 		int contextLength = lead + blockLength + trail;
 
@@ -1096,11 +1103,11 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 
 		CollectionProducer mask = null;
 		if (last < scoresShape.length(keyAxis) - 1) {
-			mask = greaterThan(keyIndex, last == 0 ? queryIndex : queryIndex.add(c((double) last)),
+			mask = greaterThan(keyIndex, queryIndex.add(c((double) last)),
 					c(-MASKED_LOGIT_PENALTY), c(0.0));
 		}
 		if (first > 1 - scoresShape.length(queryAxis)) {
-			mask = greaterThan(first == 0 ? queryIndex : queryIndex.add(c((double) first)), keyIndex,
+			mask = greaterThan(queryIndex.add(c((double) first)), keyIndex,
 					c(-MASKED_LOGIT_PENALTY), mask == null ? c(0.0) : mask);
 		}
 

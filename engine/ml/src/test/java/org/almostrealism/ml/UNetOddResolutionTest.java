@@ -48,6 +48,17 @@ public class UNetOddResolutionTest extends TestSuiteBase implements DiffusionFea
 	private static final double TOLERANCE = 1e-5;
 
 	/**
+	 * Tolerance, relative to the largest magnitude of an output map, of outputs computed along
+	 * different paths. A batched convolution may sum its products in another order than a
+	 * single-entry one, and the U-Net's activations reach magnitudes in the tens of thousands, where
+	 * one FP32 ulp is about 2e-3, far above {@link #TOLERANCE}. Smaller outputs come from
+	 * cancellation between such activations and inherit their absolute rounding error, so the bound
+	 * scales with the map's largest value rather than with each value. A batching defect that mixed
+	 * or misplaced entries would differ by the order of the values themselves.
+	 */
+	private static final double RELATIVE_TOLERANCE = 1e-5;
+
+	/**
 	 * {@link #timesteps} gives each timestep the sines and cosines of its products with frequencies
 	 * that fall geometrically from one, the cosines first when flipped, scaled before the sinusoids
 	 * are taken, and padded with a zero to an odd width.
@@ -194,9 +205,11 @@ public class UNetOddResolutionTest extends TestSuiteBase implements DiffusionFea
 			PackedCollection alone = new PackedCollection(single);
 			alone.setFrom(0, input, entry * size, size);
 			double[] output = run(unet(single, 3, new ArrayList<>()), alone).toArray();
+			double largest = 1.0;
+			for (double value : output) largest = Math.max(largest, Math.abs(value));
 			for (int i = 0; i < size; i++) {
 				Assert.assertEquals("entry " + entry + " value " + i,
-						output[i], together[entry * size + i], TOLERANCE);
+						output[i], together[entry * size + i], RELATIVE_TOLERANCE * largest);
 			}
 		}
 	}

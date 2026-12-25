@@ -83,6 +83,28 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 		assertMatchesDenseMask(5, 9, 9, false);
 	}
 
+	/**
+	 * A window of every earlier position and none later is causal attention, and gives the output of
+	 * {@link #scaledDotProductAttention(int, int, int, int, int, PackedCollection, PackedCollection,
+	 * org.almostrealism.graph.Receptor, double, io.almostrealism.relation.Producer, boolean)} with causal
+	 * masking.
+	 */
+	@Test(timeout = 120000)
+	public void windowOfEveryEarlierPositionIsCausalAttention() {
+		int length = 6;
+		Random random = new Random(17);
+		TraversalPolicy shape = shape(BATCH, HEADS, length, DIM_HEAD);
+		PackedCollection q = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection k = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection v = randn(shape, 0.0, 1.0, random).evaluate();
+
+		double[] causal = forward(scaledDotProductAttention(BATCH, length, length, HEADS, DIM_HEAD,
+				k, v, null, 0.0, null, true), q);
+		double[] windowed = forward(windowedScaledDotProductAttention(BATCH, length, HEADS, DIM_HEAD,
+				length + 3, 0, cp(k), cp(v), null), q);
+		Assert.assertArrayEquals(causal, windowed, 1e-6);
+	}
+
 	/** Keys masked in one batch entry only are removed from the windows of that entry only. */
 	@Test(timeout = 120000)
 	public void windowWithKeyMask() {
