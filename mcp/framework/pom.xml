@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+		 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+		 xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<parent>
+		<artifactId>common</artifactId>
+		<groupId>org.almostrealism</groupId>
+		<version>0.79</version>
+		<relativePath>../../pom.xml</relativePath>
+	</parent>
+	<modelVersion>4.0.0</modelVersion>
+
+	<packaging>jar</packaging>
+
+	<!--
+	The MCP server framework, the named JPMS module org.almostrealism.mcp
+	(src/main/java/module-info.java). Its encapsulation guarantee depends on it
+	being a module of its own, distinct from all tool code. Its only library
+	dependency is jackson-core; the JDK modules it reads are declared in the
+	module descriptor.
+	-->
+	<artifactId>ar-mcp-framework</artifactId>
+
+	<dependencies>
+		<!--
+		The root dependencyManagement lists jackson-databind and
+		jackson-dataformat-yaml but not jackson-core, so the version is pinned
+		here. Keep it equal to the root pom's Jackson version.
+		-->
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-core</artifactId>
+			<version>2.18.13</version>
+		</dependency>
+
+		<!--
+		Test scope only, so there is no runtime edge: the framework's own test
+		fixture servers are compiled with the processor, and this edge orders
+		the reactor so the processor is built first.
+		-->
+		<dependency>
+			<groupId>org.almostrealism</groupId>
+			<artifactId>ar-mcp-processor</artifactId>
+			<version>0.79</version>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>junit</groupId>
+			<artifactId>junit</artifactId>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+</project>

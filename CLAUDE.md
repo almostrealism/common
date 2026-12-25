@@ -126,6 +126,11 @@ common/
 │                                  #   Internal order: api & base & graphpersist → agents (uses base) →
 │                                  #   runtime (uses api, base, agents, python, graphpersist).
 │                                  #   Nothing in base/compute/domain/engine/extern/studio depends on flowtree.
+├── mcp/                           # Standalone (above engine) — Java MCP server framework (aggregator: ar-mcp)
+│   ├── processor/                 #   ar-mcp-processor: annotation processor (processor path only, JDK only)
+│   └── framework/                 #   ar-mcp-framework: JPMS module org.almostrealism.mcp (jackson-core only)
+│                                  #   NOTE: mcp/ depends on no ar-* module, and nothing in the named layers
+│                                  #   depends on mcp/.
 ├── tools/                         # Standalone (above engine) — Dev tools, MCP servers
 ├── docs/                          # Documentation portal, internals, tutorials
 └── scripts/                       # Build and code generation helpers

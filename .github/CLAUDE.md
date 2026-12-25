@@ -122,15 +122,20 @@ flowtree/agents       → flowtree/base, meta
 flowtree/python       → flowtree/api
 flowtree/runtime      → flowtree/api, flowtree/base, flowtree/agents, flowtree/python, flowtree/graphpersist, utils-http
 tools                 → ml
+mcp/processor         (no AR dependencies; JDK only)
+mcp/framework         → jackson-core (test scope only: mcp/processor)
 ```
 
-(Artifact IDs: `ar-flowtreeapi`, `ar-flowtree-base`, `ar-flowtree-agents`, `ar-flowtree-python`, `ar-flowtree-runtime`, `ar-graphpersist`.)
+(Artifact IDs: `ar-flowtreeapi`, `ar-flowtree-base`, `ar-flowtree-agents`, `ar-flowtree-python`, `ar-flowtree-runtime`, `ar-graphpersist`, `ar-mcp-processor`, `ar-mcp-framework`; `mcp/pom.xml` is the `ar-mcp` aggregator that lists the `mcp/` modules.)
 
 **Critical facts:**
 - `flowtree/runtime` CONSUMES engine-layer modules. No named layer depends on the flowtree family.
 - `tools` CONSUMES `ml` (engine layer). Tools tests run in `code-policy-check`
   and `test-timeout-check`, not in any layer-gated job.
 - `flowtree/api`, `flowtree/base`, `flowtree/agents`, `flowtree/graphpersist`, and `flowtree/python` are only consumed by the flowtree family.
+- `mcp/` depends on no `ar-*` module and no named layer depends on it. The
+  `build` job compiles it through the root reactor; no test job runs its tests
+  yet (see the `mcp/` entry under "Adding a new module").
 - `flowtree/agents` holds the `AgentRunner` abstraction + `ClaudeCodeRunner`; the runtime
   depends on it (not the reverse), and the registry's hard-wired `ClaudeCodeRunner::new`
   default is now in this module — runners that need flowtree/runtime types must
@@ -214,6 +219,10 @@ The `agent_isolation_changed` flag is likewise path-based and gates
   (this job runs on every code change) — do NOT create a separately-gated job.
 - If it depends on `tools`, add its tests to the appropriate tools-using
   job (`code-policy-check` or `test-timeout-check`).
+- `mcp/` is a top-level directory whose root `pom.xml` entry is the `mcp`
+  aggregator, not its leaf modules. It has no `*_changed` flag and no test
+  job yet: a `test-mcp` job (in `analysis.needs` if it uploads coverage) and
+  its gating land on a `ci/...` branch before the first `mcp/` tests do.
 
 ### Changing layer flags
 

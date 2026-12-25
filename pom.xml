@@ -85,6 +85,9 @@
 		<module>flowtree/agents</module>
 		<module>flowtree/runtime</module>
 
+		<!-- MCP server framework and servers (aggregator: mcp/pom.xml) -->
+		<module>mcp</module>
+
 		<!-- Standalone -->
 		<module>tools</module>
 	</modules>

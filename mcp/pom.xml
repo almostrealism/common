@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+		 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+		 xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<parent>
+		<artifactId>common</artifactId>
+		<groupId>org.almostrealism</groupId>
+		<version>0.79</version>
+		<relativePath>../pom.xml</relativePath>
+	</parent>
+	<modelVersion>4.0.0</modelVersion>
+
+	<!--
+	Aggregator for the Java MCP server framework and the servers built on it.
+	It only lists the modules; each module's parent is the root pom, like every
+	other module in the repository. Nothing under mcp/ depends on an ar-* module
+	outside mcp/.
+	-->
+	<artifactId>ar-mcp</artifactId>
+	<packaging>pom</packaging>
+
+	<modules>
+		<module>processor</module>
+		<module>framework</module>
+	</modules>
+</project>

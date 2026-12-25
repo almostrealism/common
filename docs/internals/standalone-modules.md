@@ -293,6 +293,28 @@ appropriate home for tools tests.
 
 ---
 
+### `mcp/` — Java MCP Server Framework
+
+**Aggregator**: `mcp/pom.xml` (`ar-mcp`, packaging `pom`), the only intermediate aggregator in
+the build; the root `pom.xml` lists `mcp`, and the aggregator lists its modules. Each module's
+parent is still the root pom.
+
+| Directory | Artifact | JPMS module | Depends on |
+|---|---|---|---|
+| `mcp/processor` | `ar-mcp-processor` | none (annotation processor path only) | JDK only |
+| `mcp/framework` | `ar-mcp-framework` | `org.almostrealism.mcp` | `jackson-core`; test scope: `ar-mcp-processor` |
+
+`mcp/` depends on no `ar-*` module, and nothing in the named layers or the flowtree family
+depends on it. `ar-mcp-framework` is the first module in the repository with a
+`module-info.java`; its encapsulation guarantee requires it to stay a named module distinct
+from all tool code.
+
+#### CI treatment
+The `build` job compiles `mcp/` through the root reactor. No job runs its tests yet, and no
+`*_changed` flag covers it; that job and its gating belong on a `ci/...` branch.
+
+---
+
 ## CI Pipeline Treatment Summary
 
 | Module | Layer Flag | Tests Run In | Coverage Artifact |
