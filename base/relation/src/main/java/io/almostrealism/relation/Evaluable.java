@@ -160,9 +160,10 @@ public interface Evaluable<T> extends Computable {
 	 * needs. Nothing an evaluation returned is released.
 	 *
 	 * <p>{@link Producer#evaluate(Object...)} calls this once its single evaluation has
-	 * produced the result, since nothing else would ever release those values. It must not be
-	 * called while another evaluation of this evaluable is in progress, as that evaluation may
-	 * be reading them. The default, for an evaluable that keeps nothing, does nothing.</p>
+	 * produced the result, since nothing else would ever release those values. It may be called
+	 * while another evaluation of this evaluable is in progress, on any thread, and an
+	 * implementation must keep every value that evaluation is reading until it has finished.
+	 * The default, for an evaluable that keeps nothing, does nothing.</p>
 	 */
 	default void releaseCachedValues() { }
 

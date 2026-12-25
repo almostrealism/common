@@ -31,9 +31,9 @@ import java.util.regex.Pattern;
  * thread, and keeps the peaks of both since the last reset, for measurements of how much memory a workload needs at
  * its worst moment.
  *
- * <p><em>Tracked</em> memory is the sum of {@link HardwareMemoryProvider#getAllocatedMemory()}
- * over the accounting memory providers of the configured backends (see
- * {@link AllocationTestFeatures#accountingMemoryProviders()}); it is what
+ * <p><em>Tracked</em> memory is {@link AllocationTestFeatures#allocatedMemory()}, the sum of
+ * {@link HardwareMemoryProvider#getAllocatedMemory()} over the accounting memory providers of the
+ * configured backends, and fails on a backend without one rather than reading 0; it is what
  * {@code AR_HARDWARE_MEMORY_SCALE} caps. <em>Physical</em> memory is the {@code Footprint:} total
  * reported by {@code /usr/bin/footprint} for this process, and its {@code IOAccelerator (graphics)}
  * category is the GPU-buffer part of it; both read 0 where {@code footprint} is unavailable.</p>
@@ -135,18 +135,6 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	}
 
 	/**
-	 * The peak tracked memory since the last reset: the sum of the high-water marks the
-	 * accounting memory providers keep (see {@link #peakAllocatedMemory()}). Every allocation
-	 * raises those marks, so no spike is missed. Like {@link #trackedBytes()}, this reads 0
-	 * rather than failing on a backend that does not account for its allocations.
-	 *
-	 * @return the peak, in bytes
-	 */
-	public long getPeakTracked() {
-		return accountedBytes(HardwareMemoryProvider::getPeakAllocatedMemory);
-	}
-
-	/**
 	 * The peak physical footprint since the last reset.
 	 *
 	 * @return the peak, in bytes, or 0 where {@code footprint} is unavailable
@@ -171,21 +159,10 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 			}
 		}
 
-		long tracked = trackedBytes();
+		long tracked = allocatedMemory();
 		long[] physical = footprint();
-		return new Reading(tracked, getPeakTracked(),
+		return new Reading(tracked, peakAllocatedMemory(),
 				physical[0], Math.max(peakPhysical.get(), physical[0]), physical[1]);
-	}
-
-	/**
-	 * Returns the memory the accounting memory providers of the configured backends hold.
-	 * Unlike {@link #allocatedMemory()}, this reads 0 rather than failing on a backend that
-	 * does not account for its allocations.
-	 *
-	 * @return the tracked bytes
-	 */
-	public long trackedBytes() {
-		return accountedBytes(HardwareMemoryProvider::getAllocatedMemory);
 	}
 
 	/**

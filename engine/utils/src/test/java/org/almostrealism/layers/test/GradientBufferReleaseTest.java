@@ -21,6 +21,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.layers.BackPropagation;
+import org.almostrealism.layers.BackPropagationCell;
 import org.almostrealism.layers.DefaultGradientPropagation;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.layers.ParameterUpdate;
@@ -33,6 +35,8 @@ import org.junit.Test;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * The buffers {@link DefaultGradientPropagation} allocates for a backward pass (the gradient with
@@ -91,6 +95,83 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerFea
 		Assert.assertEquals(1.0, upstream.toDouble(0), 0.0);
 		Assert.assertEquals(0.5, input.toDouble(0), 0.0);
 		propagation.destroy();
+	}
+
+	/**
+	 * Destroying a {@link BackPropagationCell} destroys the propagation it was constructed with,
+	 * which is what releases the buffers of a layer's backward pass, and leaves the propagation
+	 * usable until then: a push before the cell is destroyed reaches the propagation and does not
+	 * destroy it. Destroying the cell again destroys the propagation again, which an idempotent
+	 * propagation tolerates.
+	 */
+	@Test(timeout = 30000)
+	public void cellDestroysItsPropagation() {
+		AtomicInteger propagations = new AtomicInteger();
+		AtomicInteger destroys = new AtomicInteger();
+		BackPropagation propagation = new BackPropagation() {
+			@Override
+			public Supplier<Runnable> propagate(Producer<PackedCollection> gradient,
+												Producer<PackedCollection> input,
+												Receptor<PackedCollection> next) {
+				propagations.incrementAndGet();
+				return new OperationList();
+			}
+
+			@Override
+			public void destroy() {
+				destroys.incrementAndGet();
+			}
+		};
+
+		BackPropagationCell cell = new BackPropagationCell("cell", propagation);
+		cell.setForwardInput(pack(1.0, 2.0));
+		cell.push(p(pack(0.5, -0.5)));
+		Assert.assertEquals(1, propagations.get());
+		Assert.assertEquals("a push must not destroy the propagation", 0, destroys.get());
+
+		cell.destroy();
+		Assert.assertEquals("destroying the cell must destroy its propagation", 1, destroys.get());
+
+		cell.destroy();
+		Assert.assertEquals(2, destroys.get());
+	}
+
+	/**
+	 * Destroying a {@link BackPropagationCell} built around a {@link DefaultGradientPropagation}
+	 * releases the buffer the propagation allocated for the gradient with respect to the input, exactly
+	 * as destroying the propagation itself does, and a second destroy releases nothing further.
+	 */
+	@Test(timeout = 60000)
+	public void cellDestroyReleasesBackwardBuffers() {
+		PackedCollection weight = pack(1.0, 2.0, 3.0, 4.0);
+		PackedCollection input = pack(0.5, -1.0, 1.5, 2.0);
+		PackedCollection upstream = pack(1.0, 1.0, -1.0, 0.5);
+		Producer<PackedCollection> w = p(weight);
+
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("scale",
+				in -> c(in).multiply(w), w);
+		propagation.setParameterUpdate(ParameterUpdate.scaled(LEARNING_RATE));
+		BackPropagationCell cell = new BackPropagationCell("scale", propagation);
+		cell.setForwardInput(input);
+		cell.setReceptor(gradient -> new OperationList());
+
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		cell.push(p(upstream)).get().run();
+
+		long buffers = input.getMemLength() * input.getMem().getProvider().getNumberSize();
+		long held = allocatedSince(baseline);
+		Assert.assertTrue("the backward pass must hold its input gradient buffer", held >= buffers);
+
+		cell.destroy();
+		long remaining = settledAllocatedSince(baseline, held - buffers, SETTLE_MILLIS);
+		Assert.assertEquals("destroying the cell must release its propagation's buffer: " +
+				describeAllocatedMemory(5), buffers, held - remaining);
+
+		cell.destroy();
+		Assert.assertEquals("a second destroy must release nothing further", remaining,
+				settledAllocatedSince(baseline, remaining, SETTLE_MILLIS));
+		Assert.assertNotNull("the weight is not owned by the cell", weight.getMem());
+		Assert.assertEquals(0.5, input.toDouble(0), 0.0);
 	}
 
 	/**

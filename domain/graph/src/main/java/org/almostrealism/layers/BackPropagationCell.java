@@ -17,7 +17,6 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
@@ -55,12 +54,12 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	private String name;
 
 	/**
-	 * The gradient propagation strategy to invoke during backpropagation, owned by this cell and
-	 * destroyed with it.
+	 * The gradient propagation strategy to invoke during backpropagation. The constructor's
+	 * contract makes this cell responsible for it, so {@link #destroy()} destroys it. It is not
+	 * {@link io.almostrealism.lifecycle.Owned}, because that annotation is reserved for values an
+	 * object creates itself.
 	 */
-	// TODO(review): Owned javadoc forbids annotating a constructor-supplied field; confirm this ownership is intended.
-	@Owned
-	private BackPropagation propagation;
+	private final BackPropagation propagation;
 
 	/**
 	 * Supplies the forward-pass input collection, set by the owning layer after construction.
@@ -167,5 +166,17 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	public void setReceptor(Receptor<PackedCollection> next) {
 		Cell.warnReceptorReplacement(this, this.next);
 		this.next = next;
+	}
+
+	/**
+	 * Destroys the {@link BackPropagation} this cell was constructed with, releasing the memory
+	 * it allocated for the backward passes it built. Destroying the cell again is safe, since
+	 * {@link Destroyable#destroy()} is idempotent. Neither the forward input nor the downstream
+	 * receptor is released: this cell borrows both.
+	 */
+	@Override
+	public void destroy() {
+		if (propagation != null) propagation.destroy();
+		Destroyable.super.destroy();
 	}
 }

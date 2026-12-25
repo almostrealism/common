@@ -128,8 +128,9 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * evaluations, such as constant arguments it evaluated, are released, since nothing else
 	 * would release them. The result itself is not released. For repeated evaluations, hold
 	 * the {@link Evaluable} returned by {@code Process.optimized(this).get()} instead, which
-	 * keeps those values and avoids optimizing on each call; and do not call this method on a
-	 * producer whose evaluable another thread is evaluating at the same time.</p>
+	 * keeps those values and avoids optimizing on each call. That evaluable may be the same one
+	 * this method uses; an evaluation of it in progress on another thread keeps the values it
+	 * is reading until it finishes, and its next evaluation computes them again.</p>
 	 *
 	 * @param args arguments to pass to the evaluation
 	 * @return the computed result
@@ -143,7 +144,6 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 		try {
 			return evaluable.evaluate(args);
 		} finally {
-			// TODO(review): the operation is shared; this release can destroy constants a held evaluable on another thread is using.
 			evaluable.releaseCachedValues();
 		}
 	}

@@ -28,6 +28,9 @@ import org.junit.Test;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * A top-level {@link io.almostrealism.relation.Producer#evaluate(Object...)} of an expression with
@@ -117,6 +120,51 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		}
 
 		List.of(first, second, third, fourth).forEach(PackedCollection::destroy);
+	}
+
+	/**
+	 * Top-level evaluations on one thread, each releasing the shared operation's constants, do
+	 * not disturb an evaluable held and evaluated on another thread at the same time: every
+	 * result on both threads has the expected values.
+	 *
+	 * @throws Exception if the evaluations on the other thread fail
+	 */
+	@Test(timeout = 240000)
+	public void releaseDuringConcurrentEvaluationKeepsValues() throws Exception {
+		CollectionProducer producer = constantExpression(shape(ROWS, COLUMNS));
+		Evaluable<? extends PackedCollection> held = Process.optimized(producer).get();
+		int evaluations = REPEATS * 4;
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+
+		try {
+			Future<?> concurrent = executor.submit(() -> {
+				for (int r = 0; r < evaluations; r++) {
+					assertExpectedAndDestroy(held.evaluate());
+				}
+			});
+
+			for (int r = 0; r < evaluations; r++) {
+				assertExpectedAndDestroy(producer.evaluate());
+			}
+
+			concurrent.get();
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * Checks that a result of {@link #constantExpression} has the expected values, then
+	 * destroys it.
+	 *
+	 * @param result the result to check
+	 */
+	private void assertExpectedAndDestroy(PackedCollection result) {
+		for (int i : new int[] { 0, ROWS * COLUMNS / 2 + 7, ROWS * COLUMNS - 1 }) {
+			assertEquals(Math.cos(i) * 0.01, result.toDouble(i), 1e-5);
+		}
+
+		result.destroy();
 	}
 
 	/**

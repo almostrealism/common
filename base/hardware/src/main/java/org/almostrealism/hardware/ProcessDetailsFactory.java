@@ -41,11 +41,13 @@ import org.almostrealism.io.SystemUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -326,16 +328,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 	/**
 	 * The values of constant arguments this factory evaluated for the {@link #enableConstantCache
-	 * constant cache}. Each was allocated by an evaluation this factory requested without a
-	 * destination, so this factory owns it. A value stays alive only while the
-	 * {@link #prepared} snapshot can carry it over: {@link #reset()}, {@link #setEvaluator},
-	 * {@link #releaseConstants()} and {@link #destroy()} each supersede it and destroy every value
-	 * in this list.</p>
-	 *
-	 * <p>Destroying a value that an invocation of this operation on another thread is still
-	 * reading is not prevented: the factory does not count invocations in flight.</p>
+	 * constant cache}, which it owns. A value can be carried over only while the {@link #prepared}
+	 * snapshot holds it: {@link #reset()}, {@link #setEvaluator}, {@link #releaseConstants()} and
+	 * {@link #destroy()} each supersede it and {@link CachedConstants#release() release} every
+	 * value, which is destroyed once no invocation that bound it is still in flight.
 	 */
-	private final List<MemoryData> constants = new ArrayList<>();
+	private final CachedConstants constants = new CachedConstants();
 
 	/**
 	 * Constructs a factory for producing {@link AcceleratedProcessDetails} instances, treating
@@ -509,9 +507,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				kernelArgs[i] = carried ? existing.getConstant(i) : null;
 				if (kernelArgs[i] == null) {
 					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
-					synchronized (constants) {
-						constants.add(kernelArgs[i]);
-					}
+					constants.add(kernelArgs[i]);
 				}
 			}
 		}
@@ -855,12 +851,50 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * each delivers to the details produced by it; a reused one would refuse a second
 	 * downstream consumer.</p>
 	 *
+	 * <p>The constant values the snapshot binds are kept from being destroyed until the
+	 * invocation finishes (see {@link CachedConstants}): the action that ends it is registered
+	 * with the details as a lease, which runs when their completion settles, and as a handler
+	 * for a dispatch that is never issued; a construction that fails runs it at once. A snapshot
+	 * whose constants were released since it was prepared is prepared again first.</p>
+	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
 	 * @return the fully configured process details ready for execution
 	 */
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
+		PreparedArguments bound = prepared;
+		List<MemoryData> values = bound.getConstants();
+		Runnable unbind = null;
+
+		while (!values.isEmpty() && (unbind = constants.bind(values)) == null) {
+			// A release raced with the publication of this snapshot, so it must not be matched again
+			if (this.prepared == bound) this.prepared = bound.withoutConstants();
+			bound = prepare(bound.output, bound.args);
+			values = bound.getConstants();
+		}
+
+		try {
+			return construct(bound, unbind, dependsOn);
+		} catch (RuntimeException | Error e) {
+			if (unbind != null) unbind.run();
+			throw e;
+		}
+	}
+
+	/**
+	 * Constructs the details of an invocation from a snapshot whose constant values have been
+	 * {@link CachedConstants#bind bound}; see {@link #construct(PreparedArguments, Semaphore)}.
+	 *
+	 * @param prepared the argument snapshot to construct from
+	 * @param unbind the action that ends the invocation's binding of constant values, or
+	 *               {@code null} when the snapshot binds none
+	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
+	 *                  on, or {@code null} when there is no dependency
+	 * @return the fully configured process details ready for execution
+	 */
+	private AcceleratedProcessDetails construct(PreparedArguments prepared, Runnable unbind,
+												Semaphore dependsOn) {
 		Evaluable kernelArgEvaluables[] = prepared.kernelArgEvaluables;
 		MemoryData kernelArgs[] = new MemoryData[arguments.size()];
 
@@ -875,6 +909,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		// The details exist first, so that they create their own temporary destinations
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
 											outputArgIndex, outputOffset, replacements.get(), executor);
+
+		if (unbind != null) {
+			details.addDestinationLease(unbind);
+			details.whenReadyFailed(failure -> unbind.run());
+		}
 
 		// First pass: determine which arguments are evaluated ahead of dispatch
 		boolean[] evaluateAhead = new boolean[arguments.size()];
@@ -1221,6 +1260,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		}
 
 		/**
+		 * Returns the values of every slot this snapshot resolved by evaluating a constant
+		 * (see {@link #getConstant(int)}), which an invocation built from it reads.
+		 *
+		 * @return the constant values, in slot order
+		 */
+		protected List<MemoryData> getConstants() {
+			return IntStream.range(0, kernelArgs.length).mapToObj(this::getConstant)
+					.filter(Objects::nonNull).toList();
+		}
+
+		/**
 		 * Asks the evaluable of every slot this snapshot resolved by evaluating a constant
 		 * (see {@link #getConstant(int)}) to {@link Evaluable#releaseCachedValues() release}
 		 * what it cached while producing that value.
@@ -1366,8 +1416,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * an invocation are not owned by this factory and are left alone.
 	 *
 	 * <p>Called after a single evaluation of the owning operation (see
-	 * {@link io.almostrealism.relation.Producer#evaluate(Object...)}), so it must not run while
-	 * another invocation of the operation is in progress.</p>
+	 * {@link io.almostrealism.relation.Producer#evaluate(Object...)}). It may run while another
+	 * invocation of the operation is in progress, on any thread: the values that invocation bound
+	 * are destroyed only once it has finished (see {@link CachedConstants}).</p>
 	 */
 	public void releaseConstants() {
 		PreparedArguments current = prepared;
@@ -1376,7 +1427,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Replaces the prepared snapshot and destroys the constant argument values this factory
+	 * Replaces the prepared snapshot and releases the constant argument values this factory
 	 * evaluated, which no snapshot prepared from {@code replacement} carries over: every
 	 * constant is owned by the snapshots that refer to it, and they are all superseded here.
 	 *
@@ -1385,18 +1436,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	private void replacePrepared(PreparedArguments replacement) {
 		prepared = replacement;
-		destroyConstants();
-	}
-
-	/** Destroys the constant argument values this factory evaluated and forgets them. */
-	private void destroyConstants() {
-		List<MemoryData> evaluated;
-		synchronized (constants) {
-			evaluated = new ArrayList<>(constants);
-			constants.clear();
-		}
-
-		evaluated.forEach(MemoryData::destroy);
+		constants.release();
 	}
 
 	/**
@@ -1419,7 +1459,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			}
 		}
 
-		destroyConstants();
+		constants.release();
 	}
 
 	/**

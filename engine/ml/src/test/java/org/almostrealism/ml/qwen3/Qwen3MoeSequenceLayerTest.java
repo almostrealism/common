@@ -274,11 +274,11 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 		long peakGrowth;
 		long start = System.nanoTime();
 		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
-			long before = sampler.trackedBytes();
+			long before = sampler.allocatedMemory();
 			compiled = model.compile(true, true);
 			output = compiled.forward(input).toArray(0, LONG_ROWS * DIM);
 			compiled.backward(gradient);
-			peakGrowth = sampler.getPeakTracked() - before;
+			peakGrowth = sampler.peakAllocatedMemory() - before;
 		}
 
 		long millis = (System.nanoTime() - start) / 1000000;

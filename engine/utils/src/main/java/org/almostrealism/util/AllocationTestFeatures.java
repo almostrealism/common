@@ -55,7 +55,6 @@ public interface AllocationTestFeatures {
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long allocatedMemory() {
-		assertAccountingMemoryProviders();
 		return accountedBytes(HardwareMemoryProvider::getAllocatedMemory);
 	}
 
@@ -72,32 +71,24 @@ public interface AllocationTestFeatures {
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long peakAllocatedMemory() {
-		assertAccountingMemoryProviders();
 		return accountedBytes(HardwareMemoryProvider::getPeakAllocatedMemory);
 	}
 
 	/**
 	 * The sum of {@code reading} over every accounting memory provider, such as
-	 * {@link HardwareMemoryProvider#getAllocatedMemory()}. Unlike {@link #allocatedMemory()} and
-	 * {@link #peakAllocatedMemory()}, this reads 0 rather than failing on a backend that does not
-	 * account for its allocations, for a measurement that runs on any backend.
+	 * {@link HardwareMemoryProvider#getAllocatedMemory()}, failing unless some configured
+	 * memory provider accounts for its allocations, so that a reading of 0 bytes cannot pass
+	 * for a measurement.
 	 *
 	 * @param reading the bytes to read from each provider
 	 * @return the sum of the readings
-	 */
-	default long accountedBytes(ToLongFunction<HardwareMemoryProvider<?>> reading) {
-		return accountingMemoryProviders().stream().mapToLong(reading).sum();
-	}
-
-	/**
-	 * Fails unless some configured memory provider accounts for its allocations, so that a
-	 * reading of 0 bytes cannot pass for a measurement.
-	 *
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
-	private void assertAccountingMemoryProviders() {
+	private long accountedBytes(ToLongFunction<HardwareMemoryProvider<?>> reading) {
+		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
 		Assert.assertFalse("No memory provider of the configured backends accounts for its allocations",
-				accountingMemoryProviders().isEmpty());
+				providers.isEmpty());
+		return providers.stream().mapToLong(reading).sum();
 	}
 
 	/**
