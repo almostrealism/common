@@ -141,7 +141,7 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         return new WorkstreamRegistrationHandler(notifiers, Collections.emptyMap(), null,
                 session -> "", msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{\"error\":\"" + msg + "\"}"),
-                msg -> { }, lookup);
+                lookup);
     }
 
     /**

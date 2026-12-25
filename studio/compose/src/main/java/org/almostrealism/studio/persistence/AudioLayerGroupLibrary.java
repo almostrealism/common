@@ -726,6 +726,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * the files it newly indexes into {@code added}, so a failed save can undo
 	 * exactly those.
 	 *
+	 * <p>The source is identified by the bytes it holds when the save runs: a
+	 * caller may rewrite a source WAV and reuse its path, and the identity cached
+	 * for that path would then name the old content, so the member's
+	 * {@code audio_ref} would not describe the bytes copied and analysed.</p>
+	 *
 	 * <p>A member already in the library is referenced where it lies: the content
 	 * is identical by construction, and copying it again under a second name would
 	 * add a duplicate the user never asked for.
@@ -769,6 +774,8 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			throw new GroupSaveException("No source WAV for audio layer " + layer.getLayerId());
 		}
 
+		// The source may have been rewritten since its identity was cached; read what it holds now
+		FileWaveDataProvider.forgetFile(source);
 		String md5 = identifierOf(source);
 		if (md5 == null) {
 			throw new GroupSaveException("Could not compute identifier for " + source);
