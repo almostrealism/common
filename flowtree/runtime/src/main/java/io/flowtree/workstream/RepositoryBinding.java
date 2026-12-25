@@ -204,16 +204,6 @@ final class RepositoryBinding implements ConsoleFeatures {
         return dependent != null ? dependent : repoUrl.strip();
     }
 
-    /**
-     * Returns the repository a job on this binding checks out as its primary.
-     *
-     * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
-     * @return {@code primaryRepo} when given, otherwise the primary repository;
-     *         {@code null} when neither is set
-     */
-    String primaryCheckout(String primaryRepo) {
-        return primaryRepo != null && !primaryRepo.isEmpty() ? primaryRepo : repoUrl;
-    }
 
     /**
      * Returns the repositories of this binding other than the one a job works
@@ -228,7 +218,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      */
     List<String> companions(String primaryRepo) {
         List<RepositoryUrl> listed = new ArrayList<>();
-        listed.add(new RepositoryUrl(primaryCheckout(primaryRepo)));
+        listed.add(new RepositoryUrl(repositoryNamed(primaryRepo)));
         List<String> bound = new ArrayList<>();
         if (repoUrl != null) bound.add(repoUrl);
         if (dependentRepos != null) bound.addAll(dependentRepos);
@@ -244,7 +234,7 @@ final class RepositoryBinding implements ConsoleFeatures {
 
     /**
      * Returns the repositories a job on this binding checks out: its
-     * {@link #primaryCheckout primary checkout}, when there is one, followed by
+     * {@link #repositoryNamed primary checkout}, when there is one, followed by
      * its {@link #companions}.
      *
      * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
@@ -252,7 +242,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      */
     List<String> checkouts(String primaryRepo) {
         List<String> checkouts = new ArrayList<>();
-        String primary = primaryCheckout(primaryRepo);
+        String primary = repositoryNamed(primaryRepo);
         if (primary != null) checkouts.add(primary);
         checkouts.addAll(companions(primaryRepo));
         return checkouts;
@@ -267,7 +257,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
      */
     void configureCheckouts(CodingAgentJob.Factory factory, String primaryRepo) {
-        String primary = primaryCheckout(primaryRepo);
+        String primary = repositoryNamed(primaryRepo);
         if (primary != null) factory.setRepoUrl(primary);
         factory.setDependentRepos(companions(primaryRepo));
     }

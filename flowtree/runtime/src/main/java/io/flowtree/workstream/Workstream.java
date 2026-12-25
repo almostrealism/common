@@ -406,6 +406,9 @@ public class Workstream {
         return defaultBranch;
     }
 
+    /** The branch a request naming {@code targetBranch} means: it, or the default branch when it is null or empty. */
+    public String branchFor(String targetBranch) { return targetBranch == null || targetBranch.isEmpty() ? defaultBranch : targetBranch; }
+
     /**
      * Sets the default git branch for this workstream.
      * Jobs will commit to this branch unless overridden.
@@ -915,7 +918,7 @@ public class Workstream {
         factory.setMaxTurns(maxTurns);
         factory.setMaxBudgetUsd(maxBudgetUsd);
 
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) {
             factory.setTargetBranch(branch);
             factory.setPushToOrigin(pushToOrigin);
@@ -947,10 +950,10 @@ public class Workstream {
      */
     public ShellCommandJob.Factory newShellJobFactory(String command, String targetBranch, String primaryRepo) {
         ShellCommandJob.Factory factory = new ShellCommandJob.Factory(command);
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) factory.setTargetBranch(branch);
         if (workingDirectory != null) factory.setWorkingDirectory(workingDirectory);
-        String repo = repositories.primaryCheckout(primaryRepo);
+        String repo = repositories.repositoryNamed(primaryRepo);
         if (repo != null) factory.setRepoUrl(repo);
         return factory;
     }

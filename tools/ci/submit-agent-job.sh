@@ -224,10 +224,10 @@
 #                       like any other created job. A skip because work is in
 #                       flight on the branch (`inFlight`, on the owning or any
 #                       other workstream that commits to it) sent nobody and is
-#                       recorded as a failing `remediation-submitted` status. So
-#                       is a companion's skip whose owner's pull request could not
-#                       be looked up (`primaryPullRequestUnknown`): nothing is
-#                       known to cover it, and it must be submitted again.
+#                       recorded as a failing `remediation-submitted` status.
+#                       When the owner's pull request could not be looked up,
+#                       the controller decided nothing and answers 503, which
+#                       fails the step like any other controller error.
 #                       The rest of the outcome is recorded on the same commit
 #                       as the `remediation-submitted` status: `success` when
 #                       the controller created a job, `failure` with the reason
@@ -713,10 +713,9 @@ if [ "$SKIPPED" = "true" ]; then
         echo "Agent job for \`$BRANCH\` was not submitted — the controller skipped it: $REASON" >> "$GITHUB_STEP_SUMMARY"
     fi
     DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
-    # Work in flight on the branch, or an owner whose pull request could not be
-    # looked up: nobody was sent and nothing is known to cover this commit, so
-    # it is not recorded as a companion.
-    if [ "$(echo "$BODY" | jq -r '.inFlight == true or .primaryPullRequestUnknown == true')" = "true" ]; then
+    # Work in flight on the branch: nobody was sent and nothing is known to
+    # cover this commit, so it is not recorded as a companion.
+    if [ "$(echo "$BODY" | jq -r '.inFlight == true')" = "true" ]; then
         DEPENDENT=""
     fi
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer

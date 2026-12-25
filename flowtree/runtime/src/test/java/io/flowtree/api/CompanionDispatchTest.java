@@ -350,7 +350,7 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         Response byBody = dispatch(registry, open).decide(named, true,
                 handler.resolveExisting(named, BRANCH, COMPANION_REPO, null), BRANCH, COMPANION_REPO);
         Response byPath = dispatch(registry, open).decide(unnamed, true,
-                handler.resolveExisting(unnamed, null, COMPANION_REPO, "ws-owner"), null, COMPANION_REPO);
+                handler.resolveExisting(unnamed, null, COMPANION_REPO, "ws-owner"), owner.branchFor(null), COMPANION_REPO);
 
         for (Response answer : Arrays.asList(byBody, byPath)) {
             assertNotNull("the owner's review loop covers it", answer);
@@ -397,13 +397,14 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
 
     /**
      * Lookup-failure path: when the owner's primary pull request cannot be
-     * looked up, a settled companion review is skipped, and the response says
-     * the pull request was unknown rather than reporting it open.
+     * looked up, nothing is decided about a settled companion review, so the
+     * submission fails with a {@code 503} rather than being skipped as if the
+     * pull request were open.
      *
      * @throws IOException if the response cannot be read
      */
     @Test(timeout = 15000)
-    public void unknownPrimaryPullRequestIsReportedAsUnknown() throws IOException {
+    public void unknownPrimaryPullRequestFailsTheSubmission() throws IOException {
         NotifierRegistry registry = new NotifierRegistry(notifier, null);
         String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
                 + "\",\"remediationPass\":true,\"settleWithoutReview\":true}";
@@ -414,13 +415,15 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         Response open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
                 .decide(body, true, resolution, BRANCH, COMPANION_REPO);
 
+        Assert.assertEquals(Response.Status.SERVICE_UNAVAILABLE, unknown.getStatus());
         JsonNode unknownJson = MAPPER.readTree(unknown.getData());
-        assertTrue(unknownJson.toString(), unknownJson.get("skipped").asBoolean());
-        assertTrue(unknownJson.get("primaryPullRequestUnknown").asBoolean());
-        Assert.assertEquals("ws-owner", unknownJson.get("workstreamId").asText());
+        assertFalse(unknownJson.toString(), unknownJson.get("ok").asBoolean());
+        assertFalse("an unknown pull request is not a skip", unknownJson.has("skipped"));
+        assertTrue(unknownJson.get("error").asText().contains("could not be determined"));
+        Assert.assertEquals(Response.Status.OK, open.getStatus());
         JsonNode openJson = MAPPER.readTree(open.getData());
         assertTrue(openJson.get("skipped").asBoolean());
-        assertFalse("an open pull request is not an unknown one", openJson.has("primaryPullRequestUnknown"));
+        Assert.assertEquals("ws-owner", openJson.get("workstreamId").asText());
     }
 
     /**
@@ -441,7 +444,7 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     /**
      * Review path: a review that declares its gates passed is dispatched on the
      * owner when the owner's primary pull request is known not to be open, and
-     * skipped as covered, naming the owner, while it may be open.
+     * skipped as covered, naming the owner, while it is open.
      *
      * @throws IOException if the response cannot be read
      */
@@ -455,12 +458,12 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
 
         Response closed = dispatch(registry, Collections.emptyList())
                 .decide(body, true, resolution, BRANCH, COMPANION_REPO);
-        Response unknown = dispatch(registry, null)
+        Response open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
                 .decide(body, true, resolution, BRANCH, COMPANION_REPO);
 
         assertNull("no open primary PR: the review is dispatched", closed);
-        assertNotNull("a possibly-open primary PR covers the review", unknown);
-        JsonNode json = MAPPER.readTree(unknown.getData());
+        assertNotNull("an open primary PR covers the review", open);
+        JsonNode json = MAPPER.readTree(open.getData());
         assertTrue(json.toString(), json.get("skipped").asBoolean());
         assertTrue("the answer names the owner", json.get("matchedAsDependentRepo").asBoolean());
     }

@@ -71,13 +71,14 @@ public record RemediationTarget(String workstreamId, String repoUrl) {
     }
 
     /**
-     * Returns the repository the pull request is in.
+     * Returns the repository the pull request is in, as the workstream names it
+     * ({@link Workstream#repositoryNamed}).
      *
      * @param workstream the workstream named by {@link #workstreamId()}
      * @return the repository URL, or {@code null} when the workstream has none
      */
     public String repository(Workstream workstream) {
-        return repoUrl == null ? workstream.getRepoUrl() : repoUrl;
+        return workstream.repositoryNamed(repoUrl);
     }
 
     /** Returns the target as log messages name it: the workstream, and the repository when it is a companion's. */

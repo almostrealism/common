@@ -494,9 +494,9 @@ running, the submission is skipped with `inFlight: true` and the job ids, and
 `submit-agent-job.sh` marks the commit as not sent. A submission resolved to a
 workstream that shares the branch with another live workstream is refused
 with a 400 naming both. When GitHub could not say whether the owner's pull
-request is open, a companion's review is skipped with
-`primaryPullRequestUnknown: true`; nothing is known to cover the commit, so it is
-marked as not sent rather than as a companion. One job per failing head commit holds as for any
+request is open, nothing is decided: the controller answers a companion's review
+with a 503, which fails the submit step like any other controller error, and the
+review has to be submitted again. One job per failing head commit holds as for any
 remediation pass: the controller keeps a remediation record for each pull
 request (`RemediationTarget`), so a companion's passes run on the owning
 workstream but are counted and compared by its own trigger commits, and never

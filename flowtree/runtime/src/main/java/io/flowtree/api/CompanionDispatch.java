@@ -16,6 +16,7 @@
 
 package io.flowtree.api;
 
+import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
@@ -23,6 +24,7 @@ import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.JsonString;
 
 import java.util.List;
 
@@ -51,9 +53,10 @@ import java.util.List;
  *       ({@link SettledCiHandler#declaresGatesPassed}), while the owner's primary repository may have an open pull request on
  *       the branch, is skipped: that pull request's review loop covers both,
  *       and the response says so ({@code matchedAsDependentRepo}). When the
- *       owner's pull request cannot be looked up the submission is skipped
- *       too, so an outage never starts a second agent, and the response says
- *       that it was not known ({@code primaryPullRequestUnknown}).</li>
+ *       owner's pull request cannot be looked up, nothing was decided: the
+ *       submission fails with a {@code 503}, so an outage never starts a second
+ *       agent and the submitter, or {@link BranchQueue} holding a queued entry,
+ *       submits it again as it does after any other failure.</li>
  *   <li><b>Companion work.</b> Any other companion submission — a check that
  *       failed on the companion pull request, a test failure, a merge
  *       conflict, a plan implementation, or a review the owner's loop does not
@@ -78,13 +81,6 @@ import java.util.List;
  * <p>Ordinary submissions for a branch nothing else commits to are unaffected.</p>
  */
 final class CompanionDispatch implements ConsoleFeatures {
-
-    /**
-     * The skip member set when the owner's pull request could not be looked up.
-     * Nothing was decided about the work then, so the submission has to be made
-     * again; {@link BranchQueue} holds a queued one instead of closing it.
-     */
-    static final String PRIMARY_UNKNOWN = "primaryPullRequestUnknown";
 
     /** The workspace notifier registry: which workstreams commit to a branch. */
     private final NotifierRegistry notifiers;
@@ -113,17 +109,14 @@ final class CompanionDispatch implements ConsoleFeatures {
      * @param body         the raw submission body JSON
      * @param commits      whether the job commits to its branch
      * @param resolution   the successful resolution of the submission's workstream
-     * @param targetBranch the branch the submission names, or {@code null} for the
-     *                     workstream's default branch
+     * @param branch       the branch the submission is for ({@link Workstream#branchFor})
      * @param repoUrl      the repository the submission names, or {@code null}
      * @return the response ending the submission, or {@code null} to dispatch it on
      *         the resolved workstream
      */
     Response decide(String body, boolean commits, WorkstreamRegistrationHandler.Registration resolution,
-                    String targetBranch, String repoUrl) {
+                    String branch, String repoUrl) {
         Workstream workstream = resolution.workstream();
-        String branch = targetBranch != null && !targetBranch.isEmpty()
-                ? targetBranch : workstream.getDefaultBranch();
         String id = workstream.getWorkstreamId();
         List<String> peers = !commits || resolution.isNamed() ? List.of()
                 : notifiers.findPeersOnBranch(workstream, branch, repoUrl).stream()
@@ -144,10 +137,12 @@ final class CompanionDispatch implements ConsoleFeatures {
                     + " is covered as a dependent repo of workstream " + id));
         }
         if (primaryPr == BranchPullRequestState.UNKNOWN) {
-            return skip(resolution.skipped("Whether workstream " + id + " has an open pull request on branch "
-                    + branch + " of its primary repository could not be determined, so no second agent is"
-                    + " dispatched for " + repoUrl + "; submit again once GitHub can be reached")
-                    .with(PRIMARY_UNKNOWN, true));
+            String message = "Whether workstream " + id + " has an open pull request on branch " + branch
+                    + " of its primary repository could not be determined, so no job was dispatched for "
+                    + repoUrl + "; submit again once GitHub can be reached";
+            warn(message);
+            return NanoHTTPD.newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json",
+                    "{\"ok\":false,\"error\":" + new JsonString(message) + "}");
         }
 
         log("Dispatching the companion submission for branch " + branch + " of " + repoUrl

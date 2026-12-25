@@ -21,7 +21,7 @@ _SCRIPT = os.path.join(_REPO_ROOT, "tools", "ci", "submit-agent-job.sh")
 _FAKE_CURL = """#!/usr/bin/env bash
 if [ -n "${CURL_LOG:-}" ]; then printf '%s\\n' "$@" >> "$CURL_LOG"; fi
 printf '%s' "$FAKE_BODY"
-printf '\\n200'
+printf '\\n%s' "${FAKE_STATUS:-200}"
 """
 
 
@@ -391,21 +391,20 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertIn("state=failure", calls)
         self.assertIn("j-running", calls)
 
-    def test_a_companion_skip_with_an_unknown_owner_marks_no_agent_sent(self):
-        """The controller could not look up the owner's pull request, so nothing
-        is known to cover this head: it is not marked a companion, which would
+    def test_a_companion_with_an_unknown_owner_fails_the_step(self):
+        """The controller could not look up the owner's pull request, so it
+        decided nothing and answered 503: the step fails like any other
+        controller error, and the head is not marked a companion, which would
         leave it waiting on a review nobody may be running."""
-        result = self.submit_marking_the_cap(
-            '{"ok":true,"skipped":true,"matchedAsDependentRepo":true,'
-            '"workstreamId":"ws-owner","reason":"Whether workstream ws-owner has an open '
-            'pull request could not be determined","primaryPullRequestUnknown":true}')
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("submitted=false", self.outputs())
-        calls = self._status_calls()
-        self.assertNotIn("context=dependent-repo", calls)
-        self.assertIn("context=remediation-submitted", calls)
-        self.assertIn("state=failure", calls)
-        self.assertIn("could not be determined", calls)
+        self._stub_gh()
+        result = self.submit(
+            '{"ok":false,"error":"Whether workstream ws-owner has an open '
+            'pull request could not be determined"}',
+            FAKE_STATUS="503", CAP_STATUS_SHA="abc123", GH_TOKEN="t", GITHUB_REPOSITORY="o/r")
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        self.assertIn("HTTP 503", result.stdout)
+        self.assertNotIn("submitted=true", self.outputs())
+        self.assertFalse(os.path.exists(self.gh_log) and "context=dependent-repo" in self._status_calls())
 
     def test_a_companion_dispatch_is_a_created_job_naming_the_owner(self):
         """A companion submission the controller dispatched on the owning

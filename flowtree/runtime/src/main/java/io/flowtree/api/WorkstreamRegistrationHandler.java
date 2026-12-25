@@ -580,7 +580,7 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      * @return the resolution
      */
     private Registration named(Workstream workstream, String branch, String repoUrl) {
-        String carried = branch != null && !branch.isEmpty() ? branch : workstream.getDefaultBranch();
+        String carried = workstream.branchFor(branch);
         boolean dependent = !workstream.matchesRepo(repoUrl)
                 && notifiers.findAllCommittingToBranch(carried, repoUrl).contains(workstream);
         return (dependent ? Registration.dependentRepoMatch(workstream)

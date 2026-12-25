@@ -516,8 +516,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
 
     /**
      * Replays an entry's submission through the ordinary submit path. A skip
-     * that decided the work closes the entry; one that could not decide it
-     * ({@link CompanionDispatch#PRIMARY_UNKNOWN}) holds it, so the work is not lost.
+     * closes the entry; a failure holds it, so the work is not lost.
      *
      * @return {@code true} when the submission was skipped by a submit guard, so
      *         the entry is done and the next may go
@@ -546,8 +545,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             return false;
         }
         String reason = JsonFieldExtractor.extractString(response, "reason");
-        if (JsonFieldExtractor.extractBoolean(response, "skipped")
-                && !JsonFieldExtractor.extractBoolean(response, CompanionDispatch.PRIMARY_UNKNOWN)) {
+        if (JsonFieldExtractor.extractBoolean(response, "skipped")) {
             queue.save(entry.withState(State.DONE, "Skipped when its turn came: " + reason,
                     QueuedJob.CONTROLLER, Instant.now()));
             notifiers.postWorkstreamNotice(entry.workstreamId(), "Queued job " + entry.queueId() + " on " + entry.branch()

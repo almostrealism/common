@@ -1042,7 +1042,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         // check — a submission refused here needs no identity.
         Response companionAnswer = new CompanionDispatch(notifiers,
                 workstreamRegistrationHandler(), badRequest)
-                .decide(body, !shellJob, resolution, targetBranch, bodyRepoUrl);
+                .decide(body, !shellJob, resolution, workstream.branchFor(targetBranch), bodyRepoUrl);
         if (companionAnswer != null) return companionAnswer;
 
         // Validate git identity before submitting - commits will fail without it.
@@ -1083,8 +1083,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (testLimitsRejection != null) return testLimitsRejection;
         // Start now, or wait behind the branch's in-flight work; see BranchQueue.
         Response queued = branchQueue.admit(body, !shellJob, resolution,
-                bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
-                targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
+                workstream.repositoryNamed(bodyRepoUrl), workstream.branchFor(targetBranch));
         if (queued != null) return queued;
         if (server == null) {
             return badRequest.respond("No FlowTree server configured");
