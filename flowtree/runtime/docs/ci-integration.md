@@ -291,8 +291,9 @@ answer, and each companion's head commit. A companion-only push, or a new
 comment on any of those threads, is new activity, so the pass dispatches instead
 of settling against content no pass has seen. Whether a thread is answered is
 read from the reply marker every agent reply ends with
-(`ReviewThread.AGENT_REPLY_MARKER`), never from a login, since agents post
-through the owner's account. A settled repeat while any thread is still waiting
+(`ReviewThread.AGENT_REPLY_MARKER`) on a latest comment whose author has write
+access (`ReviewThread.TRUSTED_ASSOCIATIONS`), never from a login, since agents
+post through the owner's account. A settled repeat while any thread is still waiting
 is not a clean review — the pass that changed nothing left it unanswered — so
 `RemediationStateStore` decides `UNANSWERED_THREADS` and the guard skips it
 without settling, naming the threads, which the pull request reports as
@@ -306,6 +307,46 @@ that settled the loop while the settled CI could not be started
 (`JobCompletionEvent.isSettledCiRefused()`, set by `StatusEventHandler` from the
 `SettledCiHandler` outcome). Every pass therefore ends in a commit, in the test
 runs starting, or in `ci: needs attention`.
+
+**Owner-action verdicts are held across heads.** An agent that stops on a gate
+only the repository owner can clear reports it with `job_report_blocked`'s
+structured fields (`owner_action`, `gate`, `paths`), which travel on the
+`BlockReport` and the terminal event (`isBlockedOwnerAction`,
+`getBlockedGate`, `getBlockedPaths`) beside the free text. At the terminal
+choke point `RemediationBudgetGuard.recordVerdict` records an
+`OwnerActionHold` for the pull request's workstream, pass kind and gate
+(`pr_owner_action_hold` in `RemediationStateStore`) and pings the workstream
+channel the first time that verdict is given; the outcome comment says what the
+owner has to do. Only a verdict that repeats a standing hold skips the outcome
+comment: when the hold cannot be written (`RemediationStateStore.recordHold`
+returns `HoldRecord.FAILED`), nothing is held and no ping is sent, but the
+verdict is still reported on the pull request. While the hold stands, `RemediationBudgetGuard.admit` skips a
+new head's pass of the same kind (the submit response carries `ownerAction`
+and `gate`, and `submit-agent-job.sh` marks the head with the `owner-action`
+status) unless:
+
+- the files changed between the verdict's head and the new head touch a path
+  the verdict named (the hold is released), or the comparison cannot be made
+  (the pass dispatches and the hold stays);
+- the submission names its failing gates (`failingGates`, set by the
+  quality-gates route) and the held gate is not among them (released) or some
+  other gate is (dispatched);
+- the owner acted: a person asked for the pass by Slack command
+  (`/flowtree review`, which only the controller's in-process submission path
+  can say; a `submittedBy` in an HTTP request body does not count) or
+  the submission carries an operator grant (protected files unlocked or
+  permission prompts bypassed), which releases every hold.
+
+A pass of another kind is never held. No job can release or bypass the gate
+itself: the hold only stops agents being sent to rediscover the verdict.
+
+**Already done.** When an agent blocks with `already_done` and committed
+nothing, the harness pushes its own clean merge of the base branch if `HEAD` is
+still exactly that merge (`GitRepositorySetup.wasBaseSynced`,
+`GitManagedJob.publishesBaseSync`), so CI runs on a head that carries the fix.
+When there was no such merge, the controller re-runs the failed jobs of the
+head's newest failed workflow run (`GitHubProxyHandler.rerunFailedJobs`) and
+comments that it did, instead of marking the pull request as needing attention.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it
@@ -463,6 +504,9 @@ Content-Type: application/json
 | `protectTestFiles` | `boolean` | No | Whether to enable test file protection (default: workstream's configured default) |
 | `workstreamId` | `string` | No | Explicit workstream ID override. When present, takes priority over URL path and branch resolution |
 | `repoUrl` | `string` | No | Repository the branch belongs to. Disambiguates branch resolution, and identifies a workstream created by `createWorkstreamIfMissing`. Required with that flag |
+| `queueOnBranch` | `boolean` | No | Run after the work in flight on the repository branch. When a job is running or pending there (in any workstream that commits to it) or entries are already queued, the controller records the job in that branch's queue and answers `{"ok": true, "queued": true, "queueId": ..., "position": ...}`; it starts the job itself, one at a time in submission order, when the branch is free. The queue survives a controller restart. Cannot be combined with `concurrentOnBranch` |
+| `onAheadFailure` | `string` | No | With `queueOnBranch`: `hold` (default) holds the queued job and tells the workstream when the job ahead ends without succeeding; `run` starts it anyway. A lost job ahead holds it either way |
+| `concurrentOnBranch` | `boolean` | No | Run beside the branch's in-flight work; the job is never queued. Without it or `queueOnBranch`, a submission to a branch that has a queue is ordered behind that queue and answered `queued: true` with `skipped: true` |
 | `createWorkstreamIfMissing` | `boolean` | No | Register a workstream for `targetBranch` + `repoUrl` when none matches, instead of rejecting the submission (default: `false`) |
 | `maxTurns` | `integer` | No | Maximum turns for the Claude Code session. Clamped to the workstream's `maxTurns`; the response reports the value the job got as `maxTurns`, and `clampedLimits` names any field that was clamped. A fractional or non-numeric value is refused with a 400 |
 | `maxBudgetUsd` | `number` | No | Maximum budget in USD for the session. Clamped to the workstream's `maxBudgetUsd` like `maxTurns`. A non-finite (`"Infinity"`, `"NaN"`) or non-numeric value is refused with a 400 |
@@ -555,8 +599,11 @@ defaults to `git@github.com:$GITHUB_REPOSITORY.git`, matching
 For CI, no per-project configuration is needed: `submit-agent-job.sh` sends the
 flag by default and derives `repoUrl` from `GITHUB_REPOSITORY`. Set
 `CREATE_WORKSTREAM=false` to restore the previous behaviour of rejecting
-submissions for unregistered branches. Callers going through ar-manager pass
-`create_workstream_if_missing=True` to `workstream_submit_task`.
+submissions for unregistered branches. A submission forwarded by ar-manager
+carries `registrationCaller` and is refused (`409`, `refusal:
+"registration-required"`) when it would create a workstream: callers behind the
+token boundary register through the gated registration described under
+[Registration gate](#registration-gate).
 
 ### Messages Endpoint
 
@@ -669,6 +716,68 @@ The workstream is registered in memory and persisted to the YAML config file via
 The other fields of the request are not applied to an existing workstream; a caller that needs them set sends them to the update endpoint, as `tools/ci/register-workstream.sh` does.
 
 This holds for requests that arrive together as well as one after another. Several callers register the same branch at the same moment by design: opening a pull request that changes code starts both the `Build and Test` pipeline's `register-workstream` job (gated on `code_changed`, so it is skipped for a docs-only PR, where only the `Register Workstream` workflow fires) and the `Register Workstream` workflow, and a job submitted with `createWorkstreamIfMissing` creates the workstream it needs through the same code. The controller looks for an existing workstream and creates a new one as a single step (`NotifierRegistry.registerExclusively`), so exactly one of those requests creates the workstream and the rest are answered with it. No caller has to coordinate with the others, and none should try to: two workstreams on one branch make a later lookup by branch alone fail as ambiguous.
+
+### Registration gate
+
+Every workstream the controller creates is appended to its registration record
+(`RegistrationLedger`, the `workstream-registrations.jsonl` file in the data
+directory). The record is append-only: no route edits or deletes an entry.
+
+A request that carries `registrationCaller` is gated (`RegistrationGate`).
+ar-manager writes that field on every registration it forwards, from the
+verified identity of the token that made the call. Requests that do not come
+through ar-manager carry no such field and are not gated. Those are:
+
+- CI registering a pull request's branch (`tools/ci/register-workstream.sh`)
+- the scheduled QA and planning rounds
+- the remediation dispatcher
+- `createWorkstreamIfMissing` submissions from `tools/ci/submit-agent-job.sh`
+
+They are recorded with the caller `unattributed`.
+
+A gated request also carries `justification`, and, on its second call,
+`confirmationToken` and `checkedStatement`. Every gated call is recorded and
+posted to the owner's notification channel (the workspace notifier's default
+channel). The gate then answers, in order:
+
+| Refusal | When |
+|---------|------|
+| `justification-too-short` | The justification has fewer than 40 characters |
+| `workstream-cap` | The workspace already has 20 non-archived workstreams. The refusal lists the oldest and idlest, and nothing the caller sends lifts it |
+| `duplicate-work` | Any of the following holds, and no owner override exists for exactly this repository and branch:<br>- the justification, plan instructions or planning document names a non-archived feature workstream (its id, an 8-character prefix of the id, or its branch) or a tracker task linked to one<br>- the planning document belongs to another non-archived workstream on the repository<br>- a feature workstream on the repository shares two words of the branch's project tag and ran a job in the last 14 days |
+| `confirmation-required` | A first call with none of the above. The answer carries `confirmationToken` (valid for one hour, once — two concurrent calls with one token cannot both succeed — for the same caller, branch, repository and justification; the caller is compared by its token label, ignoring the client-sent session id) and `mustAccountFor` |
+| `invalid-confirmation`, `statement-incomplete` | The token does not match, or the statement does not name every workstream in `mustAccountFor` |
+
+Every refusal is a `409` that carries the following, and a confirmed
+registration carries the same fields in its `200`:
+
+- the justification, quoted back
+- `overlappingWorkstreams`, with branch, linked tasks, planning document and the
+  reasons for the overlap
+- `history`, the count of registrations and of those the owner judged to be
+  violations
+- `ownerNotified` and `ownerAnnouncement`
+
+A request with `dispatchOnly: true` passes the same gate and creates nothing.
+`project_create_branch` sends one before it dispatches the workflow that
+registers the branch.
+
+The owner's controls are served under `/api/workstream-registrations`
+(`RegistrationEndpoints`):
+
+| Route | Purpose |
+|-------|---------|
+| `GET /api/workstream-registrations` | Lists the whole record |
+| `GET /api/workstream-registrations/audit` | Reports open workstreams that look like a split of existing work, with their justifications |
+| `POST /api/workstream-registrations/audit` | Posts that audit to the owner. It is also posted weekly when it finds anything |
+| `POST /api/workstream-registrations/override` | Records a one-time owner approval. Body: `{"repoUrl","branch","reason"}` |
+| `POST /api/workstream-registrations/verdict` | Records the owner's judgement of a past registration (`violation` or `legitimate`). Body: `{"workstreamId","verdict","note"}` |
+
+The three `POST` routes require an `X-Owner-Secret` header equal to the
+controller's `AR_REGISTRATION_OWNER_SECRET` environment variable. When the
+variable is unset they refuse every request. No agent environment holds the
+secret and no ar-manager tool calls these routes. Each use is appended to the
+record.
 
 ### Update Endpoint
 

@@ -44,6 +44,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -818,6 +822,34 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
+     * Returns the files changed on a repository between two commits, from
+     * GitHub's comparison of {@code from...to}. GitHub lists at most
+     * {@value #MAX_COMPARED_FILES} files; a comparison that reaches that many
+     * may be incomplete, so it is reported as unknown rather than as a list a
+     * caller could mistake for every change.
+     *
+     * @param repoUrl the repository URL
+     * @param from    the earlier commit
+     * @param to      the later commit
+     * @return the repository-relative changed files (renames under both
+     *         names), or {@code null} when the comparison cannot be read in full
+     */
+    public List<String> changedFiles(String repoUrl, String from, String to) {
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
+        String token = ownerRepo == null ? null : resolveGithubToken(extractOrgFromRepoUrl(repoUrl));
+        if (token == null || from == null || to == null) return null;
+        JsonNode files = apiGet(compareApiUrl(ownerRepo, from, to), token);
+        files = files == null ? null : files.path("files");
+        if (files == null || !files.isArray() || files.size() >= MAX_COMPARED_FILES) return null;
+        List<String> changed = new ArrayList<>();
+        for (JsonNode file : files) {
+            changed.add(file.path("filename").asText(""));
+            if (file.hasNonNull("previous_filename")) changed.add(file.path("previous_filename").asText());
+        }
+        return changed;
+    }
+
+    /**
      * Builds the comparison URL of {@code base...head}.
      *
      * @param ownerRepo the {@code owner/repo} path component
@@ -852,6 +884,23 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the head commit of the open pull request on a branch of a
+     * repository ({@link #findOpenPullRequest}).
+     *
+     * @param repoUrl the repository URL
+     * @param branch  the branch (the pull request head)
+     * @return the commit, or {@code null} when there is no open pull request,
+     *         the repository URL is not a GitHub one, or it cannot be looked up
+     */
+    public String openPullRequestHead(String repoUrl, String branch) {
+        if (repoUrl == null || branch == null || branch.isEmpty()) return null;
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
+        if (ownerRepo == null) return null;
+        PullRequest pr = findOpenPullRequest(ownerRepo, branch);
+        return pr == null ? null : pr.headSha();
     }
 
     /**
@@ -896,6 +945,33 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         log("GitHub status " + status.context() + " on " + sha + " returned HTTP "
                 + response.status() + ": " + response.excerpt());
         return false;
+    }
+
+    /**
+     * Re-runs the failed jobs of the newest failed workflow run on commit
+     * {@code sha}: the CI re-run that moves a pull request on when its failure
+     * was already fixed by what the head carries.
+     *
+     * @param ownerRepo the {@code owner/repo} path component
+     * @param sha       the head commit
+     * @param token     the GitHub API bearer token
+     * @return the id of the run whose failed jobs were re-run, or {@code null}
+     *         when the head has no failed run or GitHub refused the re-run
+     */
+    public String rerunFailedJobs(String ownerRepo, String sha, String token) {
+        JsonNode root = apiGet(apiRoot + "/repos/" + ownerRepo + "/actions/runs?head_sha="
+                + encodeQuery(sha) + "&status=failure&per_page=1", token);
+        JsonNode runs = root == null ? null : root.path("workflow_runs");
+        if (runs == null || !runs.isArray() || runs.isEmpty()) return null;
+        String runId = runs.get(0).path("id").asText("");
+        if (runId.isEmpty()) return null;
+        ApiResponse response = apiPost(apiRoot + "/repos/" + ownerRepo + "/actions/runs/" + runId
+                + "/rerun-failed-jobs", "{}", token);
+        if (response == null) return null;
+        if (response.status() == 201) return runId;
+        log("GitHub re-run of the failed jobs of run " + runId + " returned HTTP "
+                + response.status() + ": " + response.excerpt());
+        return null;
     }
 
     /**
@@ -1190,6 +1266,26 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     private static final HttpClient PATCH_CLIENT = HttpClient.newHttpClient();
 
     /**
+     * How long, in milliseconds, one {@code GET} against the GitHub API may take
+     * in all: connecting, waiting, and reading the whole body. The deadline is
+     * absolute rather than a per-read inactivity timeout, so a slow or trickling
+     * reply cannot hold the caller past it.
+     */
+    static final int GET_DEADLINE_MILLIS = 15000;
+
+    /**
+     * Client for {@code GET} requests. Unlike {@link #PATCH_CLIENT} it follows
+     * redirects, as a renamed repository answers with one, and its exchanges
+     * can be abandoned: interrupting the waiting thread cancels the exchange
+     * rather than leaving it blocked in socket I/O.
+     */
+    private static final HttpClient GET_CLIENT = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(Duration.ofMillis(GET_DEADLINE_MILLIS))
+            .build();
+
+    /**
      * Sends a JSON {@code PATCH} to the GitHub REST API. {@link HttpURLConnection}
      * rejects {@code PATCH} as an unsupported method, so this one write verb goes
      * through {@link HttpClient} rather than the shared {@link #apiPost} path.
@@ -1281,23 +1377,30 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @return the response, or {@code null} on a transport failure
      */
     private ApiResponse apiGetResponse(String description, String url, String token) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofMillis(GET_DEADLINE_MILLIS))
+                .header("Authorization", "Bearer " + token.trim())
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .GET()
+                .build();
+        CompletableFuture<HttpResponse<String>> exchange =
+                GET_CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("Authorization", "Bearer " + token.trim());
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(15000);
-
-            int status = conn.getResponseCode();
-            InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String responseBody = is != null
-                    ? new String(is.readAllBytes(), StandardCharsets.UTF_8) : "";
-            if (is != null) is.close();
-            return new ApiResponse(status, responseBody);
-        } catch (IOException e) {
-            log("GitHub " + description + " failed: " + e.getMessage());
+            HttpResponse<String> response = exchange.get(GET_DEADLINE_MILLIS, TimeUnit.MILLISECONDS);
+            return new ApiResponse(response.statusCode(), response.body() == null ? "" : response.body());
+        } catch (TimeoutException e) {
+            exchange.cancel(true);
+            log("GitHub " + description + " failed: no answer within " + GET_DEADLINE_MILLIS + " ms");
+            return null;
+        } catch (InterruptedException e) {
+            exchange.cancel(true);
+            Thread.currentThread().interrupt();
+            log("GitHub " + description + " interrupted");
+            return null;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error error) throw error;
+            log("GitHub " + description + " failed: " + e.getCause());
             return null;
         }
     }
@@ -1371,6 +1474,9 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     /** Hard cap on commit listing pages, a safety net against an endless paginator. */
     private static final int MAX_HISTORY_PAGES = 20;
 
+    /** The most files GitHub lists in one comparison; a comparison listing this many may be truncated. */
+    static final int MAX_COMPARED_FILES = 300;
+
     /**
      * Resolves the GitHub API token for the given organisation.
      *
@@ -1394,23 +1500,6 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
-     * Extracts the GitHub {@code owner/repo} path from a repository URL.
-     *
-     * <p>Supports both HTTPS ({@code https://github.com/owner/repo.git})
-     * and SSH ({@code git@github.com:owner/repo.git}) formats; the parsing
-     * is {@link RepositoryUrl#getGitHubSlug()}, so a repository
-     * hosted anywhere but {@code github.com} yields {@code null} rather than
-     * a slug that would address an unrelated GitHub repository.</p>
-     *
-     * @param repoUrl the repository URL
-     * @return the {@code owner/repo} string, or {@code null} if it is not a
-     *         GitHub repository URL
-     */
-    public static String extractOwnerRepo(String repoUrl) {
-        return new RepositoryUrl(repoUrl).getGitHubSlug();
-    }
-
-    /**
      * Extracts the GitHub organisation name (the owner portion) from a
      * repository URL.
      *
@@ -1418,7 +1507,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @return the organisation name, or {@code null} if not parseable
      */
     public static String extractOrgFromRepoUrl(String repoUrl) {
-        String ownerRepo = extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null) return null;
         int slash = ownerRepo.indexOf('/');
         return slash > 0 ? ownerRepo.substring(0, slash) : null;

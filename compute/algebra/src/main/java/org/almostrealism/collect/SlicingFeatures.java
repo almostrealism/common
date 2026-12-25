@@ -340,10 +340,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 			}
 		}
 
-		if (batch == null) return item;
-
-		int depth = batch.getDimensions() - item.getDimensions();
-		return batch.traverse(depth).replace(item).withOrder(null);
+		return batch == null ? item : batch.batchOf(item);
 	}
 
 	/**
@@ -357,10 +354,9 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 */
 	default Producer<PackedCollection> repeatItems(TraversalPolicy shape, Producer<PackedCollection> item) {
 		TraversalPolicy itemShape = shape(item);
-		int depth = shape.getDimensions() - itemShape.getDimensions();
-		if (depth <= 0) return item;
+		if (shape.getDimensions() <= itemShape.getDimensions()) return item;
 
-		TraversalPolicy batch = shape.traverse(depth).replace(itemShape).withOrder(null);
+		TraversalPolicy batch = shape.batchOf(itemShape);
 		return repeat(0, Math.toIntExact(batch.getCountLong()), item).reshape(batch);
 	}
 

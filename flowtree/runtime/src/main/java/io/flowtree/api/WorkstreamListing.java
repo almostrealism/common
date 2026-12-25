@@ -48,6 +48,17 @@ final class WorkstreamListing {
      */
     private static final PullRequestStateCache PULL_REQUESTS = new PullRequestStateCache();
 
+    /**
+     * How long, in milliseconds, an enriched listing waits for GitHub when the
+     * caller names no {@code enrichmentDeadlineMs}. Below the timeout of the
+     * clients that do not name one, so the listing is answered, partially if
+     * need be, instead of being abandoned by its caller.
+     */
+    static final long DEFAULT_ENRICHMENT_DEADLINE_MS = 8_000L;
+
+    /** The longest {@code enrichmentDeadlineMs} a caller may ask for, in milliseconds. */
+    static final long MAX_ENRICHMENT_DEADLINE_MS = 120_000L;
+
     /** Not instantiable: this type is a namespace for the renderer below. */
     private WorkstreamListing() { }
 
@@ -103,6 +114,16 @@ final class WorkstreamListing {
      * a bounded number of per-branch calls on a repository whose pull requests
      * that call does not cover in full; {@link PullRequestStateCache} describes the bound and how long
      * each result is reused.</p>
+     *
+     * <p>Those GitHub calls are also bounded by time. {@code enrichmentDeadlineMs}
+     * says how long the caller is prepared to wait for them, default
+     * {@link #DEFAULT_ENRICHMENT_DEADLINE_MS} and at most
+     * {@link #MAX_ENRICHMENT_DEADLINE_MS}; a caller sets it below its own read
+     * timeout. At the deadline the listing is answered with the pull requests
+     * known so far: a row not yet resolved has no {@code prCount} and the
+     * lifecycle {@code unknown}, never {@code prCount: 0} or {@code idle}, and
+     * the lookups go on in the background, so repeating the listing fills it
+     * in.</p>
      *
      * @param session     the request, whose query parameters carry the filters
      * @param workstreams every registered workstream, keyed by id
@@ -175,7 +196,11 @@ final class WorkstreamListing {
         }
 
         if ((includePullRequestState || includeLifecycle) && githubHandler != null) {
-            PULL_REQUESTS.warm(githubHandler, survivors);
+            long deadline = RequestParameters.number(session, "enrichmentDeadlineMs",
+                    DEFAULT_ENRICHMENT_DEADLINE_MS);
+            if (deadline <= 0) deadline = DEFAULT_ENRICHMENT_DEADLINE_MS;
+            PULL_REQUESTS.warmWithin(githubHandler, survivors,
+                    Math.min(deadline, MAX_ENRICHMENT_DEADLINE_MS));
         }
 
         StringBuilder json = new StringBuilder("[");
@@ -260,7 +285,7 @@ final class WorkstreamListing {
                                                 boolean includeLifecycle,
                                                 int idleDays) {
         StringBuilder extras = new StringBuilder();
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+        String ownerRepo = ws.getGitHubSlug();
         String branch = ws.getDefaultBranch();
         List<JsonNode> branchPrs = PULL_REQUESTS.pullRequests(ownerRepo, branch);
 

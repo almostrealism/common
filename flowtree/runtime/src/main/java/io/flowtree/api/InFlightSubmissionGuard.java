@@ -25,6 +25,7 @@ import io.flowtree.controller.PendingJob;
 import io.flowtree.slack.NotifierRegistry;
 
 import java.util.List;
+import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -45,7 +46,9 @@ import java.util.function.Function;
  * submissions arriving together would both read "nothing in flight" and both
  * be accepted. {@link #submit} therefore runs every in-flight-refusing
  * submission, from workstream resolution through recording its row, under one
- * lock, so the second of two such submissions always sees the first one's row.
+ * lock — the {@link BranchQueue}'s own reentrant lock, so a refusing submission
+ * the queue replays while holding it cannot deadlock against one arriving over
+ * HTTP — so the second of two such submissions always sees the first one's row.
  * Submissions that do not ask for the refusal never take the lock and are not
  * refused by it: the guarantee is between refusing submissions, which is what a
  * caller relying on it sends every time.</p>
@@ -64,7 +67,16 @@ final class InFlightSubmissionGuard {
     static final String IN_FLIGHT_REASON = "A job is already in flight on this workstream";
 
     /** Serialises every in-flight-refusing submission from its check to its recorded row. */
-    private final Object refusingSubmissions = new Object();
+    private final Lock refusingSubmissions;
+
+    /**
+     * Creates the guard over the lock that serialises refusing submissions.
+     *
+     * @param refusingSubmissions a reentrant lock, shared with {@link BranchQueue#submissionLock()}
+     */
+    InFlightSubmissionGuard(Lock refusingSubmissions) {
+        this.refusingSubmissions = refusingSubmissions;
+    }
 
     /**
      * Runs a submission, holding the refusing-submission lock for its whole
@@ -76,8 +88,11 @@ final class InFlightSubmissionGuard {
      */
     Response submit(String body, Function<String, Response> submission) {
         if (!refusesIfInFlight(body)) return submission.apply(body);
-        synchronized (refusingSubmissions) {
+        refusingSubmissions.lock();
+        try {
             return submission.apply(body);
+        } finally {
+            refusingSubmissions.unlock();
         }
     }
 

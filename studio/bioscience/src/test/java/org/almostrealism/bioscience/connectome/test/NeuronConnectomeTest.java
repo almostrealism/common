@@ -41,6 +41,59 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 	/** The number of neurons of the synthetic connectome. */
 	private static final int NEURONS = 40;
 
+	/**
+	 * The averaging matrix of groups of neurons, multiplied on the device with the per-neuron
+	 * vector {@code i * i + 0.5},
+	 * gives the mean of the vector over each group, overlapping groups included, and invalid groups
+	 * are rejected.
+	 */
+	@Test(timeout = 120000)
+	public void groupAveragesAreGroupMeans() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			int[][] groups = { connectome.indicesOfType("T0"::equals), { 3 }, { 0, 1, 2, 3, 39 } };
+			try (PackedCollection averages = connectome.groupAverages(groups).evaluate()) {
+				assertEquals(groups.length, averages.getShape().length(0));
+				assertEquals(NEURONS, averages.getShape().length(1));
+
+				try (PackedCollection means = matmul(cp(averages),
+						integers(0, NEURONS).multiply(integers(0, NEURONS)).add(c(0.5))).evaluate()) {
+					double[] actual = means.toArray();
+					assertEquals(groups.length, actual.length);
+					for (int g = 0; g < groups.length; g++) {
+						double expected = IntStream.of(groups[g]).mapToDouble(i -> i * i + 0.5).average().orElseThrow();
+						assertEquals("group " + g, expected, actual[g], 1e-3 * expected);
+					}
+				}
+			}
+
+			assertRejected(() -> connectome.groupAverages());
+			assertRejected(() -> connectome.groupAverages(new int[0]));
+			assertRejected(() -> connectome.groupAverages(new int[] { 0 }, new int[] { NEURONS }));
+			assertRejected(() -> connectome.groupAverages(new int[] { 2, 2 }));
+		}
+	}
+
+	/**
+	 * Destroying the connectome releases the tensors it loaded and the index collections of its
+	 * ordering, all of which it owns, and destroying it a second time does not fail.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesTensorsAndOrdering() throws IOException {
+		NeuronConnectome connectome = NeuronConnectome.load(synthetic());
+		List<PackedCollection> owned = List.of(connectome.getSigns(),
+				connectome.getOrdering().getRowOffsets(), connectome.getOrdering().getColumns());
+		for (PackedCollection collection : owned) {
+			Assert.assertFalse("A collection was released before the connectome", collection.isDestroyed());
+		}
+
+		connectome.destroy();
+		for (PackedCollection collection : owned) {
+			Assert.assertTrue("An owned collection was not released", collection.isDestroyed());
+		}
+
+		connectome.destroy();
+	}
+
 	/** The loaded counts and totals agree with the metadata the script wrote. */
 	@Test(timeout = 120000)
 	public void totals() throws IOException {
