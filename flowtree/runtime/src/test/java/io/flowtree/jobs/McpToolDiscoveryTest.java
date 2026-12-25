@@ -1004,20 +1004,36 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	 * {@code (body, "key")} extraction-helper arguments and {@code .get("key")} /
 	 * {@code .has("key")} {@code JsonNode} reads. A {@code (body, NAME)} argument
 	 * naming a {@code static final String NAME = "key"} constant of the same file
-	 * counts as the key. Returns an empty set when the file is {@code null} or
-	 * cannot be read.
+	 * counts as the key. A class the file hands the whole body to
+	 * ({@code new Collaborator(body)}) reads its keys on the file's behalf, so
+	 * that class's source is scanned the same way. Returns an empty set when the
+	 * file is {@code null} or cannot be read.
 	 *
 	 * @param source the controller source file to scan; may be {@code null}
 	 * @return the set of request-body keys the file consumes
 	 */
 	private static Set<String> controllerConsumedKeys(Path source) {
 		Set<String> keys = new HashSet<>();
-		if (source == null) return keys;
+		appendConsumedKeys(source, new HashSet<>(), keys);
+		return keys;
+	}
+
+	/**
+	 * Adds the request-body keys {@code source} consumes to {@code keys},
+	 * following each {@code new Collaborator(body)} delegation to the
+	 * collaborator's source. A file already in {@code visited} is skipped.
+	 *
+	 * @param source  the source file to scan; may be {@code null}
+	 * @param visited the files already scanned
+	 * @param keys    the consumed keys found so far
+	 */
+	private static void appendConsumedKeys(Path source, Set<Path> visited, Set<String> keys) {
+		if (source == null || !visited.add(source.toAbsolutePath().normalize())) return;
 		String text;
 		try {
 			text = Files.readString(source, StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			return keys;
+			return;
 		}
 		Matcher body = Pattern.compile("body\\s*,\\s*\"([A-Za-z0-9_]+)\"").matcher(text);
 		while (body.find()) keys.add(body.group(1));
@@ -1030,7 +1046,32 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 		while (named.find()) {
 			if (constants.containsKey(named.group(1))) keys.add(constants.get(named.group(1)));
 		}
-		return keys;
+		Matcher delegate = Pattern.compile("new\\s+([A-Z][A-Za-z0-9_]*)\\(\\s*body\\s*\\)").matcher(text);
+		while (delegate.find()) {
+			appendConsumedKeys(delegateSource(source, text, delegate.group(1)), visited, keys);
+		}
+	}
+
+	/**
+	 * Resolves the source file of a class named in {@code text}, either through
+	 * its {@code import} or, without one, in the same package as {@code source}.
+	 *
+	 * @param source    the file that names the class
+	 * @param text      the contents of {@code source}
+	 * @param className the simple name of the class
+	 * @return the class's source file, or {@code null} when it is not found
+	 */
+	private static Path delegateSource(Path source, String text, String className) {
+		Matcher imported = Pattern.compile("import\\s+([a-z][A-Za-z0-9_.]*)\\." + className + "\\s*;")
+				.matcher(text);
+		Matcher pkg = Pattern.compile("package\\s+([a-z][A-Za-z0-9_.]*)\\s*;").matcher(text);
+		if (!pkg.find()) return null;
+		Path root = source.toAbsolutePath().getParent();
+		for (int i = 0; i < pkg.group(1).split("\\.").length && root != null; i++) root = root.getParent();
+		if (root == null) return null;
+		String packageName = imported.find() ? imported.group(1) : pkg.group(1);
+		Path candidate = root.resolve(packageName.replace('.', '/')).resolve(className + ".java");
+		return Files.isRegularFile(candidate) ? candidate : null;
 	}
 
 	/**
