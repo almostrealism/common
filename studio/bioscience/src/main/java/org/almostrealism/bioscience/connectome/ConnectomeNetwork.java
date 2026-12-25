@@ -145,6 +145,24 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	 */
 	public static final int POISSON_SYNAPSES = 250;
 
+	/** The number of values of an {@link #activity(Producer)} summary. */
+	public static final int ACTIVITY_SIZE = 4;
+
+	/** The position in an {@link #activity(Producer)} summary of the number of active neurons. */
+	public static final int ACTIVE_NEURONS = 0;
+
+	/**
+	 * The position in an {@link #activity(Producer)} summary of the number of active neurons outside
+	 * the stimulated sets.
+	 */
+	public static final int ACTIVE_UNSTIMULATED_NEURONS = 1;
+
+	/** The position in an {@link #activity(Producer)} summary of the mean rate of the active neurons. */
+	public static final int MEAN_ACTIVE_RATE = 2;
+
+	/** The position in an {@link #activity(Producer)} summary of the mean rate of the stimulated neurons. */
+	public static final int MEAN_STIMULATED_RATE = 3;
+
 	/** The connectome, which belongs to the caller. */
 	private final NeuronConnectome connectome;
 
@@ -360,8 +378,10 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	 * between runs gives every run its own stimulus, while the step and the setup are compiled
 	 * once. A neuron with a positive rate here is driven, so it has no refractory period for the
 	 * whole run, as the neurons of a stimulated set have none; before its onset it receives no
-	 * kicks. The caller keeps every rate within {@code [0, 1 / dt]} and every onset a whole
-	 * number of steps. Call this before the network is first stepped or set up.
+	 * kicks. A neuron that is also in a stimulated set is driven at the sum of the two rates, and
+	 * is exempt from its refractory period once. The caller keeps every rate, and every such sum,
+	 * within {@code [0, 1 / dt]} (a neuron above it is kicked on every step) and every onset a
+	 * whole number of steps. Call this before the network is first stepped or set up.
 	 *
 	 * @param rates  producer of the Poisson rate of each neuron of each replica in hertz,
 	 *               {@code [replicas * N]} values with replica {@code r}'s neurons at
@@ -606,6 +626,36 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 		}
 
 		return cp(totals).multiply(c(1000.0 / (trials * steps * DT)));
+	}
+
+	/**
+	 * Returns how much activity a set of per-neuron rates of this network carries, as reductions
+	 * over the whole network computed on the device: the {@link #ACTIVITY_SIZE} values are, at
+	 * {@link #ACTIVE_NEURONS}, the number of neurons with a nonzero rate; at
+	 * {@link #ACTIVE_UNSTIMULATED_NEURONS}, the number of those outside every stimulated set (the
+	 * neurons the activity reached through the connectome); at {@link #MEAN_ACTIVE_RATE}, the mean
+	 * rate over the active neurons, zero when none is active; and at {@link #MEAN_STIMULATED_RATE},
+	 * the mean rate of the neurons of the stimulated sets, zero when there are none. Neurons driven
+	 * only by {@link #stimulateReplicas(Producer, Producer)} are counted as unstimulated, since
+	 * which neurons those are can differ between replicas.
+	 *
+	 * @param rates producer of the {@code [N]} rate of every neuron, such as
+	 *              {@link #meanRates(int, long, int)} returns
+	 * @return producer of the {@code [}{@link #ACTIVITY_SIZE}{@code ]} activity summary
+	 */
+	public CollectionProducer activity(Producer<PackedCollection> rates) {
+		int n = connectome.getNeuronCount();
+		CollectionProducer rate = c(rates).reshape(shape(n));
+		CollectionProducer active = greaterThan(rate, c(0.0), c(1.0), c(0.0));
+		CollectionProducer activeCount = active.sum(0);
+
+		int[] driven = stimulated.stream().flatMapToInt(set -> Arrays.stream(set.neurons())).toArray();
+		CollectionProducer unstimulated = driven.length == 0 ? activeCount
+				: active.multiply(c(1.0).subtract(connectome.mask(driven))).sum(0);
+		CollectionProducer stimulatedRate = driven.length == 0 ? c(0.0)
+				: rate.multiply(connectome.mask(driven)).sum(0).divide(c((double) driven.length));
+		CollectionProducer meanActive = rate.sum(0).divide(max(activeCount, c(1.0)));
+		return concat(shape(ACTIVITY_SIZE), activeCount, unstimulated, meanActive, stimulatedRate);
 	}
 
 	/**

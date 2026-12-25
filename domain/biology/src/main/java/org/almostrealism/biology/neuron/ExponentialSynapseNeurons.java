@@ -78,6 +78,12 @@ import java.util.function.Supplier;
  * synapse out of it to zero; the zero is applied once to the neuron's output here, rather than to
  * each of its synapses.</p>
  *
+ * <p>Both masks, the refractory exemption and the silencing, are read as selections: a neuron is
+ * selected where its mask value is above one half. A mask is never multiplied into the state, so
+ * a value other than 0 or 1 (a mask built by adding two others, where a neuron in both reads 2)
+ * selects the neuron once and can neither make a refractory period negative nor push a negative
+ * spike to the neurons downstream.</p>
+ *
  * <p>The population owns its state but not the loop that steps it; a {@code SimulationRunner}
  * owns that. {@link #setup()} returns every neuron to rest, with no spikes counted.</p>
  */
@@ -184,7 +190,8 @@ public class ExponentialSynapseNeurons implements Block {
 	 * spike does not stop them spiking on the next step. Brian2 models a neuron driven by a
 	 * Poisson input this way. Call this before the step is built.
 	 *
-	 * @param mask 1 for each neuron without a refractory period and 0 elsewhere, {@code [count]}
+	 * @param mask 1 for each neuron without a refractory period and 0 elsewhere, {@code [count]};
+	 *             any value above one half exempts the neuron
 	 * @throws IllegalArgumentException if the mask does not have one value per neuron
 	 */
 	public void exemptFromRefractoryPeriod(PackedCollection mask) {
@@ -198,8 +205,8 @@ public class ExponentialSynapseNeurons implements Block {
 	 * nothing downstream of the population receives their spikes. The mask is read on every
 	 * step, so its contents may change between steps. Call this before the step is built.
 	 *
-	 * @param mask 1 for each silenced neuron and 0 elsewhere, {@code [count]}; it belongs to the
-	 *             caller
+	 * @param mask 1 for each silenced neuron and 0 elsewhere, {@code [count]}, where any value
+	 *             above one half silences the neuron; it belongs to the caller
 	 * @throws IllegalArgumentException if the mask does not have one value per neuron
 	 */
 	public void silenceOutput(PackedCollection mask) {
@@ -266,7 +273,7 @@ public class ExponentialSynapseNeurons implements Block {
 	 * @return a producer of the {@code [count]} output spikes
 	 */
 	protected Producer<PackedCollection> output() {
-		return silenced == null ? p(spikes) : cp(spikes).multiply(c(1.0).subtract(cp(silenced)));
+		return silenced == null ? p(spikes) : greaterThan(cp(silenced), c(0.5), c(0.0), cp(spikes));
 	}
 
 	/**
@@ -292,13 +299,14 @@ public class ExponentialSynapseNeurons implements Block {
 
 	/**
 	 * Returns the refractory period of every neuron in steps: the population's period, or zero for
-	 * an exempt neuron.
+	 * an exempt neuron. The exemption is a selection, never a factor, so no mask value can make
+	 * the period negative.
 	 *
 	 * @return a producer of the per-neuron refractory period
 	 */
 	protected CollectionProducer refractoryPeriods() {
 		CollectionProducer period = c((double) refractorySteps);
-		return exempt == null ? period : period.multiply(c(1.0).subtract(cp(exempt)));
+		return exempt == null ? period : greaterThan(cp(exempt), c(0.5), c(0.0), period);
 	}
 
 	/**

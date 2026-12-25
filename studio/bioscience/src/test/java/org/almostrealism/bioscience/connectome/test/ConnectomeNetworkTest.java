@@ -32,6 +32,7 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
@@ -131,6 +132,97 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 			}
 
 			network.destroy();
+		}
+	}
+
+	/**
+	 * On the 40-neuron synthetic connectome, neurons 0 to 2 are a stimulated set and neurons 0 to
+	 * 3 are also driven by per-replica rates in both of two replicas, so neurons 0 to 2 are driven
+	 * both ways. Every driven neuron is exempt from its refractory period exactly once: its
+	 * countdown stays zero on every step, never the negative period a doubled exemption would
+	 * give it, while an undriven neuron that fires through the connectome is held for the full
+	 * period and no countdown is ever negative.
+	 */
+	@Test(timeout = 300000)
+	public void overlappingStimuliKeepRefractoryNonNegative() throws IOException {
+		int replicas = 2;
+		int steps = 400;
+		int[] perReplica = {0, 1, 2, 3};
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic());
+			 PackedCollection onsets = new PackedCollection(shape(replicas * connectome.getNeuronCount()))) {
+			int n = connectome.getNeuronCount();
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, 4.0, replicas, 150.0, 5, 0, 1, 2);
+			onsets.clear();
+			network.stimulateReplicas(connectome.mask(perReplica).multiply(c(150.0))
+					.traverse(0).repeat(replicas).reshape(shape(replicas * n)), cp(onsets));
+			SimulationRunner runner = network.getRunner();
+			SimulationRunner.Recording refractory = runner.record(cp(network.getNeurons().getRefractory()), 1, steps);
+			SimulationRunner.Recording spikes = runner.record(cp(network.getNeurons().getSpikes()), 1, steps);
+			runner.run(steps);
+
+			double[] countdowns = refractory.getBuffer().toArray();
+			double[] fired = spikes.getBuffer().toArray();
+			int drivenSpikes = 0;
+			int heldSpikes = 0;
+			for (int i = 0; i < steps * replicas * n; i++) {
+				int neuron = (i % (replicas * n)) % n;
+				Assert.assertTrue("entry " + i + " countdown " + countdowns[i], countdowns[i] >= 0.0);
+				if (neuron < perReplica.length) {
+					Assert.assertEquals("driven entry " + i, 0.0, countdowns[i], 0.0);
+					if (fired[i] > 0.5) drivenSpikes++;
+				} else if (fired[i] > 0.5) {
+					Assert.assertEquals("undriven entry " + i,
+							network.getNeurons().getRefractorySteps(), countdowns[i], 0.0);
+					heldSpikes++;
+				}
+			}
+
+			log("drivenSpikes=" + drivenSpikes + " heldSpikes=" + heldSpikes);
+			Assert.assertTrue("no driven neuron fired", drivenSpikes > 0);
+			Assert.assertTrue("no undriven neuron fired", heldSpikes > 0);
+			network.destroy();
+		}
+	}
+
+	/**
+	 * The activity summary computed on the device agrees with the rates it summarises: on the
+	 * synthetic connectome with neurons 0 to 2 driven at 150 Hz and neurons 3 and 4 at 50 Hz, and a
+	 * synapse weight that lets the activity spread, it counts the neurons with a nonzero rate, those
+	 * of them outside the stimulated sets, the mean rate over the active neurons and the mean rate
+	 * of the five stimulated neurons, as counted on the host from the same rates. The activity
+	 * reaches unstimulated neurons, and a network with no input is silent: every value is zero.
+	 */
+	@Test(timeout = 300000)
+	public void activitySummarisesRates() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, 4.0, 2, 150.0, 7, 0, 1, 2);
+			network.stimulate(50.0, 3, 4);
+			try (PackedCollection rates = network.meanRates(4, 2000).evaluate();
+				 PackedCollection activity = network.activity(cp(rates)).evaluate()) {
+				double[] r = rates.toArray();
+				double[] summary = activity.toArray();
+				long active = IntStream.range(0, r.length).filter(i -> r[i] > 0).count();
+				long beyond = IntStream.range(5, r.length).filter(i -> r[i] > 0).count();
+				double meanActive = IntStream.range(0, r.length).mapToDouble(i -> r[i]).sum() / active;
+				double meanStimulated = IntStream.range(0, 5).mapToDouble(i -> r[i]).sum() / 5;
+				log("activity=" + Arrays.toString(summary));
+				Assert.assertEquals(ConnectomeNetwork.ACTIVITY_SIZE, summary.length);
+				Assert.assertEquals(active, summary[ConnectomeNetwork.ACTIVE_NEURONS], 0.0);
+				Assert.assertEquals(beyond, summary[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS], 0.0);
+				Assert.assertEquals(meanActive, summary[ConnectomeNetwork.MEAN_ACTIVE_RATE], 1e-4 * meanActive);
+				Assert.assertEquals(meanStimulated, summary[ConnectomeNetwork.MEAN_STIMULATED_RATE],
+						1e-4 * meanStimulated);
+				Assert.assertTrue("no unstimulated neuron fired", beyond > 0);
+			} finally {
+				network.destroy();
+			}
+
+			ConnectomeNetwork silent = new ConnectomeNetwork(connectome, 150.0, 0);
+			try (PackedCollection activity = silent.activity(silent.meanRates(1, 500)).evaluate()) {
+				Assert.assertArrayEquals(new double[ConnectomeNetwork.ACTIVITY_SIZE], activity.toArray(), 0.0);
+			} finally {
+				silent.destroy();
+			}
 		}
 	}
 

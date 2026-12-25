@@ -271,6 +271,53 @@ public class ExponentialSynapseNeuronsTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A mask value above one, as a mask formed by adding two 0/1 masks gives a neuron in both,
+	 * selects the neuron once. Under a supra-threshold kick on every step, neuron 1, exempt and
+	 * silenced with mask value 2, spikes on every other step like a neuron with value 1, its
+	 * refractory countdown is never negative, and the spike vector it pushes on is zero, never the
+	 * negative spike a mask used as a factor would push. Neuron 0, with value 0 in both masks, keeps
+	 * its full refractory period and pushes its spikes unchanged.
+	 */
+	@Test(timeout = 120000)
+	public void maskAboveOneSelectsOnce() {
+		int steps = 60;
+		try (ExponentialSynapseNeurons neurons = neurons(2);
+			 PackedCollection mask = new PackedCollection(2);
+			 PackedCollection input = new PackedCollection(4);
+			 PackedCollection pushed = new PackedCollection(2);
+			 PackedCollection step = new PackedCollection(1)) {
+			mask.fill(0.0, 2.0);
+			input.fill(10.0, 10.0, 0.0, 0.0);
+			neurons.exemptFromRefractoryPeriod(mask);
+			neurons.silenceOutput(mask);
+			neurons.getForward().setReceptor(protein -> a(cp(pushed), protein));
+			SimulationRunner runner = runner(neurons, step, cp(input));
+			SimulationRunner.Recording spikes = runner.record(cp(neurons.getSpikes()), 1, steps);
+			SimulationRunner.Recording refractory = runner.record(cp(neurons.getRefractory()), 1, steps);
+			SimulationRunner.Recording output = runner.record(cp(pushed), 1, steps);
+			runner.run(steps);
+
+			double[] recordedSpikes = spikes.getBuffer().toArray();
+			double[] recordedRefractory = refractory.getBuffer().toArray();
+			double[] recordedOutput = output.getBuffer().toArray();
+			for (int s = 0; s < steps; s++) {
+				double held = s % 23 == 1 ? 1.0 : 0.0;
+				Assert.assertEquals("neuron 0 spike step " + s, held, recordedSpikes[2 * s], 0.0);
+				Assert.assertEquals("neuron 0 output step " + s, held, recordedOutput[2 * s], 0.0);
+				Assert.assertEquals("neuron 1 spike step " + s, s % 2 == 1 ? 1.0 : 0.0,
+						recordedSpikes[2 * s + 1], 0.0);
+				Assert.assertEquals("neuron 1 countdown step " + s, 0.0, recordedRefractory[2 * s + 1], 0.0);
+				Assert.assertEquals("neuron 1 output step " + s, 0.0, recordedOutput[2 * s + 1], 0.0);
+				Assert.assertTrue("neuron 0 countdown step " + s, recordedRefractory[2 * s] >= 0.0);
+			}
+
+			Assert.assertEquals(3.0, neurons.getSpikeCounts().toDouble(0), 0.0);
+			Assert.assertEquals(30.0, neurons.getSpikeCounts().toDouble(1), 0.0);
+			runner.destroy();
+		}
+	}
+
+	/**
 	 * With a rate per neuron, each neuron of a Poisson input is kicked with probability
 	 * {@code rate * dt} for its own rate: two groups at 150 Hz and 50 Hz each receive a number of
 	 * kicks within four standard deviations of its expectation, and a neuron whose rate is zero is

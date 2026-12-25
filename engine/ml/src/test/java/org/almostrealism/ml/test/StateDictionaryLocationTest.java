@@ -30,7 +30,13 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -184,6 +190,33 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 				valuesOf(located, "first"), 0.0);
 		Assert.assertArrayEquals(valuesOf(parsed, "second"),
 				valuesOf(located, "second"), 0.0);
+	}
+
+	/**
+	 * A dictionary loaded from one library knows that file and its SHA-256 digest, which is the
+	 * digest of the file's bytes as {@code sha256sum} prints it; a dictionary built from a map of
+	 * weights was loaded from no file and has no checksum.
+	 */
+	@Test(timeout = 60000)
+	public void checksumIsTheDigestOfTheSourceFile() throws IOException, NoSuchAlgorithmException {
+		File dir = library(Precision.FP64);
+		File file = new File(dir, "weights.pb");
+		StateDictionary weights = new StateDictionary(dir.getAbsolutePath());
+		Assert.assertEquals(List.of(file.getAbsoluteFile()),
+				weights.getSourceFiles().stream().map(File::getAbsoluteFile).toList());
+
+		String expected = HexFormat.of().formatHex(
+				MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file.toPath())));
+		Assert.assertEquals(expected, weights.getChecksum());
+
+		StateDictionary inMemory = new StateDictionary(new HashMap<>(Map.of("first", first())));
+		Assert.assertTrue(inMemory.getSourceFiles().isEmpty());
+		try {
+			inMemory.getChecksum();
+			Assert.fail("A dictionary loaded from no file gave a checksum");
+		} catch (IllegalStateException expectedFailure) {
+			log("rejected=" + expectedFailure.getMessage());
+		}
 	}
 
 	/**

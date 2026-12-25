@@ -21,6 +21,7 @@ import io.almostrealism.code.DataContext;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.io.SystemUtils;
 import org.almostrealism.ml.StateDictionary;
@@ -148,21 +149,15 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 	/** The minutes {@link #recordShuffleControl()} spends when {@link #RECORD_MINUTES_PROPERTY} is not set. */
 	public static final int RECORD_MINUTES = 30;
 
+	/**
+	 * The property or environment variable giving the number of shuffles of each mode
+	 * {@link #shuffledActivityReport()} measures.
+	 */
+	public static final String ACTIVITY_SHUFFLES_PROPERTY = "AR_SHUFFLE_ACTIVITY_SAMPLES";
+
 	/** The operating system, architecture and processor count of the host, recorded with each run. */
 	private static final String PLATFORM = System.getProperty("os.name") + " " + System.getProperty("os.version")
 			+ " " + System.getProperty("os.arch") + " cpus=" + Runtime.getRuntime().availableProcessors();
-
-	/**
-	 * The entries of {@code connectome.json} a shuffle shares with the real FlyWire 630 connectome:
-	 * its dataset, source and source checksums, edge filter and sign rule, the neuron, edge,
-	 * synapse, excitatory-edge, inhibitory-edge and inhibitory-neuron totals, and the largest
-	 * in-degree, all of which a shuffle of either mode preserves.
-	 */
-	private static final String[] PROVENANCE_KEYS = {
-			"dataset", "source", "source_sha256", "neurons_rule", "sign", "min_count",
-			"neurons", "edges", "synapses", "excitatory_edges", "inhibitory_edges",
-			"inhibitory_neurons", "max_in_degree"
-	};
 
 	/** The weight shuffle stays below its bound over the full sample. */
 	@Test(timeout = 86400000)
@@ -195,6 +190,42 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		for (int seed = 0; seed < rates.length; seed++) {
 			Assert.assertTrue("degree shuffle " + seed + ": MN9 rate " + rates[seed],
 					Double.isFinite(rates[seed]) && rates[seed] >= 0);
+		}
+	}
+
+	/**
+	 * Reports how much activity the networks carry, to tell a shuffled brain that is silent
+	 * beyond the stimulated sugar GRNs from one whose activity merely misses MN9: the activity
+	 * summary ({@link ConnectomeNetwork#activity}) of the Brian2 reference, of real run 0 and of
+	 * the first {@link #ACTIVITY_SHUFFLES_PROPERTY} shuffles of each mode (by default
+	 * {@link #SAMPLE_SHUFFLES}), each shuffle with Poisson seed {@link #SHUFFLED_POISSON_SEED} like
+	 * real run 0. The runs are simulated and not recorded in the ledger. It asserts that the real
+	 * run reaches neurons beyond the stimulated ones and that the stimulated neurons fire in every
+	 * run; the activity of the shuffles is reported, not bounded.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(2)
+	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
+	public void shuffledActivityReport() throws IOException {
+		Experiment experiment = new Experiment();
+		int shuffles = Integer.parseInt(SystemUtils.getProperty(ACTIVITY_SHUFFLES_PROPERTY,
+				String.valueOf(SAMPLE_SHUFFLES)));
+		Assert.assertTrue(ACTIVITY_SHUFFLES_PROPERTY + "=" + shuffles + " measures no shuffle", shuffles > 0);
+		experiment.referenceActivity();
+		double[] real = experiment.activity(flywire630(), SHUFFLED_POISSON_SEED, "real poissonSeed=" + SHUFFLED_POISSON_SEED);
+		Assert.assertTrue("the real run reaches no neuron beyond the stimulated ones",
+				real[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS] > 0);
+		Assert.assertTrue("the stimulated neurons are silent in the real run",
+				real[ConnectomeNetwork.MEAN_STIMULATED_RATE] > 0);
+
+		for (String mode : new String[] { "weights", "degree" }) {
+			for (int seed = 0; seed < shuffles; seed++) {
+				File directory = requireShuffle(flywire630(), SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, mode, seed);
+				double[] activity = experiment.activity(directory, SHUFFLED_POISSON_SEED,
+						"shuffleMode=" + mode + " shuffleSeed=" + seed);
+				Assert.assertTrue(mode + " shuffle " + seed + ": the stimulated neurons are silent",
+						activity[ConnectomeNetwork.MEAN_STIMULATED_RATE] > 0);
+			}
 		}
 	}
 
@@ -302,6 +333,9 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		/** The {@code connectome.json} of the real FlyWire 630 connectome every shuffle must match. */
 		private final JsonNode provenance;
 
+		/** The directory of the Brian2 reference. */
+		private final File reference;
+
 		/** The SHA-256 of the reference's manifest, which defines the experiment. */
 		private final String referenceSha256;
 
@@ -315,7 +349,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		 */
 		Experiment() throws IOException {
 			String name = "sugarR_630_" + RATE + "Hz";
-			File reference = new File(requireResourceIn(ConnectomeNetworkDatasetTest.REFERENCE_PROPERTY,
+			reference = new File(requireResourceIn(ConnectomeNetworkDatasetTest.REFERENCE_PROPERTY,
 					DERIVED + "/flywire/brian2-reference", name + "/rates.safetensors",
 					ComputeRequirement.GPU, ComputeRequirement.CPU), name);
 			JsonNode manifest = json(reference, "manifest.json");
@@ -395,7 +429,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		/**
 		 * Returns MN9's rate in runs 0 to {@code count - 1} of a kind: the real connectome with
 		 * those Poisson seeds, or the shuffles of a mode with those seeds and Poisson seed
-		 * {@link #SHUFFLED_POISSON_SEED}. Every shuffle is checked by {@link #shuffle(String, int)}
+		 * {@link #SHUFFLED_POISSON_SEED}. Every shuffle is checked by {@link #requireShuffle}
 		 * before any run is simulated. A run the ledger has recorded for the same data and
 		 * experiment is read from it; any other is simulated, if the allowance permits, and
 		 * recorded. A run the allowance did not permit is {@link Double#NaN}.
@@ -410,7 +444,8 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			boolean real = REAL.equals(kind);
 			File[] directories = new File[count];
 			for (int seed = 0; seed < count; seed++) {
-				directories[seed] = real ? flywire630() : shuffle(kind, seed);
+				directories[seed] = real ? flywire630()
+						: requireShuffle(flywire630(), SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, kind, seed);
 			}
 
 			double[] rates = new double[count];
@@ -466,34 +501,6 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		}
 
 		/**
-		 * Returns the directory of one shuffle, failing the test when it is absent or was not
-		 * written from FlyWire 630 by the given mode and seed. A shuffle preserves the edge count
-		 * and the multiset of signed entries, so its {@link #PROVENANCE_KEYS} must equal those of
-		 * the real connectome, and its stored tensors must agree with its own totals; a shuffle of
-		 * a different source, filter or connectome fails here.
-		 *
-		 * @param mode the shuffle mode
-		 * @param seed the shuffle seed
-		 * @return the directory
-		 * @throws IOException if its metadata cannot be read
-		 */
-		private File shuffle(String mode, int seed) throws IOException {
-			String name = mode + "-" + seed;
-			File directory = new File(requireResourceIn(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY,
-					name + "/" + NeuronConnectome.TENSORS_FILE, ComputeRequirement.GPU, ComputeRequirement.CPU), name);
-			JsonNode metadata = json(directory, METADATA_FILE);
-			for (String key : PROVENANCE_KEYS) {
-				Assert.assertEquals(name + " " + key, provenance.get(key), metadata.get(key));
-			}
-			assertTotals(directory);
-			Assert.assertTrue(name + " records no shuffle", metadata.has("shuffle"));
-			JsonNode record = metadata.get("shuffle");
-			Assert.assertEquals(name, mode, record.get("mode").asText());
-			Assert.assertEquals(name, seed, record.get("seed").asInt());
-			return directory;
-		}
-
-		/**
 		 * Creates the network of the experiment on a connectome, with the reference's synapse weight.
 		 *
 		 * @param connectome the connectome
@@ -501,6 +508,68 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		 */
 		private ConnectomeNetwork network(NeuronConnectome connectome) {
 			return new ConnectomeNetwork(connectome, null, synapseWeight, trials, RATE, 0, stimulated);
+		}
+
+		/**
+		 * Runs every trial of the experiment once on a connectome and returns the network's activity
+		 * summary ({@link ConnectomeNetwork#activity}) over the trial-averaged rates, logging it
+		 * with MN9's rate. Nothing is recorded in the ledger.
+		 *
+		 * @param directory   the connectome directory
+		 * @param poissonSeed the Poisson seed
+		 * @param label       the description of the run, logged with its result
+		 * @return the activity summary
+		 * @throws IOException if the connectome cannot be read
+		 */
+		double[] activity(File directory, int poissonSeed, String label) throws IOException {
+			long start = System.currentTimeMillis();
+			try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+				ConnectomeNetwork network = network(connectome);
+				try (PackedCollection rates = network.meanRates(trials, steps, poissonSeed).evaluate();
+					 PackedCollection activity = network.activity(cp(rates)).evaluate()) {
+					double mn9 = rates.toDouble(connectome.indicesOf(ConnectomeNetworkDatasetTest.MN9)[0]);
+					return logActivity(label, activity.toArray(), mn9, (System.currentTimeMillis() - start) / 1000.0);
+				} finally {
+					network.destroy();
+				}
+			}
+		}
+
+		/**
+		 * Returns the activity summary of the Brian2 reference's rates on the real connectome,
+		 * logging it with MN9's reference rate.
+		 *
+		 * @return the activity summary
+		 * @throws IOException if the connectome or the reference cannot be read
+		 */
+		double[] referenceActivity() throws IOException {
+			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
+				 StateDictionary brian = new StateDictionary(reference.getPath())) {
+				ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, synapseWeight, 1, RATE, 0, stimulated);
+				try (PackedCollection activity = network.activity(cp(brian.get("rates"))).evaluate()) {
+					return logActivity("brian2Reference", activity.toArray(), referenceRate, 0.0);
+				} finally {
+					network.destroy();
+				}
+			}
+		}
+
+		/**
+		 * Logs an activity summary.
+		 *
+		 * @param label    the description of the run
+		 * @param activity the activity summary
+		 * @param mn9      MN9's rate in hertz
+		 * @param seconds  the wall-clock seconds the run took
+		 * @return the activity summary
+		 */
+		private double[] logActivity(String label, double[] activity, double mn9, double seconds) {
+			log(label + " activeNeurons=" + activity[ConnectomeNetwork.ACTIVE_NEURONS]
+					+ " activeUnstimulated=" + activity[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]
+					+ " meanActiveRate=" + activity[ConnectomeNetwork.MEAN_ACTIVE_RATE]
+					+ " meanStimulatedRate=" + activity[ConnectomeNetwork.MEAN_STIMULATED_RATE]
+					+ " mn9Rate=" + mn9 + " wallSeconds=" + seconds);
+			return activity;
 		}
 
 		/**

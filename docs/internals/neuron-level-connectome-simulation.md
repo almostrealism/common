@@ -576,10 +576,48 @@ bound of 5. The paper reports 1 of 100; 0 of 100 is consistent with it. `degreeS
 recorded the same outcome for the degree-preserving shuffle. Real run 0 reproduces the earlier
 host's 66.33 Hz exactly.
 
-What this does not show: every shuffled run gives MN9 exactly 0.0 Hz, and the protocol records only
-MN9. It does not say whether activity spreads through a shuffled network at all, so a shuffled
-brain that is silent beyond the driven neurons and one whose activity merely misses MN9 are not
-distinguished here.
+Every shuffled run gives MN9 exactly 0.0 Hz, and the control records only MN9, so on its own it
+cannot tell a shuffled brain that is silent beyond the driven neurons from one whose activity
+merely misses MN9. `ConnectomeNetwork.activity(rates)` answers that: from the trial-averaged rates
+it computes, as reductions over the whole network on the device, the number of neurons with a
+nonzero rate, how many of them lie outside the stimulated sets, the mean rate of the active
+neurons and the mean rate of the stimulated neurons. `ConnectomeShuffleDatasetTest#shuffledActivityReport`
+applies it to the Brian2 reference, real run 0 and the first shuffles of each mode, every run
+with Poisson seed 0, and logs each summary (`activeNeurons=`, `activeUnstimulated=`,
+`meanActiveRate=`, `meanStimulatedRate=`, `mn9Rate=`). `ConnectomeNetworkTest#activitySummarisesRates`
+checks the summary against the rates on the synthetic connectome.
+
+**Result: shuffled networks are not silent, but carry far less activity.** On the same Apple M5
+Ultra host (36 cores, FP32, `AR_HARDWARE_DRIVER` unset), about 130 s per run:
+
+| Run | Active neurons | Active beyond the 21 GRNs | Mean active rate | Mean GRN rate | MN9 |
+|---|---|---|---|---|---|
+| Brian2 reference, real connectome | 400 | 379 | 23.91 Hz | 98.58 Hz | 67.03 Hz |
+| Real connectome, Poisson 0 | 415 | 394 | 23.15 Hz | 98.92 Hz | 66.33 Hz |
+| Weight shuffle 0 | 47 | 26 | 47.49 Hz | 99.48 Hz | 0.0 Hz |
+| Weight shuffle 1 | 53 | 32 | 45.17 Hz | 98.97 Hz | 0.0 Hz |
+| Degree shuffle 0 | 121 | 100 | 20.55 Hz | 98.91 Hz | 0.0 Hz |
+| Degree shuffle 1 | 114 | 93 | 21.52 Hz | 98.91 Hz | 0.0 Hz |
+
+The stimulus is delivered alike: the sugar GRNs fire at about 99 Hz in every run, real or
+shuffled. So the MN9 result is not an artefact of how the shuffled networks are stimulated. The
+activity does spread beyond the GRNs in every shuffle, but to 26–32 neurons under a weight shuffle
+and 93–100 under a degree shuffle, against 394 on the real connectome (379 in Brian2). A weight
+shuffle's few active neurons fire faster on average (about 46 Hz) than the real network's. The
+0 of 100 result is therefore specific to MN9 in the sense the question asked: shuffled brains do
+carry activity, but the real wiring is what routes the sugar input to the much larger population
+that includes MN9. This is a sample of two shuffles of each mode; the full 100 of each were not
+summarised. To repeat it with more shuffles (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3):
+
+```bash
+mvn test -pl studio/bioscience -Dtest='ConnectomeShuffleDatasetTest#shuffledActivityReport' \
+    -DargLine="-DAR_LONG_TESTS=enabled -DAR_SHUFFLE_ACTIVITY_SAMPLES=10"
+```
+
+with `AR_FLYWIRE_630_CSR`, `AR_FLYWIRE_630_SHUFFLES` and `AR_FLYWIRE_BRIAN2_REFERENCE` naming the
+converted connectome, its shuffles and the Brian2 reference directory when they are not under the
+default `models-derived` directory. These runs are simulated each time; they are not recorded in
+the ledger below.
 
 Each experiment took 128–137 s on average (165 s for the real runs, measured while the shuffles
 were being written on the same CPU), 7.8 hours of simulation for the 210 runs. Writing a weight
