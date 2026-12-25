@@ -949,9 +949,10 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 
 	/**
 	 * The {@link #candidates(Producer)}, with a large negative value in place of every one that is
-	 * not among the {@code k} largest, which {@link #ranks(Producer)} decides on the device. The
-	 * ranking compares every pair of vocabulary entries, so its cost grows with the square of the
-	 * vocabulary and it dominates the filter; it is evaluated only when there is a top-k limit.
+	 * not among the {@code k} largest, which {@link #largestMask(Producer, Producer)} marks. It ranks
+	 * the candidates on the device by comparing every pair of vocabulary entries, so its cost grows
+	 * with the square of the vocabulary and dominates the filter; it is evaluated only when there is
+	 * a top-k limit.
 	 *
 	 * @param limits the first and the last token ID of the range, and the number of candidates
 	 *               to keep
@@ -959,7 +960,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 */
 	private CollectionProducer largestCandidates(Producer<PackedCollection> limits) {
 		CollectionProducer candidates = candidates(limits);
-		return lessThan(ranks(candidates), c(limits, 2), candidates, c(-1e9));
+		return greaterThan(largestMask(candidates, c(limits, 2)), c(0.0), candidates, c(-1e9));
 	}
 
 	/**

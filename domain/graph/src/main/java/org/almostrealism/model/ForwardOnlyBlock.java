@@ -30,6 +30,9 @@ import java.util.function.Supplier;
  * through this block. This is useful when a block must appear in a {@link SequentialBlock}
  * pipeline but should not participate in backpropagation (e.g., frozen inference layers).</p>
  *
+ * <p>The adapter takes the place of the block it wraps, so it owns that block:
+ * {@link #destroy()} releases it.</p>
+ *
  * @see Block
  * @see SequentialBlock
  * @author Michael Murray
@@ -79,5 +82,16 @@ public class ForwardOnlyBlock implements Block {
 	@Override
 	public Cell<PackedCollection> getBackward() {
 		return Cell.of((input, next) -> new OperationList());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Releases the wrapped block. Nothing else in a model holds it, so this adapter is the
+	 * only place its memory can be released from.</p>
+	 */
+	@Override
+	public void destroy() {
+		block.destroy();
 	}
 }

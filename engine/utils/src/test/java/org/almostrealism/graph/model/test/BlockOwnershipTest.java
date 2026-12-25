@@ -18,6 +18,7 @@ package org.almostrealism.graph.model.test;
 
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.TestSuiteBase;
@@ -121,6 +122,23 @@ public class BlockOwnershipTest extends TestSuiteBase {
 		model.destroy();
 		Assert.assertTrue("model state was not released", cache.isDestroyed());
 		Assert.assertTrue("model layer weight was not released", weight.isDestroyed());
+	}
+
+	/**
+	 * A {@link ForwardOnlyBlock} owns the block it wraps: destroying the block it was appended to
+	 * releases the wrapped layer's weight, and a repeated destroy is harmless.
+	 */
+	@Test(timeout = 60000)
+	public void forwardOnlyBlockReleasesWrappedBlock() {
+		PackedCollection weight = weight();
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		ForwardOnlyBlock wrapper = block.add(new ForwardOnlyBlock(dense(weight).apply(shape(SIZE))));
+		Assert.assertFalse(weight.isDestroyed());
+
+		block.destroy();
+		Assert.assertTrue("the wrapped layer's weight was not released", weight.isDestroyed());
+
+		wrapper.destroy();
 	}
 
 	/**

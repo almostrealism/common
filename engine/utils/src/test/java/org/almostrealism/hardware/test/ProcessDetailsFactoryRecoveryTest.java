@@ -188,7 +188,9 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 	 * The values of constant arguments a factory evaluated without a destination belong to the
 	 * factory, so destroying it releases them, while the caller's collections those values were
 	 * computed from stay alive. The constant evaluator returns a fresh allocation of its
-	 * argument's length, so every value the factory receives can be observed.
+	 * argument's length, so every value the factory receives can be observed. The values of a
+	 * snapshot discarded by a reset are not among those released, since an invocation in flight
+	 * at the time may still read them; the factory simply no longer holds them.
 	 */
 	@Test(timeout = 120000)
 	public void destroyReleasesEvaluatedConstants() {
@@ -204,6 +206,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
 		ProcessArgumentEvaluator original = factory.getEvaluator();
 		List<PackedCollection> constants = new ArrayList<>();
+		List<PackedCollection> superseded = new ArrayList<>();
 		List<PackedCollection> outputs = new ArrayList<>();
 
 		try {
@@ -230,13 +233,22 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			assertFalse("no argument was evaluated as a constant", constants.isEmpty());
 			constants.forEach(c -> assertFalse(c.isDestroyed()));
 
+			superseded.addAll(constants);
+			constants.clear();
+			factory.reset();
+			factory.init(output(outputs, size), new Object[0]);
+			assertEquals(superseded.size(), constants.size());
+
 			factory.destroy();
 
 			constants.forEach(c -> assertTrue("an evaluated constant was not released", c.isDestroyed()));
+			superseded.forEach(c -> assertFalse("a constant an earlier invocation may read was released",
+					c.isDestroyed()));
 			assertFalse("the caller's input was released", a.isDestroyed());
 			assertFalse("the caller's input was released", b.isDestroyed());
 		} finally {
 			factory.setEvaluator(original);
+			superseded.forEach(PackedCollection::destroy);
 			outputs.forEach(PackedCollection::destroy);
 			a.destroy();
 			b.destroy();

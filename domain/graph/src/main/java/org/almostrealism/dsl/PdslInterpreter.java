@@ -1417,27 +1417,16 @@ public class PdslInterpreter {
 	// ---- Block construction helpers ----
 
 	/**
-	 * Appends a computed result to a sequential block, unwrapping factory functions if needed.
-	 * A block the caller supplied as an argument of the build is
-	 * {@link SequentialBlock#borrow(Block) borrowed}: it belongs to the caller, so destroying the
-	 * block being built must leave it alive.
+	 * Appends a computed result to a sequential block, converted by
+	 * {@link #objectToBlock(Object, TraversalPolicy, PdslEnvironment)}, so that a block the caller
+	 * supplied as an argument of the build outlives the block being built.
 	 *
 	 * @param block  Target block
-	 * @param result Block, factory function, or other supported result type
+	 * @param result Block or factory function to append
 	 * @param env    Current variable environment, whose program scope knows the build's arguments
 	 */
 	private void addToBlock(SequentialBlock block, Object result, PdslEnvironment env) {
-		if (env.programScope().isArgumentBlock(result)) {
-			block.borrow((Block) result);
-		} else if (result instanceof Block) {
-			block.add((Block) result);
-		} else if (result instanceof Function) {
-			block.add((Function<TraversalPolicy, ? extends Block>) result);
-		} else {
-			throw new PdslParseException(
-					"Cannot add " + (result == null ? "null" : result.getClass().getSimpleName())
-							+ " to block");
-		}
+		block.add(objectToBlock(result, block.getOutputShape(), env));
 	}
 
 	/**

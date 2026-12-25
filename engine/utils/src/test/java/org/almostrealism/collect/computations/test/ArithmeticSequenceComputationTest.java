@@ -514,6 +514,36 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * The host evaluable and the compiled evaluable of one sequence accept the same destinations:
+	 * the one holding exactly one sequence, and none that is shorter, down to a single element,
+	 * or longer. Neither answers by failing.
+	 */
+	@Test(timeout = 60000)
+	public void bothEvaluablesAcceptTheSameDestinations() {
+		boolean original = ArithmeticSequenceComputation.enableKernel;
+
+		try {
+			for (boolean kernel : new boolean[] { false, true }) {
+				ArithmeticSequenceComputation.enableKernel = kernel;
+
+				for (boolean fixedCount : new boolean[] { true, false }) {
+					Evaluable<PackedCollection> sequence =
+							new ArithmeticSequenceComputation(shape(6), fixedCount, 3.0, 2.0).get();
+
+					for (int len : new int[] { 1, 5, 6, 7, 12 }) {
+						try (PackedCollection destination = new PackedCollection(len)) {
+							Assert.assertEquals("kernel=" + kernel + ", fixedCount=" + fixedCount + ", len=" + len,
+									len == 6, sequence.acceptsDestination(destination));
+						}
+					}
+				}
+			}
+		} finally {
+			ArithmeticSequenceComputation.enableKernel = original;
+		}
+	}
+
+	/**
 	 * When the destination is too short for the sequence, evaluating into it fails, and the
 	 * collection the values were generated in is still released rather than left to nobody.
 	 */

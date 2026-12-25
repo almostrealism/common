@@ -607,6 +607,37 @@ public class DelayNetworkBehaviorTest extends TestSuiteBase
 		}
 	}
 
+	/**
+	 * The block {@link MultiChannelDspFeatures#perChannelBlock} returns owns the channel blocks:
+	 * destroying it releases the weight of every channel, including one behind a
+	 * {@link ForwardOnlyBlock}.
+	 */
+	@Test(timeout = 120000)
+	public void perChannelBlockReleasesChannelBlocks() {
+		int signalSize = 4;
+		TraversalPolicy singleShape = new TraversalPolicy(1, signalSize);
+		List<PackedCollection> weights = new ArrayList<>();
+		List<Block> blocks = new ArrayList<>();
+		for (int ch = 0; ch < 3; ch++) {
+			PackedCollection weight = new PackedCollection(shape(signalSize, signalSize));
+			weight.fill(0.5);
+			weights.add(weight);
+
+			Block layer = dense(weight).apply(singleShape);
+			blocks.add(ch == 0 ? layer : new ForwardOnlyBlock(layer));
+		}
+
+		Block block = perChannelBlock(blocks, blocks.size(), signalSize);
+		for (PackedCollection weight : weights) {
+			Assert.assertFalse(weight.isDestroyed());
+		}
+
+		block.destroy();
+		for (int ch = 0; ch < weights.size(); ch++) {
+			Assert.assertTrue("channel " + ch + " was not released", weights.get(ch).isDestroyed());
+		}
+	}
+
 	// =====================================================================
 	// Test 00b — per-channel dispatch with SequentialBlock channel bodies
 	// =====================================================================

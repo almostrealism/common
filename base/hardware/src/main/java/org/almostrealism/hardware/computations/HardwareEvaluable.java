@@ -434,7 +434,9 @@ public class HardwareEvaluable<T> implements
 	 *
 	 * <p>The kernel decides, for the form of the destination that
 	 * {@link #withDestination(MemoryBank)} hands it: the destination as given, or its view under
-	 * the destination processor. A {@link #setShortCircuit(Evaluable) short-circuit} does not
+	 * the destination processor. A processor that rejects the destination with an
+	 * {@link IllegalArgumentException} would reject it in {@link #withDestination(MemoryBank)}
+	 * too, so it is not accepted. A {@link #setShortCircuit(Evaluable) short-circuit} does not
 	 * evaluate into a destination, so none is accepted then.</p>
 	 */
 	@Override
@@ -442,7 +444,15 @@ public class HardwareEvaluable<T> implements
 		if (shortCircuit != null || !(destination instanceof MemoryBank)) return false;
 
 		MemoryBank view = (MemoryBank) destination;
-		if (destinationProcessor != null) view = destinationProcessor.apply(view);
+
+		if (destinationProcessor != null) {
+			try {
+				view = destinationProcessor.apply(view);
+			} catch (IllegalArgumentException e) {
+				return false;
+			}
+		}
+
 		return getKernel().getValue().acceptsDestination(view, args);
 	}
 

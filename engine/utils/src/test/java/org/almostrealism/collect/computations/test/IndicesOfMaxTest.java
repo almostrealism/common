@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -24,11 +25,13 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
+
 /**
  * Tests {@code CollectionFeatures.indicesOfMax}: the positions of the largest values of a
  * vector, largest first, with ties going to the earlier position, and its agreement with
- * {@code indexOfMax} at {@code k = 1}; and {@code CollectionFeatures.ranks}, the row-wise ranking
- * that {@code largestMask} selects from.
+ * {@code indexOfMax} at {@code k = 1}; and {@code CollectionFeatures.largestMask}, which marks
+ * the largest values of every row.
  */
 public class IndicesOfMaxTest extends TestSuiteBase {
 
@@ -120,30 +123,48 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@code ranks} gives every value of each row its place in descending order, ties going to
-	 * the earlier position, independently for every row.
+	 * {@code largestMask} chooses in each row independently, marking the {@code k} largest with
+	 * ties going to the earlier position, for a {@code k} supplied as an input of one computation:
+	 * a {@code k} of zero marks nothing and one of at least the row's size marks everything.
 	 */
 	@Test(timeout = 60000)
-	public void ranksEveryRowLargestFirst() {
+	public void masksTheLargestOfEveryRow() {
 		PackedCollection values = pack(9.0, 0.5, -2.0, 3.0, 0.5, 1.0,
 				0.0, 1.0, 2.0, 3.0, 4.0, 5.0).reshape(shape(2, 6));
-		PackedCollection ranks = ranks(cp(values)).evaluate();
+		int[] ranks = { 0, 3, 5, 1, 4, 2, 5, 4, 3, 2, 1, 0 };
+		PackedCollection count = new PackedCollection(1);
+		Evaluable<PackedCollection> mask = largestMask(cp(values), cp(count)).get();
 
-		Assert.assertEquals(shape(2, 6), ranks.getShape());
-		assertPositions(ranks.reshape(shape(12)), 0, 3, 5, 1, 4, 2, 5, 4, 3, 2, 1, 0);
+		for (int k = 0; k <= 7; k++) {
+			count.fill(k);
+			PackedCollection marked = mask.evaluate();
+			Assert.assertEquals(shape(2, 6), marked.getShape());
+
+			double[] actual = marked.toArray();
+			for (int i = 0; i < ranks.length; i++) {
+				Assert.assertEquals("k=" + k + " position " + i, ranks[i] < k ? 1.0 : 0.0, actual[i], 0.0);
+			}
+		}
 	}
 
 	/**
-	 * A value is marked by {@code largestMask(x, k)} exactly when its rank is less than
-	 * {@code k}, so a {@code k} supplied as an input of the computation selects the same values.
+	 * A {@code k} given as a number requests the computation a producer of that number requests:
+	 * the two forms build the same computation with the same signature, not merely equal results.
 	 */
 	@Test(timeout = 60000)
-	public void rankBelowCountIsTheLargestMask() {
+	public void largestMaskIsOneComputationForBothForms() {
 		PackedCollection values = new PackedCollection(shape(3, 16)).randnFill();
-		PackedCollection count = pack(5.0);
-		double[] mask = largestMask(cp(values), 5).evaluate().toArray();
-		double[] selected = lessThan(ranks(cp(values)), cp(count), c(1.0), c(0.0)).evaluate().toArray();
-		Assert.assertArrayEquals(mask, selected, 0.0);
+		CollectionProducer fixed = largestMask(cp(values), 5);
+		CollectionProducer supplied = largestMask(cp(values), c(5));
+
+		Assert.assertEquals(supplied.getClass(), fixed.getClass());
+		Assert.assertNotNull(Signature.of(fixed));
+		Assert.assertEquals(Signature.of(supplied), Signature.of(fixed));
+
+		double[] mask = fixed.evaluate().toArray();
+		for (int row = 0; row < 3; row++) {
+			Assert.assertEquals("row " + row, 5.0, Arrays.stream(mask, row * 16, (row + 1) * 16).sum(), 0.0);
+		}
 	}
 
 	/** A request for no positions, or for more positions than there are values, is rejected. */

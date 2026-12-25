@@ -299,8 +299,8 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@code [k]} collection.
 	 *
 	 * <p>The selection is made by rank rather than by repeated searches, so its expression does
-	 * not grow with {@code k}. {@link #ranks(Producer)} gives every position a distinct rank, with
-	 * ties going to the earlier position, and slot {@code s} of the result is the one position
+	 * not grow with {@code k}. Every position has a distinct rank, the number of positions that beat
+	 * it, with ties going to the earlier position, and slot {@code s} of the result is the one position
 	 * whose rank is {@code s}. Its comparisons form a {@code [size, size]} grid, which is small for
 	 * the routing decisions this serves (a few hundred candidates).</p>
 	 *
@@ -335,16 +335,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Marks the {@code k} largest values of every row: one where a value is among the {@code k}
-	 * largest of its row and zero elsewhere, in the shape of the input. A row is a run of the input's
-	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
-	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
-	 *
-	 * <p>The choice is made by rank, as {@link #indicesOfMax(Producer, int)} makes it for one vector:
-	 * the rank of position {@code i} of a row is the number of positions of the same row holding a
-	 * larger value, or an equal value at an earlier position, so ties go to the earlier position and
-	 * exactly {@code k} positions of every row are marked. The comparisons form a
-	 * {@code [rows, size, size]} grid, built by {@link #ranks(Producer)}.</p>
+	 * Marks the {@code k} largest values of every row, for a {@code k} known when the computation is
+	 * built. This is {@link #largestMask(Producer, Producer)} with a constant {@code k}, checked
+	 * against the size of a row.
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -354,14 +347,35 @@ public interface CollectionFeatures extends GradientFeatures {
 	default CollectionProducer largestMask(Producer<PackedCollection> input, int k) {
 		TraversalPolicy inputShape = shape(input);
 		int size = inputShape.length(inputShape.getDimensions() - 1);
-		int rows = inputShape.getTotalSize() / size;
 		if (k < 1 || k > size) {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		CollectionProducer rank = ranks(input).reshape(shape(rows, size));
-		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
-				c(0.0), c(1.0)).reshape(inputShape);
+		return largestMask(input, c(k));
+	}
+
+	/**
+	 * Marks the {@code k} largest values of every row: one where a value is among the {@code k}
+	 * largest of its row and zero elsewhere, in the shape of the input. A row is a run of the input's
+	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
+	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
+	 *
+	 * <p>The choice is made by rank, as {@link #indicesOfMax(Producer, int)} makes it for one vector:
+	 * the rank of position {@code i} of a row is the number of positions of the same row holding a
+	 * larger value, or an equal value at an earlier position, so ties go to the earlier position and
+	 * exactly {@code k} positions of every row are marked. The comparisons form a
+	 * {@code [rows, size, size]} grid.</p>
+	 *
+	 * <p>{@code k} is an input of the computation, so one compiled computation serves every
+	 * {@code k}. A {@code k} of at least the row's size marks every value, and one of zero or less
+	 * marks none.</p>
+	 *
+	 * @param input the values to choose from, whose last axis holds each row
+	 * @param k     the producer of how many values of each row to mark, a single value
+	 * @return the producer of the mask, in the shape of {@code input}
+	 */
+	default CollectionProducer largestMask(Producer<PackedCollection> input, Producer<PackedCollection> k) {
+		return lessThan(ranks(input), k, c(1.0), c(0.0)).reshape(shape(input));
 	}
 
 	/**
@@ -370,15 +384,14 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * position. Every value of a row therefore has a distinct rank from zero to one less than the
 	 * row's size, and ties go to the earlier position. A row is a run of the input's last axis.
 	 *
-	 * <p>A value is among the {@code k} largest of its row exactly when its rank is less than
-	 * {@code k}, which is how {@link #largestMask(Producer, int)} marks them, and how a caller
-	 * whose {@code k} is itself an input of the computation selects them. The comparisons form a
-	 * {@code [rows, size, size]} grid.</p>
+	 * <p>This is the shared step of {@link #indicesOfMax(Producer, int)} and
+	 * {@link #largestMask(Producer, Producer)}, which are how a selection by rank is requested. The
+	 * comparisons form a {@code [rows, size, size]} grid.</p>
 	 *
 	 * @param input the values to rank, whose last axis holds each row
 	 * @return the producer of the ranks, in the shape of {@code input}
 	 */
-	default CollectionProducer ranks(Producer<PackedCollection> input) {
+	private CollectionProducer ranks(Producer<PackedCollection> input) {
 		TraversalPolicy inputShape = shape(input);
 		int size = inputShape.length(inputShape.getDimensions() - 1);
 		int rows = inputShape.getTotalSize() / size;

@@ -214,6 +214,89 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	}
 
 	/**
+	 * The logits of generation are those of the two transformers fed the embeddings the reference
+	 * implementation feeds them: an event is the sum of the {@code net} table rows of its tokens,
+	 * leaving PAD out at whatever position it has, and a token is its {@code net_token} table row.
+	 * The reference here selects each row by its offset in the table and adds only the rows of the
+	 * tokens that are not PAD, whose own rows are not zero in these weights. The prompt holds an
+	 * event without PAD, one with trailing PADs and one with interior PADs, and the second
+	 * generated event is conditioned on the first.
+	 */
+	@Test(timeout = 120000)
+	public void generationFeedsTheSummedEmbeddingRows() {
+		SkyTntConfig config = syntheticConfig();
+		int[][] prompt = {
+				{ config.bosId, 0, 0, 0, 0, 0, 0, 0 },
+				{ SkyTntTokenizerV2.EVENT_NOTE, 140, 270, 300, 450, 600, 700, 900 },
+				{ SkyTntTokenizerV2.EVENT_PATCH_CHANGE, 0, 271, 0, 451, 601, 0, 0 } };
+		PdslNode.Program program = new PdslLoader().parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
+		List<double[]> actual = new ArrayList<>();
+		List<int[]> positions = new ArrayList<>();
+
+		try (StateDictionary weights = createRealisticWeights(config, new Random(101));
+			 SkyTntMidi midi = new SkyTntMidi(config, weights, new Random(103));
+			 PackedCollection netPosition = new PackedCollection(1);
+			 PackedCollection tokenPosition = new PackedCollection(1);
+			 Model net = SkyTntMidi.buildTransformerModel("net", weights, program,
+					 config.netLayers, config.netHeads,
+					 RotationFeatures.computeRopeFreqs(config.ropeTheta, config.netHeadSize, SEQ_LEN),
+					 netPosition, false, EPSILON, null);
+			 Model netToken = SkyTntMidi.buildTransformerModel("net_token", weights, program,
+					 config.netTokenLayers, config.netTokenHeads,
+					 RotationFeatures.computeRopeFreqs(config.ropeTheta, config.netTokenHeadSize, SEQ_LEN),
+					 tokenPosition, true, EPSILON, weights.get("lm_head.weight"));
+			 CompiledModel netReference = net.compile(false);
+			 CompiledModel tokenReference = netToken.compile(false)) {
+			midi.setTokenLogitsListener((event, step, logits) -> {
+				positions.add(new int[] { event, step });
+				actual.add(logits.toArray());
+			});
+			int[][] rows = midi.generate(prompt, 2, 0.0, 1.0, 0);
+			Assert.assertTrue("no event was generated", rows.length > prompt.length);
+
+			PackedCollection hidden = null;
+			int fed = 0;
+			for (int i = 0; i < actual.size(); i++) {
+				int event = prompt.length + positions.get(i)[0];
+				int step = positions.get(i)[1];
+				for (; fed < event; fed++) {
+					netPosition.fill(fed);
+					hidden = netReference.forward(
+							embeddingSum(weights.get("net.embed_tokens.weight"), config, rows[fed]));
+				}
+
+				tokenPosition.fill(step);
+				double[] expected = tokenReference.forward(step == 0 ? hidden :
+						embeddingSum(weights.get("net_token.embed_tokens.weight"), config,
+								rows[event][step - 1])).toArray();
+				Assert.assertArrayEquals("logits of event " + event + " step " + step,
+						expected, actual.get(i), CACHE_TOLERANCE);
+			}
+
+			Assert.assertTrue("no token was fed back", actual.size() > 2);
+		}
+	}
+
+	/**
+	 * Adds the rows of {@code table} that {@code ids} name, leaving out those of PAD.
+	 *
+	 * @param table  the embedding table, one row per vocabulary entry
+	 * @param config the configuration of the table
+	 * @param ids    the token IDs, of which at least one is not PAD
+	 * @return the sum, shape {@code [1, hiddenSize]}
+	 */
+	private PackedCollection embeddingSum(PackedCollection table, SkyTntConfig config, int... ids) {
+		CollectionProducer sum = null;
+		for (int id : ids) {
+			if (id == config.padId) continue;
+			CollectionProducer row = cp(table.range(shape(config.hiddenSize), id * config.hiddenSize));
+			sum = sum == null ? row : sum.add(row);
+		}
+
+		return sum.reshape(shape(1, config.hiddenSize)).evaluate();
+	}
+
+	/**
 	 * Builds a model over {@code weights}, generates two events greedily from BOS and destroys it.
 	 *
 	 * @param config  the configuration of the weights
