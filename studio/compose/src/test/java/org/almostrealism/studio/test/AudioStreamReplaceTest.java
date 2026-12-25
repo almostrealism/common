@@ -21,11 +21,9 @@ import org.almostrealism.studio.StreamingAudioPlayer;
 import org.almostrealism.studio.stream.AudioStreamManager;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
-import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.IOException;
-import java.net.BindException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -42,24 +40,20 @@ public class AudioStreamReplaceTest extends TestSuiteBase {
 	private static final String STREAM = "replace-test";
 
 	/**
-	 * The manager shared by the tests. Its server binds the audio server port when
-	 * it is created and offers no way to release it, so one manager serves the class.
+	 * The manager shared by the tests. Its server binds a free port chosen by the
+	 * system, so the tests do not depend on the audio server's default port being
+	 * free, and offers no way to release it, so one manager serves the class.
 	 */
 	private static AudioStreamManager shared;
 
 	/**
-	 * Returns the shared manager, creating it on first use, and skips the test when
-	 * the server port is already taken by another process on this machine.
+	 * Returns the shared manager, creating it on first use.
 	 *
 	 * @return the manager
 	 */
 	private static synchronized AudioStreamManager manager() throws IOException {
 		if (shared == null) {
-			try {
-				shared = new AudioStreamManager();
-			} catch (BindException e) {
-				Assume.assumeNoException("The audio server port is in use", e);
-			}
+			shared = new AudioStreamManager(0);
 		}
 
 		return shared;

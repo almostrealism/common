@@ -1045,14 +1045,17 @@ public class AudioLibrary implements ConsoleFeatures {
 
 	/**
 	 * Processes a WaveDetailsJob by computing details for the job's target provider.
+	 * Progress is reported afterwards for every job, including a marker job with no
+	 * target: the marker that ends a {@link #refresh()} is still waiting when the
+	 * refresh reports its own progress, so its tick is the one that reads complete
+	 * once the refresh has drained.
 	 *
 	 * @param job the job to process
 	 * @return the computed WaveDetails, or null if the job target is null or computation fails
 	 */
 	protected WaveDetails processJob(WaveDetailsJob job) {
-		if (job == null || job.getTarget() == null) return null;
-
 		try {
+			if (job == null || job.getTarget() == null) return null;
 			return computeDetails(job.getTarget(), job.isPersistent());
 		} finally {
 			reportProgress();

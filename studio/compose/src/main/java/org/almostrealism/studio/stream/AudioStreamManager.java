@@ -97,8 +97,21 @@ public class AudioStreamManager implements ConsoleFeatures {
 	 * @throws IOException if the server cannot bind to the port
 	 */
 	public AudioStreamManager() throws IOException {
+		this(PORT);
+	}
+
+	/**
+	 * Creates an audio stream manager whose {@link AudioServer} binds the given port.
+	 * Port {@code 0} binds a free port chosen by the system, which is what a caller
+	 * that never serves a DAW (a test, for one) uses so it does not depend on
+	 * {@link #PORT} being free on the host.
+	 *
+	 * @param port the TCP port for the server, or {@code 0} for any free port
+	 * @throws IOException if the server cannot bind to the port
+	 */
+	public AudioStreamManager(int port) throws IOException {
 		this.audioStreams = new HashMap<>();
-		this.server = new AudioServer(PORT);
+		this.server = new AudioServer(port);
 	}
 
 	/** Starts the underlying {@link AudioServer} to accept client connections. */

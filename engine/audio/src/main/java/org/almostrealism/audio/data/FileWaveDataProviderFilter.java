@@ -130,7 +130,7 @@ public class FileWaveDataProviderFilter implements ConsoleFeatures {
 	 * @return whether it matches
 	 */
 	public boolean matches(String value) {
-		return getFilterType().matches(value, getFilter());
+		return getFilterType().matches(value, effectiveFilter());
 	}
 
 	/**
@@ -141,7 +141,7 @@ public class FileWaveDataProviderFilter implements ConsoleFeatures {
 	 * @return the coerced value that satisfies the filter, or the original value if already matching
 	 */
 	public String coerceToMatch(String value, boolean allowEqual) {
-		return getFilterType().coerceToMatch(value, getFilter(), allowEqual);
+		return getFilterType().coerceToMatch(value, effectiveFilter(), allowEqual);
 	}
 
 	/**
@@ -164,6 +164,20 @@ public class FileWaveDataProviderFilter implements ConsoleFeatures {
 		} else {
 			throw new UnsupportedOperationException();
 		}
+	}
+
+	/**
+	 * Returns the filter value as it is compared. A {@link FilterOn#PATH PATH} value is
+	 * compared without a leading separator, as {@link FilterOn#PATH} selects a folder
+	 * relative to the library root without one; a value saved with one (such as
+	 * {@code /drums/kicks}) still matches that folder, and coercing a path to match it
+	 * gives a path relative to the root rather than an absolute one. The stored value is
+	 * left as it is, so it is normalized however its properties are set.
+	 *
+	 * @return the filter value to compare with
+	 */
+	private String effectiveFilter() {
+		return getFilterOn() == FilterOn.PATH ? FilterOn.stripSlash(getFilter()) : getFilter();
 	}
 
 	/**
