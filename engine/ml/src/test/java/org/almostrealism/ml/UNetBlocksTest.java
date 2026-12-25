@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.AudioEncoderPrimitivesTest;
 import org.almostrealism.dsl.GroupNormPrimitiveTest;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
@@ -127,6 +128,18 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		Assert.assertThrows(IllegalArgumentException.class, () -> timestepFeatures(1, 0, true, 0.0, 1.0));
 	}
 
+	/**
+	 * The timestep embedding takes one timestep per batch entry: an input holding several values per
+	 * entry is refused rather than read as a longer batch of timesteps.
+	 */
+	@Test(timeout = 60000)
+	public void timestepsRejectSeveralValuesPerBatchEntry() {
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> timesteps(8, true, 0.0, 1.0, 10000).getResultant(cp(new PackedCollection(shape(2, 3)))));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> timesteps(8, true, 0.0, 1.0, 10000).getResultant(cp(new PackedCollection(shape(2, 1, 1)))));
+	}
+
 	/** The attention heads must divide the width of the projections. */
 	@Test(timeout = 60000)
 	public void projectedAttentionRejectsHeadsThatDoNotDivideTheWidth() {
@@ -213,6 +226,62 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				Assert.assertTrue("the gradient of a weight of " + numeric.length + " values differs by "
 						+ difference + " of " + magnitude, difference <= 0.02 * magnitude);
 			}
+		}
+	}
+
+	/**
+	 * Two residual blocks project their shifts from one timestep embedding, as every residual block
+	 * of the U-Net does: the first from the embedding's own chain and the second from a
+	 * {@link BranchBlock} of it. The gradient of the embedding weight is the sum of the two blocks'
+	 * contributions, so it matches finite differences of the whole model.
+	 */
+	@Test(timeout = 600000)
+	public void sharedEmbeddingReceivesTheGradientOfEveryResidualBlock() {
+		Random random = new Random(23);
+		int channels = 4;
+		TraversalPolicy shape = shape(1, channels, 3, 3);
+		TraversalPolicy timeShape = shape(1, 3);
+		PackedCollection embedWeight = gaussian(shape(5, 3), random);
+		PackedCollection input = gaussian(shape, random);
+		PackedCollection time = gaussian(timeShape, random);
+		PackedCollection outputGradient = gaussian(shape, random);
+
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(shape, recorder);
+		SequentialBlock embedding = new SequentialBlock(timeShape);
+		model.addInput(embedding);
+		embedding.add(dense(embedWeight));
+		BranchBlock split = embedding.add(new BranchBlock(embedding.getOutputShape()));
+		SequentialBlock secondShift = split.append(new SequentialBlock(split.getOutputShape()));
+
+		for (SequentialBlock shift : List.of(embedding, secondShift)) {
+			shift.add(silu());
+			shift.add(dense(gaussian(shape(channels, 5), random), gaussian(shape(channels), random)));
+		}
+
+		for (SequentialBlock shift : List.of(embedding, secondShift)) {
+			model.add(unetResnetBlock(shape, 2, GROUP_NORM_EPSILON,
+					gaussian(shape(channels), random), gaussian(shape(channels), random),
+					gaussian(shape(channels, channels, 3, 3), random), gaussian(shape(channels), random), shift,
+					gaussian(shape(channels), random), gaussian(shape(channels), random),
+					gaussian(shape(channels, channels, 3, 3), random), gaussian(shape(channels), random), null, null));
+		}
+
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input, time);
+			compiled.backward(outputGradient);
+
+			Evaluable<PackedCollection> loss = multiply(cv(shape, 0), cv(shape, 1)).sum().get();
+			DoubleSupplier objective = () ->
+					loss.evaluate(compiled.forward(input, time), outputGradient).toDouble();
+			double[] numeric = extrapolatedDifferences(embedWeight, 1e-2, objective);
+			double[] analytic = recorder.gradientOfSize(numeric.length);
+			double magnitude = maxDifference(numeric, new double[numeric.length]);
+			double difference = maxDifference(numeric, analytic);
+			log("shared embedding: max |numeric|=" + magnitude + " max |diff|=" + difference);
+			Assert.assertTrue("the gradient must not be trivially zero", magnitude > 1e-3);
+			Assert.assertTrue("the embedding gradient differs by " + difference + " of " + magnitude,
+					difference <= 0.02 * magnitude);
 		}
 	}
 

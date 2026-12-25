@@ -53,7 +53,7 @@ loads one loads the other. The parity script takes any of them.
 | Component | Status | Where |
 |---|---|---|
 | Convolution 2-D, SiLU, linear | Existing | `ConvolutionLayerFeatures`, `LayerFeatures` |
-| GroupNorm (channel-first, affine) | **New** in stage 1, general layer + PDSL `group_norm` | `NormalizationLayerFeatures.groupNorm`, `PdslBuiltins` |
+| GroupNorm (channel-first, affine) | **New** in stage 1: per-channel parameters of the general `norm` layer + PDSL `group_norm` | `NormalizationLayerFeatures.norm`, `PdslBuiltins` |
 | LayerNorm, GEGLU feed-forward, residual sublayers | Existing; the sub-layers **take** their pre-norm epsilon | `TransformerBlockFeatures` |
 | Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
 | Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) over the existing Fourier feature projection, moved to `DiffusionFeatures` with a cosines-first choice | `DiffusionFeatures.timesteps/fourierFeatures/timestepFeatures` |
@@ -107,12 +107,14 @@ Delivered:
 
 ### Measurements
 
-<!-- TODO(review): figures below predate the switch to seeded fixture weights; re-measure or state which weights they used. -->
-
 One denoising step at the published configuration (866M parameters, `[1, 8, 256, 16]`
 latent, 16 context tokens), measured by
 `LatentDiffusionUNetTest.tangoDenoisingStepMeasurement` on a CUDA host (NVIDIA GB10, unified
-memory) with `AR_HARDWARE_MEMORY_SCALE=7`. Two runs:
+memory) with `AR_HARDWARE_MEMORY_SCALE=7`. Two runs, both taken when the test still built the
+network on zero-initialized weight buffers allocated by the U-Net itself. The test now loads
+seeded `LatentDiffusionUNetWeightFixture` weights through a `StateDictionary`, and the figures
+have not been re-measured since; the memory figures in particular may differ, because the
+dictionary rather than the network now owns the weights.
 
 | Quantity | Value |
 |---|---|

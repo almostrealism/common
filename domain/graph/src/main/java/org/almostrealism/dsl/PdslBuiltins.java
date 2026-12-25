@@ -923,10 +923,17 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * normalized over its channels and positions, and each channel is then scaled and shifted by its
 	 * own weight and bias.
 	 *
+	 * <p>This is the group normalization of
+	 * {@link org.almostrealism.layers.NormalizationLayerFeatures#norm(TraversalPolicy, int, int,
+	 * PackedCollection, PackedCollection, double, boolean, io.almostrealism.compute.ComputeRequirement...)
+	 * norm} over the features of each batch entry, with per-channel parameters.</p>
+	 *
 	 * @param args {@code (groups, weights, biases, epsilon)}; the weights and biases hold one value
 	 *             per channel and either may be {@code null} for none
 	 * @return a factory that creates the normalization for a {@code [batch, channels, ...]} input
-	 * @see org.almostrealism.layers.NormalizationLayerFeatures#groupNorm
+	 * @throws IllegalArgumentException when the factory is applied to an input without an axis after
+	 *                                  its channels, or with channels the groups do not divide, or
+	 *                                  when a parameter does not hold one value per channel
 	 */
 	private Function<TraversalPolicy, CellularLayer> callGroupNorm(List<Object> args) {
 		if (args.size() != 4) {
@@ -937,7 +944,26 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		PackedCollection weights = (PackedCollection) args.get(1);
 		PackedCollection biases = (PackedCollection) args.get(2);
 		double epsilon = toDouble(args.get(3));
-		return shape -> groupNorm(shape, groups, weights, biases, epsilon);
+		return shape -> {
+			if (shape.getDimensions() < 3) {
+				throw new IllegalArgumentException("group_norm() requires a [batch, channels, ...] input, not " + shape);
+			}
+
+			int channels = shape.length(1);
+			if (groups < 1 || channels % groups != 0) {
+				throw new IllegalArgumentException(groups + " groups do not divide " + channels + " channels");
+			}
+
+			for (PackedCollection parameter : new PackedCollection[] { weights, biases }) {
+				if (parameter != null && parameter.getShape().getTotalSize() != channels) {
+					throw new IllegalArgumentException("group_norm() of " + channels
+							+ " channels requires one parameter per channel, not " + parameter.getShape());
+				}
+			}
+
+			int features = Math.toIntExact(shape.getTotalSizeLong() / shape.length(0));
+			return norm(shape, features, groups, weights, biases, epsilon, false);
+		};
 	}
 
 	/**

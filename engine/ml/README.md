@@ -718,6 +718,11 @@ model; the replication's design, status and later stages are in
 [docs/tango-replication.md](docs/tango-replication.md). It is a `DiffusionModel`, so
 `DiffusionSampler` drives it.
 
+`LatentDiffusionUNet` and `DiffusionTransformer` share their life cycle through
+`CompiledDiffusionModel`: the network is built once from the `StateDictionary`, every weight of
+the dictionary must have been read before it is compiled, it is compiled once (with an optional
+operation profile), and the compiled network, the network and the dictionary are destroyed together.
+
 ### DiffusionTransformer
 
 A conditional diffusion architecture combining self-attention with optional cross-attention:

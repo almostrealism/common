@@ -17,13 +17,11 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.UNetFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
-import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 
@@ -31,9 +29,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * The conditional U-Net of a latent diffusion model, assembled for inference from a checkpoint in the
@@ -77,19 +73,13 @@ import java.util.Set;
  * as well, which every residual block projects its shift from. Those projections are therefore graph
  * edges too, and gradients reach the embedding and projection weights through them.</p>
  */
-public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, DiffusionTransformerFeatures {
+public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetFeatures, DiffusionTransformerFeatures {
 
 	/** The batch the network is built for. Classifier-free guidance runs it once per branch. */
 	public static final int BATCH = 1;
 
 	/** The architecture. */
 	private final LatentDiffusionUNetConfig config;
-
-	/** The weights. */
-	private final StateDictionary stateDictionary;
-
-	/** The weights of {@link #stateDictionary} the network has not read yet. */
-	private final Set<String> unusedWeights;
 
 	/** The shape of every skip connection, in the order the encoder half saves them. */
 	private final List<TraversalPolicy> skipShapes;
@@ -115,15 +105,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 	/** The context input, whose branches the cross-attention keys and values are projected on. */
 	private Block context;
-
-	/** The assembled network, built on first use. */
-	private Model model;
-
-	/** The compiled network, compiled on first use. */
-	private CompiledModel compiled;
-
-	/** The profile the network was compiled with, if any. */
-	private OperationProfile profile;
 
 	/**
 	 * Creates a U-Net whose cross-attention reads every context token. Nothing is built until the
@@ -153,10 +134,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 */
 	public LatentDiffusionUNet(LatentDiffusionUNetConfig config, StateDictionary stateDictionary,
 							   PackedCollection contextMask) {
-		if (stateDictionary == null) {
-			throw new IllegalArgumentException("The U-Net requires a StateDictionary of its weights");
-		}
-
+		super(requireWeights(stateDictionary));
 		if (contextMask != null && contextMask.getShape().getTotalSize() != config.getContextLength()) {
 			throw new IllegalArgumentException("The context mask must hold " + config.getContextLength()
 					+ " values, not " + contextMask.getShape().getTotalSize());
@@ -164,8 +142,6 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 
 		this.config = config;
 		this.contextMask = contextMask;
-		this.stateDictionary = stateDictionary;
-		this.unusedWeights = new HashSet<>(stateDictionary.keySet());
 		this.skipShapes = new ArrayList<>();
 		this.levelShapes = new ArrayList<>();
 	}
@@ -203,21 +179,19 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	public List<TraversalPolicy> getLevelShapes() { return Collections.unmodifiableList(levelShapes); }
 
 	/**
-	 * Builds and compiles the network, once; later calls return without doing anything.
+	 * Returns the weights given to a constructor, failing when there are none: unlike a network
+	 * trained from scratch, the U-Net has no use for freshly allocated weights.
 	 *
-	 * @param profile the profile to compile with, or {@code null}
-	 * @return this U-Net
-	 * @throws IllegalArgumentException if the weights hold a tensor the network does not use
+	 * @param stateDictionary the weights
+	 * @return {@code stateDictionary}
+	 * @throws IllegalArgumentException if there is no dictionary
 	 */
-	public LatentDiffusionUNet compile(OperationProfile profile) {
-		if (compiled == null) {
-			Model m = getModel();
-			validateWeights();
-			this.profile = profile;
-			compiled = m.compile(false, profile);
+	private static StateDictionary requireWeights(StateDictionary stateDictionary) {
+		if (stateDictionary == null) {
+			throw new IllegalArgumentException("The U-Net requires a StateDictionary of its weights");
 		}
 
-		return this;
+		return stateDictionary;
 	}
 
 	@Override
@@ -227,24 +201,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 			throw new IllegalArgumentException("The U-Net requires the cross-attention context");
 		}
 
-		compile(null);
-		return compiled.forward(x, t, crossAttnCond);
-	}
-
-	@Override
-	public OperationProfile getProfile() { return profile; }
-
-	/**
-	 * Returns the assembled network, building it on first use.
-	 *
-	 * @return the network
-	 */
-	protected Model getModel() {
-		if (model == null) {
-			model = buildModel();
-		}
-
-		return model;
+		return getCompiledModel().forward(x, t, crossAttnCond);
 	}
 
 	/**
@@ -254,6 +211,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 *
 	 * @return the network
 	 */
+	@Override
 	protected Model buildModel() {
 		TraversalPolicy latent = getLatentShape();
 		Model network = new Model(latent);
@@ -284,7 +242,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		addMiddle(unet);
 		addDecoder(unet, skips);
 
-		unet.add(unetOutput(current(unet), config.getNormGroups(), config.getNormEpsilon(),
+		unet.add(unetOutput(unet.getOutputShape(), config.getNormGroups(), config.getNormEpsilon(),
 				weight("conv_norm_out.weight", firstChannels), weight("conv_norm_out.bias", firstChannels),
 				weight("conv_out.weight", config.getOutChannels(), firstChannels, 3, 3),
 				weight("conv_out.bias", config.getOutChannels())));
@@ -314,13 +272,13 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 			}
 
 			if (level < config.getLevels() - 1) {
-				unet.add(convolution2d(current(unet),
+				unet.add(convolution2d(unet.getOutputShape(),
 						weight(prefix + ".downsamplers.0.conv.weight", channels, channels, 3, 3),
 						weight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
 				saveSkip(unet, skips);
 			}
 
-			levelShapes.add(current(unet));
+			levelShapes.add(unet.getOutputShape());
 		}
 	}
 
@@ -336,7 +294,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 		addResnet(unet, "mid_block.resnets.0", channels);
 		addTransformer(unet, "mid_block.attentions.0", config.getAttentionHeads(deepest));
 		addResnet(unet, "mid_block.resnets.1", channels);
-		levelShapes.add(current(unet));
+		levelShapes.add(unet.getOutputShape());
 	}
 
 	/**
@@ -362,12 +320,12 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 			}
 
 			if (level > 0) {
-				unet.add(upsample(current(unet),
+				unet.add(upsample(unet.getOutputShape(),
 						weight(prefix + ".upsamplers.0.conv.weight", channels, channels, 3, 3),
 						weight(prefix + ".upsamplers.0.conv.bias", channels)));
 			}
 
-			levelShapes.add(current(unet));
+			levelShapes.add(unet.getOutputShape());
 		}
 
 		if (!skips.isEmpty()) {
@@ -384,7 +342,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 * @param outChannels the block's output channels
 	 */
 	private void addResnet(SequentialBlock unet, String prefix, int outChannels) {
-		TraversalPolicy shape = current(unet);
+		TraversalPolicy shape = unet.getOutputShape();
 		int inChannels = shape.length(1);
 		boolean shortcut = inChannels != outChannels;
 		unet.add(unetResnetBlock(shape, config.getNormGroups(), config.getNormEpsilon(),
@@ -408,7 +366,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 * @param heads  the attention heads
 	 */
 	private void addTransformer(SequentialBlock unet, String prefix, int heads) {
-		TraversalPolicy shape = current(unet);
+		TraversalPolicy shape = unet.getOutputShape();
 		int channels = shape.length(1);
 		int positions = shape.length(2) * shape.length(3);
 		int contextDim = config.getCrossAttentionDim();
@@ -482,60 +440,7 @@ public class LatentDiffusionUNet implements DiffusionModel, UNetFeatures, Diffus
 	 * @param skips the skip connections saved so far, to which the new one is pushed
 	 */
 	private void saveSkip(SequentialBlock unet, Deque<Block> skips) {
-		skipShapes.add(current(unet));
+		skipShapes.add(unet.getOutputShape());
 		skips.push(unet.branch());
-	}
-
-	/**
-	 * The shape of the map at the end of the main path so far, without a traversal axis.
-	 *
-	 * @param unet the network's main path
-	 * @return the current shape
-	 */
-	private TraversalPolicy current(SequentialBlock unet) {
-		return shape(unet.getOutputShape().extent());
-	}
-
-	/**
-	 * Reads a weight from the dictionary under its published name, checking that it holds the
-	 * shape the configuration implies.
-	 *
-	 * @param key  the weight's name
-	 * @param dims the expected shape
-	 * @return the weight, viewed in the expected shape
-	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in another shape
-	 * @see StateDictionary#require(String, TraversalPolicy)
-	 */
-	private PackedCollection weight(String key, int... dims) {
-		PackedCollection weight = stateDictionary.require(key, shape(dims));
-		unusedWeights.remove(key);
-		return weight;
-	}
-
-	/**
-	 * Checks that the network read every weight of the dictionary.
-	 *
-	 * @throws IllegalArgumentException naming a weight the network did not use
-	 */
-	protected void validateWeights() {
-		unusedWeights.stream().sorted().findFirst().ifPresent(key -> {
-			throw new IllegalArgumentException(unusedWeights.size()
-					+ " weights were not used by the U-Net, such as " + key);
-		});
-	}
-
-	@Override
-	public void destroy() {
-		if (compiled != null) {
-			compiled.destroy();
-			compiled = null;
-		}
-
-		if (model != null) {
-			model.destroy();
-			model = null;
-		}
-
-		stateDictionary.destroy();
 	}
 }

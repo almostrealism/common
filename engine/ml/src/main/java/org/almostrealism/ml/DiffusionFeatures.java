@@ -181,7 +181,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @param scale Factor applied to the timestep before it multiplies the frequencies
 	 * @param maxPeriod Maximum period for the sinusoidal functions (default 10000)
 	 * @return Factor mapping a {@code [batch, 1]} timestep input to its {@code [batch, inputCount]} embedding
-	 * @throws IllegalArgumentException if {@code inputCount} is odd or smaller than two
+	 * @throws IllegalArgumentException if {@code inputCount} is odd or smaller than two; the factor
+	 *                                  throws it as well for an input that is neither {@code [batch]}
+	 *                                  nor {@code [batch, 1]}, rather than reading it as a flat batch
 	 */
 	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, int maxPeriod) {
 		if (inputCount < 2 || inputCount % 2 != 0) {
@@ -194,7 +196,14 @@ public interface DiffusionFeatures extends LayerFeatures {
 				.multiply(scale / (2.0 * Math.PI)).reshape(hDim, 1);
 
 		return input -> {
-			int batch = shape(input).getTotalSize();
+			TraversalPolicy inputShape = shape(input);
+			if (inputShape.getDimensions() > 2
+					|| (inputShape.getDimensions() == 2 && inputShape.length(1) != 1)) {
+				throw new IllegalArgumentException("Timestep embeddings require [batch] or [batch, 1] timesteps, not "
+						+ inputShape);
+			}
+
+			int batch = inputShape.getTotalSize();
 			return fourierFeatures(batch, inputCount, c(input).reshape(batch, 1), frequencies, flip);
 		};
 	}

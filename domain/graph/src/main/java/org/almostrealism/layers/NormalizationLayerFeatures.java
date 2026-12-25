@@ -410,8 +410,17 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * <p>Normalizes the input over groups, applies learnable scale ({@code weights}) and
 	 * shift ({@code biases}) parameters, and outputs the same shape as the input.</p>
 	 *
+	 * <p>The input is viewed as runs of {@code size} consecutive features, each run divided into
+	 * {@code groups} consecutive groups that are normalized on their own. A parameter holds either
+	 * one value per feature of a run, or one value per <em>channel</em>: fewer values than
+	 * {@code size}, a multiple of {@code groups} that divides it, each applying to
+	 * {@code size / values} consecutive features. The latter is the per-channel affine of a
+	 * channel-first group normalization, PyTorch's {@code GroupNorm(groups, channels, eps)} over a
+	 * {@code [batch, channels, ...]} input, where {@code size} is the features of one batch entry
+	 * and every channel's positions are consecutive.</p>
+	 *
 	 * @param shape        the input and output shape
-	 * @param size         the total number of normalization parameters
+	 * @param size         the number of consecutive features normalized together in groups
 	 * @param groups       the number of normalization groups
 	 * @param weights      the normalization scale parameters (may be null for no scaling)
 	 * @param biases       the normalization shift parameters (may be null for no bias)
@@ -419,6 +428,8 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * @param init         when {@code true}, scale parameters are initialized to 1 and bias to 0
 	 * @param requirements optional compute requirements
 	 * @return the constructed norm {@link CellularLayer}
+	 * @throws IllegalArgumentException if there are fewer than one group, or a parameter holds
+	 *                                  neither one value per feature nor one per channel
 	 */
 	default CellularLayer norm(TraversalPolicy shape,
 							   int size, int groups,
@@ -426,9 +437,17 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 							   PackedCollection biases,
 							   double eps, boolean init,
 							   ComputeRequirement... requirements) {
-		if ((weights != null && shape(weights).getTotalSize() != size) ||
-				(biases != null && shape(biases).getTotalSize() != size)) {
-			throw new IllegalArgumentException();
+		if (groups < 1) {
+			throw new IllegalArgumentException("Normalization requires at least one group, not " + groups);
+		}
+
+		for (PackedCollection parameter : new PackedCollection[] { weights, biases }) {
+			int count = parameter == null ? size : shape(parameter).getTotalSize();
+			if (count != size && (count == 0 || size % count != 0 || count % groups != 0)) {
+				throw new IllegalArgumentException("A normalization of " + size + " features in "
+						+ groups + " groups requires one parameter per feature or per channel, not "
+						+ parameter.getShape());
+			}
 		}
 
 		if (size % groups != 0) {
@@ -462,68 +481,6 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 			if (b != null) out = out.add(perFeature(out, b));
 			return out.reshape(outputShape.traverseEach());
 		}, prop, setup, requirements);
-	}
-
-	/**
-	 * Creates a channel-first group-normalization layer over the given weights, as a checkpoint
-	 * supplies them: the normalization of PyTorch's {@code GroupNorm(groups, channels, eps)} for
-	 * an input laid out {@code [batch, channels, ...]}.
-	 *
-	 * <p>The channels of every batch entry are divided into {@code groups} consecutive groups,
-	 * and the values of each group (its channels across every spatial position) are shifted to
-	 * zero mean and divided by their standard deviation, with {@code eps} added to the variance.
-	 * Each channel is then scaled by its own weight and shifted by its own bias, the same value at
-	 * every spatial position. This differs from {@link #norm(TraversalPolicy, int, int,
-	 * PackedCollection, PackedCollection, double, boolean, ComputeRequirement...)}, whose
-	 * parameters apply to runs of consecutive features and so describe a channel-last layout.</p>
-	 *
-	 * @param shape        the input and output shape {@code [batch, channels, ...]}, with at least
-	 *                     one axis after the channels
-	 * @param groups       the number of groups, which must divide the number of channels
-	 * @param weights      the scale of each channel, {@code channels} values, or {@code null}
-	 * @param biases       the shift of each channel, {@code channels} values, or {@code null}
-	 * @param eps          small constant added to the variance for numerical stability
-	 * @param requirements optional compute requirements
-	 * @return the normalization layer, registering the non-null parameters as its weights
-	 * @throws IllegalArgumentException if the shape has fewer than three axes, the groups do not
-	 *                                  divide the channels, or a parameter does not hold one value
-	 *                                  per channel
-	 */
-	default CellularLayer groupNorm(TraversalPolicy shape, int groups,
-									PackedCollection weights, PackedCollection biases,
-									double eps, ComputeRequirement... requirements) {
-		if (shape.getDimensions() < 3) {
-			throw new IllegalArgumentException("Group normalization requires a [batch, channels, ...] input, not " + shape);
-		}
-
-		int batch = shape.length(0);
-		int channels = shape.length(1);
-		int positions = Math.toIntExact(shape.getTotalSizeLong() / ((long) batch * channels));
-		if (groups < 1 || channels % groups != 0) {
-			throw new IllegalArgumentException(groups + " groups do not divide " + channels + " channels");
-		}
-
-		for (PackedCollection parameter : new PackedCollection[] { weights, biases }) {
-			if (parameter != null && parameter.getShape().getTotalSize() != channels) {
-				throw new IllegalArgumentException("Group normalization of " + channels
-						+ " channels requires one parameter per channel, not " + parameter.getShape());
-			}
-		}
-
-		List<PackedCollection> parameters = new ArrayList<>();
-		if (weights != null) parameters.add(weights);
-		if (biases != null) parameters.add(biases);
-
-		TraversalPolicy viewShape = shape(batch, channels, positions);
-		TraversalPolicy outputShape = shape.traverse(1);
-		return layer("groupNorm", outputShape, outputShape, input -> {
-			CollectionProducer in = c(input).reshape(batch, groups, (channels / groups) * positions);
-			CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt())
-					.reshape(viewShape);
-			if (weights != null) out = out.multiply(perChannel(weights, batch, positions));
-			if (biases != null) out = out.add(perChannel(biases, batch, positions));
-			return out.reshape(outputShape.traverseEach());
-		}, parameters, requirements);
 	}
 
 	/**
@@ -819,29 +776,25 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * {@code r}), which is why each normalization repeats its parameters across the runs explicitly,
 	 * as the dense layer does with its bias.
 	 *
+	 * <p>A parameter holding fewer values than {@code size} is a per-channel parameter: each of its
+	 * values applies to {@code size / values} consecutive features, the positions of one channel of
+	 * a channel-first layout.</p>
+	 *
 	 * @param view      the {@code (runs, size)} view the parameter applies to
-	 * @param parameter the per-feature parameter, {@code size} values
+	 * @param parameter the per-feature parameter, {@code size} values, or a per-channel parameter
+	 *                  whose number of values divides {@code size}
 	 * @return the parameter, repeated for every run, in the shape of {@code view}
 	 */
 	private CollectionProducer perFeature(CollectionProducer view, PackedCollection parameter) {
 		TraversalPolicy viewShape = shape(view);
-		return repeat(viewShape.length(0), cp(parameter)).reshape(viewShape);
-	}
+		int size = viewShape.length(1);
+		int count = parameter.getShape().getTotalSize();
+		CollectionProducer values = cp(parameter);
+		if (count != size) {
+			values = values.reshape(count).traverse(1).repeat(size / count).reshape(size);
+		}
 
-	/**
-	 * Broadcasts a per-channel parameter over a {@code (batch, channels, positions)} view: entry
-	 * {@code c} of the parameter is the value of channel {@code c} at every position of every batch
-	 * entry, as the per-channel affine of {@link #groupNorm} applies it.
-	 *
-	 * @param parameter the per-channel parameter, {@code channels} values
-	 * @param batch     the number of batch entries
-	 * @param positions the number of positions of each channel
-	 * @return the parameter in the shape {@code (batch, channels, positions)}
-	 */
-	private CollectionProducer perChannel(PackedCollection parameter, int batch, int positions) {
-		int channels = parameter.getShape().getTotalSize();
-		return cp(parameter).reshape(channels).repeat(batch).traverse(2).repeat(positions)
-				.reshape(batch, channels, positions);
+		return repeat(viewShape.length(0), values).reshape(viewShape);
 	}
 
 	/**

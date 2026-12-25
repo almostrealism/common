@@ -35,7 +35,7 @@ import java.util.function.DoubleSupplier;
 
 /**
  * Standalone tests of the {@code group_norm} built-in and the channel-first group normalization it
- * lowers to ({@code NormalizationLayerFeatures.groupNorm}), PyTorch's {@code GroupNorm}: the channels
+ * lowers to ({@code NormalizationLayerFeatures.norm} with per-channel parameters), PyTorch's {@code GroupNorm}: the channels
  * of a {@code [batch, channels, ...]} input are split into consecutive groups, every group of every
  * batch entry is normalized over its channels and positions, and each channel is then scaled and
  * shifted by its own parameter. Each case builds the {@code normalize_groups} layer of
