@@ -94,6 +94,43 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertArrayEquals(new int[] {0, 1, 2}, m.getTriangleData()[0]);
 	}
 
+	/**
+	 * A position tensor with more rows than the smallest vertex bank is copied whole: all
+	 * forty rows land in order, and a vector added afterwards, which must move the full bank to
+	 * a larger one, takes index forty while every earlier vertex keeps its position.
+	 */
+	@Test(timeout = 30000)
+	public void positionTensorLargerThanBankThenGrows() {
+		int rows = 40;
+		double[] values = new double[rows * 3];
+		for (int i = 0; i < rows; i++) {
+			values[i * 3] = i;
+			values[i * 3 + 1] = 2.0 * i;
+			values[i * 3 + 2] = -i;
+		}
+
+		PackedCollection points = pack(values).reshape(rows, 3);
+
+		Mesh m = new Mesh(points, new int[][] {{0, 1, 2}, {37, 38, 39}});
+		points.destroy();
+
+		Assert.assertEquals(rows, m.countNodes());
+		Assert.assertEquals(rows, m.addVector(new Vector(7.0, 8.0, 9.0)));
+
+		Vector[] v = m.getVectors();
+		Assert.assertEquals(rows + 1, v.length);
+		for (int i = 0; i < rows; i++) {
+			Assert.assertEquals(i, v[i].getX(), 0.0);
+			Assert.assertEquals(2.0 * i, v[i].getY(), 0.0);
+			Assert.assertEquals(-i, v[i].getZ(), 0.0);
+		}
+
+		Assert.assertEquals(7.0, v[rows].getX(), 0.0);
+		Assert.assertEquals(8.0, v[rows].getY(), 0.0);
+		Assert.assertEquals(9.0, v[rows].getZ(), 0.0);
+		Assert.assertArrayEquals(new int[] {37, 38, 39}, m.getTriangleData()[1]);
+	}
+
 	/** Triangle connectivity is retrievable as index triples. */
 	@Test(timeout = 30000)
 	public void triangleDataRoundTrip() {
