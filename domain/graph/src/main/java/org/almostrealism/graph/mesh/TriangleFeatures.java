@@ -112,7 +112,7 @@ public interface TriangleFeatures extends VectorFeatures {
 	 * @return producer for the unit normal vector
 	 */
 	default CollectionProducer normal(Producer<PackedCollection> t) {
-		return vector(t, 4);
+		return vector(t, 3);
 	}
 
 	/**

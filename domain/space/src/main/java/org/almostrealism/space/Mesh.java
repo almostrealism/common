@@ -126,9 +126,10 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		double getZ(int index);
 
 		/**
-		 * Returns the position vector for the vertex at the specified index.
+		 * Returns the position vector for the vertex at the specified index, as a view of the
+		 * stored position rather than a copy, as {@link #getColor(int)} does for the color.
 		 * @param index the vertex index
-		 * @return the vertex position as a Vector
+		 * @return the vertex position as a Vector view of the vertex data
 		 */
 		Vector getPosition(int index);
 

@@ -16,13 +16,11 @@
 
 package org.almostrealism.space;
 
-import io.almostrealism.code.AdaptEvaluable;
 import io.almostrealism.code.Constant;
 import io.almostrealism.code.Operator;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
-import io.almostrealism.relation.Provider;
 import org.almostrealism.algebra.ParticleGroup;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CollectionProducer;
@@ -482,12 +480,12 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 
 			return normalize(n);
 		} else {
+			CollectionProducer n = normal(cp(getData()));
+
 			if (useT && getTransform(true) != null) {
-				return normalize(getTransform(true).transform(
-						v(new Vector(getData().get(3), 0)),
-						TransformMatrix.TRANSFORM_AS_NORMAL));
+				return normalize(getTransform(true).transform(n, TransformMatrix.TRANSFORM_AS_NORMAL));
 			} else {
-				return vector(c(getData().get(3).clone()));
+				return n;
 			}
 		}
 	}
@@ -503,6 +501,9 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * therefore in world space, matching the contract of {@link AbstractSurface#getColorAt} and
 	 * {@link #getValueAt} (which inverse-transform the incoming point themselves) rather than
 	 * being left in local space and transformed a second time during shading.</p>
+	 *
+	 * <p>The distance is a {@link TriangleIntersectAt} computation over the triangle data and
+	 * the local ray, so it compiles into the kernel of whatever consumes it.</p>
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
@@ -511,11 +512,7 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		Producer<Ray> local = ray;
 		if (ut) local = (Producer) t.getInverse().transform(ray);
 
-		Evaluable<Ray> er = local.get();
-		PackedCollection triangle = getData().traverse(0);
-		return new ShadableIntersection(this, ray, func(shape(1),
-				args ->
-						new AdaptEvaluable<>(intersectAt, er, new Provider<>(triangle)).evaluate(args)));
+		return new ShadableIntersection(this, ray, TriangleIntersectAt.construct(cp(getData()), local));
 	}
 
 	@Override

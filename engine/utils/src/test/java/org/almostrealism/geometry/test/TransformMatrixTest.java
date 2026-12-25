@@ -1372,6 +1372,36 @@ public class TransformMatrixTest extends TestSuiteBase implements RayFeatures, T
 	}
 
 	/**
+	 * The scale factor is exact for a rotated, translated, uniformly scaled or reflected
+	 * transform, is the geometric mean of the axis factors otherwise, and is zero for a
+	 * singular transform. The rotation is the one with cosine 0.6 and sine 0.8, scaled by 5,
+	 * so that every element is exact in single precision.
+	 */
+	@Test(timeout = 10000)
+	public void scaleFactor() {
+		assertEquals(1.0, new TransformMatrix().scaleFactor(), 1e-9);
+
+		TransformMatrix rotatedScaled = new TransformMatrix(new double[][] {
+				{ 3, -4, 0, 5 },
+				{ 4, 3, 0, -2 },
+				{ 0, 0, 5, 7 },
+				{ 0, 0, 0, 1 } });
+		assertEquals(5.0, rotatedScaled.scaleFactor(), 1e-9);
+
+		TransformMatrix reflected = new TransformMatrix(new double[][] {
+				{ -2, 0, 0, 0 }, { 0, 2, 0, 0 }, { 0, 0, 2, 0 }, { 0, 0, 0, 1 } });
+		assertEquals(2.0, reflected.scaleFactor(), 1e-9);
+
+		TransformMatrix stretched = new TransformMatrix(new double[][] {
+				{ 1, 0, 0, 0 }, { 0, 2, 0, 0 }, { 0, 0, 4, 0 }, { 0, 0, 0, 1 } });
+		assertEquals(2.0, stretched.scaleFactor(), 1e-9);
+
+		TransformMatrix singular = new TransformMatrix(new double[][] {
+				{ 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 } });
+		assertEquals(0.0, singular.scaleFactor(), 1e-9);
+	}
+
+	/**
 	 * Tests behavior when a scale transform has zero in one dimension.
 	 */
 	@Test(timeout = 10000)

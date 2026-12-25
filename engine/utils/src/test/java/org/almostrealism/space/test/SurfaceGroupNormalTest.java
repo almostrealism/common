@@ -178,6 +178,46 @@ public class SurfaceGroupNormalTest extends TestSuiteBase {
 		Assert.assertEquals("Normal Z", 0.0, result.toDouble(2), 0.01);
 	}
 
+	/**
+	 * Verifies how children that do not supply their distance are treated. When no child
+	 * supplies one, the first child with a normal is used, even where a later child is nearer;
+	 * once any child supplies its distance, only such children are candidates.
+	 */
+	@Test(timeout = 30000)
+	public void childrenWithoutDistance() {
+		ShadableSurface first = withoutDistance(new Sphere(new Vector(0.0, 0.0, 0.0), 1.0));
+		ShadableSurface second = withoutDistance(new Sphere(new Vector(5.0, 0.0, 0.0), 1.0));
+
+		SurfaceGroup<ShadableSurface> unknown = new SurfaceGroup<>();
+		unknown.addSurface(first);
+		unknown.addSurface(second);
+
+		PackedCollection result = normalize(unknown.getNormalAt(vector(5.0, 1.0, 0.0))).evaluate();
+		Assert.assertEquals("Normal X", 5.0 / Math.sqrt(26.0), result.toDouble(0), 0.01);
+		Assert.assertEquals("Normal Y", 1.0 / Math.sqrt(26.0), result.toDouble(1), 0.01);
+
+		SurfaceGroup<ShadableSurface> mixed = new SurfaceGroup<>();
+		mixed.addSurface(first);
+		mixed.addSurface(new Sphere(new Vector(5.0, 0.0, 0.0), 1.0));
+
+		result = normalize(mixed.getNormalAt(vector(0.0, 1.0, 0.0))).evaluate();
+		Assert.assertEquals("Normal X", -5.0 / Math.sqrt(26.0), result.toDouble(0), 0.01);
+		Assert.assertEquals("Normal Y", 1.0 / Math.sqrt(26.0), result.toDouble(1), 0.01);
+	}
+
+	/**
+	 * Returns a {@link ShadableSurface} that behaves as the given sphere, except that it does
+	 * not supply its distance.
+	 *
+	 * @param sphere  the sphere to delegate to
+	 * @return the surface
+	 */
+	private static ShadableSurface withoutDistance(Sphere sphere) {
+		return (ShadableSurface) Proxy.newProxyInstance(
+				ShadableSurface.class.getClassLoader(), new Class<?>[] { ShadableSurface.class },
+				(proxy, method, args) -> "distanceTo".equals(method.getName()) ? null : method.invoke(sphere, args));
+	}
+
 	/** Verifies correct normal computation for a point at 45 degrees on a unit sphere. */
 	@Test(timeout = 5000)
 	public void diagonalSphereNormal() {
