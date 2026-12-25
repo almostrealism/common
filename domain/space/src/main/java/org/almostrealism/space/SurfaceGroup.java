@@ -119,6 +119,17 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 		return this.surfaces.get(index);
 	}
 
+	/**
+	 * Returns the number of surfaces addressable through {@link #getSurface(int)}.
+	 * Subclasses that override {@link #getSurface(int)} to supply surfaces stored
+	 * elsewhere (such as {@link Mesh}) override this to count them.
+	 *
+	 * @return  the number of surfaces
+	 */
+	public int getSurfaceCount() {
+		return this.surfaces.size();
+	}
+
 	@Override
 	public void forEach(Consumer<? super T> consumer) {
 		surfaces.forEach(consumer);
@@ -159,66 +170,48 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	 * <p>The correct child is identified by computing the geometric surface
 	 * distance from the point to each child. For {@link AbstractSurface}
 	 * children, this is {@code |distance_from_center - size|}; for other
-	 * children, the first non-null normal is returned since no position
-	 * information is available. The child with the smallest surface distance
-	 * is selected.</p>
+	 * children the distance is unknown: such a child is selected only when no
+	 * earlier child has supplied a normal, and any child whose distance is known
+	 * replaces it. Among children of known distance the nearest is selected, the
+	 * earlier one on a tie.</p>
+	 *
+	 * <p>The selection is a single computation: each candidate is folded into the
+	 * running choice with {@link #lessThan(Producer, Producer, Producer, Producer)},
+	 * so the normal is chosen inside the kernel for every point evaluated.</p>
 	 *
 	 * @param point a producer for the 3D point at which to compute the normal
-	 * @return a producer for the surface normal vector, or null if the group has no children
+	 * @return a producer for the surface normal vector, or null if no child supplies a normal
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
-		if (surfaces.isEmpty()) return null;
-
 		TransformMatrix m = getTransform(true);
-		Producer<PackedCollection> p = point;
-		if (m != null) {
-			p = m.getInverse().transform(point, TransformMatrix.TRANSFORM_AS_LOCATION);
-		}
+		Producer<PackedCollection> p = m == null ? point
+				: m.getInverse().transform(point, TransformMatrix.TRANSFORM_AS_LOCATION);
 
-		Producer<PackedCollection> fp = p;
+		Producer<PackedCollection> bestNormal = null;
+		Producer<PackedCollection> bestDist = null;
 
-		return () -> args -> {
-			PackedCollection pointVal = fp.get().evaluate(args);
-			if (pointVal == null) return null;
+		for (T child : surfaces) {
+			Producer<PackedCollection> normal = child.getNormalAt(p);
+			if (normal == null) continue;
 
-			double px = pointVal.toDouble(0);
-			double py = pointVal.toDouble(1);
-			double pz = pointVal.toDouble(2);
-
-			double bestDist = Double.MAX_VALUE;
-			PackedCollection bestNormal = null;
-
-			for (T child : surfaces) {
-				Producer<PackedCollection> childNormal = child.getNormalAt(fp);
-				if (childNormal == null) continue;
-
-				PackedCollection normalVal = childNormal.get().evaluate(args);
-				if (normalVal == null) continue;
-
-				double surfaceDist;
-
-				if (child instanceof AbstractSurface) {
-					AbstractSurface as = (AbstractSurface) child;
-					Vector loc = as.getLocation();
-					double size = as.getSize();
-					double dx = px - (loc != null ? loc.getX() : 0);
-					double dy = py - (loc != null ? loc.getY() : 0);
-					double dz = pz - (loc != null ? loc.getZ() : 0);
-					double distFromCenter = Math.sqrt(dx * dx + dy * dy + dz * dz);
-					surfaceDist = Math.abs(distFromCenter - size);
-				} else {
-					surfaceDist = Double.MAX_VALUE;
-				}
-
-				if (surfaceDist < bestDist) {
-					bestDist = surfaceDist;
-					bestNormal = normalVal;
-				}
+			Producer<PackedCollection> dist = null;
+			if (child instanceof AbstractSurface) {
+				AbstractSurface as = (AbstractSurface) child;
+				Vector loc = as.getLocation() == null ? new Vector(0.0, 0.0, 0.0) : as.getLocation();
+				dist = length(subtract(p, v(loc))).subtract(c(as.getSize())).abs();
 			}
 
-			return bestNormal;
-		};
+			if (bestNormal == null || (bestDist == null && dist != null)) {
+				bestNormal = normal;
+				bestDist = dist;
+			} else if (dist != null) {
+				bestNormal = lessThan(dist, bestDist, normal, bestNormal);
+				bestDist = min(dist, bestDist);
+			}
+		}
+
+		return bestNormal;
 	}
 
 	@Override

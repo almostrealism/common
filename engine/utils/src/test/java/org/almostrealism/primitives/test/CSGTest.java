@@ -77,6 +77,22 @@ public class CSGTest extends TestSuiteBase {
 		assertEquals(0.0, d[1][1], TOLERANCE);
 	}
 
+	/**
+	 * Subtracting an interval that lies wholly before another leaves the other unchanged:
+	 * {@code [5, 6] - [1, 2]} has no piece before {@code [1, 2]} and the piece after it is
+	 * {@code [max(2, 5), 6] = [5, 6]}.
+	 */
+	@Test(timeout = 30000)
+	public void intervalDifferenceOfEarlierIntervalKeepsWhole() {
+		CSG csg = new CSG(new Sphere(), new Sphere(), CSG.DIFFERENCE);
+		double[][] d = csg.intervalDifference(new double[] { 5.0, 6.0 }, new double[] { 1.0, 2.0 });
+
+		assertEquals(0.0, d[0][0], TOLERANCE);
+		assertEquals(0.0, d[0][1], TOLERANCE);
+		assertEquals(5.0, d[1][0], TOLERANCE);
+		assertEquals(6.0, d[1][1], TOLERANCE);
+	}
+
 	/** The intersection of two overlapping intervals is their common span. */
 	@Test(timeout = 30000)
 	public void intervalIntersectionIsCommonSpan() {

@@ -133,27 +133,33 @@ public class CSG extends AbstractSurface {
 	/**
 	 * Computes the set difference of two intervals ({@code ia} minus {@code ib}).
 	 *
+	 * <p>The difference is at most two pieces: the part of {@code ia} before {@code ib},
+	 * {@code [ia[0], min(ib[0], ia[1])]}, and the part after it,
+	 * {@code [max(ib[1], ia[0]), ia[1]]}. A piece that does not exist is reported as
+	 * {@code {0, 0}}; a piece of zero length is not distinguished from a missing one, so
+	 * callers must treat a {@code {0, 0}} piece as empty.</p>
+	 *
 	 * @param ia the interval to subtract from
 	 * @param ib the interval to subtract
 	 * @return a two-element array of two-element intervals representing the difference
 	 */
     public double[][] intervalDifference(double[] ia, double[] ib) {
         double[][] o = new double[2][2];
-        
+
         if (ia[0] >= ib[0]) {
             o[0] = new double[] {0.0, 0.0};
         } else {
             o[0][0] = ia[0];
             o[0][1] = Math.min(ib[0], ia[1]);
         }
-        
+
         if (ia[1] <= ib[1]) {
             o[1] = new double[] {0.0, 0.0};
         } else {
-            o[1][0] = ib[1];
+            o[1][0] = Math.max(ib[1], ia[0]);
             o[1][1] = ia[1];
         }
-        
+
         return o;
     }
     

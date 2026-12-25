@@ -22,6 +22,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.DecodePostProcessing;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.Scene;
+import org.almostrealism.space.SurfaceGroup;
 
 import java.beans.ExceptionListener;
 import java.beans.XMLDecoder;
@@ -29,8 +30,8 @@ import java.io.IOException;
 import java.io.InputStream;
 
 /**
- * Decodes scene data from a stream in one of the supported encodings, chosen by an integer
- * encoding code.
+ * Decodes scene data, or a single surface, from a stream in one of the supported encodings,
+ * chosen by an integer encoding code.
  *
  * @author  Michael Murray
  */
@@ -119,6 +120,39 @@ public class ModelData {
 		}
 
 		return new Scene<>(new ShadableSurface[] { mesh });
+	}
+
+	/**
+	 * Decodes a single surface, rather than a whole scene, from the given stream using the
+	 * given encoding.
+	 *
+	 * <p>XML data holds the surface itself; RAW triangles are returned together as one
+	 * {@link SurfaceGroup}; a mesh format's mesh is returned as it is. A file, a URL or any
+	 * other source is read through this one method, so every source gives the same surface
+	 * for the same data.</p>
+	 *
+	 * @param in       the stream to read
+	 * @param encoding the encoding code of the data
+	 * @param listener notified of exceptions while decoding XML; may be {@code null}
+	 * @param s        for GTS, a mesh to add the data to in place of a new one; may be {@code null}
+	 * @return the surface
+	 * @throws IOException if the data cannot be read or decoded
+	 * @throws IllegalArgumentException if the encoding is not supported or no surface is decoded
+	 */
+	public static ShadableSurface decodeSurface(InputStream in, int encoding,
+												ExceptionListener listener, ShadableSurface s) throws IOException {
+		if (encoding == XMLEncoding) {
+			XMLDecoder decoder = new XMLDecoder(in);
+			decoder.setExceptionListener(listener);
+			return (ShadableSurface) decoder.readObject();
+		}
+
+		ShadableSurface[] surfaces = decodeScene(in, encoding, listener, s).getSurfaces();
+		if (surfaces.length == 0) {
+			throw new IllegalArgumentException("No surface was decoded from the data");
+		}
+
+		return encoding == RAWEncoding ? new SurfaceGroup<>(surfaces) : surfaces[0];
 	}
 
 	/**

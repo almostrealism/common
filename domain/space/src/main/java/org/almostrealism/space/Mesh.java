@@ -473,16 +473,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	}
 
 	/**
-	 * Returns the number of triangles in this mesh, whether stored internally or provided
-	 * by a {@link VertexData}.
-	 *
-	 * @return the triangle count
-	 */
-	public int countTriangles() {
-		return vertexData == null ? triangles.size() : vertexData.getTriangleCount();
-	}
-
-	/**
 	 * Returns an iterator over the vertices of this mesh.
 	 *
 	 * @return an iterator of vertex objects
@@ -624,7 +614,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  An array of Triangle objects stored by this {@link Mesh} object.
 	 */
 	public Triangle[] getTriangles() {
-		Triangle[] t = new Triangle[countTriangles()];
+		Triangle[] t = new Triangle[getSurfaceCount()];
 		for (int i = 0; i < t.length; i++) t[i] = getTriangle(i);
 
 		return t;
@@ -742,14 +732,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  True if color will be interpolated based on vertex colors, false otherwise.
 	 */
 	public boolean getInterpolateColor() { return this.intcolor; }
-	
-	/**
-	 * Returns the index of the specified vertex in this mesh's point list.
-	 *
-	 * @param v the vertex to search for
-	 * @return the zero-based index, or -1 if not found
-	 */
-	public int getIndex(Vector v) { return indexOf(v); }
 	
 	/**
 	 * Downsamples this mesh by setting the ignore flag for some triangles.
@@ -964,6 +946,18 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 */
 	@Override
 	public ShadableSurface getSurface(int index) { return this.getTriangle(index, false); }
+
+	/**
+	 * Returns the number of triangles of this mesh, which are the surfaces
+	 * {@link #getSurface(int)} supplies, whether stored internally or provided by a
+	 * {@link VertexData}.
+	 *
+	 * @return  the number of triangles
+	 */
+	@Override
+	public int getSurfaceCount() {
+		return this.vertexData == null ? this.triangles.size() : this.vertexData.getTriangleCount();
+	}
 	
 	/**
 	 * Returns an object that can be used to encode and serialize this mesh.

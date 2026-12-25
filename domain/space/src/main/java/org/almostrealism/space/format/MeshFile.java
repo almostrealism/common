@@ -110,7 +110,7 @@ public class MeshFile implements MeshSource, ShadableSurfaceWrapper, ShadableSur
 
 	/**
 	 * Returns the mesh, loading it the first time. The file or URL is read through
-	 * {@link FileDecoder#decodeSurface}, so both sources give the same surface for the same
+	 * {@link ModelData#decodeSurface}, so both sources give the same surface for the same
 	 * data, and the decoded surface becomes a mesh through {@link Triangulatable#triangulate()}
 	 * (a {@link Mesh} triangulates to itself).
 	 *
@@ -126,7 +126,7 @@ public class MeshFile implements MeshSource, ShadableSurfaceWrapper, ShadableSur
 
 			try (InputStream in = this.url == null ? new FileInputStream(this.name)
 					: new URL(this.url + this.name).openStream()) {
-				surface = FileDecoder.decodeSurface(in, this.format, null, this.s);
+				surface = ModelData.decodeSurface(in, this.format, null, this.s);
 			} catch (IOException ioe) {
 				throw new UncheckedIOException("Unable to load mesh data from " + this.name, ioe);
 			}

@@ -205,6 +205,34 @@ public interface VectorFeatures extends ScalarFeatures {
 	}
 
 	/**
+	 * Returns the point {@code origin + a * u + b * v} of the plane through {@code origin}
+	 * spanned by {@code u} and {@code v}. The vectors have shape {@code (3)}; the coefficients
+	 * may be single scalars or batches of shape {@code (n, 1)}, giving a batch of points of
+	 * shape {@code (n, 3)}. Each component is combined separately and assembled with
+	 * {@link #vector(Producer, Producer, Producer)}, so the batch never has to be broadcast
+	 * against a vector.
+	 *
+	 * @param origin  the origin of the plane
+	 * @param u       the first spanning vector
+	 * @param a       the coefficient of {@code u}
+	 * @param v       the second spanning vector
+	 * @param b       the coefficient of {@code v}
+	 * @return a producer for the point, or the batch of points
+	 */
+	default CollectionProducer planePoint(Producer<PackedCollection> origin,
+										  Producer<PackedCollection> u, Producer<PackedCollection> a,
+										  Producer<PackedCollection> v, Producer<PackedCollection> b) {
+		CollectionProducer[] components = new CollectionProducer[3];
+		for (int i = 0; i < 3; i++) {
+			components[i] = multiply(a, vectorComponent(u, i))
+					.add(multiply(b, vectorComponent(v, i)))
+					.add(vectorComponent(origin, i));
+		}
+
+		return vector(components[0], components[1], components[2]);
+	}
+
+	/**
 	 * Creates a {@link CollectionProducer} that extracts a vector from a vector bank at the specified index.
 	 * The vector is stored in the bank as 3 consecutive values starting at position (3 * index).
 	 *

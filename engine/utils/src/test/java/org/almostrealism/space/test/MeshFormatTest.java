@@ -23,7 +23,6 @@ import org.almostrealism.space.Mesh;
 import org.almostrealism.space.Scene;
 import org.almostrealism.space.SurfaceGroup;
 import org.almostrealism.space.Triangle;
-import org.almostrealism.space.format.FileDecoder;
 import org.almostrealism.space.format.GtsResource;
 import org.almostrealism.space.format.MeshFile;
 import org.almostrealism.space.format.MeshResource;
@@ -240,12 +239,12 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		Mesh m = plyTriangle();
 
 		Assert.assertEquals(3, m.countNodes());
-		Assert.assertEquals(1, m.countTriangles());
+		Assert.assertEquals(1, m.getSurfaceCount());
 		Assert.assertEquals(1, m.getTriangles().length);
 		Assert.assertEquals(3, m.getVectors(true).length);
 		Assert.assertArrayEquals(new int[] { 0, 1, 2 }, m.getTriangleData(true)[0]);
 		Assert.assertEquals(1, m.indexOf(new Vector(1.0, 0.0, 0.0)));
-		Assert.assertEquals(2, m.getIndex(new Vector(0.0, 1.0, 0.0)));
+		Assert.assertEquals(2, m.indexOf(new Vector(0.0, 1.0, 0.0)));
 	}
 
 	/** A mesh read from PLY can be written as GTS. */
@@ -257,7 +256,7 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 
 		Mesh back = new GtsResource.MeshReader().transcode(gts).getMesh();
 		Assert.assertEquals(3, back.countNodes());
-		Assert.assertEquals(1, back.countTriangles());
+		Assert.assertEquals(1, back.getSurfaceCount());
 	}
 
 	/** A group of surfaces holding a vertex-data mesh can be triangulated. */
@@ -267,7 +266,7 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		SurfaceGroup<Mesh> group = new SurfaceGroup<>(new Mesh[] { m });
 		Mesh result = group.triangulate();
 		Assert.assertEquals(3, result.countNodes());
-		Assert.assertEquals(1, result.countTriangles());
+		Assert.assertEquals(1, result.getSurfaceCount());
 	}
 
 	/** A mesh file that cannot be read reports it with an exception instead of returning null. */
@@ -303,7 +302,7 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		f.setFormat(ModelData.RAWEncoding);
 
 		Mesh m = (Mesh) f.getSurface();
-		Assert.assertEquals(2, m.countTriangles());
+		Assert.assertEquals(2, m.getSurfaceCount());
 		Assert.assertEquals(6, m.countNodes());
 	}
 
@@ -311,7 +310,7 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 	@Test(timeout = 60000)
 	public void decodeSurfaceGroupsRawTriangles() throws IOException {
 		byte[] raw = "0 0 0 1 0 0 1 1 0\n0 0 0 1 1 0 0 1 0\n".getBytes(StandardCharsets.UTF_8);
-		ShadableSurface s = FileDecoder.decodeSurface(
+		ShadableSurface s = ModelData.decodeSurface(
 				new ByteArrayInputStream(raw), ModelData.RAWEncoding, null, null);
 
 		Assert.assertTrue(s instanceof SurfaceGroup);
@@ -341,10 +340,10 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		f.setFormat(ModelData.RAWEncoding);
 		Mesh fromFile = (Mesh) f.getSurface();
 
-		Mesh fromStream = ((SurfaceGroup<?>) FileDecoder.decodeSurface(
+		Mesh fromStream = ((SurfaceGroup<?>) ModelData.decodeSurface(
 				new ByteArrayInputStream(raw), ModelData.RAWEncoding, null, null)).triangulate();
 
-		Assert.assertEquals(fromStream.countTriangles(), fromFile.countTriangles());
+		Assert.assertEquals(fromStream.getSurfaceCount(), fromFile.getSurfaceCount());
 		Assert.assertEquals(fromStream.countNodes(), fromFile.countNodes());
 	}
 
@@ -358,14 +357,14 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 	/** Decoding a surface in an unsupported encoding is rejected. */
 	@Test(timeout = 60000)
 	public void decodeSurfaceUnsupportedEncodingThrows() {
-		Assert.assertThrows(IllegalArgumentException.class, () -> FileDecoder.decodeSurface(
+		Assert.assertThrows(IllegalArgumentException.class, () -> ModelData.decodeSurface(
 				new ByteArrayInputStream(new byte[0]), -1, null, null));
 	}
 
 	/** Decoding a surface from a stream holding no surfaces is rejected. */
 	@Test(timeout = 60000)
 	public void decodeSurfaceEmptySceneThrows() {
-		Assert.assertThrows(IllegalArgumentException.class, () -> FileDecoder.decodeSurface(
+		Assert.assertThrows(IllegalArgumentException.class, () -> ModelData.decodeSurface(
 				new ByteArrayInputStream(new byte[0]), ModelData.RAWEncoding, null, null));
 	}
 
@@ -377,7 +376,7 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		Mesh m = t.triangulate();
 
 		Assert.assertEquals(3, m.countNodes());
-		Assert.assertEquals(1, m.countTriangles());
+		Assert.assertEquals(1, m.getSurfaceCount());
 
 		int[] tri = m.getTriangleData(true)[0];
 		Vector[] v = m.getVectors(true);

@@ -18,7 +18,9 @@ package org.almostrealism.space.test;
 
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.geometry.ContinuousField;
+import org.almostrealism.primitives.Sphere;
 import org.almostrealism.space.SpacePartition;
 import org.almostrealism.space.Triangle;
 import org.almostrealism.util.TestSuiteBase;
@@ -99,6 +101,23 @@ public class SpacePartitionTest extends TestSuiteBase {
 
 		assertHit(partition, -0.5, 0.1);
 		assertHit(partition, 0.5, 0.1);
+	}
+
+	/**
+	 * Surfaces other than triangles are partitioned by the extent they report. The root
+	 * splits on the YZ plane x = 0: the unit sphere at x = 3 spans [2, 4] and the unit
+	 * sphere at x = -3 spans [-4, -2], so both go to children, while the unit sphere at the
+	 * origin spans [-1, 1], crosses the plane, and is the only surface held at the root.
+	 */
+	@Test(timeout = 30000)
+	public void spheresArePartitionedByExtent() {
+		SpacePartition<ShadableSurface> partition = new SpacePartition<>();
+		partition.addSurface(new Sphere(new Vector(3.0, 0.0, 0.0), 1.0));
+		partition.addSurface(new Sphere(new Vector(-3.0, 0.0, 0.0), 1.0));
+		partition.addSurface(new Sphere(new Vector(0.0, 0.0, 0.0), 1.0));
+		partition.loadTree();
+
+		Assert.assertArrayEquals(new int[] {2}, partition.getRootSurfaceIndices());
 	}
 
 	/**

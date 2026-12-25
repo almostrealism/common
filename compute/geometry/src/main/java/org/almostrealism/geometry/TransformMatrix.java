@@ -308,6 +308,8 @@ public class TransformMatrix extends PackedCollection implements TransformMatrix
 	/**
 	 * Calculates the inverse of the matrix represented by this TransformMatrix
 	 * object and stores it for later use.
+	 *
+	 * @throws IllegalStateException  If this matrix is singular, since it has no inverse
 	 */
 	public void calculateInverse() {
 		double det = 0.0;
@@ -323,7 +325,7 @@ public class TransformMatrix extends PackedCollection implements TransformMatrix
 		} else if (det != 0.0) {
 			this.inverseMatrix = this.adjoint().multiply(1.0 / det);
 		} else if (!isIdentity) {
-			this.inverseMatrix = new TransformMatrix(TransformMatrix.identity);
+			throw new IllegalStateException("Singular transform has no inverse:\n" + this);
 		}
 
 		this.inverseTranspose = this.inverseMatrix.transpose();

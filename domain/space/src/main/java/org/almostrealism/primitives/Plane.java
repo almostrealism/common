@@ -19,6 +19,7 @@ package org.almostrealism.primitives;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.physics.Volume;
@@ -198,6 +199,22 @@ public class Plane implements Volume<RGB>, CodeFeatures {
 
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return normal; }
+
+	/**
+	 * Returns the computation of the point at the given surface coordinates of this plane
+	 * when its centre is placed at {@code origin}: {@code u} runs along the across axis over
+	 * the width and {@code v} down the up axis over the height, both centred on
+	 * {@code origin}.
+	 *
+	 * @param uv      the surface coordinates, a pair or a batch of pairs
+	 * @param origin  the position of the centre of the plane
+	 * @return the point, or the batch of points
+	 */
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv, Producer<PackedCollection> origin) {
+		CollectionProducer a = l(uv).subtract(0.5).multiply(this.w);
+		CollectionProducer b = r(uv).multiply(-1.0).add(0.5).multiply(this.h);
+		return planePoint(origin, vector(getAcross()), a, vector(this.up), b);
+	}
 
 	@Override
 	public double[] getSpatialCoords(double[] uv) {

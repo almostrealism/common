@@ -171,6 +171,11 @@ public interface TransformMatrixFeatures extends MatrixFeatures {
 	 * batch row, while the matrix is addressed by the component alone, so that
 	 * every row reads the same matrix elements.</p>
 	 *
+	 * <p>When the vector is a fixed-count batch of {@code n} vectors (shape {@code (n, 3)}),
+	 * the result has shape {@code (n, 3)}, so that it can be evaluated on its own; a single
+	 * vector or a variable-count batch yields a result of shape {@code (3)} whose count is
+	 * taken from the destination.</p>
+	 *
 	 * @param matrix a producer for the transformation matrix
 	 * @param vector the vector to transform
 	 * @param includeTranslation if true, includes translation (for points); if false, excludes it (for directions)
@@ -178,12 +183,19 @@ public interface TransformMatrixFeatures extends MatrixFeatures {
 	 */
 	default CollectionProducerComputation transform(Producer<TransformMatrix> matrix,
 													Producer<PackedCollection> vector, boolean includeTranslation) {
-		TraversalPolicy shape = shape(3);
-		TraversalPolicy homogeneousShape = shape(4);
-		int components = shape.getSize();
-		int homogeneousComponents = homogeneousShape.getSize();
+		int components = 3;
+		int homogeneousComponents = 4;
+		TraversalPolicy inputShape = shape(vector);
+		int rows = inputShape.isFixedCount() ? (int) (inputShape.getTotalSizeLong() / components) : 1;
 
-		vector = concat(homogeneousShape, vector, c(1.0));
+		TraversalPolicy shape;
+		if (rows > 1) {
+			shape = shape(rows, components).traverse(1);
+			vector = concat(1, reshape(shape(rows, components), vector), c(1.0).repeat(rows));
+		} else {
+			shape = shape(components);
+			vector = concat(shape(homogeneousComponents), vector, c(1.0));
+		}
 
 		DefaultTraversableExpressionComputation c = new DefaultTraversableExpressionComputation("transform", shape,
 				args ->

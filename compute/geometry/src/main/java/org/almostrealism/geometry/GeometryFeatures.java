@@ -25,6 +25,8 @@ import org.almostrealism.collect.computations.CollectionCosineComputation;
 import org.almostrealism.collect.computations.CollectionHyperbolicTangentComputation;
 import org.almostrealism.collect.computations.CollectionSineComputation;
 
+import java.util.Random;
+
 /**
  * A comprehensive feature interface providing geometric and trigonometric operations.
  * Extends {@link ScalarFeatures}, {@link PairFeatures}, and {@link RayFeatures} to provide
@@ -162,6 +164,25 @@ public interface GeometryFeatures extends ScalarFeatures, PairFeatures, RayFeatu
 									Producer<PackedCollection> phase,
 									Producer<PackedCollection> amp) {
 		return sin(c(TWO_PI).multiply(divide(input, wavelength).subtract(phase))).multiply(amp);
+	}
+
+	/**
+	 * Returns {@code count} random points distributed uniformly over the unit sphere, as a
+	 * collection of shape {@code (count, 3)}. Each point draws {@code cos(theta)} uniformly
+	 * from {@code [-1, 1]} and the azimuth uniformly from {@code [0, 2 pi)}: drawing the polar
+	 * angle itself uniformly would bunch the points at the poles. This is the computation
+	 * form of {@link UniformSphericalRandom}.
+	 *
+	 * @param count   the number of points
+	 * @param source  the source of the random values, for reproducibility, or null for the
+	 *                default source
+	 * @return a producer for the points
+	 */
+	default CollectionProducer uniformSpherePoints(int count, Random source) {
+		CollectionProducer cosTheta = rand(shape(count, 1), source).multiply(2.0).subtract(1.0);
+		CollectionProducer sinTheta = sqrt(cosTheta.pow(2.0).multiply(-1.0).add(1.0));
+		CollectionProducer phi = rand(shape(count, 1), source).multiply(TWO_PI);
+		return concat(1, sinTheta.multiply(cos(phi)), sinTheta.multiply(sin(phi)), cosTheta);
 	}
 
 	/**

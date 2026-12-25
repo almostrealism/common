@@ -26,6 +26,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.reflect.Proxy;
+
 /**
  * Tests for {@link SurfaceGroup#getNormalAt(Producer)}, verifying that the
  * method correctly delegates to the child surface containing the queried point.
@@ -111,6 +113,29 @@ public class SurfaceGroupNormalTest extends TestSuiteBase {
 		Assert.assertEquals("Bottom normal X", 0.0, resultBot.toDouble(0), 0.01);
 		Assert.assertEquals("Bottom normal Y", -1.0, resultBot.toDouble(1), 0.01);
 		Assert.assertEquals("Bottom normal Z", 0.0, resultBot.toDouble(2), 0.01);
+	}
+
+	/**
+	 * Verifies that a group whose only child is not an {@link org.almostrealism.space.AbstractSurface}
+	 * (here a proxy that implements {@link ShadableSurface} by delegating to a unit sphere)
+	 * returns that child's normal rather than null. At (0, 1, 0) on the unit sphere at the
+	 * origin the outward normal is the point itself, (0, 1, 0).
+	 */
+	@Test(timeout = 15000)
+	public void nonAbstractSurfaceChildNormal() {
+		Sphere sphere = new Sphere(new Vector(0.0, 0.0, 0.0), 1.0);
+		ShadableSurface child = (ShadableSurface) Proxy.newProxyInstance(
+				ShadableSurface.class.getClassLoader(), new Class<?>[] { ShadableSurface.class },
+				(proxy, method, args) -> method.invoke(sphere, args));
+
+		SurfaceGroup<ShadableSurface> group = new SurfaceGroup<>();
+		group.addSurface(child);
+
+		PackedCollection result = group.getNormalAt(vector(0.0, 1.0, 0.0)).get().evaluate();
+		Assert.assertNotNull("Evaluated normal should not be null", result);
+		Assert.assertEquals("Normal X", 0.0, result.toDouble(0), 0.01);
+		Assert.assertEquals("Normal Y", 1.0, result.toDouble(1), 0.01);
+		Assert.assertEquals("Normal Z", 0.0, result.toDouble(2), 0.01);
 	}
 
 	/** Verifies correct normal computation for a point at 45 degrees on a unit sphere. */

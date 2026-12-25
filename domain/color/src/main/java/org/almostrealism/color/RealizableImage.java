@@ -52,18 +52,41 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	/** The function-based color source mapping pixel coordinates to RGB values. */
 	private Function<Pair, RGB> func;
 
-	/** The width and height of the image as a {@link Pair}. */
+	/** The width and height of the rendered region as a {@link Pair}. */
 	private Pair dim;
 
+	/** The top-left pixel of the rendered region within the full image. */
+	private Pair offset;
+
+	/** The height in pixels of the full image the region belongs to. */
+	private int imageHeight;
+
 	/**
-	 * Constructs a {@link RealizableImage} backed by a {@link Producer} color source.
+	 * Constructs a {@link RealizableImage} backed by a {@link Producer} color source that
+	 * renders a whole image.
 	 *
 	 * @param source     the producer that evaluates colors over packed pixel coordinates
 	 * @param dimensions the image dimensions as a {@link Pair} (width, height)
 	 */
 	public RealizableImage(Producer<PackedCollection> source, Pair dimensions) {
+		this(source, new Pair(0, 0), dimensions, (int) dimensions.getY());
+	}
+
+	/**
+	 * Constructs a {@link RealizableImage} backed by a {@link Producer} color source that
+	 * renders the region of size {@code dimensions} whose top-left pixel is {@code offset}
+	 * within an image {@code imageHeight} pixels high.
+	 *
+	 * @param source      the producer that evaluates colors over packed pixel coordinates
+	 * @param offset      the top-left pixel (x, y) of the region within the full image
+	 * @param dimensions  the region dimensions as a {@link Pair} (width, height)
+	 * @param imageHeight the height of the full image, which fixes the vertical coordinates
+	 */
+	public RealizableImage(Producer<PackedCollection> source, Pair offset, Pair dimensions, int imageHeight) {
 		this.source = source;
+		this.offset = offset;
 		this.dim = dimensions;
+		this.imageHeight = imageHeight;
 	}
 
 	/**
@@ -74,9 +97,23 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	 * @param dimensions the image dimensions as a {@link Pair} (width, height)
 	 */
 	public RealizableImage(Function<Pair, RGB> source, Pair dimensions) {
+		this((Producer<PackedCollection>) null, new Pair(0, 0), dimensions, (int) dimensions.getY());
 		this.func = source;
-		this.dim = dimensions;
 	}
+
+	/**
+	 * Returns the top-left pixel of the rendered region within the full image.
+	 *
+	 * @return the region offset (x, y)
+	 */
+	public Pair getOffset() { return offset; }
+
+	/**
+	 * Returns the height in pixels of the full image the rendered region belongs to.
+	 *
+	 * @return the full image height
+	 */
+	public int getImageHeight() { return imageHeight; }
 
 	/**
 	 * Returns the producer-based color source, or {@code null} if the function-based mode is used.
@@ -97,7 +134,7 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	 * over a grid of pixel coordinates.
 	 *
 	 * <p>An optional argument of type {@link Pair} may be passed to specify the top-left pixel
-	 * offset (default {@code (0, 0)}). The result is a 2D {@code RGB[width][height]} array.</p>
+	 * offset (default {@link #getOffset()}). The result is a 2D {@code RGB[width][height]} array.</p>
 	 *
 	 * @return an {@link Evaluable} producing a 2D array of {@link RGB} pixels
 	 */
@@ -108,17 +145,11 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 			if (HardwareOperator.enableVerboseLog)
 				log("Evaluating source kernel...");
 
-			if (args == null || args.length <= 0) {
-				args = new Object[]{new Pair(0, 0)};
-			}
-
-			Pair xy = (args != null && args.length > 0) ? (Pair) args[0] : new Pair(0, 0);
-			int x = (int) xy.getX();
-			int y = (int) xy.getY();
+			Pair xy = (args != null && args.length > 0) ? (Pair) args[0] : offset;
 			int w = (int) dim.getX();
 			int h = (int) dim.getY();
 			int size = w * h;
-			PackedCollection input = generateKernelInput(x, y, w, h);
+			PackedCollection input = generateKernelInput(xy);
 			PackedCollection output = RGB.bank(size);
 
 			if (source != null) {
@@ -135,25 +166,48 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	}
 
 	/**
-	 * Generates a flat bank of pixel coordinate pairs for the given viewport.
+	 * Generates the flat bank of pixel coordinate pairs for the region this image renders,
+	 * whose top-left pixel is {@link #getOffset()} within the full image of height
+	 * {@link #getImageHeight()}.
+	 *
+	 * @return a {@link PackedCollection} of one coordinate pair per pixel of the region
+	 * @throws IllegalArgumentException if the region extends outside the image vertically
+	 */
+	public PackedCollection generateKernelInput() {
+		return generateKernelInput(offset);
+	}
+
+	/**
+	 * Generates the flat bank of pixel coordinate pairs for a region of this image's size
+	 * whose top-left pixel is {@code xy} within the full image of height
+	 * {@link #getImageHeight()}.
 	 *
 	 * <p>For each pixel at grid position {@code (i, j)}, the output contains a
-	 * {@link Pair} with coordinates {@code (x + i, height - 1 - j - y)} (Y-flipped
-	 * so that row 0 of the bank corresponds to the bottom of the viewport).</p>
+	 * {@link Pair} with coordinates {@code (x + i, imageHeight - 1 - (y + j))}: the
+	 * vertical coordinate counts up from the bottom row of the full image, so a region
+	 * receives exactly the coordinates the same pixels receive in a full render.</p>
 	 *
-	 * @param x      the left offset of the viewport in image space
-	 * @param y      the top offset of the viewport in image space
-	 * @param width  the number of columns
-	 * @param height the number of rows
-	 * @return a {@link PackedCollection} of {@code width * height} coordinate pairs
+	 * @param xy the top-left pixel of the region within the full image
+	 * @return a {@link PackedCollection} of one coordinate pair per pixel of the region
+	 * @throws IllegalArgumentException if the region extends outside the image vertically
 	 */
-	public static PackedCollection generateKernelInput(int x, int y, int width, int height) {
+	private PackedCollection generateKernelInput(Pair xy) {
+		int x = (int) xy.getX();
+		int y = (int) xy.getY();
+		int width = (int) dim.getX();
+		int height = (int) dim.getY();
+
+		if (y < 0 || y + height > imageHeight) {
+			throw new IllegalArgumentException("Rows " + y + " to " + (y + height)
+					+ " are outside an image of height " + imageHeight);
+		}
+
 		int size = width * height;
 		PackedCollection input = Pair.bank(size);
 
 		for (int i = 0; i < width; i++) {
 			for (int j = 0; j < height; j++) {
-				input.set(j * width + i, x + i, height - 1 - j - y);
+				input.set(j * width + i, x + i, imageHeight - 1 - y - j);
 			}
 		}
 

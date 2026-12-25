@@ -110,7 +110,7 @@ public class SphereGeometryTest extends TestSuiteBase {
 		assertEquals(8, m.getTriangles().length);
 
 		// The six axis poles are added as mesh points.
-		assertTrue(m.getIndex(new Vector(0.0, 1.0, 0.0)) >= 0);
-		assertTrue(m.getIndex(new Vector(0.0, 0.0, -1.0)) >= 0);
+		assertTrue(m.indexOf(new Vector(0.0, 1.0, 0.0)) >= 0);
+		assertTrue(m.indexOf(new Vector(0.0, 0.0, -1.0)) >= 0);
 	}
 }

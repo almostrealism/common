@@ -16,7 +16,6 @@
 
 package org.almostrealism.primitives;
 
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
@@ -26,7 +25,7 @@ import org.almostrealism.color.RGB;
 import org.almostrealism.color.SurfaceLight;
 import org.almostrealism.geometry.TransformMatrix;
 
-import java.util.function.Supplier;
+import java.util.Random;
 
 /**
  * A SphericalLight object provides PointLight samples that are randomly distributed
@@ -99,31 +98,51 @@ public class SphericalLight extends Sphere implements SurfaceLight {
 	 * @see SurfaceLight#getSamples(int)
 	 */
 	@Override
-	public Light[] getSamples(int total) {
+	public Light[] getSamples(int total) { return getSamples(total, null); }
+
+	/**
+	 * Returns {@code total} {@link PointLight} samples distributed uniformly over the surface
+	 * of this sphere, sharing its intensity equally.
+	 *
+	 * @param total   the number of samples
+	 * @param source  the source of the random positions, or null for the default source
+	 * @return the samples
+	 * @see #samplePositions(int, Random)
+	 */
+	public Light[] getSamples(int total, Random source) {
+		PackedCollection positions = samplePositions(total, source).evaluate();
 		PointLight[] l = new PointLight[total];
-		
+
 		double in = this.intensity / total;
-		
+
 		for (int i = 0; i < total; i++) {
-			double r = super.getSize();
-			double u = Math.random() * 2.0 * Math.PI;
-			double v = Math.random() * 2.0 * Math.PI;
-			
-			double x = r * Math.sin(u) * Math.cos(v);
-			double y = r * Math.sin(u) * Math.sin(v);
-			double z = r * Math.cos(u);
-			
-			Producer<PackedCollection> p = getTransform(true).transform(vector(x, y, z),
-									TransformMatrix.TRANSFORM_AS_LOCATION);
+			Vector location = new Vector(positions, 3 * i);
 
 			// TODO  This should pass along the ColorProucer directly rather than evaluating it
-			PackedCollection colorResult = getColorAt(p).get().evaluate();
+			PackedCollection colorResult = getColorAt(v(location)).get().evaluate();
 			RGB color = RGB.of(colorResult);
-			l[i] = new PointLight(new Vector(p.get().evaluate(), 0), in, color);
+			l[i] = new PointLight(location, in, color);
 			l[i].setAttenuationCoefficients(this.atta, this.attb, this.attc);
 		}
-		
+
 		return l;
+	}
+
+	/**
+	 * Returns the computation of {@code total} points distributed uniformly over the surface
+	 * of this sphere, as a collection of shape {@code (total, 3)}. The points of
+	 * {@link #uniformSpherePoints(int, Random)} on the unit sphere are transformed as locations
+	 * by the transform of this sphere, which places them at distance {@link #getSize()} from
+	 * {@link #getLocation()}; the unit sphere is not scaled by the size beforehand, since the
+	 * transform already does that.
+	 *
+	 * @param total   the number of points
+	 * @param source  the source of the random values, or null for the default source
+	 * @return the computation of the points
+	 */
+	public Producer<PackedCollection> samplePositions(int total, Random source) {
+		return getTransform(true).transform(uniformSpherePoints(total, source),
+				TransformMatrix.TRANSFORM_AS_LOCATION);
 	}
 	
 	/** @see SurfaceLight#getSamples() */

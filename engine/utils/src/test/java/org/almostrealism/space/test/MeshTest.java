@@ -291,7 +291,7 @@ public class MeshTest extends TestSuiteBase {
 	public void getSurfaceReturnsTriangle() {
 		Mesh m = singleTriangle();
 		Assert.assertTrue(m.getSurface(0) instanceof Triangle);
-		Assert.assertEquals(0, m.getIndex(new Vector(0.0, 0.0, 0.0)));
+		Assert.assertEquals(0, m.indexOf(new Vector(0.0, 0.0, 0.0)));
 	}
 
 	/** setVectors and setTriangleData replace the mesh contents. */
