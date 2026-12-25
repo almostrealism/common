@@ -34,7 +34,11 @@ import java.util.TreeSet;
  * owner writes answered the moment it is written. Instead every reply the
  * reply tool posts ends with {@link #AGENT_REPLY_MARKER}, a hidden HTML comment,
  * and a thread is answered only when it has a reply after its root and its
- * latest comment ends with that marker. The same rule is implemented by
+ * latest comment ends with that marker and was written by an account with write
+ * access, whose {@code authorAssociation} is one of {@link #TRUSTED_ASSOCIATIONS}.
+ * The marker is public, so anyone who can reply to a thread can type it; the
+ * association gives it exactly the authority of someone who could resolve the
+ * thread anyway. The same rule is implemented by
  * {@code tools/mcp/manager/review_threads.py} and
  * {@code tools/ci/review_thread_state.py}; all three are driven by
  * {@code tools/ci/testdata/review-thread-cases.json}.</p>
@@ -48,10 +52,25 @@ import java.util.TreeSet;
  * @param body         the root comment's body
  * @param latestUrl    the latest comment's link (the root's when it has no reply)
  * @param latestBody   the latest comment's body (the root's when it has no reply)
+ * @param latestAssociation the latest comment's GitHub {@code authorAssociation}
+ *                     (the root's when it has no reply), empty when it was not read
  * @author Michael Murray
  */
 public record ReviewThread(boolean resolved, int commentCount, String path, int line, String url,
-                           String author, String body, String latestUrl, String latestBody) {
+                           String author, String body, String latestUrl, String latestBody,
+                           String latestAssociation) {
+
+    /**
+     * The {@code authorAssociation} values of accounts with write access to the
+     * repository. Only a marked reply from one of them answers a thread.
+     */
+    public static final Set<String> TRUSTED_ASSOCIATIONS = Set.of("OWNER", "MEMBER", "COLLABORATOR");
+
+    /**
+     * The characters that may follow the marker in an answering reply: ASCII
+     * whitespace only, the same set in every implementation of the rule.
+     */
+    private static final String TRAILING_WHITESPACE = " \t\n\r\f" + (char) 0x0B;
 
     /** The hidden HTML comment every agent reply ends with; GitHub renders it as nothing. */
     public static final String AGENT_REPLY_MARKER = "<!-- flowtree-agent-reply -->";
@@ -62,7 +81,7 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
      * the root comment and the latest comment.
      */
     public static final String NODE_FIELDS = "isResolved comments(first:1){totalCount nodes{url path line body"
-            + " author{login}}} latest:comments(last:1){nodes{url body}}";
+            + " author{login} authorAssociation}} latest:comments(last:1){nodes{url body authorAssociation}}";
 
     /**
      * Reads one {@code reviewThreads} node selected with {@link #NODE_FIELDS}.
@@ -86,7 +105,7 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
         if (!total.isMissingNode() && (!total.isIntegralNumber() || total.asInt() < 0)) return null;
         int count = total.isMissingNode() ? nodes.size() : total.asInt();
         if (count == 0) {
-            return new ReviewThread(node.path("isResolved").booleanValue(), 0, "", 0, null, "", "", null, "");
+            return new ReviewThread(node.path("isResolved").booleanValue(), 0, "", 0, null, "", "", null, "", "");
         }
         JsonNode root = nodes.path(0);
         if (!root.isObject() || !hasLink(root)) return null;
@@ -97,7 +116,7 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
         return new ReviewThread(node.path("isResolved").booleanValue(), count,
                 root.path("path").asText(""), root.path("line").asInt(0), root.path("url").textValue(),
                 root.path("author").path("login").asText(""), root.path("body").asText(""),
-                latestUrl, latest.path("body").asText(""));
+                latestUrl, latest.path("body").asText(""), latest.path("authorAssociation").asText(""));
     }
 
     /**
@@ -116,16 +135,35 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
 
     /**
      * Returns whether an agent has answered this thread: it has a reply after
-     * its root, and its latest comment, trailing whitespace aside, ends with
-     * {@link #AGENT_REPLY_MARKER} as every agent reply does. A comment that
-     * merely quotes or mentions the marker is not an answer. A single-comment
-     * thread never is, whoever wrote it.
+     * its root, its latest comment, trailing ASCII whitespace aside, ends with
+     * {@link #AGENT_REPLY_MARKER} as every agent reply does, and that comment's
+     * author association is one of {@link #TRUSTED_ASSOCIATIONS}. A comment that
+     * merely quotes or mentions the marker is not an answer, and neither is one
+     * an account without write access ends with it. A single-comment thread
+     * never is, whoever wrote it.
      *
      * @return {@code true} when an agent spoke last
      */
     public boolean isAnswered() {
-        return commentCount > 1 && latestBody != null
-                && latestBody.stripTrailing().endsWith(AGENT_REPLY_MARKER);
+        return commentCount > 1 && latestAssociation != null
+                && TRUSTED_ASSOCIATIONS.contains(latestAssociation)
+                && isLatestMarked();
+    }
+
+    /**
+     * Returns whether this thread's latest comment is marked as an agent reply:
+     * its body ends with {@link #AGENT_REPLY_MARKER}, followed by nothing but
+     * {@link #TRAILING_WHITESPACE} characters. {@link String#stripTrailing()}
+     * would also skip Unicode spaces, which the other implementations of the
+     * rule do not, so the marker's trailing set is defined here.
+     *
+     * @return {@code true} when the latest comment ends with the marker
+     */
+    private boolean isLatestMarked() {
+        if (latestBody == null) return false;
+        int end = latestBody.length();
+        while (end > 0 && TRAILING_WHITESPACE.indexOf(latestBody.charAt(end - 1)) >= 0) end--;
+        return latestBody.startsWith(AGENT_REPLY_MARKER, end - AGENT_REPLY_MARKER.length());
     }
 
     /**
