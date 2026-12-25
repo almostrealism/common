@@ -59,10 +59,10 @@ import java.util.Map;
  * and {@link #mergedProjections()} gives the merged projection under the projection's own name, ready
  * to {@link StateDictionary#overlay overlay} on the checkpoint.</p>
  *
- * <p>The checkpoint's weights are owned by the checkpoint, not by this model: as with
- * {@link Qwen3}, the model built over them is not {@link #destroy() destroyed} while the checkpoint
- * is in use, because destroying its layers would release the weights they were built over. The
- * adapter matrices belong to the adapters; {@link #destroyAdapters()} releases them.</p>
+ * <p>The checkpoint's weights are owned by the checkpoint, not by this model. Unlike the
+ * transformer of {@link Qwen3}, whose layers all borrow them, this model has plain projections that
+ * own the weights they were built over, so it is not {@link #destroy() destroyed} while the
+ * checkpoint is in use. The adapter matrices belong to the adapters; {@link #destroyAdapters()} releases them.</p>
  */
 public class Qwen3MoeSequenceModel extends Model implements TransformerBlockFeatures {
 

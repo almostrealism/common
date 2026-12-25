@@ -828,7 +828,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 *
 	 * <p>The weights, {@code lmHeadWeight} and {@code position} are borrowed: destroying the
 	 * returned model, or anything compiled from it, leaves them to their owners. The caller
-	 * owns the returned model, and destroys whatever it compiles from it before the model.</p>
+	 * owns the returned model, and destroys whatever it compiles from it before the model. If the
+	 * build fails, the layers and caches built so far are released before the failure propagates.</p>
 	 *
 	 * @param prefix        weight key prefix ({@code "net"} or {@code "net_token"})
 	 * @param stateDict     weight source
@@ -856,59 +857,58 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		int headSize = hiddenSize / numHeads;
 		int seqLen = freqCis.getShape().length(0);
 		TraversalPolicy inputShape = new TraversalPolicy(1, hiddenSize);
-		Model model = new Model(inputShape);
 
-		for (int i = 0; i < numLayers; i++) {
-			String layerKey = prefix + ".layers." + i;
+		return Destroyable.initialize(new Model(inputShape), model -> {
+			for (int i = 0; i < numLayers; i++) {
+				String layerKey = prefix + ".layers." + i;
 
-			// One cleared [seqLen, hiddenSize] key/value cache pair per layer (see method javadoc).
-			PackedCollection keyCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
-			PackedCollection valueCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
+				// One cleared [seqLen, hiddenSize] key/value cache pair per layer (see method javadoc).
+				PackedCollection keyCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
+				PackedCollection valueCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
 
-			Map<String, Object> args = new HashMap<>();
-			args.put("heads", numHeads);
-			args.put("head_size", headSize);
-			args.put("rms_att_weight", stateDict.get(layerKey + ".input_layernorm.weight"));
-			args.put("wq", stateDict.get(layerKey + ".self_attn.q_proj.weight"));
-			args.put("wk", stateDict.get(layerKey + ".self_attn.k_proj.weight"));
-			args.put("wv", stateDict.get(layerKey + ".self_attn.v_proj.weight"));
-			args.put("wo", stateDict.get(layerKey + ".self_attn.o_proj.weight"));
-			args.put("freq_cis", freqCis);
-			args.put("position", position);
-			args.put("key_cache", keyCache);
-			args.put("value_cache", valueCache);
-			args.put("rms_ffn_weight", stateDict.get(layerKey + ".post_attention_layernorm.weight"));
-			args.put("gate_proj", stateDict.get(layerKey + ".mlp.gate_proj.weight"));
-			args.put("up_proj", stateDict.get(layerKey + ".mlp.up_proj.weight"));
-			args.put("down_proj", stateDict.get(layerKey + ".mlp.down_proj.weight"));
-			args.put("epsilon", epsilon);
+				Map<String, Object> args = new HashMap<>();
+				args.put("heads", numHeads);
+				args.put("head_size", headSize);
+				args.put("rms_att_weight", stateDict.get(layerKey + ".input_layernorm.weight"));
+				args.put("wq", stateDict.get(layerKey + ".self_attn.q_proj.weight"));
+				args.put("wk", stateDict.get(layerKey + ".self_attn.k_proj.weight"));
+				args.put("wv", stateDict.get(layerKey + ".self_attn.v_proj.weight"));
+				args.put("wo", stateDict.get(layerKey + ".self_attn.o_proj.weight"));
+				args.put("freq_cis", freqCis);
+				args.put("position", position);
+				args.put("key_cache", keyCache);
+				args.put("value_cache", valueCache);
+				args.put("rms_ffn_weight", stateDict.get(layerKey + ".post_attention_layernorm.weight"));
+				args.put("gate_proj", stateDict.get(layerKey + ".mlp.gate_proj.weight"));
+				args.put("up_proj", stateDict.get(layerKey + ".mlp.up_proj.weight"));
+				args.put("down_proj", stateDict.get(layerKey + ".mlp.down_proj.weight"));
+				args.put("epsilon", epsilon);
 
-			Block block = loader.buildLayer(program, "skytnt_block", inputShape, args);
-			model.add(block);
-		}
+				Block block = loader.buildLayer(program, "skytnt_block", inputShape, args);
+				model.add(block);
+			}
 
-		PackedCollection normWeight = stateDict.get(prefix + ".norm.weight");
+			PackedCollection normWeight = stateDict.get(prefix + ".norm.weight");
 
-		if (withLmHead) {
-			Map<String, Object> headArgs = new HashMap<>();
-			headArgs.put("norm_weights", normWeight);
-			headArgs.put("lm_head_weight", lmHeadWeight);
-			headArgs.put("epsilon", epsilon);
+			if (withLmHead) {
+				Map<String, Object> headArgs = new HashMap<>();
+				headArgs.put("norm_weights", normWeight);
+				headArgs.put("lm_head_weight", lmHeadWeight);
+				headArgs.put("epsilon", epsilon);
 
-			Block lmHeadBlock = loader.buildLayer(program, "skytnt_lm_head",
-					inputShape, headArgs);
-			model.add(lmHeadBlock);
-		} else {
-			Map<String, Object> normArgs = new HashMap<>();
-			normArgs.put("norm_weights", normWeight);
-			normArgs.put("epsilon", epsilon);
+				Block lmHeadBlock = loader.buildLayer(program, "skytnt_lm_head",
+						inputShape, headArgs);
+				model.add(lmHeadBlock);
+			} else {
+				Map<String, Object> normArgs = new HashMap<>();
+				normArgs.put("norm_weights", normWeight);
+				normArgs.put("epsilon", epsilon);
 
-			Block normBlock = loader.buildLayer(program, "skytnt_norm",
-					inputShape, normArgs);
-			model.add(normBlock);
-		}
-
-		return model;
+				Block normBlock = loader.buildLayer(program, "skytnt_norm",
+						inputShape, normArgs);
+				model.add(normBlock);
+			}
+		});
 	}
 
 	// -----------------------------------------------------------------------
@@ -950,9 +950,9 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	/**
 	 * The {@link #candidates(Producer)}, with a large negative value in place of every one that is
 	 * not among the {@code k} largest, which {@link #largestMask(Producer, Producer)} marks. It ranks
-	 * the candidates on the device by comparing every pair of vocabulary entries, so its cost grows
-	 * with the square of the vocabulary and dominates the filter; it is evaluated only when there is
-	 * a top-k limit.
+	 * the candidates on the device by comparing every pair of vocabulary entries. The comparisons are
+	 * counted as they are made and never stored, so the memory it uses grows with the vocabulary, but
+	 * its time grows with the square of it; it is evaluated only when there is a top-k limit.
 	 *
 	 * @param limits the first and the last token ID of the range, and the number of candidates
 	 *               to keep

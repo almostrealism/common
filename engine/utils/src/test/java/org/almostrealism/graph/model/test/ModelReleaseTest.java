@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph.model.test;
 
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.model.CompiledModel;
@@ -26,6 +27,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -53,12 +56,13 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 		Set<NativeRef<?>> baseline = allocatedBlocks();
 		log("before=" + allocatedMemory());
 
-		forward(baseline);
+		List<Destroyable> released = forward(baseline);
 
 		long destroyed = settledAllocatedSince(baseline, 0, 5000);
 		log("destroyed=" + destroyed);
 		Assert.assertEquals("destroying the model left memory allocated: " +
 				describeAllocatedMemory(5), 0, destroyed);
+		Reference.reachabilityFence(released);
 	}
 
 	/**
@@ -68,8 +72,9 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 	 * reading covers only what the model and its compilation hold.
 	 *
 	 * @param baseline the blocks allocated before the model is built
+	 * @return the destroyed models, which the caller keeps reachable while it reads what is left
 	 */
-	private void forward(Set<NativeRef<?>> baseline) {
+	private List<Destroyable> forward(Set<NativeRef<?>> baseline) {
 		Model model = new Model(shape(SIZE));
 		SequentialBlock main = model.sequential();
 		main.add(dense(weight()));
@@ -89,6 +94,8 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 			compiled.destroy();
 			model.destroy();
 		}
+
+		return List.of(compiled, model);
 	}
 
 	/**

@@ -19,6 +19,7 @@ package org.almostrealism.ml.qwen3;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.compute.Process;
+import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
@@ -56,6 +57,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 
 /**
@@ -79,6 +81,7 @@ import java.util.stream.Collectors;
  *   <li>an example longer than the tuning's sequence, and adapters of another checkpoint, are
  *       refused;</li>
  *   <li>destroying a tuning releases the state of the adapters' Adam updates;</li>
+ *   <li>encoding a clip releases the layer buffers of the models built for it;</li>
  *   <li>the peak memory of the cache step and of a training step is recorded at the decoder depth of
  *       the published checkpoint, 48 layers with the top four adapted.</li>
  * </ul>
@@ -436,7 +439,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 
 		try (InstructionCache cache = tuning.cache(List.of(example("loud", 440.0, 0.8, LOUD)))) {
 			tuning.train(cache, 1);
-			long inUse = blocksOfSizes(baseline, sizes);
+			long inUse = blocksSince(baseline, sizes::contains);
 			log("matrices=" + matrixCount + " inUse=" + inUse);
 			Assert.assertTrue("each matrix has a gradient copy and two moments: " + inUse,
 					inUse >= 4L * matrixCount);
@@ -444,23 +447,67 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			tuning.destroy();
 		}
 
-		long left = blocksOfSizes(baseline, sizes);
+		long left = blocksSince(baseline, sizes::contains);
 		log("left=" + left);
 		Assert.assertTrue("the Adam state was left allocated: " + left, left < 3L * matrixCount);
 		Reference.reachabilityFence(tuning);
 	}
 
 	/**
-	 * Counts the blocks allocated since a baseline that have one of the given sizes.
+	 * Encoding a clip releases the features and the encoder built for its length, with the buffers
+	 * of their layers, and none of the checkpoint: encoding the clip again gives the same rows. A
+	 * first encoding runs before the baseline is taken, so that what the compiler keeps for every
+	 * later build is part of it.
+	 *
+	 * <p>Constants scaled while a graph is built belong to the graph rather than to a model, and
+	 * are left to garbage collection. Only a constant of fewer than
+	 * {@link ScopeSettings#maxConditionSize} elements is, so every block at least that large is a
+	 * buffer the encoding must have released.</p>
+	 */
+	@Test(timeout = 30 * 60000)
+	public void encodingReleasesLayerBuffers() {
+		Qwen3OmniCaptioner shared = captioner();
+		InstructionExample example = example("loud", 440.0, 0.8, LOUD);
+
+		try {
+			double[] first = encodeOnce(shared, example);
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			double[] second = encodeOnce(shared, example);
+
+			long bufferBytes = (long) ScopeSettings.maxConditionSize *
+					Hardware.getLocalHardware().getPrecision().bytes();
+			long left = blocksSince(baseline, size -> size >= bufferBytes);
+			log("left=" + left + " leftBytes=" + allocatedSince(baseline));
+			Assert.assertEquals("encoding a clip left layer buffers allocated: " +
+					describeAllocatedMemory(5), 0, left);
+			Assert.assertArrayEquals(first, second, 0.0);
+		} finally {
+			example.destroy();
+		}
+	}
+
+	/**
+	 * Encodes the one clip of an example and releases the encoding.
+	 *
+	 * @param captioner the captioner
+	 * @param example   the example
+	 * @return the values of the encoding
+	 */
+	private double[] encodeOnce(Qwen3OmniCaptioner captioner, InstructionExample example) {
+		try (PackedCollection encoding = captioner.encode(example.getClips()).get(0)) {
+			return encoding.toArray();
+		}
+	}
+
+	/**
+	 * Counts the blocks allocated since a baseline whose size is accepted.
 	 *
 	 * @param baseline the blocks allocated before the work
-	 * @param sizes    the sizes to count, in bytes
+	 * @param size     accepts the sizes to count, in bytes
 	 * @return the number of blocks
 	 */
-	private long blocksOfSizes(Set<NativeRef<?>> baseline, Set<Long> sizes) {
-		return allocatedBlocks().stream()
-				.filter(block -> !baseline.contains(block) && sizes.contains(block.getSize()))
-				.count();
+	private long blocksSince(Set<NativeRef<?>> baseline, LongPredicate size) {
+		return blocksSince(baseline).stream().mapToLong(NativeRef::getSize).filter(size).count();
 	}
 
 	/**

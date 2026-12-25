@@ -38,6 +38,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -155,6 +156,7 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 			log("destroyed=" + destroyed);
 			Assert.assertEquals("destroying the model left memory allocated: " +
 					describeAllocatedMemory(5), 0, destroyed);
+			Reference.reachabilityFence(model);
 
 			for (String key : weights.keySet()) {
 				Assert.assertFalse(key + " was released", weights.get(key).isDestroyed());
@@ -164,6 +166,44 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 			Assert.assertArrayEquals("generation after the release", first, generateOnce(config, weights));
 		} finally {
 			weights.destroy();
+		}
+	}
+
+	/**
+	 * A transformer whose build fails after its layers are built, here because the weight of the
+	 * final norm is missing, releases those layers and their key/value caches, which nobody else
+	 * holds, and none of the weights.
+	 */
+	@Test(timeout = 120000)
+	public void failedTransformerBuildReleasesLayersAndCaches() {
+		SkyTntConfig config = syntheticConfig();
+		PdslNode.Program program = new PdslLoader().parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
+
+		try (StateDictionary weights = createSyntheticWeights(config, new Random(107));
+			 PackedCollection position = new PackedCollection(1)) {
+			Map<String, PackedCollection> incomplete = new HashMap<>(weights.getAllWeights());
+			incomplete.remove("net.norm.weight");
+			StateDictionary borrowed = new StateDictionary(incomplete);
+			CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(
+					config.ropeTheta, config.netHeadSize, SEQ_LEN);
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			RuntimeException failure = null;
+
+			try {
+				SkyTntMidi.buildTransformerModel("net", borrowed, program,
+						config.netLayers, config.netHeads, freqCis, position, false, EPSILON, null);
+			} catch (RuntimeException e) {
+				failure = e;
+			}
+
+			Assert.assertNotNull("a transformer was built without its final norm", failure);
+			log("failure=" + failure);
+			Assert.assertEquals("the failed build left memory allocated: " +
+					describeAllocatedMemory(5), 0, settledAllocatedSince(baseline, 0, 5000));
+
+			for (String key : weights.keySet()) {
+				Assert.assertFalse(key + " was released", weights.get(key).isDestroyed());
+			}
 		}
 	}
 

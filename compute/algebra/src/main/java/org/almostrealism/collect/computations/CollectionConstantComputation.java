@@ -136,7 +136,7 @@ public abstract class CollectionConstantComputation extends TraversableExpressio
 	 * @return Always {@code false}
 	 */
 	@Override
-	protected boolean isMaterializableConstant() { return false; }
+	public boolean isMaterializableConstant() { return false; }
 
 	/**
 	 * Creates the expression that represents this constant computation.

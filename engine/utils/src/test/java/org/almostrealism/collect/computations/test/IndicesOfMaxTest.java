@@ -16,16 +16,21 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.IndexOfMaxComputation;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
 import java.util.Arrays;
+import java.util.Set;
 
 /**
  * Tests {@code CollectionFeatures.indicesOfMax}: the positions of the largest values of a
@@ -33,7 +38,7 @@ import java.util.Arrays;
  * {@code indexOfMax} at {@code k = 1}; and {@code CollectionFeatures.largestMask}, which marks
  * the largest values of every row.
  */
-public class IndicesOfMaxTest extends TestSuiteBase {
+public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** The chosen positions are those of the largest values, in descending order of value. */
 	@Test(timeout = 60000)
@@ -41,6 +46,28 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
 		PackedCollection chosen = indicesOfMax(cp(values), 3).evaluate();
 		assertPositions(chosen, 4, 1, 3);
+	}
+
+	/**
+	 * Ranking a large row stores no {@code [size, size]} grid: once the mask has been evaluated,
+	 * everything allocated for it, including any constant kept for later evaluations, is smaller
+	 * than one byte per pair of positions.
+	 */
+	@Test(timeout = 60000)
+	public void ranksALargeRowWithoutStoringTheGrid() {
+		int size = 1024;
+		PackedCollection values = new PackedCollection(shape(size)).randnFill();
+		CollectionProducer mask = largestMask(cp(values), 20);
+
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		Evaluable<? extends PackedCollection> evaluable = Process.optimized(mask).get();
+		PackedCollection marked = evaluable.evaluate();
+		long left = allocatedSince(baseline);
+
+		Assert.assertEquals(20.0, Arrays.stream(marked.toArray()).sum(), 0.0);
+		Assert.assertTrue("Ranking " + size + " values left " + left + " bytes allocated",
+				left < (long) size * size);
+		Reference.reachabilityFence(evaluable);
 	}
 
 	/** Equal values are chosen in position order, and no position is chosen twice. */

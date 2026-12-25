@@ -259,7 +259,7 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	 * @return Always {@code false}
 	 */
 	@Override
-	protected boolean isMaterializableConstant() { return false; }
+	public boolean isMaterializableConstant() { return false; }
 
 	/**
 	 * Returns a signature that includes the {@code initial} and {@code rate} constants,

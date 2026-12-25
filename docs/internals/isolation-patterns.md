@@ -171,6 +171,8 @@ whole closed-form expression once per gathered element. Computations that are ch
 everywhere opt out by overriding `isMaterializableConstant()` to return `false`: a uniform fill
 (`CollectionConstantComputation`, including zeros) and a bare arithmetic sequence
 (`ArithmeticSequenceComputation`, so its integer values are never rounded by a buffer's precision).
+A projection of one of these that reads nothing else (a repeat, permute or subset, see
+`IndexProjectionProducerComputation`) is as cheap to inline as its input, so it opts out as well.
 A computation that is zero, such as a repeat of zeros, is never materializable.
 
 **Use Case:** Large precomputed tables (for example a filter response table) read by index.

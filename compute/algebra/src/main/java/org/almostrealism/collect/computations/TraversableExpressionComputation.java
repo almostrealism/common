@@ -209,31 +209,6 @@ public abstract class TraversableExpressionComputation
 	}
 
 	/**
-	 * Indicates whether this computation is a {@link #isConstant() constant} whose value is worth
-	 * evaluating once into a buffer when it is large, so that consumers read the buffer instead of
-	 * inlining the closed-form expression per element.
-	 *
-	 * <p>Subclasses whose expression is already trivial to inline everywhere (a uniform fill such as
-	 * zeros or a single repeated value) override this to return {@code false}, because a buffer of
-	 * that value is never cheaper to read than the value itself. A bare arithmetic sequence opts
-	 * out as well, so that its integer values are never rounded by a buffer's precision. A
-	 * computation that is {@link #isZero() zero} (for example a repeat of a zeros) is never
-	 * materializable, because isolating it would isolate the zeros it is built on.</p>
-	 *
-	 * <p>Known limitation: a large composite built on an arithmetic sequence (for example
-	 * {@code integers(0, n).multiply(2)}) is still materializable, so when its buffer is single
-	 * precision the values past {@code 2^24} are rounded. Narrowing this rule to every leaf input
-	 * would also stop real-valued tables derived from {@code integers()} from isolating, which
-	 * is what the rule exists for; telling the two apart is a separate design decision.</p>
-	 *
-	 * @return {@code true} if a large instance should be isolated by
-	 *         {@link #isIsolationTarget(ProcessContext)}
-	 */
-	protected boolean isMaterializableConstant() {
-		return isConstant() && !isZero();
-	}
-
-	/**
 	 * Indicates whether this computation supports the chain rule for automatic differentiation.
 	 * TraversableExpressionComputation implementations generally support chain rule
 	 * for computing derivatives through the computation graph.

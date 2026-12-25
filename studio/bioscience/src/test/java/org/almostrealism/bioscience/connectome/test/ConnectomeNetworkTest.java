@@ -33,6 +33,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -708,6 +709,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks implements All
 			log("destroyed=" + destroyed);
 			Assert.assertTrue("destroying the network left " + (destroyed - before) + " bytes: " +
 					describeAllocatedMemory(5), destroyed <= before + countBytes / 2);
+			Reference.reachabilityFence(network);
 
 			Assert.assertArrayEquals(weights, connectome.getWeights().toArray(), 0.0);
 			ConnectomeNetwork second = new ConnectomeNetwork(connectome, null, synapseWeight,

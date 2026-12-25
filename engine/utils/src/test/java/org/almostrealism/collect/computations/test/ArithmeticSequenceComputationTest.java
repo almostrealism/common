@@ -22,6 +22,7 @@ import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.ArithmeticSequenceComputation;
+import org.almostrealism.collect.computations.PackedCollectionRepeat;
 import org.almostrealism.collect.computations.TraversableExpressionComputation;
 import org.almostrealism.hardware.DestinationEvaluable;
 import org.almostrealism.hardware.mem.NativeRef;
@@ -454,6 +455,26 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase implements 
 				new ArithmeticSequenceComputation(shape((int) size), 0.0);
 		Assert.assertTrue(sequence.isConstant());
 		Assert.assertFalse(sequence.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * A large repeat of a sequence, directly or through a reshape, is as cheap to inline as the
+	 * sequence and is not isolated for its size, while a repeat of a constant that is itself worth
+	 * storing (the sine of a sequence) still is.
+	 */
+	@Test(timeout = 30000)
+	public void largeRepeatOfSequenceIsNotIsolationTarget() {
+		int repeat = Math.toIntExact(TraversableExpressionComputation.isolationConstantSizeThreshold);
+		CollectionProducer sequence = integers(0, 8).traverse(0);
+		PackedCollectionRepeat direct = new PackedCollectionRepeat(repeat, sequence);
+		PackedCollectionRepeat reshaped = new PackedCollectionRepeat(repeat, sequence.reshape(shape(2, 4)).traverse(0));
+		PackedCollectionRepeat table = new PackedCollectionRepeat(repeat, sin(integers(0, 8)).traverse(0));
+
+		Assert.assertTrue(direct.isConstant());
+		Assert.assertFalse(direct.isIsolationTarget(ProcessContext.base()));
+		Assert.assertTrue(reshaped.isConstant());
+		Assert.assertFalse(reshaped.isIsolationTarget(ProcessContext.base()));
+		Assert.assertTrue(table.isIsolationTarget(ProcessContext.base()));
 	}
 
 	/**

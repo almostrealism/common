@@ -27,6 +27,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
@@ -147,6 +148,7 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase implements AllocationTe
 			log("destroyed=" + destroyed);
 			Assert.assertEquals("destroying the model left memory allocated: " +
 					describeAllocatedMemory(5), 0, destroyed);
+			Reference.reachabilityFence(model);
 
 			for (String key : mixtureWeights.keySet()) {
 				Assert.assertFalse(key + " was released", mixtureWeights.get(key).isDestroyed());

@@ -196,6 +196,24 @@ public class IndexProjectionProducerComputation
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A projection only chooses which element of its collection to read, so when the collection
+	 * is a constant that is trivial to inline everywhere (an arithmetic sequence or a uniform
+	 * fill), so is the projection: a large repeat of a sequence stays an expression of the index
+	 * instead of becoming a buffer the size of the repeat. A projection that reads further inputs
+	 * to choose the element is judged by the general rule.</p>
+	 */
+	@Override
+	public boolean isMaterializableConstant() {
+		if (!super.isMaterializableConstant()) return false;
+		if (getInputs().size() > 2) return true;
+
+		Producer<PackedCollection> in = getInputs().get(1);
+		return !(in instanceof CollectionProducer) || ((CollectionProducer) in).isMaterializableConstant();
+	}
+
+	/**
 	 * Creates a new index projection computation with additional input producers.
 	 * This constructor allows for more complex computations that depend on multiple inputs
 	 * beyond the primary collection being projected.

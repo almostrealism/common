@@ -477,11 +477,11 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 	/**
 	 * Answers a question about clips, or describes them when there is no question. Each clip's
-	 * features are compiled before anything else, so a clip they reject as too short is refused
+	 * features are built before anything else, so a clip they reject as too short is refused
 	 * with their reason; then the prompt is checked to {@link #requireFits fit} with
-	 * {@code limit} more tokens before any clip is encoded. The features and encoders compiled for
-	 * the clips, and the collections they write into, are released before this returns, so a
-	 * long-lived captioner holds no memory for prompts it has finished.
+	 * {@code limit} more tokens before any clip is encoded. The features and encoders built and
+	 * compiled for the clips, and the collections they write into, are released before this
+	 * returns, so a long-lived captioner holds no memory for prompts it has finished.
 	 *
 	 * @param waveforms the clips, in the order the message holds them: mono samples at the audio
 	 *                  configuration's {@link Qwen3OmniAudioConfig#sampleRate sample rate}, each
@@ -498,7 +498,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			throw new IllegalArgumentException("A prompt needs at least one clip");
 		}
 
-		List<CompiledModel> features = features(waveforms);
+		List<Model> features = features(waveforms);
 		try {
 			int[] prompt = prompt(question, rows(waveforms));
 			requireFits(prompt.length, limit);
@@ -516,7 +516,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/**
 	 * Encodes clips with the audio encoder: for each, in order, its
 	 * {@link Qwen3OmniAudioConfig#features features} and then the encoder, giving the rows that take
-	 * the place of the clip's placeholders in a prompt. The features and encoders compiled for the
+	 * the place of the clip's placeholders in a prompt. The features and encoders built for the
 	 * clips are released before this returns; the encodings are new collections the caller owns.
 	 *
 	 * @param waveforms the clips: mono samples at the audio configuration's
@@ -526,7 +526,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @throws IllegalArgumentException if the features reject a clip as too short
 	 */
 	public List<PackedCollection> encode(List<PackedCollection> waveforms) {
-		List<CompiledModel> features = features(waveforms);
+		List<Model> features = features(waveforms);
 		try {
 			return encode(waveforms, features);
 		} finally {
@@ -535,30 +535,30 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Compiles the features of every clip, so that a clip they reject as too short is refused
-	 * before anything is encoded. What was compiled is released if a later clip is refused.
+	 * Builds the features of every clip, so that a clip they reject as too short is refused
+	 * before anything is encoded. What was built is released if a later clip is refused.
 	 *
 	 * @param waveforms the clips
-	 * @return the compiled features of each clip, in order
+	 * @return the features of each clip, in order, owned by the caller
 	 * @throws IllegalArgumentException if the features reject a clip
 	 */
-	private List<CompiledModel> features(List<PackedCollection> waveforms) {
-		List<CompiledModel> features = new ArrayList<>();
+	private List<Model> features(List<PackedCollection> waveforms) {
+		List<Model> features = new ArrayList<>();
 		Destroyable.initialize(waveforms.size(),
 				i -> features(waveforms.get(i).getShape().getTotalSize()), features::addAll);
 		return features;
 	}
 
 	/**
-	 * Runs each clip through its compiled features and an encoder compiled for its length, and
-	 * copies the encoder's output into a new collection; each encoder and the intermediate
-	 * collections are released as soon as their clip is encoded.
+	 * Runs each clip through its features and an encoder built for its length, and copies the
+	 * encoder's output into a new collection; each encoder and everything compiled for a clip are
+	 * released as soon as it is encoded.
 	 *
 	 * @param waveforms the clips
-	 * @param features  the compiled features of each clip, in order
+	 * @param features  the features of each clip, in order, which stay the caller's
 	 * @return the clips' encodings, owned by the caller
 	 */
-	private List<PackedCollection> encode(List<PackedCollection> waveforms, List<CompiledModel> features) {
+	private List<PackedCollection> encode(List<PackedCollection> waveforms, List<Model> features) {
 		List<PackedCollection> encoded = new ArrayList<>();
 		Destroyable.initialize(waveforms.size(),
 				i -> encode(waveforms.get(i), features.get(i)), encoded::addAll);
@@ -566,26 +566,24 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Runs one clip through its compiled features and an encoder compiled for its length, and
-	 * copies the encoder's output into a new collection. The encoder and the output of the
-	 * features are released before this returns.
+	 * Compiles one clip's features and an encoder built for its length, runs the clip through both,
+	 * and copies the encoder's output into a new collection. The encoder, whose layers hold buffers
+	 * of their own but borrow the audio tower's weights, and both compiled models, which own their
+	 * outputs, are released before this returns.
 	 *
 	 * @param waveform the clip
-	 * @param features the clip's compiled features
+	 * @param features the clip's features, which stay the caller's
 	 * @return the clip's encoding, owned by the caller
 	 */
-	private PackedCollection encode(PackedCollection waveform, CompiledModel features) {
+	private PackedCollection encode(PackedCollection waveform, Model features) {
 		int samples = waveform.getShape().getTotalSize();
-		CompiledModel encoder = encoder(audio.frames(samples));
-		PackedCollection input = null;
-		try {
-			input = features.forward(waveform.reshape(shape(samples)));
-			PackedCollection output = encoder.forward(input);
+		try (CompiledModel compiledFeatures = features.compile(false);
+			 Model encoder = encoder(audio.frames(samples));
+			 CompiledModel compiledEncoder = encoder.compile(false)) {
+			PackedCollection input = compiledFeatures.forward(waveform.reshape(shape(samples)));
+			PackedCollection output = compiledEncoder.forward(input);
 			return Destroyable.initialize(new PackedCollection(output.getShape()),
 					copy -> copy.setFrom(0, output));
-		} finally {
-			Destroyable.destroy(input);
-			encoder.destroy();
 		}
 	}
 
@@ -789,35 +787,37 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Returns the {@link Qwen3OmniAudioConfig#features Whisper features} compiled for a clip of
+	 * Returns the {@link Qwen3OmniAudioConfig#features Whisper features} built for a clip of
 	 * the given length. The features are built for the length before anything else, so a clip
 	 * they reject as too short is refused by them, with their reason.
 	 *
 	 * @param samples the clip's number of samples
-	 * @return the compiled features, from the waveform {@code [samples]} to the encoder's padded
-	 *         input
+	 * @return the features, from the waveform {@code [samples]} to the encoder's padded input,
+	 *         owned by the caller
 	 * @throws IllegalArgumentException if the features reject a clip of this length
 	 */
-	private CompiledModel features(int samples) {
+	private Model features(int samples) {
 		TraversalPolicy input = shape(samples);
 		TraversalPolicy output = shape(audio.features(Input.value(input, 0)));
 		Model features = new Model(input);
 		features.add(layer("whisperFeatures", input, output, audio::features));
-		return features.compile(false);
+		return features;
 	}
 
 	/**
-	 * Returns the audio encoder compiled for a clip of the given length.
+	 * Returns the audio encoder built for a clip of the given length. Its layers borrow the audio
+	 * tower's weights, so destroying it leaves the checkpoint alive.
 	 *
 	 * @param frames the clip's number of feature frames
-	 * @return the compiled encoder, from the padded features to {@code [positions, dim]}
+	 * @return the encoder, from the padded features to {@code [positions, dim]}, owned by the
+	 *         caller
 	 */
-	private CompiledModel encoder(int frames) {
+	private Model encoder(int frames) {
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", audio.toPdslSettings(frames));
 		args.put("key_mask", audio.keyMask(frames));
 		return new PdslLoader().buildModel(encoderProgram, ENCODER_MODEL,
-				audio.inputShape(frames), tower, args).compile(false);
+				audio.inputShape(frames), tower, args);
 	}
 
 	/**

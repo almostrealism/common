@@ -25,6 +25,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
+
 /**
  * Tests for {@link AdamOptimizer}: two update steps with a changing gradient match the
  * closed-form Adam update with bias correction.
@@ -104,6 +106,7 @@ public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFe
 			Assert.assertNotNull(weights.getMem());
 			Assert.assertNotNull(gradient.getMem());
 			Assert.assertTrue(weights.toDouble(size - 1) < 0.5);
+			Reference.reachabilityFence(adam);
 		} finally {
 			Destroyable.destroy(step);
 			weights.destroy();

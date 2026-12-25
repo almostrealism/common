@@ -386,7 +386,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 *
 	 * <p>This is the shared step of {@link #indicesOfMax(Producer, int)} and
 	 * {@link #largestMask(Producer, Producer)}, which are how a selection by rank is requested. The
-	 * comparisons form a {@code [rows, size, size]} grid.</p>
+	 * comparisons form a {@code [rows, size, size]} grid that is reduced as it is computed rather
+	 * than stored: its positions are repeats of an arithmetic sequence, which the optimizer keeps
+	 * inline, and every comparison of positions also depends on the values, so no part of the
+	 * grid is a constant that would be evaluated into a buffer of its own.</p>
 	 *
 	 * @param input the values to rank, whose last axis holds each row
 	 * @return the producer of the ranks, in the shape of {@code input}
@@ -401,12 +404,12 @@ public interface CollectionFeatures extends GradientFeatures {
 		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
 		CollectionProducer own = repeat(size, values.reshape(shape(rows, size, 1)).traverse(2)).reshape(grid);
 
-		CollectionProducer otherPosition = repeat(size, integers(0, size).traverse(0)).traverse(0);
-		CollectionProducer earlier = repeat(rows,
-				greaterThan(otherPosition.transpose(), otherPosition, c(1.0), c(0.0)).traverse(0))
-				.reshape(grid);
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
+		CollectionProducer otherPosition = repeat(rows * size, integers(0, size).traverse(0)).reshape(grid);
+		CollectionProducer ownPosition = repeat(rows, repeat(size, integers(0, size).traverse(1))
+				.reshape(shape(size, size)).traverse(0)).reshape(grid);
+		CollectionProducer earlierEqual = lessThan(otherPosition, ownPosition,
+				equals(other, own, c(1.0), c(0.0)), c(0.0));
+		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0)).add(earlierEqual);
 		return beats.traverse(2).sum().reshape(inputShape);
 	}
 

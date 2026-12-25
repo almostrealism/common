@@ -114,22 +114,35 @@ public interface AllocationTestFeatures {
 	}
 
 	/**
-	 * The bytes held by the blocks allocated since {@code baseline} was taken and not yet
-	 * released: the memory the work done since then still holds.
+	 * The blocks allocated since {@code baseline} was taken and not yet released, whichever of
+	 * the baseline's own blocks have been released in the meantime.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @return the allocated blocks that are not in {@code baseline}
+	 */
+	default Set<NativeRef<?>> blocksSince(Set<NativeRef<?>> baseline) {
+		Set<NativeRef<?>> blocks = allocatedBlocks();
+		blocks.removeIf(baseline::contains);
+		return blocks;
+	}
+
+	/**
+	 * The bytes held by the {@link #blocksSince(Set) blocks allocated since} {@code baseline} was
+	 * taken: the memory the work done since then still holds.
 	 *
 	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
 	 * @return the bytes held by the blocks that are not in {@code baseline}
 	 */
 	default long allocatedSince(Set<NativeRef<?>> baseline) {
-		return allocatedBlocks().stream()
-				.filter(block -> !baseline.contains(block))
-				.mapToLong(NativeRef::getSize)
-				.sum();
+		return blocksSince(baseline).stream().mapToLong(NativeRef::getSize).sum();
 	}
 
 	/**
 	 * Reads {@link #allocatedSince(Set)} until it is at most {@code limit} or
 	 * {@code timeoutMillis} have passed, for the reason {@link #settledAllocatedMemory} waits.
+	 * Garbage collection may run during the wait and release memory of its own accord, so a test
+	 * of what {@code destroy()} releases keeps the destroyed object reachable until the reading
+	 * is taken.
 	 *
 	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
 	 * @param limit         the reading that ends the wait early
