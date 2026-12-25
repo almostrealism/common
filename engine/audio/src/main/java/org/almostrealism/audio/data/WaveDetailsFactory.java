@@ -426,6 +426,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 			}
 
 			existing.setActiveModelIdentifier(modelId);
+			existing.removeFeatures(featureProvider.getReplacedModelIdentifiers());
 		}
 
 		// Tag in the same pass as features: a sample with audio but no tags under the

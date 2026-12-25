@@ -52,12 +52,25 @@ public class AutoEncoderFeatureProvider implements WaveDataFeatureProvider, Code
 	@Override
 	public String getModelIdentifier() { return modelIdentifier; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Audio at another sample rate than the autoencoder's is resampled to it first. The
+	 * autoencoder is given samples and not a rate, so it would otherwise hear such audio
+	 * at the wrong pitch and speed.</p>
+	 */
 	@Override
 	public PackedCollection computeFeatures(WaveData waveData) {
-		PackedCollection features = autoencoder.encode(cp(waveData.getData())).evaluate();
-		int bins = features.getShape().length(1);
-		int frames = features.getShape().length(2);
-		return cp(features.reshape(bins, frames)).transpose().evaluate();
+		WaveData audio = waveData.atRate(getAudioSampleRate(), Integer.MAX_VALUE);
+
+		try {
+			PackedCollection features = autoencoder.encode(cp(audio.getData())).evaluate();
+			int bins = features.getShape().length(1);
+			int frames = features.getShape().length(2);
+			return cp(features.reshape(bins, frames)).transpose().evaluate();
+		} finally {
+			if (audio != waveData) audio.destroy();
+		}
 	}
 
 	@Override

@@ -20,7 +20,6 @@ import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsStore;
-import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
@@ -42,8 +41,8 @@ import java.util.Set;
  * decoding the whole store from disk on every call, which takes seconds per
  * call. A caller that only needs the closest matches (such as a list of the
  * sounds nearest a selected one) can instead use {@link #nearest}, which takes
- * the nearest items by mean-pooled embedding from the store's nearest-neighbor
- * index and computes the exact similarity for those alone.</p>
+ * the nearest items from the store's nearest-neighbor index (see
+ * {@link WaveDetailsStore#searchNeighbors(WaveDetails, String, int)}) and computes the exact similarity for those alone.</p>
  *
  * @see AudioLibrary#computeSimilarities(WaveDetails)
  * @see AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)
@@ -137,8 +136,7 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * likely to be the most similar to it.
 	 *
 	 * <p>When the library's store has a nearest-neighbor index covering the
-	 * library, the {@code candidates} nearest items by mean-pooled embedding are
-	 * scored afresh. The scores are the same values the exhaustive computation
+	 * library, the {@code candidates} nearest items it finds are scored afresh. The scores are the same values the exhaustive computation
 	 * reports; only the set of items scored is narrowed. Without a store, without
 	 * features for the current model, or while the index is missing a
 	 * substantial part of the library (less than {@link #NEIGHBOR_INDEX_COVERAGE}
@@ -171,8 +169,8 @@ public class SimilaritySearch implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the identifiers of the complete items nearest the given details by
-	 * mean-pooled embedding, or {@code null} when the nearest-neighbor index
+	 * Returns the identifiers of the complete items nearest the given details in
+	 * the store's index, or {@code null} when the nearest-neighbor index
 	 * cannot answer for the whole library.
 	 *
 	 * @param details    the details to search around
@@ -188,10 +186,8 @@ public class SimilaritySearch implements ConsoleFeatures {
 		Set<String> complete = library.getAllIdentifiers();
 		if (store.indexedEmbeddingCount() < NEIGHBOR_INDEX_COVERAGE * complete.size()) return null;
 
-		PackedCollection embedding = details.meanPooledEmbedding(library.currentModelId());
-		if (embedding == null) return null;
-
-		List<String> nearest = store.searchNeighbors(embedding, candidates + excluded.size() + 1).stream()
+		List<String> nearest = store.searchNeighbors(details, library.currentModelId(),
+						candidates + excluded.size() + 1).stream()
 				.map(WaveDetailsStore.NeighborResult::identifier)
 				.filter(id -> !Objects.equals(id, details.getIdentifier()))
 				.filter(id -> !excluded.contains(id))

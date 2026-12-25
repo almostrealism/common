@@ -348,6 +348,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Releases a record this library handed over, once its receiver is finished with it: a library
+	 * with a store hands over a copy that is the receiver's own, which is released whole, and a
+	 * library without one shares its own instance, which is kept ({@link RecordOwnership}).
+	 *
+	 * @param details the record, or {@code null} for none; its data must not be read afterwards
+	 */
+	public void release(WaveDetails details) { records.releaseRead(details); }
+
+	/**
 	 * Returns the WaveDetailsFactory used to compute audio analysis for each file.
 	 *
 	 * @return the WaveDetailsFactory
@@ -736,6 +745,24 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public Optional<WaveDetails> getDetailsForFileNow(String filePath) {
 		return getDetailsNow(new FileWaveDataProvider(filePath).getIdentifier());
+	}
+
+	/**
+	 * Returns the details already held for the content of the given file, complete or
+	 * not, and never starts an analysis: a file this library has not analysed has
+	 * none. Use {@link #getDetailsForFileNow(String)} to have missing details computed.
+	 *
+	 * <p>The content is identified by reading the file the first time its path is
+	 * seen, so an interactive caller should not call this on its event thread.</p>
+	 *
+	 * @param filePath the filesystem path to the audio file, or {@code null}
+	 * @return the held details, or empty if there are none or the file cannot be read
+	 */
+	public Optional<WaveDetails> getStoredDetailsForFile(String filePath) {
+		if (filePath == null) return Optional.empty();
+
+		String identifier = new FileWaveDataProvider(filePath).getIdentifier();
+		return identifier == null ? Optional.empty() : Optional.ofNullable(get(identifier));
 	}
 
 	/**

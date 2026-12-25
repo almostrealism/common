@@ -124,6 +124,15 @@ current model's features and a similarity is never computed across models.
 features specifically, so switching to a different model recomputes beside the
 old data rather than being blocked by it.
 
+A provider whose earlier features were wrong rather than merely different names
+them in `WaveDataFeatureProvider.getReplacedModelIdentifiers()`. They are dropped
+when the provider's own features are recorded instead of being kept beside them.
+
+A provider is given audio at the library's sample rate, which need not be the
+`getAudioSampleRate()` its model expects. `WaveData.atRate(rate, maxFrames)` converts
+it, on the device and with the content a lower rate cannot hold filtered out;
+`AutoEncoderFeatureProvider` does so itself.
+
 The `featureData`/`feature*`/`similarities` fields remain as the **legacy
 unkeyed slot** — the data an older application wrote with no provenance —
 reachable through the `getLegacyFeature*`/`getLegacySimilarities` accessors used
@@ -311,6 +320,18 @@ whenever the tree is refreshed, so callers that need the shortcut and the
 ordinary `fileFor` path see the same answers for any identifier the tree
 holds.
 
+### Looking Up Stored Details for a File
+
+`library.getStoredDetailsForFile(path)` returns the details the library already holds
+for a file's content, and never starts an analysis: a file that has not been analysed,
+or cannot be read, gives an empty result. The `getDetailsForFile` family submits a job
+for missing details instead. Identifying a file reads it the first time its path is
+seen, so an interactive application calls either off its event thread.
+
+A caller finished with a record it was given calls `library.release(details)`. The library
+frees the record's native memory only when no one else can still be using it, so callers
+never decide that themselves.
+
 ### Computing Similarities
 
 ```java
@@ -327,8 +348,12 @@ itself lives. `library.computeSimilarities(details)` scores one item against eve
 complete item of the library, which for a store-backed library larger than its
 memory budget decodes the whole store on each call. When only the closest matches
 are needed, `library.getNearestSimilarities(details, candidates, excluded)` instead
-takes the nearest items by mean-pooled embedding from the store's nearest-neighbor
-index and computes the exact similarity for those alone. The narrowing is best
+takes the nearest items from the store's nearest-neighbor index
+(`WaveDetailsStore.searchNeighbors(details, model, count)`) and computes the exact
+similarity for those alone. The index ranks by the two things the exact score is made
+of: the mean-pooled embedding of the frames an item sounds for, leaving out the
+silence that pads a short item to the clip its features were computed over, and the
+ratio of the two lengths. The narrowing is best
 effort, not a guaranteed bound: without a store, without an embedding for the
 current model, or while the index covers less than `NEIGHBOR_INDEX_COVERAGE` of the
 complete items, it falls back to scoring every non-excluded complete item so no item

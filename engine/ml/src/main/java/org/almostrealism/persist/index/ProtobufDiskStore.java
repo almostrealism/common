@@ -332,6 +332,18 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	}
 
 	/**
+	 * Returns the model recorded beside the vector index by
+	 * {@link #setIndexModel(String)}, in this run or an earlier one.
+	 *
+	 * @return the recorded model, or {@code null} if none was ever declared
+	 */
+	public String getIndexModel() {
+		synchronized (hnswLock) {
+			return indexModel;
+		}
+	}
+
+	/**
 	 * Set a listener that is notified each time a batch is loaded from
 	 * disk. Useful for instrumentation in tests.
 	 *
