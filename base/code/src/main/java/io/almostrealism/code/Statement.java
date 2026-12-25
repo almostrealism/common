@@ -137,6 +137,19 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	default void appendDeclaredArrays(List<ArrayVariable<?>> arrays) { }
 
 	/**
+	 * Adds to {@code roots} the root of every {@link Expression} tree this statement holds, so
+	 * that an analysis over the expressions of a {@link io.almostrealism.scope.Scope}
+	 * ({@link io.almostrealism.scope.Scope#appendExpressionRoots(List)}) learns them by asking
+	 * each statement rather than by inspecting its kind.
+	 *
+	 * <p>This default adds nothing: a statement that does not say otherwise contributes no
+	 * expression to such an analysis.</p>
+	 *
+	 * @param roots the list to add the expression roots to
+	 */
+	default void appendExpressionRoots(List<Expression<?>> roots) { }
+
+	/**
 	 * Returns whether this statement updates memory with an atomic operation, so that a
 	 * compute context can learn whether a program needs the language extensions atomics require
 	 * by asking its statements rather than by inspecting their kind.
