@@ -17,6 +17,7 @@
 package org.almostrealism.ml.diffusion;
 
 import org.almostrealism.CodeFeatures;
+import org.almostrealism.calculus.GridBoundary;
 import org.almostrealism.collect.CollectionProducer;
 
 /**
@@ -68,12 +69,11 @@ public enum BetaSchedule implements CodeFeatures {
 			return clippedCosine(integers(1, steps + 1), steps);
 		}
 
-		/** Divides each cumulative alpha by the closed form one count earlier, or by one at t = 0. */
+		/** Divides each cumulative alpha by the one before it, shifted in with a one at t = 0. */
 		@Override
 		public CollectionProducer alphas(int steps, double betaStart, double betaEnd) {
-			CollectionProducer index = integers(0, steps);
-			CollectionProducer previous = greaterThan(index, c(0.5), clippedCosine(index, steps), c(1.0));
-			return alphasCumprod(steps, betaStart, betaEnd).divide(previous);
+			CollectionProducer alphaBar = alphasCumprod(steps, betaStart, betaEnd);
+			return alphaBar.divide(shift(alphaBar, 0, -1, GridBoundary.fixed(1.0)));
 		}
 
 		@Override
@@ -128,9 +128,7 @@ public enum BetaSchedule implements CodeFeatures {
 	/**
 	 * The clipped squared cosine of the {@link #COSINE} schedule,
 	 * {@code cos((k / N + s) / (1 + s) * pi/2)^2} with {@code s = 0.008}, clipped to
-	 * {@code [0.0001, 0.9999]}, at every progress count {@code k}. Because the schedule is this
-	 * closed form of the timestep, the cumulative alpha before a timestep is the same form one
-	 * count earlier, and no shifted copy of the schedule is needed.
+	 * {@code [0.0001, 0.9999]}, at every progress count {@code k}.
 	 *
 	 * @param progress the progress counts {@code k}
 	 * @param steps the number of training timesteps {@code N}

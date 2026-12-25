@@ -175,7 +175,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection> {
 	/**
 	 * Iterator that generates diffusion training samples on-the-fly.
 	 */
-	private class DiffusionIterator implements Iterator<ValueTarget<PackedCollection>> {
+	private class DiffusionIterator implements Iterator<ValueTarget<PackedCollection>>, CollectionFeatures {
 		/** Index into the samples list for the current iteration position. */
 		private int sampleIndex = 0;
 
@@ -198,7 +198,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection> {
 			PackedCollection noise = scheduler.sampleNoiseLike(cleanSample).evaluate();
 
 			// Create noisy sample: x_t = sqrt(alpha_t) * x_0 + sqrt(1-alpha_t) * noise
-			PackedCollection noisySample = scheduler.addNoise(cleanSample, noise, scheduler.c(t)).evaluate();
+			PackedCollection noisySample = scheduler.addNoise(cleanSample, noise, c(t)).evaluate();
 
 			// Create timestep tensor (normalized to [0, 1])
 			PackedCollection timestep = createTimestepTensor(t, cleanSample.getShape().length(0));
@@ -244,9 +244,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection> {
 		 * @return A {@code (batchSize, 1)} {@link PackedCollection} containing the normalized timestep
 		 */
 		private PackedCollection createTimestepTensor(int t, int batchSize) {
-			CollectionFeatures features = CollectionFeatures.getInstance();
-			return features.cp(normalizedTimesteps.range(features.shape(1), t))
-					.repeat(batchSize).evaluate();
+			return cp(normalizedTimesteps.range(shape(1), t)).repeat(batchSize).evaluate();
 		}
 	}
 }

@@ -18,7 +18,6 @@ package org.almostrealism.ml.diffusion;
 
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
-import org.almostrealism.collect.PackedCollection;
 
 /**
  * What a denoising model predicts from a noisy sample {@code x_t = sqrt(alphaBar) * x_0 +
@@ -38,45 +37,45 @@ public enum PredictionType implements CollectionFeatures {
 	/** The model predicts the added noise. */
 	EPSILON {
 		@Override
-		public CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
+		public CollectionProducer cleanSample(CollectionProducer xt, CollectionProducer output,
 											  CollectionProducer signal, CollectionProducer noise) {
-			return cp(xt).subtract(cp(output).multiply(noise)).divide(signal);
+			return xt.subtract(output.multiply(noise)).divide(signal);
 		}
 
 		@Override
-		public CollectionProducer noise(PackedCollection xt, PackedCollection output,
+		public CollectionProducer noise(CollectionProducer xt, CollectionProducer output,
 										CollectionProducer signal, CollectionProducer noise) {
-			return cp(output);
+			return output;
 		}
 	},
 
 	/** The model predicts the clean sample. */
 	SAMPLE {
 		@Override
-		public CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
+		public CollectionProducer cleanSample(CollectionProducer xt, CollectionProducer output,
 											  CollectionProducer signal, CollectionProducer noise) {
-			return cp(output);
+			return output;
 		}
 
 		@Override
-		public CollectionProducer noise(PackedCollection xt, PackedCollection output,
+		public CollectionProducer noise(CollectionProducer xt, CollectionProducer output,
 										CollectionProducer signal, CollectionProducer noise) {
-			return cp(xt).subtract(cp(output).multiply(signal)).divide(noise);
+			return xt.subtract(output.multiply(signal)).divide(noise);
 		}
 	},
 
 	/** The model predicts the velocity {@code sqrt(alphaBar) * eps - sqrt(1 - alphaBar) * x_0}. */
 	VELOCITY {
 		@Override
-		public CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
+		public CollectionProducer cleanSample(CollectionProducer xt, CollectionProducer output,
 											  CollectionProducer signal, CollectionProducer noise) {
-			return cp(xt).multiply(signal).subtract(cp(output).multiply(noise));
+			return xt.multiply(signal).subtract(output.multiply(noise));
 		}
 
 		@Override
-		public CollectionProducer noise(PackedCollection xt, PackedCollection output,
+		public CollectionProducer noise(CollectionProducer xt, CollectionProducer output,
 										CollectionProducer signal, CollectionProducer noise) {
-			return cp(output).multiply(signal).add(cp(xt).multiply(noise));
+			return output.multiply(signal).add(xt.multiply(noise));
 		}
 	};
 
@@ -91,7 +90,7 @@ public enum PredictionType implements CollectionFeatures {
 	 *              {@code signal}
 	 * @return a producer of the clean-sample estimate
 	 */
-	public abstract CollectionProducer cleanSample(PackedCollection xt, PackedCollection output,
+	public abstract CollectionProducer cleanSample(CollectionProducer xt, CollectionProducer output,
 												   CollectionProducer signal, CollectionProducer noise);
 
 	/**
@@ -105,6 +104,6 @@ public enum PredictionType implements CollectionFeatures {
 	 *              {@code signal}
 	 * @return a producer of the noise estimate
 	 */
-	public abstract CollectionProducer noise(PackedCollection xt, PackedCollection output,
+	public abstract CollectionProducer noise(CollectionProducer xt, CollectionProducer output,
 											 CollectionProducer signal, CollectionProducer noise);
 }

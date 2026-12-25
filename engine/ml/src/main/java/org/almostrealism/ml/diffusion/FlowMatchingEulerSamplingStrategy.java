@@ -84,9 +84,9 @@ public class FlowMatchingEulerSamplingStrategy implements SamplingStrategy, Code
 
 	/** The Euler step {@code x + v * (tPrev - t)}; the noise is not used. */
 	@Override
-	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-								   CollectionProducer t, CollectionProducer tPrev, PackedCollection noise) {
-		return cp(x).add(cp(modelOutput).multiply(tPrev.subtract(t)));
+	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
+		return x.add(modelOutput.multiply(tPrev.subtract(t)));
 	}
 
 	/** Euler integration is deterministic. */

@@ -120,12 +120,12 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 	 * is the denoised value alone. Without noise the step is the denoised value.
 	 */
 	@Override
-	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-								   CollectionProducer t, CollectionProducer tPrev, PackedCollection noise) {
-		CollectionProducer denoised = cp(x).subtract(cp(modelOutput).multiply(t));
+	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
+		CollectionProducer denoised = x.subtract(modelOutput.multiply(t));
 		if (noise == null) return denoised;
 
-		return denoised.multiply(c(1.0).subtract(tPrev)).add(cp(noise).multiply(tPrev));
+		return denoised.multiply(c(1.0).subtract(tPrev)).add(noise.multiply(tPrev));
 	}
 
 	@Override

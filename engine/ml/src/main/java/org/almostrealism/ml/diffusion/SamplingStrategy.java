@@ -82,8 +82,9 @@ public interface SamplingStrategy {
 	 * {@link DiffusionSampler#sampleChunked}). Both are the same computation: the update is an
 	 * element-wise function of the time.</p>
 	 *
-	 * <p>Returns a {@link CollectionProducer} for GPU-accelerated computation.
-	 * The caller should call {@code .evaluate()} when materialization is needed.</p>
+	 * <p>Every argument is a producer, so a model output that is itself a computation (a guided
+	 * combination of two predictions, for example) is composed into the step rather than
+	 * realized ahead of it. The caller decides when to evaluate the result.</p>
 	 *
 	 * @param x Current noisy sample
 	 * @param modelOutput Model's prediction (noise or velocity depending on parameterization)
@@ -92,8 +93,8 @@ public interface SamplingStrategy {
 	 * @param noise Pre-sampled noise for stochastic sampling (may be null for deterministic)
 	 * @return Producer for the updated sample
 	 */
-	CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-							CollectionProducer t, CollectionProducer tPrev, PackedCollection noise);
+	CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+							CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise);
 
 	/**
 	 * Whether {@link #step} consumes the noise it is given. The sampler samples noise for a step

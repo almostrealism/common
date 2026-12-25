@@ -288,7 +288,7 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 				double b = Math.sqrt(1.0 - alphaBar[t]);
 				double prevBar = tPrev >= 0 ? alphaBar[tPrev] : 1.0;
 
-				PackedCollection result = scheduler.stepDDIM(x, output, c(t), c(tPrev), 0.0, null, prediction).evaluate();
+				PackedCollection result = scheduler.stepDDIM(cp(x), cp(output), c(t), c(tPrev), 0.0, null, prediction).evaluate();
 
 				for (int i = 0; i < size; i++) {
 					double xi = x.toDouble(i);
@@ -342,10 +342,10 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 		int[] t = { 501, 501, 501, 501, 21, 21, 21, 21 };
 		int[] tPrev = { 481, 481, 481, 481, -1, -1, -1, -1 };
 
-		PackedCollection result = scheduler.stepDDIM(x, output,
+		PackedCollection result = scheduler.stepDDIM(cp(x), cp(output),
 				c(shape(size), 501, 501, 501, 501, 21, 21, 21, 21),
 				c(shape(size), 481, 481, 481, 481, -1, -1, -1, -1),
-				eta, noise, PredictionType.EPSILON).evaluate();
+				eta, cp(noise), PredictionType.EPSILON).evaluate();
 
 		for (int i = 0; i < size; i++) {
 			double a = Math.sqrt(alphaBar[t[i]]);
@@ -392,8 +392,8 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 			double sampleCoef = Math.sqrt(1.0 - betas[t]) * (1.0 - prevBar) / variance;
 			double deviation = Math.sqrt(betas[t] * (1.0 - prevBar) / variance);
 
-			PackedCollection stochastic = scheduler.step(x, output, c(t), noise).evaluate();
-			PackedCollection mean = scheduler.step(x, output, c(t), null).evaluate();
+			PackedCollection stochastic = scheduler.step(cp(x), cp(output), c(t), cp(noise)).evaluate();
+			PackedCollection mean = scheduler.step(cp(x), cp(output), c(t), null).evaluate();
 
 			for (int i = 0; i < size; i++) {
 				double x0 = (x.toDouble(i) - Math.sqrt(variance) * output.toDouble(i)) / Math.sqrt(alphaBar[t]);

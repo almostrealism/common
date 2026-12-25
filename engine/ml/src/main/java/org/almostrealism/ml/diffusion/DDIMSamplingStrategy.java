@@ -111,8 +111,8 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 	 * rounds to a negative index.
 	 */
 	@Override
-	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-								   CollectionProducer t, CollectionProducer tPrev, PackedCollection noise) {
+	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
 		return scheduler.stepDDIM(x, modelOutput, timestepIndex(t), timestepIndex(tPrev), eta, noise, prediction);
 	}
 

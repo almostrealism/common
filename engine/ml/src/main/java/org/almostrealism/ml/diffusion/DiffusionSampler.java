@@ -23,7 +23,6 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.util.Random;
 import java.util.function.DoubleConsumer;
-import java.util.function.ObjIntConsumer;
 
 /**
  * Diffusion sampler that owns the sampling (inference) loop.
@@ -192,8 +191,7 @@ public class DiffusionSampler implements CodeFeatures {
 		PackedCollection x = strategy.sampleInitialNoise(shapeArray, random);
 
 		double[] timesteps = strategy.getTimesteps(numSteps, numInferenceSteps, latentSequenceLength());
-		return runSamplingLoop(x, uniformTimes(timesteps), 1, 0, numInferenceSteps,
-				random, crossAttnCond, globalCond);
+		return runSamplingLoop(x, null, timesteps, 0, numInferenceSteps, random, crossAttnCond, globalCond);
 	}
 
 	/**
@@ -208,12 +206,13 @@ public class DiffusionSampler implements CodeFeatures {
 	 * over a step (one that has not yet entered the window, or one already finished) is left
 	 * unchanged by a deterministic strategy, so a staggered window of chunks is expressed by the
 	 * times alone. The model receives a {@code (batch, chunks)} time tensor holding every chunk's
-	 * time, and each step is made through {@link SamplingStrategy#step(PackedCollection,
-	 * PackedCollection, CollectionProducer, CollectionProducer, PackedCollection)}, with every
+	 * time, and each step is made through {@link SamplingStrategy#step(CollectionProducer,
+	 * CollectionProducer, CollectionProducer, CollectionProducer, CollectionProducer)}, with every
 	 * element of the latent given the time of its chunk.</p>
 	 *
 	 * <p>This generalizes {@link #sample}: a schedule of one chunk whose times are those of the
-	 * strategy's scalar schedule is the same run. The times stay on the device throughout.
+	 * strategy's scalar schedule produces the same latent. The times stay on the device
+	 * throughout: each step reads its two rows of {@code chunkTimes} through a device subset.
 	 * Adaptive projected guidance treats each latent of the batch as one vector at one noise level,
 	 * so classifier-free guidance cannot be combined with more than one chunk.</p>
 	 *
@@ -246,16 +245,7 @@ public class DiffusionSampler implements CodeFeatures {
 
 		Random random = new Random(seed);
 		PackedCollection x = strategy.sampleInitialNoise(latentShape.extent(), random);
-		CollectionProducer allTimes = cp(chunkTimes).reshape(shape(timesShape.getTotalSize()));
-
-		try (PackedCollection position = new PackedCollection(1)) {
-			ObjIntConsumer<PackedCollection> rowOfTimes = (target, step) -> {
-				position.fill(step * chunks);
-				subset(shape(chunks), allTimes, cp(position)).into(target).evaluate();
-			};
-
-			return runSamplingLoop(x, rowOfTimes, chunks, 0, steps, random, crossAttnCond, globalCond);
-		}
+		return runSamplingLoop(x, chunkTimes, null, 0, steps, random, crossAttnCond, globalCond);
 	}
 
 	/**
@@ -318,8 +308,7 @@ public class DiffusionSampler implements CodeFeatures {
 		// Advance random state to match what would have happened if we started from beginning
 		if (strategy.usesNoise()) advanceRandomState(random, startStep);
 
-		return runSamplingLoop(x, uniformTimes(timesteps), 1, startStep, numInferenceSteps,
-				random, crossAttnCond, globalCond);
+		return runSamplingLoop(x, null, timesteps, startStep, numInferenceSteps, random, crossAttnCond, globalCond);
 	}
 
 	/**
@@ -330,8 +319,15 @@ public class DiffusionSampler implements CodeFeatures {
 	 *
 	 * <p>The latent is a sequence of {@code chunks} equal chunks, each with its own time;
 	 * {@link #sample} and {@link #sampleFrom} are runs of a single chunk. The times of a step's
-	 * two boundaries are held in two collections that every step reuses, so the operations that
-	 * read them are the same on every step and their compiled kernels are reused.</p>
+	 * two boundaries are producers built once, each reading one scalar of boundary state that the
+	 * loop writes at every step: for a chunk schedule, the position of the boundary's row, selected
+	 * from the schedule on the device; for a strategy's host schedule, the boundary's time itself.
+	 * The operations that read them are therefore the same on every step and their compiled
+	 * kernels are reused.</p>
+	 *
+	 * <p>The model prediction enters the step as a producer: under classifier-free guidance the
+	 * combination of the two predictions is composed into the step's computation rather than
+	 * realized ahead of it.</p>
 	 *
 	 * <p>The timestep is supplied in the model's declared {@code (batchSize, chunks)} shape
 	 * rather than as a bare 1-D tensor, so the model receives exactly the rank it was
@@ -339,20 +335,22 @@ public class DiffusionSampler implements CodeFeatures {
 	 * element of that tensor carries the current times.</p>
 	 *
 	 * <p>Every step allocates fresh native buffers for the noise sample and the denoised
-	 * latent, and {@link #predict} allocates a fresh guided prediction whenever guidance
-	 * is active (the unguided model prediction is the model's own reused output buffer
-	 * and must not be released here). Each is destroyed once superseded by the next
-	 * step's result, and the time collections are destroyed when the loop exits, so a
-	 * generator that calls this repeatedly does not accumulate native allocations beyond
-	 * the latent it ultimately returns. A step's noise and guided prediction are also
-	 * tracked outside the loop body so that an exception from {@link #predict}, the NaN
-	 * checks, {@link SamplingStrategy#step}, or the progress callback still releases
-	 * them (and the latent then in flight) on the way out, rather than only on the
-	 * normal path.</p>
+	 * latent, and a copy of the conditional prediction whenever guidance is active (the model
+	 * may hand back the same output buffer on every call, so the conditional prediction is
+	 * copied before the unconditional pass overwrites it; that output buffer itself must not be
+	 * released here). Each is destroyed once superseded by the next step's result, and the
+	 * row positions are destroyed when the loop exits, so a generator that calls this repeatedly
+	 * does not accumulate native allocations beyond the latent it ultimately returns. A step's
+	 * noise and conditional copy are also tracked outside the loop body so that an exception
+	 * from the model, the NaN checks, {@link SamplingStrategy#step}, or the progress callback
+	 * still releases them (and the latent then in flight) on the way out, rather than only on
+	 * the normal path.</p>
 	 *
 	 * @param x the latent to start from, which is released once superseded
-	 * @param times writes the time of each chunk at a step boundary into the collection given to it
-	 * @param chunks the number of chunks the latent's sequence axis is cut into
+	 * @param chunkTimes the time of every chunk at every step boundary, {@code (boundaries, chunks)},
+	 *                   or null when {@code timesteps} gives the whole latent one time per boundary
+	 * @param timesteps the strategy's schedule, one time per step boundary, used when
+	 *                  {@code chunkTimes} is null
 	 * @param startStep the first step; step {@code s} goes from boundary {@code s} to {@code s + 1}
 	 * @param endStep the step boundary at which the run ends
 	 * @param random the source of the noise of each step
@@ -360,12 +358,13 @@ public class DiffusionSampler implements CodeFeatures {
 	 * @param globalCond global conditioning
 	 * @return the denoised latent
 	 */
-	private PackedCollection runSamplingLoop(PackedCollection x, ObjIntConsumer<PackedCollection> times,
-											 int chunks, int startStep, int endStep,
+	private PackedCollection runSamplingLoop(PackedCollection x, PackedCollection chunkTimes,
+											 double[] timesteps, int startStep, int endStep,
 											 Random random, PackedCollection crossAttnCond,
 											 PackedCollection globalCond) {
 		int[] shapeArray = latentShape.extent();
 		int batch = latentShape.length(0);
+		int chunks = chunkTimes == null ? 1 : chunkTimes.getShape().length(1);
 
 		if (verbose) {
 			log("Starting sampling with " + (endStep - startStep) + " steps");
@@ -375,42 +374,54 @@ public class DiffusionSampler implements CodeFeatures {
 		long samplingTotal = 0;
 
 		PackedCollection tTensor = new PackedCollection(batch, chunks);
-		PackedCollection currentTimes = new PackedCollection(chunks);
-		PackedCollection nextTimes = new PackedCollection(chunks);
+		PackedCollection currentBoundary = new PackedCollection(1);
+		PackedCollection nextBoundary = new PackedCollection(1);
+		CollectionProducer currentTimes = boundaryTimes(chunkTimes, currentBoundary);
+		CollectionProducer nextTimes = boundaryTimes(chunkTimes, nextBoundary);
 		int totalSteps = endStep - startStep;
 		boolean guided = guidance != null && guidance.isActive();
 
 		PackedCollection currentNoise = null;
-		PackedCollection currentModelOutput = null;
+		PackedCollection conditional = null;
 		boolean completed = false;
 
 		try {
 			for (int step = startStep; step < endStep; step++) {
-				times.accept(currentTimes, step);
-				times.accept(nextTimes, step + 1);
-				repeat(batch, cp(currentTimes)).reshape(tTensor.getShape()).into(tTensor).evaluate();
+				double currentState = boundaryState(chunks, timesteps, step);
+				double nextState = boundaryState(chunks, timesteps, step + 1);
+				currentBoundary.fill(currentState);
+				nextBoundary.fill(nextState);
+				repeat(batch, currentTimes).reshape(tTensor.getShape()).into(tTensor).evaluate();
 
 				long start = System.currentTimeMillis();
-				PackedCollection modelOutput = predict(x, tTensor, currentTimes, crossAttnCond, globalCond);
-				currentModelOutput = guided ? modelOutput : null;
-				modelTotal += System.currentTimeMillis() - start;
-
+				PackedCollection output = model.forward(x, tTensor, crossAttnCond, globalCond);
 				checkNan(x, "input at step " + step);
-				checkNan(modelOutput, "output at step " + step);
+				checkNan(output, "output at step " + step);
+
+				CollectionProducer prediction = cp(output);
+				if (guided) {
+					conditional = output.clone();
+					PackedCollection unconditional =
+							model.forward(x, tTensor, negativeCrossAttnCond, negativeGlobalCond);
+					checkNan(unconditional, "unconditional output at step " + step);
+					prediction = guidance.guide(x, elementTimes(currentTimes, chunks), conditional, unconditional);
+				}
+				modelTotal += System.currentTimeMillis() - start;
 
 				PackedCollection noise = strategy.usesNoise() ? sampleNoise(shapeArray, random) : null;
 				currentNoise = noise;
 
 				start = System.currentTimeMillis();
-				PackedCollection next = strategy.step(x, modelOutput,
-						elementTimes(currentTimes), elementTimes(nextTimes), noise).evaluate();
+				PackedCollection next = strategy.step(cp(x), prediction,
+						elementTimes(currentTimes, chunks), elementTimes(nextTimes, chunks),
+						noise == null ? null : cp(noise)).evaluate();
 				samplingTotal += System.currentTimeMillis() - start;
 
 				x.destroy();
 				if (noise != null) noise.destroy();
 				currentNoise = null;
-				if (guided) modelOutput.destroy();
-				currentModelOutput = null;
+				if (conditional != null) conditional.destroy();
+				conditional = null;
 				x = next;
 
 				checkNan(x, "result at step " + step);
@@ -427,10 +438,10 @@ public class DiffusionSampler implements CodeFeatures {
 			completed = true;
 		} finally {
 			tTensor.destroy();
-			currentTimes.destroy();
-			nextTimes.destroy();
+			currentBoundary.destroy();
+			nextBoundary.destroy();
 			if (currentNoise != null) currentNoise.destroy();
-			if (currentModelOutput != null) currentModelOutput.destroy();
+			if (conditional != null) conditional.destroy();
 			if (!completed) x.destroy();
 		}
 
@@ -442,47 +453,33 @@ public class DiffusionSampler implements CodeFeatures {
 	}
 
 	/**
-	 * Runs the model for one step, applying classifier-free guidance when it is enabled.
+	 * The time of each chunk at a step boundary, read from the boundary's state: the row of
+	 * {@code chunkTimes} that the state positions, selected on the device, or the state itself when
+	 * there is no chunk schedule and the state holds the boundary's time.
 	 *
-	 * <p>The model may hand back the same output buffer on every call, so the conditional
-	 * prediction is copied before the unconditional pass overwrites it. The guided prediction is
-	 * evaluated here because the sampling step consumes it as data.</p>
-	 *
-	 * @param x the current noisy latent
-	 * @param tTensor the timestep tensor supplied to the model
-	 * @param currentTimes the time of each chunk of {@code x}, which gives guidance its noise level
-	 * @param crossAttnCond cross-attention conditioning
-	 * @param globalCond global conditioning
-	 * @return the model prediction for this step
+	 * @param chunkTimes the time of every chunk at every step boundary, or null
+	 * @param boundary the boundary's state, written by the loop at every step
+	 * @return a producer of the time of each chunk
 	 */
-	private PackedCollection predict(PackedCollection x, PackedCollection tTensor, PackedCollection currentTimes,
-									 PackedCollection crossAttnCond, PackedCollection globalCond) {
-		PackedCollection output = model.forward(x, tTensor, crossAttnCond, globalCond);
-		if (guidance == null || !guidance.isActive()) {
-			return output;
-		}
+	private CollectionProducer boundaryTimes(PackedCollection chunkTimes, PackedCollection boundary) {
+		if (chunkTimes == null) return cp(boundary);
 
-		PackedCollection conditional = output.clone();
-		try {
-			PackedCollection unconditional = model.forward(x, tTensor, negativeCrossAttnCond, negativeGlobalCond);
-			return guidance.guide(x, elementTimes(currentTimes), conditional, unconditional).evaluate();
-		} finally {
-			conditional.destroy();
-		}
+		int chunks = chunkTimes.getShape().length(1);
+		CollectionProducer allTimes = cp(chunkTimes).reshape(shape(chunkTimes.getShape().getTotalSize()));
+		return subset(shape(chunks), allTimes, cp(boundary));
 	}
 
 	/**
-	 * The times of a run in which the whole latent is at one time: the source of times, for
-	 * {@link #runSamplingLoop}, of a latent that is a single chunk.
+	 * The scalar state of a step boundary that {@link #boundaryTimes} reads: the position of the
+	 * boundary's row in a chunk schedule, or, without one, the boundary's time.
 	 *
-	 * @param timesteps the strategy's schedule, one time per step boundary
-	 * @return an operation that writes the time of a step boundary into the collection given to it
+	 * @param chunks the number of chunks of the chunk schedule
+	 * @param timesteps the strategy's schedule, or null when there is a chunk schedule
+	 * @param boundary the index of the step boundary
+	 * @return the value to write into the boundary's state
 	 */
-	private ObjIntConsumer<PackedCollection> uniformTimes(double[] timesteps) {
-		return (target, step) -> {
-			double t = timesteps[step];
-			target.fill(t);
-		};
+	private double boundaryState(int chunks, double[] timesteps, int boundary) {
+		return timesteps == null ? boundary * chunks : timesteps[boundary];
 	}
 
 	/**
@@ -490,13 +487,13 @@ public class DiffusionSampler implements CodeFeatures {
 	 * chunk {@code c} of the sequence axis (the final axis) takes the time of that chunk.
 	 *
 	 * @param chunkTimes the time of each chunk
+	 * @param chunks the number of chunks
 	 * @return a producer of the element times, in the latent's shape
 	 */
-	private CollectionProducer elementTimes(PackedCollection chunkTimes) {
+	private CollectionProducer elementTimes(CollectionProducer chunkTimes, int chunks) {
 		int sequence = latentSequenceLength();
-		int chunks = chunkTimes.getShape().getTotalSize();
 		CollectionProducer perChunk = repeat(sequence / chunks,
-				traverse(1, cp(chunkTimes).reshape(shape(chunks, 1))));
+				traverse(1, chunkTimes.reshape(shape(chunks, 1))));
 		return repeat(latentSize / sequence, perChunk.reshape(shape(sequence))).reshape(latentShape);
 	}
 

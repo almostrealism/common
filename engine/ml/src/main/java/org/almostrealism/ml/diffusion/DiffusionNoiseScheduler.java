@@ -58,7 +58,8 @@ import java.util.Random;
  * for (int t = scheduler.getNumSteps() - 1; t >= 0; t--) {
  *     PackedCollection predictedNoise = model.forward(x, t);
  *     PackedCollection noise = scheduler.sampleNoiseLike(x).evaluate();
- *     x = scheduler.step(x, predictedNoise, scheduler.c(t), noise).evaluate();
+ *     x = scheduler.step(scheduler.cp(x), scheduler.cp(predictedNoise), scheduler.c(t),
+ *             scheduler.cp(noise)).evaluate();
  * }
  * }</pre>
  *
@@ -95,14 +96,8 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	}
 
 	/**
-	 * Creates a noise scheduler with specified random generator.
-	 *
-	 * <p>The cosine schedule is computed on the device from the timestep indices:
-	 * with progress p(t) = (t + 1) / numSteps and offset s = 0.008 (avoiding the
-	 * singularity at t = 0), alphas_cumprod[t] = cos((p(t) + s) / (1 + s) * pi/2)^2
-	 * clipped to [0.0001, 0.9999]. The square roots follow directly, and
-	 * alpha[t] = alphas_cumprod[t] / alphas_cumprod[t - 1] with alpha[0] equal to
-	 * alphas_cumprod[0] (see {@link BetaSchedule#COSINE}).</p>
+	 * Creates a noise scheduler with the {@link BetaSchedule#COSINE cosine schedule} and the
+	 * specified random generator.
 	 *
 	 * @param numSteps Number of diffusion timesteps
 	 * @param random Random number generator
@@ -119,8 +114,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * {@link BetaSchedule#SCALED_LINEAR} they are the squares of the same interpolation between
 	 * {@code sqrt(betaStart)} and {@code sqrt(betaEnd)}. Either way {@code alpha[t] = 1 - beta[t]}
 	 * and {@code alphas_cumprod} is their cumulative product, all computed on the device.
-	 * {@link BetaSchedule#COSINE} ignores the start and end values and builds the schedule
-	 * described at {@link #DiffusionNoiseScheduler(int, Random)}.</p>
+	 * {@link BetaSchedule#COSINE} ignores the start and end values.</p>
 	 *
 	 * @param numSteps Number of diffusion timesteps
 	 * @param schedule The beta schedule
@@ -217,8 +211,8 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @param noise Pre-sampled noise for the step, or null to compute the posterior mean alone
 	 * @return Producer for the denoised sample at timestep t-1
 	 */
-	public CollectionProducer step(PackedCollection xt, PackedCollection predictedNoise,
-								   CollectionProducer t, PackedCollection noise) {
+	public CollectionProducer step(CollectionProducer xt, CollectionProducer predictedNoise,
+								   CollectionProducer t, CollectionProducer noise) {
 		CollectionProducer alpha = scheduleAt(alphas, t);
 		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
 		CollectionProducer alphaBarPrev = greaterThan(t, c(0.5),
@@ -235,12 +229,12 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		CollectionProducer x0Pred = PredictionType.EPSILON.cleanSample(xt, predictedNoise,
 				scheduleAt(sqrtAlphasCumprod, t), scheduleAt(sqrtOneMinusAlphasCumprod, t));
 		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
-		CollectionProducer mean = x0Clamped.multiply(coef1).add(cp(xt).multiply(coef2));
+		CollectionProducer mean = x0Clamped.multiply(coef1).add(xt.multiply(coef2));
 
 		if (noise == null) return mean;
 
 		CollectionProducer posteriorVariance = beta.multiply(variancePrev).divide(variance);
-		return mean.add(cp(noise).multiply(sqrt(posteriorVariance)));
+		return mean.add(noise.multiply(sqrt(posteriorVariance)));
 	}
 
 	/**
@@ -282,9 +276,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @param prediction What the model output represents
 	 * @return Producer for the denoised sample
 	 */
-	public CollectionProducer stepDDIM(PackedCollection xt, PackedCollection modelOutput,
+	public CollectionProducer stepDDIM(CollectionProducer xt, CollectionProducer modelOutput,
 									   CollectionProducer t, CollectionProducer tPrev, double eta,
-									   PackedCollection noise, PredictionType prediction) {
+									   CollectionProducer noise, PredictionType prediction) {
 		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
 		CollectionProducer alphaBarPrev = greaterThan(tPrev, c(-0.5), scheduleAt(alphasCumprod, tPrev), c(1.0));
 
@@ -302,10 +296,10 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 
 		CollectionProducer result = x0Clamped.multiply(sqrt(alphaBarPrev)).add(epsPred.multiply(directionCoef));
 		if (sigma != null && noise != null) {
-			result = result.add(cp(noise).multiply(sigma));
+			result = result.add(noise.multiply(sigma));
 		}
 
-		return equals(t, tPrev, cp(xt), result);
+		return equals(t, tPrev, xt, result);
 	}
 
 	/**

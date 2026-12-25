@@ -176,7 +176,7 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 		for (int i = 0; i < 4; i++) {
 			PackedCollection output = cp(expected).multiply(RATE).evaluate();
 			PackedCollection noise = new PackedCollection(LATENT).randnFill(random);
-			expected = strategy.step(expected, output, c(times[i]), c(times[i + 1]), noise).evaluate();
+			expected = strategy.step(cp(expected), cp(output), c(times[i]), c(times[i + 1]), cp(noise)).evaluate();
 		}
 
 		PackedCollection chunkTimes = PackedCollection.of(0.999, 0.666, 0.333, 0.0, -0.001)
