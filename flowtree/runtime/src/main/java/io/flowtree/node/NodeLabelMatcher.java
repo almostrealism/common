@@ -33,6 +33,17 @@ class NodeLabelMatcher {
 	private NodeLabelMatcher() { }
 
 	/**
+	 * Returns whether {@code labels} are those of a relay node ({@code role=relay}): a node that
+	 * runs no job and only passes the jobs it receives on.
+	 *
+	 * @param labels  the capability labels of a node
+	 * @return {@code true} for a relay node
+	 */
+	static boolean isRelay(Map<String, String> labels) {
+		return "relay".equals(labels.get("role"));
+	}
+
+	/**
 	 * Returns {@code true} if {@code labels} satisfies {@code requirements}.
 	 *
 	 * <p>A node whose labels contain {@code role=relay} always returns
@@ -45,7 +56,7 @@ class NodeLabelMatcher {
 	 */
 	static boolean satisfies(Map<String, String> labels,
 							 Map<String, String> requirements) {
-		if ("relay".equals(labels.get("role"))) {
+		if (isRelay(labels)) {
 			return false;
 		}
 		if (requirements == null || requirements.isEmpty()) {

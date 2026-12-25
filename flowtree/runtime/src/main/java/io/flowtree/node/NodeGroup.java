@@ -616,7 +616,7 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 *
 	 * @return  The least loaded {@link Node}, or {@code null} when the group has none.
 	 */
-	public Node getLeastActiveNode() { return this.metrics.getLeastActiveNode(); }
+	public Node getLeastLoadedNode() { return this.metrics.getLeastLoadedNode(); }
 
 	/**
 	 * Finds the least loaded child Node ({@link Node#getLoad()}) whose labels

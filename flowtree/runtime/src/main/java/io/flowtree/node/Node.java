@@ -937,7 +937,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	public void acceptJob(Job j) {
 		if (this.parent == null) {
 			addJob(j);
-		} else if ("relay".equals(labels.get("role"))) {
+		} else if (NodeLabelMatcher.isRelay(labels)) {
 			this.parent.addJob(j);
 		} else {
 			this.parent.routeJobFromHandler(j);
@@ -951,7 +951,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * after a failed relay — is executed rather than left for the next idle poll.
 	 */
 	private void startWorkerIfIdle() {
-		if (this.worker != null && !"relay".equals(labels.get("role"))) {
+		if (this.worker != null && !NodeLabelMatcher.isRelay(labels)) {
 			synchronized (this.worker) {
 				if (!this.working && !this.worker.isAlive()) this.worker.start();
 			}
@@ -1377,7 +1377,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 		// activity — they never execute jobs, so the activity
 		// rating is meaningless and would cause sleep to grow
 		// unboundedly. Keep sleep at minSleep for fast relay.
-		if ("relay".equals(n.labels.get("role"))) {
+		if (NodeLabelMatcher.isRelay(n.labels)) {
 			n.setSleep((int) n.minSleep);
 		} else {
 			double a = n.getActivityRating();
@@ -1467,7 +1467,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			r = 0.0;
 
 			int js = this.jobs.size();
-			boolean isRelay = "relay".equals(labels.get("role"));
+			boolean isRelay = NodeLabelMatcher.isRelay(labels);
 
 			if (isRelay) {
 				if (js > 0) dispatchQueued();

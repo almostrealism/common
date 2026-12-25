@@ -132,17 +132,17 @@ server.addTask(factory)
   |
 NodeGroup run loop
   factory.nextJob() -&gt; Job
-  getLeastActiveNode() -&gt; relay Node
+  getLeastLoadedNode() -&gt; relay Node
   relayNode.addJob(job)
   |
 relay Node (worker thread not started)
   jobs sit in queue
   |
 relay Node activity thread
-  jobs.size() &gt; minJobs? YES
-  getRandomPeer() -&gt; Connection
+  dispatchQueued(): RelayDispatch picks the earliest
+  job a worker with a free slot can start, and that worker
   peer.sendJob(job) --------&gt; NodeGroup.recievedMessage()
-                                getLeastActiveNode() -&gt; agent Node
+                                getLeastLoadedNode() -&gt; agent Node
                                 agentNode.addJob(job)
                                 |
                               agent Node worker thread

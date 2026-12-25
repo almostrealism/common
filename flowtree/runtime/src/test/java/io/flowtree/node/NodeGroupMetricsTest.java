@@ -48,7 +48,7 @@ public class NodeGroupMetricsTest extends TestSuiteBase {
 		Assert.assertEquals(0.0, metrics.getAverageConnectivityRating(), 1e-9);
 		Assert.assertEquals(0.0, metrics.getAverageActivityRating(0.0), 1e-9);
 		Assert.assertNull(metrics.getLeastConnectedNode());
-		Assert.assertNull(metrics.getLeastActiveNode());
+		Assert.assertNull(metrics.getLeastLoadedNode());
 	}
 
 	/** Fresh nodes have completed no work, so the aggregate counters are zero. */
@@ -93,7 +93,7 @@ public class NodeGroupMetricsTest extends TestSuiteBase {
 		Assert.assertSame("ties resolve to the first node scanned", first, metrics.getLeastConnectedNode());
 	}
 
-	/** The least-active node is the one with the shallowest job queue. */
+	/** The least loaded node is the one with the shallowest job queue. */
 	@Test(timeout = 10000)
 	public void leastActiveIsTheShallowestQueue() {
 		Node idle = new Node(null, 0, 4, 4);
@@ -106,7 +106,7 @@ public class NodeGroupMetricsTest extends TestSuiteBase {
 		nodes.add(idle);
 		NodeGroupMetrics metrics = new NodeGroupMetrics(nodes);
 
-		Assert.assertSame("the idle node is strictly least active", idle, metrics.getLeastActiveNode());
+		Assert.assertSame("the idle node is strictly least loaded", idle, metrics.getLeastLoadedNode());
 	}
 
 	/** Job routing picks a node whose labels satisfy the job's requirements. */

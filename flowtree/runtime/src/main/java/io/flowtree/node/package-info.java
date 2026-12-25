@@ -28,7 +28,7 @@
  *   <li>{@link io.flowtree.node.NodeGroup} — manages a collection of
  *       {@link io.flowtree.node.Node} instances and the set of
  *       {@link io.almostrealism.db.Query}-capable peer proxies, routing incoming
- *       tasks to the least-active node.</li>
+ *       tasks to the least loaded node.</li>
  *   <li>{@link io.flowtree.node.Client} — wraps a {@link io.flowtree.Server}
  *       together with user credentials and output-server connection details,
  *       providing a convenient client-side entry point.</li>

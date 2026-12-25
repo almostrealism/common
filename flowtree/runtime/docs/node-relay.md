@@ -91,7 +91,7 @@ This takes a few seconds after the initial server connection.
 Jobs enter the system through `Server.addTask(JobFactory)`. The
 factory is added to `NodeGroup.tasks`. On each iteration of the
 NodeGroup run loop, `addJobs(factory)` calls `factory.nextJob()` to
-produce a `Job` and hands it to `getLeastActiveNode().addJob(job)`.
+produce a `Job` and hands it to `getLeastLoadedNode().addJob(job)`.
 
 ### 2. Queuing
 

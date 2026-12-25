@@ -215,7 +215,7 @@ class NodeGroupMetrics {
 	 *
 	 * @return  Least loaded node, or {@code null}.
 	 */
-	Node getLeastActiveNode() {
+	Node getLeastLoadedNode() {
 		return leastLoaded(n -> true);
 	}
 
@@ -236,7 +236,7 @@ class NodeGroupMetrics {
 
 	/**
 	 * Returns the least loaded child {@link Node} accepted by {@code eligible}, choosing at random
-	 * among equally loaded ones — the one placement rule behind {@link #getLeastActiveNode()} and
+	 * among equally loaded ones — the one placement rule behind {@link #getLeastLoadedNode()} and
 	 * {@link #findNodeForJob(Job)}.
 	 *
 	 * @param eligible  which nodes may be chosen
