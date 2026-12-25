@@ -17,12 +17,14 @@
 package org.almostrealism.algebra;
 
 import io.almostrealism.expression.DoubleConstant;
+import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Exponent;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.PowerOfTwo;
 import io.almostrealism.expression.Sine;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.scope.ExpressionCache;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -131,6 +133,39 @@ public class PowerOfTwoScalingTest extends TestSuiteBase {
 		Assert.assertTrue("2^200 overflows: " + values[4],
 				Double.isInfinite(values[4]) || values[4] == Math.pow(2.0, 200));
 		Assert.assertEquals("2^-200 underflows", Math.pow(2.0, -200), values[5], 1e-45);
+	}
+
+	/**
+	 * A non-finite exponent gives the power {@link Math#pow(double, double)} gives: not-a-number
+	 * for not-a-number, infinity for positive infinity and zero for negative infinity.
+	 */
+	@Test(timeout = 60000)
+	public void nonFiniteExponents() {
+		PackedCollection exponents = pack(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY);
+		double[] values = pow(c(2.0), cp(exponents)).evaluate().toArray(0, 3);
+
+		Assert.assertTrue("2^NaN: " + values[0], Double.isNaN(values[0]));
+		Assert.assertEquals("2^inf", Double.POSITIVE_INFINITY, values[1], 0.0);
+		Assert.assertEquals("2^-inf", 0.0, values[2], 0.0);
+	}
+
+	/**
+	 * The exponent of a {@link PowerOfTwo} is read by its decomposition as well as by the power
+	 * itself, so each of those reads is an occurrence the active {@link ExpressionCache} counts,
+	 * and an exponent worth declaring is offered for common sub-expression replacement rather
+	 * than being computed once for every read.
+	 */
+	@Test(timeout = 10000)
+	public void exponentIsACommonSubexpression() {
+		ExpressionCache cache = new ExpressionCache();
+		Expression<Double> exponent = cache.use(() -> {
+			Expression<Double> x = Exp.of(new StaticReference<>(Double.class, "x"));
+			Exponent.of(new DoubleConstant(2.0), x);
+			return x;
+		});
+
+		Assert.assertTrue(cache.getFrequentExpressions().toString(),
+				cache.getFrequentExpressions().contains(exponent));
 	}
 
 	/**

@@ -20,13 +20,17 @@ import io.almostrealism.code.AtomicAccumulation;
 import io.almostrealism.code.NumberSystem;
 import io.almostrealism.code.Precision;
 import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.DoubleConstant;
+import io.almostrealism.expression.Exponent;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Greater;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.Less;
 import io.almostrealism.expression.Mask;
+import io.almostrealism.expression.PowerOfTwo;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.lang.LanguageOperationsStub;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
@@ -361,6 +365,46 @@ public class LanguageOperationsTest extends TestSuiteBase {
 		Assert.assertSame(element, masked.getAssignmentTarget());
 		Assert.assertSame(element, twice.getAssignmentTarget());
 		Assert.assertSame(element, new AtomicAccumulation<>(twice, element).getDestination());
+	}
+
+	/**
+	 * Every backend renders a power of two by scaling exactly by its whole part: the C-family
+	 * languages with {@code ldexp} of an {@code exp2} of the fraction, with the whole part converted
+	 * to {@code int}, and JavaScript, which has neither, with a product of two {@code Math.pow}
+	 * calls. A {@link PowerOfTwo} renders its fraction and whole part through that method and never
+	 * through the general {@code pow}.
+	 */
+	@Test(timeout = 30000)
+	public void powerOfTwoRendersAnExactScaling() {
+		for (Precision p : List.of(Precision.FP32, Precision.FP64)) {
+			for (LanguageOperations lang : List.of(new CJNILanguageOperations(p),
+					new CLanguageOperations(p, false, false), new OpenCLLanguageOperations(p),
+					new MetalLanguageOperations(p), new CudaLanguageOperations(p))) {
+				Assert.assertEquals(lang.getClass().getSimpleName(),
+						"ldexp(exp2(f), (int) (w))", lang.powerOfTwo("f", "w"));
+			}
+		}
+
+		Assert.assertEquals("ldexp(exp2(f), (int) (w))",
+				new LanguageOperationsStub().powerOfTwo("f", "w"));
+
+		LanguageOperations js = new JavaScriptLanguageOperations();
+		Assert.assertEquals("(Math.pow(2.0, f) * Math.pow(2.0, w))", js.powerOfTwo("f", "w"));
+
+		Expression<Double> x = new StaticReference<>(Double.class, "x");
+		Expression<Double> power = Exponent.create(new DoubleConstant(2.0), x);
+		Assert.assertTrue(power.getClass().getSimpleName(), power instanceof PowerOfTwo);
+
+		LanguageOperations metal = new MetalLanguageOperations(Precision.FP32);
+		String rendered = power.getExpression(metal);
+		Assert.assertTrue(rendered, rendered.startsWith("ldexp(exp2("));
+		Assert.assertTrue(rendered, rendered.contains("floor(x)"));
+		Assert.assertFalse(rendered, rendered.contains("pow("));
+
+		String script = power.getExpression(js);
+		Assert.assertTrue(script, script.startsWith("(Math.pow(2.0, "));
+		Assert.assertEquals(script, 2, script.split("Math\\.pow\\(2\\.0, ", -1).length - 1);
+		Assert.assertTrue(script, script.contains("floor(x)"));
 	}
 
 	/**

@@ -59,6 +59,31 @@ public class IndicesPositionTest extends TestSuiteBase {
 		assertPositions(shape(4097, 4097));
 	}
 
+	/**
+	 * A position divided by a floating-point constant with an integer value is divided exactly,
+	 * not truncated: along the middle axis of a three-dimensional shape the position is an
+	 * arithmetic sequence with a granularity above one, which an integer division by {@code 2.0}
+	 * would coarsen into the integer quotient.
+	 */
+	@Test(timeout = 60000)
+	public void positionsDividedByFloatingPointConstant() {
+		TraversalPolicy shape = shape(2, 3, 2);
+		int total = shape.getTotalSize();
+
+		for (int axis = 0; axis < shape.getDimensions(); axis++) {
+			for (double divisor : new double[] { 2.0, 3.0, 4.0 }) {
+				double[] values = indices(shape, axis).divide(c(divisor)).evaluate().toArray(0, total);
+				long inner = shape.sizeLong(axis) / shape.length(axis);
+
+				for (int i = 0; i < total; i++) {
+					double expected = ((i / inner) % shape.length(axis)) / divisor;
+					Assert.assertEquals(shape + " axis " + axis + " / " + divisor + " element " + i,
+							expected, values[i], 1e-6);
+				}
+			}
+		}
+	}
+
 	/** An axis outside the shape is rejected. */
 	@Test(timeout = 60000)
 	public void axisOutsideTheShapeIsRejected() {

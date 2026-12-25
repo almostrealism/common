@@ -88,6 +88,13 @@ public class PowerOfTwo extends Exponent {
 	/**
 	 * Creates {@code 2^exponent}, folding a constant exponent to its value.
 	 *
+	 * <p>The exponent is read three times (by the power, its whole part and its fraction) and
+	 * the whole part twice, and each read is {@link Expression#process() processed} so the
+	 * active {@link io.almostrealism.scope.ExpressionCache} counts every occurrence. An exponent
+	 * worth declaring is then a candidate for
+	 * {@link io.almostrealism.scope.CommonSubexpressions common sub-expression replacement},
+	 * and the generated code computes it once rather than once for every read.</p>
+	 *
 	 * @param exponent the exponent
 	 * @return a constant, or a new {@link PowerOfTwo}
 	 */
@@ -96,9 +103,9 @@ public class PowerOfTwo extends Exponent {
 		if (value.isPresent()) return new DoubleConstant(Math.pow(2.0, value.getAsDouble()));
 
 		Expression<Double> whole = Max.of(
-				Min.of(Floor.of(exponent), new DoubleConstant(WHOLE_LIMIT)),
+				Min.of(Floor.of(exponent.process()), new DoubleConstant(WHOLE_LIMIT)),
 				new DoubleConstant(-WHOLE_LIMIT));
-		Expression<Double> fraction = Difference.of(exponent, whole);
-		return new PowerOfTwo(exponent, fraction, whole);
+		Expression<Double> fraction = Difference.of(exponent.process(), whole);
+		return new PowerOfTwo(exponent.process(), fraction, whole.process());
 	}
 }
