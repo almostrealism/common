@@ -24,6 +24,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
 
@@ -175,6 +176,29 @@ public class CollectionComparisonComputation extends TransitiveDeltaExpressionCo
 	@Override
 	protected boolean isTransitiveArgumentIndex(int index) {
 		return index > 2;
+	}
+
+	/**
+	 * Repeats each element of a compared operand that has one element for each output element
+	 * over the target, so that every element of the {@link #deltaMatrix Jacobian} is chosen by
+	 * the comparison of its own output element. Without this, the operands of the regenerated
+	 * comparison have the shape of the output while the derivatives of the branches have that
+	 * shape followed by the target's, which for an output of more than one dimension cannot
+	 * be combined element-wise. An operand of a single element compares the same value
+	 * everywhere and is left as it is.
+	 *
+	 * @param operand     a compared operand
+	 * @param targetShape the shape of the target of the derivative
+	 * @return the operand repeated over the target, in the shape of the Jacobian
+	 */
+	@Override
+	protected CollectionProducer jacobianOperand(CollectionProducer operand, TraversalPolicy targetShape) {
+		long size = operand.getShape().getTotalSizeLong();
+		if (size == 1 || size != getShape().getTotalSizeLong()) return operand;
+
+		return operand.reshape(shape(Math.toIntExact(size)))
+				.repeat(1, targetShape.getTotalSize())
+				.reshape(getShape().append(targetShape));
 	}
 
 	/**

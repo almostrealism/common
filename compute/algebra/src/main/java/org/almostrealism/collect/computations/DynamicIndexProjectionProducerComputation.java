@@ -21,6 +21,8 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.StaticReference;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
@@ -199,6 +201,32 @@ public class DynamicIndexProjectionProducerComputation
 	 */
 	protected Expression<?> projectIndex(TraversableExpression[] args, Expression<?> index) {
 		return indexExpression.apply(args, index);
+	}
+
+	/**
+	 * Describes the projection of this computation by applying its index expression to a
+	 * symbolic output index and to symbolic arguments, each of which renders a read of
+	 * argument {@code i} at index {@code j} as {@code projectionArgument<i>[<j>]}. The
+	 * kernel arguments do not exist when the signature is requested, but the description
+	 * still records which argument each part of the projected index reads and where, so
+	 * two dynamic projections that read their inputs differently are told apart. Whether
+	 * the projection is relative is included, since it changes the position read.
+	 *
+	 * @return a description of the projection, or {@code null} if it cannot be described
+	 */
+	@Override
+	protected String projectionSignature() {
+		TraversableExpression[] args = new TraversableExpression[getInputs().size()];
+		for (int i = 0; i < args.length; i++) {
+			String name = "projectionArgument" + i;
+			args[i] = (TraversableExpression<Double>) idx ->
+					new StaticReference<>(Double.class, name + "[" + idx.signature() + "]");
+		}
+
+		Expression<?> projected = projectIndex(args, new DefaultIndex(PROJECTION_INDEX));
+		if (projected == null) return null;
+
+		return (relative ? "relative|" : "absolute|") + projected.signature();
 	}
 
 	@Override

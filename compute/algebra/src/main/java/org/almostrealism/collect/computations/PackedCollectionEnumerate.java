@@ -533,14 +533,19 @@ public class PackedCollectionEnumerate
 				(Producer<PackedCollection>) children.get(1), traversalDepth));
 	}
 
+	/**
+	 * Describes this enumeration by the shape of each subset, the stride between them and
+	 * the traversal depth, which together determine its projection.
+	 *
+	 * @return a description of the enumeration
+	 */
 	@Override
-	public String signature() {
-		String signature = super.signature();
-		if (signature == null || strideShape == null || subsetShape == null)
-			return signature;
+	protected String projectionSignature() {
+		if (strideShape == null || subsetShape == null)
+			return super.projectionSignature();
 
-		return signature + "{" + subsetShape.toStringDetail() + "|" +
-				strideShape.toStringDetail() + "|" + traversalDepth + "}";
+		return subsetShape.toStringDetail() + "|" +
+				strideShape.toStringDetail() + "|" + traversalDepth;
 	}
 
 	/**

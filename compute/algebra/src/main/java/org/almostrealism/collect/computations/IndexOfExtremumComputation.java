@@ -24,6 +24,8 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.calculus.ReduceAxis;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 /**
@@ -124,6 +126,24 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 		}
 
 		return value;
+	}
+
+	/**
+	 * Returns zeros: a position is an integer, constant wherever the order of the group is
+	 * strict, so its derivative with respect to anything is zero almost everywhere. This is
+	 * the derivative rule of this primitive for the full Jacobian and both reduced deltas,
+	 * and agrees with the index projections, which do not differentiate the position they
+	 * read. Differentiating the search step itself is not possible, since its branches are
+	 * the positions of elements rather than values that depend on the target.
+	 *
+	 * @param target the producer with respect to which to differentiate
+	 * @param axis   the axis of the Jacobian to sum away
+	 * @param weight the weight of each entry along that axis, which does not affect zeros
+	 * @return zeros in the shape of the delta
+	 */
+	@Override
+	protected CollectionProducer deltaDependent(Producer<?> target, ReduceAxis axis, Producer<PackedCollection> weight) {
+		return zeros(axis.resultShape(getShape(), shape(target)));
 	}
 
 	/**

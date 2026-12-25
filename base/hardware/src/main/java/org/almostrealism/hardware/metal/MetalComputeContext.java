@@ -126,6 +126,18 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									"using metal::precise::atan2;\n" +
 									"using metal::precise::tanh;\n";
 
+	/**
+	 * Selects safe floating-point math for the rest of the source, overriding the fast math
+	 * kernels are otherwise compiled with (see {@code MTL.cpp}).
+	 *
+	 * <p>Fast math lets the compiler assume every value is finite, so it folds an infinite or
+	 * not-a-number literal into an arbitrary value (every element read {@code 0.0}), whatever
+	 * spelling the literal has. A program that {@link Scope#containsNonFiniteLiteral() contains
+	 * one} is therefore compiled with this pragma, so the literal keeps its IEEE-754 value.
+	 * Every other kernel keeps fast math.</p>
+	 */
+	private static final String SAFE_MATH_PRAGMA = "#pragma METAL fp math_mode(safe)\n";
+
 	/** The primary Metal device used for kernel compilation and execution. */
 	private MTLDevice mainDevice;
 	/** The main command queue for serialized GPU command submission. */
@@ -229,6 +241,7 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 		StringBuilder buf = new StringBuilder();
 
 		try {
+			if (scope.containsNonFiniteLiteral()) buf.append(SAFE_MATH_PRAGMA);
 			buf.append(includes);
 			buf.append("\n");
 

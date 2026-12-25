@@ -183,6 +183,14 @@ public class ArrayDeclaration<T> implements Statement<ArrayDeclaration<T>> {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The only expression of a declaration is its size.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() { return size.containsNonFiniteLiteral(); }
+
+	/**
 	 * Creates a simplified version of this array declaration.
 	 * <p>
 	 * Simplifies the size expression while preserving the type and name.

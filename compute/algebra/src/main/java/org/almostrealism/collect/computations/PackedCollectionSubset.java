@@ -433,13 +433,19 @@ public class PackedCollectionSubset
 		}
 	}
 
+	/**
+	 * Describes the position of this subset: the position expressions when they are fixed,
+	 * or that the position is read from the second input, whose own signature is part of
+	 * the {@link #signature() signature}, when it is dynamic. The projection itself cannot
+	 * be applied for a dynamic position until the kernel arguments exist.
+	 *
+	 * @return a description of the position of this subset
+	 */
 	@Override
-	public String signature() {
-		String signature = super.signature();
-		if (signature == null || pos == null)
-			return signature;
+	protected String projectionSignature() {
+		if (pos == null) return "dynamicPosition";
 
-		return signature + "{" + Stream.of(pos).map(Expression::signature)
-						.collect(Collectors.joining("[%]")) + "}";
+		return Stream.of(pos).map(Expression::signature)
+				.collect(Collectors.joining("[%]"));
 	}
 }

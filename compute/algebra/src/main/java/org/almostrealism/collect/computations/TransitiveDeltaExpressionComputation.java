@@ -272,16 +272,39 @@ public abstract class TransitiveDeltaExpressionComputation
 
 		List<Process<?, ?>> deltas = new ArrayList<>();
 		deltas.add(null);
+		boolean zero = true;
 
 		for (int i = 0; i < operands.size(); i++) {
 			if (isTransitiveArgumentIndex(i + 1)) {
-				deltas.add((Process) operands.get(i).delta(target));
+				CollectionProducer delta = operands.get(i).delta(target);
+				zero = zero && Algebraic.isZero(delta);
+				deltas.add((Process) delta);
 			} else {
-				deltas.add((Process) operands.get(i));
+				deltas.add((Process) jacobianOperand(operands.get(i), targetShape));
 			}
 		}
 
+		// Linear in the transitive arguments, so their zero deltas give a zero Jacobian
+		if (zero) return zeros(getShape().append(targetShape));
+
 		return generateDerived(deltas).reshape(getShape().append(targetShape));
+	}
+
+	/**
+	 * Returns the form in which an argument that is not {@link #isTransitiveArgumentIndex
+	 * transitive} takes part in the {@link #deltaMatrix Jacobian}, whose other operands are the
+	 * derivatives of the transitive arguments and carry the target's dimensions after those of
+	 * the output. This default leaves the argument unchanged; a computation whose arguments are
+	 * read element by element alongside the transitive ones overrides it to repeat each element
+	 * over the target, so the element of the Jacobian at output position {@code i} reads the
+	 * argument at {@code i}.
+	 *
+	 * @param operand     the argument
+	 * @param targetShape the shape of the target of the derivative
+	 * @return the argument as an operand of the Jacobian
+	 */
+	protected CollectionProducer jacobianOperand(CollectionProducer operand, TraversalPolicy targetShape) {
+		return operand;
 	}
 
 	/**

@@ -441,8 +441,15 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * @param alpha The frequency parameter for the sinusoidal component
 	 * @param requirements Optional compute requirements
 	 * @return CellularLayer implementing Snake activation
+	 * @throws IllegalArgumentException if {@code alpha} or its reciprocal is not finite (zero
+	 *         or a subnormal value), since the layer would then multiply an infinite constant
+	 *         by {@code sin^2(0) = 0} and produce NaN
 	 */
 	default CellularLayer snake(TraversalPolicy shape, double alpha, ComputeRequirement... requirements) {
+		if (!Double.isFinite(alpha) || !Double.isFinite(1.0 / alpha)) {
+			throw new IllegalArgumentException("Snake alpha must be finite with a finite reciprocal, was " + alpha);
+		}
+
 		return layer("snake", shape, shape, input -> {
 			CollectionProducer x = c(input).traverseEach();
 			// f(x) = x + (1/alpha) * sin^2(alpha * x)

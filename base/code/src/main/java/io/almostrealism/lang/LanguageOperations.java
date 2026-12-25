@@ -63,6 +63,29 @@ public interface LanguageOperations {
 	}
 
 	/**
+	 * Formats a floating-point value as a literal appropriate for this language backend.
+	 *
+	 * <p>A finite value is formatted by the {@link #getPrecision() precision}. A non-finite
+	 * value is rendered as the IEEE-754 division that yields it: a signed one over zero for
+	 * an infinity and zero over zero for not-a-number, which every target language evaluates
+	 * to that value and none of them has a shared literal for. It is never replaced by a
+	 * finite stand-in, which would silently change the result of every operation that reads
+	 * it. A compiler that assumes finite math folds this division like any other non-finite
+	 * operand, so a program that {@link io.almostrealism.expression.Expression#containsNonFiniteLiteral() contains one}
+	 * must be compiled without that assumption by the backend that compiles it.</p>
+	 *
+	 * @param value the value to format
+	 * @return the language-specific literal string
+	 */
+	default String stringForDouble(double value) {
+		Precision precision = getPrecision();
+		if (Double.isFinite(value)) return precision.stringForDouble(value);
+
+		double numerator = Double.isNaN(value) ? 0.0 : Math.signum(value);
+		return "(" + precision.stringForDouble(numerator) + " / " + precision.stringForDouble(0.0) + ")";
+	}
+
+	/**
 	 * Formats a boolean value as a literal appropriate for this language backend.
 	 *
 	 * <p>The default is {@code true} or {@code false}. A backend that represents booleans

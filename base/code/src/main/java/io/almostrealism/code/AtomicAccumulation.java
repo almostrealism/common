@@ -124,6 +124,16 @@ public class AtomicAccumulation<T> implements Statement<AtomicAccumulation<T>> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The expressions of an accumulation are its destination and the value it adds.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return destination.containsNonFiniteLiteral() || value.containsNonFiniteLiteral();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Renders through {@link LanguageOperations#atomicAccumulation(String, String)}.</p>
 	 */
 	@Override

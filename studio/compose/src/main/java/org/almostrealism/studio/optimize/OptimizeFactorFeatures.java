@@ -384,6 +384,10 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 										  Producer<PackedCollection> polySpeedUpWaveLength,
 										  Producer<PackedCollection> polySpeedUpExp,
 										  Producer<PackedCollection> frame, int sampleRate) {
+		if (sampleRate <= 0) {
+			throw new IllegalArgumentException("Sample rate must be positive, was " + sampleRate);
+		}
+
 		CollectionProducer speedUpRate = c(TWO_PI / sampleRate).divide(speedUpWavelength);
 		CollectionProducer slowDownRate = c(TWO_PI / sampleRate).divide(slowDownWavelength);
 		CollectionProducer polyRate = c(1.0 / sampleRate).divide(polySpeedUpWaveLength);

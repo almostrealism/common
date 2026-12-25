@@ -50,8 +50,8 @@ public class ConstantValue<T> extends Constant<T> {
 	/**
 	 * Renders a numeric value through the language's literal formatting, exactly as the
 	 * dedicated constant types do. A floating-point value ({@link Float}, {@link Double},
-	 * {@link BigDecimal}) is formatted by the language {@link io.almostrealism.code.Precision},
-	 * which also normalizes non-finite values that have no literal of their own; any other
+	 * {@link BigDecimal}) is formatted by {@link LanguageOperations#stringForDouble(double)},
+	 * which renders a non-finite value as the IEEE-754 division that yields it; any other
 	 * number is formatted as an integral literal, and a {@link BigInteger} that does not fit
 	 * in 64 bits is refused rather than silently truncated. A value that is not a number
 	 * has no literal in generated code at all, and rendering its text (a string without
@@ -72,7 +72,7 @@ public class ConstantValue<T> extends Constant<T> {
 		Number number = (Number) value;
 
 		if (number instanceof Float || number instanceof Double || number instanceof BigDecimal) {
-			return lang.getPrecision().stringForDouble(number.doubleValue());
+			return lang.stringForDouble(number.doubleValue());
 		} else if (number instanceof BigInteger) {
 			if (((BigInteger) number).bitLength() >= Long.SIZE) {
 				throw new UnsupportedOperationException("No literal representation for " + number + " of " + getType());
@@ -80,6 +80,17 @@ public class ConstantValue<T> extends Constant<T> {
 		}
 
 		return lang.stringForLong(number.longValue());
+	}
+
+	/**
+	 * Reports whether the value is a floating-point number that is infinite or not a number.
+	 *
+	 * @return {@code true} if the value is a non-finite {@link Float} or {@link Double}
+	 */
+	@Override
+	public boolean isNonFiniteLiteral() {
+		return (value instanceof Float || value instanceof Double)
+				&& !Double.isFinite(((Number) value).doubleValue());
 	}
 
 	/**

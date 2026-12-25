@@ -1230,6 +1230,21 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
+	 * Returns whether a {@link Expression#containsNonFiniteLiteral() non-finite literal} is in
+	 * this scope's program (its statements, declarations, method calls, children and required
+	 * scopes): whether the code generated from it must be compiled without assuming finite math.
+	 *
+	 * @return {@code true} if an expression anywhere in this scope's program is non-finite
+	 */
+	public boolean containsNonFiniteLiteral() {
+		return getStatements().stream().anyMatch(Statement::containsNonFiniteLiteral)
+				|| getVariables().stream().anyMatch(ExpressionAssignment::containsNonFiniteLiteral)
+				|| getMethods().stream().anyMatch(Method::containsNonFiniteLiteral)
+				|| getChildren().stream().anyMatch(Scope::containsNonFiniteLiteral)
+				|| getRequiredScopes().stream().anyMatch(Scope::containsNonFiniteLiteral);
+	}
+
+	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Like {@link #containsAssignment(ArrayVariable, long, long)}, the names are read off the

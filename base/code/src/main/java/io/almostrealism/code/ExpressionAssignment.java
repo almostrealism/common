@@ -99,6 +99,17 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	public Expression<T> getDestination() { return destination; }
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The expressions of an assignment are its destination and its source.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return destination.containsNonFiniteLiteral()
+				|| (expression != null && expression.containsNonFiniteLiteral());
+	}
+
+	/**
 	 * Returns the source expression whose value is assigned to the destination.
 	 *
 	 * @return the source expression

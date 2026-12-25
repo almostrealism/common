@@ -1090,6 +1090,18 @@ public class Repeated<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The loop condition and interval are part of the program as well.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return super.containsNonFiniteLiteral()
+				|| (condition != null && condition.containsNonFiniteLiteral())
+				|| (interval != null && interval.containsNonFiniteLiteral());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Narrows the return type to {@link Repeated}; the generated scope is created by
 	 * {@link #createGenerated()} and configured by {@link Scope#generate(List)}.</p>
 	 */

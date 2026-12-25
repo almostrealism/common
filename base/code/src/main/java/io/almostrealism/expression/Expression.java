@@ -183,6 +183,9 @@ public abstract class Expression<T> implements
 	/** Flag indicating whether this expression or any descendant has type {@link Long}. */
 	private boolean containsLong;
 
+	/** Flag indicating whether this expression or any descendant is a non-finite literal. */
+	private boolean containsNonFiniteLiteral;
+
 	/** Flag indicating this expression has been fully simplified and needs no further processing. */
 	private boolean isSimple;
 
@@ -280,6 +283,7 @@ public abstract class Expression<T> implements
 		long c = 0;
 		long childCost = 0;
 		boolean childLong = false;
+		boolean childNonFinite = false;
 		int childHash = nodeHash();
 
 		for (int i = 0; i < children.size(); i++) {
@@ -288,6 +292,7 @@ public abstract class Expression<T> implements
 			c += child.countNodes();
 			childCost += child.totalComputeCost();
 			childLong = childLong || child.containsLong();
+			childNonFinite = childNonFinite || child.containsNonFiniteLiteral();
 			childHash = 31 * childHash + child.hash;
 		}
 
@@ -303,6 +308,7 @@ public abstract class Expression<T> implements
 
 		this.computeCost = childCost + getComputeCost();
 		this.containsLong = (getType() == Long.class || childLong) && intValue().isEmpty();
+		this.containsNonFiniteLiteral = childNonFinite || isNonFiniteLiteral();
 		this.hash = (short) (childHash ^ (childHash >>> 16));
 
 		if (depth > ScopeSettings.maxDepth) {
@@ -529,13 +535,13 @@ public abstract class Expression<T> implements
 	public boolean containsLong() { return containsLong; }
 
 	/**
-	 * Checks if this expression or any descendant is the {@link #isKernelIndex() kernel index}.
+	 * Checks if this expression or any descendant is a {@link #isNonFiniteLiteral() non-finite
+	 * literal}, which decides whether the program that contains it must be compiled without
+	 * the assumption of finite math.
 	 *
-	 * @return {@code true} if the kernel index appears anywhere in this expression tree
+	 * @return {@code true} if this expression tree contains a non-finite literal
 	 */
-	public boolean containsKernelIndex() {
-		return isKernelIndex() || getChildren().stream().anyMatch(Expression::containsKernelIndex);
-	}
+	public boolean containsNonFiniteLiteral() { return containsNonFiniteLiteral; }
 
 	/**
 	 * Returns the kernel series that describes the repetition pattern of this expression.
@@ -673,23 +679,6 @@ public abstract class Expression<T> implements
 	private boolean isBoundsMemoized(KernelStructureContext context) {
 		return ScopeSettings.enableBoundsMemoization && context == null && !getChildren().isEmpty();
 	}
-
-	/**
-	 * Returns {@code true} if this expression reads a declared {@link Variable} directly,
-	 * so its value is only known at runtime and can be the destination of an assignment.
-	 */
-	public boolean isVariableReference() { return false; }
-
-	/** Returns {@code true} if this expression references {@code variable} as a whole, at no position. */
-	public boolean isReferenceTo(Variable<?, ?> variable) { return false; }
-
-	/**
-	 * Returns {@code true} if any subset of the children of this expression may be combined,
-	 * through {@link #generate(List)} of that subset, into one child that takes their place
-	 * without changing the value of this expression. Only an associative and commutative
-	 * operation whose children share one arithmetic, such as {@link Sum}, can promise this.
-	 */
-	public boolean isOperandGroupable() { return false; }
 
 	/**
 	 * Returns a simplified form of the equality {@code this == other} that follows from
