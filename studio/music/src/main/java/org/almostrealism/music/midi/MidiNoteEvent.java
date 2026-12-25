@@ -59,6 +59,18 @@ public class MidiNoteEvent implements Comparable<MidiNoteEvent> {
      */
     public static final int PITCH_OFFSET = 21;
 
+    /**
+     * Lowest MIDI pitch of the 88-key piano range (A0): the lowest pitch a melodic
+     * note can be placed at as a chromatic scale position.
+     */
+    public static final int LOWEST_MELODIC_PITCH = PITCH_OFFSET;
+
+    /**
+     * Highest MIDI pitch of the 88-key piano range (C8): the highest pitch a melodic
+     * note can be placed at as a chromatic scale position.
+     */
+    public static final int HIGHEST_MELODIC_PITCH = PITCH_OFFSET + 87;
+
     /** Default MIDI velocity when no automation data is available. */
     public static final int DEFAULT_VELOCITY = 100;
 
@@ -360,6 +372,19 @@ public class MidiNoteEvent implements Comparable<MidiNoteEvent> {
      * Meaningful for NOTE events only.
      */
     public int getPitchClass() { return pitch % 12; }
+
+    /**
+     * Returns whether this event's pitch lies in the 88-key piano range
+     * ({@link #LOWEST_MELODIC_PITCH} to {@link #HIGHEST_MELODIC_PITCH}, inclusive)
+     * that a chromatic scale position (MIDI pitch minus {@link #PITCH_OFFSET}) covers.
+     * A note outside it cannot be held as a melodic scale position.
+     * Meaningful for NOTE events only.
+     *
+     * @return {@code true} if the pitch is within the melodic range
+     */
+    public boolean isMelodic() {
+        return pitch >= LOWEST_MELODIC_PITCH && pitch <= HIGHEST_MELODIC_PITCH;
+    }
 
     @Override
     public int compareTo(MidiNoteEvent other) {
