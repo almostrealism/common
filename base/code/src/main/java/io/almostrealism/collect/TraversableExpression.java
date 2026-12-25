@@ -232,6 +232,12 @@ public interface TraversableExpression<T> extends IndexSet, Algebraic, Expressio
 	 * overlap, and a target that does not differ between the first two local indices is not
 	 * examined, because the local index is then possibly irrelevant to it.</p>
 	 *
+	 * <p>Each entry read evaluates the value once along every path through its tree, without
+	 * memoizing a shared subexpression, so an entry costs {@link Expression#countNodes()} (which
+	 * counts those paths) and a deep value sharing its subexpressions would cost exponentially in
+	 * its depth. A value with more nodes than {@link ScopeSettings#maxGatherAnalysisNodes}, the
+	 * bound the target index is held to, is therefore not read, and the answer is {@code false}.</p>
+	 *
 	 * @param globalIndex the global index representing the outer iteration
 	 * @param localIndex the local index representing the inner iteration
 	 * @param targetIndex the target index expression to analyze
@@ -251,9 +257,11 @@ public interface TraversableExpression<T> extends IndexSet, Algebraic, Expressio
 		}
 
 		Expression<T> value = getValueAt(targetIndex);
-		if (value == null || value.isVariableReference()) return false;
+		if (value == null || value.isVariableReference() ||
+				value.countNodes() > ScopeSettings.maxGatherAnalysisNodes) {
+			return false;
+		}
 
-		// TODO(review): bound this for deep shared values, which are evaluated per path without memoization
 		return IntStream.of(0, rows / 2, rows - 1).distinct().anyMatch(i ->
 				IntStream.range(i * cols, (i + 1) * cols)
 						.filter(position -> !value.isKnownZero(entry.apply(position)))

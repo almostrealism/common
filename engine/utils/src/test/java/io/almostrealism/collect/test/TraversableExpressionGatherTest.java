@@ -20,6 +20,7 @@ import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
+import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.util.TestSuiteBase;
@@ -145,6 +146,41 @@ public class TraversableExpressionGatherTest extends TestSuiteBase implements Ex
 		for (int i = 0; i < 8; i++) {
 			Assert.assertEquals(i, offset.withIndex(row, i).simplify().intValue().getAsInt());
 		}
+	}
+
+	/**
+	 * The overlap probe reads a value along every path through its tree, so a value that
+	 * shares its subexpressions down a deep chain is not read once its node count, which
+	 * counts those paths, exceeds {@link ScopeSettings#maxGatherAnalysisNodes}: the probe
+	 * answers {@code false} at once. The same overlap in a value within the bound is found.
+	 */
+	@Test(timeout = 60000)
+	public void deepSharedValueIsNotProbed() {
+		DefaultIndex row = new DefaultIndex("deepRow", 64);
+		DefaultIndex column = new DefaultIndex("deepColumn", 64);
+		Expression<?> target = row.multiply(64).add(column);
+
+		TraversableExpression<Double> shallow = index -> (Expression) index.toDouble().add(e(1.0));
+		Assert.assertTrue(shallow.hasOverlappingValues(row, column, target));
+
+		TraversableExpression<Double> deep = index -> {
+			Expression<?> value = index.toDouble().add(e(1.0));
+			for (int level = 0; level < 16; level++) {
+				value = value.add(value.multiply(e(0.5)));
+			}
+
+			return (Expression) value;
+		};
+
+		int nodes = deep.getValueAt(target).countNodes();
+		log("deepValueNodes=" + nodes);
+		Assert.assertTrue("value has " + nodes + " nodes", nodes > ScopeSettings.maxGatherAnalysisNodes);
+
+		long start = System.nanoTime();
+		Assert.assertFalse(deep.hasOverlappingValues(row, column, target));
+		double millis = (System.nanoTime() - start) / 1e6;
+		log("deepProbeMillis=" + millis);
+		Assert.assertTrue("probe took " + millis + " ms", millis < 1000);
 	}
 
 	/**
