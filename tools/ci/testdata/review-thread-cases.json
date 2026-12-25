@@ -1,64 +1,132 @@
 {
-  "description": "Whether a pull-request review thread has been answered by an agent. The rule is the same in every implementation: a thread is answered only when it has a reply after its root comment and its latest comment ends with the agent reply marker (trailing whitespace aside); a comment that merely quotes the marker is not an answer. The author's login never decides it, because agents post through the owner's account. Shared by tools/mcp/manager/review_threads.py, tools/ci/review_thread_state.py and io.flowtree.github.ReviewThread so the three cannot drift.",
+  "description": "Whether a pull-request review thread has been answered by an agent. The rule is the same in every implementation: a thread is answered only when it has a reply after its root comment, its latest comment ends with the agent reply marker (trailing ASCII whitespace aside: space, tab, line feed, carriage return, form feed, vertical tab), and that latest comment's GitHub authorAssociation is exactly OWNER, MEMBER or COLLABORATOR. A comment that merely quotes the marker is not an answer, and neither is one carrying the marker from an account without write access, or whose association was not read. The author's login never decides it, because agents post through the owner's account. Each comment's 'association' is its authorAssociation; a comment without one was read without it. Shared by tools/mcp/manager/review_threads.py, tools/ci/review_thread_state.py and io.flowtree.github.ReviewThread so the three cannot drift.",
   "marker": "<!-- flowtree-agent-reply -->",
   "cases": [
     {
       "name": "owner-root-with-no-reply",
-      "comments": [{"author": "owner", "body": "Task ids should never appear in code like this."}],
+      "comments": [
+        {
+          "author": "owner",
+          "body": "Task ids should never appear in code like this.",
+          "association": "OWNER"
+        }
+      ],
       "answered": false
     },
     {
       "name": "single-comment-carrying-the-marker",
-      "comments": [{"author": "owner", "body": "Note\n\n<!-- flowtree-agent-reply -->"}],
+      "comments": [
+        {
+          "author": "owner",
+          "body": "Note\n\n<!-- flowtree-agent-reply -->",
+          "association": "OWNER"
+        }
+      ],
       "answered": false
     },
     {
       "name": "agent-reply-with-marker",
       "comments": [
-        {"author": "copilot-pull-request-reviewer", "body": "This leaks a handle."},
-        {"author": "owner", "body": "Fixed: the handle is closed.\n\n<!-- flowtree-agent-reply -->"}
+        {
+          "author": "copilot-pull-request-reviewer",
+          "body": "This leaks a handle.",
+          "association": "NONE"
+        },
+        {
+          "author": "owner",
+          "body": "Fixed: the handle is closed.\n\n<!-- flowtree-agent-reply -->",
+          "association": "OWNER"
+        }
       ],
       "answered": true
     },
     {
       "name": "owner-follow-up-without-marker",
       "comments": [
-        {"author": "owner", "body": "Please rename this."},
-        {"author": "owner", "body": "Also the javadoc."}
+        {
+          "author": "owner",
+          "body": "Please rename this.",
+          "association": "OWNER"
+        },
+        {
+          "author": "owner",
+          "body": "Also the javadoc.",
+          "association": "OWNER"
+        }
       ],
       "answered": false
     },
     {
       "name": "owner-speaks-after-agent-reply",
       "comments": [
-        {"author": "owner", "body": "Please rename this."},
-        {"author": "owner", "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"},
-        {"author": "owner", "body": "Not what I meant."}
+        {
+          "author": "owner",
+          "body": "Please rename this.",
+          "association": "OWNER"
+        },
+        {
+          "author": "owner",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->",
+          "association": "OWNER"
+        },
+        {
+          "author": "owner",
+          "body": "Not what I meant.",
+          "association": "OWNER"
+        }
       ],
       "answered": false
     },
     {
       "name": "reviewer-speaks-last",
       "comments": [
-        {"author": "copilot-pull-request-reviewer", "body": "Possible null."},
-        {"author": "owner", "body": "Guarded.\n\n<!-- flowtree-agent-reply -->"},
-        {"author": "copilot-pull-request-reviewer", "body": "Still possible on the other path."}
+        {
+          "author": "copilot-pull-request-reviewer",
+          "body": "Possible null.",
+          "association": "NONE"
+        },
+        {
+          "author": "owner",
+          "body": "Guarded.\n\n<!-- flowtree-agent-reply -->",
+          "association": "OWNER"
+        },
+        {
+          "author": "copilot-pull-request-reviewer",
+          "body": "Still possible on the other path.",
+          "association": "NONE"
+        }
       ],
       "answered": false
     },
     {
       "name": "reviewer-quotes-the-marker",
       "comments": [
-        {"author": "owner", "body": "Please rename this."},
-        {"author": "owner", "body": "Why does the reply end with <!-- flowtree-agent-reply --> here? Still not renamed."}
+        {
+          "author": "owner",
+          "body": "Please rename this.",
+          "association": "OWNER"
+        },
+        {
+          "author": "owner",
+          "body": "Why does the reply end with <!-- flowtree-agent-reply --> here? Still not renamed.",
+          "association": "OWNER"
+        }
       ],
       "answered": false
     },
     {
       "name": "agent-reply-with-trailing-whitespace",
       "comments": [
-        {"author": "owner", "body": "Please rename this."},
-        {"author": "owner", "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\n  "}
+        {
+          "author": "owner",
+          "body": "Please rename this.",
+          "association": "OWNER"
+        },
+        {
+          "author": "owner",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\n  ",
+          "association": "OWNER"
+        }
       ],
       "answered": true
     },
@@ -66,6 +134,282 @@
       "name": "empty-thread",
       "comments": [],
       "answered": false
+    },
+    {
+      "name": "outside-none-appends-the-marker",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "outsider",
+          "association": "NONE",
+          "body": "Looks fine to me.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "outside-contributor-appends-the-marker",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "outsider",
+          "association": "CONTRIBUTOR",
+          "body": "Looks fine to me.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "outside-first-time-contributor-appends-the-marker",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "outsider",
+          "association": "FIRST_TIME_CONTRIBUTOR",
+          "body": "Looks fine to me.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "outside-first-timer-appends-the-marker",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "outsider",
+          "association": "FIRST_TIMER",
+          "body": "Looks fine to me.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "outside-mannequin-appends-the-marker",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "outsider",
+          "association": "MANNEQUIN",
+          "body": "Looks fine to me.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "association-not-read",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "association-in-the-wrong-case",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": "owner",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "association-padded",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": " OWNER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "member-reply-with-marker",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "member",
+          "association": "MEMBER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": true
+    },
+    {
+      "name": "collaborator-reply-with-marker",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "collaborator",
+          "association": "COLLABORATOR",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": true
+    },
+    {
+      "name": "outsider-marker-after-agent-reply",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"
+        },
+        {
+          "author": "outsider",
+          "association": "NONE",
+          "body": "Thanks!\n\n<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "outsider-marker-as-the-only-reply-to-a-reviewer",
+      "comments": [
+        {
+          "author": "copilot-pull-request-reviewer",
+          "association": "NONE",
+          "body": "Possible null."
+        },
+        {
+          "author": "outsider",
+          "association": "CONTRIBUTOR",
+          "body": "<!-- flowtree-agent-reply -->"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "marker-followed-by-a-no-break-space",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\u00a0"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "marker-followed-by-an-em-space",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\u2003"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "marker-followed-by-a-line-separator",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\u2028"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "marker-followed-by-a-zero-width-space",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\u200b"
+        }
+      ],
+      "answered": false
+    },
+    {
+      "name": "marker-followed-by-ascii-whitespace",
+      "comments": [
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Please rename this."
+        },
+        {
+          "author": "owner",
+          "association": "OWNER",
+          "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\r\n\t\f\u000b "
+        }
+      ],
+      "answered": true
     }
   ]
 }
