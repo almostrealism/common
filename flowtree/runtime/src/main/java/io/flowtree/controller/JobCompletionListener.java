@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.controller;
+
+import io.flowtree.jobs.JobCompletionEvent;
 
 /**
  * Listener interface for receiving job completion events.

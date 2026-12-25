@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.node;
 
 import io.flowtree.job.Job;
 import org.almostrealism.io.JobOutput;
@@ -29,8 +29,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * The entry point that runs exactly one FlowTree {@link Job} inside a container, for
- * a {@code DockerNode} on the host. It is deliberately <em>not</em> a Server: it has
+ * The entry point that runs exactly one FlowTree {@link Job} in a separate process, for a
+ * {@link WorkerProcessNode} on the host (a container for a {@link DockerNode}, another
+ * account for an {@link AccountNode}). It runs any {@link Job}, whatever its type. It is
+ * deliberately <em>not</em> a Server: it has
  * no {@code NodeGroup}, no peer connections, and no relay. It reads one encoded job
  * from its standard input, decodes it with the same codec path a native Node uses,
  * runs it, and reports the outcome back over its standard output and its process
@@ -43,35 +45,46 @@ import java.util.function.Consumer;
  *       {@code OutputServer.getCurrentServer()}; with no Server that singleton is
  *       {@code null}. The worker installs its own {@link Consumer} instead, captures
  *       whatever {@link JobOutput} the job emits, of any type, and writes its encoding
- *       as a single framed {@link ContainerWorkerResult} line to standard output for
+ *       as a single framed {@link WorkerResult} line to standard output for
  *       the host Node to forward. A job that emits no
  *       output produces no result line, so the host forwards nothing, exactly as a
  *       native run would fire no output event.</li>
- *   <li><b>Success/failure signal.</b> {@link GitManagedJob#run()} is {@code final},
- *       catches execution exceptions, and always completes its future, so the worker
- *       cannot infer the job's outcome from {@code run()} returning — and does not
- *       try to. Exactly as on a native Node (whose worker loop only treats a thrown
+ *   <li><b>Success/failure signal.</b> A job may catch its own execution exceptions and
+ *       always complete its future, so the worker cannot infer the job's outcome from
+ *       {@code run()} returning — and does not try to. Exactly as on a native Node
+ *       (whose worker loop only treats a thrown
  *       exception as a failure), the job reports its own success or failure through
  *       its completion event; the worker's <em>process</em> exit status reflects only
  *       whether the worker itself could run the job to completion, which is what the
  *       host Node maps onto the infrastructure-failure retry path.</li>
  *   <li><b>Working-directory remap.</b> A serialized job may carry a host-absolute
- *       {@code workingDirectory} that does not exist in the container. The worker
- *       sets {@link GitManagedJob#WORKING_DIRECTORY_PROPERTY} to the container-local
- *       root, which {@code run()} already uses to null any such path and resolve every
- *       checkout under that root.</li>
+ *       working directory that does not exist where the worker runs. The worker sets
+ *       the system property {@link #WORKING_DIRECTORY_PROPERTY} to its local root; a
+ *       job that keeps files on disk reads it to resolve them under that root.</li>
  * </ul>
  *
- * <p>While the job runs, a heartbeat thread emits {@link ContainerWorkerResult#HEARTBEAT_LINE}
- * so the host's coarse outer silence guard sees the worker is alive even during a long,
- * quiet tool call; the fine-grained {@code AgentInactivityMonitor} inside the job's own
- * {@code run()} still governs the agent subprocess.</p>
+ * <p>While the job runs, a heartbeat thread emits {@link WorkerResult#HEARTBEAT_LINE}
+ * so the host's coarse outer silence guard sees the worker is alive even while the job
+ * itself is quiet; any finer-grained watchdog a job runs inside its own {@code run()}
+ * is unaffected.</p>
  *
  * @author  Michael Murray
- * @see GitManagedJob
- * @see ContainerWorkerResult
+ * @see WorkerResult
+ * @see WorkerProcessNode
  */
-public final class CodingAgentJobWorker {
+public final class JobWorker {
+
+	/**
+	 * The system property naming a server-wide root directory under which a job keeps
+	 * its files, taking precedence over the working directory its factory assigned, so
+	 * the server that <em>executes</em> a job controls where the work takes place.
+	 *
+	 * <p>A worker sets it before running the job, to the value of
+	 * {@link #CONTAINER_ROOT_ENV} or {@link #DEFAULT_CONTAINER_ROOT}. A native Node sets
+	 * it from {@code -Dflowtree.workingDirectory=...} or the {@code nodes.workingDirectory}
+	 * entry of its properties file.</p>
+	 */
+	public static final String WORKING_DIRECTORY_PROPERTY = "flowtree.workingDirectory";
 
 	/** Exit status when the worker ran the job's {@code run()} to completion. */
 	static final int EXIT_COMPLETED = 0;
@@ -89,7 +102,7 @@ public final class CodingAgentJobWorker {
 	private static final long HEARTBEAT_INTERVAL_MILLIS = TimeUnit.SECONDS.toMillis(30);
 
 	/** Not instantiable; this class is only an entry point. */
-	private CodingAgentJobWorker() {
+	private JobWorker() {
 	}
 
 	/**
@@ -123,17 +136,17 @@ public final class CodingAgentJobWorker {
 		try {
 			wire = new String(in.readAllBytes(), StandardCharsets.UTF_8);
 		} catch (Exception e) {
-			out.println("CodingAgentJobWorker: could not read the encoded job: " + e.getMessage());
+			out.println("JobWorker: could not read the encoded job: " + e.getMessage());
 			return EXIT_WORKER_FAILURE;
 		}
 
 		Job job = Job.decode(wire);
 		if (job == null) {
-			out.println("CodingAgentJobWorker: could not decode the job from its wire form");
+			out.println("JobWorker: could not decode the job from its wire form");
 			return EXIT_WORKER_FAILURE;
 		}
 
-		System.setProperty(GitManagedJob.WORKING_DIRECTORY_PROPERTY, containerRoot());
+		System.setProperty(WORKING_DIRECTORY_PROPERTY, containerRoot());
 
 		AtomicReference<JobOutput> captured = new AtomicReference<>();
 		job.setOutputConsumer(captured::set);
@@ -145,7 +158,7 @@ public final class CodingAgentJobWorker {
 			job.run();
 			job.getCompletableFuture().get();
 		} catch (Exception e) {
-			out.println("CodingAgentJobWorker: the job did not run to completion: " + e.getMessage());
+			out.println("JobWorker: the job did not run to completion: " + e.getMessage());
 			return EXIT_WORKER_FAILURE;
 		} finally {
 			heartbeat.interrupt();
@@ -153,7 +166,7 @@ public final class CodingAgentJobWorker {
 		}
 
 		JobOutput output = captured.get();
-		if (output != null) out.println(new ContainerWorkerResult(output).encodeLine());
+		if (output != null) out.println(new WorkerResult(output).encodeLine());
 		return EXIT_COMPLETED;
 	}
 
@@ -167,14 +180,14 @@ public final class CodingAgentJobWorker {
 	private static Thread startHeartbeat(PrintStream out) {
 		Thread thread = new Thread(() -> {
 			while (!Thread.currentThread().isInterrupted()) {
-				out.println(ContainerWorkerResult.HEARTBEAT_LINE);
+				out.println(WorkerResult.HEARTBEAT_LINE);
 				try {
 					Thread.sleep(HEARTBEAT_INTERVAL_MILLIS);
 				} catch (InterruptedException e) {
 					Thread.currentThread().interrupt();
 				}
 			}
-		}, "CodingAgentJobWorker Heartbeat");
+		}, "JobWorker Heartbeat");
 		thread.setDaemon(true);
 		thread.start();
 		return thread;

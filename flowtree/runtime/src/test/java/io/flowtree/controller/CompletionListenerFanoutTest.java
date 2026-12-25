@@ -14,8 +14,10 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.controller;
 
+import io.flowtree.jobs.CodingAgentJob;
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.Server;
 import io.flowtree.job.JobFactory;
 import io.flowtree.workstream.Workstream;

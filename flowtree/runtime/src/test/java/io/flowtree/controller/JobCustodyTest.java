@@ -14,90 +14,36 @@
  * limitations under the License.
  */
 
-package io.flowtree.node;
+package io.flowtree.controller;
 
-import io.flowtree.job.Job;
-import io.flowtree.job.JobFactory;
-import io.flowtree.msg.Connection;
 import io.flowtree.msg.NodeProxy;
-import io.flowtree.test.HeaderOnlySocket;
+import io.flowtree.node.LabeledTestJob;
+import io.flowtree.node.NodeGroup;
+import io.flowtree.node.NodeStatusReport;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.io.IOException;
 import java.time.Instant;
-import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
+
+import static io.flowtree.node.NodeGroupFixture.LINUX;
+import static io.flowtree.node.NodeGroupFixture.connectPeer;
+import static io.flowtree.node.NodeGroupFixture.linuxWorker;
+import static io.flowtree.node.NodeGroupFixture.newGroup;
+import static io.flowtree.node.NodeGroupFixture.queueJob;
+import static io.flowtree.node.NodeGroupFixture.relay;
 
 /**
  * Tests for {@link JobCustody}: where the controller's group finds a job that no worker has
  * started, against real {@link NodeGroup} queues, real relay hand-offs and peers whose
- * {@link NodeStatusReport status} is set as a worker would report it.
+ * {@link NodeStatusReport status} is set as a worker would report it. The group, its peers and
+ * the relay are built through {@link io.flowtree.node.NodeGroupFixture}.
  *
  * @author Michael Murray
  */
 public class JobCustodyTest extends TestSuiteBase {
-
-	/** Labels every eligible test worker reports, and every test job requires. */
-	public static final Map<String, String> LINUX = Map.of("platform", "linux");
-
-	/**
-	 * Creates a controller-like group with no worker nodes of its own, whose run loop is not
-	 * started, so its queues hold exactly what a test puts in them.
-	 *
-	 * @return the group
-	 */
-	public static NodeGroup newGroup() {
-		Properties p = new Properties();
-		p.setProperty("server.port", "0");
-		p.setProperty("nodes.initial", "0");
-		p.setProperty("servers.total", "0");
-		return new NodeGroup(p, new NoJobs());
-	}
-
-	/**
-	 * Connects a peer to {@code group} that reports the given status.
-	 *
-	 * @param group   the group the peer connects to
-	 * @param port    a port unique among the group's peers, which tells peers apart
-	 * @param status  the status the peer reports, or {@code null} for none
-	 * @return the peer
-	 * @throws Exception if the proxy cannot be created
-	 */
-	public static NodeProxy connectPeer(NodeGroup group, int port, NodeStatusReport status) throws Exception {
-		NodeProxy peer = new NodeProxy(new PortSocket(port));
-		peer.flushQueue();
-		group.addServer(peer);
-		if (status != null) peer.setStatus(status);
-		return peer;
-	}
-
-	/**
-	 * Builds the status a Linux worker with one execution slot reports.
-	 *
-	 * @param free  whether its slot is free
-	 * @param jobs  the task ids it holds, or {@code null} for a build that does not report them
-	 * @return the status
-	 */
-	public static NodeStatusReport linuxWorker(boolean free, Set<String> jobs) {
-		return new NodeStatusReport(!free, LINUX, free ? 1 : 0, 1, jobs);
-	}
-
-	/**
-	 * Queues a job requiring {@link #LINUX} in {@code group}'s own queue, as the run loop does
-	 * with an accepted job before it is relayed.
-	 *
-	 * @param group   the group
-	 * @param taskId  the job's task id
-	 */
-	public static void queueJob(NodeGroup group, String taskId) {
-		group.addJob(new LabeledTestJob(taskId, LINUX));
-	}
 
 	/**
 	 * A burst of submissions queued on the controller while every worker able to run them is
@@ -311,145 +257,5 @@ public class JobCustodyTest extends TestSuiteBase {
 		} finally {
 			restarted.stop();
 		}
-	}
-
-	/**
-	 * A group reports, as held, the jobs in its own queue, its relay node and its accepted
-	 * factories, which is what a worker's status carries to the controller.
-	 */
-	@Test(timeout = 30000)
-	public void groupReportsEveryJobItHolds() {
-		NodeGroup group = newGroup();
-		try {
-			group.addJob(new LabeledTestJob("in-group-queue"));
-			group.getRelayNode().addJob(new LabeledTestJob("in-relay-queue"));
-
-			Set<String> held = new LinkedHashSet<>();
-			group.appendHeldTaskIds(held);
-			Assert.assertTrue(held.containsAll(List.of("in-group-queue", "in-relay-queue")));
-			Assert.assertEquals(0, group.getFreeSlotCount());
-		} finally {
-			group.stop();
-		}
-	}
-
-	/**
-	 * A peer's diagnostics say how current its status is: before it reports, the status age is
-	 * absent ({@code reportedAt} is null and the description says it never reported); once it
-	 * reports, the time is recorded and the description gives the report's age.
-	 */
-	@Test(timeout = 30000)
-	public void peerStatusDiagnosticsCarryReportAge() throws Exception {
-		NodeGroup group = newGroup();
-		try {
-			NodeProxy peer = connectPeer(group, 1001, null);
-			Assert.assertNull(peer.getStatusReportedAt());
-			Assert.assertTrue(peer.toJson().get("reportedAt").isNull());
-			Assert.assertTrue(peer.toJson().get("connected").asBoolean());
-			Assert.assertTrue(peer.describeStatus(Instant.now()).endsWith(" (never reported)"));
-
-			Instant before = Instant.now();
-			peer.setStatus(linuxWorker(false, Set.of("job-held")));
-			Instant reportedAt = peer.getStatusReportedAt();
-			Assert.assertNotNull(reportedAt);
-			Assert.assertFalse(reportedAt.isBefore(before));
-			Assert.assertEquals(reportedAt.toString(), peer.toJson().get("reportedAt").asText());
-
-			String described = peer.describeStatus(reportedAt.plusSeconds(40));
-			Assert.assertTrue(described, described.startsWith(peer.toString() + " "));
-			Assert.assertTrue(described, described.contains(peer.getStatus().describe()));
-			Assert.assertTrue(described, described.endsWith(" reported 40s ago"));
-		} finally {
-			group.stop();
-		}
-	}
-
-	/**
-	 * Relays {@code taskId} from {@code group}'s relay node to {@code peer} through
-	 * {@link Node#relayJobToPeer(Connection)}, with a connection whose send succeeds.
-	 *
-	 * @param group   the relaying group
-	 * @param peer    the peer the job goes to
-	 * @param taskId  the job's task id
-	 * @throws IOException never; declared by {@link Connection}
-	 */
-	private static void relay(NodeGroup group, NodeProxy peer, String taskId) throws IOException {
-		Node relayNode = group.getRelayNode();
-		relayNode.addJob(new LabeledTestJob(taskId, LINUX));
-		Assert.assertTrue(relayNode.relayJobToPeer(new AcceptingConnection(relayNode, peer)));
-	}
-
-	/** A socket for a header-only proxy, distinguished from its siblings by its port. */
-	private static final class PortSocket extends HeaderOnlySocket {
-		/** The port this socket reports. */
-		private final int port;
-
-		/**
-		 * Creates the socket.
-		 *
-		 * @param port the port it reports
-		 */
-		PortSocket(int port) { this.port = port; }
-
-		@Override
-		public int getPort() { return port; }
-	}
-
-	/** A connection over a real proxy whose job send succeeds without writing anything. */
-	private static final class AcceptingConnection extends Connection {
-		/**
-		 * Creates the connection.
-		 *
-		 * @param node   the local node
-		 * @param proxy  the peer's proxy
-		 * @throws IOException never; declared by the superclass constructor
-		 */
-		AcceptingConnection(Node node, NodeProxy proxy) throws IOException {
-			super(node, proxy, 5);
-		}
-
-		/**
-		 * Accepts the job.
-		 *
-		 * @param j the job handed to the peer
-		 */
-		@Override
-		public void sendJob(Job j) { }
-	}
-
-	/** A default factory that never produces a job, so the group's queues stay as tests set them. */
-	private static final class NoJobs implements JobFactory {
-		@Override
-		public String getTaskId() { return "no-jobs"; }
-
-		@Override
-		public Job nextJob() { return null; }
-
-		@Override
-		public Job createJob(String data) { return null; }
-
-		@Override
-		public String encode() { return NoJobs.class.getName(); }
-
-		@Override
-		public String getName() { return "no-jobs"; }
-
-		@Override
-		public void set(String key, String value) { }
-
-		@Override
-		public double getCompleteness() { return 0; }
-
-		@Override
-		public boolean isComplete() { return false; }
-
-		@Override
-		public void setPriority(double p) { }
-
-		@Override
-		public double getPriority() { return 1; }
-
-		@Override
-		public CompletableFuture<Void> getCompletableFuture() { return null; }
 	}
 }

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package io.flowtree.github;
+package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -203,14 +203,5 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
         identifiers.add(url);
         if (isWaiting() && latestUrl != null) identifiers.add(latestUrl);
         return identifiers;
-    }
-
-    /**
-     * Returns this thread as a finding anchored at its root comment.
-     *
-     * @return the finding
-     */
-    public PullRequestEscalation.Finding toFinding() {
-        return PullRequestEscalation.Finding.reviewComment(path, line, url, body);
     }
 }

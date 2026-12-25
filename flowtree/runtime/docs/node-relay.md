@@ -29,7 +29,7 @@ list (`nodes.<i>.kind`, see `NodeConfig`). A Node's kind decides only how
 its worker thread launches a job (`Node.launch(Job)`): a `native` Node
 runs it in the Server's own process, while a `docker` Node (`DockerNode`)
 or `colima` Node (`ColimaNode`) runs it in a fresh container per job, whose
-worker (`CodingAgentJobWorker`) is not a Server and takes no part in the
+worker (`JobWorker`) is not a Server and takes no part in the
 network. Every Node, whatever its kind, has the same queue, worker thread,
 activity thread, peer connections and relay behaviour described here, so a
 container Node is routed to and relays exactly as a native Node does.

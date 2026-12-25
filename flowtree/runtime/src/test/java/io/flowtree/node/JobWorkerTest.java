@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.node;
 
+import io.flowtree.jobs.CodingAgentJobOutput;
 import io.flowtree.job.Job;
 import org.almostrealism.io.JobOutput;
 import org.almostrealism.util.TestSuiteBase;
@@ -36,7 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
- * Exercises the {@link CodingAgentJobWorker} execution boundary with an in-memory
+ * Exercises the {@link JobWorker} execution boundary with an in-memory
  * encoded job and output stream: the worker decodes the payload exactly as written,
  * installs its own output consumer, applies the container-local working directory,
  * waits for the job's future, and writes the framed result line, and it reports a
@@ -44,7 +45,7 @@ import java.util.function.Consumer;
  *
  * @author  Michael Murray
  */
-public class CodingAgentJobWorkerTest extends TestSuiteBase {
+public class JobWorkerTest extends TestSuiteBase {
 
 	/** The working-directory property value before the test, restored afterwards. */
 	private String previousWorkingDirectory;
@@ -52,16 +53,16 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 	/** Records the working-directory property so the worker's change can be undone. */
 	@Before
 	public void saveWorkingDirectory() {
-		previousWorkingDirectory = System.getProperty(GitManagedJob.WORKING_DIRECTORY_PROPERTY);
+		previousWorkingDirectory = System.getProperty(JobWorker.WORKING_DIRECTORY_PROPERTY);
 	}
 
 	/** Restores the working-directory property the worker sets. */
 	@After
 	public void restoreWorkingDirectory() {
 		if (previousWorkingDirectory == null) {
-			System.clearProperty(GitManagedJob.WORKING_DIRECTORY_PROPERTY);
+			System.clearProperty(JobWorker.WORKING_DIRECTORY_PROPERTY);
 		} else {
-			System.setProperty(GitManagedJob.WORKING_DIRECTORY_PROPERTY, previousWorkingDirectory);
+			System.setProperty(JobWorker.WORKING_DIRECTORY_PROPERTY, previousWorkingDirectory);
 		}
 	}
 
@@ -75,8 +76,8 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 		Worker run = Worker.execute(ProbeJob.wire("task-ok", "the agent output"));
 
 		Assert.assertEquals("a completed job exits with the completed status",
-				CodingAgentJobWorker.EXIT_COMPLETED, run.status);
-		List<ContainerWorkerResult> results = run.results();
+				JobWorker.EXIT_COMPLETED, run.status);
+		List<WorkerResult> results = run.results();
 		Assert.assertEquals("exactly one result frame is written", 1, results.size());
 		Assert.assertTrue("the frame carries the type of output the job emitted",
 				results.get(0).jobOutput() instanceof CodingAgentJobOutput);
@@ -100,7 +101,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 		ProbeJob.reset();
 		Worker run = Worker.execute(ProbeJob.wire("task-space", "output with trailing space  \n"));
 
-		Assert.assertEquals(CodingAgentJobWorker.EXIT_COMPLETED, run.status);
+		Assert.assertEquals(JobWorker.EXIT_COMPLETED, run.status);
 		Assert.assertEquals("trailing whitespace in the last value survives decoding",
 				"output with trailing space  \n", run.results().get(0).jobOutput().getOutput());
 	}
@@ -111,7 +112,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 		ProbeJob.reset();
 		Worker run = Worker.execute(ProbeJob.class.getName() + "::id:=task-silent");
 
-		Assert.assertEquals(CodingAgentJobWorker.EXIT_COMPLETED, run.status);
+		Assert.assertEquals(JobWorker.EXIT_COMPLETED, run.status);
 		Assert.assertTrue("no result frame is written", run.results().isEmpty());
 		Assert.assertTrue("the job still ran", ProbeJob.ran);
 	}
@@ -121,7 +122,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 	public void reportsAWorkerFailureForAnUndecodablePayload() {
 		Worker run = Worker.execute("not a job payload");
 
-		Assert.assertEquals(CodingAgentJobWorker.EXIT_WORKER_FAILURE, run.status);
+		Assert.assertEquals(JobWorker.EXIT_WORKER_FAILURE, run.status);
 		Assert.assertTrue("no result frame is written", run.results().isEmpty());
 	}
 
@@ -130,7 +131,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 	public void reportsAWorkerFailureForAnEmptyPayload() {
 		Worker run = Worker.execute("");
 
-		Assert.assertEquals(CodingAgentJobWorker.EXIT_WORKER_FAILURE, run.status);
+		Assert.assertEquals(JobWorker.EXIT_WORKER_FAILURE, run.status);
 	}
 
 	/** A job whose completion future fails did not run to completion: a worker failure. */
@@ -139,7 +140,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 		ProbeJob.reset();
 		Worker run = Worker.execute(ProbeJob.wire("task-broken", "partial") + "::fail:=true");
 
-		Assert.assertEquals(CodingAgentJobWorker.EXIT_WORKER_FAILURE, run.status);
+		Assert.assertEquals(JobWorker.EXIT_WORKER_FAILURE, run.status);
 		Assert.assertTrue("no result frame is written for an unfinished job",
 				run.results().isEmpty());
 		Assert.assertTrue("the failure is reported on the output stream",
@@ -150,8 +151,8 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 	 * @return  the container-local root the worker is expected to apply.
 	 */
 	private static String expectedContainerRoot() {
-		String root = System.getenv(CodingAgentJobWorker.CONTAINER_ROOT_ENV);
-		return root == null || root.isEmpty() ? CodingAgentJobWorker.DEFAULT_CONTAINER_ROOT : root;
+		String root = System.getenv(JobWorker.CONTAINER_ROOT_ENV);
+		return root == null || root.isEmpty() ? JobWorker.DEFAULT_CONTAINER_ROOT : root;
 	}
 
 	/**
@@ -183,7 +184,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 		private static Worker execute(String payload) {
 			ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 			PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8);
-			int status = CodingAgentJobWorker.execute(
+			int status = JobWorker.execute(
 					new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8)), out);
 			out.flush();
 			return new Worker(status, bytes.toString(StandardCharsets.UTF_8));
@@ -192,10 +193,10 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 		/**
 		 * @return  every framed result line the worker wrote, parsed.
 		 */
-		private List<ContainerWorkerResult> results() {
-			List<ContainerWorkerResult> results = new ArrayList<>();
+		private List<WorkerResult> results() {
+			List<WorkerResult> results = new ArrayList<>();
 			for (String line : text.split("\n")) {
-				ContainerWorkerResult parsed = ContainerWorkerResult.parseLine(line);
+				WorkerResult parsed = WorkerResult.parseLine(line);
 				if (parsed != null) results.add(parsed);
 			}
 			return results;
@@ -253,7 +254,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 		@Override
 		public void run() {
 			ran = true;
-			workingDirectorySeen = System.getProperty(GitManagedJob.WORKING_DIRECTORY_PROPERTY);
+			workingDirectorySeen = System.getProperty(JobWorker.WORKING_DIRECTORY_PROPERTY);
 			if (output != null && outputConsumer != null) {
 				outputConsumer.accept(new CodingAgentJobOutput(taskId, "prompt-" + taskId,
 						output, "session-" + taskId, 0));

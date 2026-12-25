@@ -1,19 +1,28 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-24
 closed:
-tracker: [8580be48-fe63-48fa-892a-3826a211eabf]
+tracker: [8580be48-fe63-48fa-892a-3826a211eabf, f26ade71-4cc8-475a-88a4-f2ff95db7e83]
 ---
 
 # FlowTree without a controller: audit and separation plan
 
-**Status: DRAFT, for the owner's approval. Nothing in Part B is to be implemented until
-the owner approves it.**
+**Status: in progress.** The owner submitted Part B for implementation.
 
-The front matter says `proposed` because the repository's plan-header validator
-(`tools/mcp/common/plan_front_matter.py`, enforced in CI by `tools/tests/test_sweep_plans.py`)
-accepts only `proposed`, `approved`, `in-progress`, `completed` and `abandoned`. `proposed`
-is its "draft awaiting approval" state.
+- **Step 0+1 is implemented** on `structure/flowtree-controller-separation`. It covers
+  package moves (a) to (f), the `ban-flowtree-controller-and-jobs` Enforcer execution in
+  `flowtree/runtime/pom.xml`, and `io.flowtree.PlatformIndependenceTest` with the initial
+  allowlists of B1 "Step 0+1". The reference test reads class files with a small
+  constant-pool reader (`io.flowtree.ClassFile`, test scope) instead of `javap`, and it
+  reads the main sources with comments and literals stripped. Any allowlist entry that is
+  no longer needed fails the test.
+- Move (b) removed the two `TODO(review)` notes from `CompletionListenerFanout` and filed
+  them as the second tracker task in the header.
+- **Steps 2 to 4 are not started.** Each waits on the owner:
+  - the companion `ci/flowtree-controller-module` change;
+  - the locked detector's path list;
+  - the B5 answers (Q1 for step 2, Q2 for step 3, Q3 to Q7 for step 4).
+- **Step 5 follows the moves it documents.**
 
 ## The rule
 
@@ -1617,6 +1626,7 @@ where it runs:
      `getResource(internalConfig)` in `cli/FlowTreeCliServer.main`). In `javap` output
      they look like the five above, so either they join the allowlist or the check
      tells a class-loader `getResource(...)` URL apart from one built with `new URL(...)`.
+     <!-- TODO(review): Step 0+1 leaves `cli` out of scope until step 3, and PlatformIndependenceTest's HTTP allowlist has no cli/FlowTreeCliServer entry; reconcile "five" with that. -->
      The HTTP-client ban includes the client the runtime receives through `ar-utils-http`
      (`org.almostrealism.event.DefaultHttpEventDelivery`, A1): the runtime keeps that
      dependency for `org.almostrealism.auth.Login`, so the reference check, not the

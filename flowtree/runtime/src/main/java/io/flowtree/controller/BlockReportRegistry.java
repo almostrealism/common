@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.controller;
 
+import io.flowtree.jobs.BlockReport;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;

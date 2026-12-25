@@ -14,11 +14,10 @@
  * limitations under the License.
  */
 
-package io.flowtree.github;
+package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.slack.SlackText;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -213,25 +212,6 @@ public record PullRequest(JsonNode json) {
      */
     public String body() {
         return json.path("body").asText("");
-    }
-
-    /**
-     * Returns the pull request as a Slack mrkdwn link labelled with its number,
-     * such as {@code <https://github.com/o/r/pull/7|PR #7>}, with the title appended.
-     *
-     * <p>The title is contributor-controlled text, so it is escaped for Slack
-     * before being appended: a title such as {@code <!channel>} would otherwise
-     * notify the whole channel, and bare {@code <}/{@code >} would be read as
-     * link markup. The generated link markup itself is assembled from the
-     * already-safe URL and label, so it is left intact.</p>
-     *
-     * @return the link, or the bare label when the URL is absent
-     */
-    public String slackLink() {
-        String label = "PR #" + number();
-        String url = htmlUrl();
-        String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
-        return title().isEmpty() ? link : link + " (" + new SlackText(title()).escaped() + ")";
     }
 
     /**

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.controller;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

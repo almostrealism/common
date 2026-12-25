@@ -14,9 +14,12 @@
  * limitations under the License.
  */
 
-package io.flowtree.node;
+package io.flowtree.controller;
 
 import io.flowtree.msg.NodeProxy;
+import io.flowtree.node.NodeGroup;
+import io.flowtree.node.NodeStatusReport;
+import io.flowtree.node.RelayHandOffs;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -50,7 +53,7 @@ import java.util.Set;
  * so the next undispatched job can be diagnosed from the controller's own record.</p>
  *
  * @author Michael Murray
- * @see io.flowtree.controller.LostJobRecovery
+ * @see LostJobRecovery
  */
 public final class JobCustody {
 

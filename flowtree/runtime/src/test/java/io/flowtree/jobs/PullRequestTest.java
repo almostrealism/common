@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package io.flowtree.github;
+package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.util.TestSuiteBase;

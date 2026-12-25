@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.controller;
 
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.Alert;
 import org.almostrealism.io.Console;

@@ -14,7 +14,7 @@ them; what differs between Node kinds is only how a job is launched:
 | `account` | `AccountNode` | On the host, as another account (`nodes.<i>.account`), through `sudo` and `account-worker.sh` |
 
 A container Node starts the **agent worker image** once per job. The image's
-entrypoint runs a single `CodingAgentJobWorker`: it reads the encoded job from
+entrypoint runs a single `JobWorker`: it reads the encoded job from
 standard input, runs it (cloning the repository, running the Claude Code CLI,
 committing and pushing), writes the job's output as one framed line to standard
 output, and exits. There is no FlowTree Server inside a container; agents are

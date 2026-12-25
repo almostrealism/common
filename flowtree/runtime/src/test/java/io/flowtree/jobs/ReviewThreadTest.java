@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
-package io.flowtree.github;
+package io.flowtree.jobs;
 
+import io.flowtree.github.ReviewThreadListing;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;

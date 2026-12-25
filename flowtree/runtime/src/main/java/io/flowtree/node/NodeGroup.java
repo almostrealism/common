@@ -130,7 +130,7 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 */
 	private final List<JobFactory> tasks;
 
-	/** The peer each relayed job was last handed to; see {@link JobCustody}. */
+	/** The peer each relayed job was last handed to; see {@link RelayHandOffs}. */
 	private final RelayHandOffs handOffs = new RelayHandOffs();
 
 	/**

@@ -14,12 +14,13 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package io.flowtree.controller;
 
+import io.flowtree.jobs.CodingAgentJob;
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.Server;
 import io.flowtree.api.FlowTreeApiEndpoint;
 import io.flowtree.api.SecretsRequestHandler;
-import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackListener;
@@ -654,12 +655,12 @@ public class CompletionListenerFanout implements ConsoleFeatures {
      * ceiling is defence-in-depth; the primary flood guard is
      * {@code maxWakeUpsPerWindow}, so an imprecise depth metric does
      * not materially weaken the safety model.
+     *
+     * <p>Multi-hop depth is not tracked, because {@link JobCompletionEvent} carries no
+     * depth field, so the {@code maxChainDepth} ceiling never trips for chains of depth
+     * two or more. A later event that carries a depth field should be read here; the
+     * tracker has a follow-up for it.</p>
      */
-    // TODO(review): depth is always 0 (user job) or 1 (any wake-up); multi-hop depth
-    // is not tracked because JobCompletionEvent carries no depth field in v1. The
-    // maxChainDepth ceiling therefore never trips for depth-2+ chains. Acceptable
-    // since maxWakeUpsPerWindow is the primary protection, but a future v2 that adds
-    // a depth field to JobCompletionEvent should read it here instead.
     private int computeChainDepth(JobCompletionEvent event) {
         String desc = event.getDescription();
         if (desc != null && desc.startsWith("wake-up:")) {
@@ -678,6 +679,38 @@ public class CompletionListenerFanout implements ConsoleFeatures {
      * ({@code wakeup_kill_switch_active}, {@code wakeup_listener_dormant},
      * {@code wakeup_listener_recently_woken}, {@code ceiling_hit})
      * and returns without firing.
+     *
+     * <p>The listener-dormancy gate means the listener has declared "no further wake-ups
+     * until something materially new happens". It drops the wake-up before any further
+     * listener-specific work (coalesce append, ceiling bookkeeping). The flag is the
+     * listener's own opt-in and opt-out: it does not block manual job submissions, only the
+     * auto-generated wake-up path. It composes with the global {@code acceptAutomatedJobs}
+     * kill switch: the kill switch halts every wake-up globally, this gate halts wake-ups to
+     * one listener, and the two are checked independently so an operator who trips the kill
+     * switch always wins.</p>
+     *
+     * <p>Within the coalesce window, the first completion fires a wake-up carrying the
+     * primary job id, and later completions append to a consolidated list and skip. The
+     * append is synchronized on the {@code CoalesceState} instance so concurrent completions
+     * on the same (source, listener) pair cannot corrupt its list; the fanout promises never
+     * to throw and never to spawn more than the ceiling allows, so this synchronization is a
+     * requirement, not an optimisation.</p>
+     *
+     * <p>The per-listener window ceiling is the primary flood protection. Old entries are
+     * evicted and the size checked under the window lock, but no slot is consumed until
+     * every later gate has accepted the dispatch, so a debounce-suppressed event does not
+     * exhaust the flood budget.</p>
+     *
+     * <p>The per-listener debounce is the single-in-flight-wake invariant: after a wake-up
+     * is submitted to a listener, no further wake-up is submitted to it until
+     * {@code DEFAULT_DEBOUNCE_SECONDS} have elapsed. A fleet of children all listing the
+     * same orchestrator each fire a distinct chain id, defeat the per-(source, listener)
+     * coalesce, which only catches bursts from one source, and would otherwise race to wake
+     * the listener several times; those wake-ups would run concurrently on one branch and
+     * produce push conflicts. The debounce collapses such a burst to at most one in-flight
+     * wake-up per listener, and is the dominant recurrence guard, with the window ceiling as
+     * the backstop. It is cleared when the wake-up job's status event reaches
+     * {@code notifyListenerWakeUpCompleted}, so a fast wake-up does not extend it.</p>
      */
     private void dispatchToListener(String sourceWorkstreamId,
                                     String listenerId,
@@ -701,33 +734,14 @@ public class CompletionListenerFanout implements ConsoleFeatures {
             return;
         }
 
-        // 3. Listener-dormancy gate. The listener has declared
-        //    "no further wake-ups until something materially new
-        //    happens"; drop the wake-up before any further
-        //    listener-specific work (coalesce append, ceiling
-        //    bookkeeping). The flag is the listener's own
-        //    opt-in / opt-out — it does not block manual job
-        //    submissions, only the auto-generated wake-up path.
-        //    Composes with the global acceptAutomatedJobs kill
-        //    switch above: the kill switch halts every wake-up
-        //    globally; this gate halts wake-ups to one specific
-        //    listener. The two are checked independently so an
-        //    operator who trips the kill switch always wins.
+        // 3. Listener-dormancy gate (see the method javadoc).
         if (listener.isDormantForCompletionListeners()) {
             warn("wakeup_listener_dormant source=" + sourceWorkstreamId
                     + " listener=" + listenerId + " chain=" + chainId);
             return;
         }
 
-        // 4. Coalesce window. Within the window, the first completion
-        //    fires a wake-up carrying the primary job ID; subsequent
-        //    completions append to a consolidated list and skip.
-        //    The append is synchronized on the CoalesceState instance
-        //    so concurrent completions on the same (source, listener)
-        //    pair cannot corrupt the underlying ArrayList; the outer
-        //    fanout promise is "never throw, never spawn more than
-        //    the ceiling allows," so this synchronization is a hard
-        //    requirement, not a performance optimisation.
+        // 4. Coalesce window (see the method javadoc).
         long now = clock.get();
         long windowMs = DEFAULT_COALESCE_WINDOW_SECONDS * 1000L;
         String coalesceKey = sourceWorkstreamId + "|" + listenerId;
@@ -760,12 +774,8 @@ public class CompletionListenerFanout implements ConsoleFeatures {
             return;
         }
 
-        // 7. Per-listener window ceiling (PRIMARY flood protection).
-        //    Evict old entries from the deque and check the size under
-        //    the window lock, but DO NOT consume a slot here. The
-        //    slot is recorded only after step 8 (debounce) and the
-        //    dispatch bookkeeping pass, so a debounce-suppressed
-        //    event does not artificially exhaust the flood budget.
+        // 7. Per-listener window ceiling (primary flood protection). Checked here,
+        //    but the slot is consumed only in step 9 (see the method javadoc).
         long windowSecs = DEFAULT_MAX_WAKE_UP_WINDOW_SECONDS;
         long windowMillis = windowSecs * 1000L;
         Deque<Long> window = wakeUpWindowByListener.computeIfAbsent(
@@ -785,26 +795,7 @@ public class CompletionListenerFanout implements ConsoleFeatures {
             }
         }
 
-        // 8. Per-listener debounce / single-in-flight-wake
-        //    invariant. After a wake-up is submitted to this
-        //    listener, no further wake-up is submitted to that
-        //    listener until DEFAULT_DEBOUNCE_SECONDS have elapsed.
-        //    This is the missing ceiling that the production
-        //    failure mode exposed: a fleet of N children all
-        //    listing the same orchestrator listener each fire a
-        //    distinct chain ID, defeat the per-(source, listener)
-        //    coalesce (which only catches bursts from one source),
-        //    and race to wake the listener multiple times — the
-        //    wake-ups then run concurrently on the same branch,
-        //    racing the durable log/context file and producing
-        //    push conflicts. The debounce collapses the burst to
-        //    at most one in-flight wake-up per listener per
-        //    DEFAULT_DEBOUNCE_SECONDS, which is the dominant
-        //    recurrence guard; the window ceiling above is the
-        //    defense-in-depth backstop. The debounce is cleared
-        //    when the wake-up job's status event arrives at
-        //    notifyListenerWakeUpCompleted, so a fast-completing
-        //    wake-up does not artificially extend the window.
+        // 8. Per-listener debounce / single-in-flight wake (see the method javadoc).
         long debounceMs = (long) debounceSeconds * 1000L;
         Long lastDispatchedAt = wakeUpDispatchedAt.get(listenerId);
         if (lastDispatchedAt != null && (now - lastDispatchedAt) < debounceMs) {
@@ -814,11 +805,8 @@ public class CompletionListenerFanout implements ConsoleFeatures {
             return;
         }
 
-        // 9. Mark the coalesce state so subsequent completions on the
-        //    same source/listener pair within the window are dropped.
-        //    The window slot is recorded ONLY here, after every gate
-        //    has accepted this dispatch — debounce-suppressed events
-        //    therefore do not consume the per-listener flood budget.
+        // 9. Mark the coalesce state and consume the window slot, now that every
+        //    gate has accepted this dispatch.
         CoalesceState state = new CoalesceState(now, event.getJobId());
         coalesceState.put(coalesceKey, state);
         chainCount.put(chainId, chainCurrent + 1);
@@ -966,10 +954,8 @@ public class CompletionListenerFanout implements ConsoleFeatures {
                     Map<String, String> wsLabels = extractWorkspaceLabels();
                     if (wsLabels != null && !wsLabels.isEmpty()) {
                         for (Map.Entry<String, String> e : wsLabels.entrySet()) {
-                            // Only apply labels the workstream did not
-                            // already set; job layer always wins.
-                            // (setRequiredLabel is an additive write,
-                            // so this is safe.)
+                            // Only labels the workstream did not already set: the job
+                            // layer wins, and setRequiredLabel is an additive write.
                             factory.setRequiredLabel(e.getKey(), e.getValue());
                         }
                     }
@@ -1004,8 +990,18 @@ public class CompletionListenerFanout implements ConsoleFeatures {
      * design). The prompt carries a compact summary of the source
      * event — never a transcript — plus a pointer to
      * {@code workstream_get_job} for full details.
+     *
+     * <p>It is public because the prompt is the whole contract between a finished job and
+     * the listener it wakes, and tests of the job side read it from another package.</p>
+     *
+     * @param sourceWorkstreamId  the workstream whose job finished
+     * @param listener            the listening workstream that will be woken
+     * @param event               the finished job's completion event
+     * @param chainId             the wake-up chain this prompt belongs to
+     * @param chainDepth          the wake-up depth of the woken job
+     * @return the prompt the listener agent receives
      */
-    String buildWakeUpPrompt(String sourceWorkstreamId,
+    public String buildWakeUpPrompt(String sourceWorkstreamId,
                              Workstream listener,
                              JobCompletionEvent event,
                              String chainId,
@@ -1102,31 +1098,19 @@ public class CompletionListenerFanout implements ConsoleFeatures {
             return;
         }
         if (notifier == null) {
-            // The listener has no registered notifier. This is
-            // expected for listeners that have been registered on
-            // the controller but whose Slack channel isn't
-            // associated with a notifier (e.g. shell-only
-            // listeners). The wake-up still proceeds; only the
-            // Slack thread-root seeding is skipped.
+            // Expected for a listener with no Slack notifier (shell-only, for example):
+            // the wake-up still proceeds, only the thread-root seeding is skipped.
             warn("wakeup_listener_notifier_missing listener=" + listenerId
                     + " chain=" + factory.getDescription());
             return;
         }
-        // Build the submission event from the wake-up factory's
-        // description, exactly the way the normal API path does.
-        // The branch + description are what the listener's
-        // existing thread-reply code reads back when the wake-up
-        // job reports started / completed events.
+        // Built from the factory's description, as the API path builds it.
         String displaySummary = factory.getDescription();
         if (displaySummary == null || displaySummary.isEmpty()) {
             displaySummary = "wake-up: " + listenerId;
         }
-        // TODO(review): FlowTreeApiEndpoint.submitJob also calls
-        //   startEvent.withGitInfo(effectiveBranch, ...) before onJobSubmitted.
-        //   The wake-up's listener branch is available from the listener
-        //   workstream config but is not accessible here from factory alone;
-        //   consider threading it through or passing the listener Workstream
-        //   to this method so the event carries branch info for Slack display.
+        // Unlike the API path, this event carries no branch (withGitInfo): the listener's
+        // branch is not reachable from the factory. A tracker follow-up covers it.
         JobCompletionEvent startEvent = JobCompletionEvent.started(taskId, displaySummary);
         try {
             notifier.onJobSubmitted(listenerId, startEvent);
