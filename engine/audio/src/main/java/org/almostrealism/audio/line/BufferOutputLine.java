@@ -158,7 +158,7 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	 * @return A PackedCollection containing the captured audio
 	 */
 	public PackedCollection getCapturedAudio() {
-		int framesToCopy = (int) Math.min(totalFramesWritten, getBufferSize());
+		int framesToCopy = capturedFrames();
 		PackedCollection result = new PackedCollection(framesToCopy);
 
 		result.setFrom(0, buffer, 0, framesToCopy);
