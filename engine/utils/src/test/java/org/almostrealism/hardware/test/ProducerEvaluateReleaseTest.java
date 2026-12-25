@@ -21,6 +21,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -150,6 +151,26 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 			concurrent.get();
 		} finally {
 			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * A constant evaluated while a {@link Heap} stage is active is destroyed when the stage
+	 * exits, outside the operation's own accounting. A held evaluable used again after the stage
+	 * evaluates the constant again instead of binding the destroyed value.
+	 */
+	@Test(timeout = 120000)
+	public void constantDestroyedByHeapStageIsEvaluatedAgain() {
+		CollectionProducer producer = constantExpression(shape(ROWS, COLUMNS));
+		Evaluable<? extends PackedCollection> held = Process.optimized(producer).get();
+		Heap heap = new Heap(ROWS * COLUMNS * 4, ROWS * COLUMNS * 4);
+
+		try {
+			heap.use(() -> Heap.stage(() -> assertExpectedAndDestroy(held.evaluate())));
+			assertExpectedAndDestroy(held.evaluate());
+			assertExpectedAndDestroy(producer.evaluate());
+		} finally {
+			heap.destroy();
 		}
 	}
 

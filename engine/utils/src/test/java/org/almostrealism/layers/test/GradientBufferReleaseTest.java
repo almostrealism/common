@@ -16,6 +16,8 @@
 
 package org.almostrealism.layers.test;
 
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
@@ -23,8 +25,9 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.layers.BackPropagation;
 import org.almostrealism.layers.BackPropagationCell;
+import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.DefaultGradientPropagation;
-import org.almostrealism.layers.LayerFeatures;
+import org.almostrealism.layers.LayerRoutingFeatures;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -45,7 +48,7 @@ import java.util.function.Supplier;
  * that holds it does; everything else the pass reads stays usable. Measured without garbage
  * collection, since an unowned buffer is otherwise released only by the collector.
  */
-public class GradientBufferReleaseTest extends TestSuiteBase implements LayerFeatures, AllocationTestFeatures {
+public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRoutingFeatures, AllocationTestFeatures {
 	/** The learning rate of the plain gradient-descent update. */
 	private static final double LEARNING_RATE = 0.1;
 
@@ -208,5 +211,47 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerFea
 			Assert.assertEquals("training compile " + i + " left memory allocated: " +
 					describeAllocatedMemory(5), 0, held);
 		}
+	}
+
+	/**
+	 * The backward cell of a layer built by {@link #compose} pushes the gradient through two
+	 * {@link BackPropagationCell}s, one for the main operand and one for the auxiliary operand, and
+	 * each allocates a buffer for the gradient it passes on to its receptor. Destroying the composed
+	 * backward cell destroys both cells and so releases exactly those two buffers, and destroying it
+	 * again releases nothing further. The auxiliary layer the gradient is passed to is not owned by
+	 * the composed layer and keeps its weight.
+	 */
+	@Test(timeout = 60000)
+	public void composedBackwardReleasesBothPropagationBuffers() {
+		TraversalPolicy shape = shape(4);
+		PackedCollection scale = pack(2.0, -1.0, 0.5, 3.0);
+		CellularLayer aux = layer("aux", shape, shape, in -> c(in).multiply(p(scale)));
+		CellularLayer composed = compose("mix", shape, shape, shape, aux,
+				(in, other) -> multiply(in, other));
+		composed.getBackward().setReceptor(gradient -> new OperationList());
+
+		PackedCollection upstream = pack(0.3, -0.7, 0.2, 1.0);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		composed.getBackward().push(p(upstream)).get().run();
+
+		long buffers = 2L * upstream.getMemLength() * upstream.getMem().getProvider().getNumberSize();
+		long held = allocatedSince(baseline);
+		Assert.assertTrue("the composed backward pass must hold one buffer per operand", held >= buffers);
+
+		Assert.assertTrue(composed.getBackward() instanceof Destroyable);
+		((Destroyable) composed.getBackward()).destroy();
+		long remaining = settledAllocatedSince(baseline, held - buffers, SETTLE_MILLIS);
+		Assert.assertEquals("destroying the composed backward cell must release both buffers: " +
+				describeAllocatedMemory(5), buffers, held - remaining);
+
+		((Destroyable) composed.getBackward()).destroy();
+		Assert.assertEquals("a second destroy must release nothing further", remaining,
+				settledAllocatedSince(baseline, remaining, SETTLE_MILLIS));
+		Assert.assertNotNull("the auxiliary layer's weight is not owned by the composed layer", scale.getMem());
+		Assert.assertEquals(2.0, scale.toDouble(0), 0.0);
+
+		composed.destroy();
+		aux.destroy();
+		List.of(scale, upstream).forEach(PackedCollection::destroy);
 	}
 }

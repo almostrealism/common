@@ -16,6 +16,8 @@
 
 package org.almostrealism.hardware;
 
+import org.almostrealism.hardware.mem.Heap;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,12 +34,18 @@ import java.util.stream.Stream;
  * factory supersedes its snapshot ({@link #release()}), the live values are <em>retired</em>:
  * no later invocation binds them, but one that already did may still be running, possibly as
  * an asynchronous kernel that has not finished. A retired value is therefore destroyed only once
- * no invocation that {@link #bind bound} values of this factory is still in flight, so that a
- * release, from whichever thread, never destroys memory a kernel is reading.</p>
+ * no invocation that {@link #begin began} is still in flight, so that a release, from whichever
+ * thread, never destroys memory a kernel is reading.</p>
  *
- * <p>An invocation is in flight from {@link #bind} until the {@link Runnable} it returns is run,
+ * <p>An invocation is in flight from {@link #begin} until the {@link Runnable} it returns is run,
  * which the factory arranges to happen when the invocation's completion settles, when its
  * dispatch will never be issued, or when its construction fails.</p>
+ *
+ * <p>The window this covers starts when an invocation binds the values, before its arguments
+ * are evaluated and its kernel is dispatched. {@link org.almostrealism.hardware.mem.KernelMemoryGuard},
+ * through which a memory provider holds back the native release of a block a kernel is
+ * using, starts only at the dispatch, and keeps the native block rather than the
+ * {@link MemoryData} the invocation has bound, which a destroy empties at once.</p>
  */
 public class CachedConstants {
 	/** The values the factory's prepared snapshot may still carry over. */
@@ -59,20 +67,17 @@ public class CachedConstants {
 	}
 
 	/**
-	 * Begins an invocation that reads {@code values}, unless one of them has already been
-	 * destroyed, in which case the snapshot they came from is stale and must be prepared again.
-	 * While the invocation is in flight, no value this holds is destroyed.
+	 * Begins an invocation that will read constant values of the factory. While it is in
+	 * flight no value this holds is destroyed, including a value added after it began, so
+	 * the invocation can check with {@link #holdsAll} that the values it is about to bind are
+	 * still available, and prepare them again once if they are not, knowing that what it
+	 * prepares will not be destroyed before it ends.
 	 *
-	 * @param values the constant values the invocation binds
 	 * @return the action that ends the invocation, which may be run more than once and acts
-	 *         only the first time; or {@code null} when a value is no longer available
+	 *         only the first time
 	 */
-	public Runnable bind(List<MemoryData> values) {
+	public Runnable begin() {
 		synchronized (this) {
-			for (MemoryData value : values) {
-				if (!holds(value)) return null;
-			}
-
 			invocations++;
 		}
 
@@ -80,6 +85,20 @@ public class CachedConstants {
 		return () -> {
 			if (ended.compareAndSet(false, true)) end();
 		};
+	}
+
+	/**
+	 * Returns whether every one of {@code values} is still available to bind: held by this,
+	 * live or retired, and not {@link MemoryData#isDestroyed() destroyed}. A value fails this
+	 * once this has destroyed it, or once something else has, such as the exit of a
+	 * {@link Heap} stage that was active while it was evaluated; the snapshot it came from is
+	 * then stale and must be prepared again.
+	 *
+	 * @param values the constant values an invocation is about to bind
+	 * @return true if all of them can be bound
+	 */
+	public synchronized boolean holdsAll(List<MemoryData> values) {
+		return values.stream().allMatch(value -> holds(value) && !value.isDestroyed());
 	}
 
 	/**
@@ -99,7 +118,7 @@ public class CachedConstants {
 		destroyed.forEach(MemoryData::destroy);
 	}
 
-	/** Ends an invocation begun by {@link #bind}, destroying the retired values if it was the last. */
+	/** Ends an invocation begun by {@link #begin}, destroying the retired values if it was the last. */
 	private void end() {
 		List<MemoryData> destroyed;
 

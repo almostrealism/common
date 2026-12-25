@@ -27,10 +27,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Reproduces the lock-ordering hazard described on
- * {@link AcceleratedProcessDetails#releaseDestinationLeases()}: a {@link
+ * {@link AcceleratedProcessDetails#releaseCompletionLeases()}: a {@link
  * AcceleratedProcessDetails#whenReady(Runnable)} listener must not run while this
  * instance's monitor is held by the thread running it, since a device-completion
- * callback (such as {@code releaseDestinationLeases()}) needing that same monitor
+ * callback (such as {@code releaseCompletionLeases()}) needing that same monitor
  * may run concurrently and would otherwise block behind the listener.
  *
  * <p>The test drives {@link AcceleratedProcessDetails#whenReady(Runnable)} with a
@@ -40,20 +40,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * the reentrant-monitor hazard deterministic rather than a timing-dependent race: with
  * {@code checkReady()}/{@code whenReady()} declared {@code synchronized} at the method
  * level, the listener runs while the calling thread still holds the instance monitor,
- * so a concurrent {@code releaseDestinationLeases()} call blocks until the listener
+ * so a concurrent {@code releaseCompletionLeases()} call blocks until the listener
  * (and the test's wait for it) times out. With the monitor released before the listener
  * runs, the concurrent call completes immediately.</p>
  *
  * <p>Unlike most tests in this project, this one does not extend {@code TestSuiteBase}:
  * that class lives in the engine layer, which sits above this module.</p>
  *
- * @see AcceleratedProcessDetails#releaseDestinationLeases()
+ * @see AcceleratedProcessDetails#releaseCompletionLeases()
  */
 public class AcceleratedProcessDetailsDeadlockTest {
 
 	/**
 	 * A listener running inside {@code whenReady()} must not block a concurrent
-	 * {@link AcceleratedProcessDetails#releaseDestinationLeases()} call: that call needs
+	 * {@link AcceleratedProcessDetails#releaseCompletionLeases()} call: that call needs
 	 * only the instance monitor, which must already have been released by the time the
 	 * listener runs.
 	 */
@@ -69,7 +69,7 @@ public class AcceleratedProcessDetailsDeadlockTest {
 		details.whenReady(() -> {
 			Thread concurrent = new Thread(() -> {
 				// Needs the same instance monitor as whenReady()/checkReady()/notifyListeners().
-				details.releaseDestinationLeases();
+				details.releaseCompletionLeases();
 				concurrentCallCompleted.set(true);
 				concurrentCallFinished.countDown();
 			});
@@ -83,12 +83,12 @@ public class AcceleratedProcessDetailsDeadlockTest {
 				Thread.currentThread().interrupt();
 			}
 
-			Assert.assertTrue("releaseDestinationLeases() should not be blocked by a " +
+			Assert.assertTrue("releaseCompletionLeases() should not be blocked by a " +
 					"whenReady() listener still running on another thread's call stack",
 					finishedInTime);
 		});
 
-		Assert.assertTrue("the concurrent releaseDestinationLeases() call should have completed",
+		Assert.assertTrue("the concurrent releaseCompletionLeases() call should have completed",
 				concurrentCallCompleted.get());
 	}
 }

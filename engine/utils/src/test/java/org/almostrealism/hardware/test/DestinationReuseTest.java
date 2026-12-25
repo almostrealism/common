@@ -81,7 +81,7 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 	 * Enables destination reuse for the duration of each test. Reuse is disabled by default in
 	 * production because it can deadlock the Metal completion path under concurrent multi-channel
 	 * dispatch (see
-	 * {@link org.almostrealism.hardware.mem.AcceleratedProcessDetails#releaseDestinationLeases()}),
+	 * {@link org.almostrealism.hardware.mem.AcceleratedProcessDetails#releaseCompletionLeases()}),
 	 * but this class exists to exercise the reuse mechanism, so it turns the flag on regardless of the
 	 * default and {@link #restoreDestinationReuse() restores} it afterward.
 	 */

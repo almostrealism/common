@@ -291,12 +291,14 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	private List<Consumer<Throwable>> readyFailureHandlers;
 
 	/**
-	 * Release callbacks for destination buffers leased to this invocation from a
-	 * per-argument reuse slot (see {@code ProcessDetailsFactory}). Run exactly once
-	 * by {@link #releaseDestinationLeases()} when the invocation's full completion
-	 * chain has fired, returning each buffer to its slot for the next invocation.
+	 * Callbacks that end what this invocation holds until its full completion chain has
+	 * fired. Each one gives back memory the invocation's kernel reads or writes but does not
+	 * own: a destination buffer leased from a per-argument reuse slot, returned to its slot for
+	 * the next invocation, or the binding of the cached constant argument values it reads,
+	 * which keeps them from being destroyed (see {@code ProcessDetailsFactory} and
+	 * {@code CachedConstants}). Run exactly once by {@link #releaseCompletionLeases()}.
 	 */
-	private List<Runnable> destinationLeases;
+	private List<Runnable> completionLeases;
 
 	/**
 	 * The temporary destinations this invocation created for its arguments (see
@@ -442,28 +444,28 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
-	 * Records a release callback for a destination buffer leased to this invocation
-	 * from a per-argument reuse slot.
+	 * Records a callback that gives back memory this invocation holds until its completion
+	 * chain has fired, such as a destination buffer leased from a per-argument reuse slot or
+	 * the binding of cached constant argument values (see {@link #completionLeases}).
 	 *
-	 * @param release returns the leased buffer to its slot; run once by
-	 *                {@link #releaseDestinationLeases()}
+	 * @param release gives the memory back; run once by {@link #releaseCompletionLeases()}
 	 */
-	public synchronized void addDestinationLease(Runnable release) {
-		if (destinationLeases == null) {
-			destinationLeases = new ArrayList<>();
+	public synchronized void addCompletionLease(Runnable release) {
+		if (completionLeases == null) {
+			completionLeases = new ArrayList<>();
 		}
 
-		destinationLeases.add(release);
+		completionLeases.add(release);
 	}
 
 	/**
-	 * Returns true when this invocation holds leased destination buffers that must be
-	 * released once its completion chain has fired.
+	 * Returns true when this invocation holds completion leases that must be given back
+	 * once its completion chain has fired.
 	 *
-	 * @return true when {@link #addDestinationLease(Runnable)} has been called
+	 * @return true when {@link #addCompletionLease(Runnable)} has been called
 	 */
-	public synchronized boolean hasDestinationLeases() {
-		return destinationLeases != null && !destinationLeases.isEmpty();
+	public synchronized boolean hasCompletionLeases() {
+		return completionLeases != null && !completionLeases.isEmpty();
 	}
 
 	/**
@@ -524,29 +526,29 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 
 	/**
 	 * Returns true when this invocation holds anything that must be released once its
-	 * completion chain has fired: leased destination buffers, temporary destinations it
-	 * created, or temporary replacement buffers created for its arguments.
+	 * completion chain has fired: {@link #addCompletionLease completion leases}, temporary
+	 * destinations it created, or temporary replacement buffers created for its arguments.
 	 *
 	 * @return true when {@link #destroy()} has something to release
 	 */
 	public boolean hasResources() {
-		return hasDestinationLeases() || hasTemporaryDestinations() || !isEmpty();
+		return hasCompletionLeases() || hasTemporaryDestinations() || !isEmpty();
 	}
 
 	/**
-	 * Releases the leased destination buffers ({@link #releaseDestinationLeases()}) and the
+	 * Gives back the completion leases ({@link #releaseCompletionLeases()}) and releases the
 	 * temporary buffers its arguments were replaced with
 	 * ({@link MemoryReplacementManager#releaseTemporaries()}). The same condition applies as
-	 * for {@link #releaseDestinationLeases()}: call only once the completion from
+	 * for {@link #releaseCompletionLeases()}: call only once the completion from
 	 * {@link #getSemaphore()} has fired.
 	 *
-	 * <p>Both phases are always attempted: destination-lease callbacks are arbitrary
+	 * <p>Both phases are always attempted: completion-lease callbacks are arbitrary
 	 * {@link Runnable}s and may throw, but a failure returning a lease must not leave the
 	 * temporary replacement buffers unreleased (nor vice versa). The first failure from either
 	 * phase is rethrown once both have run, with any later ones attached to it as suppressed.</p>
 	 */
 	public void releaseResources() {
-		Try.runAll(List.<Runnable>of(this::releaseDestinationLeases,
+		Try.runAll(List.<Runnable>of(this::releaseCompletionLeases,
 				replacementManager::releaseTemporaries));
 	}
 
@@ -596,9 +598,11 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
-	 * Releases every leased destination buffer back to its reuse slot, exactly once.
+	 * Runs every {@link #addCompletionLease completion lease}, exactly once: each leased
+	 * destination buffer goes back to its reuse slot, and each binding of cached constant
+	 * values ends.
 	 *
-	 * <p>Safe to call only when nothing can still read or write the leased buffers —
+	 * <p>Safe to call only when nothing can still read or write the leased memory —
 	 * in practice, when the completion from {@link #getSemaphore()} has fired, since
 	 * that is adopted from the end of the kernel/copy-back/copy-out chain. If this is
 	 * never called (an invocation that failed before dispatch), the leased slots stay
@@ -619,12 +623,12 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * {@code ProcessDetailsFactory.enableDestinationReuse} ({@code AR_HARDWARE_DESTINATION_REUSE})
 	 * pending verification that re-enabling it is safe.</p>
 	 */
-	public void releaseDestinationLeases() {
+	public void releaseCompletionLeases() {
 		List<Runnable> leases;
 
 		synchronized (this) {
-			leases = destinationLeases;
-			destinationLeases = null;
+			leases = completionLeases;
+			completionLeases = null;
 		}
 
 		Try.runAll(leases);
@@ -695,7 +699,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * <p>A listener may synchronously await device completion (directly, or transitively through a
 	 * nested {@code request()} call chained as an argument of a dependent kernel). Device
 	 * completion is frequently delivered by a callback that itself needs this same monitor (notably
-	 * {@link #releaseDestinationLeases()}, and any completion-driven {@code result()} call on this
+	 * {@link #releaseCompletionLeases()}, and any completion-driven {@code result()} call on this
 	 * instance) — running listeners while still holding the monitor would block that callback behind
 	 * the very listener that is waiting for it, a hard deadlock. Capturing and clearing the listener
 	 * list under a short-lived lock keeps concurrent notification safe without holding the monitor

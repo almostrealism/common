@@ -39,15 +39,12 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -258,7 +255,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * device-completion pool and needs the {@link AcceleratedProcessDetails} monitor, which
 	 * another thread already holds while synchronously awaiting that same device completion, so
 	 * the completion can never be delivered. See
-	 * {@link AcceleratedProcessDetails#releaseDestinationLeases()} for the full lock-ordering
+	 * {@link AcceleratedProcessDetails#releaseCompletionLeases()} for the full lock-ordering
 	 * hazard. Re-enable (set {@code AR_HARDWARE_DESTINATION_REUSE=enabled}) only once the leasing
 	 * no longer participates in that lock.</p>
 	 */
@@ -462,7 +459,22 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return The fully prepared argument snapshot for this combination of output and arguments
 	 */
 	protected PreparedArguments prepare(MemoryBank output, Object args[]) {
-		PreparedArguments existing = prepared;
+		return prepare(prepared, output, args);
+	}
+
+	/**
+	 * Prepares the argument snapshot for the given output and arguments starting from
+	 * {@code existing}, which is reused when it matches them and otherwise supplies the
+	 * evaluables and constant values the new snapshot carries over; see
+	 * {@link #prepare(MemoryBank, Object[])}. A carried constant value that has been
+	 * {@link MemoryData#isDestroyed() destroyed} since it was evaluated is evaluated again.
+	 *
+	 * @param existing the snapshot to start from, or {@code null} to resolve every argument
+	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
+	 * @param args Positional arguments passed at evaluation time
+	 * @return The fully prepared argument snapshot for this combination of output and arguments
+	 */
+	private PreparedArguments prepare(PreparedArguments existing, MemoryBank output, Object args[]) {
 		if (existing != null && existing.matches(output, args)) {
 			// The prepared snapshot is already valid and does not need to be rebuilt
 			return existing;
@@ -505,7 +517,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			if (enableConstantCache && kernelSize > 0 && kernelArgEvaluables[i].isConstant()) {
 				kernelArgs[i] = carried ? existing.getConstant(i) : null;
-				if (kernelArgs[i] == null) {
+				if (kernelArgs[i] == null || kernelArgs[i].isDestroyed()) {
 					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
 					constants.add(kernelArgs[i]);
 				}
@@ -852,10 +864,14 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * downstream consumer.</p>
 	 *
 	 * <p>The constant values the snapshot binds are kept from being destroyed until the
-	 * invocation finishes (see {@link CachedConstants}): the action that ends it is registered
-	 * with the details as a lease, which runs when their completion settles, and as a handler
-	 * for a dispatch that is never issued; a construction that fails runs it at once. A snapshot
-	 * whose constants were released since it was prepared is prepared again first.</p>
+	 * invocation finishes (see {@link CachedConstants}): the invocation {@link
+	 * CachedConstants#begin() begins} before anything is bound, and the action that ends it is
+	 * registered with the details as a {@link AcceleratedProcessDetails#addCompletionLease
+	 * completion lease}, which runs when their completion settles, and as a handler for a
+	 * dispatch that is never issued; a construction that fails runs it at once. A snapshot
+	 * holding a value that was destroyed before the invocation began, by a release or by
+	 * anything else, is prepared again once, from its evaluables; nothing the new preparation
+	 * evaluates can be released before the invocation ends.</p>
 	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
@@ -863,37 +879,32 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the fully configured process details ready for execution
 	 */
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
-		PreparedArguments bound = prepared;
-		List<MemoryData> values = bound.getConstants();
-		Runnable unbind = null;
+		if (prepared.getConstants().isEmpty()) return construct(prepared, null, dependsOn);
 
-		while (!values.isEmpty() && (unbind = constants.bind(values)) == null) {
-			// A release raced with the publication of this snapshot, so it must not be matched again
-			if (this.prepared == bound) this.prepared = bound.withoutConstants();
-			bound = prepare(bound.output, bound.args);
-			values = bound.getConstants();
-		}
+		Runnable end = constants.begin();
 
 		try {
-			return construct(bound, unbind, dependsOn);
+			PreparedArguments bound = constants.holdsAll(prepared.getConstants()) ? prepared
+					: prepare(prepared.withoutConstants(), prepared.output, prepared.args);
+			return construct(bound, end, dependsOn);
 		} catch (RuntimeException | Error e) {
-			if (unbind != null) unbind.run();
+			end.run();
 			throw e;
 		}
 	}
 
 	/**
-	 * Constructs the details of an invocation from a snapshot whose constant values have been
-	 * {@link CachedConstants#bind bound}; see {@link #construct(PreparedArguments, Semaphore)}.
+	 * Constructs the details of an invocation from a snapshot whose constant values the
+	 * invocation holds; the body of {@link #construct(PreparedArguments, Semaphore)}.
 	 *
 	 * @param prepared the argument snapshot to construct from
-	 * @param unbind the action that ends the invocation's binding of constant values, or
-	 *               {@code null} when the snapshot binds none
+	 * @param end the action that ends the invocation begun with {@link CachedConstants#begin()},
+	 *            or {@code null} when the snapshot binds no constant value
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
 	 * @return the fully configured process details ready for execution
 	 */
-	private AcceleratedProcessDetails construct(PreparedArguments prepared, Runnable unbind,
+	private AcceleratedProcessDetails construct(PreparedArguments prepared, Runnable end,
 												Semaphore dependsOn) {
 		Evaluable kernelArgEvaluables[] = prepared.kernelArgEvaluables;
 		MemoryData kernelArgs[] = new MemoryData[arguments.size()];
@@ -910,9 +921,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
 											outputArgIndex, outputOffset, replacements.get(), executor);
 
-		if (unbind != null) {
-			details.addDestinationLease(unbind);
-			details.whenReadyFailed(failure -> unbind.run());
+		if (end != null) {
+			details.addCompletionLease(end);
+			details.whenReadyFailed(failure -> end.run());
 		}
 
 		// First pass: determine which arguments are evaluated ahead of dispatch
@@ -1010,7 +1021,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		}
 
 		if (leases != null) {
-			leases.forEach(details::addDestinationLease);
+			leases.forEach(details::addCompletionLease);
 		}
 
 		/*
@@ -1132,153 +1143,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			executor.execute(r);
 		} else {
 			r.run();
-		}
-	}
-
-	/**
-	 * Immutable snapshot of the argument state prepared for one combination of
-	 * output and positional arguments.
-	 *
-	 * <p>An instance is only created once every argument slot has been fully
-	 * resolved, so any consumer can rely on the invariant that each slot holds
-	 * either a pre-resolved {@link MemoryData} in {@link #kernelArgs} or an
-	 * {@link Evaluable} in {@link #kernelArgEvaluables} (slots whose argument
-	 * variable is absent hold the pre-resolved null). Because the snapshot is
-	 * immutable, a construction that overlaps with the preparation of different
-	 * arguments — from another thread, or from an argument evaluation that
-	 * reenters the same operation — always observes consistent state.</p>
-	 *
-	 * <p>The one exception is the snapshot {@link #withoutConstants()} returns, which holds
-	 * only evaluables and never {@link #matches matches} an invocation, so no invocation uses
-	 * it; a preparation only carries its evaluables over.</p>
-	 */
-	protected static class PreparedArguments {
-		/** The output {@link MemoryBank} this snapshot was prepared for. */
-		private final MemoryBank output;
-		/** The positional arguments this snapshot was prepared for. */
-		private final Object args[];
-		/** Resolved kernel size (number of parallel work items). */
-		private final long kernelSize;
-		/** Pre-resolved {@link MemoryData} instances for each kernel argument slot. */
-		private final MemoryData kernelArgs[];
-		/** {@link Evaluable} instances for kernel arguments that could not be statically resolved. */
-		private final Evaluable kernelArgEvaluables[];
-		/**
-		 * Whether an invocation can use this snapshot as it is. A snapshot whose constant values
-		 * were released only carries its evaluables over to the next preparation.
-		 */
-		private final boolean complete;
-
-		/**
-		 * Captures a fully resolved argument snapshot.
-		 *
-		 * @param output Output {@link MemoryBank} the snapshot was prepared for; may be null
-		 * @param args Positional arguments the snapshot was prepared for
-		 * @param kernelSize Resolved kernel size for the invocation
-		 * @param kernelArgs Pre-resolved {@link MemoryData} for each argument slot
-		 * @param kernelArgEvaluables {@link Evaluable} for each argument slot not covered by kernelArgs
-		 */
-		private PreparedArguments(MemoryBank output, Object args[], long kernelSize,
-								  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[]) {
-			this(output, args, kernelSize, kernelArgs, kernelArgEvaluables, true);
-		}
-
-		/**
-		 * Captures an argument snapshot.
-		 *
-		 * @param output Output {@link MemoryBank} the snapshot was prepared for; may be null
-		 * @param args Positional arguments the snapshot was prepared for
-		 * @param kernelSize Resolved kernel size for the invocation
-		 * @param kernelArgs Pre-resolved {@link MemoryData} for each argument slot
-		 * @param kernelArgEvaluables {@link Evaluable} for each argument slot not covered by kernelArgs
-		 * @param complete whether every slot is resolved, so that an invocation may use it
-		 */
-		private PreparedArguments(MemoryBank output, Object args[], long kernelSize,
-								  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[],
-								  boolean complete) {
-			this.output = output;
-			this.args = args;
-			this.kernelSize = kernelSize;
-			this.kernelArgs = kernelArgs;
-			this.kernelArgEvaluables = kernelArgEvaluables;
-			this.complete = complete;
-		}
-
-		/**
-		 * Returns a snapshot that keeps the {@link #getEvaluable(int) evaluable} of every slot
-		 * and no value: the start of the next preparation once the constant values of this one
-		 * are released. It never {@link #matches matches} an invocation, so the next preparation
-		 * binds every value again, carrying the evaluables over and evaluating each constant anew.
-		 *
-		 * @return the snapshot without values
-		 */
-		protected PreparedArguments withoutConstants() {
-			return new PreparedArguments(output, args, kernelSize,
-					new MemoryData[kernelArgs.length], kernelArgEvaluables, false);
-		}
-
-		/**
-		 * Returns true if this snapshot was prepared for exactly the given output
-		 * and argument identities.
-		 *
-		 * @param output Output {@link MemoryBank} for the invocation being prepared
-		 * @param args Positional arguments for the invocation being prepared
-		 * @return True if this snapshot can be reused for the invocation
-		 */
-		protected boolean matches(MemoryBank output, Object args[]) {
-			return complete && output == this.output &&
-					Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1);
-		}
-
-		/**
-		 * Returns the {@link Evaluable} this snapshot resolved an argument slot with. It does not
-		 * depend on the output or the arguments of an invocation, so a snapshot prepared for a
-		 * different output or different arguments carries it over instead of resolving it again.
-		 *
-		 * @param index the argument slot
-		 * @return the evaluable, or null if the slot was resolved without one
-		 */
-		protected Evaluable getEvaluable(int index) {
-			return kernelArgEvaluables[index];
-		}
-
-		/**
-		 * Returns the value this snapshot evaluated for a constant argument slot: the value of
-		 * the slot's {@link #getEvaluable(int) evaluable}, which a snapshot carrying that
-		 * evaluable over also carries over. A constant does not depend on the output or the
-		 * arguments of an invocation, so a snapshot prepared for a different output or different
-		 * arguments reuses it instead of evaluating it again, which would allocate a new copy of
-		 * it on every invocation whose output changes.
-		 *
-		 * @param index the argument slot
-		 * @return the constant value, or null if this snapshot resolved the slot without
-		 *         evaluating its evaluable
-		 */
-		protected MemoryData getConstant(int index) {
-			// Known limitation: a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over rather than re-evaluated
-			return kernelArgEvaluables[index] == null ? null : kernelArgs[index];
-		}
-
-		/**
-		 * Returns the values of every slot this snapshot resolved by evaluating a constant
-		 * (see {@link #getConstant(int)}), which an invocation built from it reads.
-		 *
-		 * @return the constant values, in slot order
-		 */
-		protected List<MemoryData> getConstants() {
-			return IntStream.range(0, kernelArgs.length).mapToObj(this::getConstant)
-					.filter(Objects::nonNull).toList();
-		}
-
-		/**
-		 * Asks the evaluable of every slot this snapshot resolved by evaluating a constant
-		 * (see {@link #getConstant(int)}) to {@link Evaluable#releaseCachedValues() release}
-		 * what it cached while producing that value.
-		 */
-		protected void releaseConstantEvaluables() {
-			for (int i = 0; i < kernelArgEvaluables.length; i++) {
-				if (getConstant(i) != null) kernelArgEvaluables[i].releaseCachedValues();
-			}
 		}
 	}
 

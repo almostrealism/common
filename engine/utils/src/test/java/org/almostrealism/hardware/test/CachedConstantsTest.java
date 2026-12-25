@@ -25,9 +25,9 @@ import org.junit.Test;
 import java.util.List;
 
 /**
- * A release of the constant values an operation cached never destroys a value that an
- * invocation in flight bound: the value is destroyed when the last such invocation ends, and a
- * value destroyed already cannot be bound again.
+ * A release of the constant values an operation cached never destroys a value while an
+ * invocation is in flight: the value is destroyed when the last such invocation ends, and a
+ * value destroyed already, by the release or otherwise, cannot be bound again.
  */
 public class CachedConstantsTest extends TestSuiteBase {
 	/** A release with no invocation in flight destroys every value at once. */
@@ -39,7 +39,7 @@ public class CachedConstantsTest extends TestSuiteBase {
 
 		constants.release();
 		assertTrue("an unbound value must be destroyed by the release", value.isDestroyed());
-		Assert.assertNull("a destroyed value must not be bound", constants.bind(List.of(value)));
+		Assert.assertFalse("a destroyed value must not be bound", constants.holdsAll(List.of(value)));
 	}
 
 	/**
@@ -52,10 +52,9 @@ public class CachedConstantsTest extends TestSuiteBase {
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
-		Runnable first = constants.bind(List.of(value));
-		Runnable second = constants.bind(List.of(value));
-		assertNotNull(first);
-		assertNotNull(second);
+		assertTrue(constants.holdsAll(List.of(value)));
+		Runnable first = constants.begin();
+		Runnable second = constants.begin();
 
 		constants.release();
 		assertFalse("a value bound by an invocation in flight must survive the release",
@@ -66,8 +65,9 @@ public class CachedConstantsTest extends TestSuiteBase {
 		assertFalse("the value must survive until every invocation that bound it has ended",
 				value.isDestroyed());
 
-		Runnable third = constants.bind(List.of(value));
-		assertNotNull("a retired value that is not destroyed yet may still be bound", third);
+		assertTrue("a retired value that is not destroyed yet may still be bound",
+				constants.holdsAll(List.of(value)));
+		Runnable third = constants.begin();
 		second.run();
 		assertFalse(value.isDestroyed());
 
@@ -82,13 +82,47 @@ public class CachedConstantsTest extends TestSuiteBase {
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
-		Runnable invocation = constants.bind(List.of(value));
-		assertNotNull(invocation);
+		Runnable invocation = constants.begin();
 		invocation.run();
 		assertFalse("a value the snapshot can still carry over must not be destroyed",
 				value.isDestroyed());
 
 		constants.release();
 		assertTrue(value.isDestroyed());
+	}
+
+	/**
+	 * A value added while an invocation is in flight, as a preparation the invocation makes
+	 * after it began, survives a release until that invocation ends.
+	 */
+	@Test(timeout = 30000)
+	public void valueAddedDuringInvocationSurvivesRelease() {
+		CachedConstants constants = new CachedConstants();
+		Runnable invocation = constants.begin();
+
+		PackedCollection value = new PackedCollection(4);
+		constants.add(value);
+		constants.release();
+		assertFalse("a value prepared by an invocation in flight must survive the release",
+				value.isDestroyed());
+		assertTrue(constants.holdsAll(List.of(value)));
+
+		invocation.run();
+		assertTrue(value.isDestroyed());
+	}
+
+	/**
+	 * A value destroyed by something other than the release, as the exit of a heap stage
+	 * destroys what was created in it, cannot be bound, although it is still held.
+	 */
+	@Test(timeout = 30000)
+	public void valueDestroyedElsewhereCannotBeBound() {
+		CachedConstants constants = new CachedConstants();
+		PackedCollection value = new PackedCollection(4);
+		constants.add(value);
+
+		value.destroy();
+		assertFalse("a value destroyed elsewhere must not be bound", constants.holdsAll(List.of(value)));
+		constants.release();
 	}
 }

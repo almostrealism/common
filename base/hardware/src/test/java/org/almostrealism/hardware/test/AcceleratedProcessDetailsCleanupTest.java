@@ -88,7 +88,7 @@ public class AcceleratedProcessDetailsCleanupTest {
 			AcceleratedProcessDetails details = detailsWithTemporary(arg, created);
 
 			IllegalStateException leaseFailure = new IllegalStateException("lease release failed");
-			details.addDestinationLease(() -> { throw leaseFailure; });
+			details.addCompletionLease(() -> { throw leaseFailure; });
 
 			RuntimeException thrown = null;
 			try {
@@ -120,7 +120,7 @@ public class AcceleratedProcessDetailsCleanupTest {
 			AcceleratedProcessDetails details = detailsWithTemporary(arg, created, true);
 
 			IllegalStateException leaseFailure = new IllegalStateException("lease release failed");
-			details.addDestinationLease(() -> { throw leaseFailure; });
+			details.addCompletionLease(() -> { throw leaseFailure; });
 
 			RuntimeException thrown = null;
 			try {
@@ -151,13 +151,13 @@ public class AcceleratedProcessDetailsCleanupTest {
 		IllegalStateException first = new IllegalStateException("first lease failed");
 		IllegalStateException third = new IllegalStateException("third lease failed");
 
-		details.addDestinationLease(() -> { ran[0] = true; throw first; });
-		details.addDestinationLease(() -> ran[1] = true);
-		details.addDestinationLease(() -> { ran[2] = true; throw third; });
+		details.addCompletionLease(() -> { ran[0] = true; throw first; });
+		details.addCompletionLease(() -> ran[1] = true);
+		details.addCompletionLease(() -> { ran[2] = true; throw third; });
 
 		RuntimeException thrown = null;
 		try {
-			details.releaseDestinationLeases();
+			details.releaseCompletionLeases();
 		} catch (RuntimeException e) {
 			thrown = e;
 		}
@@ -166,7 +166,7 @@ public class AcceleratedProcessDetailsCleanupTest {
 		Assert.assertEquals(1, thrown.getSuppressed().length);
 		Assert.assertSame(third, thrown.getSuppressed()[0]);
 		Assert.assertTrue("every lease must run", ran[0] && ran[1] && ran[2]);
-		Assert.assertFalse("the leases are cleared after release", details.hasDestinationLeases());
+		Assert.assertFalse("the leases are cleared after release", details.hasCompletionLeases());
 	}
 
 	/**
@@ -182,13 +182,13 @@ public class AcceleratedProcessDetailsCleanupTest {
 			AcceleratedProcessDetails details = detailsWithTemporary(arg, created);
 
 			boolean[] leaseRan = new boolean[1];
-			details.addDestinationLease(() -> leaseRan[0] = true);
+			details.addCompletionLease(() -> leaseRan[0] = true);
 
 			details.releaseResources();
 
 			Assert.assertTrue("the lease must run", leaseRan[0]);
 			Assert.assertTrue("the temporary must be freed", created.get(0).isDestroyed());
-			Assert.assertFalse(details.hasDestinationLeases());
+			Assert.assertFalse(details.hasCompletionLeases());
 		} finally {
 			arg.destroy();
 		}
