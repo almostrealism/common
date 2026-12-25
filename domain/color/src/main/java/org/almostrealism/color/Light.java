@@ -58,10 +58,7 @@ import org.almostrealism.geometry.Intersectable;
  * @see Shader
  * @author Michael Murray
  */
-public interface Light {
-	/** Default value indicating whether this light type casts shadows. */
-	boolean castShadows = true;
-
+public interface Light extends RGBFeatures {
 	/**
 	 * Sets the intensity of this light.
 	 *
@@ -140,15 +137,16 @@ public interface Light {
 	 * mask is a computation graph over the point, so it is compiled together with the
 	 * shading it multiplies.
 	 *
-	 * <p>A light that has no direction to test, such as a plain ambient light, casts no
-	 * shadow, which is what this default returns. A light with a direction overrides it
-	 * with a shadow ray toward the light.</p>
+	 * <p>This method is the only statement of whether a light casts shadows. A light that
+	 * has no direction to test, such as a plain ambient light, casts no shadow, which is
+	 * what this default returns. A light with a direction overrides it with a shadow ray
+	 * toward the light.</p>
 	 *
 	 * @param surfaces the surfaces that may block the light
 	 * @param point    a {@link Producer} yielding the 3D point to test
 	 * @return a {@link Producer} yielding the {@link RGB} mask
 	 */
 	default Producer<PackedCollection> shadowMask(Iterable<Intersectable> surfaces, Producer<PackedCollection> point) {
-		return RGBFeatures.getInstance().white();
+		return white();
 	}
 }

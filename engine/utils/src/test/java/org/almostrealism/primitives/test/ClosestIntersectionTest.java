@@ -19,6 +19,7 @@ package org.almostrealism.primitives.test;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.geometry.ClosestIntersection;
+import org.almostrealism.geometry.ContinuousField;
 import org.almostrealism.geometry.Intersectable;
 import org.almostrealism.geometry.Ray;
 import org.almostrealism.primitives.Sphere;
@@ -121,5 +122,30 @@ public class ClosestIntersectionTest extends TestSuiteBase {
 				new ClosestIntersection(rayAt(0.0, 0.0, 10.0, 0.0, 0.0, -1.0), new ArrayList<>());
 		assertEquals(-1.0, distance(c), 0.0);
 		assertEquals(1, c.size());
+	}
+
+	/**
+	 * The normal of a {@link ClosestIntersection} is the closest operand's own
+	 * {@link org.almostrealism.geometry.ContinuousField#getNormalAt}, so shaders read the same
+	 * quantity from it as from a single surface's intersection, even at an off-centre hit where
+	 * the surface normal differs from the ray direction.
+	 */
+	@Test(timeout = 30000)
+	public void normalIsClosestOperandsNormal() {
+		Sphere near = new Sphere(new Vector(0.0, 0.0, 0.0), 1.0);
+		Sphere far = new Sphere(new Vector(0.0, 0.0, -5.0), 1.0);
+
+		ClosestIntersection c =
+				new ClosestIntersection(rayAt(0.6, 0.0, 10.0, 0.0, 0.0, -1.0), operands(far, near));
+		Vector actual = new Vector(c.getNormalAt(c.get(0)).get().evaluate(), 0);
+
+		Producer<Ray> r = rayAt(0.6, 0.0, 10.0, 0.0, 0.0, -1.0);
+		ContinuousField single = near.intersectAt(r);
+		Vector expected = new Vector(single.getNormalAt(single.get(0)).get().evaluate(), 0);
+
+		assertTrue(expected.length() > 0.5);
+		assertEquals(expected.getX(), actual.getX(), TOLERANCE);
+		assertEquals(expected.getY(), actual.getY(), TOLERANCE);
+		assertEquals(expected.getZ(), actual.getZ(), TOLERANCE);
 	}
 }

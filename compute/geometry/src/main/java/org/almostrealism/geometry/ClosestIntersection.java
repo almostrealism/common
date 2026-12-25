@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * Finds the closest intersection point among multiple surfaces for a given ray.
@@ -51,6 +52,12 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 	/** The collection of surface intersection fields to test against. */
 	private final List<ContinuousField> s;
 
+	/** Each operand's distance, with a miss replaced by {@link #MISS}. */
+	private final List<CollectionProducer> hits;
+
+	/** The smallest of {@link #hits}, or null when there are no operands. */
+	private final CollectionProducer closest;
+
 	/** The distance to the closest intersection, or -1 when no operand is hit. */
 	private final Producer<PackedCollection> distance;
 
@@ -68,43 +75,60 @@ public class ClosestIntersection extends ArrayList<Producer<PackedCollection>>
 			if (f != null) s.add(f);
 		}
 
+		hits = new ArrayList<>();
+
 		if (s.isEmpty()) {
+			closest = null;
 			distance = c(-1.0);
 			add(c(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
 			return;
 		}
 
-		List<CollectionProducer> hits = new ArrayList<>();
-		CollectionProducer closest = null;
+		CollectionProducer nearest = null;
 
 		for (ContinuousField in : s) {
 			Producer<PackedCollection> d = in.getDistance();
 			CollectionProducer hit = greaterThan(d, c(0.0), d, c(MISS), true);
 			hits.add(hit);
-			closest = closest == null ? hit : min(closest, hit);
+			nearest = nearest == null ? hit : min(nearest, hit);
 		}
 
-		Producer<PackedCollection> selected = s.get(s.size() - 1).get(0);
-		for (int i = s.size() - 2; i >= 0; i--) {
-			selected = lessThan(hits.get(i), closest, s.get(i).get(0), selected, true);
-		}
-
+		this.closest = nearest;
 		this.distance = greaterThan(closest, c(MISS / 2), c(-1.0), closest);
-		add(selected);
+		add(select(in -> in.get(0)));
+	}
+
+	/**
+	 * Builds the graph that yields, for the closest operand, the value the given function
+	 * produces from that operand; the earliest operand wins a tie.
+	 *
+	 * @param value the per-operand value to select from
+	 * @return a producer for the closest operand's value
+	 */
+	private Producer<PackedCollection> select(Function<ContinuousField, Producer<PackedCollection>> value) {
+		Producer<PackedCollection> selected = value.apply(s.get(s.size() - 1));
+		for (int i = s.size() - 2; i >= 0; i--) {
+			selected = lessThan(hits.get(i), closest, value.apply(s.get(i)), selected, true);
+		}
+
+		return selected;
 	}
 
 	@Override
 	public Producer<PackedCollection> getDistance() { return distance; }
 
 	/**
-	 * Returns the surface normal at the closest intersection point.
+	 * Returns the closest operand's own {@link ContinuousField#getNormalAt} at the given
+	 * point, so a shader reads the same quantity whether the intersection it receives is a
+	 * single surface's or the closest of several.
 	 *
 	 * @param point the point at which to get the normal (typically the intersection point)
-	 * @return a producer for the surface normal vector at the closest intersection
+	 * @return a producer for the closest operand's normal, or a zero vector when there are
+	 *         no operands
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
-		// TODO(review): ShadableIntersection.getNormalAt returns the viewer direction, which shaders read; this now differs
-		return direction(get(0));
+		if (s.isEmpty()) return c(0.0, 0.0, 0.0);
+		return select(in -> in.getNormalAt(point));
 	}
 }
