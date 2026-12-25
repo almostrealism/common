@@ -21,6 +21,8 @@ import org.almostrealism.audio.tone.WesternChromatic;
 import org.almostrealism.music.notes.FileNoteSource;
 import org.almostrealism.music.notes.NoteAudioChoice;
 import org.almostrealism.music.notes.NoteAudioSource;
+import org.almostrealism.music.notes.PatternNoteAudio;
+import org.almostrealism.music.notes.SimplePatternNote;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -32,7 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Tests {@link NoteAudioChoice#replaceSource}, {@link NoteAudioChoice#removeSources} and
  * {@link NoteAudioChoice#releaseCachedAudio}: the choice that drops a source keeps the rest
- * of its list as it was and releases the dropped source's cached audio.
+ * of its list as it was and releases the dropped source's cached audio. Also tests which
+ * notes a choice offers from its sources ({@link NoteAudioChoice#getValidPatternNotes}).
  */
 public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 
@@ -105,6 +108,42 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		Assert.assertEquals(1, first.released.get());
 		Assert.assertEquals(1, last.released.get());
 		Assert.assertEquals(0, middle.released.get() + absent.released.get());
+	}
+
+	/**
+	 * A source gives only the notes that can be played, and a choice offers those of its
+	 * sources in source order, so a source with none adds nothing.
+	 */
+	@Test(timeout = 10000)
+	public void onlyValidPatternNotesAreOfferedInSourceOrder() {
+		PatternNoteAudio first = note(true);
+		PatternNoteAudio broken = note(false);
+		PatternNoteAudio second = note(true);
+		PatternNoteAudio last = note(true);
+		NoteAudioSource mixed = offering(first, broken, second);
+		NoteAudioSource unplayable = offering(broken);
+		NoteAudioSource empty = offering();
+		NoteAudioSource playable = offering(last);
+
+		Assert.assertEquals(List.of(first, second), mixed.getValidPatternNotes());
+		Assert.assertEquals(List.of(), unplayable.getValidPatternNotes());
+		Assert.assertEquals(List.of(), empty.getValidPatternNotes());
+		Assert.assertEquals(List.of(first, second, last),
+				choice(mixed, unplayable, empty, playable).getValidPatternNotes());
+	}
+
+	/** Creates a pattern note that is valid or not. */
+	private static PatternNoteAudio note(boolean valid) {
+		return new SimplePatternNote(null) {
+			@Override public boolean isValid() { return valid; }
+		};
+	}
+
+	/** Creates a source that gives the given pattern notes. */
+	private static NoteAudioSource offering(PatternNoteAudio... notes) {
+		return new FileNoteSource("/notes.wav", WesternChromatic.C1) {
+			@Override public List<PatternNoteAudio> getPatternNotes() { return List.of(notes); }
+		};
 	}
 
 	/** Releasing a whole choice releases every source once and keeps them all in it. */
