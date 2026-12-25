@@ -37,7 +37,6 @@ import org.almostrealism.graph.mesh.TriangleFeatures;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
@@ -473,15 +472,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	}
 
 	/**
-	 * Returns an iterator over the vertices of this mesh.
-	 *
-	 * @return an iterator of vertex objects
-	 */
-	public Iterator iterateVectors() {
-		return Arrays.asList(getVectors(true)).iterator();
-	}
-
-	/**
 	 * Replaces the triangle connectivity data of this mesh with the specified array.
 	 * Each entry is an array of three vertex indices defining one triangle.
 	 *
@@ -660,9 +650,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 *          -1 if the it is not found.
   	 */
   	public int indexOf(Vector v) {
-  		Iterator itr = iterateVectors();
-  		for (int i = 0; itr.hasNext(); i++) if (itr.next().equals(v)) return i;
-  		
+  		Vertex[] vertices = getVectors(true);
+  		for (int i = 0; i < vertices.length; i++) if (vertices[i].equals(v)) return i;
+
   		return -1;
   	}
   	

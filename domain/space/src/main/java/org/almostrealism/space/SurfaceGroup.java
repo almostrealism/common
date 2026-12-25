@@ -175,7 +175,9 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	 * surface contains the point and delegating to that child's
 	 * {@link #getNormalAt(Producer)} method.
 	 *
-	 * <p>The correct child is identified by computing the geometric surface
+	 * <p>The children are the surfaces of {@link #iterator()}, so a subclass that
+	 * supplies its surfaces from elsewhere (such as {@link Mesh}) is covered too. The
+	 * correct child is identified by computing the geometric surface
 	 * distance from the point to each child. For {@link AbstractSurface}
 	 * children, this is {@code |distance_from_center - size|}; for other
 	 * children the distance is unknown: such a child is selected only when no
@@ -199,7 +201,7 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 		Producer<PackedCollection> bestNormal = null;
 		Producer<PackedCollection> bestDist = null;
 
-		for (T child : surfaces) {
+		for (T child : this) {
 			Producer<PackedCollection> normal = child.getNormalAt(p);
 			if (normal == null) continue;
 
@@ -252,13 +254,14 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	 * Returns an {@link ContinuousField} that represents the ray-surface intersections
 	 * for the AbstractSurface object which is intersected closest to the origin of the ray
 	 * (>= 0). If there is no intersection >= 0 along the ray, the field reports a distance of -1.
+	 * The candidates are the surfaces of {@link #iterator()}.
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
 		TransformMatrix m = getTransform(true);
 		if (m != null) ray = m.getInverse().transform(ray);
 		List<Intersectable> l = new ArrayList<>();
-		l.addAll(surfaces);
+		forEach(l::add);
 		return new ClosestIntersection(ray, l);
 	}
 

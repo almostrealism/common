@@ -283,6 +283,22 @@ public class MeshTest extends TestSuiteBase {
 		}
 
 		Assert.assertEquals(2L, new Mesh(data).children().count());
+		Assert.assertEquals(3, new Mesh(data).indexOf(new Vector(1.0, 1.0, 0.0)));
+		Assert.assertEquals(-1, new Mesh(data).indexOf(new Vector(2.0, 2.0, 2.0)));
+	}
+
+	/**
+	 * The group normal of a mesh is chosen among the triangles its traversal yields,
+	 * so a mesh, whose triangles are not held in the group's own list, still supplies
+	 * the normal of its triangle: the normal of a triangle in the xy plane is along z.
+	 */
+	@Test(timeout = 60000)
+	public void groupNormalComesFromTriangles() {
+		Mesh m = singleTriangle();
+		PackedCollection n = m.getNormalAt(vector(0.2, 0.3, 0.0)).evaluate();
+		Assert.assertEquals(0.0, n.toDouble(0), 1e-5);
+		Assert.assertEquals(0.0, n.toDouble(1), 1e-5);
+		Assert.assertTrue(Math.abs(n.toDouble(2)) > 1e-5);
 	}
 
 	/** loadTree builds the BSP acceleration structure and marks the mesh tree-loaded. */

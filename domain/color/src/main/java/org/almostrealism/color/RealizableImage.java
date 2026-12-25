@@ -27,19 +27,11 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.io.ConsoleFeatures;
 
-import java.util.function.Function;
-
 /**
  * A {@link Producer} that renders a 2D array of {@link RGB} pixels by evaluating a color
- * source over a grid of pixel coordinates.
- *
- * <p>Two modes are supported:</p>
- * <ul>
- *   <li><b>Producer mode:</b> a {@link Producer} that accepts a {@link PackedCollection} of
- *       pixel coordinates and produces a flat RGB bank, which is then reshaped into a 2D array.</li>
- *   <li><b>Function mode:</b> a {@link Function} that maps each pixel coordinate pair directly
- *       to an {@link RGB} value.</li>
- * </ul>
+ * source over a grid of pixel coordinates. The source is a {@link Producer} that accepts a
+ * {@link PackedCollection} of pixel coordinates and produces a flat RGB bank, which is then
+ * reshaped into a 2D array.
  *
  * <p>The {@link #get()} method evaluates the pixel coordinates of {@link #pixelCoordinates()}
  * into a bank of {@link org.almostrealism.algebra.Pair}s, evaluates the source over them, and
@@ -51,9 +43,6 @@ import java.util.function.Function;
 public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures, ConsoleFeatures {
 	/** The producer-based color source evaluated over a grid of pixel coordinates. */
 	private Producer<PackedCollection> source;
-
-	/** The function-based color source mapping pixel coordinates to RGB values. */
-	private Function<Pair, RGB> func;
 
 	/** The width and height of the rendered region as a {@link Pair}. */
 	private Pair dim;
@@ -93,18 +82,6 @@ public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures
 	}
 
 	/**
-	 * Constructs a {@link RealizableImage} backed by a function that maps pixel coordinates
-	 * to {@link RGB} values.
-	 *
-	 * @param source     a function mapping {@link Pair} pixel coordinates to {@link RGB} colors
-	 * @param dimensions the image dimensions as a {@link Pair} (width, height)
-	 */
-	public RealizableImage(Function<Pair, RGB> source, Pair dimensions) {
-		this((Producer<PackedCollection>) null, new Pair(0, 0), dimensions, (int) dimensions.getY());
-		this.func = source;
-	}
-
-	/**
 	 * Returns the top-left pixel of the rendered region within the full image.
 	 *
 	 * @return the region offset (x, y)
@@ -119,9 +96,9 @@ public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures
 	public int getImageHeight() { return imageHeight; }
 
 	/**
-	 * Returns the producer-based color source, or {@code null} if the function-based mode is used.
+	 * Returns the producer-based color source.
 	 *
-	 * @return the color producer, or {@code null}
+	 * @return the color producer
 	 */
 	public Producer<PackedCollection> getSource() { return source; }
 
@@ -147,21 +124,17 @@ public class RealizableImage implements Producer<RGB[][]>, FieldCalculusFeatures
 			if (HardwareOperator.enableVerboseLog)
 				log("Evaluating source kernel...");
 
+			if (source == null) {
+				throw new UnsupportedOperationException("No color source to render");
+			}
+
 			int w = (int) dim.getX();
 			int h = (int) dim.getY();
 			int size = w * h;
 			PackedCollection input = Pair.bank(size);
 			Process.optimized(pixelCoordinates()).get().into(input).evaluate();
 			PackedCollection output = RGB.bank(size);
-
-			if (source != null) {
-				Process.optimized(source).get().into(output).evaluate(input);
-			} else if (func != null) {
-				RGB result[] = input.stream().map(p -> func.apply((Pair) p)).toArray(RGB[]::new);
-				for (int i = 0; i < result.length; i++) output.set(i, result[i]);
-			} else {
-				throw new UnsupportedOperationException();
-			}
+			Process.optimized(source).get().into(output).evaluate(input);
 
 			return processKernelOutput(w, h, output);
 		};
