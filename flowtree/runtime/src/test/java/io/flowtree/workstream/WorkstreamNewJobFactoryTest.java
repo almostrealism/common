@@ -105,11 +105,14 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void configureCheckoutsReplacesTheFactorysRepositories() {
 		CodingAgentJob.Factory factory = configuredWorkstream().newJobFactory("prompt");
-		configuredWorkstream().configureCheckouts(factory, "https://github.com/owner/dep.git");
+		RepositoryBinding pair = new RepositoryBinding();
+		pair.setRepoUrl("https://github.com/owner/repo.git");
+		pair.setDependentRepos(List.of("https://github.com/owner/dep.git"));
+		pair.configureCheckouts(factory, "https://github.com/owner/dep.git");
 		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
 		assertEquals(List.of("https://github.com/owner/repo.git"), factory.getDependentRepos());
 
-		Workstream single = new Workstream("ws-single", "C", "#c");
+		RepositoryBinding single = new RepositoryBinding();
 		single.setRepoUrl("https://github.com/owner/only.git");
 		single.configureCheckouts(factory, null);
 		assertEquals("https://github.com/owner/only.git", factory.getRepoUrl());

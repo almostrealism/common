@@ -106,6 +106,24 @@ public class JobCompletionEventTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The repository a job worked in reaches the controller in the status body,
+	 * and a job that worked in none reports none even when it lists a push to
+	 * another repository, whose entry has a repository URL of its own.
+	 */
+	@Test(timeout = 30000)
+	public void repoUrlSurvivesRoundTrip() {
+		String repo = "git@github.com:owner/repo.git";
+		JobCompletionEvent original = JobCompletionEvent.success("job-r", "done").withRepoUrl(repo);
+		assertEquals(repo, JobCompletionEvent.fromStatusBody("job-r", JobCompletionEvent.Status.SUCCESS,
+				"done", original.toJson()).getRepoUrl());
+
+		JobCompletionEvent none = JobCompletionEvent.success("job-n", "done");
+		assertEquals(null, JobCompletionEvent.fromStatusBody("job-n", JobCompletionEvent.Status.SUCCESS,
+				"done", none.toJson().replace("\"dependentRepoPushes\":[]",
+						"\"dependentRepoPushes\":[{\"repoUrl\":\"" + repo + "\"}]")).getRepoUrl());
+	}
+
+	/**
 	 * {@link JobCompletionEvent#shouldAutoPublishDegraded()} — the gate the
 	 * controller uses for a DEGRADED event — is true only when the grader marked
 	 * the outcome auto-publishable AND it delivered something to open a PR for.

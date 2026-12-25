@@ -129,6 +129,8 @@ public class JobCompletionEvent {
 
     /** Name of the git branch targeted by this job. */
     private String targetBranch;
+    /** The repository the job worked in, or {@code null}; see {@link #getRepoUrl()}. */
+    private String repoUrl;
     /** Hash of the commit created by this job, or {@code null} if no commit was made. */
     private String commitHash;
     /** Files staged for commit during this job. */
@@ -342,6 +344,7 @@ public class JobCompletionEvent {
                 JsonFieldExtractor.extractStringArray(body, "stagedFiles"),
                 JsonFieldExtractor.extractStringArray(body, "skippedFiles"),
                 JsonFieldExtractor.extractBoolean(body, "pushed"));
+        withRepoUrl(JsonFieldExtractor.extractString(body, "repoUrl"));
         withOnlyIgnoredChanges(JsonFieldExtractor.extractBoolean(body, "onlyIgnoredChanges"));
         String pullRequestUrl = JsonFieldExtractor.extractString(body, "pullRequestUrl");
         if (pullRequestUrl != null) withPullRequestUrl(pullRequestUrl);
@@ -549,6 +552,15 @@ public class JobCompletionEvent {
      * @return the target branch name, or {@code null} if not set
      */
     public String getTargetBranch() { return targetBranch; }
+
+    /**
+     * Returns the repository the job worked in, its primary checkout. On a
+     * branch several repositories share it says which of them the job was for.
+     *
+     * @return the repository URL, or {@code null} when the job checked none out
+     *         or the event did not come from the job itself
+     */
+    public String getRepoUrl() { return repoUrl; }
 
     /**
      * Returns the hash of the commit created by this job.
@@ -1032,6 +1044,18 @@ public class JobCompletionEvent {
     }
 
     /**
+     * Sets the repository the job worked in, the one {@link #getCommitHash()}
+     * belongs to.
+     *
+     * @param repoUrl the repository URL, or {@code null} when the job checked none out
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withRepoUrl(String repoUrl) {
+        this.repoUrl = repoUrl;
+        return this;
+    }
+
+    /**
      * Sets the pull request URL for this event.
      *
      * @param url the GitHub PR URL, or null if no PR was found
@@ -1164,6 +1188,7 @@ public class JobCompletionEvent {
         root.put("status", status.name());
         root.put("description", description);
         root.put("targetBranch", targetBranch);
+        root.put("repoUrl", repoUrl);
         root.put("commitHash", commitHash);
         root.put("pushed", pushed);
         root.put("onlyIgnoredChanges", onlyIgnoredChanges);

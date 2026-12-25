@@ -593,6 +593,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         } else {
             event.withGitInfo(targetBranch, null, new ArrayList<>(), new ArrayList<>(), false);
         }
+        event.withRepoUrl(getRepoUrl());
         workOutcome.describe(event);
         populateEventDetails(event);
         postStatusEvent(event);

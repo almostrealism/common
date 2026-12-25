@@ -19,6 +19,7 @@ package io.flowtree.api;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationStateStore;
+import io.flowtree.controller.RemediationTarget;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.workstream.Workstream;
 import org.junit.After;
@@ -30,6 +31,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.nio.file.Files;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -120,6 +122,56 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
                 1, remediationStore.get(WORKSTREAM_ID).getPassCount());
         Assert.assertEquals("the dispatched pass records its triggering commit",
                 TRIGGER_COMMIT, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+    }
+
+    /**
+     * A pass on a companion pull request runs on the workstream that owns the
+     * branch but is counted against the companion's own record: the owner's
+     * count and last-dispatched commit are untouched, and each pass is
+     * registered on the pull request it works on.
+     */
+    @Test(timeout = 15000)
+    public void aCompanionPassIsRecordedOnItsOwnPullRequest() throws IOException {
+        endpoint.setServer(new QueueCapturingServer());
+        String primary = "https://github.com/acme/widgets.git";
+        String companion = "https://github.com/acme/gadgets.git";
+        Workstream owner = new Workstream("ws-pair", "C_pair", "#pair");
+        owner.setDefaultBranch("fix/pair");
+        owner.setRepoUrl(primary);
+        owner.setDependentRepos(List.of(companion));
+        owner.setGitUserName("Test User");
+        owner.setGitUserEmail("test@example.com");
+        notifier.registerWorkstream(owner);
+
+        postPairPass(primary, "p1");
+        String companionJob = postPairPass("git@github.com:acme/gadgets.git", "d1");
+
+        assertEquals("the owner's pull request counts its own pass only",
+                1, remediationStore.get("ws-pair").getPassCount());
+        Assert.assertEquals("p1", remediationStore.get("ws-pair").getLastDispatchedCommit());
+        String key = RemediationTarget.of(owner, companion).key();
+        assertEquals(1, remediationStore.get(key).getPassCount());
+        Assert.assertEquals("d1", remediationStore.get(key).getLastDispatchedCommit());
+        Assert.assertEquals(key, remediationStore.registeredPass(companionJob).workstreamId());
+    }
+
+    /**
+     * Posts a remediation pass on the branch shared by a pair of repositories.
+     *
+     * @param repoUrl the repository whose pull request the pass is for
+     * @param commit  the triggering commit
+     * @return the dispatched job's id
+     * @throws IOException if the request fails
+     */
+    private String postPairPass(String repoUrl, String commit) throws IOException {
+        HttpURLConnection conn = openPost("/api/submit",
+                "{\"prompt\":\"Fix the failing checks.\",\"targetBranch\":\"fix/pair\",\"repoUrl\":\"" + repoUrl
+                + "\",\"remediationPass\":true,\"concurrentOnBranch\":true,\"triggerCommit\":\"" + commit + "\","
+                + "\"description\":\"Resolve quality gate failures\"}");
+        assertEquals(200, conn.getResponseCode());
+        String response = readBody(conn);
+        assertFalse(response, response.contains("\"skipped\":true"));
+        return response.replaceAll("(?s).*\"jobId\":\"([^\"]+)\".*", "$1");
     }
 
     /**

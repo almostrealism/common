@@ -279,6 +279,25 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * Shell path: a shell command commits nothing, so on a branch two live
+     * workstreams share it is dispatched where a coding-agent job would be
+     * refused as having no determinable owner.
+     *
+     * @throws IOException if the request fails
+     */
+    @Test(timeout = 15000)
+    public void shellCommandOnAnAmbiguousBranchIsDispatched() throws IOException {
+        notifier.registerWorkstream(workstream("ws-stray", COMPANION_REPO));
+
+        JsonNode response = ok(openPost("/api/submit", "{\"jobType\":\"shell\",\"command\":\"ls\","
+                + "\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO + "\"}"));
+
+        assertTrue(response.toString(), response.get("ok").asBoolean());
+        assertFalse(response.toString(), response.has("skipped"));
+        Assert.assertEquals(1, server.queued.size());
+    }
+
+    /**
      * Pinned-owner path: a submission for the companion repository that names
      * the owner by {@code workstreamId}, as the re-run of a blocked companion
      * job does, gets the same checkouts as one matched by branch.
@@ -328,10 +347,10 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         String unnamed = "{\"remediationPass\":true,\"gatesPassed\":true}";
         WorkstreamRegistrationHandler handler = handler(registry, open);
 
-        Response byBody = dispatch(registry, open).decide(named,
-                handler.resolveExisting(named, BRANCH, COMPANION_REPO, null), BRANCH, COMPANION_REPO, null);
-        Response byPath = dispatch(registry, open).decide(unnamed,
-                handler.resolveExisting(unnamed, null, COMPANION_REPO, "ws-owner"), null, COMPANION_REPO, "ws-owner");
+        Response byBody = dispatch(registry, open).decide(named, true,
+                handler.resolveExisting(named, BRANCH, COMPANION_REPO, null), BRANCH, COMPANION_REPO);
+        Response byPath = dispatch(registry, open).decide(unnamed, true,
+                handler.resolveExisting(unnamed, null, COMPANION_REPO, "ws-owner"), null, COMPANION_REPO);
 
         for (Response answer : Arrays.asList(byBody, byPath)) {
             assertNotNull("the owner's review loop covers it", answer);
@@ -391,9 +410,9 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         WorkstreamRegistrationHandler.Registration resolution =
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
-        Response unknown = dispatch(registry, null).decide(body, resolution, BRANCH, COMPANION_REPO, null);
+        Response unknown = dispatch(registry, null).decide(body, true, resolution, BRANCH, COMPANION_REPO);
         Response open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
-                .decide(body, resolution, BRANCH, COMPANION_REPO, null);
+                .decide(body, true, resolution, BRANCH, COMPANION_REPO);
 
         JsonNode unknownJson = MAPPER.readTree(unknown.getData());
         assertTrue(unknownJson.toString(), unknownJson.get("skipped").asBoolean());
@@ -435,9 +454,9 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
         Response closed = dispatch(registry, Collections.emptyList())
-                .decide(body, resolution, BRANCH, COMPANION_REPO, null);
+                .decide(body, true, resolution, BRANCH, COMPANION_REPO);
         Response unknown = dispatch(registry, null)
-                .decide(body, resolution, BRANCH, COMPANION_REPO, null);
+                .decide(body, true, resolution, BRANCH, COMPANION_REPO);
 
         assertNull("no open primary PR: the review is dispatched", closed);
         assertNotNull("a possibly-open primary PR covers the review", unknown);
@@ -449,8 +468,7 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     /** A dispatcher over {@code registry} whose pull-request lookup always answers {@code prs}. */
     private static CompanionDispatch dispatch(NotifierRegistry registry, List<PullRequest> prs) {
         return new CompanionDispatch(registry, handler(registry, prs),
-                msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg),
-                msg -> { });
+                msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg));
     }
 
     /** A registration handler over {@code registry} whose pull-request lookup always answers {@code prs}. */
@@ -458,6 +476,6 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         return new WorkstreamRegistrationHandler(registry,
                 Collections.emptyMap(), null, session -> "",
                 msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", msg),
-                msg -> { }, (ownerRepo, branch) -> prs);
+                (ownerRepo, branch) -> prs);
     }
 }

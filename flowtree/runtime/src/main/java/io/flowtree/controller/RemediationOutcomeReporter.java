@@ -171,20 +171,23 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
     }
 
     /**
-     * Marks the pull request of the pass's workstream: the failing status on its
-     * head commit, then the comment.
+     * Marks the pull request the pass worked on ({@link RemediationTarget}),
+     * which may be a companion's: the failing status on its head commit, then
+     * the comment.
      *
      * @param pass  the registered pass
      * @param event the reportable terminal event
      */
     private void publish(RemediationPass pass, JobCompletionEvent event) {
-        Workstream workstream = workstreams.apply(pass.workstreamId());
+        RemediationTarget target = RemediationTarget.parse(pass.workstreamId());
+        Workstream workstream = workstreams.apply(target.workstreamId());
         if (workstream == null) return;
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(workstream.getRepoUrl());
+        String repoUrl = target.repository(workstream);
+        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
         String branch = workstream.getDefaultBranch();
         if (ownerRepo == null || branch == null) return;
         String token = github.resolveGithubToken(
-                GitHubProxyHandler.extractOrgFromRepoUrl(workstream.getRepoUrl()));
+                GitHubProxyHandler.extractOrgFromRepoUrl(repoUrl));
         if (token == null) return;
         PullRequest pr = github.findOpenPullRequest(ownerRepo, branch);
         if (pr == null || pr.headSha() == null) return;

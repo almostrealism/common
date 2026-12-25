@@ -492,6 +492,31 @@ public class CompletionListenerFanoutTest extends TestSuiteBase {
     }
 
     /**
+     * A wake-up starts from the listener's job defaults, as every other job on
+     * that workstream does, so its tmux and wall-clock settings and its
+     * checkouts reach the job.
+     */
+    @Test(timeout = 10000)
+    public void wakeUpCarriesTheListenersJobDefaults() {
+        workstreams.put("A", ws("A", "B"));
+        Workstream listener = ws("B");
+        listener.setUseTmux(true);
+        listener.setMaxWallClockHours(3);
+        listener.setRepoUrl("https://github.com/owner/repo.git");
+        listener.setDependentRepos(Arrays.asList("https://github.com/owner/dep.git"));
+        workstreams.put("B", listener);
+        fanout.fanout("A", success("j-defaults"));
+
+        CodingAgentJob.Factory factory = (CodingAgentJob.Factory) server.added.get(0);
+        assertTrue(factory.isUseTmux());
+        assertEquals(Integer.valueOf(3), factory.getMaxWallClockHours());
+        assertEquals(50, factory.getMaxTurns());
+        assertEquals("feature/B", factory.getTargetBranch());
+        assertEquals("https://github.com/owner/repo.git", factory.getRepoUrl());
+        assertEquals(Arrays.asList("https://github.com/owner/dep.git"), factory.getDependentRepos());
+    }
+
+    /**
      * {@code fanoutSelf} fires a wake-up to the source workstream itself,
      * even when that workstream has NO registered listeners (the ordinary
      * {@link CompletionListenerFanout#fanout} would be a no-op here). This

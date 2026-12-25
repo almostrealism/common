@@ -17,15 +17,14 @@
 package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.Response;
-import io.flowtree.JsonFieldExtractor;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.Workstream;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.List;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
 /**
  * Decides how a job submission for a branch reaches the one workstream that
@@ -38,11 +37,13 @@ import java.util.function.Function;
  * <em>companion</em> branch, and its pull request a companion pull request.
  * This class decides who owns a submission for such a branch:</p>
  * <ol>
- *   <li><b>Ambiguous owner.</b> A submission that does not name its workstream
- *       (by the body's {@code workstreamId} or the submit URL's path) and whose
- *       resolved workstream shares the branch with another live workstream is
+ *   <li><b>Ambiguous owner.</b> A job that commits, whose submission does not
+ *       name its workstream ({@link
+ *       WorkstreamRegistrationHandler.Registration#isNamed()}) and whose
+ *       resolved workstream shares the branch with another live workstream, is
  *       refused with a {@code 400} naming them: nothing can say which of them
- *       owns it, so nothing is dispatched.</li>
+ *       owns it, so nothing is dispatched. A job that never commits (a shell
+ *       command) puts no second agent on the branch and is not refused.</li>
  *   <li><b>Companion covered by its owner.</b> A submission matched only as a
  *       dependent-repository branch ({@link
  *       WorkstreamRegistrationHandler.Registration#matchedAsDependentRepo()})
@@ -63,8 +64,9 @@ import java.util.function.Function;
  * itself resolves as the same match, so the replay of a queued companion
  * submission and the re-run of a blocked one, which the controller pins to the
  * owner, are decided as the original was. A job's checkouts are not decided
- * here: every submission works in the repository it names, with the
- * workstream's others beside it ({@link Workstream#configureCheckouts}).</p>
+ * here: a coding-agent job works in the repository its submission names, with
+ * the workstream's others beside it ({@link Workstream#checkouts}), and a shell
+ * command checks out only the repository it names.</p>
  *
  * <p>Whether the submission may start beside the work already in flight on the
  * branch is not decided here: {@link BranchQueue#admit} — the one place a
@@ -75,7 +77,7 @@ import java.util.function.Function;
  *
  * <p>Ordinary submissions for a branch nothing else commits to are unaffected.</p>
  */
-final class CompanionDispatch {
+final class CompanionDispatch implements ConsoleFeatures {
 
     /**
      * The skip member set when the owner's pull request could not be looked up.
@@ -89,54 +91,49 @@ final class CompanionDispatch {
     /** The registration handler, which answers whether an owner has an open pull request. */
     private final WorkstreamRegistrationHandler registrations;
     /** Builds the {@code 400} response for a refused submission. */
-    private final Function<String, Response> errorResponse;
-    /** Emits a log line via the parent endpoint's logger. */
-    private final Consumer<String> log;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Creates the dispatcher.
      *
      * @param notifiers     the workspace notifier registry
      * @param registrations the registration handler
-     * @param errorResponse builds the {@code 400} response for a refusal
-     * @param log           log line consumer
+     * @param badRequest    builds the {@code 400} response for a refusal
      */
     CompanionDispatch(NotifierRegistry notifiers, WorkstreamRegistrationHandler registrations,
-                      Function<String, Response> errorResponse, Consumer<String> log) {
+                      GitHubProxyHandler.ErrorResponder badRequest) {
         this.notifiers = notifiers;
         this.registrations = registrations;
-        this.errorResponse = errorResponse;
-        this.log = log;
+        this.badRequest = badRequest;
     }
 
     /**
      * Decides a submission that resolved to {@code resolution}.
      *
-     * @param body             the raw submission body JSON
-     * @param resolution       the successful resolution of the submission's workstream
-     * @param targetBranch     the branch the submission names, or {@code null} for the
-     *                         workstream's default branch
-     * @param repoUrl          the repository the submission names, or {@code null}
-     * @param pathWorkstreamId the workstream the submit URL's path names, or {@code null}
+     * @param body         the raw submission body JSON
+     * @param commits      whether the job commits to its branch
+     * @param resolution   the successful resolution of the submission's workstream
+     * @param targetBranch the branch the submission names, or {@code null} for the
+     *                     workstream's default branch
+     * @param repoUrl      the repository the submission names, or {@code null}
      * @return the response ending the submission, or {@code null} to dispatch it on
      *         the resolved workstream
      */
-    Response decide(String body, WorkstreamRegistrationHandler.Registration resolution,
-                    String targetBranch, String repoUrl, String pathWorkstreamId) {
+    Response decide(String body, boolean commits, WorkstreamRegistrationHandler.Registration resolution,
+                    String targetBranch, String repoUrl) {
         Workstream workstream = resolution.workstream();
         String branch = targetBranch != null && !targetBranch.isEmpty()
                 ? targetBranch : workstream.getDefaultBranch();
-        List<String> peers = notifiers.findPeersOnBranch(workstream, branch, repoUrl).stream()
-                .map(Workstream::getWorkstreamId).toList();
-
         String id = workstream.getWorkstreamId();
-        boolean named = id.equals(JsonFieldExtractor.extractString(body, "workstreamId")) || id.equals(pathWorkstreamId);
-        if (!peers.isEmpty() && !named) {
+        List<String> peers = !commits || resolution.isNamed() ? List.of()
+                : notifiers.findPeersOnBranch(workstream, branch, repoUrl).stream()
+                        .map(Workstream::getWorkstreamId).toList();
+        if (!peers.isEmpty()) {
             String message = "Branch " + branch + " is committed to by workstream " + id + " and by "
                     + String.join(", ", peers) + ", so its owner cannot be determined. No job was dispatched;"
                     + " archive the duplicate workstream(s) so that one owner remains.";
-            log.accept("Refusing submission: " + message);
-            return errorResponse.apply(message);
+            log("Refusing submission: " + message);
+            return badRequest.respond(message);
         }
         if (!resolution.matchedAsDependentRepo()) return null;
 
@@ -153,7 +150,7 @@ final class CompanionDispatch {
                     .with(PRIMARY_UNKNOWN, true));
         }
 
-        log.accept("Dispatching the companion submission for branch " + branch + " of " + repoUrl
+        log("Dispatching the companion submission for branch " + branch + " of " + repoUrl
                 + " on its owning workstream " + id);
         return null;
     }
@@ -165,7 +162,7 @@ final class CompanionDispatch {
      * @return the response
      */
     private Response skip(SkippedSubmission skipped) {
-        log.accept("Skipping job submission — " + skipped.reason());
+        log("Skipping job submission — " + skipped.reason());
         return skipped.toResponse();
     }
 }

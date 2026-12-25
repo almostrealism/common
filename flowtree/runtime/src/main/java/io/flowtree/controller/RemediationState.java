@@ -19,8 +19,10 @@ package io.flowtree.controller;
 import io.flowtree.github.ReviewActivity;
 
 /**
- * The controller's one per-PR remediation record, keyed by workstream (one
- * workstream is one branch is one pull request). It is the single piece of
+ * The controller's one per-PR remediation record, keyed by
+ * {@link RemediationTarget#key()}: the workstream's id for the workstream's own
+ * pull request, and the id with the repository for a companion pull request
+ * whose passes run on the workstream. It is the single piece of
  * state the remediation loop reads: the number of auto-review/auto-resolve
  * passes dispatched for the PR since the count last reset, which caps how many
  * times a PR may be auto-remediated before a person is pinged, and the last
@@ -55,7 +57,7 @@ import io.flowtree.github.ReviewActivity;
  */
 public final class RemediationState {
 
-    /** The workstream (branch / PR) this record belongs to. */
+    /** The key of the pull request this record belongs to; see {@link RemediationTarget#key()}. */
     private final String workstreamId;
 
     /** Dispatched remediation passes since the count last reset. */

@@ -709,9 +709,6 @@ public class Workstream {
     /** The repositories a job checks out, {@code primaryRepo} ({@code null}: this workstream's own) first; see {@link RepositoryBinding#checkouts}. */
     public List<String> checkouts(String primaryRepo) { return repositories.checkouts(primaryRepo); }
 
-    /** Sets {@code factory}'s checkouts to {@link #checkouts(String)}, the first as primary; see {@link RepositoryBinding#configureCheckouts}. */
-    public void configureCheckouts(CodingAgentJob.Factory factory, String primaryRepo) { repositories.configureCheckouts(factory, primaryRepo); }
-
     /**
      * Returns the workstream IDs of completion listeners that should be
      * woken up automatically when a job on this workstream reaches a
@@ -906,7 +903,7 @@ public class Workstream {
      * @param targetBranch the branch the job targets, or {@code null} for this
      *                     workstream's default branch
      * @param primaryRepo  the repository the job works in, or {@code null} for this
-     *                     workstream's own; see {@link #configureCheckouts}
+     *                     workstream's own; see {@link #checkouts}
      * @return a factory configured from this workstream
      */
     public CodingAgentJob.Factory newJobFactory(String prompt, String targetBranch, String primaryRepo) {

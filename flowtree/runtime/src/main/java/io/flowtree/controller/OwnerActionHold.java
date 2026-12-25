@@ -35,7 +35,8 @@ import java.util.Locale;
  * ({@link #passKind()}) and to its {@link #gate()}, so remediation of other,
  * unrelated failures on the same pull request is still dispatched.</p>
  *
- * @param workstreamId  the workstream (branch / pull request) the hold is on
+ * @param workstreamId  the key of the pull request the hold is on
+ *                      ({@link RemediationTarget#key()})
  * @param passKind      the kind of pass that reported the verdict: its
  *                      description, which the constructor normalises to a kind
  *                      (see {@link #isFor})

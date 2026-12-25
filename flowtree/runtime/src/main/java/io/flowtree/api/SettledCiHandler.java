@@ -127,7 +127,9 @@ final class SettledCiHandler implements ConsoleFeatures {
     /**
      * Starts the settled CI of the event's target branch when the job ended
      * without a reviewable change — nothing committed, or only
-     * {@code .ftignore}-marked paths — which ends the review loop.
+     * {@code .ftignore}-marked paths — which ends the review loop. What settled
+     * is the repository the job worked in ({@link JobCompletionEvent#getRepoUrl()}):
+     * a job on a dependent repository starts that repository's run alone.
      *
      * @param workstreamId the workstream the status event was posted to
      * @param event        the job's status event
@@ -137,7 +139,8 @@ final class SettledCiHandler implements ConsoleFeatures {
     CiTrigger.Outcome onJobCompleted(String workstreamId, JobCompletionEvent event) {
         if (!event.isSettledWithoutReview()) return null;
         Workstream settled = workstreams.apply(workstreamId);
-        return settled == null ? null : settled.startSettledCi(github, event.getTargetBranch(), null, null);
+        return settled == null ? null
+                : settled.startSettledCi(github, event.getTargetBranch(), event.getRepoUrl(), null);
     }
 
     /**

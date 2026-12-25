@@ -87,6 +87,13 @@ import java.util.function.Function;
  * comparison GitHub cannot answer — dispatches. Nothing a job reports can lift
  * a gate; a hold only stops agents from being sent to it.</p>
  *
+ * <p>Each pull request has its own record. The {@code workstreamId} every method
+ * takes is the key of one ({@link RemediationTarget#key()}): the workstream's id
+ * for its own pull request, and a key that also names the repository for a
+ * companion pull request whose passes run on the workstream. Their commits are
+ * of different repositories, so neither one's passes count toward the other's
+ * cap, repeat it, or release its holds.</p>
+ *
  * @author Michael Murray
  * @see RemediationState
  * @see RemediationStateStore
@@ -222,25 +229,29 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
                                                     ChangedFiles comparison) {
         int budget = budgetFromEnv();
         BiPredicate<String, String> notifier = (workstreamId, message) -> {
-            Workstream ws = notifiers.workstreamFor(workstreamId);
-            SlackNotifier slack = notifiers.notifierFor(workstreamId);
+            String id = RemediationTarget.parse(workstreamId).workstreamId();
+            Workstream ws = notifiers.workstreamFor(id);
+            SlackNotifier slack = notifiers.notifierFor(id);
             return ws != null && ws.getChannelId() != null && slack != null
                     && slack.postMessage(ws.getChannelId(), message) != null;
         };
         Function<String, String> message = workstreamId -> {
-            Workstream ws = notifiers.workstreamFor(workstreamId);
-            return escalation.compose(ws == null ? null : ws.getRepoUrl(),
+            RemediationTarget target = RemediationTarget.parse(workstreamId);
+            Workstream ws = notifiers.workstreamFor(target.workstreamId());
+            return escalation.compose(ws == null ? null : target.repository(ws),
                     ws == null ? null : ws.getDefaultBranch(),
-                    ws == null ? null : ws.getDependentRepos(), budget);
+                    ws == null ? null : target.companions(ws), budget);
         };
         Function<String, PullRequestEscalation> pullRequest = workstreamId -> {
-            Workstream ws = notifiers.workstreamFor(workstreamId);
+            RemediationTarget target = RemediationTarget.parse(workstreamId);
+            Workstream ws = notifiers.workstreamFor(target.workstreamId());
             return ws == null ? PullRequestEscalation.NONE
-                    : escalation.pullRequest(ws.getRepoUrl(), ws.getDefaultBranch(), ws.getDependentRepos());
+                    : escalation.pullRequest(target.repository(ws), ws.getDefaultBranch(), target.companions(ws));
         };
         ChangedFiles changedFiles = (workstreamId, from, to) -> {
-            Workstream ws = notifiers.workstreamFor(workstreamId);
-            return ws == null ? null : comparison.between(ws.getRepoUrl(), from, to);
+            RemediationTarget target = RemediationTarget.parse(workstreamId);
+            Workstream ws = notifiers.workstreamFor(target.workstreamId());
+            return ws == null ? null : comparison.between(target.repository(ws), from, to);
         };
         return new RemediationBudgetGuard(store, budget, notifier, message, pullRequest, changedFiles);
     }

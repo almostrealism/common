@@ -173,6 +173,21 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
         Assert.assertTrue(comments.get(0), comments.get(0).contains("ci: needs attention"));
     }
 
+    /** A stopped pass on a companion pull request marks that one, not the workstream's own. */
+    @Test(timeout = 30000)
+    public void aCompanionPassIsReportedOnTheCompanionPullRequest() {
+        String key = new RemediationTarget("ws-1", "https://github.com/acme/gadgets.git").key();
+        reporter.report(new RemediationPass("job-1", key, HEAD), blocked("nothing to do"));
+
+        Assert.assertTrue("the workstream's own pull request is untouched", writesTo("").isEmpty());
+        synchronized (writes) {
+            Assert.assertEquals("a status and a comment", 2, writes.size());
+            for (String write : writes) {
+                Assert.assertTrue(write, write.startsWith("/repos/acme/gadgets/"));
+            }
+        }
+    }
+
     /**
      * An owner-action verdict comments with the gate, the paths and what the
      * owner has to do, and ends the comment with the marker the labeller reads.

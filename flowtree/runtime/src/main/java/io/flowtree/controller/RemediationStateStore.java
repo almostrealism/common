@@ -33,8 +33,10 @@ import java.util.List;
  * beside the other controller databases in the data directory so it survives
  * container rebuilds.
  *
- * <p>It keeps a single row per workstream (branch / PR) in the
- * {@code pr_remediation} table. The submit path reads the row with
+ * <p>It keeps a single row per pull request in the {@code pr_remediation} table.
+ * The {@code workstreamId} its methods take is that pull request's
+ * {@link RemediationTarget#key()}, which is the workstream's id unless the pull
+ * request is a companion's. The submit path reads the row with
  * {@link #evaluateSubmission} to decide whether a remediation pass should be
  * dispatched: it counts every dispatched pass, resets the count when the
  * triggering commit is one no remediation pass produced, and stops dispatching

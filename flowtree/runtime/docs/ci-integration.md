@@ -271,18 +271,25 @@ only resolved, never registered, and a branch that resolves as a dependent
 repository is answered `matchedAsDependentRepo` instead while its owner's pull
 request is open, since that pull request's submission starts the runs of both.
 A companion's own settled pass, which happens only when the owner has no open
-pull request, starts the companion's run alone, and its `triggerCommit` is
-compared with the companion's head. With automated jobs on, a submission for
+pull request, starts the companion's run alone, whether its review was withheld or
+its job ended without a change (`JobCompletionEvent.getRepoUrl()` says which
+repository the job worked in), and its `triggerCommit` is compared with the
+companion's head. With automated jobs on, a submission for
 such a companion branch, whether it was matched by the branch or names its owner,
 is decided by `CompanionDispatch`: a review whose gates passed
 (`SettledCiHandler.declaresGatesPassed`: a remediation pass that sets
 `settleWithoutReview`, or `gatesPassed` while a further job must succeed first)
 is skipped as covered while the owner's primary pull request may be
-open (a queued one whose lookup fails when its turn comes is held, not closed); a submission resolved, without naming it, to a workstream that shares the
-branch with another live workstream is refused as an ambiguous owner; and
-everything else is dispatched on the owning workstream. Every job's primary
-checkout is the repository its submission names, with the workstream's others
-beside it (`Workstream.configureCheckouts`). `BranchQueue` then holds the shared
+open (a queued one whose lookup fails when its turn comes is held, not closed); a
+job that commits and was resolved, without naming it, to a workstream that shares
+the branch with another live workstream is refused as an ambiguous owner; and
+everything else is dispatched on the owning workstream. A coding-agent job's
+primary checkout is the repository its submission names, with the workstream's
+others beside it (`Workstream.checkouts`); a shell command checks out only the
+repository it names. The companion pull request has its own remediation record
+(`RemediationTarget`), so its passes neither count toward nor reset the cap of
+the owner's pull request, and a stopped pass is reported on the pull request it
+worked on. `BranchQueue` then holds the shared
 branch to one job at a time: work in flight on the owner, or on any other live
 workstream committing to the branch, skips the submission (`inFlight`) unless it
 asked to queue (`queueOnBranch`) or to run beside that work

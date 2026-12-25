@@ -861,8 +861,8 @@ public class CompletionListenerFanout implements ConsoleFeatures {
      * Builds the {@link CodingAgentJob.Factory} for a single wake-up.
      * All configuration is read from the <em>listener</em> workstream's
      * own config (not the source's): the orchestrator wakes up as
-     * itself, with its own tools, budget, planning document, and
-     * phase config.
+     * itself, with the {@link Workstream#newJobFactory(String) job
+     * defaults} every job on it starts from, and its own phase config.
      */
     private CodingAgentJob.Factory buildWakeUpFactory(String sourceWorkstreamId,
                                                        Workstream listener,
@@ -871,34 +871,11 @@ public class CompletionListenerFanout implements ConsoleFeatures {
                                                        int chainDepth) {
         String prompt = buildWakeUpPrompt(sourceWorkstreamId, listener, event,
                 chainId, chainDepth);
-        CodingAgentJob.Factory factory = new CodingAgentJob.Factory(prompt);
+        CodingAgentJob.Factory factory = listener.newJobFactory(prompt);
         factory.setDescription("wake-up: " + listener.getChannelName()
                 + " <- " + sourceWorkstreamId);
-        factory.setAllowedTools(listener.getAllowedTools());
-        factory.setMaxTurns(listener.getMaxTurns());
-        factory.setMaxBudgetUsd(listener.getMaxBudgetUsd());
-        factory.setPushToOrigin(listener.isPushToOrigin());
-        if (listener.getDefaultBranch() != null) {
-            factory.setTargetBranch(listener.getDefaultBranch());
-        }
-        if (listener.getBaseBranch() != null) {
-            factory.setBaseBranch(listener.getBaseBranch());
-        }
-        if (listener.getWorkingDirectory() != null) {
-            factory.setWorkingDirectory(listener.getWorkingDirectory());
-        }
-        listener.configureCheckouts(factory, null);
         if (defaultWorkspacePath != null && !defaultWorkspacePath.isEmpty()) {
             factory.setDefaultWorkspacePath(defaultWorkspacePath);
-        }
-        if (listener.getGitUserName() != null) {
-            factory.setGitUserName(listener.getGitUserName());
-        }
-        if (listener.getGitUserEmail() != null) {
-            factory.setGitUserEmail(listener.getGitUserEmail());
-        }
-        if (listener.getPlanningDocument() != null) {
-            factory.setPlanningDocument(listener.getPlanningDocument());
         }
         if (listener.getRequiredLabels() != null
                 && !listener.getRequiredLabels().isEmpty()) {
@@ -912,9 +889,6 @@ public class CompletionListenerFanout implements ConsoleFeatures {
         PhaseConfigBundle bundle = listener.getPhaseConfigBundle();
         if (bundle != null && !bundle.isEmpty()) {
             factory.setPhaseConfigBundle(bundle);
-        }
-        if (listener.getAgentEnv() != null && !listener.getAgentEnv().isEmpty()) {
-            factory.setAgentEnv(listener.getAgentEnv());
         }
 
         // Per-job workstream URL so the agent can report status back.

@@ -302,6 +302,25 @@ public class SettledCiHandlerTest extends TestSuiteBase {
     }
 
     /**
+     * A job that worked in a dependent repository and ends without a change
+     * starts that repository's settled CI alone: the review of the workstream's
+     * own pull request has not settled.
+     */
+    @Test(timeout = 10000)
+    public void jobCompletionInADependentRepositoryStartsItsOwnRunAlone() {
+        String dependent = "https://github.com/almostrealism/dependent.git";
+        Workstream ws = workstream("deployment:test");
+        ws.setDependentRepos(List.of(dependent));
+        RecordingGitHub github = new RecordingGitHub();
+
+        CiTrigger.Outcome outcome = handler(ws, github, null)
+                .onJobCompleted(WORKSTREAM_ID, settledEvent().withRepoUrl(dependent));
+
+        assertEquals(CiTrigger.Outcome.STARTED, outcome);
+        assertEquals(List.of("almostrealism/dependent@" + BRANCH), github.deployed);
+    }
+
+    /**
      * A job whose completion does not settle the review loop (here a FAILED
      * status) starts no settled CI and reports nothing attempted.
      */
@@ -394,7 +413,7 @@ public class SettledCiHandlerTest extends TestSuiteBase {
                 Collections.emptyMap(), null, session -> "",
                 msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{}"),
-                msg -> { }, (ownerRepo, branch) -> prs);
+                (ownerRepo, branch) -> prs);
     }
 
     /** A downstream workstream on {@link #BRANCH} that lists Common as its dependent repository. */

@@ -21,11 +21,13 @@ import io.flowtree.jobs.JobCompletionEvent;
 /**
  * A dispatched automated remediation job (an auto-review, auto-resolve or
  * conflict-resolution pass) as {@link RemediationStateStore} registered it at
- * submission: which job, which workstream (branch / pull request) it remediates,
- * the commit it was sent for, and the dispatch the submit gate admitted it as.
+ * submission: which job, which pull request it remediates, the commit it was
+ * sent for, and the dispatch the submit gate admitted it as.
  *
  * @param jobId         the dispatched job's id
- * @param workstreamId  the workstream the job remediates
+ * @param workstreamId  the key of the pull request the job remediates
+ *                      ({@link RemediationTarget#key()}): the workstream's id,
+ *                      with the repository when it is a companion's
  * @param triggerCommit the pull request head the pass was dispatched for, or
  *                      {@code null} when the submitter named none
  * @param dispatchId    the identity {@link RemediationStateStore#evaluateSubmission}
