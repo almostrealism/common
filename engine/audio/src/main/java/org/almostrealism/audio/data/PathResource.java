@@ -33,4 +33,16 @@ public interface PathResource {
 	 * @return the absolute or relative path to the resource file
 	 */
 	String getResourcePath();
+
+	/**
+	 * Returns the name of this resource: the last segment of its
+	 * {@link #getResourcePath() path}, which is the whole path when it has
+	 * no separator.
+	 *
+	 * @return the resource's name, or {@code null} if it has no path
+	 */
+	default String getResourceName() {
+		String path = getResourcePath();
+		return path == null ? null : path.substring(path.lastIndexOf('/') + 1);
+	}
 }

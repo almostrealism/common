@@ -133,6 +133,11 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	@Override
 	public String getKey() { return getResourcePath(); }
 
+	/**
+	 * Returns the path of the audio file: this provider supplies the whole of it.
+	 *
+	 * @return the path of the audio file
+	 */
 	@Override
 	public String getResourcePath() {
 		return resourcePath;

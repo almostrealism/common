@@ -63,6 +63,7 @@ public class DelegateWaveDataProvider extends WaveDataProviderAdapter {
 	 *
 	 * @return the delegate provider
 	 */
+	@Override
 	public WaveDataProvider getDelegate() {
 		return delegate;
 	}
@@ -72,6 +73,7 @@ public class DelegateWaveDataProvider extends WaveDataProviderAdapter {
 	 *
 	 * @return frame offset within the delegate
 	 */
+	@Override
 	public int getDelegateOffset() {
 		return delegateOffset;
 	}

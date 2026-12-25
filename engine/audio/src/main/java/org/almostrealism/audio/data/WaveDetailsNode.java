@@ -75,7 +75,7 @@ import java.util.stream.Collectors;
  * @see WaveDetails
  * @see Tree
  */
-public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
+public class WaveDetailsNode implements Tree<WaveDetailsNode>, PathResource, ConsoleFeatures {
 	/**
 	 * Comparator for sorting similarity scores in descending order.
 	 * Higher similarity values appear first.
@@ -245,6 +245,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 *
 	 * @return the absolute or relative path to the audio file
 	 */
+	@Override
 	public String getResourcePath() { return resourcePath; }
 
 	/**
