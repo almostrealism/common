@@ -26,7 +26,7 @@ Colima daemon, and neither depends on a GUI login session:
    worker image on `<agent-user>`'s own Colima daemon.
 
 There are no `flowtree-agent-N` containers and no Server inside any
-container. The agent worker image's entrypoint runs one `CodingAgentJobWorker`
+container. The agent worker image's entrypoint runs one `JobWorker`
 per container and exits.
 
 ### The agent host Server's node list

@@ -18,23 +18,31 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
+import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.profile.OperationSource;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Signature;
+import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.IndexOfMaxComputation;
+import org.almostrealism.collect.computations.IndexOfMinComputation;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.File;
+import java.io.IOException;
 import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Tests {@code CollectionFeatures.indicesOfMax}: the positions of the largest values of a
@@ -166,6 +174,201 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 				shaped instanceof IndexOfMaxComputation);
 		Assert.assertEquals(indexOfMax(cp(grid.reshape(shape(6)))).evaluate().toDouble(0),
 				shaped.evaluate().toDouble(0), 0.0);
+
+		assertSameProgram(max, top);
+	}
+
+	/**
+	 * Every {@code k} is the same computation, parameterised by {@code k}: an
+	 * {@link IndexOfMaxComputation} searching for {@code k} positions, never a second program
+	 * family for {@code k > 1}.
+	 */
+	@Test(timeout = 60000)
+	public void everyCountIsTheIndexOfMaxComputation() {
+		PackedCollection values = new PackedCollection(shape(32)).randnFill();
+		for (int k : new int[] { 1, 2, 8, 32 }) {
+			CollectionProducer chosen = indicesOfMax(cp(values), k);
+			Assert.assertTrue("indicesOfMax(x, " + k + ") is " + chosen.getClass().getSimpleName(),
+					chosen instanceof IndexOfMaxComputation);
+			Assert.assertEquals(k, ((IndexOfMaxComputation) chosen).getPositionCount());
+			Assert.assertEquals(shape(k).getTotalSize(), shape(chosen).getTotalSize());
+		}
+	}
+
+	/**
+	 * The search chooses exactly the positions the rank grid it replaced chose, in the same
+	 * order, including the order among equal values, on a 200-element vector of rounded random
+	 * values (so that many of them tie) for several {@code k}.
+	 */
+	@Test(timeout = 120000)
+	public void choosesWhatTheRankGridChose() {
+		PackedCollection values = new PackedCollection(shape(200)).randnFill();
+		PackedCollection rounded = floor(cp(values).multiply(2.0)).evaluate();
+		for (int k : new int[] { 2, 7, 31 }) {
+			PackedCollection expected = rankGrid(cp(rounded), k).evaluate();
+			PackedCollection actual = indicesOfMax(cp(rounded), k).evaluate();
+			assertPositions(actual, Arrays.stream(expected.toArray()).mapToInt(p -> (int) p).toArray());
+		}
+	}
+
+	/**
+	 * The selection does not depend on what its destination held before, and it can be evaluated
+	 * into a destination of its own shape: every slot is set before the search, so a destination
+	 * filled with the position of the smallest value still receives the three largest positions.
+	 */
+	@Test(timeout = 60000)
+	public void ignoresThePriorContentOfTheDestination() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		PackedCollection destination = new PackedCollection(shape(3)).fill(2.0);
+		indicesOfMax(cp(values), 3).get().into(destination).evaluate();
+		assertPositions(destination, 4, 1, 3);
+	}
+
+	/**
+	 * {@code assertSameProgram} distinguishes programs, not values: the rank grid that
+	 * {@code indicesOfMax(x, 1)} built before it dispatched to {@code indexOfMax} selects the same
+	 * position as {@code indexOfMax(x)}, yet it is a different program and the assertion rejects it.
+	 */
+	@Test(timeout = 60000)
+	public void sameProgramRejectsTheRankGrid() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		CollectionProducer grid = rankGrid(cp(values), 1);
+		Assert.assertEquals(indexOfMax(cp(values)).evaluate().toDouble(0), grid.evaluate().toDouble(0), 0.0);
+
+		log("rank grid rejected: " + assertDifferentProgram(indexOfMax(cp(values)), grid));
+	}
+
+	/**
+	 * The search for several positions is made per group: for each row of a {@code [4, 40]}
+	 * collection traversed at its rows, with values drawn from few levels so that most of them tie,
+	 * the five largest positions of the row match a host selection of that row, and the five
+	 * smallest positions match a host selection of the negated row.
+	 */
+	@Test(timeout = 60000)
+	public void searchesEachGroup() {
+		int groups = 4;
+		int size = 40;
+		int k = 5;
+		PackedCollection values = integers(0, groups * size).multiply(13.0).mod(c(7.0))
+				.reshape(shape(groups, size)).evaluate();
+		PackedCollection largest = new IndexOfMaxComputation(cp(values).traverse(1), k).evaluate();
+		PackedCollection smallest = new IndexOfMinComputation(cp(values).traverse(1), k).evaluate();
+		PackedCollection negated = cp(values).minus().evaluate();
+
+		Assert.assertEquals(groups * k, largest.getShape().getTotalSize());
+		for (int g = 0; g < groups; g++) {
+			assertPositions(largest.range(shape(k), g * k),
+					hostSelection(values.range(shape(size), g * size), k));
+			assertPositions(smallest.range(shape(k), g * k),
+					hostSelection(negated.range(shape(size), g * size), k));
+		}
+	}
+
+	/**
+	 * A search for several positions read by a consumer gives the same positions whether it is
+	 * embedded in the consumer's kernel or isolated in its own. Without optimization, each output
+	 * element is computed by the search's per-element expression, which repeats the insertion for
+	 * its group and selects its own slot. With optimization, the search compiles to its own kernel.
+	 * The check covers both the maximum and the minimum over several groups with ties. The
+	 * groups are small because the embedded expression is the search unrolled per element, and
+	 * its size grows exponentially with the group size: that is why the optimizer isolates it.
+	 */
+	@Test(timeout = 120000)
+	public void embeddedSearchMatchesIsolatedSearch() {
+		int groups = 3;
+		int size = 6;
+		int k = 3;
+		PackedCollection values = integers(0, groups * size).multiply(5.0).mod(c(3.0))
+				.reshape(shape(groups, size)).evaluate();
+		PackedCollection negated = cp(values).minus().evaluate();
+
+		CollectionProducer largest = new IndexOfMaxComputation(cp(values).traverse(1), k);
+		CollectionProducer smallest = new IndexOfMinComputation(cp(values).traverse(1), k);
+		PackedCollection embeddedLargest = largest.add(c(100.0)).get().evaluate();
+		PackedCollection embeddedSmallest = smallest.add(c(100.0)).get().evaluate();
+		PackedCollection isolatedLargest = largest.add(c(100.0)).evaluate();
+		PackedCollection isolatedSmallest = smallest.add(c(100.0)).evaluate();
+
+		Assert.assertEquals(groups * k, embeddedLargest.getShape().getTotalSize());
+		for (int g = 0; g < groups; g++) {
+			int[] expectedLargest = hostSelection(values.range(shape(size), g * size), k);
+			int[] expectedSmallest = hostSelection(negated.range(shape(size), g * size), k);
+			for (int s = 0; s < k; s++) {
+				int i = g * k + s;
+				Assert.assertEquals(expectedLargest[s] + 100.0, embeddedLargest.toDouble(i), 0.0);
+				Assert.assertEquals(expectedLargest[s] + 100.0, isolatedLargest.toDouble(i), 0.0);
+				Assert.assertEquals(expectedSmallest[s] + 100.0, embeddedSmallest.toDouble(i), 0.0);
+				Assert.assertEquals(expectedSmallest[s] + 100.0, isolatedSmallest.toDouble(i), 0.0);
+			}
+		}
+	}
+
+	/**
+	 * Regenerating a search for several positions over a new input, as the optimizer does when it
+	 * replaces a child, keeps the number of positions: the regenerated maximum and minimum report
+	 * the same count and output size, keep the signature of the original, and choose the positions
+	 * of the new input rather than the single index of its extremum.
+	 */
+	@Test(timeout = 60000)
+	public void regeneratedSearchKeepsTheCount() {
+		int groups = 2;
+		int size = 5;
+		int k = 3;
+		PackedCollection original = new PackedCollection(shape(groups, size)).randnFill();
+		PackedCollection values = pack(0.2, 0.9, -1.0, 0.9, 0.4, 3.0, -2.0, 1.0, 0.5, 2.0)
+				.reshape(shape(groups, size));
+		PackedCollection negated = cp(values).minus().evaluate();
+
+		IndexOfMaxComputation largest = new IndexOfMaxComputation(cp(original).traverse(1), k);
+		List<Process<?, ?>> children = new ArrayList<>(largest.getChildren());
+		children.set(1, (Process<?, ?>) cp(values).traverse(1));
+		IndexOfMaxComputation regeneratedLargest = largest.generate(children);
+
+		IndexOfMinComputation smallest = new IndexOfMinComputation(cp(original).traverse(1), k);
+		children = new ArrayList<>(smallest.getChildren());
+		children.set(1, (Process<?, ?>) cp(values).traverse(1));
+		IndexOfMinComputation regeneratedSmallest = smallest.generate(children);
+
+		Assert.assertEquals(k, regeneratedLargest.getPositionCount());
+		Assert.assertEquals(k, regeneratedSmallest.getPositionCount());
+		Assert.assertEquals(largest.signature(), regeneratedLargest.signature());
+		Assert.assertEquals(smallest.signature(), regeneratedSmallest.signature());
+
+		PackedCollection chosenLargest = regeneratedLargest.evaluate();
+		PackedCollection chosenSmallest = regeneratedSmallest.evaluate();
+		Assert.assertEquals(groups * k, chosenLargest.getShape().getTotalSize());
+		Assert.assertEquals(groups * k, chosenSmallest.getShape().getTotalSize());
+		assertPositions(chosenLargest.range(shape(k), 0), 1, 3, 4);
+		assertPositions(chosenLargest.range(shape(k), k), 0, 4, 2);
+		assertPositions(chosenSmallest.range(shape(k), 0),
+				hostSelection(negated.range(shape(size), 0), k));
+		assertPositions(chosenSmallest.range(shape(k), k), 1, 3, 2);
+	}
+
+	/**
+	 * Builds the rank grid that {@code indicesOfMax} used before it became one computation for
+	 * every {@code k}: the rank of each position is the number of positions holding a larger value
+	 * or an equal value at an earlier position, and slot {@code s} holds the position of rank
+	 * {@code s}. It is kept here only as the example of a different program for the same request.
+	 *
+	 * @param input the vector to choose from
+	 * @param k     how many positions to choose
+	 * @return the producer of the chosen positions
+	 */
+	private CollectionProducer rankGrid(CollectionProducer input, int k) {
+		int size = shape(input).getTotalSize();
+		CollectionProducer positions = integers(0, size).traverse(0);
+		CollectionProducer other = repeat(size, reshape(shape(size), input)).traverse(0);
+		CollectionProducer own = other.transpose();
+		CollectionProducer otherPosition = repeat(size, positions).traverse(0);
+		CollectionProducer earlier = greaterThan(otherPosition.transpose(), otherPosition, c(1.0), c(0.0));
+		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
+				.add(equals(other, own, earlier, c(0.0)));
+		CollectionProducer rank = beats.traverse(1).sum().reshape(shape(size));
+
+		CollectionProducer slot = repeat(size, integers(0, k).traverse(0)).traverse(0).transpose();
+		CollectionProducer chosen = equals(repeat(k, rank), slot, repeat(k, positions), c(0.0));
+		return chosen.traverse(1).sum().reshape(shape(k));
 	}
 
 	/** The eight largest positions of a random 128-element vector agree with a selection made on the host. */
@@ -175,19 +378,123 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 		int k = 8;
 		PackedCollection values = new PackedCollection(shape(size)).randnFill();
 		PackedCollection chosen = indicesOfMax(cp(values), k).evaluate();
+		assertPositions(chosen, hostSelection(values, k));
+	}
 
+	/**
+	 * Among many equal values the order is fixed by the tie rule: a value ranks above every
+	 * smaller value and above every equal value at a later position. A vector of 64 values drawn
+	 * from only three distinct levels is ordered exactly as a host selection that scans positions in
+	 * order and replaces its best only on a strictly larger value, for several {@code k}.
+	 */
+	@Test(timeout = 60000)
+	public void tieRuleHoldsAcrossManyEqualValues() {
+		int size = 64;
+		PackedCollection values = integers(0, size).multiply(7.0).mod(c(3.0)).evaluate();
+		for (int k : new int[] { 2, 5, 23, 64 }) {
+			assertPositions(indicesOfMax(cp(values), k).evaluate(), hostSelection(values, k));
+		}
+	}
+
+	/**
+	 * The positions of the {@code k} largest values on the host, largest first, with ties going
+	 * to the earlier position: each slot takes the first position, in position order, holding the
+	 * largest value not yet taken.
+	 *
+	 * @param values the vector to choose from
+	 * @param k      how many positions to choose
+	 * @return the chosen positions in slot order
+	 */
+	private int[] hostSelection(PackedCollection values, int k) {
 		double[] host = values.toArray();
-		boolean[] taken = new boolean[size];
+		boolean[] taken = new boolean[host.length];
 		int[] expected = new int[k];
 		for (int s = 0; s < k; s++) {
 			int best = -1;
-			for (int i = 0; i < size; i++) {
+			for (int i = 0; i < host.length; i++) {
 				if (!taken[i] && (best < 0 || host[i] > host[best])) best = i;
 			}
 			taken[best] = true;
 			expected[s] = best;
 		}
-		assertPositions(chosen, expected);
+		return expected;
+	}
+
+	/**
+	 * Values gathered at the chosen positions differentiate for every {@code k}, although the
+	 * positions depend on the same values: the Jacobian of the gather holds a one in each slot's
+	 * row, at the position that slot chose, and zeros elsewhere.
+	 */
+	@Test(timeout = 120000)
+	public void gatheredValuesDifferentiateForEveryCount() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		int size = values.getShape().getTotalSize();
+		for (int k : new int[] { 1, 3, size }) {
+			CollectionProducer target = cp(values);
+			PackedCollection jacobian = rows(shape(k, 1), target.reshape(shape(size, 1)),
+					indicesOfMax(target, k)).delta(target).evaluate();
+
+			double[] expected = new double[k * size];
+			int[] chosen = hostSelection(values, k);
+			for (int s = 0; s < k; s++) {
+				expected[s * size + chosen[s]] = 1.0;
+			}
+
+			Assert.assertArrayEquals("k=" + k, expected, jacobian.toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * The chosen positions themselves differentiate to zero for every {@code k}, since a position
+	 * does not vary with the values it was chosen by: the full Jacobian and both reduced deltas are
+	 * zeros of the shapes those deltas have.
+	 */
+	@Test(timeout = 120000)
+	public void positionsHaveZeroDerivative() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		int size = values.getShape().getTotalSize();
+		for (int k : new int[] { 1, 3 }) {
+			CollectionProducer target = cp(values);
+			CollectionProducer chosen = indicesOfMax(target, k);
+			Assert.assertArrayEquals(new double[k * size], chosen.delta(target).evaluate().toArray(), 0.0);
+			Assert.assertArrayEquals(new double[size],
+					chosen.delta(target, ReduceAxis.OUT).evaluate().toArray(), 0.0);
+			Assert.assertArrayEquals(new double[k],
+					chosen.delta(target, ReduceAxis.IN).evaluate().toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * The number of positions, which changes the generated loop, is part of the signature, so a
+	 * kernel compiled for one count is never reused for another. Searches whose outputs have the
+	 * same shape but whose groups differ in size are distinguished as well.
+	 */
+	@Test(timeout = 60000)
+	public void signatureIdentifiesTheCount() {
+		PackedCollection values = new PackedCollection(shape(4, 6)).randnFill();
+		PackedCollection narrow = new PackedCollection(shape(4, 3)).randnFill();
+		String two = new IndexOfMaxComputation(cp(values).traverse(1), 2).signature();
+
+		Assert.assertNotNull(two);
+		Assert.assertEquals(two, new IndexOfMaxComputation(cp(values).traverse(1), 2).signature());
+		Assert.assertNotEquals(two, new IndexOfMaxComputation(cp(values).traverse(1), 3).signature());
+		Assert.assertNotEquals(two, new IndexOfMaxComputation(cp(narrow).traverse(1), 2).signature());
+	}
+
+	/**
+	 * An input is read as one vector whatever its shape and traversal: a collection traversed as
+	 * one group is searched as it is, one traversed at its rows is reshaped, and both give the
+	 * positions, and the {@code [k]} output shape, of the flat vector.
+	 */
+	@Test(timeout = 60000)
+	public void readsAnyShapeAsOneVector() {
+		PackedCollection values = new PackedCollection(shape(3, 4)).randnFill();
+		int[] expected = hostSelection(values, 5);
+		for (int axis = 0; axis <= 2; axis++) {
+			CollectionProducer chosen = indicesOfMax(cp(values).traverse(axis), 5);
+			Assert.assertEquals(shape(5), shape(chosen));
+			assertPositions(chosen.evaluate(), expected);
+		}
 	}
 
 	/**
@@ -247,6 +554,93 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 				log("rejected k=" + k + ": " + expected.getMessage());
 			}
 		}
+	}
+
+	/**
+	 * An input that declares no shape is rejected when the search is constructed, naming the
+	 * operation, rather than being read as a single value.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsAnUnshapedInput() {
+		PackedCollection values = pack(1.0, 2.0);
+		Producer<PackedCollection> unshaped = () -> args -> values;
+
+		try {
+			new IndexOfMaxComputation(unshaped, 1);
+			Assert.fail("indexOfMax accepted an input without a shape");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("indexOfMax "));
+		}
+
+		try {
+			new IndexOfMinComputation(unshaped, 1);
+			Assert.fail("indexOfMin accepted an input without a shape");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().startsWith("indexOfMin "));
+		}
+	}
+
+	/**
+	 * Measures the kernel program of {@code indicesOfMax} for a routing-sized input (a few hundred
+	 * candidates) and a vocabulary-sized input (tens of thousands): the number of compiled
+	 * operations, the total length of their generated source, the time of the first evaluation
+	 * (which compiles) and the mean time of later evaluations. Each selection is also checked
+	 * against a host selection. The profiles are saved under {@code results/} for inspection with
+	 * the profile analyzer.
+	 */
+	@Test(timeout = 600000)
+	public void measuresKernelSizeAndTime() throws IOException {
+		for (int size : new int[] { 256, 32768 }) {
+			assertMeasured(size, 8);
+		}
+	}
+
+	/**
+	 * Compiles and evaluates {@code indicesOfMax} for a random vector of the given size, asserts
+	 * that it chooses the positions a host selection does, and logs the measurements that
+	 * {@link #measuresKernelSizeAndTime()} describes.
+	 *
+	 * @param size the number of candidates
+	 * @param k    the number of positions to choose
+	 * @throws IOException if the profile cannot be saved
+	 */
+	private void assertMeasured(int size, int k) throws IOException {
+		PackedCollection values = new PackedCollection(shape(size)).randnFill();
+		String name = "indicesOfMax_" + size + "_" + k;
+		OperationProfileNode profile = new OperationProfileNode(name);
+		Hardware.getLocalHardware().assignProfile(profile);
+
+		long first;
+		long later;
+		int runs = 10;
+		PackedCollection chosen;
+
+		try {
+			long start = System.nanoTime();
+			Evaluable<? extends PackedCollection> evaluable =
+					Process.optimized(indicesOfMax(cp(values), k)).get();
+			chosen = evaluable.evaluate();
+			first = System.nanoTime() - start;
+
+			start = System.nanoTime();
+			for (int r = 0; r < runs; r++) {
+				evaluable.evaluate();
+			}
+			later = (System.nanoTime() - start) / runs;
+		} finally {
+			Hardware.getLocalHardware().clearProfile();
+		}
+
+		List<String> sources = profile.getOperationSources() == null ? List.of() :
+				profile.getOperationSources().values().stream()
+						.flatMap(List::stream).map(OperationSource::getSource).collect(Collectors.toList());
+		log("size=" + size + " k=" + k + " operations=" + sources.size()
+				+ " sourceChars=" + sources.stream().mapToInt(String::length).sum()
+				+ " firstMs=" + first / 1000000 + " laterUs=" + later / 1000);
+
+		new File("results").mkdirs();
+		profile.save("results/" + name + ".xml");
+		assertPositions(chosen, hostSelection(values, k));
 	}
 
 	/**

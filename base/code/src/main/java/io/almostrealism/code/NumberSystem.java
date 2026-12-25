@@ -238,34 +238,69 @@ public enum NumberSystem implements Precision, BinaryLayout {
 		return stringForInt(Math.toIntExact(l));
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A non-finite value is rendered as the IEEE-754 division that produces it,
+	 * {@code (1.0 / 0.0)}, {@code (-1.0 / 0.0)} or {@code (0.0 / 0.0)}, since none of the
+	 * target languages has a literal for it that they all share. A finite value too large for
+	 * a precision narrower than {@link #F64} saturates to the furthest finite value of its
+	 * sign.</p>
+	 */
 	@Override
 	public String rawStringForDouble(double d) {
 		requireFloatingPoint("double literal");
-		if (bytes < 8) {
-			Float f = (float) d;
-			if (f.isInfinite()) {
+		if (!Double.isFinite(d)) {
+			return nonFiniteDivision(d, false);
+		} else if (bytes < 8) {
+			float f = (float) d;
+			if (Float.isInfinite(f)) {
 				return String.valueOf(f > 0 ? Float.MAX_VALUE : -Float.MAX_VALUE);
-			} else if (f.isNaN()) {
-				return "0.0";
 			}
 
-			return String.valueOf((float) d);
-		} else {
-			Double v = d;
-			if (v.isInfinite()) {
-				return String.valueOf(v > 0 ? Double.MAX_VALUE : -Double.MAX_VALUE);
-			} else if (v.isNaN()) {
-				return "0.0";
-			}
-
-			return String.valueOf(d);
+			return String.valueOf(f);
 		}
+
+		return String.valueOf(d);
 	}
 
 	@Override
 	public String stringForDouble(double d) {
-		String raw = rawStringForDouble(d);
-		return bytes >= 8 ? raw : raw + "f";
+		if (!Double.isFinite(d)) {
+			requireFloatingPoint("double literal");
+			return nonFiniteDivision(d, true);
+		}
+
+		return rawStringForDouble(d) + literalSuffix();
+	}
+
+	/**
+	 * Returns the suffix a floating-point literal of this system carries in generated source:
+	 * none for {@link #F64}, and {@code f} for every narrower precision.
+	 *
+	 * @return the literal suffix
+	 */
+	private String literalSuffix() {
+		return bytes >= 8 ? "" : "f";
+	}
+
+	/**
+	 * Renders a non-finite value as the floating-point division that yields it under IEEE-754:
+	 * a signed one over zero for an infinity, and zero over zero for {@code NaN}.
+	 *
+	 * <p>A compiler that assumes finite math does not keep such a constant. The native backend
+	 * does, but Metal kernels are compiled with fast math, and there a non-finite constant
+	 * (in this form or as {@code INFINITY}, {@code NAN} or a reinterpreted bit pattern) reads
+	 * as {@code 0.0}.</p>
+	 *
+	 * @param d        the non-finite value
+	 * @param suffixed whether both operands carry this system's {@link #literalSuffix() literal suffix}
+	 * @return the parenthesised division
+	 */
+	private String nonFiniteDivision(double d, boolean suffixed) {
+		String suffix = suffixed ? literalSuffix() : "";
+		String numerator = Double.isNaN(d) ? "0.0" : (d > 0 ? "1.0" : "-1.0");
+		return "(" + numerator + suffix + " / 0.0" + suffix + ")";
 	}
 
 	/**
