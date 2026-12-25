@@ -244,13 +244,32 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @return a producer of the mono signal, shaped {@code [frames]}, one value per frame
 	 */
 	public CollectionProducer mono() {
+		return leadingMono(getFrameCount());
+	}
+
+	/**
+	 * Returns a producer of the first {@code frames} frames of this audio {@link #mono() mixed down
+	 * to one channel}. The frames are selected before the channels are averaged, so the computation
+	 * reads only those frames, however long this audio is. Single-channel audio is a view of its
+	 * channel data, without a mixdown.
+	 *
+	 * @param frames the number of leading frames to mix down
+	 * @return a producer of the mono signal, shaped {@code [frames]}, one value per frame
+	 * @throws IllegalArgumentException if {@code frames} is not positive or exceeds the
+	 *                                  {@link #getFrameCount() frame count}
+	 */
+	public CollectionProducer leadingMono(int frames) {
 		int channels = getChannelCount();
-		int frames = getFrameCount();
-		if (channels <= 1) {
-			return cp(getChannelData(0));
+		int length = getFrameCount();
+		if (frames <= 0 || frames > length) {
+			throw new IllegalArgumentException("Cannot keep " + frames + " of " + length + " frames");
+		} else if (channels <= 1) {
+			return cp(getData().range(shape(frames).traverseEach(), 0));
 		}
 
-		return cp(getData()).reshape(shape(channels, frames)).transpose().mean(1).reshape(shape(frames));
+		CollectionProducer data = cp(getData()).reshape(shape(channels, length));
+		if (frames < length) data = data.subset(shape(channels, frames), 0, 0);
+		return data.transpose().mean(1).reshape(shape(frames));
 	}
 
 	/**
@@ -651,16 +670,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @throws IllegalArgumentException if either sample rate is not positive
 	 */
 	public WaveData mono(int sampleRate) {
-		if (sampleRate <= 0 || getSampleRate() <= 0) {
-			throw new IllegalArgumentException("Sample rates must be positive");
-		}
-
-		if (sampleRate == getSampleRate()) {
-			return getChannelCount() == 1 ? this : new WaveData(mono().evaluate(), sampleRate);
-		}
-
-		int frames = resampledFrameCount(getFrameCount(), getSampleRate(), sampleRate);
-		return new WaveData(bandLimitedResample(mono(), getSampleRate(), sampleRate, frames).evaluate(), sampleRate);
+		return mono(sampleRate, resampledFrameCount(getFrameCount(), getSampleRate(), sampleRate));
 	}
 
 	/**
@@ -668,9 +678,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * down to one channel at the given sample rate}, without converting the rest of it: only the
 	 * source frames those output frames are computed from, plus the half of the
 	 * {@linkplain TemporalFeatures#resamplingTaps resampling taps} that reach past the last of them,
-	 * are mixed down and resampled. The frames kept are therefore the same as the beginning of
-	 * {@link #mono(int)}, while the cost of a long recording is bounded by {@code maxFrames} rather
-	 * than by its length.
+	 * are {@linkplain #leadingMono mixed down} and resampled, in one computation that is evaluated
+	 * once. The frames kept are therefore the same as the beginning of {@link #mono(int)}, while the
+	 * cost of a long recording is bounded by {@code maxFrames} rather than by its length.
 	 *
 	 * <p>Mono audio already at the given rate and no longer than {@code maxFrames} is returned
 	 * itself; any other result is a new {@link WaveData} the caller owns.</p>
@@ -687,17 +697,16 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			throw new IllegalArgumentException("Cannot keep " + maxFrames + " frames");
 		}
 
-		long needed = sampleRate == getSampleRate() ? maxFrames
-				: (long) Math.ceil(maxFrames * (double) getSampleRate() / sampleRate)
-						+ TemporalFeatures.resamplingTaps(getSampleRate(), sampleRate) / 2;
-		WaveData source = needed < getFrameCount() ? leading((int) needed) : this;
-		WaveData converted = source.mono(sampleRate);
-		if (source != this && converted != source) source.destroy();
-		if (converted.getFrameCount() <= maxFrames) return converted;
+		int frames = Math.min(maxFrames, resampledFrameCount(getFrameCount(), getSampleRate(), sampleRate));
+		if (sampleRate == getSampleRate()) {
+			if (getChannelCount() == 1) return getFrameCount() <= maxFrames ? this : leading(maxFrames);
+			return new WaveData(leadingMono(frames).evaluate(), sampleRate);
+		}
 
-		WaveData result = converted.leading(maxFrames);
-		if (converted != this) converted.destroy();
-		return result;
+		long needed = (long) Math.ceil(frames * (double) getSampleRate() / sampleRate)
+				+ TemporalFeatures.resamplingTaps(getSampleRate(), sampleRate) / 2;
+		CollectionProducer source = leadingMono((int) Math.min(needed, getFrameCount()));
+		return new WaveData(bandLimitedResample(source, getSampleRate(), sampleRate, frames).evaluate(), sampleRate);
 	}
 
 	/**
@@ -856,7 +865,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 */
 	protected PackedCollection fft(int channel, boolean pooling, boolean sum, boolean includeAll) {
 		if (channel == -1 && getChannelCount() > 1) {
-			WaveData mixdown = new WaveData(mono().evaluate(), getSampleRate());
+			WaveData mixdown = mono(getSampleRate());
 
 			try {
 				return mixdown.fft(0, pooling, sum, includeAll);

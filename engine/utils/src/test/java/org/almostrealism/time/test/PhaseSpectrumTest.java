@@ -187,7 +187,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 	}
 
 	/**
-	 * Tests that {@code polarMagnitude} and {@code polarPhase} read the first and second value of
+	 * Tests that {@code realPart} and {@code imaginaryPart} read the first and second value of
 	 * each [magnitude, phase] pair, dropping the last dimension (to {@code [1]} for a single pair),
 	 * and that both refuse data whose last dimension is not a pair.
 	 */
@@ -195,8 +195,8 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 	public void testPolarComponents() {
 		PackedCollection polar = pack(5.0, 0.25, 2.0, -1.5, 1.0, 3.0, 0.0, 0.0).reshape(shape(2, 2, 2));
 
-		PackedCollection magnitude = polarMagnitude(cp(polar)).evaluate();
-		PackedCollection phase = polarPhase(cp(polar)).evaluate();
+		PackedCollection magnitude = realPart(cp(polar)).evaluate();
+		PackedCollection phase = imaginaryPart(cp(polar)).evaluate();
 		assertTrue("Shape " + magnitude.getShape(), magnitude.getShape().equalsIgnoreAxis(shape(2, 2)));
 		assertTrue("Shape " + phase.getShape(), phase.getShape().equalsIgnoreAxis(shape(2, 2)));
 
@@ -208,14 +208,14 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 		}
 
 		PackedCollection single = pack(4.0, -0.5);
-		PackedCollection singlePhase = polarPhase(cp(single)).evaluate();
+		PackedCollection singlePhase = imaginaryPart(cp(single)).evaluate();
 		assertEquals(1, singlePhase.getShape().getTotalSize());
 		assertEquals(-0.5, singlePhase.toDouble(0), TOLERANCE);
-		assertEquals(4.0, polarMagnitude(cp(single)).evaluate().toDouble(0), TOLERANCE);
+		assertEquals(4.0, realPart(cp(single)).evaluate().toDouble(0), TOLERANCE);
 
 		PackedCollection triples = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
-		Assert.assertThrows(IllegalArgumentException.class, () -> polarMagnitude(cp(triples)));
-		Assert.assertThrows(IllegalArgumentException.class, () -> polarPhase(cp(triples)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> realPart(cp(triples)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> imaginaryPart(cp(triples)));
 	}
 
 	/**

@@ -145,7 +145,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	}
 
 	/**
-	 * Extracts the real part of interleaved complex data.
+	 * Extracts the real part of interleaved complex data: the first value of each pair. Applied to
+	 * data in {@linkplain #polar polar form}, it reads the magnitudes.
 	 *
 	 * @param complex complex data shaped {@code [..., 2]}
 	 * @return the real parts, with the last dimension removed (shape {@code [1]} for a single value)
@@ -155,7 +156,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	}
 
 	/**
-	 * Extracts the imaginary part of interleaved complex data.
+	 * Extracts the imaginary part of interleaved complex data: the second value of each pair.
+	 * Applied to data in {@linkplain #polar polar form}, it reads the phases.
 	 *
 	 * @param complex complex data shaped {@code [..., 2]}
 	 * @return the imaginary parts, with the last dimension removed (shape {@code [1]} for a single value)
@@ -261,28 +263,6 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 */
 	default CollectionProducer polar(Producer<PackedCollection> complex) {
 		return complexFromParts(complexMagnitude(complex), phase(complex)).reshape(shape(complex));
-	}
-
-	/**
-	 * Extracts the magnitudes of data in {@linkplain #polar polar form}, read from the pairs the same
-	 * way {@link #realPart} reads complex data.
-	 *
-	 * @param polar data shaped {@code [..., 2]} holding [magnitude, phase] pairs
-	 * @return the magnitudes, with the last dimension removed (shape {@code [1]} for a single value)
-	 */
-	default CollectionProducer polarMagnitude(Producer<PackedCollection> polar) {
-		return complexComponent(polar, 0);
-	}
-
-	/**
-	 * Extracts the phases of data in {@linkplain #polar polar form}, read from the pairs the same
-	 * way {@link #imaginaryPart} reads complex data.
-	 *
-	 * @param polar data shaped {@code [..., 2]} holding [magnitude, phase] pairs
-	 * @return the phases, with the last dimension removed (shape {@code [1]} for a single value)
-	 */
-	default CollectionProducer polarPhase(Producer<PackedCollection> polar) {
-		return complexComponent(polar, 1);
 	}
 
 	/**

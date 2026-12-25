@@ -348,7 +348,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int chainOffset = (PHASE_VOCODER_CONTEXT - 1) * fftSize;
 		double ratio = (double) synthesisHop / analysisHop;
 
-		CollectionProducer framePhase = polarPhase(polarFrames).reshape(shape(shape.length(0) * fftSize))
+		CollectionProducer framePhase = imaginaryPart(polarFrames).reshape(shape(shape.length(0) * fftSize))
 				.multiply(c(1.0 / (2.0 * Math.PI)));
 		CollectionProducer position = integers(0, chainSize);
 		CollectionProducer chainFrame = floor(position.divide(c((double) fftSize)));
@@ -404,7 +404,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int blockFrames = shape.length(0) - PHASE_VOCODER_CONTEXT;
 		int size = blockFrames * fftSize;
 
-		CollectionProducer magnitudes = polarMagnitude(polarFrames).reshape(shape(shape.length(0) * fftSize));
+		CollectionProducer magnitudes = realPart(polarFrames).reshape(shape(shape.length(0) * fftSize));
 		CollectionProducer frameIndex = floor(integers(0, size).divide(c((double) fftSize)));
 		CollectionProducer valid = frameValidity(frameIndex, firstFrame, frameCount, size);
 		CollectionProducer magnitude = c(shape(size), magnitudes,
@@ -469,9 +469,9 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 			throw new IllegalArgumentException("Phase-lock radius " + radius + " must be in [1, " + fftSize + "]");
 		}
 
-		CollectionProducer magnitude = polarMagnitude(polarFrames).reshape(shape(shape.length(0) * fftSize))
+		CollectionProducer magnitude = realPart(polarFrames).reshape(shape(shape.length(0) * fftSize))
 				.subset(shape(size), offset);
-		CollectionProducer analysis = polarPhase(polarFrames).reshape(shape(shape.length(0) * fftSize))
+		CollectionProducer analysis = imaginaryPart(polarFrames).reshape(shape(shape.length(0) * fftSize))
 				.multiply(c(1.0 / (2.0 * Math.PI)));
 
 		// per bin of the target frames: its weight as a peak (zero if it is not one) and its phase advance
@@ -706,7 +706,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		int blockFrames = numFrames - PHASE_VOCODER_CONTEXT;
 		int chain = blockFrames + 1;
 		int transitions = numFrames - 1;
-		CollectionProducer magnitudes = polarMagnitude(polarFrames);
+		CollectionProducer magnitudes = realPart(polarFrames);
 		CollectionProducer current = magnitudes.subset(shape(transitions, fftSize), 1, 0);
 		CollectionProducer rise = current.subtract(magnitudes.subset(shape(transitions, fftSize), 0, 0));
 
