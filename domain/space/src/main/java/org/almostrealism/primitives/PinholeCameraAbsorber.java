@@ -21,14 +21,11 @@ import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorMath;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.color.Colorable;
-import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.Ray;
 import org.almostrealism.physics.Absorber;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.projection.PinholeCamera;
 import org.almostrealism.physics.Volume;
-import org.almostrealism.utils.PriorityQueue;
 
 /**
  * A simulated pinhole camera that combines a {@link Pinhole} aperture with an
@@ -53,9 +50,6 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 
 	/** Offset of the film plane relative to the camera origin (in world units). */
 	private double[] planePos;
-
-	/** Optional receiver that is updated with the current image colour on each ray query. */
-	private Colorable colorable;
 
 	/** World-space location of the camera body. */
 	private Vector location;
@@ -175,12 +169,6 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	/** Sets the offset of the film plane relative to the camera origin. */
 	public void setPlanePosition(double[] planePos) { this.planePos = planePos; }
 
-	/** Returns the optional {@link Colorable} that {@link #updateColorable(double, double)} colours. */
-	public Colorable getColorable() { return colorable; }
-
-	/** Sets the optional {@link Colorable} that {@link #updateColorable(double, double)} colours. */
-	public void setColorable(Colorable c) { this.colorable = c; }
-
 	@Override
 	public void setLocation(Vector p) { this.location = p; }
 
@@ -218,8 +206,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	 * pinhole is {@link Plane#spatialCoordinates(Producer, Producer)} with the film centred
 	 * at the plane position. The ray starts at {@code x} plus the location of this camera
 	 * and points through the pinhole, along {@code -x / |x|}. The whole ray is one
-	 * computation over {@code pos} and {@code sd}; the colour of the {@link Colorable} is
-	 * not part of it, see {@link #updateColorable(double, double)}.
+	 * computation over {@code pos} and {@code sd}.
 	 *
 	 * @param pos  the film position, a pair or a batch of pairs
 	 * @param sd   the film dimensions
@@ -232,66 +219,6 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		CollectionProducer x = plane.spatialCoordinates(uv, film);
 		CollectionProducer origin = plane.spatialCoordinates(uv, film.add(v(location)));
 		return ray(origin, normalize(x).minus());
-	}
-
-	/**
-	 * Sets the colour of the {@link Colorable}, if there is one, to the colour the film
-	 * recorded around the surface coordinates {@code (u, v)}: a weighted mix of up to six
-	 * non-black pixels of the film image near that position, each weighted by the inverse
-	 * of its distance in pixels. This reads the image the {@link AbsorptionPlane} holds on
-	 * the host, so it is kept apart from {@link #rayAt(Producer, Producer)}.
-	 *
-	 * @param u  the horizontal surface coordinate, in {@code [0, 1]}
-	 * @param v  the vertical surface coordinate, in {@code [0, 1]}
-	 */
-	public void updateColorable(double u, double v) {
-		// TODO(review): nothing calls this since rayAt stopped updating the Colorable; wire a caller or drop it.
-		if (colorable != null) {
-			int tot = 6;
-			RGB c = new RGB(0.0, 0.0, 0.0);
-
-			if (plane.imageAvailable()) {
-				RGB[][] im = plane.getImage();
-				int a = (int) (u * im.length);
-				if (a == im.length) a = im.length -1;
-				int b = (int) (v * im[a].length);
-
-				int x0 = a - 4;
-				int y0 = b - 4;
-				int x1 = a + 4;
-				int y1 = b + 4;
-
-				PriorityQueue q = new PriorityQueue();
-
-				i: for (int ai = x0; ai < x1; ai++) {
-					if (ai < 0 || ai >= im.length) continue i;
-
-					j: for (int aj = y0; aj < y1; aj++) {
-						if (aj < 0 || aj >= im[ai].length) continue j;
-						if (c.equals(im[ai][aj])) continue j;
-
-						double d = (ai - a) * (ai - a) + (aj - b) * (aj - b);
-						if (d == 0)
-							d = 1.0;
-						else
-							d = 1 / Math.sqrt(d);
-
-						if (q.peek() < d || q.size() < tot) q.put(im[ai][aj], d);
-						if (q.size() > tot) q.next();
-					}
-				}
-
-				while (q.size() > 0) {
-					double p = q.peek();
-					RGB cl = (RGB) q.next();
-					c.addTo(cl.multiply(p / tot));
-				}
-
-				// c = im[a][b];
-			}
-
-			colorable.setColor(c.getRed(), c.getGreen(), c.getBlue());
-		}
 	}
 
 	/** Sets the physics clock used by this absorber. */

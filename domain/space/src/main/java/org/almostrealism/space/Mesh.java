@@ -478,7 +478,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return an iterator of vertex objects
 	 */
 	public Iterator iterateVectors() {
-		return vertexData == null ? this.points.iterator() : Arrays.asList(getVectors(true)).iterator();
+		return Arrays.asList(getVectors(true)).iterator();
 	}
 
 	/**

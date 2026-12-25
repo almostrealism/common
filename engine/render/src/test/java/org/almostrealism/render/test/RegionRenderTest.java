@@ -51,7 +51,7 @@ public class RegionRenderTest extends TestSuiteBase {
 
 	/**
 	 * Returns the {@link RealizableImage} for the {@code DX} by {@code DY} region whose
-	 * top-left pixel is {@code (X, top)} in the full image. Only its kernel input is read,
+	 * top-left pixel is {@code (X, top)} in the full image. Only its pixel coordinates are read,
 	 * so it has no colour source.
 	 *
 	 * @param top the top row of the region
@@ -62,12 +62,12 @@ public class RegionRenderTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The kernel input for the region gives position {@code (i, j)} of the region the
+	 * The pixel coordinates of the region give position {@code (i, j)} of the region the
 	 * screen position derived by hand in the class description.
 	 */
 	@Test(timeout = 30000)
 	public void regionReceivesFullImagePositions() {
-		PackedCollection input = region(Y).generateKernelInput();
+		PackedCollection input = region(Y).pixelCoordinates().evaluate();
 
 		for (int i = 0; i < DX; i++) {
 			for (int j = 0; j < DY; j++) {
@@ -84,7 +84,7 @@ public class RegionRenderTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void regionOutsideImageIsRefused() {
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> region(HEIGHT - 1).generateKernelInput());
+				() -> region(HEIGHT - 1).pixelCoordinates());
 	}
 
 	/**

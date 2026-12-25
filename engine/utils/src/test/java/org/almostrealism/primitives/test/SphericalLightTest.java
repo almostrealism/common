@@ -86,7 +86,9 @@ public class SphericalLightTest extends TestSuiteBase {
 		Vector center = new Vector(1.0, -2.0, 0.5);
 		SphericalLight light = new SphericalLight(center, 2.0);
 
-		for (Light l : light.getSamples(50, new Random(1))) {
+		light.setSampleSource(new Random(1));
+
+		for (Light l : light.getSamples(50)) {
 			Vector p = ((PointLight) l).getLocation();
 			double dx = p.getX() - 1.0;
 			double dy = p.getY() + 2.0;
@@ -108,7 +110,8 @@ public class SphericalLightTest extends TestSuiteBase {
 	public void samplesAreUniformOverSphere() {
 		int n = 2000;
 		SphericalLight light = new SphericalLight(new Vector(0.0, 0.0, 0.0), 1.0);
-		Light[] samples = light.getSamples(n, new Random(12345));
+		light.setSampleSource(new Random(12345));
+		Light[] samples = light.getSamples(n);
 
 		double sumZ = 0, sumZ2 = 0;
 		int polar = 0, positiveX = 0;

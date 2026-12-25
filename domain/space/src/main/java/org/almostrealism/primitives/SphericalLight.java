@@ -49,6 +49,9 @@ public class SphericalLight extends Sphere implements SurfaceLight {
   /** Default number of {@link org.almostrealism.color.PointLight} samples generated per call. */
   private int samples;
 
+  /** The source of the random sample positions, or null for the default source. */
+  private Random sampleSource;
+
 	/** Constructs a new {@link SphericalLight}. */
 	public SphericalLight() {
 		super(new Vector(0.0, 0.0, 0.0), 0.0);
@@ -95,22 +98,33 @@ public class SphericalLight extends Sphere implements SurfaceLight {
 	public int getSampleCount() { return this.samples; }
 	
 	/**
-	 * @see SurfaceLight#getSamples(int)
+	 * Sets the source of the random values from which sample positions are drawn, so that
+	 * the samples of this light can be reproduced.
+	 *
+	 * @param sampleSource  the source of the random values, or null for the default source
 	 */
-	@Override
-	public Light[] getSamples(int total) { return getSamples(total, null); }
+	public void setSampleSource(Random sampleSource) { this.sampleSource = sampleSource; }
+
+	/**
+	 * Returns the source of the random values from which sample positions are drawn.
+	 *
+	 * @return  the source of the random values, or null for the default source
+	 */
+	public Random getSampleSource() { return this.sampleSource; }
 
 	/**
 	 * Returns {@code total} {@link PointLight} samples distributed uniformly over the surface
-	 * of this sphere, sharing its intensity equally.
+	 * of this sphere, sharing its intensity equally. The positions are drawn from
+	 * {@link #getSampleSource()}.
 	 *
-	 * @param total   the number of samples
-	 * @param source  the source of the random positions, or null for the default source
+	 * @param total  the number of samples
 	 * @return the samples
-	 * @see #samplePositions(int, Random)
+	 * @see SurfaceLight#getSamples(int)
+	 * @see #samplePositions(int)
 	 */
-	public Light[] getSamples(int total, Random source) {
-		PackedCollection positions = samplePositions(total, source).evaluate();
+	@Override
+	public Light[] getSamples(int total) {
+		PackedCollection positions = samplePositions(total).evaluate();
 		PointLight[] l = new PointLight[total];
 
 		double in = this.intensity / total;
@@ -130,18 +144,17 @@ public class SphericalLight extends Sphere implements SurfaceLight {
 
 	/**
 	 * Returns the computation of {@code total} points distributed uniformly over the surface
-	 * of this sphere, as a collection of shape {@code (total, 3)}. The points of
-	 * {@link #uniformSpherePoints(int, Random)} on the unit sphere are transformed as locations
-	 * by the transform of this sphere, which places them at distance {@link #getSize()} from
-	 * {@link #getLocation()}; the unit sphere is not scaled by the size beforehand, since the
-	 * transform already does that.
+	 * of this sphere, as a collection of shape {@code (total, 3)}, drawn from
+	 * {@link #getSampleSource()}. The points of {@link #uniformSpherePoints(int, Random)} on
+	 * the unit sphere are transformed as locations by the transform of this sphere, which
+	 * places them at distance {@link #getSize()} from {@link #getLocation()}; the unit sphere
+	 * is not scaled by the size beforehand, since the transform already does that.
 	 *
-	 * @param total   the number of points
-	 * @param source  the source of the random values, or null for the default source
+	 * @param total  the number of points
 	 * @return the computation of the points
 	 */
-	public Producer<PackedCollection> samplePositions(int total, Random source) {
-		return getTransform(true).transform(uniformSpherePoints(total, source),
+	public Producer<PackedCollection> samplePositions(int total) {
+		return getTransform(true).transform(uniformSpherePoints(total, sampleSource),
 				TransformMatrix.TRANSFORM_AS_LOCATION);
 	}
 	

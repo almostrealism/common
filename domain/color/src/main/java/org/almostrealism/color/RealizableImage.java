@@ -20,6 +20,8 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
+import org.almostrealism.collect.CollectionFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.io.ConsoleFeatures;
@@ -38,14 +40,14 @@ import java.util.function.Function;
  *       to an {@link RGB} value.</li>
  * </ul>
  *
- * <p>The {@link #get()} method generates kernel input (a bank of {@link org.almostrealism.algebra.Pair}
- * coordinates) for all pixels in the image, evaluates the source, and returns the result as
- * a 2D {@code RGB[width][height]} array.</p>
+ * <p>The {@link #get()} method evaluates the pixel coordinates of {@link #pixelCoordinates()}
+ * into a bank of {@link org.almostrealism.algebra.Pair}s, evaluates the source over them, and
+ * returns the result as a 2D {@code RGB[width][height]} array.</p>
  *
  * @see RGB
  * @author Michael Murray
  */
-public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
+public class RealizableImage implements Producer<RGB[][]>, CollectionFeatures, ConsoleFeatures {
 	/** The producer-based color source evaluated over a grid of pixel coordinates. */
 	private Producer<PackedCollection> source;
 
@@ -130,11 +132,10 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	public Pair getDimensions() { return dim; }
 
 	/**
-	 * Returns an {@link Evaluable} that renders the image by evaluating the color source
-	 * over a grid of pixel coordinates.
-	 *
-	 * <p>An optional argument of type {@link Pair} may be passed to specify the top-left pixel
-	 * offset (default {@link #getOffset()}). The result is a 2D {@code RGB[width][height]} array.</p>
+	 * Returns an {@link Evaluable} that renders the region by evaluating the color source
+	 * over the coordinates of {@link #pixelCoordinates()}. This is the boundary at which the
+	 * image is realized: the coordinates and the colors are evaluated here, once per call.
+	 * The result is a 2D {@code RGB[width][height]} array.
 	 *
 	 * @return an {@link Evaluable} producing a 2D array of {@link RGB} pixels
 	 */
@@ -145,11 +146,11 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 			if (HardwareOperator.enableVerboseLog)
 				log("Evaluating source kernel...");
 
-			Pair xy = (args != null && args.length > 0) ? (Pair) args[0] : offset;
 			int w = (int) dim.getX();
 			int h = (int) dim.getY();
 			int size = w * h;
-			PackedCollection input = generateKernelInput(xy);
+			PackedCollection input = Pair.bank(size);
+			Process.optimized(pixelCoordinates()).get().into(input).evaluate();
 			PackedCollection output = RGB.bank(size);
 
 			if (source != null) {
@@ -166,34 +167,23 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	}
 
 	/**
-	 * Generates the flat bank of pixel coordinate pairs for the region this image renders,
-	 * whose top-left pixel is {@link #getOffset()} within the full image of height
-	 * {@link #getImageHeight()}.
+	 * Returns the computation of the pixel coordinate pairs for the region this image
+	 * renders, whose top-left pixel is {@link #getOffset()} within the full image of height
+	 * {@link #getImageHeight()}, as a collection of shape {@code (width * height, 2)}.
 	 *
-	 * @return a {@link PackedCollection} of one coordinate pair per pixel of the region
+	 * <p>Element {@code k = j * width + i} is the pixel at grid position {@code (i, j)} of
+	 * the region and holds {@code (x + i, imageHeight - 1 - (y + j))}: the vertical
+	 * coordinate counts up from the bottom row of the full image, so a region receives
+	 * exactly the coordinates the same pixels receive in a full render. Both coordinates
+	 * are derived from the element index, {@code i = k mod width} and
+	 * {@code j = (k - i) / width}.</p>
+	 *
+	 * @return the computation of one coordinate pair per pixel of the region
 	 * @throws IllegalArgumentException if the region extends outside the image vertically
 	 */
-	public PackedCollection generateKernelInput() {
-		return generateKernelInput(offset);
-	}
-
-	/**
-	 * Generates the flat bank of pixel coordinate pairs for a region of this image's size
-	 * whose top-left pixel is {@code xy} within the full image of height
-	 * {@link #getImageHeight()}.
-	 *
-	 * <p>For each pixel at grid position {@code (i, j)}, the output contains a
-	 * {@link Pair} with coordinates {@code (x + i, imageHeight - 1 - (y + j))}: the
-	 * vertical coordinate counts up from the bottom row of the full image, so a region
-	 * receives exactly the coordinates the same pixels receive in a full render.</p>
-	 *
-	 * @param xy the top-left pixel of the region within the full image
-	 * @return a {@link PackedCollection} of one coordinate pair per pixel of the region
-	 * @throws IllegalArgumentException if the region extends outside the image vertically
-	 */
-	private PackedCollection generateKernelInput(Pair xy) {
-		int x = (int) xy.getX();
-		int y = (int) xy.getY();
+	public CollectionProducer pixelCoordinates() {
+		int x = (int) offset.getX();
+		int y = (int) offset.getY();
 		int width = (int) dim.getX();
 		int height = (int) dim.getY();
 
@@ -203,15 +193,10 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 		}
 
 		int size = width * height;
-		PackedCollection input = Pair.bank(size);
-
-		for (int i = 0; i < width; i++) {
-			for (int j = 0; j < height; j++) {
-				input.set(j * width + i, x + i, imageHeight - 1 - y - j);
-			}
-		}
-
-		return input;
+		CollectionProducer index = integers(0, size).reshape(size, 1);
+		CollectionProducer column = index.mod(width);
+		CollectionProducer row = index.subtract(column).divide(width);
+		return concat(1, column.add(x), row.multiply(-1.0).add(imageHeight - 1 - y));
 	}
 
 	/**

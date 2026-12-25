@@ -106,8 +106,9 @@ public class MeshIntersectionTest extends TestSuiteBase {
 
 		CachedMeshIntersectionKernel kernel = new CachedMeshIntersectionKernel(data, ray);
 
-		PackedCollection input = new RealizableImage((Producer<PackedCollection>) null,
-				new Pair(width, height)).generateKernelInput();
+		PackedCollection input = Pair.bank(width * height);
+		new RealizableImage((Producer<PackedCollection>) null,
+				new Pair(width, height)).pixelCoordinates().get().into(input).evaluate();
 		PackedCollection distances = new PackedCollection(shape(input.getCount(), 2));
 		kernel.setDimensions(width, height, 1, 1);
 		kernel.into(distances).evaluate(input);

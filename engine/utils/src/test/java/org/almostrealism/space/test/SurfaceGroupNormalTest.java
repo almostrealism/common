@@ -91,6 +91,26 @@ public class SurfaceGroupNormalTest extends TestSuiteBase {
 		Assert.assertEquals("Sphere B normal Z", 0.0, resultB.toDouble(2), 0.01);
 	}
 
+	/**
+	 * Verifies that a group of many spheres selects the nearest child and that the
+	 * selection, folded over every child, compiles promptly through the optimizing
+	 * {@code evaluate()}: the fold reads each running distance once per step.
+	 */
+	@Test(timeout = 60000)
+	public void manySpheresSelectsNearestChild() {
+		int count = 16;
+		int target = 11;
+		SurfaceGroup<ShadableSurface> group = new SurfaceGroup<>();
+		for (int i = 0; i < count; i++) {
+			group.addSurface(new Sphere(new Vector(3.0 * i, 0.0, 0.0), 1.0));
+		}
+
+		PackedCollection result = group.getNormalAt(vector(3.0 * target, 1.0, 0.0)).evaluate();
+		Assert.assertEquals("Normal X", 0.0, result.toDouble(0), 0.01);
+		Assert.assertEquals("Normal Y", 1.0, result.toDouble(1), 0.01);
+		Assert.assertEquals("Normal Z", 0.0, result.toDouble(2), 0.01);
+	}
+
 	/** Verifies correct child selection along the Y axis. */
 	@Test(timeout = 30000)
 	public void twoSpheresYAxis() {
