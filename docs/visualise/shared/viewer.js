@@ -551,8 +551,9 @@ export function createViewer(canvas, options = {}) {
       clearMeshes();
       clearRegions();
       clearEdgeLines();
-      // TODO(review): cover label removal on a second embed load(); the tests stub the viewer
+      // Labels live in a DOM layer outside the canvas, so a later viewer would otherwise inherit them.
       for (const element of state.labels.values()) element.remove();
+      state.labels.clear();
       pickTarget.dispose();
       controls.dispose();
       renderer.dispose();

@@ -417,6 +417,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 					releases, false);
 			releases.add(() -> Destroyable.destroy(layer.block));
 		} catch (PdslParseException e) {
+			// Separate catch so the PdslParseException overload records the source position
 			trace.recordError(stage, e);
 		} catch (RuntimeException e) {
 			trace.recordError(stage, e);
