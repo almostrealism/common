@@ -93,6 +93,9 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	private static final Comparator<Map.Entry<String, Double>> comparator =
 			Map.Entry.<String, Double>comparingByValue().reversed();
 
+	/** How many similar items a node lists under it unless a child limit is given. */
+	public static final int DEFAULT_CHILD_LIMIT = 20;
+
 	/** Fewest nearest items scored when computing a node's children. */
 	private static final int MIN_CANDIDATES = 100;
 
@@ -182,19 +185,19 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * @param key     the path of the audio file
 	 */
 	public WaveDetailsNode(AudioLibrary library, String key) {
-		this(library, library.getDetailsForFileAwait(key, false), key, 20, Collections.emptySet());
+		this(library, library.getDetailsForFileAwait(key, false), key, DEFAULT_CHILD_LIMIT, Collections.emptySet());
 	}
 
 	/**
 	 * Creates a node for the given audio sample details with default settings.
 	 * <p>
-	 * Uses a child limit of 20 and no exclusions.
+	 * Uses the {@link #DEFAULT_CHILD_LIMIT default child limit} and no exclusions.
 	 *
 	 * @param library the audio library containing similar samples
 	 * @param details the audio sample metadata for this node
 	 */
 	public WaveDetailsNode(AudioLibrary library, WaveDetails details) {
-		this(library, details, 20);
+		this(library, details, DEFAULT_CHILD_LIMIT);
 	}
 
 	/**
