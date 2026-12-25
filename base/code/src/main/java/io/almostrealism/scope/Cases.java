@@ -238,6 +238,20 @@ public class Cases<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The scope also holds its {@link #getConditions() branch conditions}.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		super.appendExpressionRoots(roots);
+
+		for (Expression<Boolean> condition : getConditions()) {
+			if (condition != null) roots.add(condition);
+		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Narrows the return type to {@link Cases}; the generated scope is created by
 	 * {@link #createGenerated()} and configured by {@link Scope#generate(List)}.</p>
 	 */
