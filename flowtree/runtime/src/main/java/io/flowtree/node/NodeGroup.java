@@ -86,6 +86,21 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 */
 	public static final String KEY_VALUE_SEPARATOR = ":=";
 
+	/** Property naming the milliseconds the group thread sleeps between iterations. */
+	public static final String SLEEP_PROPERTY = "group.thread.sleep";
+
+	/** Property naming the number of worker Nodes built by the legacy path. */
+	public static final String INITIAL_NODES_PROPERTY = "nodes.initial";
+
+	/** Property naming the maximum number of concurrent jobs per Node. */
+	public static final String NODE_JOBS_MAX_PROPERTY = "nodes.jobs.max";
+
+	/** Property naming the peer limit of each worker Node; must be positive. */
+	public static final String NODE_PEERS_MAX_PROPERTY = "nodes.peers.max";
+
+	/** Property naming the peer limit of the relay Node; must be positive. */
+	public static final String RELAY_PEERS_MAX_PROPERTY = "nodes.relay.peers.max";
+
 	/**
 	 * Additive offset applied to the raw average-activity computation in
 	 * {@link #getAverageActivityRating()}. A negative value biases the reported
@@ -212,7 +227,26 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * every 21 null results.
 	 */
 	private int jobWasNull = 1;
-	
+
+	/**
+	 * Reads a Node peer limit, which defaults to 10. A Node with no peer slots could
+	 * never connect and would report an undefined connectivity, so a limit that is
+	 * not positive is rejected here rather than accepted silently.
+	 *
+	 * @param p   the group properties
+	 * @param key {@link #NODE_PEERS_MAX_PROPERTY} or {@link #RELAY_PEERS_MAX_PROPERTY}
+	 * @return the configured peer limit
+	 * @throws IllegalArgumentException if the limit is not a positive integer
+	 */
+	private static int parsePeerLimit(Properties p, String key) {
+		int limit = Integer.parseInt(p.getProperty(key, "10"));
+		if (limit <= 0) {
+			throw new IllegalArgumentException(key + " must be positive: " + limit);
+		}
+
+		return limit;
+	}
+
 	/**
 	 * Constructs a new NodeGroup object using the specified JobFactory object
 	 * and the properties defined in the specified Properties object.
@@ -226,15 +260,15 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 		
 		this.defaultFactory = f;
 		
-		this.setSleep(Integer.parseInt(p.getProperty("group.thread.sleep", "10000")));
-		
+		this.setSleep(Integer.parseInt(p.getProperty(SLEEP_PROPERTY, "10000")));
+
 		String pass = p.getProperty("group.proxy.password");
 		char[] passwd = pass == null ? null : pass.toCharArray();
 
-		int nodeCount = Integer.parseInt(p.getProperty("nodes.initial", "1"));
-		int nodeMaxJobs = Integer.parseInt(p.getProperty("nodes.jobs.max", "4"));
-		int nodeMaxPeers = Integer.parseInt(p.getProperty("nodes.peers.max", "10"));
-		int relayMaxPeers = Integer.parseInt(p.getProperty("nodes.relay.peers.max", "10"));
+		int nodeCount = Integer.parseInt(p.getProperty(INITIAL_NODES_PROPERTY, "1"));
+		int nodeMaxJobs = Integer.parseInt(p.getProperty(NODE_JOBS_MAX_PROPERTY, "4"));
+		int nodeMaxPeers = parsePeerLimit(p, NODE_PEERS_MAX_PROPERTY);
+		int relayMaxPeers = parsePeerLimit(p, RELAY_PEERS_MAX_PROPERTY);
 		
 		int serverCount = Integer.parseInt(p.getProperty("servers.total", "0"));
 		

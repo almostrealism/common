@@ -184,14 +184,17 @@ relay Node activity thread
 
 ## The Controller's Relay Node
 
-The `FlowTreeController` starts its Server with:
+The `FlowTreeController` starts its Server from the properties built
+by `ControllerServerConfig`:
 
-```java
-flowtreeProps.setProperty("nodes.initial", "1");
-flowtreeProps.setProperty("nodes.labels.role", "relay");
+```properties
+nodes.initial=0
+nodes.jobs.max=100
+nodes.relay.peers.max=100   # from FLOWTREE_RELAY_PEERS_MAX, default 100
 ```
 
-This creates a single child Node labeled `role:relay` with a large
+With no worker Nodes, the group's built-in relay Node (labeled
+`role:relay`) is the only Node agents can peer with, with a large
 queue (`nodes.jobs.max=100`) and zero minimum job threshold
 (`nodes.mjp=0.0`). The `Node.satisfies()` method returns `false`
 for any Node with `role:relay`, regardless of the job's
@@ -210,6 +213,25 @@ there is no contention between the worker and the relay loop — jobs
 enter the queue and stay there until the activity thread sends them
 to a peer. This uses exactly the same relay infrastructure that any
 Node uses when its queue exceeds `minJobs`.
+
+### The Controller's Relay Peer Limit
+
+Jobs reach an agent only over a peer connection with the controller's
+relay Node, so the relay's peer limit bounds the whole fleet. Peers are
+counted **per remote Node, not per host**: a host whose Server runs
+several Nodes can take several slots. The controller therefore sets
+`nodes.relay.peers.max` to **100** rather than the general `NodeGroup`
+default of 10.
+
+Change it with the environment variable `FLOWTREE_RELAY_PEERS_MAX`
+(passed to the `flowtree-controller` service in
+`flowtree/runtime/controller/docker-compose.yml`, defaulting to 100); no
+image rebuild is needed, only a container restart. An unset or blank
+value gives 100. A value that is not a positive integer is ignored with a
+warning naming the variable and the rejected value, and 100 is used.
+
+Note that `nodes.peers.max` limits worker Nodes only; it has no effect
+on the relay Node.
 
 ### Where an accepted job sits: `JobCustody`
 
@@ -432,6 +454,14 @@ server connection. If jobs appear stuck on the controller:
 2. Check that the relay Node established peers (look for "Selected"
    or connection messages).
 3. Verify `nodes.peers.max` is at least 1 (default: 10).
+4. If a host's log shows `Added server` but never `Established
+   connection`, and the controller logs
+   `ConnectionRequest rejected -- node 0 at peer capacity (N/N)`, the
+   controller's relay Node has no free peer slot. Its limit counts
+   remote Nodes, not hosts, and covers the whole fleet. Raise
+   `FLOWTREE_RELAY_PEERS_MAX` in the controller's compose environment
+   (default 100) and restart the controller; see
+   [The Controller's Relay Peer Limit](#the-controllers-relay-peer-limit).
 
 ### Relay Depends on Queue Exceeding minJobs
 
@@ -465,8 +495,8 @@ handle.
 | `nodes.<i>.context` | ambient (`docker`), `colima` (`colima`) | `docker --context` a container Node targets |
 | `nodes.<i>.account` | -- | Host account an `account` Node runs its jobs as |
 | `nodes.jobs.max` | `4` | Maximum job queue depth per Node |
-| `nodes.peers.max` | `10` | Maximum peer connections per Node |
-| `nodes.relay.peers.max` | `10` | Maximum peer connections for the relay Node |
+| `nodes.peers.max` | `10` | Maximum peer connections per Node; must be positive, or the `NodeGroup` refuses to start |
+| `nodes.relay.peers.max` | `10` (controller: `100`) | Maximum peer connections for the relay Node, counted per remote Node, not per host; must be positive. The controller sets it from `FLOWTREE_RELAY_PEERS_MAX` (default `100`) |
 | `nodes.labels.<key>` | -- | Group-level label key-value pairs (every Node in the legacy path; host-resident Nodes only in the typed path) |
 | `nodes.relay` | `1.0` | Base relay probability (0.0 to 1.0) |
 | `group.thread.sleep` | `10000` | NodeGroup run loop sleep (ms) |
