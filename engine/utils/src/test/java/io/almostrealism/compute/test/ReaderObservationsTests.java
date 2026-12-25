@@ -129,6 +129,49 @@ public class ReaderObservationsTests extends TestSuiteBase {
 	}
 
 	/**
+	 * An answer about an optimized copy, including a copy of a copy, is recorded for the
+	 * process the copies replace, so that a later pass over the original graph, which knows
+	 * nothing of the copies, can agree with it.
+	 */
+	@Test(timeout = 60000)
+	public void answersAboutCopiesAreRecordedForTheOriginal() {
+		ProcessReaders readers = readersOf(consumer);
+		Process<?, ?> copy = Process.asProcess(cp(x).sum(1).reshape(4, 1, 1));
+		Process<?, ?> copyOfCopy = Process.asProcess(cp(x).sum(1).reshape(4, 1, 1));
+		readers.recordOptimized(Process.asProcess(total), copy);
+		readers.recordOptimized(copy, copyOfCopy);
+
+		ReaderObservations observations;
+		try (ReaderObservations open = readers.observe()) {
+			observations = open;
+			Assert.assertTrue(readers.hasSingleReader(copyOfCopy));
+		}
+
+		Assert.assertFalse(readersOf(consumer).hasSingleReader(copyOfCopy));
+		Assert.assertTrue(observations.agreeWith(readersOf(consumer)));
+		Assert.assertFalse(observations.agreeWith(readersOf(shared)));
+	}
+
+	/**
+	 * Observations are kept by the reader counts of their pass, so an answer given by the
+	 * reader counts of another pass while they are open is not recorded by them.
+	 */
+	@Test(timeout = 60000)
+	public void answersOfAnotherPassAreNotRecorded() {
+		ProcessReaders readers = readersOf(consumer);
+		ReaderObservations observations;
+
+		try (ReaderObservations open = readers.observe()) {
+			observations = open;
+			Assert.assertFalse(readersOf(shared).hasSingleReader(Process.asProcess(total)));
+		}
+
+		Assert.assertTrue(observations.agreeWith(readersOf(consumer)));
+		Assert.assertTrue(observations.agreeWith(readersOf(shared)));
+		Assert.assertTrue(observations.agreeWith(ProcessReaders.unknown()));
+	}
+
+	/**
 	 * Closing observations that are not the innermost open ones is refused, and leaves the
 	 * open observations in place so they can still be closed in order.
 	 */

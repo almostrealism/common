@@ -50,9 +50,6 @@ import java.util.Map;
  * @author Michael Murray
  */
 public class ProcessReaders {
-	/** The counts of a pass that has no root, which cover no process. */
-	private static final ProcessReaders UNKNOWN = new ProcessReaders(Collections.emptyMap());
-
 	/** The number of paths from the root to each process, keyed by identity. */
 	private final Map<Process<?, ?>, Long> counts;
 
@@ -61,6 +58,12 @@ public class ProcessReaders {
 	 * graph before optimization, keyed by identity.
 	 */
 	private final Map<Process<?, ?>, Process<?, ?>> originals;
+
+	/**
+	 * The {@link #observe() observations} open in this pass, the innermost first, or
+	 * {@code null} if none has been opened yet.
+	 */
+	private Deque<ReaderObservations> observing;
 
 	/**
 	 * Creates reader counts backed by the given map.
@@ -111,21 +114,44 @@ public class ProcessReaders {
 		Long count = counts.get(process);
 		boolean single = count != null && count == 1L;
 
-		ReaderObservations open = ReaderObservations.innermost();
+		ReaderObservations open = observing == null ? null : observing.peek();
 		if (open != null) open.record(originals.getOrDefault(process, process), single);
 		return single;
 	}
 
 	/**
-	 * Begins observing the answers of {@link #hasSingleReader(Process)} given on this thread,
-	 * until the returned observations are closed. Observations may be nested; each answer is
+	 * Begins observing the answers of {@link #hasSingleReader(Process)} given by these reader
+	 * counts, which every context of the pass shares, until the returned observations are
+	 * {@link ReaderObservations#close() closed}. Observations may be nested; each answer is
 	 * recorded by the innermost, which adds what it observed to the one enclosing it when it
 	 * is closed.
 	 *
 	 * @return the open observations, to be closed when the decisions they cover are made
 	 */
 	public ReaderObservations observe() {
-		return ReaderObservations.open(this);
+		if (observing == null) observing = new ArrayDeque<>();
+
+		ReaderObservations opened = new ReaderObservations(this);
+		observing.push(opened);
+		return opened;
+	}
+
+	/**
+	 * Stops recording into the given observations, which must be the innermost open in this
+	 * pass, and adds what they observed to the observations that enclose them, if any.
+	 *
+	 * @param observations the observations to close
+	 * @throws IllegalStateException if the observations are not the innermost open in this
+	 *                               pass, which are then left open
+	 */
+	protected void close(ReaderObservations observations) {
+		if (observing == null || observing.peek() != observations) {
+			throw new IllegalStateException("Reader observations closed out of order");
+		}
+
+		observing.pop();
+		ReaderObservations enclosing = observing.peek();
+		if (enclosing != null) enclosing.recordAll(observations);
 	}
 
 	/**
@@ -147,12 +173,14 @@ public class ProcessReaders {
 	}
 
 	/**
-	 * Returns reader counts that cover no process, for an optimization pass with no root.
+	 * Creates reader counts that cover no process, for an optimization pass with no root.
+	 * Every call creates new counts, because the {@link #observe() observations} of a pass are
+	 * kept with its reader counts and must not be shared with any other pass.
 	 *
-	 * @return reader counts that report a single reader for every process
+	 * @return new reader counts that report a single reader for every process
 	 */
 	public static ProcessReaders unknown() {
-		return UNKNOWN;
+		return new ProcessReaders(Collections.emptyMap());
 	}
 
 	/**
