@@ -54,14 +54,14 @@ loads one loads the other. The parity script takes any of them.
 |---|---|---|
 | Convolution 2-D, SiLU, linear | Existing | `ConvolutionLayerFeatures`, `LayerFeatures` |
 | GroupNorm (channel-first, affine) | **New** in stage 1, general layer + PDSL `group_norm` | `NormalizationLayerFeatures.groupNorm`, `PdslBuiltins` |
-| LayerNorm, GEGLU feed-forward, residual sublayers | Existing; explicit-epsilon overloads **added** | `TransformerBlockFeatures` |
+| LayerNorm, GEGLU feed-forward, residual sublayers | Existing; the sub-layers **take** their pre-norm epsilon | `TransformerBlockFeatures` |
 | Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
-| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) | `DiffusionFeatures.timesteps/timestepFeatures` |
+| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) over the existing Fourier feature projection, moved to `DiffusionFeatures` with a cosines-first choice | `DiffusionFeatures.timesteps/fourierFeatures/timestepFeatures` |
 | Timestep MLP | Existing | `DiffusionTransformerFeatures.timestepEmbedding` |
-| Residual block with timestep injection | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock` |
+| Residual block with timestep injection | **New** general layer; the shift is added by the PDSL `add(offsets, axis)` | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock`, `PdslBuiltins` |
 | Spatial transformer with cross-attention | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetSpatialTransformer` |
-| Strided down-sampling, nearest up-sampling + conv | **New** / existing | `unet_resampling.pdsl`, `DiffusionFeatures.stridedDownsample/upsample` |
-| Skip save / join (concatenate along channels) | **New** PDSL layers over existing `capture`/`concat_input` | `unet_blocks.pdsl`, `UNetFeatures.unetSkipSave/unetSkipJoin` |
+| Strided down-sampling, nearest up-sampling + conv | Existing: a stride-2 `convolution2d`; nearest up-sampling over checkpoint weights | `ConvolutionLayerFeatures.convolution2d`, `unet_resampling.pdsl`, `DiffusionFeatures.upsample` |
+| Skip connections (concatenate along channels) | Existing: a branch of the main path joined by `concat(axis, Block)` | `SequentialBlock.branch`, `LayerRoutingFeatures.concat` |
 | U-Net assembly + checkpoint mapping | **New** | `LatentDiffusionUNet`, `LatentDiffusionUNetConfig` |
 | Sampling loop, DDIM step | Existing | `DiffusionSampler`, `DDIMSamplingStrategy` |
 | `scaled_linear` betas, v-prediction | **Gap** — `DiffusionNoiseScheduler` has the cosine schedule and epsilon prediction only | tracker task filed |
@@ -136,10 +136,11 @@ has not been analysed; the test saves the step's profile to `results/tango_unet_
 
 ### Limits of this stage
 
-* **Inference only at batch 1.** The cross-attention keys and values are computed from the
-  context buffer as constants of the graph, and the skip connections are captured buffers,
-  so neither carries a gradient; training the U-Net is out of scope for the replication.
-  Classifier-free guidance therefore runs the conditional and unconditional branches as two
+* **Inference at batch 1.** The skip connections, the residual blocks' timestep shifts and the
+  cross-attention keys and values are all edges of the graph (branches of the main path, of the
+  timestep input and of the context input), so a backward pass reaches every weight; training
+  the U-Net is nevertheless out of scope for the replication. The network is built for one
+  batch entry, so classifier-free guidance runs the conditional and unconditional branches as two
   calls rather than as one batch of two.
 * **The published sampling schedule cannot be expressed yet** (`scaled_linear` betas,
   v-prediction): the sampler step in the tests uses the framework's DDIM step on its cosine

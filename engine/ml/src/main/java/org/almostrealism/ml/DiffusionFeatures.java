@@ -19,6 +19,7 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -188,18 +189,43 @@ public interface DiffusionFeatures extends LayerFeatures {
 		}
 
 		int hDim = inputCount / 2;
+		CollectionProducer frequencies = integers(0, hDim)
+				.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp()
+				.multiply(scale / (2.0 * Math.PI)).reshape(hDim, 1);
 
 		return input -> {
 			int batch = shape(input).getTotalSize();
-			CollectionProducer frequencies = integers(0, hDim)
-					.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp()
-					.traverse(0).repeat(batch).reshape(batch, hDim);
-			CollectionProducer arguments = c(input).reshape(batch).traverse(1).repeat(hDim)
-					.reshape(batch, hDim).multiply(frequencies).multiply(scale);
-			CollectionProducer sines = sin(arguments);
-			CollectionProducer cosines = cos(arguments);
-			return flip ? concat(1, cosines, sines) : concat(1, sines, cosines);
+			return fourierFeatures(batch, inputCount, c(input).reshape(batch, 1), frequencies, flip);
 		};
+	}
+
+	/**
+	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer: the
+	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and then
+	 * their cosines and sines side by side, the cosines first or the sines first. The frequencies may
+	 * be learned weights or a computed ladder, such as the geometric one of the sinusoidal timestep
+	 * embedding of {@link #timesteps(int, boolean, double, double, int)}, so every sinusoidal feature
+	 * of a scalar is this one computation.
+	 *
+	 * @param batchSize    batch dimension
+	 * @param outFeatures  number of output features; must be even for sin/cos pairs
+	 * @param input        the scalar input producer of shape {@code [batchSize, inFeatures]}
+	 * @param frequencies  the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
+	 * @param cosinesFirst whether the cosines precede the sines
+	 * @return a producer of the Fourier feature projection, {@code [batchSize, outFeatures]}
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
+	 */
+	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
+											   Producer<PackedCollection> input,
+											   Producer<PackedCollection> frequencies,
+											   boolean cosinesFirst) {
+		if (outFeatures % 2 != 0) {
+			throw new IllegalArgumentException("Output features must be even for Fourier features");
+		}
+
+		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), c(frequencies).transpose(1)));
+		TraversalPolicy shape = shape(batchSize, outFeatures);
+		return cosinesFirst ? concat(shape, cos(f), sin(f)) : concat(shape, sin(f), cos(f));
 	}
 
 	/**
@@ -381,26 +407,8 @@ public interface DiffusionFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Builds the strided downsampling stage of {@link #UNET_RESAMPLING_ASSET} over a convolution a
-	 * checkpoint supplies: a 3x3 convolution with stride 2 and zero padding 1,
-	 * {@code (batch, channels, h, w) -> (batch, outChannels, h/2, w/2)} for an even height and
-	 * width. This is the downsampler of the latent diffusion U-Nets, whose checkpoints carry its
-	 * weight; {@link #downsample(int, int)} builds the pixel-unshuffle stage instead.
-	 *
-	 * @param inputShape the feature map shape {@code [batch, channels, height, width]}
-	 * @param convWeight the convolution weight {@code [outChannels, channels, 3, 3]}
-	 * @param convBias   the convolution bias {@code [outChannels]}, or {@code null}
-	 * @return the downsampling block
-	 */
-	default Block stridedDownsample(TraversalPolicy inputShape, PackedCollection convWeight,
-									PackedCollection convBias) {
-		return resamplingLayer("unet_downsample_strided", inputShape, convWeight, convBias);
-	}
-
-	/**
 	 * Builds a layer of {@link #UNET_RESAMPLING_ASSET} for a {@code [batch, channels, height, width]}
-	 * feature map, binding the dimensions of the map and the convolution weight and bias. A layer
-	 * that does not declare the dimensions ignores them.
+	 * feature map, binding the dimensions of the map and the convolution weight and bias.
 	 *
 	 * @param layer      the layer of the asset to build
 	 * @param inputShape the shape of the feature map

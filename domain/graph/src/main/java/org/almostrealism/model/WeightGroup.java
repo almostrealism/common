@@ -23,6 +23,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -61,19 +62,22 @@ public interface WeightGroup extends CollectionFeatures {
 
 	/**
 	 * Returns the weight with the given name viewed in the shape a reader expects of it, failing
-	 * when this group holds none or holds it with a different number of values. A checkpoint may
-	 * store a tensor in another layout of the same size, such as a 1x1 convolution kernel as a
-	 * matrix; the view gives the reader the shape it computes with.
+	 * when this group holds none or holds it in another shape. The stored and expected shapes are
+	 * compared after {@link TraversalPolicy#trim() trimming} their trailing unit dimensions, so a
+	 * checkpoint may store a 1x1 convolution kernel as a matrix, but a tensor of the same size in
+	 * another layout, such as the transpose of a matrix, is refused rather than read in the wrong
+	 * order.
 	 *
 	 * @param key      the weight's name within this group
 	 * @param expected the shape the reader expects
 	 * @return the weight, viewed in {@code expected}
 	 * @throws IllegalArgumentException if this group holds no weight named {@code key}, or holds it
-	 *                                  with a size other than that of {@code expected}
+	 *                                  in a shape that differs from {@code expected} other than by
+	 *                                  trailing unit dimensions
 	 */
 	default PackedCollection require(String key, TraversalPolicy expected) {
 		PackedCollection weight = require(key);
-		if (weight.getShape().getTotalSizeLong() != expected.getTotalSizeLong()) {
+		if (!Arrays.equals(weight.getShape().trim().extent(), expected.trim().extent())) {
 			throw new IllegalArgumentException("Expected " + expected + " for " + key
 					+ " while " + weight.getShape() + " was provided");
 		}

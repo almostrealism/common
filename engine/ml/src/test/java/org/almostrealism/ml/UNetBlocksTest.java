@@ -17,18 +17,24 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.AudioEncoderPrimitivesTest;
 import org.almostrealism.dsl.GroupNormPrimitiveTest;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
+import java.util.function.DoubleSupplier;
+import java.util.function.Function;
 
 /**
  * Tests of the latent diffusion U-Net building blocks of {@link UNetFeatures} and
@@ -37,7 +43,8 @@ import java.util.Random;
  *
  * <ul>
  *   <li>the sinusoidal timestep features, with and without the cosines first</li>
- *   <li>the residual block with the timestep shift, keeping its channels and changing them</li>
+ *   <li>the residual block with the timestep shift, keeping its channels and changing them, and the
+ *       gradient it passes to the layers that compute the shift</li>
  *   <li>the strided 3x3 downsampler and the nearest-neighbour upsampler</li>
  *   <li>projected cross-attention to a context with one masked token</li>
  *   <li>the spatial transformer around a self-attention, cross-attention and GELU-gated
@@ -127,9 +134,9 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		AttentionWeights w = new AttentionWeights(random, 4, 4);
 		Assert.assertThrows(IllegalArgumentException.class, () -> projectedSelfAttention(1, 5, 3,
 				w.q, null, w.k, null, w.v, null, w.out, w.outBias));
-		PackedCollection context = gaussian(shape(1, 2, 4), random);
+		Block context = passThrough(shape(1, 2, 4));
 		Assert.assertThrows(IllegalArgumentException.class, () -> projectedCrossAttention(1, 5, 2, 3,
-				w.q, null, w.k, null, w.v, null, w.out, w.outBias, cp(context), null));
+				w.q, null, w.k, null, w.v, null, w.out, w.outBias, context, null));
 	}
 
 	/** A residual block that changes its channels runs its skip path through a 1x1 convolution. */
@@ -152,9 +159,61 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		Assert.assertThrows(IllegalArgumentException.class, () -> unetResnetBlock(shape, 2, GROUP_NORM_EPSILON,
 				gaussian(shape(4), random), gaussian(shape(4), random),
 				gaussian(shape(8, 4, 3, 3), random), gaussian(shape(8), random),
-				cp(gaussian(shape(1, 8), random)),
+				passThrough(shape(1, 8)),
 				gaussian(shape(8), random), gaussian(shape(8), random),
 				gaussian(shape(8, 8, 3, 3), random), gaussian(shape(8), random), null, null));
+	}
+
+	/**
+	 * The timestep shift is an operand of the residual block, so a backward pass through the block
+	 * trains both the projection of the embedding to the shift and the layer that produces the
+	 * embedding: their gradients match finite differences and are not zero, which they would be if the
+	 * embedding were copied to a buffer and read back as a constant.
+	 */
+	@Test(timeout = 600000)
+	public void resnetBlockTrainsItsTimestepProjection() {
+		Random random = new Random(19);
+		int channels = 4;
+		TraversalPolicy shape = shape(1, channels, 3, 3);
+		TraversalPolicy timeShape = shape(1, 3);
+		PackedCollection embedWeight = gaussian(shape(5, 3), random);
+		PackedCollection projWeight = gaussian(shape(channels, 5), random);
+		PackedCollection input = gaussian(shape, random);
+		PackedCollection time = gaussian(timeShape, random);
+		PackedCollection outputGradient = gaussian(shape, random);
+
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(shape, recorder);
+		SequentialBlock shift = new SequentialBlock(timeShape);
+		model.addInput(shift);
+		shift.add(dense(embedWeight));
+		shift.add(silu());
+		shift.add(dense(projWeight, gaussian(shape(channels), random)));
+		model.add(unetResnetBlock(shape, 2, GROUP_NORM_EPSILON,
+				gaussian(shape(channels), random), gaussian(shape(channels), random),
+				gaussian(shape(channels, channels, 3, 3), random), gaussian(shape(channels), random), shift,
+				gaussian(shape(channels), random), gaussian(shape(channels), random),
+				gaussian(shape(channels, channels, 3, 3), random), gaussian(shape(channels), random), null, null));
+
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input, time);
+			compiled.backward(outputGradient);
+
+			Evaluable<PackedCollection> loss = multiply(cv(shape, 0), cv(shape, 1)).sum().get();
+			DoubleSupplier objective = () ->
+					loss.evaluate(compiled.forward(input, time), outputGradient).toDouble();
+			for (PackedCollection weight : List.of(projWeight, embedWeight)) {
+				double[] numeric = extrapolatedDifferences(weight, 1e-2, objective);
+				double[] analytic = recorder.gradientOfSize(numeric.length);
+				double magnitude = maxDifference(numeric, new double[numeric.length]);
+				double difference = maxDifference(numeric, analytic);
+				log("weight of " + numeric.length + " values: max |numeric|=" + magnitude
+						+ " max |diff|=" + difference);
+				Assert.assertTrue("the gradient must not be trivially zero", magnitude > 1e-3);
+				Assert.assertTrue("the gradient of a weight of " + numeric.length + " values differs by "
+						+ difference + " of " + magnitude, difference <= 0.02 * magnitude);
+			}
+		}
 	}
 
 	/**
@@ -170,7 +229,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection bias = gaussian(shape(3), random);
 
 		assertMatches("downsample", conv2d(values(input), 1, 2, 4, 6, values(weight), values(bias), 3, 3, 2, 1),
-				run(stridedDownsample(shape, weight, bias), input));
+				run(convolution2d(shape, weight, bias, 2, 1), input));
 
 		double[] x = values(input);
 		double[] repeated = new double[x.length * 4];
@@ -203,11 +262,11 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection mask = pack(1.0, 0.0, 1.0).reshape(shape(1, contextLen));
 		AttentionWeights w = new AttentionWeights(random, dim, contextDim);
 
-		Block attention = projectedCrossAttention(1, seqLen, contextLen, heads, w.q, null, w.k, null, w.v, null,
-				w.out, w.outBias, cp(context), cp(mask));
 		assertMatches("cross attention",
 				attention(values(input), seqLen, values(context), contextLen, values(mask), heads, w),
-				run(attention, input));
+				run(contextInput -> projectedCrossAttention(1, seqLen, contextLen, heads,
+						w.q, null, w.k, null, w.v, null, w.out, w.outBias, contextInput, cp(mask)),
+						shape(1, seqLen, dim), input, context));
 	}
 
 	/**
@@ -238,12 +297,15 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection projOutBias = gaussian(shape(channels), random);
 		TransformerWeights t = new TransformerWeights(random, channels, contextDim, inner);
 
+		Model model = new Model(shape);
+		Block contextInput = passThrough(shape(1, contextLen, contextDim));
+		model.addInput(contextInput);
 		Block block = crossAttentionTransformerBlock(1, positions, contextLen, heads, LAYER_NORM_EPSILON,
 				t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
 				t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out, t.cross.outBias,
-				cp(context), null, t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias);
-		Block transformer = unetSpatialTransformer(shape, 2, GROUP_NORM_EPSILON, normWeight, normBias,
-				projIn, projInBias, block, projOut, projOutBias);
+				contextInput, null, t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias);
+		model.add(unetSpatialTransformer(shape, 2, GROUP_NORM_EPSILON, normWeight, normBias,
+				projIn, projInBias, block, projOut, projOutBias));
 
 		double[] x = values(input);
 		double[] normalized = GroupNormPrimitiveTest.hostGroupNorm(shape, 2, x, values(normWeight), values(normBias));
@@ -267,14 +329,12 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			}
 		}
 
-		Model model = new Model(shape);
-		model.add(transformer);
 		try (CompiledModel compiled = model.compile(false)) {
-			double[] actual = compiled.forward(input).toArray();
+			double[] actual = compiled.forward(input, context).toArray();
 			assertMatches("spatial transformer", expected, actual);
 
-			cp(gaussian(shape(1, contextLen, contextDim), new Random(17))).into(context).evaluate();
-			double[] changed = compiled.forward(input).toArray();
+			PackedCollection changedContext = gaussian(shape(1, contextLen, contextDim), new Random(17));
+			double[] changed = compiled.forward(input, changedContext).toArray();
 			Assert.assertTrue("a different context must change the output",
 					maxDifference(actual, changed) > 1e-3);
 		}
@@ -299,10 +359,6 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection context = gaussian(shape(1, contextLen, contextDim), random);
 		TransformerWeights t = new TransformerWeights(random, dim, contextDim, 8);
 
-		Block block = crossAttentionTransformerBlock(1, seqLen, contextLen, heads, epsilon,
-				t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
-				t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out, t.cross.outBias,
-				cp(context), null, t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias);
 
 		double[] ones = new double[contextLen];
 		Arrays.fill(ones, 1.0);
@@ -312,7 +368,13 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				heads, LAYER_NORM_EPSILON, t);
 		Assert.assertTrue("the epsilon must matter for this input", maxDifference(expected, defaultEpsilon) > 1e-2);
 
-		assertMatches("transformer block epsilon=" + epsilon, expected, run(block, input));
+		assertMatches("transformer block epsilon=" + epsilon, expected,
+				run(contextInput -> crossAttentionTransformerBlock(1, seqLen, contextLen, heads, epsilon,
+						t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
+						t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out,
+						t.cross.outBias, contextInput, null, t.norm3Weight, t.norm3Bias,
+						t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias),
+						shape(1, seqLen, dim), input, context));
 	}
 
 	/**
@@ -341,10 +403,6 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection shortcutWeight = shortcut ? gaussian(shape(outChannels, inChannels, 1, 1), random) : null;
 		PackedCollection shortcutBias = shortcut ? gaussian(shape(outChannels), random) : null;
 
-		Block block = unetResnetBlock(shape, groups, GROUP_NORM_EPSILON, norm1Weight, norm1Bias,
-				conv1Weight, conv1Bias, cp(timeShift), norm2Weight, norm2Bias, conv2Weight, conv2Bias,
-				shortcutWeight, shortcutBias);
-
 		double[] x = values(input);
 		double[] h = silu(GroupNormPrimitiveTest.hostGroupNorm(shape, groups, x,
 				values(norm1Weight), values(norm1Bias)));
@@ -364,8 +422,13 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			h[i] += skip[i];
 		}
 
-		Assert.assertArrayEquals(outShape.extent(), block.getOutputShape().extent());
-		assertMatches("resnet block " + inChannels + "->" + outChannels, h, run(block, input));
+		assertMatches("resnet block " + inChannels + "->" + outChannels, h, run(shift -> {
+			Block block = unetResnetBlock(shape, groups, GROUP_NORM_EPSILON, norm1Weight, norm1Bias,
+					conv1Weight, conv1Bias, shift, norm2Weight, norm2Bias, conv2Weight, conv2Bias,
+					shortcutWeight, shortcutBias);
+			Assert.assertArrayEquals(outShape.extent(), block.getOutputShape().extent());
+			return block;
+		}, shape, input, timeShift));
 	}
 
 	/**
@@ -600,7 +663,28 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	}
 
 	/**
-	 * Compiles {@code block} into a model and forwards {@code input} once.
+	 * Compiles a block that attends to a context into a model whose second input is that context,
+	 * and forwards {@code input} and {@code context} once.
+	 *
+	 * @param attention  builds the block from the context input block
+	 * @param inputShape the block's input shape
+	 * @param input      the input
+	 * @param context    the context
+	 * @return the output values
+	 */
+	private double[] run(Function<Block, Block> attention, TraversalPolicy inputShape,
+						 PackedCollection input, PackedCollection context) {
+		Model model = new Model(inputShape);
+		Block contextInput = passThrough(context.getShape());
+		model.addInput(contextInput);
+		model.add(attention.apply(contextInput));
+		try (CompiledModel compiled = model.compile(false)) {
+			return compiled.forward(input, context).toArray();
+		}
+	}
+
+	/**
+	 * Compiles a block on its own and runs it once.
 	 *
 	 * @param block the block
 	 * @param input the input

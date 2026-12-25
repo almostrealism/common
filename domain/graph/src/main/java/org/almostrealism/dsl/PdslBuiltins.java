@@ -127,7 +127,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "permute": return callPermute(args);
 			case "identity": return callIdentity(args);
 			case "scale": return callScale(args);
-			case "add": return callAdd(args);
+			case "add": return callAdd(args, consumedBranchOperands);
 			case "modulate": return callModulate(args);
 			case "blend": return callBlend(args);
 			case "concat_input": return callConcatInput(args);
@@ -1514,16 +1514,47 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 	/**
 	 * Builds a layer factory that adds a tensor to its input, repeated across the input's leading
-	 * axes: the tensor's shape must be the input's trailing axes.
+	 * axes: the tensor's shape must be the input's trailing axes. With an axis,
+	 * {@code add(offsets, axis)}, the offsets instead hold one value per batch entry and position
+	 * along {@code axis}, {@code [batch, length(axis)]}, each added to every element at that
+	 * position across the other non-batch axes: the shift-only counterpart of
+	 * {@code modulate(factors, offsets, axis)}, as {@code scale(factors, axis)} is its scale-only one.
 	 *
-	 * @param args {@code (addend)}: a collection or a producer
+	 * <p>Offsets given as a tensor enter the sum as a constant. Offsets given as a branch are the
+	 * sum's second operand, so a backward pass carries their gradient into the branch, as for
+	 * {@link #callScaledDotProduct}; a branch feeds one operand.</p>
+	 *
+	 * @param args {@code (addend)}: a collection or a producer; or {@code (offsets, axis)}, the
+	 *             offsets a collection, a producer or a branch
+	 * @param consumedBranchOperands the branches already consumed as an operand in this build; a
+	 *                               branch of offsets is added to it, and reuse of one is rejected
 	 * @return a factory that creates the addition for an input whose trailing axes are the
-	 *         addend's shape
+	 *         addend's shape, or which has the axis
 	 * @see org.almostrealism.layers.LayerFeatures#addBroadcast
+	 * @see org.almostrealism.layers.LayerFeatures#modulate(TraversalPolicy, int, Producer, Producer,
+	 *      io.almostrealism.compute.ComputeRequirement...)
 	 */
-	private Function<TraversalPolicy, CellularLayer> callAdd(List<Object> args) {
+	private Function<TraversalPolicy, CellularLayer> callAdd(List<Object> args, Set<Block> consumedBranchOperands) {
+		if (args.size() == 2 && args.get(1) instanceof Number) {
+			int axis = toInt(args.get(1));
+			if (args.get(0) instanceof Block) {
+				Block branch = (Block) args.get(0);
+				if (!consumedBranchOperands.add(branch)) {
+					throw new PdslParseException("add() offsets are a branch already consumed by another operand");
+				}
+				return inputShape -> {
+					PdslAxisValues.requireShape("add() offsets", branch.getOutputShape(), axis, inputShape);
+					return compose("addAlongAxis", inputShape, branch, inputShape,
+							(input, offsets) -> c(input).add(broadcast(inputShape, axis, offsets)));
+				};
+			}
+			PdslAxisValues offsets = axisValues("add() offsets", args.get(0), axis);
+			return inputShape -> modulate(inputShape, axis, null, offsets.forInput(inputShape));
+		}
+
 		if (args.size() != 1) {
-			throw new PdslParseException("add() expects one tensor, got " + args.size() + " arguments");
+			throw new PdslParseException("add() expects one tensor, or offsets and an axis, got "
+					+ args.size() + " arguments");
 		}
 
 		Function<TraversalPolicy, CellularLayer> factory =

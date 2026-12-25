@@ -150,7 +150,7 @@ public class FeedForwardSublayerAssetTest extends TestSuiteBase implements Trans
 				Weights w = new Weights();
 				Block body = gluFeedForward(blockShape(), w.weightIn, w.biasIn, w.weightOut, w.biasOut,
 						silu(), ProjectionFactory.dense());
-				Block asset = feedForwardResidualSublayer(blockShape(), normType,
+				Block asset = feedForwardResidualSublayer(blockShape(), normType, normType.defaultEpsilon(),
 						w.normWeight, w.normBias(normType),
 						modulated ? cp(w.modScale) : null,
 						modulated ? cp(w.modShift) : null,
@@ -201,6 +201,7 @@ public class FeedForwardSublayerAssetTest extends TestSuiteBase implements Trans
 		Block body = gluFeedForward(blockShape(), w.weightIn, w.biasIn, w.weightOut, w.biasOut,
 				silu(), ProjectionFactory.dense());
 		Block sublayer = feedForwardResidualSublayer(blockShape(), NormalizationType.LAYER,
+				NormalizationType.LAYER.defaultEpsilon(),
 				w.normWeight, w.normBias, cp(modScale), cp(modShift), cp(gate), body);
 
 		PackedCollection out = run(sublayer, w.input);
@@ -242,7 +243,8 @@ public class FeedForwardSublayerAssetTest extends TestSuiteBase implements Trans
 		Block body = gluFeedForward(blockShape(), w.weightIn, w.biasIn, w.weightOut, w.biasOut,
 				silu(), ProjectionFactory.dense());
 		try {
-			feedForwardResidualSublayer(blockShape(), NormalizationType.LAYER, w.normWeight, w.normBias,
+			feedForwardResidualSublayer(blockShape(), NormalizationType.LAYER,
+					NormalizationType.LAYER.defaultEpsilon(), w.normWeight, w.normBias,
 					modScale == null ? null : cp(modScale),
 					modShift == null ? null : cp(modShift),
 					gate == null ? null : cp(gate),
@@ -295,7 +297,7 @@ public class FeedForwardSublayerAssetTest extends TestSuiteBase implements Trans
 
 		Block body = gluFeedForward(blockShape(), w.weightIn, w.biasIn, w.weightOut, w.biasOut,
 				silu(), ProjectionFactory.dense());
-		Block asset = feedForwardResidualSublayer(blockShape(), normType, w.normWeight, normBias,
+		Block asset = feedForwardResidualSublayer(blockShape(), normType, normType.defaultEpsilon(), w.normWeight, normBias,
 				modulated ? cp(w.modScale) : null,
 				modulated ? cp(w.modShift) : null,
 				modulated ? cp(w.gate) : null,

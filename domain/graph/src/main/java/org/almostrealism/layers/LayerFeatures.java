@@ -1348,22 +1348,28 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * batch entry its own factor and offset per channel, which is how adaptive layer normalization
 	 * conditions a normalized activation.
 	 *
+	 * <p>Without factors the layer only shifts, {@code x + offset}: the per-channel shift a
+	 * convolutional diffusion U-Net adds to every position of a feature map for its timestep.</p>
+	 *
 	 * <p>The factors and offsets are operands of the layer, not weights of it: the backward pass
-	 * delivers the output gradient times the factors to the input, and no gradient to the factors
-	 * or the offsets.</p>
+	 * delivers the output gradient times the factors (or the output gradient itself, without
+	 * factors) to the input, and no gradient to the factors or the offsets.</p>
 	 *
 	 * @param shape        the input and output shape, whose first axis is the batch
 	 * @param axis         the axis the factors and offsets index (never the batch axis)
-	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}
+	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}, or {@code null}
+	 *                     for a shift alone
 	 * @param offsets      the offsets, shape {@code (batch, shape.length(axis))}
 	 * @param requirements optional compute requirements
 	 * @return the constructed modulation {@link CellularLayer}
 	 */
 	default CellularLayer modulate(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
 								   Producer<PackedCollection> offsets, ComputeRequirement... requirements) {
-		return layer("modulateAlongAxis", shape, shape,
-				input -> c(input).multiply(broadcast(shape, axis, factors))
-						.add(broadcast(shape, axis, offsets)), requirements);
+		return layer("modulateAlongAxis", shape, shape, input -> {
+			CollectionProducer in = c(input);
+			if (factors != null) in = in.multiply(broadcast(shape, axis, factors));
+			return in.add(broadcast(shape, axis, offsets));
+		}, requirements);
 	}
 
 	/**

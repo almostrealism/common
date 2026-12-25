@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
@@ -27,9 +28,10 @@ import java.util.Map;
 
 /**
  * Checks {@link org.almostrealism.model.WeightGroup#require(String, io.almostrealism.collect.TraversalPolicy)}
- * over a {@link StateDictionary}: a weight stored in another layout of the same size is returned
- * as a view in the shape the reader expects, holding the stored values, and a weight of a
- * different size or a missing weight is refused.
+ * over a {@link StateDictionary}: a weight stored with the expected shape up to trailing unit
+ * dimensions is returned as a view in the shape the reader expects, holding the stored values, and
+ * a weight of a different size, a weight of the same size in another layout, or a missing weight
+ * is refused.
  */
 public class WeightGroupShapedRequireTest extends TestSuiteBase {
 
@@ -72,6 +74,25 @@ public class WeightGroupShapedRequireTest extends TestSuiteBase {
 				try {
 					dictionary.require("conv.weight", shape(size));
 					Assert.fail("a weight of 12 values was read as " + size);
+				} catch (IllegalArgumentException expected) {
+					Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("conv.weight"));
+				}
+			}
+		}
+	}
+
+	/**
+	 * A weight of the expected size stored in another layout, such as the transpose of the expected
+	 * matrix, is refused naming the key, because reading it as the expected shape would take its
+	 * values in the wrong order.
+	 */
+	@Test(timeout = 60000)
+	public void sameSizeInAnotherLayoutIsRefused() {
+		try (StateDictionary dictionary = dictionary()) {
+			for (TraversalPolicy layout : new TraversalPolicy[] { shape(3, 4), shape(12), shape(2, 6), shape(1, 4, 3) }) {
+				try {
+					dictionary.require("conv.weight", layout);
+					Assert.fail("a [4, 3] weight was read as " + layout);
 				} catch (IllegalArgumentException expected) {
 					Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("conv.weight"));
 				}

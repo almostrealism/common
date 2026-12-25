@@ -44,7 +44,7 @@ import java.util.function.DoubleSupplier;
  *       in plain double precision on the host, so the value, the {@code 2π} factor and the cosine-then-sine
  *       ordering are checked independently of the framework layers; and</li>
  *   <li>the Java producer assembly that preceded the asset (the {@code concat(cos(...), sin(...))} producer
- *       form of {@link DiffusionTransformerFeatures#fourierFeatures(int, int, Producer, PackedCollection)},
+ *       form of {@link DiffusionTransformerFeatures#fourierFeatures(int, int, Producer, Producer, boolean)},
  *       which the pre-migration block form wrapped in a single {@code layer}), so the migration is pinned
  *       against the exact structure it replaced.</li>
  * </ul>
@@ -198,7 +198,7 @@ public class FourierFeaturesAssetTest extends TestSuiteBase implements Diffusion
 		return layer("fourierFeaturesReference",
 				shape(batchSize, inFeatures),
 				shape(batchSize, outFeatures),
-				in -> fourierFeatures(batchSize, outFeatures, in, frequencies));
+				in -> fourierFeatures(batchSize, outFeatures, in, cp(frequencies), true));
 	}
 
 	/**

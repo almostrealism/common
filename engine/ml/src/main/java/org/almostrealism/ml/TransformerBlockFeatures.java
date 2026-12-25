@@ -140,6 +140,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *
 	 * @param blockShape     the sub-layer input and output shape {@code [batch, seqLen, dim]}
 	 * @param normType       the normalization family of the pre-normalization
+	 * @param epsilon        the epsilon the pre-normalization adds to its statistic
 	 * @param preNormWeight  the pre-normalization scale weights
 	 * @param preNormBias    the pre-normalization shift weights, or {@code null} for none
 	 * @param modScale       the adaLN multiplicative modulation {@code 1 + scale}, shape
@@ -148,36 +149,6 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *                       {@code null} for no modulation
 	 * @param gate           the adaLN output gate {@code sigmoid(1 - gate)}, shape {@code [batch, dim]},
 	 *                       or {@code null} for no modulation
-	 * @param attention      the self-attention sub-block, mapping {@code blockShape} to {@code blockShape}
-	 * @return the residual self-attention sub-layer block
-	 * @throws IllegalArgumentException if the {@code modScale}, {@code modShift} and {@code gate}
-	 *                                  producers are not either all supplied or all {@code null}
-	 */
-	default Block selfAttentionResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
-												PackedCollection preNormWeight, PackedCollection preNormBias,
-												Producer<PackedCollection> modScale,
-												Producer<PackedCollection> modShift,
-												Producer<PackedCollection> gate,
-												Block attention) {
-		return selfAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
-				preNormWeight, preNormBias, modScale, modShift, gate, attention);
-	}
-
-	/**
-	 * Builds the pre-norm residual self-attention sub-layer of a transformer block with an explicit
-	 * pre-normalization epsilon, for a checkpoint trained with an epsilon other than the family's
-	 * {@link NormalizationType#defaultEpsilon() default}. Otherwise as
-	 * {@link #selfAttentionResidualSublayer(TraversalPolicy, NormalizationType, PackedCollection,
-	 * PackedCollection, Producer, Producer, Producer, Block)}.
-	 *
-	 * @param blockShape     the sub-layer input and output shape {@code [batch, seqLen, dim]}
-	 * @param normType       the normalization family of the pre-normalization
-	 * @param epsilon        the epsilon the pre-normalization adds to its statistic
-	 * @param preNormWeight  the pre-normalization scale weights
-	 * @param preNormBias    the pre-normalization shift weights, or {@code null} for none
-	 * @param modScale       the adaLN multiplicative modulation, or {@code null} for no modulation
-	 * @param modShift       the adaLN additive modulation, or {@code null} for no modulation
-	 * @param gate           the adaLN output gate, or {@code null} for no modulation
 	 * @param attention      the self-attention sub-block, mapping {@code blockShape} to {@code blockShape}
 	 * @return the residual self-attention sub-layer block
 	 * @throws IllegalArgumentException if the {@code modScale}, {@code modShift} and {@code gate}
@@ -232,6 +203,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *
 	 * @param blockShape    the sub-layer input and output shape {@code [batch, seqLen, dim]}
 	 * @param normType      the normalization family of the pre-normalization
+	 * @param epsilon       the epsilon the pre-normalization adds to its statistic
 	 * @param ffnNormWeight the pre-normalization scale weights
 	 * @param ffnNormBias   the pre-normalization shift weights, or {@code null} for none
 	 * @param modScale      the adaLN multiplicative modulation {@code 1 + scale}, shape
@@ -242,36 +214,6 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *                      {@code null} for no modulation
 	 * @param feedForward   the norm-free gated-linear feed-forward body, mapping {@code blockShape} to
 	 *                      {@code blockShape} (see {@link FeedForwardFeatures#gluFeedForward})
-	 * @return the residual feed-forward sub-layer block
-	 * @throws IllegalArgumentException if the {@code modScale}, {@code modShift} and {@code gate}
-	 *                                  producers are not either all supplied or all {@code null}
-	 */
-	default Block feedForwardResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
-											  PackedCollection ffnNormWeight, PackedCollection ffnNormBias,
-											  Producer<PackedCollection> modScale,
-											  Producer<PackedCollection> modShift,
-											  Producer<PackedCollection> gate,
-											  Block feedForward) {
-		return feedForwardResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
-				ffnNormWeight, ffnNormBias, modScale, modShift, gate, feedForward);
-	}
-
-	/**
-	 * Builds the pre-norm residual feed-forward sub-layer of a transformer block with an explicit
-	 * pre-normalization epsilon, for a checkpoint trained with an epsilon other than the family's
-	 * {@link NormalizationType#defaultEpsilon() default}. Otherwise as
-	 * {@link #feedForwardResidualSublayer(TraversalPolicy, NormalizationType, PackedCollection,
-	 * PackedCollection, Producer, Producer, Producer, Block)}.
-	 *
-	 * @param blockShape    the sub-layer input and output shape {@code [batch, seqLen, dim]}
-	 * @param normType      the normalization family of the pre-normalization
-	 * @param epsilon       the epsilon the pre-normalization adds to its statistic
-	 * @param ffnNormWeight the pre-normalization scale weights
-	 * @param ffnNormBias   the pre-normalization shift weights, or {@code null} for none
-	 * @param modScale      the adaLN multiplicative modulation, or {@code null} for no modulation
-	 * @param modShift      the adaLN additive modulation, or {@code null} for no modulation
-	 * @param gate          the adaLN output gate, or {@code null} for no modulation
-	 * @param feedForward   the norm-free feed-forward body, mapping {@code blockShape} to {@code blockShape}
 	 * @return the residual feed-forward sub-layer block
 	 * @throws IllegalArgumentException if the {@code modScale}, {@code modShift} and {@code gate}
 	 *                                  producers are not either all supplied or all {@code null}
@@ -323,34 +265,11 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *
 	 * @param blockShape            the sub-layer input and output shape {@code [batch, seqLen, dim]}
 	 * @param normType              the normalization family of the pre-normalization
-	 * @param crossAttPreNormWeight the pre-normalization scale weights
-	 * @param crossAttPreNormBias   the pre-normalization shift weights, or {@code null} for none
-	 * @param crossAttention        the cross-attention sub-block, mapping {@code blockShape} to
-	 *                              {@code blockShape} (see {@link SequenceAttentionFeatures#sequenceCrossAttention})
-	 * @return the residual cross-attention sub-layer block
-	 */
-	default Block crossAttentionResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
-												 PackedCollection crossAttPreNormWeight,
-												 PackedCollection crossAttPreNormBias,
-												 Block crossAttention) {
-		return crossAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
-				crossAttPreNormWeight, crossAttPreNormBias, crossAttention);
-	}
-
-	/**
-	 * Builds the pre-norm residual cross-attention sub-layer of a transformer block with an explicit
-	 * pre-normalization epsilon, for a checkpoint trained with an epsilon other than the family's
-	 * {@link NormalizationType#defaultEpsilon() default}. Otherwise as
-	 * {@link #crossAttentionResidualSublayer(TraversalPolicy, NormalizationType, PackedCollection,
-	 * PackedCollection, Block)}.
-	 *
-	 * @param blockShape            the sub-layer input and output shape {@code [batch, seqLen, dim]}
-	 * @param normType              the normalization family of the pre-normalization
 	 * @param epsilon               the epsilon the pre-normalization adds to its statistic
 	 * @param crossAttPreNormWeight the pre-normalization scale weights
 	 * @param crossAttPreNormBias   the pre-normalization shift weights, or {@code null} for none
 	 * @param crossAttention        the cross-attention sub-block, mapping {@code blockShape} to
-	 *                              {@code blockShape}
+	 *                              {@code blockShape} (see {@link SequenceAttentionFeatures#sequenceCrossAttention})
 	 * @return the residual cross-attention sub-layer block
 	 */
 	default Block crossAttentionResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
@@ -934,7 +853,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 				selfQNormWeight, selfQNormBias,
 				selfKNormWeight, selfKNormBias,
 				invFreq, diffLambda, projectionFactory, normType, paddingMask, causal);
-		Block selfAttentionSublayer = selfAttentionResidualSublayer(blockShape, normType, preNormWeight, preNormBias,
+		Block selfAttentionSublayer = selfAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
+				preNormWeight, preNormBias,
 				scaleSelf, shiftSelf, gateSelf, selfAttentionBlock);
 
 		// Python: x = x + cross_attn(cross_attend_norm(x)), never modulated
@@ -950,7 +870,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 					crossQNormWeight, crossQNormBias,
 					crossKNormWeight, crossKNormBias,
 					context, attentionScores, projectionFactory, normType);
-			crossAttentionSublayer = crossAttentionResidualSublayer(blockShape, normType,
+			crossAttentionSublayer = crossAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
 					crossAttPreNormWeight, crossAttPreNormBias, crossAttention);
 		}
 
@@ -960,7 +880,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 
 		// Python: x = x + sigmoid(1 - gate_ff) * ff((1 + scale_ff) * ff_norm(x) + shift_ff)
 		Block feedForward = gluFeedForward(blockShape, w1, w1Bias, w2, w2Bias, silu(), projectionFactory);
-		Block feedForwardSublayer = feedForwardResidualSublayer(blockShape, normType, ffnNormWeight, ffnNormBias,
+		Block feedForwardSublayer = feedForwardResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
+				ffnNormWeight, ffnNormBias,
 				scaleFf, shiftFf, gateFf, feedForward);
 
 		return transformerBlockStack(blockShape, selfAttentionSublayer, crossAttentionSublayer,

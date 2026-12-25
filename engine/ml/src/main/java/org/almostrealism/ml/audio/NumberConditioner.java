@@ -32,8 +32,8 @@ import org.almostrealism.collect.PackedCollection;
  * embedding  = projection( fourierFeatures(normalized) )                     // a producer graph
  * </pre>
  * <p>The Fourier (positional) features of the normalized scalar are produced by the shared
- * {@link DiffusionTransformerFeatures#fourierFeatures(int, int, io.almostrealism.relation.Producer,
- * PackedCollection)} builder, so the projection step is the only conditioner-specific math. The
+ * {@link org.almostrealism.ml.DiffusionFeatures#fourierFeatures(int, int,
+ * io.almostrealism.relation.Producer, io.almostrealism.relation.Producer, boolean)} builder, so the projection step is the only conditioner-specific math. The
  * normalization is the only host-side arithmetic and operates purely on the scalar method argument at
  * the pipeline boundary; all tensor computation is expressed as a {@link CollectionProducer} graph
  * that the framework compiles to native code.</p>
@@ -241,8 +241,8 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	 * Produces the learned embedding of the given scalar as a {@code [1, outDim]} producer.
 	 * <p>
 	 * The scalar is normalized onto {@code [0, 1]}, expanded into Fourier features via the shared
-	 * {@link DiffusionTransformerFeatures#fourierFeatures(int, int, io.almostrealism.relation.Producer,
-	 * PackedCollection)} builder, and projected to the embedding dimension. The result is a producer
+	 * {@link org.almostrealism.ml.DiffusionFeatures#fourierFeatures(int, int,
+	 * io.almostrealism.relation.Producer, io.almostrealism.relation.Producer, boolean)} builder, and projected to the embedding dimension. The result is a producer
 	 * (not an evaluated collection), so it composes directly into a larger computation graph.
 	 * </p>
 	 *
@@ -263,7 +263,7 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	 * @return a producer of the {@code [1, outDim]} embedding
 	 */
 	public CollectionProducer embed(Producer<PackedCollection> normalized) {
-		CollectionProducer fourier = fourierFeatures(BATCH, fourierDim, normalized, frequencies);
+		CollectionProducer fourier = fourierFeatures(BATCH, fourierDim, normalized, frequencies, true);
 
 		CollectionProducer embedding = matmul(fourier, cp(projWeight).transpose(1));
 
