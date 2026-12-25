@@ -145,15 +145,13 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	protected Supplier<Runnable> forwardPush(Producer<PackedCollection> in) {
 		CollectionProducer score = cp(scores);
 		CollectionProducer chosen = largestMask(score, k);
-		CollectionProducer highest = perRow(score.traverse(1).max());
-		CollectionProducer weights = score.subtract(highest).exp();
-		CollectionProducer pool = renormalize ? weights.multiply(chosen) : weights;
-		CollectionProducer total = perRow(pool.traverse(1).sum());
+		CollectionProducer weights = softmax(score.traverse(1)).traverse(0).multiply(chosen);
+		CollectionProducer routed = renormalize ? weights.divide(perRow(weights.traverse(1).sum())) : weights;
 
 		OperationList ops = new OperationList("sequence top-" + k + " routing");
 		ops.add(into("routing scores", matmul(p(router), reshape(shape(rows, getRouterWidth()).traverse(1), in))
 				.reshape(shape(rows, members)), p(scores), false));
-		ops.add(into("routing gates", weights.multiply(chosen).divide(total).transpose(),
+		ops.add(into("routing gates", routed.transpose(),
 				p(gates), false));
 		ops.add(getDownstream().push(in));
 		return ops;

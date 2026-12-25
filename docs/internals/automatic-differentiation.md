@@ -101,8 +101,9 @@ so its delta with respect to anything but itself is zero, and every rule that di
 consumer skips it as an input that `cannotMatch` the target — no zero-valued terms are built.
 
 It is for a value whose dependence on the variables does not contribute to the derivative being
-taken. `ActivationFeatures.logSoftmax` (and with it every softmax layer) holds the row maximum it
-subtracts constant: the result is invariant to that shift, so the derivative through the maximum is
+taken. `CollectionFeatures.softmax` (and with it every softmax layer, the PDSL `softmax()` built-in,
+the top-k routers and the cross-entropy gradient) and `ActivationFeatures.logSoftmax` each hold the
+maximum they subtract constant: the result is invariant to that shift, so the derivative through the maximum is
 exactly zero, and taking it anyway selects the largest element and builds terms that cancel (for a
 small classifier, about half of the kernels of each training step). The constancy holds for the
 producer graph; a consumer whose Jacobian falls through to differentiating its own expression as a

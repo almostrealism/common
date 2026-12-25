@@ -687,23 +687,13 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 		}
 
 		double sum = 0.0;
-		double[] stable = new double[size];
-
 		for (int i = 0; i < size; i++) {
-			stable[i] = x[i + offset] - max;
-			x[i + offset] = Math.exp(stable[i]);
+			x[i + offset] = Math.exp(x[i + offset] - max);
 			sum += x[i + offset];
 		}
 
-		if (enableLogStability) {
-			double logSum = Math.log(sum);
-			for (int i = 0; i < size; i++) {
-				x[i + offset] = Math.exp(stable[i] - logSum);
-			}
-		} else {
-			for (int i = 0; i < size; i++) {
-				x[i + offset] /= sum;
-			}
+		for (int i = 0; i < size; i++) {
+			x[i + offset] /= sum;
 		}
 	}
 

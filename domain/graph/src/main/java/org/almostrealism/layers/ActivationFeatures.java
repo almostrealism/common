@@ -46,18 +46,6 @@ import java.util.function.Function;
 public interface ActivationFeatures extends GeometryFeatures {
 
 	/**
-	 * When {@code true} (default), softmax uses {@code subtractIgnoreZero} and {@code expIgnoreZero}
-	 * to skip zero-padding tokens in the attention computation.
-	 */
-	boolean enableIgnoreZero = true;
-
-	/**
-	 * When {@code true} (default), the multi-dimensional softmax subtracts the per-row maximum
-	 * before exponentiating to improve numerical stability.
-	 */
-	boolean enableLogStability = true;
-
-	/**
 	 * Creates a layer with the specified properties.
 	 * This method must be implemented by classes that provide layer creation functionality.
 	 *
@@ -99,7 +87,8 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * is non-negative and all of them together sum to 1, regardless of the rank of
 	 * {@code shape}. For per-row normalization use
 	 * {@link #softmax(TraversalPolicy, boolean, ComputeRequirement...)} or
-	 * {@link #logSoftmax(Producer)}.</p>
+	 * {@link #logSoftmax(Producer)}. The values are those of the framework's one softmax
+	 * computation, {@link #softmax(Producer, boolean)}, with the maximum subtracted.</p>
 	 *
 	 * @param shape the input/output shape
 	 * @return the softmax {@link CellularLayer}
@@ -107,7 +96,7 @@ public interface ActivationFeatures extends GeometryFeatures {
 	default CellularLayer softmax(TraversalPolicy shape) {
 		TraversalPolicy flat = shape(1, shape.getTotalSize());
 		return layer("softmax", shape, shape,
-				input -> logSoftmax(c(input).reshape(flat)).exp().reshape(shape));
+				input -> softmax(traverse(1, c(input).reshape(flat))).reshape(shape));
 	}
 
 	/**
@@ -125,6 +114,10 @@ public interface ActivationFeatures extends GeometryFeatures {
 	/**
 	 * Creates a 2-D softmax layer with an optional max-subtraction step for stability.
 	 *
+	 * <p>Each row of the last axis is normalized on its own, by the framework's one softmax
+	 * computation, {@link #softmax(Producer, boolean)}. Without {@code subtractMax} a logit above
+	 * about 88 overflows single precision; see that method.</p>
+	 *
 	 * @param shape        the input/output shape; must have at least 2 dimensions
 	 * @param subtractMax  when {@code true}, subtracts the per-row max before exponentiation
 	 * @param requirements optional compute requirements
@@ -137,39 +130,8 @@ public interface ActivationFeatures extends GeometryFeatures {
 		}
 
 		int axis = shape.getDimensions() - 1;
-		int seqLen = shape.length(axis);
-		double eps = 1e-5;
-
-		if (enableLogStability) {
-			return layer("softmax2d", shape, shape,
-					input -> logSoftmax(input).exp(), requirements);
-		} else {
-			return layer("softmax2d", shape, shape, input -> {
-				CollectionProducer o = traverse(axis, input);
-
-				if (subtractMax) {
-					if (enableIgnoreZero) {
-						o = o.max();
-						o = o.expand(seqLen);
-						o = traverse(axis + 1, input).subtractIgnoreZero(o);
-					} else {
-						o = o.max().add(eps);
-						o = o.expand(seqLen);
-						o = traverse(axis + 1, input).subtract(o);
-					}
-				}
-
-				o = o.expIgnoreZero().traverse(axis);
-
-				if (subtractMax && enableIgnoreZero) {
-					o = o.divide(o.sum().expand(seqLen));
-				} else {
-					o = o.divide(o.sum().add(eps).expand(seqLen));
-				}
-
-				return o;
-			}, requirements);
-		}
+		return layer("softmax2d", shape, shape,
+				input -> softmax(traverse(axis, input), subtractMax), requirements);
 	}
 
 	/**
@@ -232,8 +194,11 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * gradient: the derivative through it is exactly zero, because the result is invariant
 	 * to any shift of a row. It is therefore held constant for differentiation
 	 * ({@link #stopGradient(Producer)}), so a backward pass neither selects the maximum nor
-	 * builds the terms through it that would cancel. The softmax is the {@code exp()} of this
-	 * producer.</p>
+	 * builds the terms through it that would cancel.</p>
+	 *
+	 * <p>For the softmax itself use {@link #softmax(Producer, boolean)} rather than the
+	 * {@code exp()} of this producer: it builds the same values with one exponential per element
+	 * instead of two and a logarithm, and it is the program every softmax entry point builds.</p>
 	 *
 	 * @param input the logits; must have at least 2 dimensions
 	 * @return the log-softmax of each row of {@code input}, with the shape of {@code input}

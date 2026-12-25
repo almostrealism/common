@@ -912,6 +912,58 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
+	 * The softmax of {@code input} with the maximum logit subtracted before exponentiation:
+	 * {@code exp(x_i - m) / sum(exp(x_j - m))}, where {@code m} is the maximum of the item.
+	 * See {@link #softmax(Producer, boolean)}.
+	 *
+	 * @param input the logits
+	 * @return a producer of the softmax probabilities, with the shape of {@code input}
+	 */
+	default CollectionProducer softmax(Producer<PackedCollection> input) {
+		return softmax(input, true);
+	}
+
+	/**
+	 * The softmax {@code exp(x_i) / sum(exp(x_j))} of {@code input}. Each item at the traversal
+	 * axis of the input is normalized on its own (each row of {@code traverse(1, matrix)}, or the
+	 * whole of a collection traversed at axis 0), and every element of an item, including one
+	 * equal to {@code 0.0}, is a logit that takes part in the distribution.
+	 *
+	 * <p>This is the one softmax computation of the framework: the softmax layers of
+	 * {@code ActivationFeatures}, the PDSL {@code softmax()} built-in and the softmax of
+	 * {@code DistributionFeatures} all build it, so a softmax has the same program, the same
+	 * gradient graph and the same cost whichever of them a caller uses.</p>
+	 *
+	 * <p>With {@code subtractMax}, the maximum {@code m} of each item is subtracted from its logits
+	 * first. That leaves the result unchanged mathematically but keeps every exponent at or below
+	 * zero: a large logit cannot overflow {@code exp}, and since the largest term of the sum is
+	 * {@code exp(0) = 1}, an item whose logits are all large and negative cannot underflow to a zero
+	 * sum. Because the result is invariant to the shift, the derivative through {@code m} is zero,
+	 * and it is held constant for differentiation ({@link #stopGradient(Producer)}), as the
+	 * log-softmax of {@code ActivationFeatures} holds its own. Without {@code subtractMax}, a logit
+	 * above about 88 overflows single precision and the item becomes {@code NaN}.</p>
+	 *
+	 * <p>It is the quotient of one exponential by its sum, rather than the exponential of the
+	 * log-softmax {@code exp((x - m) - log(sum(exp(x - m))))}, which computes the same values with a
+	 * second exponential of every element and a logarithm of every sum.</p>
+	 *
+	 * @param input       the logits
+	 * @param subtractMax whether to subtract the maximum of each item before exponentiation
+	 * @return a producer of the softmax probabilities, with the shape of {@code input}
+	 */
+	default CollectionProducer softmax(Producer<PackedCollection> input, boolean subtractMax) {
+		CollectionProducer logits = c(input);
+		int size = shape(logits).getSize();
+		CollectionProducer o = logits.traverse();
+		if (subtractMax) {
+			o = o.subtract(stopGradient(logits.max()).expand(size));
+		}
+
+		o = o.exp().consolidate();
+		return o.divide(o.sum().expand(size));
+	}
+
+	/**
 	 * Applies parentheses to each string in a list of expression arguments.
 	 * Strings containing spaces are wrapped in parentheses; others are returned as-is.
 	 * This is used when constructing human-readable descriptions of composed operations.

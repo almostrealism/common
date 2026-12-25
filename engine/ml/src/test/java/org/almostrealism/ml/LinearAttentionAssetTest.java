@@ -225,6 +225,43 @@ public class LinearAttentionAssetTest extends TestSuiteBase implements Attention
 	}
 
 	/**
+	 * {@link AttentionFeatures#linearAttention(int, int, int, int, int, int, int)} initializes its
+	 * weights in the block's {@link Block#setup() setup}, as the layers that create their own weights
+	 * do, rather than while the block is built. Resetting the compiled model runs the setup again, so
+	 * it draws new projections and restores the normalization scale of ones; when the block drew its
+	 * weights while it was built, the setup did not touch them and a reset left them as they were.
+	 */
+	@Test(timeout = 300000)
+	public void linearAttentionInitializesWeightsInSetup() {
+		Configuration config = new Configuration(1, false, 0L);
+		List<Producer<PackedCollection>> recorded = new ArrayList<>();
+		Model model = new Model(config.inputShape(), (name, weights, gradient) -> {
+			recorded.add(weights);
+			return new OperationList(name + " (unchanged)");
+		});
+		model.add(linearAttention(config.batch, config.channels, config.heads, config.dimHead,
+				config.channels, config.height, config.width));
+
+		try (CompiledModel compiled = model.compile(true)) {
+			List<PackedCollection> weights = new ArrayList<>();
+			recorded.forEach(weight -> weights.add(weight.evaluate()));
+			PackedCollection toQkv = weightOfSize(weights, 3 * config.hidden() * config.channels);
+			List<PackedCollection> norm = weightsOfSize(weights, config.channels * config.height * config.width);
+			double[] first = toQkv.toArray();
+			Assert.assertTrue("setup draws to_qkv", Arrays.stream(first).anyMatch(value -> value != 0.0));
+
+			norm.forEach(w -> w.setMem(0, 5.0));
+			compiled.reset();
+
+			Assert.assertFalse("a reset redraws to_qkv", Arrays.equals(first, toQkv.toArray()));
+			Assert.assertEquals("a reset restores the normalization scale of ones", 1,
+					norm.stream().filter(w -> w.doubleStream().allMatch(value -> value == 1.0)).count());
+			Assert.assertEquals("a reset restores the normalization shift of zeros", 1,
+					norm.stream().filter(w -> w.doubleStream().allMatch(value -> value == 0.0)).count());
+		}
+	}
+
+	/**
 	 * A block built by {@link AttentionFeatures#linearAttention(int)} for a batch of two normalizes
 	 * each sample on its own: changing the second sample changes the second output and leaves the
 	 * first exactly as it was. Both inputs run through the same compiled model, one after the other.

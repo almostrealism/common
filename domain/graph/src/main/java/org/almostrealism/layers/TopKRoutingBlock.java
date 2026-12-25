@@ -135,15 +135,12 @@ public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 		CollectionProducer positions = indicesOfMax(scores, k);
 		CollectionProducer top = rows(shape(k, 1), reshape(shape(members, 1), scores), positions)
 				.reshape(shape(k)).traverse(0);
-		CollectionProducer highest = max(scores);
-		CollectionProducer weights = top.subtract(repeat(k, highest).reshape(shape(k))).exp().traverse(0);
-		CollectionProducer pool = renormalize ? weights
-				: scores.subtract(repeat(members, highest).reshape(shape(members))).exp().traverse(0);
+		CollectionProducer weights = renormalize ? softmax(top)
+				: rows(shape(k, 1), reshape(shape(members, 1), softmax(scores)), positions).reshape(shape(k));
 
 		OperationList ops = new OperationList("top-" + k + " routing");
 		ops.add(into("routing positions", positions, p(chosen), false));
-		ops.add(into("routing gates",
-				weights.divide(repeat(k, pool.sum()).reshape(shape(k))), p(gates), false));
+		ops.add(into("routing gates", weights, p(gates), false));
 		ops.add(getDownstream().push(in));
 		return ops;
 	}

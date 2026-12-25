@@ -31,6 +31,7 @@ import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.SequentialBlock;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -1491,7 +1492,9 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)} draws an
 	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels), and a
 	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
-	 * hardware epsilon.</p>
+	 * hardware epsilon. The weights are initialized by the returned block's {@link Block#setup() setup},
+	 * as {@link #dense(int, int)} and {@link #convolution2d(TraversalPolicy, int, int, int, boolean,
+	 * ComputeRequirement...)} initialize their own, so building the block runs no operation.</p>
 	 *
 	 * <p>The layers of the returned block own these weights, so destroying the block destroys them.
 	 * Until the block is built nothing else holds them: if drawing them or building the layer fails,
@@ -1524,12 +1527,6 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		PackedCollection normBias = new PackedCollection(shape(dim, rows, cols));
 
 		try {
-			randnInit(toQkv, 1.0 / dim).get().run();
-			randnInit(toOut, 1.0 / hidden).get().run();
-			randnInit(toOutBias, 1.0 / hidden).get().run();
-			normWeight.fill(1.0);
-			normBias.clear();
-
 			Map<String, Object> args = new HashMap<>();
 			args.put("batch", batchSize);
 			args.put("heads", heads);
@@ -1544,8 +1541,16 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			args.put("epsilon", Hardware.getLocalHardware().epsilon());
 
 			PdslLoader loader = new PdslLoader();
-			return loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
-					inputShape, args);
+			// TODO(review): wrapper block exists only to carry setup; consider letting the PDSL layer own its init
+			SequentialBlock attention = new SequentialBlock(inputShape);
+			attention.add(loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
+					inputShape, args));
+			attention.addSetup(randnInit(toQkv, 1.0 / dim));
+			attention.addSetup(randnInit(toOut, 1.0 / hidden));
+			attention.addSetup(randnInit(toOutBias, 1.0 / hidden));
+			attention.addSetup(a(p(normWeight.each()), c(1.0)));
+			attention.addSetup(a(p(normBias.each()), c(0.0)));
+			return attention;
 		} catch (RuntimeException e) {
 			List.of(toQkv, toOut, toOutBias, normWeight, normBias).forEach(PackedCollection::destroy);
 			throw e;

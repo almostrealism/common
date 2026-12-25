@@ -102,8 +102,7 @@ public class MaskedTokenCrossEntropy implements LossProvider, CollectionFeatures
 		int vocab = logits.length(1);
 
 		CollectionProducer z = c(output).reshape(logits);
-		CollectionProducer softmax = z.subtract(perRow(logSumExp(z, rows, vocab), rows, vocab)).exp();
-		return softmax.subtract(oneHot(target, rows, vocab)).multiply(perRow(rowWeights(target, rows), rows, vocab))
+		return softmax(traverse(1, z)).subtract(oneHot(target, rows, vocab)).multiply(perRow(rowWeights(target, rows), rows, vocab))
 				.reshape(Shape.requireShape("Masked Token Cross Entropy", output));
 	}
 

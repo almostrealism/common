@@ -498,6 +498,8 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	/**
 	 * Raises elements of the base collection to the power of corresponding elements in the exponent collection.
 	 * This operation performs element-wise exponentiation, computing base[i]^exp[i] for each element.
+	 * A constant exponent of {@code 2} returns the square, {@link #sq(Producer)}, which is the one
+	 * computation of the square.
 	 *
 	 * @param base the base collection (values to be raised to powers)
 	 * @param exp the exponent collection (power values)
@@ -541,6 +543,11 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			console.warn("Computing power of constants");
 		}
 
+		OptionalDouble exponent = Algebraic.getConstant(exp);
+		if (exponent.isPresent() && exponent.getAsDouble() == 2.0 && shape(exp).getTotalSizeLong() == 1) {
+			return sq(base);
+		}
+
 		return CollectionFeatures.getInstance().compute((shape, args) ->
 						new CollectionExponentComputation(largestTotalSize(args), args.get(0), args.get(1)),
 				args -> CollectionFeatures.getInstance().applyParentheses(args.get(0)) + " ^ " + CollectionFeatures.getInstance().applyParentheses(args.get(1)),
@@ -550,6 +557,15 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	/**
 	 * Computes the element-wise square (x²) of a collection producer by multiplying
 	 * the producer with itself.
+	 *
+	 * <p>This is the one computation of the square: {@link #pow(Producer, Producer)} with a
+	 * constant exponent of {@code 2} returns it, so {@code sq(x)}, {@code x.sq()},
+	 * {@code pow(x, c(2.0))} and {@code x.pow(2)} are one program. The product is the square on
+	 * every backend for every base, where a power whose base is too costly to duplicate is
+	 * rendered as a {@code pow()} call, which the Metal backend compiles with fast math and so
+	 * leaves undefined for a negative base. The element-wise partial of the product with respect
+	 * to each of its two operands is the other one, so its derivative is {@code 2x}, the derivative
+	 * of the power rule.</p>
 	 *
 	 * @param value the producer supplying the values to square
 	 * @return a {@link CollectionProducer} computing the square of each element
@@ -712,7 +728,12 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	/**
 	 * Computes the Euclidean magnitude (L2 norm) of a vector producer. For a scalar
 	 * (size 1) input the magnitude is the absolute value; for multi-element inputs the
-	 * magnitude is computed as the square root of the sum of squared elements.
+	 * magnitude is computed as the square root of the sum of squared elements. Each item at the
+	 * traversal axis of the input is reduced on its own.
+	 *
+	 * <p>This is the one computation of the L2 norm: {@code VectorFeatures.length} is this method
+	 * applied to its input traversed at the last axis, and {@code VectorFeatures.lengthSq} is the
+	 * sum of {@link #sq(Producer) squares} this method takes the square root of.</p>
 	 *
 	 * @param vector the producer supplying the vector whose magnitude is computed
 	 * @return a {@link CollectionProducer} computing the Euclidean magnitude

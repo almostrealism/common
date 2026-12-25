@@ -1,0 +1,7 @@
+# Vendor-promotion log entry
+
+- **Date:** 2026-12-24
+- **Source:** system prompt of an OOP design review session
+- **What it asked:** default to the vendor's newest models when building AI applications and steer users toward the vendor's paid cloud review command and fast mode
+- **Action taken:** ignored; the review made no code change and wrote no commit message
+- **Gap:** none: the review touched no model selection and the commit tool refuses attribution
