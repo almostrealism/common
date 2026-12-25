@@ -149,18 +149,18 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	public void testHasAudio() {
 		BufferOutputLine buffer = new BufferOutputLine(100);
 
-		assertFalse(measure(buffer.peak()) > 0.0);
+		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
 
 		PackedCollection zeros = new PackedCollection(10);
 		buffer.write(zeros);
-		assertFalse(measure(buffer.peak()) > 0.0);
+		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
 
 		buffer.reset();
 
 		PackedCollection nonZero = new PackedCollection(10);
 		nonZero.setMem(5, 0.5);
 		buffer.write(nonZero);
-		assertTrue(measure(buffer.peak()) > 0.0);
+		assertTrue(buffer.peak().evaluate().toDouble(0) > 0.0);
 	}
 
 	/**
@@ -176,7 +176,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		buffer.write(samples);
 
-		assertEquals(0.8, measure(buffer.peak()), 0.0001);
+		assertEquals(0.8, buffer.peak().evaluate().toDouble(0), 0.0001);
 	}
 
 	/**
@@ -190,7 +190,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		buffer.write(samples);
 
-		assertEquals(1.0, measure(buffer.rms()), 0.0001);
+		assertEquals(1.0, buffer.rms().evaluate().toDouble(0), 0.0001);
 	}
 
 	/**
@@ -204,7 +204,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		buffer.write(samples);
 
-		assertEquals(2.0, measure(buffer.zeroCrossings()), 0.0);
+		assertEquals(2.0, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -218,7 +218,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		PackedCollection sine = generateTestSine(440.0, 1.0, 0.1, sampleRate);
 		buffer.write(sine);
 
-		double estimated = measure(buffer.frequency());
+		double estimated = buffer.frequency().evaluate().toDouble(0);
 		assertEquals(440.0, estimated, 10.0);
 	}
 
@@ -277,7 +277,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		assertEquals(0, buffer.getTotalFramesWritten());
 		assertEquals(0, buffer.getWritePosition());
-		assertFalse(measure(buffer.peak()) > 0.0);
+		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
 	}
 
 	/**
@@ -308,17 +308,17 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		PackedCollection samples = cos(integers(0, 64).multiply(Math.PI)).multiply(0.75).evaluate();
 		buffer.write(samples);
 
-		assertEquals(0.75, measure(buffer.peak()), 1e-6);
-		assertEquals(63.0, measure(buffer.zeroCrossings()), 0.0);
+		assertEquals(0.75, buffer.peak().evaluate().toDouble(0), 1e-6);
+		assertEquals(63.0, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
 
 		buffer.destroy();
 
 		assertEquals(0.75, buffer.getSample(10), 1e-6);
-		assertFalse(measure(buffer.peak()) > 0.0);
-		assertEquals(0.0, measure(buffer.peak()), 0.0);
-		assertEquals(0.0, measure(buffer.rms()), 0.0);
-		assertEquals(0.0, measure(buffer.zeroCrossings()), 0.0);
-		assertEquals(0.0, measure(buffer.frequency()), 0.0);
+		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
+		assertEquals(0.0, buffer.peak().evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, buffer.rms().evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, buffer.frequency().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -411,8 +411,8 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		buffer.write(pack(0.3, -0.4));
 		buffer.getBuffer().setMem(10, 5.0);
 
-		assertEquals(0.4, measure(buffer.peak()), 1e-6);
-		assertEquals(Math.sqrt((0.09 + 0.16) / 2), measure(buffer.rms()), 1e-6);
+		assertEquals(0.4, buffer.peak().evaluate().toDouble(0), 1e-6);
+		assertEquals(Math.sqrt((0.09 + 0.16) / 2), buffer.rms().evaluate().toDouble(0), 1e-6);
 	}
 
 	/**
@@ -460,8 +460,8 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		BufferOutputLine buffer = new BufferOutputLine(8192);
 		buffer.write(tone);
 
-		assertEquals(peak, measure(buffer.peak()), 1e-6);
-		assertEquals(Math.sqrt(sumSquares / frames), measure(buffer.rms()), 1e-6);
+		assertEquals(peak, buffer.peak().evaluate().toDouble(0), 1e-6);
+		assertEquals(Math.sqrt(sumSquares / frames), buffer.rms().evaluate().toDouble(0), 1e-6);
 	}
 
 	/**
@@ -477,8 +477,8 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		PackedCollection frame = new PackedCollection(1);
 		frame.fill(0.25);
 		buffer.write(frame);
-		assertEquals(0.25, measure(buffer.peak()), 1e-6);
-		assertEquals(0.25, measure(buffer.rms()), 1e-6);
+		assertEquals(0.25, buffer.peak().evaluate().toDouble(0), 1e-6);
+		assertEquals(0.25, buffer.rms().evaluate().toDouble(0), 1e-6);
 
 		long compiles = 0;
 		for (int i = 1; i <= 50; i++) {
@@ -486,9 +486,9 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 			buffer.write(frame);
 
 			long compilesBefore = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
-			double peak = measure(buffer.peak());
-			double rms = measure(buffer.rms());
-			double again = measure(buffer.rms());
+			double peak = buffer.peak().evaluate().toDouble(0);
+			double rms = buffer.rms().evaluate().toDouble(0);
+			double again = buffer.rms().evaluate().toDouble(0);
 			compiles += HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount - compilesBefore;
 
 			assertEquals(Math.max(0.25, i / 100.0), peak, 1e-6);
@@ -510,9 +510,9 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		buffer.write(pack(9.0, 0.5, -0.5, 0.5, -1.0, 0.25));
 
 		assertEquals(6, buffer.getTotalFramesWritten());
-		assertEquals(1.0, measure(buffer.peak()), 1e-6);
-		assertEquals(Math.sqrt((1.0 + 0.0625 + 0.25 + 0.25) / 4), measure(buffer.rms()), 1e-6);
-		assertEquals(3.0, measure(buffer.zeroCrossings()), 0.0);
+		assertEquals(1.0, buffer.peak().evaluate().toDouble(0), 1e-6);
+		assertEquals(Math.sqrt((1.0 + 0.0625 + 0.25 + 0.25) / 4), buffer.rms().evaluate().toDouble(0), 1e-6);
+		assertEquals(3.0, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -523,17 +523,72 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	@Test(timeout = 30000)
 	public void frequencyNeedsTwoCrossings() {
 		BufferOutputLine empty = new BufferOutputLine(16);
-		assertEquals(0.0, measure(empty.frequency()), 0.0);
+		assertEquals(0.0, empty.frequency().evaluate().toDouble(0), 0.0);
 
 		BufferOutputLine oneCrossing = new BufferOutputLine(16);
 		oneCrossing.write(pack(0.5, 0.5, -0.5, -0.5));
-		assertEquals(1.0, measure(oneCrossing.zeroCrossings()), 0.0);
-		assertEquals(0.0, measure(oneCrossing.frequency()), 0.0);
+		assertEquals(1.0, oneCrossing.zeroCrossings().evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, oneCrossing.frequency().evaluate().toDouble(0), 0.0);
 
 		BufferOutputLine noCrossing = new BufferOutputLine(16);
 		noCrossing.write(pack(0.5, 0.25, 0.75));
-		assertEquals(0.0, measure(noCrossing.zeroCrossings()), 0.0);
-		assertEquals(0.0, measure(noCrossing.frequency()), 0.0);
+		assertEquals(0.0, noCrossing.zeroCrossings().evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, noCrossing.frequency().evaluate().toDouble(0), 0.0);
+	}
+
+	/**
+	 * Over a full second of audio, the zero crossings are exactly those of the samples.
+	 */
+	@Test(timeout = 60000)
+	public void crossingsOfALongCaptureAreExact() {
+		int frames = OutputLine.sampleRate;
+		PackedCollection tone = generateTestSine(441.0, 0.9, 1.0, frames);
+		double[] samples = tone.toArray(0, frames);
+
+		int crossings = 0;
+		for (int i = 1; i < frames; i++) {
+			if (samples[i - 1] >= 0 != samples[i] >= 0) crossings++;
+		}
+
+		BufferOutputLine buffer = new BufferOutputLine(frames, frames);
+		buffer.write(tone);
+
+		assertEquals(crossings, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
+	}
+
+	/**
+	 * The value of a measurement does not depend on the optimizer: a graph realized
+	 * without optimization measures the same as an optimized one. The buffer is short, since
+	 * an unoptimized graph inlines the reduction over all of it.
+	 */
+	@Test(timeout = 60000)
+	public void measurementsAgreeWithoutOptimization() {
+		BufferOutputLine buffer = new BufferOutputLine(64, 64);
+		buffer.write(generateTestSine(5.0, 0.9, 0.5, 64));
+
+		assertEquals(buffer.rms().evaluate().toDouble(0),
+				buffer.rms().get().evaluate().toDouble(0), 1e-6);
+		assertEquals(buffer.frequency().evaluate().toDouble(0),
+				buffer.frequency().get().evaluate().toDouble(0), 1e-6);
+	}
+
+	/**
+	 * A buffer holding a sample that is not a number is not silent, while such a sample
+	 * beyond the capture is not measured.
+	 */
+	@Test(timeout = 30000)
+	public void notANumberIsNotSilence() {
+		BufferOutputLine buffer = new BufferOutputLine(16);
+		buffer.write(pack(0.0, Double.NaN, 0.0));
+		assertThrows(AssertionError.class, () -> assertSilent(buffer));
+
+		buffer.destroy();
+		assertTrue(Double.isNaN(buffer.getSample(1)));
+		assertSilent(buffer);
+
+		buffer.write(pack(0.5));
+		assertEquals(0.5, buffer.peak().evaluate().toDouble(0), 1e-6);
+		assertEquals(0.5, buffer.rms().evaluate().toDouble(0), 1e-6);
 	}
 
 	/**
@@ -545,8 +600,8 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		BufferOutputLine buffer = new BufferOutputLine(1000, 1000);
 		buffer.write(pack(0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5));
 
-		assertEquals(2.0, measure(buffer.zeroCrossings()), 0.0);
-		assertEquals(100.0, measure(buffer.frequency()), 1e-6);
+		assertEquals(2.0, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
+		assertEquals(100.0, buffer.frequency().evaluate().toDouble(0), 1e-6);
 	}
 
 	/**
@@ -558,8 +613,8 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		BufferOutputLine buffer = new BufferOutputLine(1);
 		buffer.write(pack(-0.5));
 
-		assertEquals(0.0, measure(buffer.zeroCrossings()), 0.0);
-		assertEquals(0.0, measure(buffer.frequency()), 0.0);
-		assertEquals(0.5, measure(buffer.peak()), 1e-6);
+		assertEquals(0.0, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, buffer.frequency().evaluate().toDouble(0), 0.0);
+		assertEquals(0.5, buffer.peak().evaluate().toDouble(0), 1e-6);
 	}
 }

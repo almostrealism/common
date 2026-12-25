@@ -483,10 +483,10 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	@Test(timeout = 30000)
 	public void peakDbfsMono() {
 		WaveData data = waveData(1, 4, 0.1, -0.5, 0.25, 0.0);
-		Assert.assertEquals(20 * Math.log10(0.5), data.peakDbfs().evaluate().toDouble(0),1e-6);
+		Assert.assertEquals(20 * Math.log10(0.5), data.peakDbfs().evaluate().toDouble(0), 1e-6);
 
 		WaveData fullScale = waveData(1, 2, 0.0, 1.0);
-		Assert.assertEquals(0.0, fullScale.peakDbfs().evaluate().toDouble(0),1e-6);
+		Assert.assertEquals(0.0, fullScale.peakDbfs().evaluate().toDouble(0), 1e-6);
 	}
 
 	/**
@@ -581,7 +581,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	@Test(timeout = 30000)
 	public void peakDbfsSilence() {
 		WaveData data = waveData(2, 3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-		Assert.assertEquals(Double.NEGATIVE_INFINITY, data.peakDbfs().evaluate().toDouble(0),0.0);
+		Assert.assertEquals(Double.NEGATIVE_INFINITY, data.peakDbfs().evaluate().toDouble(0), 0.0);
 	}
 
 	/**
@@ -594,7 +594,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 				0.01, 0.02,
 				-0.03, 0.04,
 				0.0, -0.8);
-		Assert.assertEquals(20 * Math.log10(0.8), data.peakDbfs().evaluate().toDouble(0),1e-6);
+		Assert.assertEquals(20 * Math.log10(0.8), data.peakDbfs().evaluate().toDouble(0), 1e-6);
 	}
 
 	/**

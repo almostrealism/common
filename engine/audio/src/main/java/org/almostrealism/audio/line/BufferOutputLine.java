@@ -42,7 +42,11 @@ import org.almostrealism.collect.PackedCollection;
  * <p>
  * Measurements of the captured audio are producers ({@link #peak()}, {@link #rms()},
  * {@link #zeroCrossings()}, {@link #frequency()}): a caller composes them into its own
- * graph or realizes them at the top of its call stack, such as a test assertion.
+ * graph or realizes them at the top of its call stack, such as a test assertion. Each
+ * contains a reduction over the whole buffer, so it should be evaluated through the
+ * optimizing path ({@link io.almostrealism.relation.Producer#evaluate(Object...)}), where
+ * the optimizer can isolate that reduction. Realizing it with {@code get()} instead inlines
+ * the reduction, which does not compile in a reasonable time for a buffer of audio length.
  * </p>
  *
  * @see MockOutputLine for testing without data capture
@@ -137,7 +141,7 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	 * measurement producers read it.
 	 */
 	private void updateCapturedFrameCount() {
-		double frames = capturedFrames();
+		int frames = capturedFrames();
 		capturedFrameCount.fill(frames);
 	}
 
@@ -235,30 +239,24 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	}
 
 	/**
-	 * Returns a producer for the buffer with every frame outside the capture set to zero,
-	 * shaped (and traversed) as one collection of the buffer's length, so that a reduction
-	 * of it reduces every frame.
+	 * Selects, from one value per consecutive frame position starting at {@code first}, the
+	 * values whose position lies within the capture, with zero in place of the others. A
+	 * stale value beyond the capture is not selected, so it has no effect on the result even
+	 * when it is not finite.
 	 *
 	 * <p>The captured length is read from {@link #capturedFrameCount} when the producer is
-	 * evaluated, so its shape, and the kernel compiled for it, do not depend on how many
-	 * frames have been written.</p>
+	 * evaluated, so the producer stays valid as more frames are written. The result is
+	 * traversed as a single item, because {@code max} and {@code sum} reduce once per
+	 * traversal item.</p>
 	 *
-	 * @return a producer shaped like the buffer
+	 * @param first  the frame position of the first value
+	 * @param values one value per frame position
+	 * @return a producer with one element per value
 	 */
-	public CollectionProducer captured() {
-		return cp(buffer).multiply(capturedMask(0, getBufferSize())).reshape(shape(getBufferSize()));
-	}
-
-	/**
-	 * Returns a producer that is one at each of {@code length} consecutive frame positions,
-	 * starting at {@code first}, that lies within the capture, and zero elsewhere.
-	 *
-	 * @param first  the frame position of the first element
-	 * @param length the number of positions
-	 * @return a producer shaped {@code [length]}
-	 */
-	private CollectionProducer capturedMask(int first, int length) {
-		return greaterThan(cp(capturedFrameCount), integers(first, first + length), c(1.0), c(0.0));
+	private CollectionProducer captured(int first, CollectionProducer values) {
+		int length = shape(values).getTotalSize();
+		return greaterThan(cp(capturedFrameCount), integers(first, first + length), values, c(0.0))
+				.reshape(shape(length));
 	}
 
 	/**
@@ -268,20 +266,24 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	 * @return a producer shaped {@code [1]}
 	 */
 	public CollectionProducer peak() {
-		return captured().abs().max();
+		return captured(0, cp(buffer)).abs().max();
 	}
 
 	/**
 	 * Returns a producer for the RMS (root mean square) amplitude of the captured audio,
-	 * which is zero when nothing has been captured. The device accumulates in its own
-	 * precision, so the result can differ from a double-precision host sum in the last bits.
+	 * which is zero when nothing has been captured.
+	 *
+	 * <p>The squares are added by {@link #sum(io.almostrealism.relation.Producer)}, which
+	 * keeps one running total in the precision of the device. In single precision its
+	 * rounding error grows with the length of the capture: one second of loud audio can
+	 * measure almost one part in ten thousand away from the exact value.</p>
 	 *
 	 * @return a producer shaped {@code [1]}
 	 */
 	public CollectionProducer rms() {
 		CollectionProducer count = cp(capturedFrameCount);
 		return greaterThan(count, c(0.0),
-				captured().sq().sum().divide(count).sqrt(), c(0.0));
+				captured(0, cp(buffer)).magnitude().divide(count.sqrt()), c(0.0));
 	}
 
 	/**
@@ -294,10 +296,9 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 		int pairs = getBufferSize() - 1;
 		if (pairs < 1) return c(0.0);
 
-		CollectionProducer samples = cp(buffer);
-		CollectionProducer previous = lessThan(samples.subset(shape(pairs), 0), c(0.0), c(0.0), c(1.0));
-		CollectionProducer next = lessThan(samples.subset(shape(pairs), 1), c(0.0), c(0.0), c(1.0));
-		return previous.subtract(next).abs().multiply(capturedMask(1, pairs)).reshape(shape(pairs)).sum();
+		CollectionProducer previous = greaterThanOrEqual(cp(buffer).subset(shape(pairs), 0), c(0.0));
+		CollectionProducer next = greaterThanOrEqual(cp(buffer).subset(shape(pairs), 1), c(0.0));
+		return captured(1, previous.subtract(next).abs()).sum();
 	}
 
 	/**

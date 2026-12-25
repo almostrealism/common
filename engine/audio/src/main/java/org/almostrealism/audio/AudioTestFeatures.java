@@ -148,38 +148,28 @@ public interface AudioTestFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Realizes a one-element measurement, such as {@link BufferOutputLine#peak()}, and
-	 * returns its value. Tests and the assertion helpers of this interface are the top of
-	 * the call stack, where a measurement producer is evaluated.
-	 *
-	 * @param measurement a producer shaped {@code [1]}
-	 * @return the measured value
-	 */
-	default double measure(CollectionProducer measurement) {
-		try (PackedCollection result = measurement.evaluate()) {
-			return result.toDouble(0);
-		}
-	}
-
-	/**
 	 * Asserts that the buffer contains non-zero audio samples, that is, that its
 	 * {@link BufferOutputLine#peak()} is positive.
 	 *
 	 * @param output The buffer output line to check
 	 */
 	default void assertHasAudio(BufferOutputLine output) {
-		if (measure(output.peak()) <= 0.0) {
+		if (output.peak().evaluate().toDouble(0) <= 0.0) {
 			throw new AssertionError("Expected audio output but buffer is silent");
 		}
 	}
 
 	/**
-	 * Asserts that the buffer is silent (all zeros).
+	 * Asserts that the buffer is silent (all zeros). Both the peak and the RMS must be zero:
+	 * a maximum can pass over a sample that is not a number, while the sum behind the RMS
+	 * carries it, and the peak shows samples too small for their squares to be represented.
 	 *
 	 * @param output The buffer output line to check
 	 */
 	default void assertSilent(BufferOutputLine output) {
-		if (measure(output.peak()) > 0.0) {
+		double peak = output.peak().evaluate().toDouble(0);
+		double rms = output.rms().evaluate().toDouble(0);
+		if (peak != 0.0 || rms != 0.0) {
 			throw new AssertionError("Expected silence but buffer has audio");
 		}
 	}
@@ -192,7 +182,7 @@ public interface AudioTestFeatures extends GeometryFeatures {
 	 * @param toleranceHz Tolerance in Hz
 	 */
 	default void assertFrequencyApprox(BufferOutputLine output, double expectedHz, double toleranceHz) {
-		double estimated = measure(output.frequency());
+		double estimated = output.frequency().evaluate().toDouble(0);
 		if (Math.abs(estimated - expectedHz) > toleranceHz) {
 			throw new AssertionError("Frequency mismatch: expected " + expectedHz + " but was " + estimated);
 		}
@@ -217,7 +207,7 @@ public interface AudioTestFeatures extends GeometryFeatures {
 	 * @param maxPeak Maximum expected peak amplitude
 	 */
 	default void assertPeakAmplitudeInRange(BufferOutputLine output, double minPeak, double maxPeak) {
-		double peak = measure(output.peak());
+		double peak = output.peak().evaluate().toDouble(0);
 		if (peak < minPeak) {
 			throw new AssertionError("Peak amplitude " + peak + " below minimum " + minPeak);
 		}
@@ -234,7 +224,7 @@ public interface AudioTestFeatures extends GeometryFeatures {
 	 * @param tolerance Tolerance
 	 */
 	default void assertPeakAmplitudeApprox(BufferOutputLine output, double expected, double tolerance) {
-		double peak = measure(output.peak());
+		double peak = output.peak().evaluate().toDouble(0);
 		if (Math.abs(peak - expected) > tolerance) {
 			throw new AssertionError("Peak amplitude mismatch: expected " + expected + " but was " + peak);
 		}
@@ -248,7 +238,7 @@ public interface AudioTestFeatures extends GeometryFeatures {
 	 * @param tolerance Tolerance
 	 */
 	default void assertRmsAmplitudeApprox(BufferOutputLine output, double expected, double tolerance) {
-		double rms = measure(output.rms());
+		double rms = output.rms().evaluate().toDouble(0);
 		if (Math.abs(rms - expected) > tolerance) {
 			throw new AssertionError("RMS amplitude mismatch: expected " + expected + " but was " + rms);
 		}
@@ -260,7 +250,7 @@ public interface AudioTestFeatures extends GeometryFeatures {
 	 * @param output The buffer output line to analyze
 	 */
 	default void assertNoClipping(BufferOutputLine output) {
-		double peak = measure(output.peak());
+		double peak = output.peak().evaluate().toDouble(0);
 		if (peak > 1.0) {
 			throw new AssertionError("Audio is clipping (peak=" + peak + ")");
 		}
