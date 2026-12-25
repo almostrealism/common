@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
@@ -127,6 +128,19 @@ public interface AllocationTestFeatures {
 	}
 
 	/**
+	 * The {@link #blocksSince(Set) blocks allocated since} {@code baseline} whose size is accepted.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param size     accepts the sizes to include, in bytes
+	 * @return the allocated blocks of those sizes that are not in {@code baseline}
+	 */
+	default Set<NativeRef<?>> blocksSince(Set<NativeRef<?>> baseline, LongPredicate size) {
+		Set<NativeRef<?>> blocks = blocksSince(baseline);
+		blocks.removeIf(block -> !size.test(block.getSize()));
+		return blocks;
+	}
+
+	/**
 	 * The bytes held by the {@link #blocksSince(Set) blocks allocated since} {@code baseline} was
 	 * taken: the memory the work done since then still holds.
 	 *
@@ -151,6 +165,23 @@ public interface AllocationTestFeatures {
 	 */
 	default long settledAllocatedSince(Set<NativeRef<?>> baseline, long limit, long timeoutMillis) {
 		return settled(() -> allocatedSince(baseline), limit, timeoutMillis);
+	}
+
+	/**
+	 * Counts the {@link #blocksSince(Set, LongPredicate) blocks allocated since} {@code baseline}
+	 * whose size is accepted, until there are at most {@code limit} of them or {@code timeoutMillis} have
+	 * passed, for the reason {@link #settledAllocatedMemory} waits. The caution
+	 * {@link #settledAllocatedSince} gives about garbage collection applies here too.
+	 *
+	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param size          accepts the sizes to count, in bytes
+	 * @param limit         the count that ends the wait early
+	 * @param timeoutMillis the longest time to keep counting, in milliseconds
+	 * @return the last count
+	 */
+	default long settledBlocksSince(Set<NativeRef<?>> baseline, LongPredicate size,
+									long limit, long timeoutMillis) {
+		return settled(() -> blocksSince(baseline, size).size(), limit, timeoutMillis);
 	}
 
 	/**

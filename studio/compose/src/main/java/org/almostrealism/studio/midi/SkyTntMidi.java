@@ -556,23 +556,18 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		 * Lists the filters of this generation as the values {@link SkyTntMidi#permitted(Producer)} reads:
 		 * one when {@code patch_change} events are permitted and zero when they are not, then the
 		 * permitted track tokens, every track token when there is no track filter, followed by
-		 * {@code -1}, which is no token, in the slots the permitted tracks leave.
+		 * {@code -1}, which is no token, in the slots the permitted tracks leave. Both are read from
+		 * {@link #validTokenIds(int, int)}, which alone applies the filters; the tokenizer permits the
+		 * same track tokens for every event type, so those of a note stand for all of them.
 		 *
 		 * @return the filter values, {@code 1 + TRACK_RANGE} of them
 		 */
 		private int[] filterValues() {
+			int[] tracks = validTokenIds(3, SkyTntTokenizerV2.EVENT_NOTE);
 			int[] values = new int[1 + SkyTntTokenizerV2.TRACK_RANGE];
 			Arrays.fill(values, -1);
-			values[0] = disablePatchChange ? 0 : 1;
-
-			int slot = 1;
-			for (int track = 0; track < SkyTntTokenizerV2.TRACK_RANGE; track++) {
-				int token = SkyTntTokenizerV2.TRACK_OFFSET + track;
-				if (allowedTrackTokens == null || allowedTrackTokens.contains(token)) {
-					values[slot++] = token;
-				}
-			}
-
+			values[0] = containsToken(validTokenIds(0, -1), SkyTntTokenizerV2.EVENT_PATCH_CHANGE) ? 1 : 0;
+			System.arraycopy(tracks, 0, values, 1, tracks.length);
 			return values;
 		}
 

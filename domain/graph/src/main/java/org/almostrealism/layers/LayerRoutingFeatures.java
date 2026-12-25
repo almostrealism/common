@@ -603,6 +603,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 			public void setReceptor(Receptor<PackedCollection> r) {
 				mainBackward.setReceptor(r);
 			}
+
+			@Override
+			public Receptor<PackedCollection> getReceptor() { return mainBackward.getReceptor(); }
 		});
 		return layer;
 	}

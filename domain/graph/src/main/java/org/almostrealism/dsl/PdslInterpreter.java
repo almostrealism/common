@@ -1465,7 +1465,8 @@ public class PdslInterpreter {
 	 * Converts a generic object to a {@link Block}, applying factory functions if needed.
 	 * The block is placed inside the block being built, which releases it when destroyed, so a
 	 * block the caller supplied as an argument of the build is returned inside a
-	 * {@link SequentialBlock} that {@link SequentialBlock#borrow(Block) borrows} it.
+	 * {@link SequentialBlock} that {@link SequentialBlock#borrow(Block) borrows} it. What a factory
+	 * returns belongs to the build, also when the factory is an argument ({@link PdslLoader#owned}).
 	 *
 	 * @param result     Block or factory function
 	 * @param inputShape Input shape to pass to factory functions

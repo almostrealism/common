@@ -20,7 +20,6 @@ import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -29,7 +28,6 @@ import org.almostrealism.collect.computations.DefaultTraversableExpressionComput
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
-import org.almostrealism.layers.BackPropagation;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.LayerRoutingFeatures;
 import org.almostrealism.model.Block;
@@ -88,20 +86,6 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * the same package construct one directly to call {@link #call(String, List, PdslProgramScope)}.
 	 */
 	PdslBuiltins() { }
-
-	/**
-	 * Builds every layer of a built-in as a layer that borrows its weights. A PDSL program has
-	 * no way to allocate a learnable weight: each weight a built-in receives belongs to whoever
-	 * supplied it to the program (an argument, a {@code data} entry, a weight group), so
-	 * destroying the block the program built must leave it alive.
-	 */
-	@Override
-	public CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
-							   Cell<PackedCollection> forward, BackPropagation backward,
-							   List<PackedCollection> weights, Supplier<Runnable> setup,
-							   ComputeRequirement... requirements) {
-		return layer(name, inputShape, outputShape, forward, backward, weights, false, setup, requirements);
-	}
 
 	/**
 	 * Resolves and executes a built-in function by name. {@code scope} says who owns the storage

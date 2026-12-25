@@ -17,6 +17,7 @@
 package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
@@ -36,7 +37,7 @@ import java.util.function.UnaryOperator;
 /**
  * Destroying a block or model built by a PDSL program leaves alive everything the caller supplied
  * to the program: weight arguments, which the built-in layers borrow, and block arguments, which
- * the result borrows as stages. A build that fails, or an attempt the interpreter abandons,
+ * the result borrows as stages unless they are given to it as owned. A build that fails, or an attempt the interpreter abandons,
  * releases what it had built.
  */
 public class PdslOwnershipTest extends TestSuiteBase {
@@ -86,9 +87,9 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	 *                  weight {@code w}
 	 */
 	private void assertBlockArgumentOutlives(String layer, UnaryOperator<Map<String, Object>> arguments) {
-		PackedCollection featureWeight = weight();
+		CellularLayer features = dense(SIZE, SIZE, false, false).apply(shape(SIZE));
+		PackedCollection featureWeight = features.getWeights().get(0);
 		PackedCollection projection = weight();
-		CellularLayer features = dense(featureWeight).apply(shape(SIZE));
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("features", features);
@@ -107,9 +108,9 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	/** A block argument placed as a stage of a model belongs to the caller, as it does in a layer. */
 	@Test(timeout = 60000)
 	public void destroyLeavesBlockArgumentOfModelAlive() {
-		PackedCollection featureWeight = weight();
+		CellularLayer features = dense(SIZE, SIZE, false, false).apply(shape(SIZE));
+		PackedCollection featureWeight = features.getWeights().get(0);
 		PackedCollection projection = weight();
-		CellularLayer features = dense(featureWeight).apply(shape(SIZE));
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("features", features);
@@ -123,6 +124,34 @@ public class PdslOwnershipTest extends TestSuiteBase {
 		Assert.assertFalse("the caller's weight was released", projection.isDestroyed());
 
 		features.destroy();
+		projection.destroy();
+	}
+
+	/**
+	 * A block given to the program with {@link PdslLoader#owned} belongs to what the build returns:
+	 * destroying the layer or the model releases it, with the weights it owns.
+	 */
+	@Test(timeout = 60000)
+	public void destroyReleasesOwnedBlockArgument() {
+		PdslLoader loader = new PdslLoader();
+		PackedCollection projection = weight();
+
+		for (boolean model : new boolean[] { false, true }) {
+			CellularLayer features = dense(SIZE, SIZE, false, false).apply(shape(SIZE));
+			PackedCollection featureWeight = features.getWeights().get(0);
+			Map<String, Object> args = new HashMap<>();
+			args.put("features", PdslLoader.owned(features));
+			args.put("w", projection);
+
+			Destroyable built = model ?
+					loader.buildModel(loader.parseResource(FIXTURE), "staged_model", shape(SIZE), args) :
+					build("staged", args);
+			Assert.assertFalse("the block was released before its owner", featureWeight.isDestroyed());
+			built.destroy();
+			Assert.assertTrue("the block was not released", featureWeight.isDestroyed());
+			Assert.assertFalse("the caller's weight was released", projection.isDestroyed());
+		}
+
 		projection.destroy();
 	}
 

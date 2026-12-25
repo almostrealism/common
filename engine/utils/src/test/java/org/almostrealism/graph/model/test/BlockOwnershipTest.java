@@ -18,6 +18,7 @@ package org.almostrealism.graph.model.test;
 
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.model.Block;
 import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
@@ -25,10 +26,14 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Which collections {@link SequentialBlock#destroy()} and {@link Model#destroy()} release:
- * the weights of children the block owns and the state it allocated, but never the weights of a
- * child it {@link SequentialBlock#borrow(org.almostrealism.model.Block) borrows}.
+ * the weights that the layers it owns allocated and the state it allocated, but never the weights
+ * of a child it {@link SequentialBlock#borrow(org.almostrealism.model.Block) borrows}, nor weights
+ * a layer was given.
  */
 public class BlockOwnershipTest extends TestSuiteBase {
 	/** The width of every layer. */
@@ -42,12 +47,13 @@ public class BlockOwnershipTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void destroyLeavesBorrowedChildAlive() {
-		PackedCollection ownedWeight = weight();
-		PackedCollection borrowedWeight = weight();
-		CellularLayer borrowedLayer = dense(borrowedWeight).apply(shape(SIZE));
+		CellularLayer ownedLayer = layer();
+		CellularLayer borrowedLayer = layer();
+		PackedCollection ownedWeight = ownedLayer.getWeights().get(0);
+		PackedCollection borrowedWeight = borrowedLayer.getWeights().get(0);
 
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
-		block.add(dense(ownedWeight));
+		block.add(ownedLayer);
 		Assert.assertSame(borrowedLayer, block.borrow(borrowedLayer));
 		Assert.assertEquals(2, block.getBlocks().size());
 
@@ -65,14 +71,15 @@ public class BlockOwnershipTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void borrowIsByReference() {
-		PackedCollection borrowedWeight = weight();
-		PackedCollection ownedWeight = weight();
-		CellularLayer borrowedLayer = dense(borrowedWeight).apply(shape(SIZE));
+		CellularLayer ownedLayer = layer();
+		CellularLayer borrowedLayer = layer();
+		PackedCollection ownedWeight = ownedLayer.getWeights().get(0);
+		PackedCollection borrowedWeight = borrowedLayer.getWeights().get(0);
 
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
 		block.borrow(borrowedLayer);
 		block.borrow(borrowedLayer);
-		block.add(dense(ownedWeight));
+		block.add(ownedLayer);
 
 		block.destroy();
 		Assert.assertFalse(borrowedWeight.isDestroyed());
@@ -111,9 +118,10 @@ public class BlockOwnershipTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void modelStateIsReleasedWithTheModel() {
-		PackedCollection weight = weight();
+		CellularLayer layer = layer();
+		PackedCollection weight = layer.getWeights().get(0);
 		Model model = new Model(shape(SIZE));
-		model.add(dense(weight));
+		model.add(layer);
 		PackedCollection cache = model.state(shape(8, SIZE));
 
 		Assert.assertEquals(8 * SIZE, cache.getShape().getTotalSize());
@@ -130,9 +138,10 @@ public class BlockOwnershipTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void forwardOnlyBlockReleasesWrappedBlock() {
-		PackedCollection weight = weight();
+		CellularLayer layer = layer();
+		PackedCollection weight = layer.getWeights().get(0);
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
-		ForwardOnlyBlock wrapper = block.add(new ForwardOnlyBlock(dense(weight).apply(shape(SIZE))));
+		ForwardOnlyBlock wrapper = block.add(new ForwardOnlyBlock(layer));
 		Assert.assertFalse(weight.isDestroyed());
 
 		block.destroy();
@@ -142,13 +151,69 @@ public class BlockOwnershipTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A square weight matrix for one dense layer.
-	 *
-	 * @return a {@code [SIZE, SIZE]} matrix of small values
+	 * A layer built over weights it was given borrows them, whichever factory builds it: they stay
+	 * alive when it is destroyed, directly or as the body of a residual branch.
 	 */
-	private PackedCollection weight() {
-		PackedCollection weight = new PackedCollection(shape(SIZE, SIZE));
-		cos(integers(0, SIZE * SIZE)).multiply(0.1).into(weight.traverseEach()).evaluate();
-		return weight;
+	@Test(timeout = 60000)
+	public void suppliedWeightsOutliveTheLayer() {
+		PackedCollection matrix = filled(SIZE, SIZE);
+		PackedCollection scale = filled(SIZE);
+		PackedCollection bias = filled(SIZE);
+		PackedCollection filters = filled(2, 1, 3, 3);
+		List<PackedCollection> supplied = List.of(matrix, scale, bias, filters);
+
+		List<Block> layers = new ArrayList<>();
+		layers.add(dense(matrix).apply(shape(SIZE)));
+		layers.add(dense(matrix, bias).apply(shape(SIZE)));
+		layers.add(norm(scale, bias).apply(shape(SIZE)));
+		layers.add(rmsnorm(shape(SIZE), scale));
+		layers.add(convolution2d(shape(1, 1, SIZE, SIZE), filters, null, 1, 0));
+		layers.add(residual(norm(scale, bias).apply(shape(SIZE))));
+
+		for (int i = 0; i < layers.size(); i++) {
+			layers.get(i).destroy();
+			for (PackedCollection weight : supplied) {
+				Assert.assertFalse("layer " + i + " released a supplied weight", weight.isDestroyed());
+			}
+		}
+
+		supplied.forEach(PackedCollection::destroy);
+	}
+
+	/** A layer whose factory allocated its weights releases each of them, bias included. */
+	@Test(timeout = 60000)
+	public void allocatedWeightsAreReleasedWithTheLayer() {
+		List<CellularLayer> layers = List.of(
+				dense(SIZE, SIZE, true, false).apply(shape(SIZE)),
+				norm(1).apply(shape(SIZE)));
+
+		for (CellularLayer layer : layers) {
+			List<PackedCollection> weights = List.copyOf(layer.getWeights());
+			Assert.assertEquals(2, weights.size());
+
+			layer.destroy();
+			for (PackedCollection weight : weights) {
+				Assert.assertTrue("an allocated weight was not released", weight.isDestroyed());
+			}
+		}
+	}
+
+	/**
+	 * A dense layer that allocated, and so owns, its one weight matrix.
+	 *
+	 * @return a layer from {@code [SIZE]} to {@code [SIZE]} without a bias
+	 */
+	private CellularLayer layer() {
+		return dense(SIZE, SIZE, false, false).apply(shape(SIZE));
+	}
+
+	/**
+	 * A collection for a caller to supply to a layer.
+	 *
+	 * @param dims the dimensions of the collection
+	 * @return a collection of the given shape, with every value the same
+	 */
+	private PackedCollection filled(int... dims) {
+		return new PackedCollection(shape(dims)).fill(0.5);
 	}
 }

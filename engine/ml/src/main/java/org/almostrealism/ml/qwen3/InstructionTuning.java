@@ -512,8 +512,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Releases what this tuning compiled and allocated: the training loop, the compiled layers, the
-	 * state of the adapters' Adam updates, the scoring operation and its totals, and the adapters'
-	 * matrices. The captioner and its checkpoint are left alone.
+	 * state of the adapters' Adam updates, the scoring operation and its totals, and the two
+	 * models, with the adapters' matrices. The captioner and its checkpoint are left alone.
 	 */
 	@Override
 	public void destroy() {
@@ -525,6 +525,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 				() -> Destroyable.destroy(scoring),
 				() -> Destroyable.destroy(labelling),
 				() -> Destroyable.destroy(List.of(totals, tokenIds, lengths, nextTokens, labelTargets, labelVerdicts)),
-				upper::destroyAdapters));
+				lower::destroy,
+				upper::destroy));
 	}
 }

@@ -24,6 +24,7 @@ import io.almostrealism.uml.Named;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.hardware.OperationList;
 
 import java.util.Arrays;
 import java.util.List;
@@ -213,8 +214,9 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 		};
 
 		// Create the delegate using the layer() helper for proper initialization
+		List<PackedCollection> matrices = List.of(loraA, loraB);
 		this.delegate = layer(name, inputShape.traverseEach(), outputShape.traverseEach(),
-				forwardOp, Arrays.asList(loraA, loraB));
+				forwardOp, matrices, matrices, new OperationList());
 	}
 
 	/**
@@ -365,13 +367,14 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 
 	/**
 	 * Creates a standard dense layer with the merged weights.
-	 * This can be used for efficient deployment after fine-tuning.
+	 * This can be used for efficient deployment after fine-tuning. The layer owns the merged
+	 * weights, and borrows the base bias as this layer does.
 	 *
 	 * @return A CellularLayer with merged weights
 	 */
 	public CellularLayer toMergedLayer() {
 		PackedCollection mergedWeights = mergeWeights();
-		return dense(inputShape, mergedWeights, baseBias, false);
+		return dense(inputShape, mergedWeights, baseBias, List.of(mergedWeights), false);
 	}
 
 	@Override

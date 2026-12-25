@@ -16,8 +16,10 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -29,7 +31,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.lang.ref.Reference;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -68,6 +72,43 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 		Assert.assertTrue("Ranking " + size + " values left " + left + " bytes allocated",
 				left < (long) size * size);
 		Reference.reachabilityFence(evaluable);
+	}
+
+	/**
+	 * The grid is not stored when the values are themselves computed, as masked logits are: the
+	 * optimizer gives no kernel of its own to any part of the ranking that holds a value for every
+	 * pair of positions, so no buffer of that size exists even while the mask is evaluated.
+	 */
+	@Test(timeout = 60000)
+	public void ranksComputedValuesWithoutStoringTheGrid() {
+		int size = 1024;
+		PackedCollection values = new PackedCollection(shape(size)).randnFill();
+		CollectionProducer even = equals(mod(integers(0, size), c(2.0)), c(0.0), cp(values), c(-1e9));
+		Process<?, ?> optimized = (Process<?, ?>) Process.optimized(largestMask(even, 20));
+
+		List<Process<?, ?>> isolated = new ArrayList<>();
+		appendIsolated(optimized, isolated);
+		log("isolated=" + isolated.size());
+		Assert.assertFalse("the optimizer isolated nothing, so the check is empty", isolated.isEmpty());
+		isolated.forEach(process -> Assert.assertTrue("a grid of " + shape((Producer<?>) process) + " is stored",
+				shape((Producer<?>) process).getTotalSizeLong() < (long) size * size));
+
+		double[] marked = largestMask(even, 20).evaluate().toArray();
+		Assert.assertEquals(20.0, Arrays.stream(marked).sum(), 0.0);
+		for (int i = 1; i < size; i += 2) {
+			Assert.assertEquals("position " + i + " is masked", 0.0, marked[i], 0.0);
+		}
+	}
+
+	/**
+	 * Appends every process of a tree that is evaluated by a kernel of its own.
+	 *
+	 * @param process  the root of the tree
+	 * @param isolated receives the isolated processes
+	 */
+	private void appendIsolated(Process<?, ?> process, List<Process<?, ?>> isolated) {
+		if (process instanceof Isolated) isolated.add(process);
+		for (Process<?, ?> child : process.getChildren()) appendIsolated(child, isolated);
 	}
 
 	/** Equal values are chosen in position order, and no position is chosen twice. */

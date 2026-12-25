@@ -18,12 +18,14 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.SequentialBlock;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -209,21 +211,22 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @param inputCount Dimension of input timestep features
 	 * @param timeLen Hidden layer dimension
 	 * @param outLen Output dimension (typically matches model hidden dimension)
-	 * @return MLP block for timestep embedding projection
+	 * @return MLP block for timestep embedding projection, which owns its weights
 	 */
 	default Block timestepEmbeddings(int inputCount, int timeLen, int outLen) {
-		PackedCollection weightIn = new PackedCollection(shape(timeLen, inputCount));
-		PackedCollection biasIn = new PackedCollection(shape(timeLen));
-		PackedCollection weightOut = new PackedCollection(shape(outLen, timeLen));
-		PackedCollection biasOut = new PackedCollection(shape(outLen));
+		return Destroyable.initialize(new SequentialBlock(shape(inputCount)), mlp -> {
+			PackedCollection weightIn = mlp.state(shape(timeLen, inputCount));
+			PackedCollection biasIn = mlp.state(shape(timeLen));
+			PackedCollection weightOut = mlp.state(shape(outLen, timeLen));
+			PackedCollection biasOut = mlp.state(shape(outLen));
 
-		// dense(int, int) initializes its weights from a scaled random normal (randn / inputSize)
-		// and its bias to zero; create and initialize the weights the same way so this method still
-		// builds a randomly-initialized MLP, then let the silu_mlp asset define the structure.
-		randnInit(weightIn, 1.0 / inputCount).get().run();
-		randnInit(weightOut, 1.0 / timeLen).get().run();
+			// As dense(int, int) does, the weights start from a scaled random normal (randn / inputSize)
+			// and the biases from zero; the silu_mlp asset defines the structure.
+			randnInit(weightIn, 1.0 / inputCount).get().run();
+			randnInit(weightOut, 1.0 / timeLen).get().run();
 
-		return siluMlp(shape(inputCount), weightIn, biasIn, weightOut, biasOut);
+			mlp.add(siluMlp(shape(inputCount), weightIn, biasIn, weightOut, biasOut));
+		});
 	}
 
 	/**
@@ -303,10 +306,10 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * feature map, binding the dimensions of the map and a new convolution weight and bias. They are
 	 * initialized as {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
 	 * initializes an untrained convolution: normal samples scaled by
-	 * {@code 1 / (convChannels * kernel * kernel)}. The asset validates the map against the weight
-	 * only while the layer is built, so when it rejects the map (for example because its channels
-	 * do not match {@code convChannels}) the weight and bias are destroyed before the exception
-	 * propagates; they would otherwise hold native memory that nothing references.
+	 * {@code 1 / (convChannels * kernel * kernel)}. The weight and bias are state of the returned
+	 * block and are released with it. The asset validates the map against the weight only while the
+	 * layer is built, so when it rejects the map (for example because its channels do not match
+	 * {@code convChannels}) they are destroyed before the exception propagates.
 	 *
 	 * @param layer        the layer of the asset to build
 	 * @param inputShape   the shape of the feature map
@@ -318,27 +321,23 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 */
 	private Block resamplingStage(String layer, TraversalPolicy inputShape,
 								  int convChannels, int outChannels, int kernel) {
-		PackedCollection weight = new PackedCollection(shape(outChannels, convChannels, kernel, kernel));
-		PackedCollection bias = new PackedCollection(shape(outChannels));
-		double scale = 1.0 / (convChannels * kernel * kernel);
-		randnInit(weight, scale).get().run();
-		randnInit(bias, scale).get().run();
+		return Destroyable.initialize(new SequentialBlock(inputShape), stage -> {
+			PackedCollection weight = stage.state(shape(outChannels, convChannels, kernel, kernel));
+			PackedCollection bias = stage.state(shape(outChannels));
+			double scale = 1.0 / (convChannels * kernel * kernel);
+			randnInit(weight, scale).get().run();
+			randnInit(bias, scale).get().run();
 
-		Map<String, Object> args = new HashMap<>();
-		args.put("batch", inputShape.length(0));
-		args.put("channels", inputShape.length(1));
-		args.put("height", inputShape.length(2));
-		args.put("width", inputShape.length(3));
-		args.put("conv_weight", weight);
-		args.put("conv_bias", bias);
+			Map<String, Object> args = new HashMap<>();
+			args.put("batch", inputShape.length(0));
+			args.put("channels", inputShape.length(1));
+			args.put("height", inputShape.length(2));
+			args.put("width", inputShape.length(3));
+			args.put("conv_weight", weight);
+			args.put("conv_bias", bias);
 
-		PdslLoader loader = new PdslLoader();
-		try {
-			return loader.buildLayer(loader.parseResource(UNET_RESAMPLING_ASSET), layer, inputShape, args);
-		} catch (RuntimeException e) {
-			weight.destroy();
-			bias.destroy();
-			throw e;
-		}
+			PdslLoader loader = new PdslLoader();
+			stage.add(loader.buildLayer(loader.parseResource(UNET_RESAMPLING_ASSET), layer, inputShape, args));
+		});
 	}
 }

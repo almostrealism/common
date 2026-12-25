@@ -415,11 +415,37 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 								List<PackedCollection> weights,
 								Supplier<Runnable> setup,
 								ComputeRequirement... requirements) {
+		return layer(name, inputShape, outputShape, operator, weights, List.of(), setup, requirements);
+	}
+
+	/**
+	 * Creates a cellular layer with shape validation, as {@link #layer(String, TraversalPolicy,
+	 * TraversalPolicy, Factor, List, Supplier, ComputeRequirement...)} does, that owns the weights
+	 * which were allocated for it.
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the operator
+	 * @param operator     the differentiable forward operator
+	 * @param weights      the learnable parameter collections
+	 * @param owned        those of the weights the layer releases when it is destroyed; the
+	 *                     others belong to whoever supplied them, and outlive the layer
+	 * @param setup        the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the constructed {@link CellularLayer}
+	 * @throws IllegalArgumentException if the operator produces an incompatible shape
+	 */
+	@Override
+	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+								Factor<PackedCollection> operator,
+								List<PackedCollection> weights, List<PackedCollection> owned,
+								Supplier<Runnable> setup,
+								ComputeRequirement... requirements) {
 		validateFactorShape(name, inputShape, outputShape, operator);
 
 		return layer(name, inputShape, outputShape, Cell.of(operator),
 				DefaultGradientPropagation.create(name, operator, weights.stream().map(this::cp)),
-				weights, setup, requirements);
+				weights, owned, setup, requirements);
 	}
 
 	/**
@@ -430,27 +456,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * is enabled according to {@link Layer#ioTracking}. If monitoring is enabled, a
 	 * {@link MonitorReceptor} is installed on the layer's output.</p>
 	 *
-	 * @param name         a human-readable label for the layer
-	 * @param inputShape   the expected input shape
-	 * @param outputShape  the shape produced by the forward cell
-	 * @param forward      the forward-pass cell
-	 * @param backward     the backward-pass gradient propagation strategy
-	 * @param weights      the learnable parameter collections
-	 * @param setup        the setup operation to run before the first forward pass
-	 * @param requirements optional compute requirements
-	 * @return the fully initialised {@link CellularLayer}
-	 */
-	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
-								Cell<PackedCollection> forward, BackPropagation backward,
-								List<PackedCollection> weights, Supplier<Runnable> setup,
-								ComputeRequirement... requirements) {
-		return layer(name, inputShape, outputShape, forward, backward, weights, true, setup, requirements);
-	}
-
-	/**
-	 * Core layer factory, as {@link #layer(String, TraversalPolicy, TraversalPolicy, Cell,
-	 * BackPropagation, List, Supplier, ComputeRequirement...)}, stating whether the layer owns
-	 * its weights.
+	 * <p>The layer borrows its weights: they belong to whoever supplied them, typically a
+	 * checkpoint, and destroying the layer leaves them alive.</p>
 	 *
 	 * @param name         a human-readable label for the layer
 	 * @param inputShape   the expected input shape
@@ -458,19 +465,41 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param forward      the forward-pass cell
 	 * @param backward     the backward-pass gradient propagation strategy
 	 * @param weights      the learnable parameter collections
-	 * @param weightsOwned {@code true} if the layer releases its weights when it is destroyed,
-	 *                     {@code false} if they belong to whoever supplied them
+	 * @param setup       the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the fully initialised {@link CellularLayer}
+	 */
+	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+								Cell<PackedCollection> forward, BackPropagation backward,
+								List<PackedCollection> weights, Supplier<Runnable> setup,
+								ComputeRequirement... requirements) {
+		return layer(name, inputShape, outputShape, forward, backward, weights, List.of(), setup, requirements);
+	}
+
+	/**
+	 * Core layer factory, as {@link #layer(String, TraversalPolicy, TraversalPolicy, Cell,
+	 * BackPropagation, List, Supplier, ComputeRequirement...)}, for a layer that owns the weights
+	 * which were allocated for it.
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the forward cell
+	 * @param forward      the forward-pass cell
+	 * @param backward     the backward-pass gradient propagation strategy
+	 * @param weights      the learnable parameter collections
+	 * @param owned        those of the weights the layer releases when it is destroyed; the
+	 *                     others belong to whoever supplied them, and outlive the layer
 	 * @param setup        the setup operation to run before the first forward pass
 	 * @param requirements optional compute requirements
 	 * @return the fully initialised {@link CellularLayer}
 	 */
 	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
 								Cell<PackedCollection> forward, BackPropagation backward,
-								List<PackedCollection> weights, boolean weightsOwned,
+								List<PackedCollection> weights, List<PackedCollection> owned,
 								Supplier<Runnable> setup, ComputeRequirement... requirements) {
 		BackPropagationCell backwardCell = new BackPropagationCell(name, backward);
 		DefaultCellularLayer layer = new DefaultCellularLayer(name, outputShape, forward, backwardCell,
-				weights, weightsOwned, setup);
+				weights, owned, setup);
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);
@@ -981,7 +1010,12 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default Function<TraversalPolicy, CellularLayer> dense(int size, int nodes,
 														   boolean bias, boolean init,
 														   ComputeRequirement... requirements) {
-		return inputShape -> dense(inputShape, new PackedCollection(shape(nodes, size)), bias, init, requirements);
+		return inputShape -> {
+			PackedCollection weights = new PackedCollection(shape(nodes, size));
+			PackedCollection biases = bias ? new PackedCollection(shape(nodes)) : null;
+			return dense(inputShape, weights, biases,
+					biases == null ? List.of(weights) : List.of(weights, biases), init, requirements);
+		};
 	}
 
 	/**
@@ -1101,7 +1135,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
-	 * Creates a dense layer, optionally allocating a bias collection.
+	 * Creates a dense layer, optionally allocating a bias collection, which the layer owns. The
+	 * weights belong to the caller.
 	 *
 	 * @param inputShape   the expected input shape
 	 * @param weights      the weight matrix of shape {@code [nodes, size]}
@@ -1114,16 +1149,14 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 								PackedCollection weights,
 								boolean bias, boolean init,
 								ComputeRequirement... requirements) {
-		return dense(inputShape, weights,
-				bias ? new PackedCollection(shape(weights.getShape().length(0))) : null,
-				init, requirements);
+		PackedCollection biases = bias ? new PackedCollection(shape(weights.getShape().length(0))) : null;
+		return dense(inputShape, weights, biases,
+				biases == null ? List.of() : List.of(biases), init, requirements);
 	}
 
 	/**
-	 * Core dense layer factory with explicit weight and bias collections.
-	 *
-	 * <p>Builds a matrix-multiply operator ({@code weights @ input + bias}) and wraps it in
-	 * a {@link CellularLayer} with automatic differentiation for backpropagation.</p>
+	 * Creates a dense layer over a weight and bias that belong to the caller: destroying the
+	 * layer leaves them alive.
 	 *
 	 * @param inputShape   the expected input shape
 	 * @param weights      the weight matrix of shape {@code [nodes, size]}
@@ -1136,6 +1169,31 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default CellularLayer dense(TraversalPolicy inputShape,
 								PackedCollection weights,
 								PackedCollection biases,
+								boolean init,
+								ComputeRequirement... requirements) {
+		return dense(inputShape, weights, biases, List.of(), init, requirements);
+	}
+
+	/**
+	 * Core dense layer factory with explicit weight and bias collections.
+	 *
+	 * <p>Builds a matrix-multiply operator ({@code weights @ input + bias}) and wraps it in
+	 * a {@link CellularLayer} with automatic differentiation for backpropagation.</p>
+	 *
+	 * @param inputShape   the expected input shape
+	 * @param weights      the weight matrix of shape {@code [nodes, size]}
+	 * @param biases       the bias vector of shape {@code [nodes]}, or {@code null} for no bias
+	 * @param owned        those of the weights and biases that were allocated for the layer, which
+	 *                     releases them when it is destroyed
+	 * @param init         when {@code true}, weights are initialised from a scaled random normal distribution
+	 * @param requirements optional compute requirements
+	 * @return the constructed dense {@link CellularLayer}
+	 * @throws IllegalArgumentException if the weight matrix is not 2-D or the size does not match the input
+	 */
+	default CellularLayer dense(TraversalPolicy inputShape,
+								PackedCollection weights,
+								PackedCollection biases,
+								List<PackedCollection> owned,
 								boolean init,
 								ComputeRequirement... requirements) {
 		Factor<PackedCollection> operator = denseOperator(inputShape, weights, biases);
@@ -1156,8 +1214,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 		return layer("dense " + size, inputShape.traverseEach(), outputShape.traverseEach(),
 				operator, biases != null ? List.of(weights, biases) : List.of(weights),
-				setup,
-				requirements);
+				owned, setup, requirements);
 	}
 
 	/**

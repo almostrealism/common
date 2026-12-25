@@ -19,6 +19,7 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -31,6 +32,7 @@ import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.SequentialBlock;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -1493,9 +1495,9 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
 	 * hardware epsilon.</p>
 	 *
-	 * <p>The layers of the returned block own these weights, so destroying the block destroys them.
-	 * Until the block is built nothing else holds them: if drawing them or building the layer fails,
-	 * they are destroyed before the exception propagates.</p>
+	 * <p>The returned block owns these weights, as its {@link SequentialBlock#state state}, and the
+	 * layer it holds borrows them, so destroying the block destroys them. If drawing them or
+	 * building the layer fails, they are destroyed before the exception propagates.</p>
 	 *
 	 * @param batchSize Batch dimension
 	 * @param dim Output dimension, which must equal the input channels
@@ -1517,18 +1519,18 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 
 		TraversalPolicy inputShape = shape(batchSize, inputChannels, rows, cols);
 		int hidden = heads * dimHead;
-		PackedCollection toQkv = new PackedCollection(shape(3 * hidden, dim, 1, 1));
-		PackedCollection toOut = new PackedCollection(shape(dim, hidden, 1, 1));
-		PackedCollection toOutBias = new PackedCollection(shape(dim));
-		PackedCollection normWeight = new PackedCollection(shape(dim, rows, cols));
-		PackedCollection normBias = new PackedCollection(shape(dim, rows, cols));
 
-		try {
+		return Destroyable.initialize(new SequentialBlock(inputShape), attention -> {
+			PackedCollection toQkv = attention.state(shape(3 * hidden, dim, 1, 1));
+			PackedCollection toOut = attention.state(shape(dim, hidden, 1, 1));
+			PackedCollection toOutBias = attention.state(shape(dim));
+			PackedCollection normWeight = attention.state(shape(dim, rows, cols));
+			PackedCollection normBias = attention.state(shape(dim, rows, cols));
+
 			randnInit(toQkv, 1.0 / dim).get().run();
 			randnInit(toOut, 1.0 / hidden).get().run();
 			randnInit(toOutBias, 1.0 / hidden).get().run();
 			normWeight.fill(1.0);
-			normBias.clear();
 
 			Map<String, Object> args = new HashMap<>();
 			args.put("batch", batchSize);
@@ -1544,12 +1546,9 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			args.put("epsilon", Hardware.getLocalHardware().epsilon());
 
 			PdslLoader loader = new PdslLoader();
-			return loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
-					inputShape, args);
-		} catch (RuntimeException e) {
-			List.of(toQkv, toOut, toOutBias, normWeight, normBias).forEach(PackedCollection::destroy);
-			throw e;
-		}
+			attention.add(loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
+					inputShape, args));
+		});
 	}
 
 	/**

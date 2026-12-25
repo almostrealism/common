@@ -373,7 +373,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * those two collections, which the compile allocated, are released, so a result still needed
 	 * afterwards is copied out before this call. When a later compile of the same model chained its
 	 * own receptors after these, they still write into the collections, which are then left
-	 * alive.</p>
+	 * alive. The source model may be destroyed before or after this one.</p>
 	 */
 	@Override
 	public void destroy() {
@@ -382,18 +382,33 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		Destroyable.destroy(memorySharing);
 		Destroyable.destroy(retainedMemory);
 
-		if (outputCell != null && outputCell.getReceptor() == outputReceptor) {
-			outputCell.setReceptor(previousOutputReceptor);
-			output.destroy();
-		}
-
-		if (gradientCell != null && gradientCell.getReceptor() == gradientReceptor) {
-			gradientCell.setReceptor(previousGradientReceptor);
-			inputGradient.destroy();
-		}
+		if (detach(outputCell, outputReceptor, previousOutputReceptor)) output.destroy();
+		if (detach(gradientCell, gradientReceptor, previousGradientReceptor)) inputGradient.destroy();
 
 		outputCell = null;
 		gradientCell = null;
+	}
+
+	/**
+	 * Restores the receptor a cell of the source model had before the compile, unless a later
+	 * compile has attached another one since. A cell left with no receptor, because the source
+	 * model was destroyed first, has nothing to restore.
+	 *
+	 * @param cell      the cell, or {@code null} when the compile attached nothing
+	 * @param installed the receptor the compile installed on it
+	 * @param previous  the receptor it had before the compile
+	 * @return {@code true} if nothing writes through {@code installed} any longer, so that the
+	 *         collection it delivers to can be released
+	 */
+	private static boolean detach(Cell<PackedCollection> cell, Receptor<PackedCollection> installed,
+								  Receptor<PackedCollection> previous) {
+		if (cell == null) return false;
+
+		Receptor<PackedCollection> current = cell.getReceptor();
+		if (current != installed) return current == null;
+
+		cell.setReceptor(previous);
+		return true;
 	}
 
 	/**
@@ -507,8 +522,10 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 		if (returnGradient) {
 			gradOut = new PackedCollection(model.firstBlock().getInputShape());
-			firstBackward.setReceptor(out ->
-					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out));
+			Receptor<PackedCollection> gradientReceptor = out ->
+					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
+			firstBackward.setReceptor(existingBackwardReceptor == null ? gradientReceptor :
+					Receptor.to(existingBackwardReceptor, gradientReceptor));
 		} else {
 			gradOut = null;
 		}

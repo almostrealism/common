@@ -59,10 +59,9 @@ import java.util.Map;
  * and {@link #mergedProjections()} gives the merged projection under the projection's own name, ready
  * to {@link StateDictionary#overlay overlay} on the checkpoint.</p>
  *
- * <p>The checkpoint's weights are owned by the checkpoint, not by this model. Unlike the
- * transformer of {@link Qwen3}, whose layers all borrow them, this model has plain projections that
- * own the weights they were built over, so it is not {@link #destroy() destroyed} while the
- * checkpoint is in use. The adapter matrices belong to the adapters; {@link #destroyAdapters()} releases them.</p>
+ * <p>The checkpoint's weights are owned by the checkpoint, and every layer of this model borrows
+ * them. {@link #destroy()} releases the layers and the adapters, with the matrices the adapters
+ * own, and leaves the checkpoint alone.</p>
  */
 public class Qwen3MoeSequenceModel extends Model implements TransformerBlockFeatures {
 
@@ -276,12 +275,14 @@ public class Qwen3MoeSequenceModel extends Model implements TransformerBlockFeat
 	}
 
 	/**
-	 * Releases the adapters, each of which {@link LoRALinear#destroy() releases} the matrices it owns.
-	 * The layers and the checkpoint's weights are left alone, for the reason given in the class
-	 * documentation; this model cannot be used afterwards.
+	 * {@inheritDoc}
+	 *
+	 * <p>The adapters are layers of this model, so their matrices are released with it; the
+	 * checkpoint's weights are left alone.</p>
 	 */
-	public void destroyAdapters() {
-		adapters.values().forEach(LoRALinear::destroy);
+	@Override
+	public void destroy() {
+		super.destroy();
 		adapters.clear();
 	}
 }

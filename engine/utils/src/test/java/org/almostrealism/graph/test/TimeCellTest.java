@@ -20,15 +20,43 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.Cell;
+import org.almostrealism.graph.PassThroughCell;
+import org.almostrealism.graph.Receptor;
 import org.almostrealism.graph.TimeCell;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
  * Tests for TimeCell temporal operations.
  */
 public class TimeCellTest extends TestSuiteBase {
+	/**
+	 * Every cell that keeps a receptor, or passes one on, reports the one it was given: a time
+	 * cell, a pass-through cell, and the chain {@link Cell#andThen} makes of them, which reports
+	 * the receptor of its last cell.
+	 */
+	@Test(timeout = 10000)
+	public void reportsReceptor() {
+		TimeCell time = new TimeCell();
+		PassThroughCell<PackedCollection> relay = new PassThroughCell<>();
+		Assert.assertNull(time.getReceptor());
+		Assert.assertNull(relay.getReceptor());
+
+		Cell<PackedCollection> chain = time.andThen(relay);
+		Assert.assertSame(relay, time.getReceptor());
+		Assert.assertNull(chain.getReceptor());
+
+		Receptor<PackedCollection> last = in -> new OperationList("last");
+		chain.setReceptor(last);
+		Assert.assertSame(last, relay.getReceptor());
+		Assert.assertSame(last, chain.getReceptor());
+		time.destroy();
+	}
+
 	/**
 	 * Tests time cell frame counting.
 	 */

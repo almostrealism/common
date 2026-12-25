@@ -19,6 +19,7 @@ package org.almostrealism.optimize.test;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.optimize.AdamOptimizer;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -26,6 +27,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.lang.ref.Reference;
+import java.util.Set;
 
 /**
  * Tests for {@link AdamOptimizer}: two update steps with a changing gradient match the
@@ -111,6 +113,28 @@ public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFe
 			Destroyable.destroy(step);
 			weights.destroy();
 			gradient.destroy();
+		}
+	}
+
+	/**
+	 * An optimizer that has been destroyed can no longer own the state of an update, so applying
+	 * it is refused, and the state allocated for the refused update is released immediately.
+	 */
+	@Test(timeout = 60000)
+	public void applyAfterDestroyIsRefused() {
+		AdamOptimizer adam = new AdamOptimizer(0.01, 0.9, 0.999);
+		adam.destroy();
+
+		try (PackedCollection weights = new PackedCollection(shape(8));
+			 PackedCollection gradient = new PackedCollection(shape(8))) {
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+
+			try {
+				adam.apply("weights", cp(weights), cp(gradient));
+				Assert.fail("A destroyed optimizer must refuse to update weights");
+			} catch (IllegalStateException expected) {
+				Assert.assertEquals("the refused update left its state allocated", 0, allocatedSince(baseline));
+			}
 		}
 	}
 }

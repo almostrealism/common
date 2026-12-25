@@ -57,7 +57,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 
 /**
@@ -341,8 +340,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			fullCompiled.destroy();
 			upperCompiled.destroy();
 			embedded.destroy();
-			full.destroyAdapters();
-			upper.destroyAdapters();
+			full.destroy();
+			upper.destroy();
 			cache.destroy();
 			tuning.destroy();
 		}
@@ -439,7 +438,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 
 		try (InstructionCache cache = tuning.cache(List.of(example("loud", 440.0, 0.8, LOUD)))) {
 			tuning.train(cache, 1);
-			long inUse = blocksSince(baseline, sizes::contains);
+			long inUse = blocksSince(baseline, sizes::contains).size();
 			log("matrices=" + matrixCount + " inUse=" + inUse);
 			Assert.assertTrue("each matrix has a gradient copy and two moments: " + inUse,
 					inUse >= 4L * matrixCount);
@@ -447,7 +446,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			tuning.destroy();
 		}
 
-		long left = blocksSince(baseline, sizes::contains);
+		long left = blocksSince(baseline, sizes::contains).size();
 		log("left=" + left);
 		Assert.assertTrue("the Adam state was left allocated: " + left, left < 3L * matrixCount);
 		Reference.reachabilityFence(tuning);
@@ -462,7 +461,9 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * <p>Constants scaled while a graph is built belong to the graph rather than to a model, and
 	 * are left to garbage collection. Only a constant of fewer than
 	 * {@link ScopeSettings#maxConditionSize} elements is, so every block at least that large is a
-	 * buffer the encoding must have released.</p>
+	 * buffer the encoding must have released. The count is given a moment to settle, because the
+	 * temporary destinations of the last kernels are released by completion callbacks that may run
+	 * after the encoding has returned.</p>
 	 */
 	@Test(timeout = 30 * 60000)
 	public void encodingReleasesLayerBuffers() {
@@ -476,13 +477,87 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 
 			long bufferBytes = (long) ScopeSettings.maxConditionSize *
 					Hardware.getLocalHardware().getPrecision().bytes();
-			long left = blocksSince(baseline, size -> size >= bufferBytes);
+			long left = settledBlocksSince(baseline, size -> size >= bufferBytes, 0, 2000);
 			log("left=" + left + " leftBytes=" + allocatedSince(baseline));
 			Assert.assertEquals("encoding a clip left layer buffers allocated: " +
 					describeAllocatedMemory(5), 0, left);
 			Assert.assertArrayEquals(first, second, 0.0);
 		} finally {
 			example.destroy();
+		}
+	}
+
+	/**
+	 * Destroying a sequence model releases the buffers of every layer it was assembled from, the
+	 * plain and adapted projections handed to its PDSL layers included, and none of the
+	 * checkpoint: a second model over the same weights gives the same output. A first model is
+	 * built and destroyed before the baseline is taken, so that what the compiler keeps for every
+	 * later build is part of it. The sizes read are those {@link #encodingReleasesLayerBuffers()}
+	 * reads, for the reason given there.
+	 *
+	 * <p>The random values an adapter's first matrix is initialized from belong to the generator
+	 * that drew them and are left to garbage collection. The rank is 5, as in
+	 * {@link #destroyReleasesAdapterUpdateState()}, so a block of an adapter matrix's size is either
+	 * such a series or a matrix: the matrices are asserted destroyed by name, and blocks of every
+	 * other size are counted.</p>
+	 */
+	@Test(timeout = 30 * 60000)
+	public void destroyReleasesSequenceModelButNotCheckpoint() {
+		StateDictionary decoder = captioner().getDecoderWeights();
+		long precision = Hardware.getLocalHardware().getPrecision().bytes();
+		long bufferBytes = ScopeSettings.maxConditionSize * precision;
+
+		try (PackedCollection input = gaussian(1.0, 1, SEQ_LEN, DIM)) {
+			double[] first = runSequenceModel(sequenceModel(decoder), input);
+
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			Qwen3MoeSequenceModel model = sequenceModel(decoder);
+			Map<String, PackedCollection> matrices = model.getAdapterWeights();
+			Set<Long> matrixSizes = matrices.values().stream()
+					.map(matrix -> matrix.getMemLength() * precision)
+					.collect(Collectors.toSet());
+
+			double[] second = runSequenceModel(model, input);
+			long left = settledBlocksSince(baseline,
+					size -> size >= bufferBytes && !matrixSizes.contains(size), 0, 2000);
+			log("left=" + left + " leftBytes=" + allocatedSince(baseline));
+			Assert.assertEquals("destroying the model left layer buffers allocated", 0, left);
+			Assert.assertFalse("the model has no adapters", matrices.isEmpty());
+			matrices.forEach((name, matrix) ->
+					Assert.assertTrue(name + " was left allocated", matrix.isDestroyed()));
+			Reference.reachabilityFence(model);
+
+			decoder.getAllWeights().forEach((name, weight) ->
+					Assert.assertFalse(name + " was released", weight.isDestroyed()));
+			Assert.assertArrayEquals(first, second, 0.0);
+		}
+	}
+
+	/**
+	 * Builds every layer of the synthetic decoder, the top ones with adapters.
+	 *
+	 * @param decoder the decoder's checkpoint
+	 * @return the model
+	 */
+	private Qwen3MoeSequenceModel sequenceModel(StateDictionary decoder) {
+		return new Qwen3MoeSequenceModel(captioner().getConfig(), decoder, SEQ_LEN,
+				0, LAYERS, LAYERS - ADAPTED, adapters().rank(5));
+	}
+
+	/**
+	 * Compiles a model for inference, runs it once and destroys it.
+	 *
+	 * @param model the model
+	 * @param input the input of the run
+	 * @return the values of the output
+	 */
+	private double[] runSequenceModel(Qwen3MoeSequenceModel model, PackedCollection input) {
+		CompiledModel compiled = model.compile(false);
+		try {
+			return compiled.forward(input).toArray();
+		} finally {
+			compiled.destroy();
+			model.destroy();
 		}
 	}
 
@@ -497,17 +572,6 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		try (PackedCollection encoding = captioner.encode(example.getClips()).get(0)) {
 			return encoding.toArray();
 		}
-	}
-
-	/**
-	 * Counts the blocks allocated since a baseline whose size is accepted.
-	 *
-	 * @param baseline the blocks allocated before the work
-	 * @param size     accepts the sizes to count, in bytes
-	 * @return the number of blocks
-	 */
-	private long blocksSince(Set<NativeRef<?>> baseline, LongPredicate size) {
-		return blocksSince(baseline).stream().mapToLong(NativeRef::getSize).filter(size).count();
 	}
 
 	/**
@@ -558,7 +622,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			Assert.assertTrue(Double.isFinite(loss[0]));
 		} finally {
 			for (CompiledModel model : compiled) if (model != null) model.destroy();
-			upper.destroyAdapters();
+			lower.destroy();
+			upper.destroy();
 			input.destroy();
 			hidden.destroy();
 			target.destroy();
@@ -623,7 +688,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		} finally {
 			plainCompiled.destroy();
 			copyCompiled.destroy();
-			copy.destroyAdapters();
+			plain.destroy();
+			copy.destroy();
 			merged.destroy();
 		}
 	}

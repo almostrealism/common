@@ -64,6 +64,30 @@ import java.util.function.Supplier;
 public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeatures, ConsoleFeatures {
 
 	/**
+	 * Creates a cellular layer with learnable weights, some of which it owns, and an explicit
+	 * setup operation.
+	 *
+	 * <p>Declared abstractly so that the 2-D convolutions below can give the layer the filters and
+	 * biases they allocate. The default implementation lives on {@link LayerFeatures}.</p>
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the operator
+	 * @param operator     the differentiable forward operator
+	 * @param weights      the learnable parameter collections
+	 * @param owned        those of the weights the layer releases when it is destroyed
+	 * @param setup        the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the constructed {@link CellularLayer}
+	 */
+	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+						Factor<PackedCollection> operator,
+						List<PackedCollection> weights,
+						List<PackedCollection> owned,
+						Supplier<Runnable> setup,
+						ComputeRequirement... requirements);
+
+	/**
 	 * Creates a cellular layer with learnable weights and an explicit setup operation.
 	 *
 	 * <p>This signature is declared abstractly so that the convolution default methods
@@ -507,7 +531,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 			setup.add(randnInit(biases, 1.0 / (channels * size * size)));
 		}
 
-		return convolution2d(inputShape, filters, biases, 1, padding, setup, requirements);
+		return convolution2d(inputShape, filters, biases, true, 1, padding, setup, requirements);
 	}
 
 	/**
@@ -532,7 +556,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	default Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
 								PackedCollection biases, int stride, int padding,
 								ComputeRequirement... requirements) {
-		return convolution2d(padDimensions(inputShape, 2, 4), filters, biases, stride, padding,
+		return convolution2d(padDimensions(inputShape, 2, 4), filters, biases, false, stride, padding,
 				new OperationList(), requirements);
 	}
 
@@ -543,16 +567,18 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param inputShape   the four-dimensional input shape {@code (batch, channels, height, width)}
 	 * @param filters      the filters, of shape {@code (filters, channels, size, size)}
 	 * @param biases       the bias of each filter, or {@code null} for no bias
+	 * @param allocated    whether the filters and biases were allocated for the layer, which then
+	 *                     releases them when it is destroyed
 	 * @param stride       the distance between the windows of consecutive output positions
 	 * @param padding      the number of zeros added to both sides of each spatial axis
-	 * @param setup        the operations that initialize the filters and biases, if any
+	 * @param setup       the operations that initialize the filters and biases, if any
 	 * @param requirements optional compute requirements
 	 * @return the convolution block
 	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, the
 	 *                                  stride is not positive, or the padding is negative
 	 */
 	private Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
-								PackedCollection biases, int stride, int padding,
+								PackedCollection biases, boolean allocated, int stride, int padding,
 								OperationList setup, ComputeRequirement... requirements) {
 		if (inputShape.getDimensions() != 4 || filters.getShape().getDimensions() != 4) {
 			throw new IllegalArgumentException("A 2-D convolution requires a 4-D input and 4-D filters, not "
@@ -574,10 +600,10 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		Factor<PackedCollection> operator = convolution2dOperator(convInputShape, filters, biases, stride);
 		TraversalPolicy outputShape = shape(batch, filterCount,
 				(height - size) / stride + 1, (width - size) / stride + 1);
+		List<PackedCollection> weights = biases == null ? List.of(filters) : List.of(filters, biases);
 		CellularLayer layer = layer("convolution2d",
 								convInputShape.traverse(1), outputShape.traverse(1),
-								operator,
-								biases == null ? List.of(filters) : List.of(filters, biases),
+								operator, weights, allocated ? weights : List.of(),
 								setup, requirements);
 
 		if (padding > 0) {

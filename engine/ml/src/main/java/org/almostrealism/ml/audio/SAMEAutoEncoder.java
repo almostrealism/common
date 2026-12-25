@@ -257,9 +257,10 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("channels", getChannels());
 		args.put("samples", samples);
 		args.put("patch_size", pretransform.getPatchSize());
-		args.put("resampling", transformerResamplingBlock(batchSize, frames, encoderConfig, weights, ENCODER_RESAMPLING));
+		args.put("resampling", PdslLoader.owned(
+				transformerResamplingBlock(batchSize, frames, encoderConfig, weights, ENCODER_RESAMPLING)));
 		args.put("projection", latentProjection(ENCODER_PROJECTION, encoderConfig.getOutChannels(), latentDim));
-		args.put("bottleneck", bottleneck.bottleneck(batchSize, latentLen));
+		args.put("bottleneck", PdslLoader.owned(bottleneck.bottleneck(batchSize, latentLen)));
 		return buildStages("same_encoder", ENCODER_PROJECTION, shape(batchSize, getChannels(), samples), args);
 	}
 
@@ -290,9 +291,10 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("channels", getChannels());
 		args.put("frames", frames);
 		args.put("patch_size", pretransform.getPatchSize());
-		args.put("bottleneck_decode", bottleneck.decode(batchSize, latentLen));
+		args.put("bottleneck_decode", PdslLoader.owned(bottleneck.decode(batchSize, latentLen)));
 		args.put("projection", latentProjection(DECODER_PROJECTION, latentDim, decoderConfig.getInChannels()));
-		args.put("resampling", transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, DECODER_RESAMPLING));
+		args.put("resampling", PdslLoader.owned(
+				transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, DECODER_RESAMPLING)));
 		return buildStages("same_decoder", DECODER_PROJECTION, shape(batchSize, latentDim, latentLen), args);
 	}
 

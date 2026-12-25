@@ -19,6 +19,7 @@ package org.almostrealism.studio.ml.test;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.ForwardOnlyBlock;
@@ -619,11 +620,8 @@ public class DelayNetworkBehaviorTest extends TestSuiteBase
 		List<PackedCollection> weights = new ArrayList<>();
 		List<Block> blocks = new ArrayList<>();
 		for (int ch = 0; ch < 3; ch++) {
-			PackedCollection weight = new PackedCollection(shape(signalSize, signalSize));
-			weight.fill(0.5);
-			weights.add(weight);
-
-			Block layer = dense(weight).apply(singleShape);
+			CellularLayer layer = dense(signalSize, signalSize, false, false).apply(singleShape);
+			weights.add(layer.getWeights().get(0));
 			blocks.add(ch == 0 ? layer : new ForwardOnlyBlock(layer));
 		}
 

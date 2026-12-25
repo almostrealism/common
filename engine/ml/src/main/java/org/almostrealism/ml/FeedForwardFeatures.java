@@ -412,9 +412,9 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 		args.put("seq_len", inputShape.length(1));
 		args.put("dim", inputShape.length(2));
 		args.put("inner_dim", innerDim);
-		args.put("in_projection", inProjection);
-		args.put("out_projection", outProjection);
-		args.put("gate_activation", gateActivation.apply(gatedShape));
+		args.put("in_projection", PdslLoader.owned(inProjection));
+		args.put("out_projection", PdslLoader.owned(outProjection));
+		args.put("gate_activation", PdslLoader.owned(gateActivation.apply(gatedShape)));
 		return args;
 	}
 }
