@@ -31,6 +31,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -443,6 +444,45 @@ public class AdaLNConditioningTest extends TestSuiteBase implements TransformerB
 				input.getShape().getTotalSize(), output.getShape().getTotalSize());
 		transformer.destroy();
 		log("prepend-mode load with to_scale_shift_gate keys succeeded; output shape = " + output.getShape());
+	}
+
+	/**
+	 * A checkpoint holding a weight the architecture neither reads nor declares unused is rejected by
+	 * {@code validateWeights()} through {@link StateDictionary#requireAllRead(String)}, with an
+	 * {@link IllegalStateException} that names the stray weight, while the declared-unused adaLN
+	 * weights of a {@link ConditioningMode#PREPEND} load are still not reported.
+	 */
+	@Test(timeout = 240000)
+	public void unreadCheckpointWeightIsRejected() {
+		Map<String, PackedCollection> weights = ditWeights(true);
+		put(weights, "model.model.unrelated_head.weight", DIT_EMBED_DIM);
+		StateDictionary stateDict = new StateDictionary(weights);
+
+		DiffusionTransformer transformer = new DiffusionTransformer(
+				DIT_IO_CHANNELS, DIT_EMBED_DIM, DIT_DEPTH, DIT_NUM_HEADS, 1,
+				0, DIT_GLOBAL_COND_DIM, "rf_denoiser",
+				DIT_AUDIO_SEQ_LEN, DIT_COND_SEQ_LEN, ConditioningMode.PREPEND,
+				stateDict, false);
+
+		int batchSize = DiffusionTransformer.batchSize;
+		PackedCollection input =
+				new PackedCollection(shape(batchSize, DIT_IO_CHANNELS, DIT_AUDIO_SEQ_LEN)).randnFill();
+		PackedCollection timestep = new PackedCollection(shape(batchSize, 1)).randnFill();
+		PackedCollection globalCond = new PackedCollection(shape(batchSize, DIT_GLOBAL_COND_DIM)).randnFill();
+
+		try {
+			transformer.forward(input, timestep, null, globalCond);
+			throw new AssertionError("A checkpoint weight the model does not read must be rejected");
+		} catch (IllegalStateException e) {
+			String message = e.getMessage();
+			log("Got expected unread-weight error: " + message);
+			assertTrue("Error must report exactly one unread weight",
+					message != null && message.startsWith("1 weights were not used"));
+			assertTrue("Error must name the unread weight", message.contains("model.model.unrelated_head.weight"));
+			assertEquals(List.of("model.model.unrelated_head.weight"), stateDict.unreadKeys());
+		} finally {
+			transformer.destroy();
+		}
 	}
 
 	/**

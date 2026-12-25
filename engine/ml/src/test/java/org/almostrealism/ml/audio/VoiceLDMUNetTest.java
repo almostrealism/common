@@ -16,7 +16,6 @@
 
 package org.almostrealism.ml.audio;
 
-import io.almostrealism.code.DataContext;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Evaluable;
@@ -26,6 +25,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestProperties;
@@ -39,9 +39,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.DoubleSupplier;
 import java.util.stream.Collectors;
 
@@ -497,29 +494,28 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 	 * the time to build and compile the network, the distinct kernels compiled, the kernels
 	 * dispatched by one guided step (four network evaluations, the guidance combination and the
 	 * DDIM update, through {@link DiffusionSampler}), the time of the first and a second step,
-	 * and the device memory held after compilation and the largest amount sampled every few
-	 * milliseconds during the step. The weights are the network's own zero-initialized buffers,
+	 * and the tracked device memory held after compilation and the peak a {@link MemoryPeakSampler}
+	 * records during the step. The weights are the network's own zero-initialized buffers,
 	 * which the measurement does not depend on. The measurement runs only where long-running,
 	 * high-memory tests are enabled.
 	 *
 	 * @throws IOException if the profile cannot be saved
-	 * @throws InterruptedException if the memory sampler is interrupted
 	 */
 	@Test(timeout = 2400000)
 	@TestDepth(3)
 	@TestProperties(longRunning = true, highMemory = true)
-	public void voiceLdmGuidedStepMeasurement() throws IOException, InterruptedException {
+	public void voiceLdmGuidedStepMeasurement() throws IOException {
 		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.voiceLdm(
 				LatentDiffusionUNetConfig.VOICELDM_M_CHANNELS, MEASURED_CONTENT_TOKENS);
 		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("voiceldm_unet_guided_step"));
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, null);
-		DataContext<?> data = Hardware.getLocalHardware().getDataContext();
+		MemoryPeakSampler memory = new MemoryPeakSampler();
 
 		try {
 			long start = System.currentTimeMillis();
 			unet.compile(profile);
 			long compileMillis = System.currentTimeMillis() - start;
-			long memoryCompiled = data.getAllocatedMemory();
+			long memoryCompiled = memory.trackedBytes();
 
 			Random random = new Random(1);
 			TraversalPolicy contentShape = shape(1, config.getContextLength(), config.getCrossAttentionDim());
@@ -535,24 +531,14 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 					.setNumInferenceSteps(1).setVerbose(false)
 					.setGuidance(new DualClassifierFreeGuidance(7.0, 7.0), nullContent, nullDescription);
 
-			AtomicLong peak = new AtomicLong(data.getAllocatedMemory());
-			AtomicBoolean sampling = new AtomicBoolean(true);
-			Thread monitor = new Thread(() -> {
-				while (sampling.get()) {
-					peak.accumulateAndGet(data.getAllocatedMemory(), Math::max);
-					LockSupport.parkNanos(2_000_000L);
-				}
-			});
-			monitor.setDaemon(true);
-			monitor.start();
-
 			long runsBefore = profile.getRunCount();
+			memory.start();
 			start = System.currentTimeMillis();
 			PackedCollection latent = sampler.sample(5, content, description);
 			long stepMillis = System.currentTimeMillis() - start;
 			long dispatches = profile.getRunCount() - runsBefore;
-			sampling.set(false);
-			monitor.join();
+			long peak = memory.getPeakTracked();
+			memory.stop();
 
 			start = System.currentTimeMillis();
 			sampler.sample(5, content, description).destroy();
@@ -565,11 +551,12 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 					+ " voiceLdmKernelsCompiled=" + profile.getOperationSources().size()
 					+ " voiceLdmKernelDispatches=" + dispatches
 					+ " voiceLdmDeviceMiBCompiled=" + memoryCompiled / (1 << 20)
-					+ " voiceLdmDeviceMiBSampledPeak=" + peak.get() / (1 << 20));
+					+ " voiceLdmDeviceMiBSampledPeak=" + peak / (1 << 20));
 
 			Assert.assertEquals(unet.getLatentShape().getTotalSize(), latent.getShape().getTotalSize());
 			for (double v : latent.toArray()) Assert.assertTrue("latent must be finite", Double.isFinite(v));
 		} finally {
+			memory.stop();
 			Hardware.getLocalHardware().clearProfile();
 			unet.destroy();
 			profile.save("results/voiceldm_unet_guided_step.xml");

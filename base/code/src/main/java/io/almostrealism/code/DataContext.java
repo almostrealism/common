@@ -92,17 +92,6 @@ public interface DataContext<MEM> extends Named {
 	List<MemoryProvider<? extends Memory>> getMemoryProviders();
 
 	/**
-	 * Returns the bytes of storage the memory providers of this context have allocated and
-	 * not yet released.
-	 *
-	 * @return the allocated bytes
-	 * @see MemoryProvider#getAllocatedMemory()
-	 */
-	default long getAllocatedMemory() {
-		return getMemoryProviders().stream().mapToLong(MemoryProvider::getAllocatedMemory).sum();
-	}
-
-	/**
 	 * Returns the memory provider best suited for allocating the given number of elements.
 	 *
 	 * @param size the number of elements to allocate

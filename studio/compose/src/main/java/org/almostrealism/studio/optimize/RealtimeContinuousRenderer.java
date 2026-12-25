@@ -22,13 +22,13 @@ import org.almostrealism.io.OutputFeatures;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.music.pattern.PatternLayerManager;
 import org.almostrealism.heredity.TemporalCellular;
 import org.almostrealism.studio.AudioScene;
 import org.almostrealism.studio.health.MultiChannelAudioOutput;
+import org.almostrealism.util.MemoryPeakSampler;
 
 import java.io.File;
 import java.io.IOException;
@@ -151,6 +151,7 @@ public final class RealtimeContinuousRenderer {
 		double[] peak = {0};
 		double[] worstRoll = {0};
 		long wallStart = System.nanoTime();
+		MemoryPeakSampler memory = new MemoryPeakSampler();
 
 		boolean useHeap = Boolean.getBoolean("AR_RT_HEAP");
 		Runnable runTick = useHeap ? () -> Heap.stage(tick) : tick;
@@ -193,7 +194,7 @@ public final class RealtimeContinuousRenderer {
 						double wall = (System.nanoTime() - wallStart) / 1e9;
 						log.log(String.format("audio=%.0fs(%.3fh) wall=%.0fs buffers=%d loop=%d ratio=%.3f peak=%.3f worstWindow=%.3f mem=%dMB %s",
 								audioSec[0], audioSec[0] / 3600.0, wall, count[0], loopIdx[0], roll, peak[0],
-								worstRoll[0], Hardware.getLocalHardware().getDataContext().getAllocatedMemory() / (1024 * 1024),
+								worstRoll[0], memory.trackedBytes() / (1024 * 1024),
 								roll < 1.0 ? "realtime" : "slower-than-realtime"));
 					}
 				}

@@ -16,13 +16,13 @@
 
 package org.almostrealism.ml.audio;
 
-import io.almostrealism.code.DataContext;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestProperties;
 import org.almostrealism.util.TestSuiteBase;
@@ -51,7 +51,7 @@ import java.util.Random;
  *       and depends on the conditioning</li>
  * </ul>
  */
-public class LatentDiffusionUNetTest extends TestSuiteBase {
+public class LatentDiffusionUNetTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Seed of the synthetic weights. */
 	private static final long WEIGHT_SEED = 41;
@@ -250,13 +250,12 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("tango_unet_step"));
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, null);
 
-		DataContext<?> data = Hardware.getLocalHardware().getDataContext();
 		try {
-			long memoryBefore = data.getAllocatedMemory();
+			long memoryBefore = allocatedMemory();
 			long start = System.currentTimeMillis();
 			unet.compile(profile);
 			long compileMillis = System.currentTimeMillis() - start;
-			long memoryCompiled = data.getAllocatedMemory();
+			long memoryCompiled = allocatedMemory();
 
 			PackedCollection x = new PackedCollection(unet.getLatentShape()).randnFill(new Random(1));
 			PackedCollection t = pack(0.5).reshape(shape(1, 1));
@@ -268,7 +267,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 			double[] output = run(unet, x, t, context);
 			long stepMillis = System.currentTimeMillis() - start;
 			long dispatches = profile.getRunCount() - runsBefore;
-			long memoryStep = data.getAllocatedMemory();
+			long memoryStep = allocatedMemory();
 
 			start = System.currentTimeMillis();
 			run(unet, x, t, context);
