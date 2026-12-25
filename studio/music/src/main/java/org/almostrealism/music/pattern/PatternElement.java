@@ -30,6 +30,7 @@ import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -291,6 +292,22 @@ public class PatternElement implements CodeFeatures {
 		return IntStream.range(0, repeatCount)
 				.mapToObj(i -> position + (i * repeatDuration))
 				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Returns the number of whole measures, counted from measure zero, that hold every
+	 * {@link #getPositions() position} of the given elements: the measure after the one
+	 * the last position falls in. A pattern whose last note starts at 2.25 spans three
+	 * measures.
+	 *
+	 * @param elements the elements
+	 * @return the measures spanned, or {@code 0} when the elements have no position
+	 */
+	public static int measuresSpanned(Collection<PatternElement> elements) {
+		return elements.stream()
+				.flatMap(e -> e.getPositions().stream())
+				.mapToInt(p -> (int) Math.floor(Math.max(0.0, p)) + 1)
+				.max().orElse(0);
 	}
 
 	/**

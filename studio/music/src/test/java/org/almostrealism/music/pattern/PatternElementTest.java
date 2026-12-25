@@ -101,6 +101,27 @@ public class PatternElementTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link PatternElement#measuresSpanned} counts the measure after the one the last
+	 * position (repetitions included) falls in, and is zero with no position.
+	 */
+	@Test(timeout = 10000)
+	public void measuresSpannedCoversTheLastRepetition() {
+		PatternElement first = new PatternElement(new HashMap<>(), 0.5);
+		PatternElement repeated = new PatternElement(new HashMap<>(), 1.0);
+		repeated.setRepeatCount(3);
+		repeated.setRepeatDuration(0.625);
+
+		Assert.assertEquals("last position 2.25 spans three measures",
+				3, PatternElement.measuresSpanned(List.of(first, repeated)));
+		Assert.assertEquals(1, PatternElement.measuresSpanned(List.of(first)));
+		Assert.assertEquals(0, PatternElement.measuresSpanned(List.of()));
+
+		repeated.setRepeatCount(0);
+		Assert.assertEquals("an element with no positions adds nothing",
+				0, PatternElement.measuresSpanned(List.of(repeated)));
+	}
+
+	/**
 	 * {@link PatternElement#isPresent} uses a half-open interval and considers every
 	 * repetition, not just the first position.
 	 */
