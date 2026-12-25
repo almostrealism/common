@@ -571,6 +571,7 @@ public interface CollectionFeatures extends GradientFeatures {
 		TraversalPolicy shape = shape(1);
 		long size = shape(supplier).getSizeLong();
 		return new DefaultTraversableExpressionComputation("valueAtIndexRelative", shape,
+				"index=" + index + ",size=" + size,
 				args -> {
 					if (args[1] == null) {
 						throw new UnsupportedOperationException();

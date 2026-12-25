@@ -191,12 +191,10 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 * argument of the kernel that gathers the locations.</p>
 	 *
 	 * <p>Each turn still contributes computations that {@code Process.optimize} isolates, and
-	 * the concatenation that gathers the locations takes one kernel argument per isolated
-	 * computation. On a backend with a small argument limit (Metal) a long sequence therefore
-	 * exceeds the limit. Concatenation grouping is chosen when the graph is built,
-	 * in {@code CollectionConcatenateComputation.create}, rather than by the optimizer with the
-	 * compile context, and that framework defect is what this needs fixed; the graph here must
-	 * not be split by hand to work around it.</p>
+	 * a kernel reading every location takes one argument per isolated computation, which on a
+	 * backend with a small argument limit (Metal) a long sequence exceeds. The concatenation
+	 * that gathers the locations divides them, when it is optimized for that backend, into
+	 * groups that one kernel can read each, so the graph here is never split by hand.</p>
 	 *
 	 * @param data the symbol sequence to interpret
 	 * @param d    the initial movement direction vector, whose length is the step length

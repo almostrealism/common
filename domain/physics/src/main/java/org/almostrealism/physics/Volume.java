@@ -117,20 +117,31 @@ public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	/**
 	 * Evaluates {@link #surfaceCoordinates(Producer)}.
 	 *
+	 * <p>A constant position is evaluated first and read from memory, as
+	 * {@link #getSpatialCoords(double[])} reads its coordinates, so that the computation has the
+	 * same structure for every constant position and simplifications of constant operands do not
+	 * evaluate parts of it while the graph is built.</p>
+	 *
 	 * @param xyz  {x, y, z} - Position in spatial coordinates.
 	 * @return  {u, v} - Position in surface coordinates (u,v between 0.0 and 1.0).
 	 */
 	default double[] getSurfaceCoords(Producer<PackedCollection> xyz) {
-		return surfaceCoordinates(xyz).evaluate().toArray();
+		Producer<PackedCollection> position = xyz.isConstant() ? cp(xyz.evaluate()) : xyz;
+		return surfaceCoordinates(position).evaluate().toArray();
 	}
 
 	/**
 	 * Evaluates {@link #spatialCoordinates(Producer)}.
 	 *
+	 * <p>The coordinates are evaluated first and read from memory rather than embedded in the
+	 * graph as constants, so the
+	 * computation has the same structure whatever the coordinates are, and simplifications of
+	 * constant operands do not evaluate parts of it while the graph is built.</p>
+	 *
 	 * @param uv  {u, v} - Position in surface coordinates (u,v between 0.0 and 1.0).
 	 * @return  {x, y, z} - Position in spatial coordinates.
 	 */
 	default double[] getSpatialCoords(double[] uv) {
-		return spatialCoordinates(c(uv)).evaluate().toArray();
+		return spatialCoordinates(cp(c(uv).evaluate())).evaluate().toArray();
 	}
 }
