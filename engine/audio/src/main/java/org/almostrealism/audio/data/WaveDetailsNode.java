@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -83,10 +84,10 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	private static final Comparator<Map.Entry<String, Double>> comparator =
 			Map.Entry.<String, Double>comparingByValue().reversed();
 
-	/** Fewest nearest items scored when computing a node's children. */
+	/** Fewest nearest items scored at first when computing a node's children. */
 	private static final int MIN_CANDIDATES = 100;
 
-	/** Nearest items scored per child the node may list. */
+	/** Nearest items scored at first per child the node may list. */
 	private static final int CANDIDATES_PER_CHILD = 5;
 
 	/**
@@ -273,6 +274,9 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 *   <li>Skips samples with no file in the library, files already listed, and
 	 *       other copies of a sound already listed (or of this node's own file)</li>
 	 *   <li>Selects the top {@link #childLimit} matches</li>
+	 *   <li>Scores the next nearest items, twice as many each time, while the items
+	 *       skipped leave fewer than {@link #childLimit} matches and there are more
+	 *       items to score, so a short list means the library has no more to give</li>
 	 *   <li>Creates child nodes whose exclusions are this node's exclusions,
 	 *       this node and all siblings</li>
 	 * </ol>
@@ -282,10 +286,45 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 */
 	protected void refreshChildren() {
 		Set<String> excluded = excludedIdentifiers == null ? Collections.emptySet() : excludedIdentifiers;
-		Map<String, Double> similarities = library.getNearestSimilarities(details,
-				Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit), excluded);
-
+		Map<String, Double> similarities = new HashMap<>();
+		Set<String> considered = new HashSet<>(excluded);
 		PathResolver paths = new PathResolver();
+		int candidates = Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
+
+		List<WaveDetailsNode> nodes;
+		Map<String, Double> scored;
+		do {
+			scored = library.getNearestSimilarities(details, candidates, considered);
+			similarities.putAll(scored);
+			considered.addAll(scored.keySet());
+			nodes = selectChildren(similarities, paths);
+			candidates *= 2;
+		} while (!scored.isEmpty() && nodes.size() < childLimit);
+
+		// Build exclusion set for children: everything this node excludes (its
+		// ancestors and their siblings), this node, and all of its children, so
+		// that a deeper column never repeats a sound already shown to its left
+		Set<String> childExclusions = new HashSet<>(excluded);
+		childExclusions.add(details.getIdentifier());
+		nodes.stream()
+				.map(WaveDetailsNode::getDetails)
+				.map(WaveDetails::getIdentifier)
+				.forEach(childExclusions::add);
+		this.children = nodes.stream()
+				.map(node -> new WaveDetailsNode(node, childExclusions))
+				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Selects the children among the items scored so far: the most similar ones, up to
+	 * {@link #childLimit}, skipping items with no file in the library, files already
+	 * listed, and other copies of a sound already listed (or of this node's own file).
+	 *
+	 * @param similarities the score of each item, by identifier, none of them excluded
+	 * @param paths        resolves an item to its file
+	 * @return the children, most similar first, with no exclusions of their own yet
+	 */
+	private List<WaveDetailsNode> selectChildren(Map<String, Double> similarities, PathResolver paths) {
 		Set<String> listedPaths = new HashSet<>();
 		List<ListedSound> listedSounds = new ArrayList<>();
 		if (resourcePath != null) listedSounds.add(ListedSound.of(details.getIdentifier(), resourcePath, 1.0));
@@ -293,7 +332,6 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		List<WaveDetailsNode> nodes = new ArrayList<>();
 		for (Map.Entry<String, Double> entry : similarities.entrySet().stream().sorted(comparator).toList()) {
 			if (nodes.size() >= childLimit) break;
-			if (excluded.contains(entry.getKey())) continue;
 
 			String path = paths.pathFor(entry.getKey());
 			if (path == null) {
@@ -329,18 +367,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 			nodes.add(new WaveDetailsNode(library, d, path, childLimit, null));
 		}
 
-		// Build exclusion set for children: everything this node excludes (its
-		// ancestors and their siblings), this node, and all of its children, so
-		// that a deeper column never repeats a sound already shown to its left
-		Set<String> childExclusions = new HashSet<>(excluded);
-		childExclusions.add(details.getIdentifier());
-		nodes.stream()
-				.map(WaveDetailsNode::getDetails)
-				.map(WaveDetails::getIdentifier)
-				.forEach(childExclusions::add);
-		this.children = nodes.stream()
-				.map(node -> new WaveDetailsNode(node, childExclusions))
-				.collect(Collectors.toList());
+		return nodes;
 	}
 
 	/**
