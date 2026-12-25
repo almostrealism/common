@@ -18,10 +18,11 @@ package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.Mxfp4Tensor;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.persist.assets.Mxfp4Tensor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -140,7 +141,7 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 				shape(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
 		PackedCollection scales = published.require(name + "_scales",
 				shape(shape.length(0), shape.length(1), groups));
-		return a("decode " + name, p(destination), new Mxfp4Tensor(blocks, scales).decoded());
+		return a("decode " + name, p(destination), new Mxfp4Tensor(blocks, scales).dequantize());
 	}
 
 	/**
@@ -169,6 +170,9 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 
 	@Override
 	public PackedCollection require(String key) { return weights.require(key); }
+
+	@Override
+	public CollectionProducer producer(String key) { return weights.producer(key); }
 
 	@Override
 	public WeightGroup group(String name) { return weights.group(name); }

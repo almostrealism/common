@@ -24,6 +24,7 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * A tensor stored in one of the block-quantised {@link GgmlType}s, held as the decoded
@@ -68,7 +69,11 @@ public class BlockQuantizedTensor implements CollectionFeatures, Destroyable {
 	/** Returns the tensor's shape. */
 	public TraversalPolicy getShape() { return shape; }
 
-	/** Returns the decoded planes, in {@link GgmlType#getPlanes()} order. */
+	/**
+	 * Returns the stored planes, in {@link GgmlType#getPlanes()} order: each the decoded values of
+	 * one field, unless a subclass stores a plane in another arrangement, which its
+	 * {@link #expand} then reads.
+	 */
 	public List<PackedCollection> getPlanes() { return planes; }
 
 	/**
@@ -85,22 +90,27 @@ public class BlockQuantizedTensor implements CollectionFeatures, Destroyable {
 		}
 
 		int elements = shape.getTotalSize();
-		List<CollectionProducer> expanded = planes.stream()
-				.map(plane -> expand(plane, elements)).collect(Collectors.toList());
+		List<CollectionProducer> expanded = IntStream.range(0, planes.size())
+				.mapToObj(index -> expand(index, elements)).collect(Collectors.toList());
 		return type.dequantize(expanded).reshape(shape);
 	}
 
 	/**
-	 * Expands a plane so it holds one value per element of the tensor: each of its values is
-	 * repeated for the consecutive elements of the part of a block it applies to.
+	 * Expands a plane so it holds one value per element of the tensor: each of its values, in the
+	 * plane's order whatever its shape, is repeated for the consecutive elements of the part of a
+	 * block it applies to. A tensor whose
+	 * planes are stored in another arrangement than one value per part of a block (its codes
+	 * packed two to a byte, for example) overrides this to compute that plane's values from what
+	 * it stores, on the device like the rest of the dequantisation.
 	 *
-	 * @param plane    the plane
+	 * @param index    the plane's position in {@link GgmlType#getPlanes()} order
 	 * @param elements the number of elements in the tensor
 	 * @return a producer of shape {@code [elements]}
 	 */
-	private CollectionProducer expand(PackedCollection plane, int elements) {
+	protected CollectionProducer expand(int index, int elements) {
+		PackedCollection plane = planes.get(index);
 		int count = plane.getShape().getTotalSize();
-		CollectionProducer values = cp(plane);
+		CollectionProducer values = cp(plane).reshape(count);
 		if (count == elements) return values;
 
 		int repeat = elements / count;

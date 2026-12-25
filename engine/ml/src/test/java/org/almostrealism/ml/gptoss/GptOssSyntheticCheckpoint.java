@@ -19,8 +19,8 @@ package org.almostrealism.ml.gptoss;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.Mxfp4Tensor;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.Mxfp4Tensor;
 
 import java.util.HashMap;
 import java.util.Map;

@@ -131,6 +131,34 @@ public class GgufQuantizationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * MXFP4: two blocks of 32 E2M1 codes, each block an exponent byte {@code e} followed by 16
+	 * bytes holding the first 16 codes in their low nibbles and the last 16 in their high nibbles;
+	 * {@code x = fp4(q) 2^(e - 127)}.
+	 */
+	@Test(timeout = 120000)
+	public void mxfp4() throws IOException {
+		double[] fp4 = { 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+				-0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+		int[] e = { 127, 129 };
+		int[] q = new int[64];
+		for (int i = 0; i < 64; i++) q[i] = (i * 7) % 16;
+
+		ByteBuffer data = GgufTestFile.le(34);
+		for (int b = 0; b < 2; b++) {
+			data.put((byte) e[b]);
+			for (int j = 0; j < 16; j++) data.put((byte) (q[b * 32 + j] | (q[b * 32 + j + 16] << 4)));
+		}
+
+		StateDictionary weights = load(GgmlType.MXFP4, new long[] { 64 }, data.array());
+		double[] x = assertValues(weights, i -> fp4[q[i]] * Math.pow(2.0, e[i / 32] - 127));
+
+		Assert.assertEquals(6.0, x[1], 0.0);     // code 7 = 6.0, scale 2^0
+		Assert.assertEquals(-4.0, x[2], 0.0);    // code 14 = -4.0, scale 2^0
+		Assert.assertEquals(24.0, x[33], 0.0);   // code 231 % 16 = 7 = 6.0, scale 2^2
+		weights.destroy();
+	}
+
+	/**
 	 * Q4_1: one block of 32 4-bit codes with a half-precision scale and minimum;
 	 * {@code x = d q + m}.
 	 */

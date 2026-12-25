@@ -22,12 +22,16 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.Mxfp4Tensor;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.GgmlType;
+import org.almostrealism.persist.assets.Mxfp4Tensor;
+import org.almostrealism.persist.assets.test.GgufTestFile;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -103,6 +107,39 @@ public class GptOssCheckpointTest extends TestSuiteBase {
 			} finally {
 				checkpoint.destroy();
 			}
+		}
+	}
+
+	/**
+	 * A weight the published dictionary holds block-quantised is read through the checkpoint's
+	 * {@link GptOssCheckpoint#producer(String)} as the dictionary dequantises it, rather than
+	 * being rejected as a weight that is not a collection.
+	 */
+	@Test(timeout = 120000)
+	public void quantisedWeightIsReadThroughProducer() throws IOException {
+		GptOssConfig config = smallConfig();
+		GptOssSyntheticCheckpoint synthetic = new GptOssSyntheticCheckpoint(config, 14);
+
+		ByteBuffer data = GgufTestFile.le(34).put(GgufTestFile.f16(0.5f));
+		for (int i = 0; i < 32; i++) data.put((byte) i);
+		StateDictionary norm = new StateDictionary(new GgufTestFile()
+				.string("general.architecture", "llama")
+				.uint32("general.quantization_version", 2)
+				.tensor("model.norm.weight", new long[] { config.dim }, GgmlType.Q8_0.getCode(), data.array())
+				.writeDirectory("model.gguf").toString());
+
+		try (StateDictionary published = synthetic.toStateDictionary()) {
+			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published.overlay(norm), config);
+			try {
+				double[] values = checkpoint.producer("model.norm.weight").evaluate().toArray();
+				for (int i = 0; i < config.dim; i++) {
+					Assert.assertEquals("element " + i, 0.5 * i, values[i], 0.0);
+				}
+			} finally {
+				checkpoint.destroy();
+			}
+		} finally {
+			norm.destroy();
 		}
 	}
 

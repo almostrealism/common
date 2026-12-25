@@ -17,12 +17,14 @@
 package org.almostrealism.persist.assets;
 
 import io.almostrealism.code.NumberSystem;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * The element types a tensor in a GGUF file can be stored as: the {@code ggml_type} codes of
@@ -144,10 +146,40 @@ public enum GgmlType {
 	F64(28, "F64", 1, 8, values("F64")),
 	/** Brain floating point: the upper 16 bits of an IEEE single-precision value. */
 	BF16(30, "BF16", 1, 2, values("BF16")),
-	/** MX 4-bit floating point blocks of 32; layout known, values not yet decoded. */
-	MXFP4(39, "MXFP4", 32, 17, List.of()),
+	/**
+	 * MX 4-bit floating point (the Open Compute Project Microscaling format): blocks of 32 values
+	 * sharing one power-of-two scale. A block is an exponent byte {@code e} (E8M0, biased by
+	 * {@value #MXFP4_SCALE_BIAS}) and 16 bytes of 4-bit E2M1 codes, the first 16 in the low
+	 * nibbles and the last 16 in the high nibbles; {@code x = fp4(q) 2^(e - 127)}, where
+	 * {@code fp4} is the E2M1 value of a code.
+	 */
+	MXFP4(39, "MXFP4", 32, 17, List.of(
+			new Plane("e", 1, (data, block, i) -> data.get(block) & 0xFF),
+			new Plane("qs", 32, (data, block, i) -> nibble(data, block + 1, i)))) {
+		@Override
+		public CollectionProducer dequantize(List<CollectionProducer> planes) {
+			return lookup(MXFP4_CODE_VALUES, planes.get(1)).multiply(lookup(MXFP4_SCALES, planes.get(0)));
+		}
+	},
 	/** 4-bit floating point blocks of 64 with E4M3 scales; layout known, values not yet decoded. */
 	NVFP4(40, "NVFP4", 64, 36, List.of());
+
+	/** The exponent bias of an MXFP4 scale byte. */
+	public static final int MXFP4_SCALE_BIAS = 127;
+
+	/** The value of each 4-bit E2M1 code of {@link #MXFP4}, by code. */
+	private static final double[] MXFP4_CODE_VALUES = {
+			0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+			-0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0
+	};
+
+	/**
+	 * The factor of each {@link #MXFP4} scale byte, {@code 2^(e - 127)} by {@code e}. A table
+	 * rather than a device {@code pow}, which is not exact in single precision, keeps every value
+	 * the exact power-of-two multiple of its code that the format defines.
+	 */
+	private static final double[] MXFP4_SCALES = IntStream.range(0, 256)
+			.mapToDouble(e -> Math.scalb(1.0, e - MXFP4_SCALE_BIAS)).toArray();
 
 	/** The {@code ggml_type} code that identifies the type in a tensor descriptor. */
 	private final int code;
@@ -258,6 +290,24 @@ public enum GgmlType {
 	public static String supportedNames() {
 		return Arrays.stream(values()).filter(GgmlType::isSupported)
 				.map(GgmlType::toString).collect(Collectors.joining(", "));
+	}
+
+	/**
+	 * Reads each of a plane's codes as the entry of a table of constants that the code indexes:
+	 * the values a type's codes or scale bytes denote. The table is a constant of the format, not
+	 * data of any tensor, so the lookup is a gather that runs on the device with the rest of the
+	 * dequantisation.
+	 *
+	 * @param table the value of each code
+	 * @param codes the codes, one per element
+	 * @return the values, one per element
+	 */
+	private static CollectionProducer lookup(double[] table, CollectionProducer codes) {
+		CollectionFeatures features = CollectionFeatures.getInstance();
+		int count = codes.getShape().getTotalSize();
+		return features.rows(features.shape(count, 1),
+				features.c(features.shape(table.length, 1), table),
+				codes.reshape(features.shape(count, 1))).reshape(features.shape(count));
 	}
 
 	/**

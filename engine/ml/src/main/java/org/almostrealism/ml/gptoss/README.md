@@ -105,7 +105,7 @@ mixture tests fast. gpt-oss-120b follows by configuration once memory permits.
 | Top-k routing with a router bias | **Added**: `top_k_router(weights, bias, k, renormalize)`; the routing blocks (`TopKRoutingBlock`, `SequenceTopKRoutingBlock`) take an optional bias. The gate normalization over the chosen experts already existed. |
 | Clamped SwiGLU expert over interleaved gate/up | **Added**: `clamped_swiglu` in `feed_forward.pdsl` and the PDSL primitive `clamp(min, max)`; the de-interleave is a reshape to `[hidden, 2]` and two column slices. |
 | Mixture of experts | Existing (`mixture ... by top_k_router`, `PdslRoutedMember`, `WeightGroup.stacked`). |
-| MXFP4 decoding | **Added**: `org.almostrealism.ml.Mxfp4Tensor` decodes on the device as a producer. |
+| MXFP4 decoding | **Added**: `GgmlType.MXFP4` (its planes and `dequantize`), so GGUF MXFP4 tensors are read as `BlockQuantizedTensor`s; the safetensors arrangement (separate `_blocks` and `_scales`) is the `BlockQuantizedTensor` subclass `Mxfp4Tensor`, which splits the packed codes on the device and dequantises with the same `GgmlType.MXFP4` arithmetic. |
 | Checkpoint key mapping | **Added**: `GptOssCheckpoint` presents the published names, with each layer's stacked experts as numbered members that are views of one decoded tensor (so a mixture reads them in place), via `StateDictionary.restructured`. |
 | Tokenizer (`o200k_harmony`) and harmony format | **Not yet**: a later stage. |
 | Reading the released safetensors directly | **Gap**: the safetensors reader does not accept unsigned-byte (`U8`) tensors, so the MXFP4 blocks and scales cannot be read from the released shards. |
@@ -127,7 +127,7 @@ equivalent multi-head checkpoint with each key/value head repeated.
 1. **Unsigned bytes.** `*_blocks` and `*_scales` are `U8`; the safetensors reader must accept that
    type (today it rejects it).
 2. **MXFP4 decoding.** 32 E2M1 values per 16-byte block and one E8M0 scale per block, decoded on
-   the device. `Mxfp4Tensor` does this; `GptOssCheckpoint.setup()` decodes each layer once into
+   the device. `Mxfp4Tensor.dequantize()` does this; `GptOssCheckpoint.setup()` decodes each layer once into
    32-bit tensors it owns. That setup is part of the setup of a model built over the checkpoint
    (`WeightGroup` is a `Setup`, and `Model.addSetup` runs it), so it runs, optimized, when the
    decoder is compiled. Each decoded member weight carries its decoding into the
