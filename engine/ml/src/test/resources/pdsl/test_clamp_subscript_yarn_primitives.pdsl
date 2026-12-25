@@ -24,6 +24,18 @@ layer yarn(seq_len: int, position: scalar) {
     rope_rotation(1, 8, table, position)
 }
 
+/** A head of eight rotated through an ordinary rotary frequency table. */
+layer plain(seq_len: int, position: scalar) {
+    let table = rope_freqs(10000.0, 8, seq_len)
+    rope_rotation(1, 8, table, position)
+}
+
+/** rope_freqs with five arguments, neither of its forms, which is rejected. */
+layer partial_yarn(seq_len: int, position: scalar) {
+    let table = rope_freqs(150000.0, 8, seq_len, 32.0, 4096)
+    rope_rotation(1, 8, table, position)
+}
+
 /** clamp with neither bound, which is rejected. */
 layer unbounded() { clamp(null, null) }
 

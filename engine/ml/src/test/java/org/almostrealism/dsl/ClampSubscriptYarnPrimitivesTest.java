@@ -139,14 +139,7 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 		int position = 3;
 		double[] table = computeYarnRopeFreqs(8, 8, 150000.0, 32.0, 4096, 32.0, 1.0).evaluate().toArray();
 		PackedCollection input = pack(1.0, -0.5, 0.25, 2.0, -1.5, 0.75, 1.25, -2.0);
-		double[] values = input.toArray();
-		double[] expected = new double[8];
-		for (int i = 0; i < 4; i++) {
-			double cos = table[(position * 4 + i) * 2];
-			double sin = table[(position * 4 + i) * 2 + 1];
-			expected[i] = values[i] * cos - values[i + 4] * sin;
-			expected[i + 4] = values[i + 4] * cos + values[i] * sin;
-		}
+		double[] expected = splitHalfRotation(table, position, input.toArray());
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("seq_len", 8);
@@ -154,6 +147,57 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 		assertLayer("yarn", args, input, expected);
 		Assert.assertEquals("cos at position zero is the concentration", yarnConcentration(32.0), table[0], 1e-6);
 		Assert.assertEquals("sin at position zero is zero", 0.0, table[1], 1e-6);
+	}
+
+	/**
+	 * The three-argument form of rope_freqs is still the ordinary rotary table of
+	 * computeRopeFreqs, and a call with five arguments, neither form, is rejected when the layer
+	 * is built with a message naming both forms.
+	 */
+	@Test(timeout = 120000)
+	public void ropeFreqsDispatchesOnArgumentCount() {
+		int position = 5;
+		double[] table = RotationFeatures.computeRopeFreqs(10000.0, 8, 8).evaluate().toArray();
+		PackedCollection input = pack(0.5, 1.0, -1.5, 2.0, -0.25, 0.75, 1.25, -1.0);
+		double[] expected = splitHalfRotation(table, position, input.toArray());
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("seq_len", 8);
+		args.put("position", p(pack(position)));
+		assertLayer("plain", args, input, expected);
+		Assert.assertEquals("an ordinary table is unscaled at position zero", 1.0, table[0], 1e-6);
+
+		try {
+			PdslLoader loader = new PdslLoader();
+			loader.buildLayer(loader.parseResource(FIXTURE), "partial_yarn", shape(1, 8), args);
+			Assert.fail("rope_freqs with five arguments was accepted");
+		} catch (PdslParseException expected5) {
+			String message = expected5.getMessage();
+			Assert.assertTrue(message, message.contains("rope_freqs() expects 3 arguments"));
+			Assert.assertTrue(message, message.contains("or 7 arguments"));
+			Assert.assertTrue(message, message.contains("got 5"));
+		}
+	}
+
+	/**
+	 * Rotates a head of eight by the split-half rotation of one position of a frequency table:
+	 * each value {@code i} of the first half pairs with value {@code i + 4}, turned by the table's
+	 * cosine and sine of pair {@code i} at that position.
+	 *
+	 * @param table    the frequency table, {@code [seq_len, 4, 2]} flattened
+	 * @param position the position to read
+	 * @param values   the head of eight
+	 * @return the rotated head
+	 */
+	private static double[] splitHalfRotation(double[] table, int position, double[] values) {
+		double[] rotated = new double[8];
+		for (int i = 0; i < 4; i++) {
+			double cos = table[(position * 4 + i) * 2];
+			double sin = table[(position * 4 + i) * 2 + 1];
+			rotated[i] = values[i] * cos - values[i + 4] * sin;
+			rotated[i + 4] = values[i + 4] * cos + values[i] * sin;
+		}
+		return rotated;
 	}
 
 	/**

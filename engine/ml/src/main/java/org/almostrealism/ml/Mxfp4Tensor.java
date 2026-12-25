@@ -41,7 +41,9 @@ import java.util.stream.IntStream;
  * {@code [0, 0.5, 1, 1.5, 2, 3, 4, 6]} at {@code v mod 8}, negated when {@code v >= 8}.</p>
  *
  * <p>{@link #decoded()} is a producer, so decoding runs on the device as part of whatever graph
- * reads it, or once into a collection when it is evaluated. Nothing is decoded on the host.</p>
+ * reads it, or once into a collection when it is evaluated. No value of the tensor is decoded on
+ * the host: the two tables the decoding gathers from, the E2M1 code values and the 256 scale
+ * factors, are constants of the format that do not depend on any tensor's data.</p>
  */
 public class Mxfp4Tensor implements CollectionFeatures {
 	/** The number of values that share one scale. */

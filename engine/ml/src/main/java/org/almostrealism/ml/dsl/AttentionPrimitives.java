@@ -410,8 +410,12 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 					toDouble(args.get(3)), toInt(args.get(4)), toDouble(args.get(5)), toDouble(args.get(6)));
 		}
 
-		requireArguments("rope_freqs", args, 3, "theta, head_size, seq_len; or theta, head_size, "
-				+ "seq_len, factor, original_context, beta_fast, beta_slow");
+		if (args.size() != 3) {
+			throw new PdslParseException("rope_freqs() expects 3 arguments (theta, head_size, seq_len)"
+					+ " or 7 arguments (theta, head_size, seq_len, factor, original_context, beta_fast,"
+					+ " beta_slow), got " + args.size());
+		}
+
 		return RotationFeatures.computeRopeFreqs(
 				toDouble(args.get(0)), toInt(args.get(1)), toInt(args.get(2)));
 	}
