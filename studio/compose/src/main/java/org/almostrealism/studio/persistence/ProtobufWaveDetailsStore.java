@@ -354,6 +354,7 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			diskStore.insertEmbedding(identifier, vector);
 		}
 	}
+
 	/**
 	 * Builds the vector the index holds for a record. A record whose length is not known
 	 * counts as the shortest there is, so that the embedding is the same share of every
@@ -366,7 +367,6 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	private static PackedCollection storedVector(PackedCollection embedding, int frames) {
 		return NeighborVector.of(embedding, Math.max(1, frames));
 	}
-
 
 	/**
 	 * {@inheritDoc}
