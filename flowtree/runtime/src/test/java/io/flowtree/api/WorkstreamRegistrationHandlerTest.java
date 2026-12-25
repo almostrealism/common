@@ -217,23 +217,31 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
     /**
      * The open-primary-PR check that decides whether a companion review is
      * already covered is keyed by the owner's primary {@code owner/repo} and the
-     * branch, and reads only an open pull request as open.
+     * branch, and reads only an open pull request as open. A resolution that is
+     * not a dependent-repository match is covered by no owner and asks nothing.
      */
     @Test(timeout = 10000)
     public void primaryPullRequestCheckIsKeyedByThePrimaryRepository() {
         SlackNotifier notifier = downstreamNotifier(false);
         Workstream owner = notifier.getWorkstreams().values().iterator().next();
+        WorkstreamRegistrationHandler.Registration companion =
+                WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
         List<String[]> calls = new ArrayList<>();
 
         Assert.assertEquals(BranchPullRequestState.OPEN, handler(notifier, (ownerRepo, branch) -> {
             calls.add(new String[] { ownerRepo, branch });
             return prs("open");
-        }).primaryPullRequestState(owner, BRANCH));
+        }).ownerPullRequestState(companion, BRANCH));
         Assert.assertEquals(BranchPullRequestState.CLOSED, handler(notifier, (ownerRepo, branch) -> prs("closed"))
-                .primaryPullRequestState(owner, BRANCH));
+                .ownerPullRequestState(companion, BRANCH));
         Assert.assertEquals("a failed lookup must be reported as unknown, not as no pull request",
                 BranchPullRequestState.UNKNOWN,
-                handler(notifier, (ownerRepo, branch) -> null).primaryPullRequestState(owner, BRANCH));
+                handler(notifier, (ownerRepo, branch) -> null).ownerPullRequestState(companion, BRANCH));
+        Assert.assertEquals("the workstream's own repository is covered by no owner",
+                BranchPullRequestState.NONE, handler(notifier, (ownerRepo, branch) -> {
+                    calls.add(new String[] { ownerRepo, branch });
+                    return prs("open");
+                }).ownerPullRequestState(WorkstreamRegistrationHandler.Registration.alreadyRegistered(owner), BRANCH));
         assertEquals(1, calls.size());
         assertEquals(DOWNSTREAM_OWNER_REPO, calls.get(0)[0]);
         assertEquals(BRANCH, calls.get(0)[1]);

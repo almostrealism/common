@@ -98,7 +98,7 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      * asked (no token, transport failure) and an empty list when the branch has
      * none. Used to tell whether the owner of a companion branch has an open
      * pull request of its own on the branch; see
-     * {@link #primaryPullRequestState(Workstream, String)}.
+     * {@link #ownerPullRequestState(Registration, String)}.
      */
     private final BiFunction<String, String, List<PullRequest>> branchPullRequestLookup;
     /**
@@ -1172,22 +1172,28 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
     }
 
     /**
-     * Returns the state of the pull request that the primary repository of
-     * {@code owner}, a workstream that carries {@code branch} of another
-     * repository as a dependent, has on the branch. While it is open, its review
-     * loop covers the companion pull request in the dependent repository too.
+     * Returns the state of the owner's pull request that covers a submission
+     * resolved as a companion: when {@code resolution} is a
+     * {@link Registration#matchedAsDependentRepo() dependent-repository match},
+     * the state of the pull request the owning workstream's primary repository
+     * has on {@code branch}. While it is open, its review loop covers the
+     * companion pull request in the dependent repository too. Any other
+     * resolution is the workstream's own repository, which no other pull request
+     * covers, and answers {@link BranchPullRequestState#NONE} without a lookup.
      *
-     * <p>A lookup that could not reach GitHub, or a repository URL with no
-     * GitHub slug, answers {@link BranchPullRequestState#UNKNOWN}, which
-     * {@link CompanionDispatch} reports as such rather than as an open pull
-     * request.</p>
+     * <p>This is the one place the companion-covered condition is decided; both
+     * {@link CompanionDispatch} and {@link SettledCiHandler#automatedRejection}
+     * ask it. A lookup that could not reach GitHub, or a repository URL with no
+     * GitHub slug, answers {@link BranchPullRequestState#UNKNOWN}, which each
+     * caller reports as such rather than as an open pull request.</p>
      *
-     * @param owner  the workstream carrying the branch as a dependent repository
-     * @param branch the shared branch
-     * @return the state of the primary repository's pull request on the branch
+     * @param resolution the successful resolution of the submission's workstream
+     * @param branch     the shared branch
+     * @return the state of the owner's primary pull request on the branch
      */
-    BranchPullRequestState primaryPullRequestState(Workstream owner, String branch) {
-        String ownerRepo = owner.getGitHubSlug();
+    BranchPullRequestState ownerPullRequestState(Registration resolution, String branch) {
+        if (!resolution.matchedAsDependentRepo()) return BranchPullRequestState.NONE;
+        String ownerRepo = resolution.workstream().getGitHubSlug();
         return BranchPullRequestState.of(
                 ownerRepo == null ? null : branchPullRequestLookup.apply(ownerRepo, branch));
     }

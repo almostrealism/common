@@ -385,4 +385,21 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
                 new OwnerActionHold(PR, "Resolve 3 regression test failures", GATE, List.of("pom.xml"), "c1")
                         .isFor(new RemediationSubmission(true, "c2", "Resolve 12 regression test failures")));
     }
+
+    /**
+     * The owner-action ping is posted to the channel of the workstream the pass
+     * ran on, so a hold on a companion pull request names the companion's
+     * repository, and a hold on the workstream's own pull request names none.
+     */
+    @Test(timeout = 10000)
+    public void ownerActionPingNamesTheCompanionRepository() {
+        String gadgets = "https://github.com/acme/gadgets.git";
+        String companion = RemediationBudgetGuard.ownerActionMessage(new OwnerActionHold(
+                new RemediationTarget("ws", gadgets), "review", GATE, List.of(TEST_FILE), "c1"));
+        String own = RemediationBudgetGuard.ownerActionMessage(
+                new OwnerActionHold(PR, "review", GATE, List.of(TEST_FILE), "c1"));
+        assertTrue(companion, companion.contains(gadgets));
+        assertFalse(own, own.contains(" in https://"));
+        assertTrue(own, own.contains(GATE) && own.contains(TEST_FILE));
+    }
 }

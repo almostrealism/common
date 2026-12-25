@@ -527,13 +527,17 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
     }
 
     /**
-     * The one-time ping for a new owner-action verdict.
+     * The one-time ping for a new owner-action verdict. It is posted to the
+     * channel of the workstream the pass ran on, so a hold on a companion pull
+     * request names the companion's repository.
      *
      * @param hold the new hold
      * @return the ping text
      */
     static String ownerActionMessage(OwnerActionHold hold) {
-        return "Owner action required on this branch's pull request: the automated remediation pass "
+        String repoUrl = hold.target().repoUrl();
+        return "Owner action required on this branch's pull request"
+            + (repoUrl == null ? "" : " in " + repoUrl) + ": the automated remediation pass "
             + "ended BLOCKED because only the repository owner can clear `" + hold.gate() + "` (paths: "
             + String.join(", ", hold.paths()) + "). Further `" + hold.gate() + "` passes are held until "
             + "one of those paths changes or the owner acts (an override or bypass for the gate, or "

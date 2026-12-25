@@ -87,6 +87,24 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 		assertFalse(factory.isPushToOrigin());
 	}
 
+	/**
+	 * {@link Workstream#branchFor} keeps a named branch and means the default
+	 * branch for a null or empty one, and both job factories follow it: an
+	 * empty target branch is not carried onto a job as a branch named "".
+	 */
+	@Test(timeout = 10000)
+	public void emptyTargetBranchMeansTheDefault() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("ci/explicit", workstream.branchFor("ci/explicit"));
+		assertEquals("feature/default", workstream.branchFor(null));
+		assertEquals("feature/default", workstream.branchFor(""));
+		assertNull("no default branch leaves an unnamed one unset", new Workstream("ws", "C", "#c").branchFor(""));
+
+		assertEquals("feature/default", workstream.newJobFactory("prompt", "", null).getTargetBranch());
+		assertEquals("feature/default", workstream.newShellJobFactory("echo hi", "", null).getTargetBranch());
+		assertEquals("ci/explicit", workstream.newShellJobFactory("echo hi", "ci/explicit", null).getTargetBranch());
+	}
+
 	/** A workstream with no branch and no wall-clock setting leaves those unset. */
 	@Test(timeout = 10000)
 	public void unsetDefaultsStayUnset() {
@@ -130,6 +148,23 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 				.newJobFactory("prompt", null, "https://github.com/owner/dep.git");
 		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
 		assertEquals(List.of("https://github.com/owner/repo.git"), factory.getDependentRepos());
+	}
+
+	/**
+	 * A submission may name a repository its workstream does not list, as it
+	 * could before repositories were resolved through the workstream: the job
+	 * works in that repository, with every repository the workstream lists
+	 * checked out beside it, and another URL form of a listed repository still
+	 * resolves to the listed one.
+	 */
+	@Test(timeout = 10000)
+	public void unlistedRepositoryIsCheckedOutAsNamed() {
+		Workstream workstream = configuredWorkstream();
+		CodingAgentJob.Factory factory = workstream.newJobFactory("prompt", null, " https://github.com/owner/other.git ");
+		assertEquals("https://github.com/owner/other.git", factory.getRepoUrl());
+		assertEquals(List.of("https://github.com/owner/repo.git", "https://github.com/owner/dep.git"),
+				factory.getDependentRepos());
+		assertEquals("https://github.com/owner/dep.git", workstream.repositoryNamed("git@github.com:owner/dep.git"));
 	}
 
 	/** A shell-job factory carries the repository, branch, and checkout location. */

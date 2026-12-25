@@ -155,18 +155,18 @@ final class SettledCiHandler implements ConsoleFeatures {
     Response handleStart(IHTTPSession session, String workstreamId) {
         Workstream workstream = workstreams.apply(workstreamId);
         if (workstream == null) {
-            return error(Response.Status.NOT_FOUND, "Unknown workstream: " + workstreamId);
+            return BadRequestResponder.error(Response.Status.NOT_FOUND, "Unknown workstream: " + workstreamId);
         }
         String body = bodyReader.read(session);
-        if (body == null) return error(Response.Status.BAD_REQUEST, "Failed to read request body");
+        if (body == null) return BadRequestResponder.error(Response.Status.BAD_REQUEST, "Failed to read request body");
         String branch;
         try {
             branch = JsonFieldExtractor.extractStrictString(body, "branch");
         } catch (IllegalArgumentException e) {
-            return error(Response.Status.BAD_REQUEST, e.getMessage());
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST, e.getMessage());
         }
         if (branch == null || branch.isEmpty()) {
-            return error(Response.Status.BAD_REQUEST, "Missing required field: branch");
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST, "Missing required field: branch");
         }
 
         CiTrigger.Outcome outcome = workstream.startSettledCi(github, branch, null, null);
@@ -202,8 +202,7 @@ final class SettledCiHandler implements ConsoleFeatures {
                     branch, JsonFieldExtractor.extractString(body, "repoUrl"), pathWorkstreamId);
             if (resolved.failure() != null) {
                 log("No workstream for branch " + branch + "; its test run was not started");
-            } else if (resolved.matchedAsDependentRepo() && registrations.primaryPullRequestState(
-                    resolved.workstream(), branch) == BranchPullRequestState.OPEN) {
+            } else if (registrations.ownerPullRequestState(resolved, branch) == BranchPullRequestState.OPEN) {
                 json.append(",\"matchedAsDependentRepo\":true,\"workstreamId\":")
                         .append(new JsonString(resolved.workstream().getWorkstreamId()));
             } else {
@@ -312,17 +311,5 @@ final class SettledCiHandler implements ConsoleFeatures {
         String name = started ? outcome.name() : NOT_ATTEMPTED;
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
                 "{\"ok\":true,\"started\":" + started + ",\"outcome\":\"" + name + "\"}");
-    }
-
-    /**
-     * Builds an {@code ok:false} JSON response carrying the given status and message.
-     *
-     * @param status  the HTTP status
-     * @param message the error message
-     * @return the JSON response
-     */
-    private static Response error(Response.Status status, String message) {
-        return NanoHTTPD.newFixedLengthResponse(status, "application/json",
-                "{\"ok\":false,\"error\":" + new JsonString(message) + "}");
     }
 }

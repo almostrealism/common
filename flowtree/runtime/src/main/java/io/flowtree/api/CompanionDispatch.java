@@ -16,7 +16,6 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
@@ -24,7 +23,6 @@ import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.io.JsonString;
 
 import java.util.List;
 
@@ -131,7 +129,7 @@ final class CompanionDispatch implements ConsoleFeatures {
         if (!resolution.matchedAsDependentRepo()) return null;
 
         BranchPullRequestState primaryPr = SettledCiHandler.declaresGatesPassed(body)
-                ? registrations.primaryPullRequestState(workstream, branch) : null;
+                ? registrations.ownerPullRequestState(resolution, branch) : null;
         if (primaryPr == BranchPullRequestState.OPEN) {
             return skip(resolution.skipped("Branch " + branch + " of " + repoUrl
                     + " is covered as a dependent repo of workstream " + id));
@@ -141,8 +139,7 @@ final class CompanionDispatch implements ConsoleFeatures {
                     + " of its primary repository could not be determined, so no job was dispatched for "
                     + repoUrl + "; submit again once GitHub can be reached";
             warn(message);
-            return NanoHTTPD.newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json",
-                    "{\"ok\":false,\"error\":" + new JsonString(message) + "}");
+            return BadRequestResponder.error(Response.Status.SERVICE_UNAVAILABLE, message);
         }
 
         log("Dispatching the companion submission for branch " + branch + " of " + repoUrl

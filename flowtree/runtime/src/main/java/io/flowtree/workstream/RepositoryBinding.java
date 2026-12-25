@@ -204,7 +204,6 @@ final class RepositoryBinding implements ConsoleFeatures {
         return dependent != null ? dependent : repoUrl.strip();
     }
 
-
     /**
      * Returns the repositories of this binding other than the one a job works
      * in, each listed once by repository identity: the checkouts beside it,
