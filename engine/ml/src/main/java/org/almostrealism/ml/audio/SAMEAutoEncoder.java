@@ -419,18 +419,19 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * The weights of a per-frame latent projection: the group under {@code key}, holding
 	 * {@code weight} of the given shape and, when the checkpoint stores one, {@code bias}, as
 	 * {@link #weightShapes()} lists them. The projection itself is the {@code channel_projection} layer
-	 * that {@value #AUTOENCODER_ASSET} calls; this method only rejects a weight of the wrong size, which
-	 * the dense projection would otherwise read with the wrong extents.
+	 * that {@value #AUTOENCODER_ASSET} calls; this method only rejects a weight whose shape differs
+	 * from {@code expected} in any dimension, including a transposed one of the same size, which the
+	 * dense projection would otherwise read with the wrong extents.
 	 *
 	 * @param key      weight key prefix
 	 * @param expected the weight shape, {@code [out, in]}
 	 * @return the projection's group of weights
-	 * @throws IllegalArgumentException if {@code key.weight} is missing or does not hold the values of
+	 * @throws IllegalArgumentException if {@code key.weight} is missing or its shape is not
 	 *                                  {@code expected}
 	 */
 	private WeightGroup latentProjection(String key, int[] expected) {
 		PackedCollection weight = weights.get(key + ".weight");
-		if (weight == null || weight.getShape().getTotalSize() != shape(expected).getTotalSize()) {
+		if (weight == null || !Arrays.equals(weight.getShape().extent(), expected)) {
 			throw new IllegalArgumentException(key + ".weight must have shape " + Arrays.toString(expected));
 		}
 

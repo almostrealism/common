@@ -110,23 +110,18 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 					"Causal masking is not supported by differential attention");
 		}
 
-		if (variant == AttentionVariant.PAIRED_DIFFERENTIAL) {
-			if (diffLambda != null) {
-				throw new IllegalArgumentException(variant + " subtracts its second map with a lambda of one; "
-						+ "build differentialSequenceAttention with the variant for another lambda");
-			}
-
-			return differentialSequenceAttention(batchSize, seqLen, dim, heads, variant,
-					toQkvWeight, toOutWeight,
-					qNormWeight, qNormBias, kNormWeight, kNormBias,
-					invFreq, constant(shape(batchSize, heads), 1.0), projectionFactory, qkNorm, paddingMask);
+		if (variant == AttentionVariant.PAIRED_DIFFERENTIAL && diffLambda != null) {
+			throw new IllegalArgumentException(variant + " subtracts its second map with a lambda of one; "
+					+ "build differentialSequenceAttention with the variant for another lambda");
 		}
 
-		if (variant == AttentionVariant.DIFFERENTIAL) {
+		if (variant != null && variant.isDifferential()) {
+			Producer<PackedCollection> lambda = variant == AttentionVariant.PAIRED_DIFFERENTIAL
+					? constant(shape(batchSize, heads), 1.0) : diffLambda;
 			return differentialSequenceAttention(batchSize, seqLen, dim, heads, variant,
 					toQkvWeight, toOutWeight,
 					qNormWeight, qNormBias, kNormWeight, kNormBias,
-					invFreq, diffLambda, projectionFactory, qkNorm, paddingMask);
+					invFreq, lambda, projectionFactory, qkNorm, paddingMask);
 		}
 
 		return AttentionFeatures.super.selfAttention(batchSize, seqLen, dim, heads, variant,

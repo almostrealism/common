@@ -263,6 +263,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 * @throws IllegalStateException if the main path's gradient arrived before this one
 	 */
 	private void recordContribution(Block child) {
+		// TODO(review): a child absent from the previous pass that arrives first in a recompile is wrongly rejected
 		if (!contributors.add(child)) {
 			startBackwardPass();
 			contributors.add(child);

@@ -32,6 +32,7 @@ import org.almostrealism.model.Block;
 
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.ToIntFunction;
 
 import static org.almostrealism.dsl.PdslPrimitiveContext.toDouble;
 import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
@@ -157,14 +158,8 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 			throw new PdslParseException(
 					"sequence_causal_mask() expects no arguments, got " + args.size());
 		}
-		return scoresShape -> {
-			if (scoresShape.getDimensions() != 4) {
-				throw new PdslParseException("sequence_causal_mask() expects a [batch, heads, queries, keys]"
-						+ " score shape, got " + scoresShape);
-			}
-			return layer("causalMask", scoresShape, scoresShape,
-					logits -> add(c(logits), causalLogitMask(scoresShape)));
-		};
+		return sequenceMask("sequence_causal_mask", "causalMask",
+				scoresShape -> scoresShape.length(2) - 1, 0);
 	}
 
 	/**
@@ -186,18 +181,36 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	private Function<TraversalPolicy, Block> sequenceWindowMask(List<Object> args, PdslPrimitiveContext ctx) {
 		requireArguments("sequence_window_mask", args, 2, "left, right");
 		int left = toInt(args.get(0));
-		int right = toInt(args.get(1));
+		return sequenceMask("sequence_window_mask", "windowMask", scoresShape -> left, toInt(args.get(1)));
+	}
+
+	/**
+	 * The band mask both {@code sequence_causal_mask()} and {@code sequence_window_mask(left, right)}
+	 * add to the scores of parallel attention, built by {@link #windowLogitMask}: a causal mask is the
+	 * window whose {@code left} spans the queries and whose {@code right} is zero, so both stages are
+	 * one construction and compile to one kernel. A window that excludes no key leaves the scores as
+	 * they are, and the stage passes them through.
+	 *
+	 * @param primitive the name of the calling primitive, for the error message
+	 * @param layerName the name of the mask layer
+	 * @param left      the positions attended before each query, for a score shape
+	 * @param right     the positions attended after each query
+	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]} score shape
+	 * @throws PdslParseException if the score shape does not have four axes
+	 */
+	private Function<TraversalPolicy, Block> sequenceMask(String primitive, String layerName,
+														  ToIntFunction<TraversalPolicy> left, int right) {
 		return scoresShape -> {
 			if (scoresShape.getDimensions() != 4) {
-				throw new PdslParseException("sequence_window_mask() expects a [batch, heads, queries, keys]"
+				throw new PdslParseException(primitive + "() expects a [batch, heads, queries, keys]"
 						+ " score shape, got " + scoresShape);
 			}
-			CollectionProducer mask = windowLogitMask(scoresShape, left, right);
+			CollectionProducer mask = windowLogitMask(scoresShape, left.applyAsInt(scoresShape), right);
 			if (Algebraic.isZero(mask)) {
 				return passThrough(scoresShape);
 			}
 
-			return layer("windowMask", scoresShape, scoresShape, logits -> add(c(logits), mask));
+			return layer(layerName, scoresShape, scoresShape, logits -> add(c(logits), mask));
 		};
 	}
 

@@ -20,6 +20,7 @@ import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.layers.NormalizationType;
@@ -30,6 +31,7 @@ import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -435,6 +437,18 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		assertFalse(Algebraic.isZero(windowLogitMask(scores, length - 2, length - 1)));
 		double[] spanning = windowLogitMask(scores, length, length).evaluate().doubleStream().toArray();
 		assertClose("spanning window", new double[spanning.length], spanning, 0.0);
+	}
+
+	/**
+	 * The lambda of one that {@link AttentionVariant#PAIRED_DIFFERENTIAL} binds is a constant, so the
+	 * per-head scaling of the second map by it is the map itself: the multiplication adds nothing to
+	 * the graph, and the paired variant compiles no work the subtraction does not need.
+	 */
+	@Test(timeout = 60000)
+	public void unitLambdaScalingIsTheMapItself() {
+		TraversalPolicy maps = shape(1, 2, 3, 4);
+		CollectionProducer map = cp(new PackedCollection(maps));
+		Assert.assertSame(map, map.multiply(broadcast(maps, 1, constant(shape(1, 2), 1.0))));
 	}
 
 	/** A window extending a negative number of positions before the query is rejected. */

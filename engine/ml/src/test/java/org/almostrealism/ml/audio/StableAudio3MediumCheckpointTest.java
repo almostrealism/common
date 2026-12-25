@@ -166,6 +166,88 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Chunked attention covers one effective chunk whatever the segmented length, with a window that
+	 * spans the chunk and so masks nothing; sliding-window attention covers the whole segmented
+	 * sequence, with the configuration's window in positions whatever the attention length.
+	 */
+	@Test(timeout = 60000)
+	public void attentionLengthAndWindowFollowTheWindowMode() {
+		ResamplingConfig chunked = SAMEAutoEncoder.smallEncoderConfig();
+		assertEquals(34, chunked.getEffectiveChunkSize());
+		assertEquals(34, chunked.getAttentionLength(34));
+		assertEquals(34, chunked.getAttentionLength(340));
+		assertEquals(33, chunked.getAttentionWindow(34));
+		assertEquals(0, chunked.getAttentionWindow(1));
+
+		ResamplingConfig sliding = SAMEAutoEncoder.largeEncoderConfig();
+		assertEquals(17, sliding.getWindowPositions());
+		assertEquals(340, sliding.getAttentionLength(340));
+		assertEquals(1, sliding.getAttentionLength(1));
+		assertEquals(17, sliding.getAttentionWindow(340));
+		assertEquals(17, sliding.getAttentionWindow(1));
+	}
+
+	/**
+	 * Each differential variant carries the indices of {@code Q1, K1, V, Q2, K2} in its fused
+	 * projection, {@code [Q1, K1, K2, V, Q2]} for the learned-lambda variant and
+	 * {@code [Q1, K1, V, Q2, K2]} for the paired one, as a copy a caller cannot use to alter the variant.
+	 */
+	@Test(timeout = 60000)
+	public void differentialVariantsCarryTheirSectionLayout() {
+		assertFalse(AttentionVariant.STANDARD.isDifferential());
+		assertTrue(AttentionVariant.DIFFERENTIAL.isDifferential());
+		assertTrue(AttentionVariant.PAIRED_DIFFERENTIAL.isDifferential());
+
+		Assert.assertArrayEquals(new int[] {0, 1, 3, 4, 2}, AttentionVariant.DIFFERENTIAL.getDifferentialSections());
+		Assert.assertArrayEquals(new int[] {0, 1, 2, 3, 4},
+				AttentionVariant.PAIRED_DIFFERENTIAL.getDifferentialSections());
+
+		int[] sections = AttentionVariant.PAIRED_DIFFERENTIAL.getDifferentialSections();
+		sections[0] = 4;
+		Assert.assertArrayEquals(new int[] {0, 1, 2, 3, 4},
+				AttentionVariant.PAIRED_DIFFERENTIAL.getDifferentialSections());
+	}
+
+	/** Standard attention has a single attention map, so it has no differential section layout. */
+	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
+	public void standardVariantHasNoDifferentialSections() {
+		AttentionVariant.STANDARD.getDifferentialSections();
+	}
+
+	/**
+	 * Layer normalization names its block scale and shift {@code gamma} and {@code beta} and its
+	 * query/key scale and shift {@code weight} and {@code bias}; RMS normalization names both scales
+	 * {@code gamma} and carries no shift, which the configuration reports as a {@code null} key.
+	 */
+	@Test(timeout = 60000)
+	public void normalizationKeysFollowTheFamily() {
+		DiffusionTransformerConfig base = StableAudio3.smallTransformer(COND_DIM, COND_SEQ_LEN);
+		String norm = DiffusionTransformerConfig.layerKey(3, DiffusionTransformerConfig.PRE_NORM);
+		assertEquals("model.model.transformer.layers.3.pre_norm", norm);
+		String qNorm = DiffusionTransformerConfig.layerKey(3,
+				DiffusionTransformerConfig.SELF_ATTN + DiffusionTransformerConfig.Q_NORM);
+		assertEquals("model.model.transformer.layers.3.self_attn.q_norm", qNorm);
+
+		DiffusionTransformerConfig layer = base.withNormalization(NormalizationType.LAYER);
+		assertEquals(norm + ".gamma", layer.normScaleKey(norm));
+		assertEquals(norm + ".beta", layer.normShiftKey(norm));
+		assertEquals(qNorm + ".weight", layer.queryKeyNormScaleKey(qNorm));
+		assertEquals(qNorm + ".bias", layer.queryKeyNormShiftKey(qNorm));
+
+		DiffusionTransformerConfig rms = base.withNormalization(NormalizationType.RMS);
+		assertEquals(norm + ".gamma", rms.normScaleKey(norm));
+		Assert.assertNull(rms.normShiftKey(norm));
+		assertEquals(qNorm + ".gamma", rms.queryKeyNormScaleKey(qNorm));
+		Assert.assertNull(rms.queryKeyNormShiftKey(qNorm));
+
+		Assert.assertEquals(Arrays.asList("model.model.transformer.layers.2.to_local_embed.0.weight",
+						"model.model.transformer.layers.2.to_local_embed.0.bias",
+						"model.model.transformer.layers.2.to_local_embed.2.weight",
+						"model.model.transformer.layers.2.to_local_embed.2.bias"),
+				DiffusionTransformerConfig.layerKeys(2, DiffusionTransformerConfig.LOCAL_EMBED_KEYS));
+	}
+
+	/**
 	 * {@link StableAudio3#MEDIUM_MAX_SAMPLES} is the length SAME-L aligns the 380 seconds of the
 	 * published model table to, so it is reproducible from the autoencoder rather than a free constant.
 	 */

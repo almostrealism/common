@@ -30,6 +30,8 @@ import org.almostrealism.ml.t5gemma.T5GemmaEncoder;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
+import java.util.function.BiFunction;
+
 /**
  * Text-to-audio generation with Stable Audio 3: a prompt and a duration are conditioned by an
  * {@link AudioAttentionConditioner}, a latent is sampled by a {@link DiffusionSampler} driving a
@@ -248,12 +250,8 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	public static StableAudio3 small(StateDictionary transformerWeights, StateDictionary conditionerWeights,
 									 StateDictionary promptEncoderWeights, StateDictionary autoencoderWeights,
 									 double maxSeconds) {
-		T5GemmaConfig config = T5GemmaConfig.baseUl2();
-
-		return new StableAudio3(smallTransformer(config.getHiddenSize(), config.getMaxLength() + 1),
-				transformerWeights, smallConditioner(conditionerWeights, promptEncoderWeights),
-				SAMEAutoEncoder.small(autoencoderWeights),
-				SAMPLE_RATE, maxSeconds, HEADROOM_SECONDS, MAX_SAMPLES);
+		return released(StableAudio3::smallTransformer, transformerWeights, conditionerWeights,
+				promptEncoderWeights, SAMEAutoEncoder.small(autoencoderWeights), maxSeconds, MAX_SAMPLES);
 	}
 
 	/**
@@ -278,12 +276,34 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	public static StableAudio3 medium(StateDictionary transformerWeights, StateDictionary conditionerWeights,
 									  StateDictionary promptEncoderWeights, StateDictionary autoencoderWeights,
 									  double maxSeconds) {
+		return released(StableAudio3::mediumTransformer, transformerWeights, conditionerWeights,
+				promptEncoderWeights, SAMEAutoEncoder.large(autoencoderWeights), maxSeconds, MEDIUM_MAX_SAMPLES);
+	}
+
+	/**
+	 * Creates a released model: the conditioner every release shares ({@link #smallConditioner}), whose
+	 * T5Gemma prompt encoder fixes the width and number of the context tokens the transformer is built
+	 * for, around the transformer and autoencoder in which the releases differ.
+	 *
+	 * @param transformer          the release's transformer configuration, given the context token width
+	 *                             and the number of context tokens
+	 * @param transformerWeights   the transformer weights, as extracted with the {@code dit} target
+	 * @param conditionerWeights   the conditioner weights, as extracted with the {@code conditioner} target
+	 * @param promptEncoderWeights the T5Gemma encoder weights
+	 * @param autoencoder          the release's autoencoder
+	 * @param maxSeconds           the longest duration to generate, in seconds
+	 * @param maxSamples           the longest clip the release produces, in samples
+	 * @return the generator
+	 */
+	private static StableAudio3 released(BiFunction<Integer, Integer, DiffusionTransformerConfig> transformer,
+										 StateDictionary transformerWeights, StateDictionary conditionerWeights,
+										 StateDictionary promptEncoderWeights, SAMEAutoEncoder autoencoder,
+										 double maxSeconds, int maxSamples) {
 		T5GemmaConfig config = T5GemmaConfig.baseUl2();
 
-		return new StableAudio3(mediumTransformer(config.getHiddenSize(), config.getMaxLength() + 1),
+		return new StableAudio3(transformer.apply(config.getHiddenSize(), config.getMaxLength() + 1),
 				transformerWeights, smallConditioner(conditionerWeights, promptEncoderWeights),
-				SAMEAutoEncoder.large(autoencoderWeights),
-				SAMPLE_RATE, maxSeconds, HEADROOM_SECONDS, MEDIUM_MAX_SAMPLES);
+				autoencoder, SAMPLE_RATE, maxSeconds, HEADROOM_SECONDS, maxSamples);
 	}
 
 	/**
