@@ -1134,38 +1134,4 @@ public class DiffusionTransformer extends CheckpointDiffusionModel implements Di
 
 		return createWeight(key, dims);
 	}
-
-	/**
-	 * Reads a weight from the state dictionary, accepting a stored shape that differs from the
-	 * expected one beyond trailing unit dimensions when it holds the same number of values, with a
-	 * warning, as this model always has.
-	 *
-	 * @param weights       the state dictionary
-	 * @param key           Weight key in the state dictionary
-	 * @param expectedShape Expected tensor shape
-	 * @return The weight tensor, wrapped in a range view matching the expected shape
-	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds a different
-	 *                                  number of values
-	 */
-	@Override
-	protected PackedCollection readWeight(StateDictionary weights, String key, TraversalPolicy expectedShape) {
-		if (!weights.containsKey(key)) {
-			throw new IllegalArgumentException(key + " not found in StateDictionary");
-		}
-
-		PackedCollection weight = weights.get(key);
-
-		// Verify shape compatibility
-		if (!weight.getShape().trim().equalsIgnoreAxis(expectedShape.trim())) {
-			if (weight.getShape().getTotalSizeLong() != expectedShape.getTotalSizeLong()) {
-				throw new IllegalArgumentException("Expected " + expectedShape +
-						" for key " + key + " while " + weight.getShape() + " was provided");
-			} else {
-				warn("Expected " + expectedShape + " for key " + key +
-						" while " + weight.getShape() + " was provided");
-			}
-		}
-
-		return weight.range(expectedShape);
-	}
 }

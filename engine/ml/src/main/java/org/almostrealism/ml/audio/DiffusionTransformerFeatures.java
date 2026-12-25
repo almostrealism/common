@@ -209,7 +209,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
-				in -> fourierFeatures(batchSize, outFeatures, in, frequencies, true));
+				in -> fourierFeatures(batchSize, outFeatures, in, frequencies));
 	}
 
 	/**

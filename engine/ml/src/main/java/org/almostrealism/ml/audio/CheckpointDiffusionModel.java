@@ -148,14 +148,15 @@ public abstract class CheckpointDiffusionModel implements DiffusionModel, Collec
 
 	/**
 	 * Returns the weight with the given name in the shape the topology implies: read from the
-	 * dictionary ({@link #readWeight}), which records the read for {@link #validateWeights()}, or,
-	 * without a dictionary, allocated empty and released on {@link #destroy()}.
+	 * dictionary with {@link StateDictionary#require(String, TraversalPolicy)}, which accepts a
+	 * stored shape differing from {@code expected} only in trailing dimensions of size one and
+	 * records the read for {@link #validateWeights()}, or, without a dictionary, allocated empty
+	 * and released on {@link #destroy()}.
 	 *
 	 * @param key      the weight's name in the checkpoint
 	 * @param expected the shape the topology implies
 	 * @return the weight, viewed in {@code expected}
-	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in a shape
-	 *                                  {@link #readWeight} does not accept
+	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in another shape
 	 */
 	protected PackedCollection createWeight(String key, TraversalPolicy expected) {
 		if (stateDictionary == null) {
@@ -164,22 +165,7 @@ public abstract class CheckpointDiffusionModel implements DiffusionModel, Collec
 			return empty;
 		}
 
-		return readWeight(stateDictionary, key, expected);
-	}
-
-	/**
-	 * Reads a weight from the dictionary, viewed in the shape the topology implies. By default the
-	 * stored shape may differ from {@code expected} only in trailing dimensions of size one
-	 * ({@link StateDictionary#require(String, TraversalPolicy)}).
-	 *
-	 * @param weights  the dictionary
-	 * @param key      the weight's name in the checkpoint
-	 * @param expected the shape the topology implies
-	 * @return the weight, viewed in {@code expected}
-	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in another shape
-	 */
-	protected PackedCollection readWeight(StateDictionary weights, String key, TraversalPolicy expected) {
-		return weights.require(key, expected);
+		return stateDictionary.require(key, expected);
 	}
 
 	/**

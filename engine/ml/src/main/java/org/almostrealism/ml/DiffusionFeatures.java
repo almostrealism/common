@@ -205,27 +205,25 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer, so that
 	 * a computed (rather than learned) frequency ladder can drive it without leaving the graph: the
 	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and
-	 * then their cosines and sines, in that order or the reverse, whether the frequencies are
-	 * learned or a geometric ladder.
+	 * then their cosines followed by their sines, whether the frequencies are learned or a
+	 * geometric ladder.
 	 *
-	 * @param batchSize    batch dimension
-	 * @param outFeatures  number of output features; must be even for sin/cos pairs
-	 * @param input        the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param frequencies  the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @param cosinesFirst whether the cosines precede the sines
+	 * @param batchSize   batch dimension
+	 * @param outFeatures number of output features; must be even for sin/cos pairs
+	 * @param input       the scalar input producer of shape {@code [batchSize, inFeatures]}
+	 * @param frequencies the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
 	 * @return a producer of the Fourier feature projection, {@code [batchSize, outFeatures]}
 	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
 	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
 											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies,
-											   boolean cosinesFirst) {
+											   Producer<PackedCollection> frequencies) {
 		if (outFeatures % 2 != 0) {
 			throw new IllegalArgumentException("Output features must be even for Fourier features");
 		}
 
 		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), c(frequencies).transpose(1)));
-		return sinusoids(shape(batchSize, outFeatures), f, cosinesFirst);
+		return sinusoids(shape(batchSize, outFeatures), f, true);
 	}
 
 	/**
