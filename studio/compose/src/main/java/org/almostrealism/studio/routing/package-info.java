@@ -38,7 +38,7 @@
  *       source, its latest resolution, and the listeners told when it changes</li>
  *   <li>{@link org.almostrealism.studio.routing.MixdownTrace} - the structure of the
  *       mixdown a scene uses, traced from its resolved routing without a playback build,
- *       with per-channel effects, reverb and fallback marks for an application that draws
+ *       with per-channel effects and reverb marks for an application that draws
  *       it</li>
  * </ul>
  */

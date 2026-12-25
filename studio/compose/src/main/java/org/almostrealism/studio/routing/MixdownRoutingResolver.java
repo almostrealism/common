@@ -210,12 +210,13 @@ public final class MixdownRoutingResolver {
 	 * Returns why the mixdown cannot render a routing for a channel selection, or
 	 * {@code null} when it can: the PDSL mixdown must be switched on (the Java mixdown is
 	 * not built from a routing document, so a routing would be silently ignored) and must
-	 * support the selection.
+	 * support the selection. This is the {@link MixdownRoutingCheck#CAPABILITY} check, and the
+	 * one test of whether a mixdown is built from a routing document at all.
 	 *
 	 * @param channels the channel selection
 	 * @return the violation, or {@code null}
 	 */
-	private static String capabilityViolation(List<Integer> channels) {
+	public static String capabilityViolation(List<Integer> channels) {
 		if (!MixdownManager.enablePdslMixdown) {
 			return "the PDSL mixdown is disabled (AR_PDSL_MIXDOWN), so no routing document is used";
 		}

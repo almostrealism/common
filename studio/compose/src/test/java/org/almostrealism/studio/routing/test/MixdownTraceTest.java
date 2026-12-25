@@ -203,13 +203,13 @@ public class MixdownTraceTest extends TestSuiteBase {
 		for (int c = 0; c < CHANNELS; c++) {
 			Map<String, Object> a = attrs.get(c);
 			Assert.assertEquals(List.of(MixdownTrace.ATTR_CHANNEL, MixdownTrace.ATTR_CHANNEL_NAME,
-					MixdownTrace.ATTR_EFFECTS_SEND, MixdownTrace.ATTR_REVERB_SEND,
-					MixdownTrace.ATTR_ROUTING_FALLBACK), new ArrayList<>(a.keySet()));
+					MixdownTrace.ATTR_EFFECTS_SEND, MixdownTrace.ATTR_REVERB_SEND),
+					new ArrayList<>(a.keySet()));
 			Assert.assertEquals(c, a.get(MixdownTrace.ATTR_CHANNEL));
 			Assert.assertEquals("effects send of channel " + c, effects[c], a.get(MixdownTrace.ATTR_EFFECTS_SEND));
 			Assert.assertEquals("reverb send of channel " + c, reverb[c], a.get(MixdownTrace.ATTR_REVERB_SEND));
-			Assert.assertEquals(false, a.get(MixdownTrace.ATTR_ROUTING_FALLBACK));
 		}
+		Assert.assertFalse(trace.getResolution().isFallback());
 	}
 
 	/**
@@ -239,6 +239,8 @@ public class MixdownTraceTest extends TestSuiteBase {
 	private static void assertNotAvailable(MixdownTrace trace) {
 		Assert.assertFalse(trace.isAvailable());
 		Assert.assertNotNull(trace.getUnavailableReason());
+		Assert.assertEquals(MixdownRoutingResolver.capabilityViolation(trace.getChannels()),
+				trace.getUnavailableReason());
 		Assert.assertNull(trace.getTrace());
 		Assert.assertNull(trace.getLayerName());
 		Assert.assertTrue(trace.getChannelAttrs().isEmpty());
@@ -259,8 +261,7 @@ public class MixdownTraceTest extends TestSuiteBase {
 		assertBuilt(trace);
 		Assert.assertTrue(trace.getResolution().isFallback());
 		Assert.assertFalse("the trace must be the default's build", trace.getResolution().isCustom());
-		trace.getChannelAttrs().forEach(a ->
-				Assert.assertEquals(true, a.get(MixdownTrace.ATTR_ROUTING_FALLBACK)));
+		Assert.assertEquals(CHANNELS, trace.getChannelAttrs().size());
 		Assert.assertSame("the trace must not record its own resolution", status,
 				scene.getMixdownRouting().getStatus());
 	}

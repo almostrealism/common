@@ -375,26 +375,23 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * <p>Each channel is annotated with its index and name, whether it feeds the effects bus
 	 * (it is in {@link EfxManager#getWetChannels()} and effects are on,
 	 * {@link MixdownManager#enableEfx}), whether it feeds the reverb (it is in
-	 * {@link MixdownManager#getReverbChannels()}), and whether the traced resolution fell back
-	 * to the bundled default ({@link MixdownRoutingResolution#isFallback()}), so the flag always
-	 * describes the program the trace was built from.</p>
+	 * {@link MixdownManager#getReverbChannels()}). Whether the traced routing fell back to the
+	 * bundled default is a property of the whole trace, read from its resolution
+	 * ({@link MixdownRoutingResolution#isFallback()}).</p>
 	 *
 	 * @param channels   channel indices to trace, or {@code null} for all channels
 	 * @param bufferSize frames per buffer of the traced build
-	 * @return the trace, or a trace that is not available when the PDSL mixdown is switched off
-	 *         or does not support the channel selection
+	 * @return the trace, or a trace that is not available, carrying the
+	 *         {@link MixdownRoutingResolver#capabilityViolation capability violation}, when the
+	 *         PDSL mixdown is switched off or does not support the channel selection
 	 */
 	public MixdownTrace traceMixdown(List<Integer> channels, int bufferSize) {
 		List<Integer> resolved = channels != null ? channels :
 				IntStream.range(0, scene.getChannelCount()).boxed().collect(Collectors.toList());
 
-		if (!MixdownManager.enablePdslMixdown) {
-			return MixdownTrace.notAvailable(resolved,
-					"the PDSL mixdown is disabled (AR_PDSL_MIXDOWN), so no routing document is built");
-		}
-		if (!MixdownManager.supportsPdslMixdown(resolved)) {
-			return MixdownTrace.notAvailable(resolved,
-					"channel selection " + resolved + " is not supported by the PDSL mixdown");
+		String unsupported = MixdownRoutingResolver.capabilityViolation(resolved);
+		if (unsupported != null) {
+			return MixdownTrace.notAvailable(resolved, unsupported);
 		}
 
 		MixdownRoutingResolution routing =
@@ -423,8 +420,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			Try.runAll(releases);
 		}
 
-		return MixdownTrace.of(resolved, layerName, trace, routing,
-				channelAttrs(resolved, efx, routing.isFallback()));
+		return MixdownTrace.of(resolved, layerName, trace, routing, channelAttrs(resolved, efx));
 	}
 
 	/**
@@ -432,11 +428,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 *
 	 * @param channels the traced channels
 	 * @param efx      the effects manager when effects are on, else {@code null}
-	 * @param fallback whether the scene's routing fell back to the bundled default
 	 * @return one annotation per channel, in selection order
 	 */
-	private List<Map<String, Object>> channelAttrs(List<Integer> channels, EfxManager efx,
-												   boolean fallback) {
+	private List<Map<String, Object>> channelAttrs(List<Integer> channels, EfxManager efx) {
 		List<String> names = scene.getChannelNames();
 		List<Integer> reverb = scene.getMixdownManager().getReverbChannels();
 		List<Map<String, Object>> attrs = new ArrayList<>();
@@ -444,7 +438,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			String name = channel < names.size() ? names.get(channel) : null;
 			boolean effects = efx != null && efx.getWetChannels().contains(channel);
 			attrs.add(MixdownTrace.channelAttrs(channel, name, effects,
-					reverb != null && reverb.contains(channel), fallback));
+					reverb != null && reverb.contains(channel)));
 		}
 		return attrs;
 	}

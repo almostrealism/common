@@ -29,7 +29,8 @@ import java.util.Objects;
  * The structure of the mixdown an audio scene uses, as a {@link PdslTrace} of one stereo side's
  * uncompiled build from the scene's resolved {@link MixdownRouting}, together with one annotation
  * per rendered channel in the visualiser's node {@code attrs} form (a flat map of plain JSON
- * values).
+ * values). Whether the traced routing fell back to the bundled default describes the whole trace
+ * and is read from {@link #getResolution()}, not repeated on each channel.
  *
  * <p>Obtained from {@code AudioSceneRealtimeRunner.traceMixdown}. A trace is not a playback
  * build: producing one records nothing into the scene's {@link MixdownRoutingState} (so none of its listeners hear of it),
@@ -59,9 +60,6 @@ public final class MixdownTrace {
 
 	/** Annotation key: whether the channel feeds the reverb. */
 	public static final String ATTR_REVERB_SEND = "reverbSend";
-
-	/** Annotation key: whether the traced routing fell back to the bundled default. */
-	public static final String ATTR_ROUTING_FALLBACK = "routingFallback";
 
 	/** The channel selection traced. */
 	private final List<Integer> channels;
@@ -122,8 +120,7 @@ public final class MixdownTrace {
 	 * @param channels        the channel selection traced
 	 * @param layerName       the mixdown layer traced
 	 * @param trace           the recorded trace (possibly carrying a build error)
-	 * @param resolution      the resolution the traced program came from; whether the traced
-	 *                        routing fell back is {@link MixdownRoutingResolution#isFallback()}
+	 * @param resolution      the resolution the traced program came from
 	 * @param channelAttrs    one annotation per channel, in selection order
 	 * @return the trace
 	 */
@@ -141,17 +138,15 @@ public final class MixdownTrace {
 	 * @param channelName     the scene's name for it, or {@code null}
 	 * @param effectsSend     whether it feeds the effects bus
 	 * @param reverbSend      whether it feeds the reverb
-	 * @param routingFallback whether the traced routing fell back to the bundled default
 	 * @return the annotation
 	 */
 	public static Map<String, Object> channelAttrs(int channel, String channelName, boolean effectsSend,
-												   boolean reverbSend, boolean routingFallback) {
+												   boolean reverbSend) {
 		Map<String, Object> attrs = new LinkedHashMap<>();
 		attrs.put(ATTR_CHANNEL, channel);
 		attrs.put(ATTR_CHANNEL_NAME, channelName);
 		attrs.put(ATTR_EFFECTS_SEND, effectsSend);
 		attrs.put(ATTR_REVERB_SEND, reverbSend);
-		attrs.put(ATTR_ROUTING_FALLBACK, routingFallback);
 		return attrs;
 	}
 
