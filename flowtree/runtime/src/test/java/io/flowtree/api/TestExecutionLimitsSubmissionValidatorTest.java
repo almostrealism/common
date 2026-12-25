@@ -32,8 +32,8 @@ import static org.junit.Assert.assertTrue;
  * Unit tests for {@link TestExecutionLimitsSubmissionValidator}: the collaborator
  * {@link FlowTreeApiEndpoint#handleSubmit} delegates to for the "no broad test runs" rule,
  * bundling the {@code command}/{@code postCompletionCommand} check
- * ({@link io.flowtree.jobs.PostCompletionCommandValidator}) with the {@code prompt} check
- * ({@link io.flowtree.jobs.PromptTestInstructionLinter}). Exercised directly against the
+ * ({@link io.flowtree.controller.PostCompletionCommandValidator}) with the {@code prompt} check
+ * ({@link io.flowtree.controller.PromptTestInstructionLinter}). Exercised directly against the
  * collaborator rather than through HTTP, mirroring {@code ShellCommandSubmissionHandlerTest}'s
  * pattern of testing an extracted submission collaborator without workstream resolution.
  */

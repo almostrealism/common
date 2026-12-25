@@ -36,7 +36,7 @@ import java.util.Map;
  * free-form text to named recipients.
  *
  * <p>This is the counterpart to the lifecycle alerting that
- * {@link io.flowtree.jobs.JobAlertNotifier} publishes when a job finishes.
+ * {@link io.flowtree.controller.JobAlertNotifier} publishes when a job finishes.
  * Both end as an {@link Alert} handed to a delivery provider; they differ only
  * in who composes the text. Here the caller does, which is what lets an
  * interactive agent session send a note without a job existing at all.</p>
@@ -61,7 +61,7 @@ import java.util.Map;
  *
  * @author Michael Murray
  * @see AlertRecipients
- * @see io.flowtree.jobs.JobAlertNotifier
+ * @see io.flowtree.controller.JobAlertNotifier
  */
 public final class AlertRequestHandler implements ConsoleFeatures {
 
