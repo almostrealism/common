@@ -47,16 +47,27 @@ public interface NoteAudioSource extends KeyboardTuned, Named {
 	String getOrigin();
 
 	/**
-	 * Returns the name this source is shown by. By default this is the last
-	 * path segment of the {@link #getOrigin() origin}; sources with a more
+	 * Returns the name of this source's {@link #getOrigin() origin}: its last
+	 * path segment, which is the whole origin when it has no separator.
+	 *
+	 * @return the origin's name, or an empty string if this source has no origin
+	 */
+	@JsonIgnore
+	default String getOriginName() {
+		String origin = getOrigin();
+		if (origin == null) return "";
+		return origin.substring(origin.lastIndexOf('/') + 1);
+	}
+
+	/**
+	 * Returns the name this source is shown by. By default this is the
+	 * {@link #getOriginName() name of its origin}; sources with a more
 	 * descriptive name override it.
 	 */
 	@JsonIgnore
 	@Override
 	default String getName() {
-		String origin = getOrigin();
-		if (origin == null) return "";
-		return origin.substring(origin.lastIndexOf('/') + 1);
+		return getOriginName();
 	}
 
 	/** Sets the keyboard tuning for all notes in this source. */
