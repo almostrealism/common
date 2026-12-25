@@ -24,7 +24,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
