@@ -29,11 +29,22 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * The thinker of a Qwen3-Omni captioner checkpoint (such as Qwen3-Omni-30B-A3B-Captioner): a
@@ -104,6 +115,15 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** The checkpoint, which this captioner releases. */
 	private final StateDictionary checkpoint;
 
+	/** The configuration of the decoder, the checkpoint's mixture-of-experts thinker. */
+	private final Qwen3MoeConfig decoder;
+
+	/** The checkpoint's directory, whose contents identify it, or null for a checkpoint held in memory. */
+	private final Path directory;
+
+	/** The checkpoint's identity, given at loading or computed from {@link #directory} on first request. */
+	private String checkpointHash;
+
 	/** The weights of the audio encoder, the checkpoint's {@code thinker.audio_tower}. */
 	private final StateDictionary tower;
 
@@ -159,14 +179,72 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *                                  read
 	 */
 	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
+		requireDuration(seconds, tokens);
+		JsonNode config = CheckpointJson.read(Paths.get(directory, "config.json"));
+		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
+		int[] markers = markers(CheckpointJson.object(config, "thinker_config"), tokenizer);
+		PdslNode.Program encoderProgram = new PdslLoader().parseResource(ENCODER_RESOURCE);
+		StateDictionary checkpoint = new StateDictionary(directory);
+		try {
+			return create(checkpoint, config, tokenizer, markers, encoderProgram, Paths.get(directory), null,
+					seconds, tokens);
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, checkpoint::destroy);
+			throw e;
+		}
+	}
+
+	/**
+	 * Creates a captioner over a checkpoint already held in memory, such as one assembled from
+	 * synthetic weights, and compiles its decoder, as {@link #load(String, double, int)} does for a
+	 * checkpoint directory. On success the captioner owns the checkpoint and releases it; on failure
+	 * it is left to the caller.
+	 *
+	 * @param checkpoint     the checkpoint's weights, under the names of its safetensors shards
+	 *                       ({@code thinker.model.layers...}, {@code thinker.audio_tower...})
+	 * @param config         the checkpoint's {@code config.json}
+	 * @param tokenizer      the checkpoint's tokenizer
+	 * @param checkpointHash the identity of the checkpoint, returned by {@link #getCheckpointHash()}
+	 * @param seconds        the longest clip to be described, in seconds, as for
+	 *                       {@link #load(String, double, int)}
+	 * @param tokens         the most tokens a caption may have, as for
+	 *                       {@link #load(String, double, int)}
+	 * @return the captioner
+	 * @throws IllegalArgumentException for the reasons {@link #load(String, double, int)} gives
+	 */
+	public static Qwen3OmniCaptioner load(StateDictionary checkpoint, JsonNode config, Qwen3Tokenizer tokenizer,
+										  String checkpointHash, double seconds, int tokens) {
+		requireDuration(seconds, tokens);
+		int[] markers = markers(CheckpointJson.object(config, "thinker_config"), tokenizer);
+		return create(checkpoint, config, tokenizer, markers, new PdslLoader().parseResource(ENCODER_RESOURCE),
+				null, checkpointHash, seconds, tokens);
+	}
+
+	/**
+	 * Refuses a duration or caption length a captioner cannot be sized for.
+	 *
+	 * @param seconds the longest clip, in seconds
+	 * @param tokens  the most tokens of a caption
+	 * @throws IllegalArgumentException if either is not positive, or the duration is not finite
+	 */
+	private static void requireDuration(double seconds, int tokens) {
 		if (!(seconds > 0) || !Double.isFinite(seconds) || tokens <= 0) {
 			throw new IllegalArgumentException("A captioner needs a positive finite duration and caption length, not "
 					+ seconds + " seconds and " + tokens + " tokens");
 		}
+	}
 
-		JsonNode thinker = CheckpointJson.object(
-				CheckpointJson.read(Paths.get(directory, "config.json")), "thinker_config");
-		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
+	/**
+	 * Resolves the token ids of the audio placeholder and of the end of a message, checking that the
+	 * tokenizer encodes each as one token and agrees with the configuration about the placeholder.
+	 *
+	 * @param thinker   the {@code thinker_config} section of {@code config.json}
+	 * @param tokenizer the checkpoint's tokenizer
+	 * @return the placeholder's id followed by the end marker's id
+	 * @throws IllegalArgumentException if a marker is not one token, or the placeholder's id is not the
+	 *                                  configuration's {@code audio_token_id}
+	 */
+	private static int[] markers(JsonNode thinker, Qwen3Tokenizer tokenizer) {
 		int audioToken = tokenizer.singleToken(AUDIO_PLACEHOLDER);
 		int configuredAudioToken = CheckpointJson.integer(thinker, "audio_token_id");
 		if (audioToken != configuredAudioToken) {
@@ -174,36 +252,48 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					+ " but the configuration's audio_token_id is " + configuredAudioToken);
 		}
 
-		int endToken = tokenizer.singleToken(MESSAGE_END);
-		PdslNode.Program encoderProgram = new PdslLoader().parseResource(ENCODER_RESOURCE);
-		StateDictionary checkpoint = new StateDictionary(directory);
-		try {
-			Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
-					checkpoint.group("thinker.audio_tower"), CheckpointJson.object(thinker, "audio_config"));
-			double samples = Math.ceil(seconds * audio.sampleRate);
-			if (samples > Integer.MAX_VALUE) {
-				throw new IllegalArgumentException("A clip of " + seconds + " seconds has more than "
-						+ Integer.MAX_VALUE + " samples at " + audio.sampleRate + " Hz");
-			}
+		return new int[] { audioToken, tokenizer.singleToken(MESSAGE_END) };
+	}
 
-			int maxSamples = (int) samples;
-			audio.features(Input.value(new TraversalPolicy(maxSamples), 0));
-			int rows = audio.positions(audio.frames(maxSamples));
-			int promptLength = tokenizer.encode(promptText(null, rows), false, false).length;
-			if (tokens > Integer.MAX_VALUE - promptLength) {
-				throw new IllegalArgumentException("A prompt of " + promptLength + " tokens and a caption of "
-						+ tokens + " exceed " + Integer.MAX_VALUE + " positions");
-			}
-
-			int seqLen = promptLength + tokens;
-			Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
-					CheckpointJson.object(thinker, "text_config"), seqLen);
-			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
-					maxSamples, tokens, audioToken, endToken);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, checkpoint::destroy);
-			throw e;
+	/**
+	 * Sizes the caches for the longest clip and the caption length, and creates the captioner.
+	 *
+	 * @param checkpoint     the checkpoint, released with the captioner
+	 * @param config         the checkpoint's {@code config.json}
+	 * @param tokenizer      the checkpoint's tokenizer
+	 * @param markers        the ids {@link #markers} resolved
+	 * @param encoderProgram the parsed audio encoder model
+	 * @param directory      the checkpoint's directory, whose contents are hashed on request, or null
+	 * @param checkpointHash the checkpoint's identity, or null to hash {@code directory}
+	 * @param seconds        the longest clip, in seconds
+	 * @param tokens         the most tokens of a caption
+	 * @return the captioner
+	 */
+	private static Qwen3OmniCaptioner create(StateDictionary checkpoint, JsonNode config, Qwen3Tokenizer tokenizer,
+											 int[] markers, PdslNode.Program encoderProgram, Path directory,
+											 String checkpointHash, double seconds, int tokens) {
+		JsonNode thinker = CheckpointJson.object(config, "thinker_config");
+		Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
+				checkpoint.group("thinker.audio_tower"), CheckpointJson.object(thinker, "audio_config"));
+		double samples = Math.ceil(seconds * audio.sampleRate);
+		if (samples > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("A clip of " + seconds + " seconds has more than "
+					+ Integer.MAX_VALUE + " samples at " + audio.sampleRate + " Hz");
 		}
+
+		int maxSamples = (int) samples;
+		audio.features(Input.value(new TraversalPolicy(maxSamples), 0));
+		int rows = audio.positions(audio.frames(maxSamples));
+		int promptLength = tokenizer.encode(promptText(null, rows), false, false).length;
+		if (tokens > Integer.MAX_VALUE - promptLength) {
+			throw new IllegalArgumentException("A prompt of " + promptLength + " tokens and a caption of "
+					+ tokens + " exceed " + Integer.MAX_VALUE + " positions");
+		}
+
+		Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
+				CheckpointJson.object(thinker, "text_config"), promptLength + tokens);
+		return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
+				maxSamples, tokens, markers[0], markers[1], directory, checkpointHash);
 	}
 
 	/**
@@ -221,12 +311,16 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @param maxTokens      the most tokens an answer may have
 	 * @param audioToken     the token id of an audio placeholder
 	 * @param endToken       the token id that ends an answer
+	 * @param directory      the checkpoint's directory, or null for a checkpoint held in memory
+	 * @param checkpointHash the checkpoint's identity, or null to hash {@code directory} on request
 	 */
 	private Qwen3OmniCaptioner(StateDictionary checkpoint, Qwen3OmniAudioConfig audio, Qwen3MoeConfig decoder,
 							   Qwen3Tokenizer tokenizer, PdslNode.Program encoderProgram,
-							   int maxSamples, int maxTokens, int audioToken, int endToken) {
+							   int maxSamples, int maxTokens, int audioToken, int endToken,
+							   Path directory, String checkpointHash) {
 		super(decoder, checkpoint.group("thinker"), tokenizer);
 		this.checkpoint = checkpoint;
+		this.decoder = decoder;
 		this.tower = checkpoint.group("thinker.audio_tower");
 		this.audio = audio;
 		this.maxSamples = maxSamples;
@@ -235,6 +329,73 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		this.encoderProgram = encoderProgram;
 		this.audioToken = audioToken;
 		this.endToken = endToken;
+		this.directory = directory;
+		this.checkpointHash = checkpointHash;
+	}
+
+	/**
+	 * Returns the configuration of the decoder, the checkpoint's mixture-of-experts thinker.
+	 *
+	 * @return the decoder's configuration
+	 */
+	@Override
+	public Qwen3MoeConfig getConfig() {
+		return decoder;
+	}
+
+	/**
+	 * Returns the decoder's weights: the checkpoint's {@code thinker} group, holding
+	 * {@code model.embed_tokens.weight}, {@code model.layers}, {@code model.norm.weight} and
+	 * {@code lm_head.weight}. They are the checkpoint's own tensors, released with this captioner.
+	 *
+	 * @return the decoder's weights
+	 */
+	public StateDictionary getDecoderWeights() {
+		return checkpoint.group("thinker");
+	}
+
+	/**
+	 * Returns the identity of the checkpoint: the hash given when it was loaded from memory, or for a
+	 * checkpoint loaded from a directory the hexadecimal SHA-256 of {@code config.json} followed by
+	 * every {@code .safetensors} shard in name order. The shards are read in full the first time this
+	 * is called, which takes as long as reading the checkpoint once; the result is kept.
+	 *
+	 * @return the checkpoint's hash
+	 * @throws UncheckedIOException if a file of the checkpoint cannot be read
+	 */
+	public synchronized String getCheckpointHash() {
+		if (checkpointHash == null) {
+			checkpointHash = contentHash(directory);
+		}
+
+		return checkpointHash;
+	}
+
+	/**
+	 * Hashes {@code config.json} and the safetensors shards of a checkpoint directory.
+	 *
+	 * @param directory the checkpoint directory
+	 * @return the hexadecimal SHA-256 of the files' contents, in that order
+	 * @throws UncheckedIOException if a file cannot be read
+	 */
+	private static String contentHash(Path directory) {
+		try (Stream<Path> files = Files.list(directory)) {
+			MessageDigest digest = MessageDigest.getInstance("SHA-256");
+			List<Path> contents = new ArrayList<>(List.of(directory.resolve("config.json")));
+			contents.addAll(files.filter(file -> file.getFileName().toString().endsWith(".safetensors"))
+					.sorted().toList());
+			for (Path file : contents) {
+				try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+					in.transferTo(OutputStream.nullOutputStream());
+				}
+			}
+
+			return HexFormat.of().formatHex(digest.digest());
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	/**
@@ -337,38 +498,186 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			throw new IllegalArgumentException("A prompt needs at least one clip");
 		}
 
-		List<CompiledModel> features = new ArrayList<>();
-		List<CompiledModel> encoders = new ArrayList<>();
-		List<PackedCollection> inputs = new ArrayList<>();
+		List<CompiledModel> features = features(waveforms);
 		try {
-			int[] rows = new int[waveforms.size()];
-			for (int i = 0; i < rows.length; i++) {
-				features.add(features(waveforms.get(i).getShape().getTotalSize()));
-				rows[i] = rows(waveforms.get(i));
-			}
-
-			int[] prompt = prompt(question, rows);
+			int[] prompt = prompt(question, rows(waveforms));
 			requireFits(prompt.length, limit);
-
-			for (int i = 0; i < rows.length; i++) {
-				int samples = waveforms.get(i).getShape().getTotalSize();
-				CompiledModel encoder = encoder(audio.frames(samples));
-				encoders.add(encoder);
-				PackedCollection input = features.get(i).forward(waveforms.get(i).reshape(shape(samples)));
-				inputs.add(input);
-				encodings.add(encoder.forward(input));
-			}
-
+			encodings.addAll(encode(waveforms, features));
 			return generate(prompt, limit, endToken);
 		} finally {
 			Destroyable.destroy(encodings);
 			encodings.clear();
 			encoding = 0;
 			encodingRow = 0;
-			Destroyable.destroy(inputs);
-			Destroyable.destroy(encoders);
 			Destroyable.destroy(features);
 		}
+	}
+
+	/**
+	 * Encodes clips with the audio encoder: for each, in order, its
+	 * {@link Qwen3OmniAudioConfig#features features} and then the encoder, giving the rows that take
+	 * the place of the clip's placeholders in a prompt. The features and encoders compiled for the
+	 * clips are released before this returns; the encodings are new collections the caller owns.
+	 *
+	 * @param waveforms the clips: mono samples at the audio configuration's
+	 *                  {@link Qwen3OmniAudioConfig#sampleRate sample rate}, each long enough for its
+	 *                  features
+	 * @return each clip's encoding, {@code [rows, dim]}, in order
+	 * @throws IllegalArgumentException if the features reject a clip as too short
+	 */
+	public List<PackedCollection> encode(List<PackedCollection> waveforms) {
+		List<CompiledModel> features = features(waveforms);
+		try {
+			return encode(waveforms, features);
+		} finally {
+			Destroyable.destroy(features);
+		}
+	}
+
+	/**
+	 * Compiles the features of every clip, so that a clip they reject as too short is refused
+	 * before anything is encoded. What was compiled is released if a later clip is refused.
+	 *
+	 * @param waveforms the clips
+	 * @return the compiled features of each clip, in order
+	 * @throws IllegalArgumentException if the features reject a clip
+	 */
+	private List<CompiledModel> features(List<PackedCollection> waveforms) {
+		List<CompiledModel> features = new ArrayList<>();
+		try {
+			for (PackedCollection waveform : waveforms) {
+				features.add(features(waveform.getShape().getTotalSize()));
+			}
+
+			return features;
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, () -> Destroyable.destroy(features));
+			throw e;
+		}
+	}
+
+	/**
+	 * Runs each clip through its compiled features and an encoder compiled for its length, and
+	 * copies the encoder's output into a new collection; each encoder and the intermediate
+	 * collections are released as soon as their clip is encoded.
+	 *
+	 * @param waveforms the clips
+	 * @param features  the compiled features of each clip, in order
+	 * @return the clips' encodings, owned by the caller
+	 */
+	private List<PackedCollection> encode(List<PackedCollection> waveforms, List<CompiledModel> features) {
+		List<PackedCollection> encoded = new ArrayList<>();
+		try {
+			for (int i = 0; i < waveforms.size(); i++) {
+				int samples = waveforms.get(i).getShape().getTotalSize();
+				CompiledModel encoder = encoder(audio.frames(samples));
+				PackedCollection input = null;
+				try {
+					input = features.get(i).forward(waveforms.get(i).reshape(shape(samples)));
+					PackedCollection output = encoder.forward(input);
+					PackedCollection copy = new PackedCollection(output.getShape());
+					copy.setFrom(0, output);
+					encoded.add(copy);
+				} finally {
+					Destroyable.destroy(input);
+					encoder.destroy();
+				}
+			}
+
+			return encoded;
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, () -> Destroyable.destroy(encoded));
+			throw e;
+		}
+	}
+
+	/**
+	 * Returns the number of rows the audio encoder produces for each clip.
+	 *
+	 * @param waveforms the clips
+	 * @return the number of rows of each clip's encoding, in order
+	 */
+	public int[] rows(List<PackedCollection> waveforms) {
+		return waveforms.stream().mapToInt(this::rows).toArray();
+	}
+
+	/**
+	 * Returns the tokens of one exchange as a training example lays it out: the {@link #prompt prompt}
+	 * for clips with the given numbers of rows and a question, then the answer's tokens and the end of
+	 * the message, which is what the decoder would generate in answering. The prompt is tokenized as
+	 * it is at inference, so the first {@code prompt(question, rows).length} tokens are the prompt.
+	 *
+	 * @param question the question's text, or null for none
+	 * @param answer   the answer's text
+	 * @param rows     the number of rows of each clip's encoding, at least one clip
+	 * @return the exchange's token ids
+	 * @throws IllegalArgumentException if there is no clip
+	 */
+	public int[] exchange(String question, String answer, int... rows) {
+		return IntStream.concat(IntStream.concat(IntStream.of(prompt(question, rows)),
+						IntStream.of(getTokenizer().encode(answer, false, false))), IntStream.of(endToken))
+				.toArray();
+	}
+
+	/**
+	 * Returns the decoder's input for a sequence of tokens, as the decoder is fed it at generation:
+	 * each token's row of {@code model.embed_tokens.weight}, except that the audio placeholders take
+	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. As at
+	 * generation, a token selects its row by offset and the row is copied on the device, so no token
+	 * value is written from the host; positions after the tokens hold the embedding of token 0, which
+	 * a causal decoder never lets an earlier position see.
+	 *
+	 * @param tokens    the token ids, at most {@code length}
+	 * @param encodings the clips' encodings, {@code [rows, dim]} each, as many rows in all as there are
+	 *                  placeholders among the tokens
+	 * @param length    the number of positions of the sequence
+	 * @return a new {@code [1, length, dim]} collection, owned by the caller
+	 * @throws IllegalArgumentException if there are more tokens than positions, a token is not in the
+	 *                                  vocabulary, or the placeholders and the encodings' rows differ in
+	 *                                  number
+	 */
+	public PackedCollection embed(int[] tokens, List<PackedCollection> encodings, int length) {
+		int dim = decoder.dim;
+		if (tokens.length > length) {
+			throw new IllegalArgumentException(tokens.length + " tokens do not fit in " + length + " positions");
+		}
+
+		int rows = encodings.stream().mapToInt(e -> e.getShape().getTotalSize() / dim).sum();
+		long placeholders = IntStream.of(tokens).filter(token -> token == audioToken).count();
+		if (placeholders != rows) {
+			throw new IllegalArgumentException(placeholders + " audio placeholders cannot take the "
+					+ rows + " rows of the encodings");
+		} else if (IntStream.of(tokens).anyMatch(token -> token < 0 || token >= decoder.vocabSize)) {
+			throw new IllegalArgumentException("A token is outside the vocabulary of " + decoder.vocabSize);
+		}
+
+		int[] starts = new int[encodings.size()];
+		int position = 0;
+		for (int clip = 0; clip < starts.length; clip++) {
+			int clipRows = encodings.get(clip).getShape().getTotalSize() / dim;
+			while (tokens[position] != audioToken) position++;
+			int start = position;
+			if (IntStream.range(start, start + clipRows).anyMatch(p -> tokens[p] != audioToken)) {
+				throw new IllegalArgumentException("The " + clipRows + " placeholders of clip " + clip
+						+ " are not consecutive from position " + start);
+			}
+
+			starts[clip] = start;
+			position = start + clipRows;
+		}
+
+		PackedCollection table = getDecoderWeights().require("model.embed_tokens.weight");
+		PackedCollection embedded = new PackedCollection(shape(1, length, dim));
+		for (int p = 0; p < length; p++) {
+			embedded.setFrom(dim * p, table, dim * (p < tokens.length ? tokens[p] : 0), dim);
+		}
+
+		for (int clip = 0; clip < encodings.size(); clip++) {
+			PackedCollection encoding = encodings.get(clip);
+			embedded.setFrom(dim * starts[clip], encoding, 0, encoding.getShape().getTotalSize());
+		}
+
+		return embedded;
 	}
 
 	/**
@@ -432,7 +741,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @throws IllegalArgumentException if the prompt leaves no position for an answer
 	 */
 	public String describe(List<PackedCollection> waveforms, String question) {
-		int[] prompt = prompt(question, waveforms.stream().mapToInt(this::rows).toArray());
+		int[] prompt = prompt(question, rows(waveforms));
 		int remaining = getConfig().seqLen - prompt.length;
 		return describe(waveforms, question, Math.max(1, Math.min(maxTokens, remaining)));
 	}

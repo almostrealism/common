@@ -27,7 +27,9 @@ import io.flowtree.workstream.RegistrationLedger;
 import io.flowtree.workstream.RegistrationLedger.Entry;
 import io.flowtree.workstream.RegistrationLedger.Kind;
 import io.flowtree.workstream.Workstream;
+import org.almostrealism.io.Console;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -93,6 +95,13 @@ public class RegistrationGateTest extends TestSuiteBase {
     private final List<String> notices = new ArrayList<>();
     /** The clock the gate reads; starts at {@link #NOW} and is advanced by tests. */
     private final AdjustableClock clock = new AdjustableClock(NOW);
+    /**
+     * What precedes the message in a line the handler logs through
+     * {@link org.almostrealism.io.ConsoleFeatures#log(String)}.
+     */
+    private static final String HANDLER_LOG_PREFIX = WorkstreamRegistrationHandler.class.getSimpleName() + ": ";
+    /** The console listeners that forward the handler's log lines to a test. */
+    private final List<Consumer<String>> consoleListeners = new ArrayList<>();
     /** The gate under test. */
     private final RegistrationGate gate = new RegistrationGate(ledger,
             () -> registry.allWorkstreams().values(), registry::workspaceOf, lastJobs::get,
@@ -136,10 +145,23 @@ public class RegistrationGateTest extends TestSuiteBase {
      */
     private WorkstreamRegistrationHandler handler(Consumer<String> log,
             BiFunction<String, String, List<PullRequest>> pullRequests) {
+        Consumer<String> listener = line -> {
+            int at = line == null ? -1 : line.indexOf(HANDLER_LOG_PREFIX);
+            if (at >= 0) log.accept(line.substring(at + HANDLER_LOG_PREFIX.length()).strip());
+        };
+        Console.root().addListener(listener);
+        consoleListeners.add(listener);
         return new WorkstreamRegistrationHandler(registry, Collections.emptyMap(), null,
                 session -> "", msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{\"ok\":false,\"error\":\"" + msg + "\"}"),
-                log, pullRequests, null, gate);
+                pullRequests, null, gate);
+    }
+
+    /** Removes the console listeners {@link #handler(Consumer, BiFunction)} added. */
+    @After
+    public void removeConsoleListeners() {
+        consoleListeners.forEach(Console.root()::removeListener);
+        consoleListeners.clear();
     }
 
     /** Registers an existing workstream directly, as if registered long ago. */

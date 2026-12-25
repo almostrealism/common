@@ -16,6 +16,7 @@
 
 package io.flowtree.github;
 
+import io.flowtree.git.RepositoryUrl;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -89,7 +90,7 @@ public record PullRequestEscalation(String prUrl, List<Finding> unresolvedThread
      */
     public static PullRequestEscalation read(GitHubProxyHandler github, String repoUrl, String branch,
                                              List<String> dependentRepos) {
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null || branch == null || branch.isEmpty()) return NONE;
         String token = github.resolveGithubToken(GitHubProxyHandler.extractOrgFromRepoUrl(repoUrl));
         if (token == null) return NONE;
@@ -218,7 +219,7 @@ public record PullRequestEscalation(String prUrl, List<Finding> unresolvedThread
          *         requests or threads cannot be read
          */
         static Companion read(GitHubProxyHandler github, String repoUrl, String branch) {
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+            String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
             ReviewThreadListing unread = new ReviewThreadListing(List.of(), false);
             if (ownerRepo == null) return new Companion(repoUrl, null, null, unread);
             List<PullRequest> prs = github.listPullRequestsForBranch(ownerRepo, branch);
