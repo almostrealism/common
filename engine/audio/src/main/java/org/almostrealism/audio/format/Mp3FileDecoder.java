@@ -24,19 +24,22 @@ import java.io.IOException;
 import java.io.InputStream;
 
 /**
- * Reads MP3 files (MPEG-1 audio, layers I to III).
+ * Reads MP3 files: MPEG-1 audio, layers I to III (32, 44.1 and 48 kHz), and
+ * MPEG-2 and MPEG-2.5 layer III (8 to 24 kHz).
  *
  * <p>{@link MpegFrameScanner} finds the audio frames by walking frame headers,
  * which answers the header without decoding and isolates the frames from tags
- * and junk. Only those frames are passed to the decoder, a small pure-Java
- * MPEG audio decoder used through its direct API (no service-provider
- * discovery), which produces 16-bit samples; they are normalised by
- * {@code 2^15}, the scaling {@link org.almostrealism.audio.WavFile} applies to
- * 16-bit WAV.</p>
+ * and junk. Only those frames are passed to a decoder: MPEG-1 streams to a
+ * small pure-Java MPEG audio decoder used through its direct API (no
+ * service-provider discovery), which reads only MPEG-1, and MPEG-2 and MPEG-2.5
+ * streams to {@link Mpeg2Layer3Stream}. Both produce 16-bit samples; they are
+ * normalised by {@code 2^15}, the scaling {@link org.almostrealism.audio.WavFile}
+ * applies to 16-bit WAV.</p>
  *
  * <p>Decoded length: every frame decodes to a fixed number of samples (1152 for
- * layers II and III, 384 for layer I), so the decoded frame count is exactly
- * what the header reports. Encoder delay and padding are not trimmed, and an
+ * MPEG-1 layers II and III, 576 for MPEG-2 and MPEG-2.5 layer III, 384 for
+ * layer I), so the decoded frame count is exactly what the header reports.
+ * Encoder delay and padding are not trimmed, and an
  * encoder's informational frame decodes as one frame of silence, so an MP3
  * carries a few milliseconds of extra silence at its start and end compared
  * with the source it was encoded from. If the decoder stops early on a damaged
@@ -104,12 +107,7 @@ final class Mp3FileDecoder implements AudioFileDecoder {
 		int frames = Math.toIntExact(scan.getSampleFrames());
 		int frameBytes = 2 * channels;
 
-		try (InputStream stream = scan.openFrames(); Sound sound = new Sound(stream)) {
-			if (sound.getSamplingFrequency() != scan.getSampleRate()
-					|| (sound.isStereo() ? 2 : 1) != channels) {
-				throw new IOException("MPEG stream properties changed while decoding " + file.getName());
-			}
-
+		try (InputStream stream = scan.openFrames(); InputStream sound = open(stream, scan, file)) {
 			byte[] buffer = new byte[READ_BYTES - READ_BYTES % frameBytes];
 			int done = 0;
 
@@ -132,12 +130,35 @@ final class Mp3FileDecoder implements AudioFileDecoder {
 	}
 
 	/**
+	 * Opens the decoder for a scanned stream.
+	 *
+	 * @param frames the stream's frames
+	 * @param scan   the scan of the file
+	 * @param file   the file, for messages
+	 * @return a stream of interleaved signed 16-bit little-endian samples
+	 * @throws IOException if the stream cannot be read, or the decoder reports
+	 *                     properties other than the scan's
+	 */
+	private static InputStream open(InputStream frames, MpegFrameScanner.Scan scan, File file) throws IOException {
+		if (!scan.isMpeg1()) return new Mpeg2Layer3Stream(frames);
+
+		Sound sound = new Sound(frames);
+		if (sound.getSamplingFrequency() != scan.getSampleRate()
+				|| (sound.isStereo() ? 2 : 1) != scan.getChannels()) {
+			sound.close();
+			throw new IOException("MPEG stream properties changed while decoding " + file.getName());
+		}
+
+		return sound;
+	}
+
+	/**
 	 * Scans the frames of a file, reading it through a bounded window rather than
 	 * loading it whole.
 	 *
 	 * @param file the file
 	 * @return the scan
-	 * @throws IOException if the file cannot be read or holds no MPEG-1 audio
+	 * @throws IOException if the file cannot be read or holds no readable MPEG audio
 	 */
 	private static MpegFrameScanner.Scan scan(File file) throws IOException {
 		return MpegFrameScanner.scan(file.toPath(), file.getName());

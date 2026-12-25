@@ -55,3 +55,9 @@ sf.write('mono-48k-24.wav', mono24, 48000, subtype='PCM_24')
 sf.write('mono-48k-24.flac', mono24, 48000, subtype='PCM_24')
 sf.write('mono-48k-24.aiff', mono24, 48000, subtype='PCM_24')
 sf.write('mono-48k.mp3', mono, 48000, format='MP3', subtype='MPEG_LAYER_III')
+
+# Lower sample rates are carried by the MPEG-2 (22.05, 24, 16 kHz) and
+# MPEG-2.5 (11.025, 12, 8 kHz) extensions, whose layer III frames hold 576
+# samples rather than 1152.
+sf.write('stereo-22k.mp3', stereo_master(22050, 2205), 22050, format='MP3', subtype='MPEG_LAYER_III')
+sf.write('mono-11k.mp3', mono_master(11025, 1200), 11025, format='MP3', subtype='MPEG_LAYER_III')

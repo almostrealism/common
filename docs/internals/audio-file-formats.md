@@ -14,7 +14,7 @@ formats and extensions:
 | WAV | `.wav` | `WavFileDecoder` — the existing `WavFile` reader, unchanged |
 | AIFF / AIFF-C | `.aif`, `.aiff`, `.aifc` | `AiffFileDecoder` — in-module chunk reader |
 | FLAC | `.flac` | `FlacFileDecoder` — in-module decoder |
-| MP3 | `.mp3` | `Mp3FileDecoder` — `MpegFrameScanner` plus the `javamp3` decoder |
+| MP3 | `.mp3` | `Mp3FileDecoder` — `MpegFrameScanner` plus `javamp3` (MPEG-1) or `Mpeg2Layer3Stream` (MPEG-2/2.5 layer III) |
 
 Every consumer reads this one list:
 
@@ -98,11 +98,22 @@ MPEG stream at offset ...")` rather than silently ending the audio there.
 `validate` also decodes the payload and rejects a file whose frames stop decoding
 early. The header is the scan: `frames × samples-per-frame`, which is exact and
 needs no decoding — one pass over the file's bytes, the same order of work as
-hashing them for content identity. Only the scanned frames are handed to
-`javamp3`, through its direct API.
+hashing them for content identity. Only the scanned frames are handed to a
+decoder: MPEG-1 streams to `javamp3`, through its direct API, and MPEG-2 and
+MPEG-2.5 streams to `Mpeg2Layer3Stream`.
 
-- Only MPEG-1 streams (32, 44.1 and 48 kHz; layers I–III) are read. MPEG-2/2.5
-  (lower sample rates) and free-format bitrates are reported as unreadable.
+- MPEG-1 streams (32, 44.1 and 48 kHz; layers I–III) are decoded by `javamp3`,
+  which reads MPEG-1 only.
+- MPEG-2 (16, 22.05 and 24 kHz) and MPEG-2.5 (8, 11.025 and 12 kHz) layer III
+  streams, the "low sampling frequency" streams common for speech and low
+  bitrates, are decoded by the module's own `Mpeg2Layer3Stream` (with
+  `Layer3GranuleInfo`, `Layer3Spectrum`, `Layer3Synthesis` and
+  `Layer3HuffmanTables`), a Java port of the layer III path of the public-domain
+  (CC0) minimp3 decoder. Each frame holds 576 samples per channel. A frame whose
+  main data begins before the first frame of the file decodes as silence, so the
+  decoded length still equals the header.
+- Layers I and II of MPEG-2/2.5 and free-format bitrates are reported as
+  unreadable.
 - Encoder delay and padding are not trimmed, and an encoder's Xing/Info frame
   decodes as one frame of silence, so an MP3 decodes a few milliseconds longer
   than its source. This does not affect analysis or similarity materially.

@@ -155,7 +155,7 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 	public void manifestMatchesHeaders() throws IOException {
 		List<String> rows = Files.readAllLines(file("manifest.csv").toPath());
 		Assert.assertEquals("file,format,rate,channels,frames,license,provenance", rows.get(0));
-		Assert.assertEquals(8, rows.size() - 1);
+		Assert.assertEquals(14, rows.size() - 1);
 
 		for (String row : rows.subList(1, rows.size())) {
 			String[] columns = row.split(",", 7);
