@@ -352,9 +352,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		args.put("lambda_q2", lambdaQ2);
 		args.put("lambda_k2", lambdaK2);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
-				"differential_attention" + queryKeyNormalization(qNormWeight, qkNorm),
+		return new PdslLoader().buildLayer(DIFFERENTIAL_ATTENTION_ASSET, "differential_attention" + queryKeyNormalization(qNormWeight, qkNorm),
 				shape(batchSize, seqLen, dim), args);
 	}
 

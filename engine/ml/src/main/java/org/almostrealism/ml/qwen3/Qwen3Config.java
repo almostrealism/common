@@ -63,9 +63,6 @@ import java.util.Map;
  */
 public class Qwen3Config extends TransformerConfig {
 
-	/** RoPE base frequency for positional embeddings (1M for extended context) */
-	public final double ropeTheta;
-
 	/**
 	 * Create Qwen3Config from a binary buffer.
 	 * Reads configuration header from checkpoint file.
@@ -81,13 +78,8 @@ public class Qwen3Config extends TransformerConfig {
 	 * - (optional) double: ropeTheta
 	 */
 	public Qwen3Config(ByteBuffer buffer) {
-		super(buffer);
 		// RoPE theta - default to 1M for Qwen3, can be overridden in binary format
-		if (buffer.remaining() >= 8) {
-			this.ropeTheta = buffer.getDouble();
-		} else {
-			this.ropeTheta = 1000000.0;
-		}
+		super(buffer, 1000000.0);
 	}
 
 	/**
@@ -106,29 +98,34 @@ public class Qwen3Config extends TransformerConfig {
 	public Qwen3Config(int dim, int hiddenDim, int layerCount, int headCount,
 	                   int kvHeadCount, int vocabSize, int seqLen,
 	                   boolean sharedWeights, double ropeTheta) {
-		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights);
-		this.ropeTheta = ropeTheta;
+		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights,
+				derivedHeadSize(dim, headCount), ropeTheta, 0.0, 0, 0);
 	}
 
 	/**
-	 * Create Qwen3Config with a head size that is given rather than derived from {@code dim}.
+	 * Create Qwen3Config with a head size that is given rather than derived from {@code dim}, and
+	 * with the normalization epsilon and mixture-of-experts sizes of a mixture-of-experts decoder.
 	 *
-	 * @param dim           width of the residual stream
-	 * @param hiddenDim     width of the feed-forward network's hidden layer
-	 * @param layerCount    number of decoder layers
-	 * @param headCount     number of query heads
-	 * @param kvHeadCount   number of key/value heads
-	 * @param vocabSize     vocabulary size
-	 * @param seqLen        number of positions the key and value caches hold
-	 * @param sharedWeights whether the output projection is the embedding table
-	 * @param ropeTheta     base frequency of the rotary embedding
-	 * @param headSize      size of each attention head
+	 * @param dim             width of the residual stream
+	 * @param hiddenDim       width of the feed-forward network's hidden layer (of each expert)
+	 * @param layerCount      number of decoder layers
+	 * @param headCount       number of query heads
+	 * @param kvHeadCount     number of key/value heads
+	 * @param vocabSize       vocabulary size
+	 * @param seqLen          number of positions the key and value caches hold
+	 * @param sharedWeights   whether the output projection is the embedding table
+	 * @param ropeTheta       base frequency of the rotary embedding
+	 * @param headSize        size of each attention head
+	 * @param epsilon         epsilon of every RMS normalization
+	 * @param experts         number of experts in each layer
+	 * @param expertsPerToken number of experts chosen for each token
 	 */
 	protected Qwen3Config(int dim, int hiddenDim, int layerCount, int headCount,
 						  int kvHeadCount, int vocabSize, int seqLen,
-						  boolean sharedWeights, double ropeTheta, int headSize) {
-		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights, headSize);
-		this.ropeTheta = ropeTheta;
+						  boolean sharedWeights, double ropeTheta, int headSize,
+						  double epsilon, int experts, int expertsPerToken) {
+		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights, headSize,
+				ropeTheta, epsilon, experts, expertsPerToken);
 	}
 
 	/**
@@ -190,19 +187,6 @@ public class Qwen3Config extends TransformerConfig {
 			true,      // sharedWeights
 			10000.0    // ropeTheta (standard value)
 		);
-	}
-
-	/**
-	 * Returns the {@link TransformerConfig#toPdslSettings() common entries} together with
-	 * {@code rope_theta}, the base frequency the rotary embedding table is built from.
-	 *
-	 * @return a mutable map from PDSL entry name to value
-	 */
-	@Override
-	public Map<String, Object> toPdslSettings() {
-		Map<String, Object> config = super.toPdslSettings();
-		config.put("rope_theta", ropeTheta);
-		return config;
 	}
 
 	@Override

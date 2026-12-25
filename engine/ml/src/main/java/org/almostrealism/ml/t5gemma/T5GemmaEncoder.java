@@ -27,11 +27,8 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * A T5Gemma text encoder: token ids become embeddings scaled by the square root of the hidden
@@ -72,11 +69,15 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	/** The architecture. */
 	private final T5GemmaConfig config;
 
-	/** The weights, keyed as the extraction script writes them. */
-	private final StateDictionary weights;
+	/** The checkpoint, keyed as the extraction script writes them; released by {@link #destroy()}. */
+	private final StateDictionary checkpoint;
 
-	/** Keys of {@link #weights} not yet consumed by the model build. */
-	private final Set<String> unusedWeights;
+	/**
+	 * This encoder's {@link StateDictionary#overlay overlay} of {@link #checkpoint}, with no
+	 * replacements, through which the built asset reads every weight, so that {@link #block()} can
+	 * report the weights the build left unread.
+	 */
+	private final StateDictionary weights;
 
 	/** Token ids of the current prompt, shape {@code [batch, maxLength]}; a leaf of the graph. */
 	private final PackedCollection tokenIds;
@@ -110,8 +111,8 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 */
 	public T5GemmaEncoder(T5GemmaConfig config, StateDictionary weights) {
 		this.config = config;
-		this.weights = weights;
-		this.unusedWeights = new HashSet<>(weights.keySet());
+		this.checkpoint = weights;
+		this.weights = weights.overlay(new StateDictionary(new HashMap<>()));
 		this.tokenIds = new PackedCollection(shape(BATCH, config.getMaxLength()));
 		this.tokenIds.clear();
 		this.attentionMask = new PackedCollection(shape(BATCH, config.getMaxLength()));
@@ -201,9 +202,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public Block block() {
 		if (encoder == null) {
 			encoder = buildEncoder();
-			if (!unusedWeights.isEmpty()) {
-				throw new IllegalStateException("Weights not consumed by the encoder: " + unusedWeights);
-			}
+			weights.requireAllRead("the encoder");
 		}
 
 		return encoder;
@@ -238,17 +237,17 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 			arguments.put("softcap", config.getAttentionSoftcap());
 		}
 
-		return buildLayer("t5gemma_encoder" + attentionLogits(), shape(BATCH, length), arguments);
+		return new PdslLoader().buildLayer(ENCODER_ASSET, "t5gemma_encoder" + attentionLogits(), shape(BATCH, length), arguments);
 	}
 
 	/**
-	 * Reads every weight the architecture requires — the embedding table, the rotary frequencies,
+	 * Checks every weight the architecture requires — the embedding table, the rotary frequencies,
 	 * each layer's eight tensors and the final norm — through {@link #weight(String, int...)}, which
-	 * rejects a missing or wrongly shaped weight and marks every present weight consumed, so that
-	 * {@link #block()} reports any weight this pass did not consume. The per-layer tensors are read by
-	 * reusing the same {@link #selfAttentionArguments} and {@link #feedForwardArguments} enumerations
-	 * the sub-layer branches use; the argument maps they return are not needed here, only their
-	 * weight reads. The asset build that follows reads the same validated weights from the checkpoint.
+	 * rejects a missing or wrongly shaped weight. The per-layer tensors are checked by reusing the
+	 * same {@link #selfAttentionArguments} and {@link #feedForwardArguments} enumerations the
+	 * sub-layer branches use; the argument maps they return are not needed here. The check is not a
+	 * read of this encoder's {@link #weights view}: the asset build that follows reads the validated
+	 * weights through the view, and {@link #block()} reports any weight that build left unread.
 	 */
 	private void validateWeights() {
 		int hidden = config.getHiddenSize();
@@ -277,7 +276,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 		Map<String, Object> arguments = new HashMap<>();
 		arguments.put("embed_tokens", table);
 		arguments.put("hidden", config.getHiddenSize());
-		return buildLayer("t5gemma_token_embedding", shape(BATCH, config.getMaxLength()), arguments);
+		return new PdslLoader().buildLayer(ENCODER_ASSET, "t5gemma_token_embedding", shape(BATCH, config.getMaxLength()), arguments);
 	}
 
 	/**
@@ -292,7 +291,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * @return the branch
 	 */
 	Block attentionBranch(TraversalPolicy blockShape, String prefix, PackedCollection invFreq) {
-		return buildLayer("t5gemma_self_attention" + attentionLogits(), blockShape,
+		return new PdslLoader().buildLayer(ENCODER_ASSET, "t5gemma_self_attention" + attentionLogits(), blockShape,
 				selfAttentionArguments(blockShape, prefix, invFreq));
 	}
 
@@ -306,7 +305,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * @return the branch
 	 */
 	Block feedForwardBranch(TraversalPolicy blockShape, String prefix) {
-		return buildLayer("t5gemma_feed_forward", blockShape, feedForwardArguments(blockShape, prefix));
+		return new PdslLoader().buildLayer(ENCODER_ASSET, "t5gemma_feed_forward", blockShape, feedForwardArguments(blockShape, prefix));
 	}
 
 	/**
@@ -383,50 +382,28 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	}
 
 	/**
-	 * Builds a layer of {@link #ENCODER_ASSET} for the hidden state shape.
+	 * Takes a weight of the given shape from the checkpoint. The weight must carry exactly the
+	 * expected shape ({@link StateDictionary#requireShapes}): the asset reads every weight from the
+	 * checkpoint with the shape the stored tensor carries, so a tensor whose rank or per-axis lengths
+	 * differ from the expected ones — even when its total element count matches — is rejected rather
+	 * than silently reinterpreted, which would feed a mis-shaped tensor into the layer's projections.
 	 *
-	 * @param layer      the layer name
-	 * @param blockShape the hidden state shape
-	 * @param arguments  the layer's arguments
-	 * @return the layer
-	 */
-	private Block buildLayer(String layer, TraversalPolicy blockShape, Map<String, Object> arguments) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ENCODER_ASSET), layer, blockShape, arguments);
-	}
-
-	/**
-	 * Takes a weight of the given shape from the dictionary, marking it consumed. The weight must
-	 * carry exactly the expected shape: the asset reads every weight from the checkpoint with the
-	 * shape the stored tensor carries, so a tensor whose rank or per-axis lengths differ from the
-	 * expected ones — even when its total element count matches — is rejected rather than silently
-	 * reinterpreted, which would feed a mis-shaped tensor into the layer's projections.
+	 * <p>The weight is taken from {@link #checkpoint} rather than from this encoder's
+	 * {@link #weights view}, so checking a weight here is not counted as the encoder reading it:
+	 * {@link #block()} reports every weight the built asset itself did not read.</p>
 	 *
 	 * @param key  the weight key
 	 * @param dims the expected shape
 	 * @return the weight
 	 */
 	PackedCollection weight(String key, int... dims) {
-		PackedCollection value = weights.get(key);
-		if (value == null) {
-			throw new IllegalArgumentException("Missing weight " + key);
-		}
-
-		TraversalPolicy actual = value.getShape();
-		TraversalPolicy expected = shape(dims);
-		if (actual.getDimensions() != expected.getDimensions()
-				|| !Arrays.equals(actual.extent(), expected.extent())) {
-			throw new IllegalArgumentException("Weight " + key + " has shape " + actual
-					+ " but " + expected + " was expected");
-		}
-
-		unusedWeights.remove(key);
-		return value;
+		checkpoint.requireShapes(Map.of(key, shape(dims)));
+		return checkpoint.require(key);
 	}
 
 	@Override
 	public void destroy() {
-		weights.destroy();
+		checkpoint.destroy();
 
 		if (compiled != null) {
 			compiled.destroy();

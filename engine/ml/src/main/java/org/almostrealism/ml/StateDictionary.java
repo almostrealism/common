@@ -47,6 +47,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -111,6 +112,27 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private final boolean owning;
 
 	/**
+	 * The names of the weights read from this dictionary with {@link #get} or {@link #require},
+	 * directly or through a {@link #group} or {@link #overlay} of it, together
+	 * with those a reader {@link #declareUnused declared unused}; {@link #requireAllRead} compares
+	 * them against the names this dictionary holds.
+	 */
+	private final Set<String> readKeys = new HashSet<>();
+
+	/**
+	 * The dictionary this one is a {@link #group} or {@link #overlay} of, in
+	 * which every read of this view is recorded as well; {@code null} for a dictionary that is not
+	 * a view of another.
+	 */
+	private final StateDictionary source;
+
+	/**
+	 * What a name in this view is prefixed with to give the name the weight has in {@link #source}:
+	 * the group's name and a dot for a {@link #group}, and empty otherwise.
+	 */
+	private final String sourcePrefix;
+
+	/**
 	 * Create a {@link StateDictionary} by loading weights from the specified directory.
 	 *
 	 * @param weightsDirectory Directory containing protobuf weight files
@@ -119,6 +141,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(String weightsDirectory) throws IOException {
 		super(weightsDirectory);
 		this.owning = true;
+		this.source = null;
+		this.sourcePrefix = "";
 		init();
 	}
 
@@ -131,6 +155,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(AssetGroupInfo assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.source = null;
+		this.sourcePrefix = "";
 		init();
 	}
 
@@ -143,6 +169,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(List<Asset> assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.source = null;
+		this.sourcePrefix = "";
 		init();
 	}
 
@@ -153,7 +181,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), true);
+		this(weights, new HashMap<>(), true, null, "");
 	}
 
 	/**
@@ -164,12 +192,19 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights         Map of weight names to PackedCollections
 	 * @param sourceEncodings the integer source encoding of each entry that has one
 	 * @param owning          whether this dictionary owns the tensors' native memory
+	 * @param source          the dictionary this one is a view of, or {@code null} when it is not
+	 *                        a view
+	 * @param sourcePrefix    the prefix that turns a name of this view into its name in
+	 *                        {@code source}
 	 */
 	private StateDictionary(Map<String, PackedCollection> weights,
-							Map<String, NumberSystem> sourceEncodings, boolean owning) {
+							Map<String, NumberSystem> sourceEncodings, boolean owning,
+							StateDictionary source, String sourcePrefix) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
 		this.owning = owning;
+		this.source = source;
+		this.sourcePrefix = sourcePrefix;
 	}
 
 	/**
@@ -389,7 +424,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection get(String key) {
-		return weights.get(key);
+		PackedCollection weight = weights.get(key);
+		if (weight != null) recordRead(key);
+		return weight;
 	}
 
 	/**
@@ -404,6 +441,20 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection require(String key) {
+		PackedCollection weight = lookup(key);
+		recordRead(key);
+		return weight;
+	}
+
+	/**
+	 * Get a weight by key without recording it as read, failing when the dictionary has none by
+	 * that name; the failure names the keys closest to the requested one.
+	 *
+	 * @param key Weight key
+	 * @return PackedCollection containing the weight data
+	 * @throws IllegalArgumentException if there is no weight named {@code key}
+	 */
+	private PackedCollection lookup(String key) {
 		PackedCollection weight = weights.get(key);
 		if (weight != null) return weight;
 
@@ -451,7 +502,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 				if (encoding != null) memberEncodings.put(member, encoding);
 			}
 		});
-		return new StateDictionary(members, memberEncodings, false);
+		return new StateDictionary(members, memberEncodings, false, this, prefix);
 	}
 
 	/**
@@ -472,6 +523,17 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * the overlay, and {@link WeightGroup#stacked} of that group, reads each replacement in its
 	 * member's place and every other member's tensor from the base.</p>
 	 *
+	 * <p>A read through the overlay is recorded in this dictionary under the same name, whether
+	 * the overlay holds a replacement or the base's tensor for it: the weight the name stands for
+	 * is used by the reader either way, so {@link #requireAllRead} on the base reports only names
+	 * no reader asked for.</p>
+	 *
+	 * <p>The overlay also keeps a record of reads of its own, so an overlay is how one reader of a
+	 * dictionary several readers share (one model among several built from it) checks that it used
+	 * every weight: it reads through its own overlay, with no replacements when it replaces
+	 * nothing, and calls {@link #requireAllRead} on the overlay, which reports the weights that
+	 * reader left unread however many weights the other readers read.</p>
+	 *
 	 * @param replacements the tensors to use in place of this dictionary's, by the same names
 	 * @return the overlaid dictionary
 	 * @throws IllegalArgumentException if a replacement names a weight this dictionary does not
@@ -480,8 +542,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary overlay(StateDictionary replacements) {
 		for (String key : replacements.keySet()) {
-			TraversalPolicy shape = require(key).getShape();
-			TraversalPolicy replacement = replacements.get(key).getShape();
+			TraversalPolicy shape = lookup(key).getShape();
+			TraversalPolicy replacement = replacements.lookup(key).getShape();
 			if (!replacement.equalsIgnoreAxis(shape)) {
 				throw new IllegalArgumentException("Cannot replace " + key + " of shape " + shape
 						+ " with a tensor of shape " + replacement);
@@ -493,7 +555,62 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, false);
+		return new StateDictionary(overlaid, encodings, false, this, "");
+	}
+
+	/**
+	 * Records that the weight named {@code key} was read, in this dictionary and in every
+	 * dictionary it is a view of.
+	 *
+	 * @param key the weight's name in this dictionary
+	 */
+	private void recordRead(String key) {
+		readKeys.add(key);
+		if (source != null) source.recordRead(sourcePrefix + key);
+	}
+
+	/**
+	 * Records that a reader deliberately leaves the weights named {@code keys} unused, so that
+	 * {@link #requireAllRead} does not report them: a checkpoint may carry the weights of a feature
+	 * the reader's configuration disables (cross-attention without a context, say), and those
+	 * weights are accounted for even though nothing reads them. Like a read, the declaration
+	 * reaches every dictionary this one is a view of. A name this dictionary does not hold is
+	 * accepted and has no effect on the check.
+	 *
+	 * @param keys the names of the weights, in this dictionary, that the reader does not use
+	 */
+	public void declareUnused(String... keys) {
+		for (String key : keys) {
+			recordRead(key);
+		}
+	}
+
+	/**
+	 * Returns the names of the weights no one has read from this dictionary, directly or through a
+	 * {@link #group} or {@link #overlay} of it, with {@link #get} or
+	 * {@link #require}, and that no reader {@link #declareUnused declared unused}. Checking whether
+	 * a weight exists ({@link #containsKey}) or listing the names is not a read.
+	 *
+	 * @return the unread names, in alphabetical order
+	 */
+	public List<String> unreadKeys() {
+		return weights.keySet().stream().filter(key -> !readKeys.contains(key)).sorted()
+				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Checks that every weight of this dictionary was read, so that a model built from it can
+	 * reject a checkpoint holding a tensor its architecture does not use (a sign of a misread
+	 * configuration or of a checkpoint of another architecture).
+	 *
+	 * @param reader the name of what was built from the dictionary, for the failure message
+	 * @throws IllegalStateException naming every unread weight, in alphabetical order
+	 */
+	public void requireAllRead(String reader) {
+		List<String> unread = unreadKeys();
+		if (!unread.isEmpty()) {
+			throw new IllegalStateException("Weights not consumed by " + reader + ": " + unread);
+		}
 	}
 
 	/**

@@ -81,6 +81,16 @@ public class PdslLoader {
 	private static final Map<String, PdslNode.Program> RESOURCE_CACHE = new ConcurrentHashMap<>();
 
 	/**
+	 * Programs of classpath resources that import others, merged with every definition they import,
+	 * keyed by the canonical path of the importing resource. A merge is a pure function of the
+	 * cached programs it reads, so {@link #parseResource(String)} merges each such resource at most
+	 * once per JVM and a model building one layer of an asset per block shares one merged program,
+	 * as it shares the cached program of an asset that imports nothing. A traced load neither reads
+	 * nor populates this cache, for the reason it bypasses {@link #RESOURCE_CACHE}.
+	 */
+	private static final Map<String, PdslNode.Program> MERGED_CACHE = new ConcurrentHashMap<>();
+
+	/**
 	 * Hook applied to every freshly-constructed {@link PdslInterpreter}. Domain modules
 	 * supply registration code here (for example
 	 * {@code AudioDspPrimitives::registerWith}) so that the interpreter is configured
@@ -238,6 +248,28 @@ public class PdslLoader {
 	}
 
 	/**
+	 * Build a {@link Block} from a named layer definition of a classpath .pdsl resource, applying
+	 * compute requirements to every layer the definition constructs. The resource is parsed, with
+	 * its imports, by {@link #parseResource(String)}, which parses each resource once per JVM, so a
+	 * model building one layer of an asset per block reads the asset once. This is the way a model
+	 * or a features mixin builds a layer of its asset: it names the asset rather than wrapping the
+	 * parse and the build in a helper of its own.
+	 *
+	 * @param classpathResource absolute classpath path to the .pdsl resource
+	 * @param layerName         the name of the layer to build
+	 * @param inputShape        the input tensor shape
+	 * @param args              parameter bindings (name to value)
+	 * @param requirements      compute requirements applied to every constructed layer
+	 * @return the constructed Block
+	 * @throws IllegalStateException if the resource, or one it imports, is not found or cannot be read
+	 */
+	public Block buildLayer(String classpathResource, String layerName,
+							TraversalPolicy inputShape, Map<String, Object> args,
+							ComputeRequirement... requirements) {
+		return buildLayer(parseResource(classpathResource), layerName, inputShape, args, requirements);
+	}
+
+	/**
 	 * Build a {@link Model} from a named model definition.
 	 *
 	 * @param program    the parsed PDSL program
@@ -310,7 +342,9 @@ public class PdslLoader {
 	 * so a caller building a layer from this asset need only name it. A resource reached by more
 	 * than one import path (a diamond) is merged once; an import cycle and a name defined by two
 	 * distinct resources are both rejected with a {@link PdslParseException}. A resource that
-	 * imports nothing is returned exactly as it is cached, so repeated loads share one instance.</p>
+	 * imports nothing is returned exactly as it is cached, and a resource that imports others is
+	 * merged once and its merged program cached in {@link #MERGED_CACHE}, so repeated loads of either
+	 * share one instance.</p>
 	 *
 	 * @param classpathResource absolute classpath path to the .pdsl resource
 	 * @return the parsed program, with imported definitions merged in
@@ -323,7 +357,11 @@ public class PdslLoader {
 		if (parsed.getImports().isEmpty()) {
 			return parsed;
 		}
-		return mergeResources(classpathResource);
+		if (trace != null) {
+			return mergeResources(classpathResource);
+		}
+		return MERGED_CACHE.computeIfAbsent(normalizeResource(classpathResource),
+				this::mergeResources);
 	}
 
 	/**

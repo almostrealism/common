@@ -1098,8 +1098,7 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 */
 	default Block attentionLayer(String layer, Map<String, Object> args, ComputeRequirement... requirements) {
 		int dim = ((PackedCollection) args.get("rms_att_weight")).getShape().length(0);
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ATTENTION_ASSET), layer, shape(1, dim), args, requirements);
+		return new PdslLoader().buildLayer(ATTENTION_ASSET, layer, shape(1, dim), args, requirements);
 	}
 
 	/**
@@ -1140,9 +1139,7 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		args.put("w3", w3);
 
 		int dim = ((PackedCollection) args.get("rms_att_weight")).getShape().length(0);
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(TRANSFORMER_ASSET),
-				layer, shape(1, dim), args, requirements);
+		return new PdslLoader().buildLayer(TRANSFORMER_ASSET, layer, shape(1, dim), args, requirements);
 	}
 
 	/**
@@ -1543,8 +1540,7 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			args.put("norm_bias", normBias);
 			args.put("epsilon", Hardware.getLocalHardware().epsilon());
 
-			PdslLoader loader = new PdslLoader();
-			return loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
+			return new PdslLoader().buildLayer(LINEAR_ATTENTION_ASSET, "linear_attention",
 					inputShape, args);
 		} catch (RuntimeException e) {
 			List.of(toQkv, toOut, toOutBias, normWeight, normBias).forEach(PackedCollection::destroy);

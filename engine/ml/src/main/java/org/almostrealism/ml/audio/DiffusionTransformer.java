@@ -34,9 +34,7 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * A transformer-based diffusion model designed for audio processing.
@@ -235,8 +233,12 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	/** Pre-trained weights accessed by key. */
 	private final StateDictionary stateDictionary;
 
-	/** Weight keys that have not been accessed; populated at construction for diagnostics. */
-	private final Set<String> unusedWeights;
+	/**
+	 * This transformer's {@link StateDictionary#overlay overlay} of {@link #stateDictionary}, with no
+	 * replacements, through which every weight is read, so that the weights it leaves unread are reported by
+	 * {@link StateDictionary#requireAllRead}; {@code null} when there is no dictionary.
+	 */
+	private final StateDictionary weights;
 
 	/** Lazily-built transformer {@link Model}. */
 	private Model model;
@@ -484,11 +486,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		this.validLength = config.isPaddingMasked() ?
 				new PackedCollection(shape(1)).fill(audioSeqLen) : null;
 		this.stateDictionary = stateDictionary;
-		this.unusedWeights = new HashSet<>();
-
-		if (stateDictionary != null) {
-			this.unusedWeights.addAll(stateDictionary.keySet());
-		}
+		this.weights = stateDictionary == null ? null : stateDictionary.overlay(new StateDictionary(new HashMap<>()));
 
 		if (captureAttentionScores) {
 			attentionScores = new HashMap<>();
@@ -520,8 +518,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		} else if (condTokenDim > 0) {
 			// Cross-attention conditioning weights exist in the StateDictionary but
 			// are not used when condSeqLen is 0 - mark them as expected-unused
-			unusedWeights.remove("model.model.to_cond_embed.0.weight");
-			unusedWeights.remove("model.model.to_cond_embed.2.weight");
+			declareUnused("model.model.to_cond_embed.0.weight", "model.model.to_cond_embed.2.weight");
 		}
 
 		Block globalEmbed = null;
@@ -590,8 +587,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			args.put("memory_tokens",
 					createWeight("model.model.transformer.memory_tokens", numMemoryTokens, embedDim));
 		} else {
-			// Irrelevant when disabled; expected-unused so validateWeights() accepts checkpoints carrying it
-			unusedWeights.remove("model.model.transformer.memory_tokens");
+			// Irrelevant when disabled; expected-unused so requireAllRead accepts checkpoints carrying it
+			declareUnused("model.model.transformer.memory_tokens");
 		}
 
 		preTransformerState = new PackedCollection(shape(batchSize, seqLen, embedDim));
@@ -604,7 +601,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			layer = memory ? "dit_input_memory" : "dit_input";
 		}
 
-		return stage(layer, shape(batchSize, ioChannels, audioSeqLen), args);
+		return new PdslLoader().buildLayer(DIFFUSION_TRANSFORMER_ASSET, layer, shape(batchSize, ioChannels, audioSeqLen), args);
 	}
 
 	/**
@@ -629,7 +626,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		postTransformerState = new PackedCollection(shape(batchSize, seqLen, ioChannels * patchSize));
 		args.put("post_transformer", postTransformerState);
 
-		return stage(prefix > 0 ? "dit_output_prefixed" : "dit_output",
+		return new PdslLoader().buildLayer(DIFFUSION_TRANSFORMER_ASSET, prefix > 0 ? "dit_output_prefixed" : "dit_output",
 				shape(batchSize, seqLen, embedDim), args);
 	}
 
@@ -649,21 +646,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Builds one layer of {@link #DIFFUSION_TRANSFORMER_ASSET}. The asset imports nothing, so
-	 * {@link PdslLoader#parseResource(String)} returns the program the loader parsed and cached on
-	 * its first load; building both stages does not parse the asset again.
-	 *
-	 * @param layer      the layer
-	 * @param inputShape the layer's input shape
-	 * @param args       the arguments to bind
-	 * @return the layer
-	 */
-	private Block stage(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET), layer, inputShape, args);
-	}
-
-	/**
 	 * Builds the timestep embedding input block that maps a scalar timestep to an embedding vector.
 	 *
 	 * @return A block that takes a scalar diffusion timestep and returns an embedding of size {@link #embedDim}
@@ -677,7 +659,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		Block features;
 
 		if (timestepEncoding == TimestepEncoding.EXPO) {
-			unusedWeights.remove(TIMESTEP_FEATURES_KEY);
+			declareUnused(TIMESTEP_FEATURES_KEY);
 			features = expoFourierFeatures(batchSize, TIMESTEP_FEATURE_DIM,
 					EXPO_TIMESTEP_MIN_FREQ, EXPO_TIMESTEP_MAX_FREQ);
 		} else {
@@ -740,21 +722,17 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		boolean hasCrossAttention = condTokenDim > 0 && condEmbed != null;
 
 		// When cross-attention is disabled, mark those weight keys as expected-unused
-		// so that validateWeights() does not reject them
+		// so that requireAllRead does not reject them
 		if (!hasCrossAttention) {
 			for (int i = 0; i < depth; i++) {
 				String prefix = "model.model.transformer.layers." + i;
-				unusedWeights.remove(prefix + ".cross_attend_norm.gamma");
-				unusedWeights.remove(prefix + ".cross_attend_norm.beta");
-				unusedWeights.remove(prefix + ".cross_attn.to_q.weight");
-				unusedWeights.remove(prefix + ".cross_attn.to_kv.weight");
-				unusedWeights.remove(prefix + ".cross_attn.to_out.weight");
-				unusedWeights.remove(prefix + ".cross_attn.q_norm.weight");
-				unusedWeights.remove(prefix + ".cross_attn.q_norm.bias");
-				unusedWeights.remove(prefix + ".cross_attn.q_norm.gamma");
-				unusedWeights.remove(prefix + ".cross_attn.k_norm.weight");
-				unusedWeights.remove(prefix + ".cross_attn.k_norm.bias");
-				unusedWeights.remove(prefix + ".cross_attn.k_norm.gamma");
+				declareUnused(prefix + ".cross_attend_norm.gamma", prefix + ".cross_attend_norm.beta",
+						prefix + ".cross_attn.to_q.weight", prefix + ".cross_attn.to_kv.weight",
+						prefix + ".cross_attn.to_out.weight",
+						prefix + ".cross_attn.q_norm.weight", prefix + ".cross_attn.q_norm.bias",
+						prefix + ".cross_attn.q_norm.gamma",
+						prefix + ".cross_attn.k_norm.weight", prefix + ".cross_attn.k_norm.bias",
+						prefix + ".cross_attn.k_norm.gamma");
 			}
 		}
 
@@ -763,15 +741,13 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		boolean adaLN = conditioningMode == ConditioningMode.ADALN;
 
 		// When adaLN conditioning is disabled, the adaLN weights are irrelevant; mark those keys as
-		// expected-unused so that validateWeights() does not reject checkpoints that include them.
+		// expected-unused so that requireAllRead does not reject checkpoints that include them.
 		if (!adaLN) {
 			for (int i = 0; i < depth; i++) {
-				unusedWeights.remove(scaleShiftGateKey(i));
+				declareUnused(scaleShiftGateKey(i));
 			}
 
-			for (String key : GLOBAL_COND_EMBEDDER_KEYS) {
-				unusedWeights.remove(key);
-			}
+			declareUnused(GLOBAL_COND_EMBEDDER_KEYS);
 		}
 
 		Producer<PackedCollection> embeddedConditioning = null;
@@ -795,10 +771,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		if (localCondInput == null) {
 			for (int i = 0; i < depth; i++) {
 				String localPrefix = "model.model.transformer.layers." + i + ".to_local_embed.";
-				unusedWeights.remove(localPrefix + "0.weight");
-				unusedWeights.remove(localPrefix + "0.bias");
-				unusedWeights.remove(localPrefix + "2.weight");
-				unusedWeights.remove(localPrefix + "2.bias");
+				declareUnused(localPrefix + "0.weight", localPrefix + "0.bias",
+						localPrefix + "2.weight", localPrefix + "2.bias");
 			}
 		}
 
@@ -908,10 +882,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			}
 
 			long start = System.currentTimeMillis();
-			// getModel() triggers buildModel() which consumes weights via createWeight(),
-			// so validateWeights() must come after getModel()
+			// getModel() triggers buildModel() which reads weights via createWeight(),
+			// so the check that every weight was read must come after getModel()
 			Model m = getModel();
-			validateWeights();
+			if (weights != null) weights.requireAllRead("the diffusion transformer");
 			compiled = m.compile(false, profile);
 			log("Compiled DiffusionTransformer in " + (System.currentTimeMillis() - start) + "ms");
 		}
@@ -1184,7 +1158,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return The weight tensor, wrapped in a range view matching the expected shape
 	 */
 	protected PackedCollection requireAdaLNWeight(String key, int... dims) {
-		if (stateDictionary != null && !stateDictionary.containsKey(key)) {
+		if (weights != null && !weights.containsKey(key)) {
 			throw new IllegalArgumentException(key +
 					" not found in StateDictionary; the global_cond_embedder and per-layer " +
 					"to_scale_shift_gate weights are required for ConditioningMode.ADALN. " +
@@ -1207,44 +1181,28 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Retrieves a weight tensor from the state dictionary with shape validation.
+	 * Retrieves a weight tensor from the state dictionary, viewed in the expected shape, through
+	 * {@link org.almostrealism.model.WeightGroup#require(String, TraversalPolicy)}; with no state
+	 * dictionary, a freshly allocated weight of that shape.
 	 *
 	 * @param key           Weight key in the state dictionary
 	 * @param expectedShape Expected tensor shape
 	 * @return The weight tensor, wrapped in a range view matching the expected shape
+	 * @throws IllegalArgumentException if the dictionary has no weight named {@code key}, or holds
+	 *                                  one of another size
 	 */
 	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
-		if (stateDictionary == null) {
-			return new PackedCollection(expectedShape);
-		} else if (!stateDictionary.containsKey(key)) {
-			throw new IllegalArgumentException(key + " not found in StateDictionary");
-		}
-
-		PackedCollection weight = stateDictionary.get(key);
-
-		// Verify shape compatibility
-		if (!weight.getShape().trim().equalsIgnoreAxis(expectedShape.trim())) {
-			if (weight.getShape().getTotalSizeLong() != expectedShape.getTotalSizeLong()) {
-				throw new IllegalArgumentException("Expected " + expectedShape +
-						" for key " + key + " while " + weight.getShape() + " was provided");
-			} else {
-				warn("Expected " + expectedShape + " for key " + key +
-						" while " + weight.getShape() + " was provided");
-			}
-		}
-
-		unusedWeights.remove(key);
-		return weight.range(expectedShape);
+		return weights == null ? new PackedCollection(expectedShape) : weights.require(key, expectedShape);
 	}
 
 	/**
-	 * Validates that all weights from the state dictionary were actually consumed during model construction.
+	 * Declares weights the configuration of this transformer deliberately leaves unread, so that a
+	 * checkpoint carrying them is not rejected for holding weights the model does not use.
 	 *
-	 * @throws IllegalArgumentException if any weight key was loaded but not referenced during model building
+	 * @param keys the weight keys
+	 * @see StateDictionary#declareUnused(String...)
 	 */
-	protected void validateWeights() {
-		unusedWeights.stream().findFirst().ifPresent(unusedWeight -> {
-			throw new IllegalArgumentException(unusedWeight + " weights were not used by the model");
-		});
+	private void declareUnused(String... keys) {
+		if (weights != null) weights.declareUnused(keys);
 	}
 }

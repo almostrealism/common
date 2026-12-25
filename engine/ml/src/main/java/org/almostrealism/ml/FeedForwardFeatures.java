@@ -142,8 +142,7 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 			double epsilon,
 			ComputeRequirement... requirements) {
 		int dim = w2.getShape().length(0);
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(FEED_FORWARD_ASSET), "swiglu_ffn",
+		return new PdslLoader().buildLayer(FEED_FORWARD_ASSET, "swiglu_ffn",
 				shape(1, dim), feedForwardArguments(rms, w1, w2, w3, epsilon), requirements);
 	}
 
@@ -322,8 +321,7 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 		String layer = GATED_LINEAR_FEED_FORWARD_LAYER
 				+ (normType == NormalizationType.RMS ? "_rmsnorm" : "_layernorm")
 				+ (modScale == null ? "" : "_modulated");
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(FEED_FORWARD_ASSET), layer, inputShape, args, requirements);
+		return new PdslLoader().buildLayer(FEED_FORWARD_ASSET, layer, inputShape, args, requirements);
 	}
 
 	/**
@@ -360,8 +358,7 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 								 ComputeRequirement... requirements) {
 		Map<String, Object> args = gluFeedForwardArguments(inputShape, weightIn, biasIn,
 				weightOut, biasOut, gateActivation, projectionFactory);
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(FEED_FORWARD_ASSET), "glu_feed_forward",
+		return new PdslLoader().buildLayer(FEED_FORWARD_ASSET, "glu_feed_forward",
 				inputShape, args, requirements);
 	}
 

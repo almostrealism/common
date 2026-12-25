@@ -333,7 +333,6 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	private Block buildStages(String layer, String projectionKey, TraversalPolicy inputShape,
 							  Map<String, Object> args) {
 		String name = weights.containsKey(projectionKey + ".bias") ? layer : layer + "_no_bias";
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(AUTOENCODER_ASSET), name, inputShape, args);
+		return new PdslLoader().buildLayer(AUTOENCODER_ASSET, name, inputShape, args);
 	}
 }

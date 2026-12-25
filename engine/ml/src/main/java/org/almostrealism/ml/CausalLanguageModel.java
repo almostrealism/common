@@ -257,8 +257,7 @@ public final class CausalLanguageModel extends Model implements SequenceAttentio
 	private Block buildLayer(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
 		Map<String, Object> arguments = new HashMap<>(args);
 		arguments.put("settings", config.toPdslSettings());
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(CAUSAL_LM_ASSET), layer, inputShape, arguments);
+		return new PdslLoader().buildLayer(CAUSAL_LM_ASSET, layer, inputShape, arguments);
 	}
 
 	/**
