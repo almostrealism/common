@@ -285,7 +285,7 @@ final class WorkstreamListing {
                                                 boolean includeLifecycle,
                                                 int idleDays) {
         StringBuilder extras = new StringBuilder();
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+        String ownerRepo = ws.getGitHubSlug();
         String branch = ws.getDefaultBranch();
         List<JsonNode> branchPrs = PULL_REQUESTS.pullRequests(ownerRepo, branch);
 
