@@ -393,6 +393,29 @@ def is_test_class(path):
     return _is_java_type(path, TEST_SOURCES)
 
 
+def diff_added_lines(diff):
+    """Returns the lines a unified diff adds, with the leading ``+`` removed.
+
+    Only lines inside a hunk count. A file's header (``diff --git``, ``---``,
+    ``+++`` ...) precedes its first ``@@`` and is skipped by position, not by
+    prefix: an added source line that itself begins with ``++`` (``++i; x.evaluate();``)
+    appears in the diff as ``+++i; ...`` and is still an added line. Inside a hunk
+    every line starts with `` ``, ``+``, ``-`` or ``\\``, so ``diff `` at the start
+    of a line can only open the next file's header.
+    """
+    # TODO(review): ChangedClassReviewRule.addedLines still drops "+++" lines, so this can flag what the job never reviews.
+    added = []
+    in_hunk = False
+    for line in diff.split("\n"):
+        if line.startswith("diff "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            added.append(line[1:])
+    return added
+
+
 # ── Git ──────────────────────────────────────────────────────────────────────
 
 class Repository:
@@ -418,10 +441,10 @@ class Repository:
         return [p for p in out.split("\0") if p and not is_excluded(p)]
 
     def added_lines(self, merge_base, head, path):
-        # TODO(review): an added code line starting "++" (diff "+++x; y.evaluate();") is dropped here and in Java.
+        """The lines the branch added to ``path``, with the diff's ``+`` removed."""
         out = self.git("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
                        merge_base, head, "--", path).stdout
-        return [line[1:] for line in out.split("\n") if line.startswith("+") and not line.startswith("+++")]
+        return diff_added_lines(out)
 
     def exists(self, commit, path):
         return self.git("cat-file", "-e", commit + ":" + path, check=False).returncode == 0

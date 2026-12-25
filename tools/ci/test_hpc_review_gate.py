@@ -232,6 +232,38 @@ _SKIPPING_TEST = ("package org.example;\n\npublic class MixerTest {\n    @Test\n
                   "        Assume.assumeTrue(gpu());\n    }\n}\n")
 
 
+class DiffAddedLinesTest(unittest.TestCase):
+    """Added lines are read from hunks; a file header is skipped by position, not by its ``+++`` prefix."""
+
+    _HEADER = ("diff --git a/X.java b/X.java\nindex 1111111..2222222 100644\n"
+               "--- a/X.java\n+++ b/X.java\n")
+
+    def test_header_is_not_an_added_line(self):
+        diff = self._HEADER + "@@ -1,2 +1,3 @@\n a\n+b\n c\n"
+        self.assertEqual(["b"], gate.diff_added_lines(diff))
+
+    def test_added_line_starting_with_plus_plus_is_kept(self):
+        diff = self._HEADER + "@@ -1 +1,2 @@\n a\n+++i; out = x.evaluate();\n++ +j;\n"
+        self.assertEqual(["++i; out = x.evaluate();", "+ +j;"], gate.diff_added_lines(diff))
+
+    def test_removed_and_context_lines_are_not_added(self):
+        diff = self._HEADER + "@@ -1,3 +1,2 @@\n-gone\n---x;\n kept\n\\ No newline at end of file\n"
+        self.assertEqual([], gate.diff_added_lines(diff))
+
+    def test_second_file_header_is_skipped(self):
+        diff = (self._HEADER + "@@ -1 +1,2 @@\n a\n+b\n"
+                + self._HEADER.replace("X.java", "Y.java") + "@@ -0,0 +1 @@\n+c\n")
+        self.assertEqual(["b", "c"], gate.diff_added_lines(diff))
+
+    def test_new_file_from_dev_null(self):
+        diff = ("diff --git a/X.java b/X.java\nnew file mode 100644\nindex 0000000..2222222\n"
+                "--- /dev/null\n+++ b/X.java\n@@ -0,0 +1,2 @@\n+first\n+++second;\n")
+        self.assertEqual(["first", "++second;"], gate.diff_added_lines(diff))
+
+    def test_empty_diff(self):
+        self.assertEqual([], gate.diff_added_lines(""))
+
+
 class DecisionTest(unittest.TestCase):
     """The gate over real commits: what settles a flagged class, and what does not."""
 
@@ -278,6 +310,13 @@ class DecisionTest(unittest.TestCase):
         report = self.report()
         self.assertEqual({_MAIN: ["EVALUATION"], _TEST: ["TEST_SKIP"]},
                          {c["path"]: c["signals"] for c in report["flagged"]})
+
+    def test_flagged_call_on_a_line_starting_with_plus_plus_is_found(self):
+        self.repo.write(_QUIET, "package org.example;\n\nclass Quiet {\n    int x;\n"
+                                "    void step(Producer p) {\n++x; p.evaluate();\n    }\n}\n")
+        head = self.repo.commit("hidden evaluate")
+        flagged = {c["path"]: c["signals"] for c in self.report(head=head)["flagged"]}
+        self.assertEqual(["EVALUATION"], flagged.get(_QUIET))
 
     def test_settled_head_passes(self):
         ledger = self.ledger([self.entry(_MAIN, "CLEAN"), self.entry(_TEST, "FIXED")])
