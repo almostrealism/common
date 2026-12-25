@@ -48,53 +48,39 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 	private static final int STEPS = 20;
 
 	/**
-	 * Runs {@value #STEPS} forward/backward steps of a small dense model under copy-based
-	 * layer recording ({@link DefaultCellularLayer#enableMemoryDataCopy} enabled) and
-	 * logs the commit-cause breakdown and the top commit-forcing requesters. The flag is
-	 * set explicitly because copy-based recording is no longer the default.
+	 * Runs {@value #STEPS} forward/backward steps of a small dense model, whose layers record
+	 * their inputs and outputs with kernel assignments ({@link DefaultCellularLayer}), and logs
+	 * the commit-cause breakdown and the top commit-forcing requesters.
 	 */
 	@Test(timeout = 300000)
 	public void trainingCommitBreakdown() {
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = true;
-
-		try {
-			measure(true);
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+		measure(true);
 	}
 
 	/**
-	 * The same measurement under assignment-based layer recording
-	 * ({@link DefaultCellularLayer#enableMemoryDataCopy} disabled), quantifying how much of
-	 * the host-wait commit cost is attributable to the deprecated synchronous copy path.
+	 * The same measurement for forward passes of the model compiled for inference, which
+	 * records no layer input and runs no backward pass, quantifying how much of the commit
+	 * cost of a training step is attributable to recording and backpropagation.
 	 */
 	@Test(timeout = 300000)
-	public void trainingCommitBreakdownAssignmentRecording() {
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = false;
-
-		try {
-			measure(false);
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+	public void inferenceCommitBreakdown() {
+		measure(false);
 	}
 
 	/**
 	 * Builds the model, runs the measured steps, and logs the breakdown.
 	 *
-	 * @param copyMode whether the run uses copy-based layer recording (for log labelling)
+	 * @param training whether the model is compiled with backpropagation and each step runs a
+	 *                 backward pass after its forward pass
 	 */
-	private void measure(boolean copyMode) {
+	private void measure(boolean training) {
 		MetalComputeContext metal = SemaphoreChainBatchingTest.metalContext();
 		if (metal == null) {
 			log("skipping, no MetalComputeContext available");
 			return;
 		}
 
-		String mode = copyMode ? "copyRecording" : "assignmentRecording";
+		String mode = training ? "training" : "inference";
 
 		SequentialBlock block = new SequentialBlock(shape(FEATURES));
 		block.add(dense(FEATURES, FEATURES));
@@ -104,7 +90,7 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 		Model model = new Model(shape(FEATURES), 0.01);
 		model.add(block);
 
-		CompiledModel compiled = model.compile(true);
+		CompiledModel compiled = model.compile(training);
 
 		try {
 			PackedCollection input = new PackedCollection(shape(FEATURES));
@@ -116,7 +102,7 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 
 			// Warm-up step so compilation and first-use setup are not measured
 			compiled.forward(input);
-			compiled.backward(gradient);
+			if (training) compiled.backward(gradient);
 
 			long baseTotal = runner.getCommitCount();
 			long baseHost = runner.getHostCompleteCommitCount();
@@ -126,7 +112,7 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 
 			for (int i = 0; i < STEPS; i++) {
 				compiled.forward(input);
-				compiled.backward(gradient);
+				if (training) compiled.backward(gradient);
 			}
 
 			long total = runner.getCommitCount() - baseTotal;

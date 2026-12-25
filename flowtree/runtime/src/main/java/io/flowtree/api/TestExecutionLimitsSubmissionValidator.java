@@ -17,8 +17,8 @@
 package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.Response;
-import io.flowtree.jobs.PostCompletionCommandValidator;
-import io.flowtree.jobs.PromptTestInstructionLinter;
+import io.flowtree.controller.PostCompletionCommandValidator;
+import io.flowtree.controller.PromptTestInstructionLinter;
 import io.flowtree.github.GitHubProxyHandler;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;

@@ -27,9 +27,8 @@ import java.util.OptionalLong;
  *
  * <p>Generates code of the form {@code log(input)}. The factory method cancels
  * {@code log(exp(x))} back to {@code x} and folds a constant operand to a
- * {@link DoubleConstant} — mirroring {@link Exp} and {@link Absolute} — but only when
- * {@code Math.log} of that constant is finite, so the fold never bakes a non-finite value
- * into a literal (see {@link #of(Expression)}). The derivative is
+ * {@link DoubleConstant} — mirroring {@link Exp} and {@link Absolute} (see
+ * {@link #of(Expression)}). The derivative is
  * {@code 1 / input}.</p>
  */
 public class Logarithm extends UnaryMathFunction {
@@ -73,23 +72,17 @@ public class Logarithm extends UnaryMathFunction {
 
 	/**
 	 * Creates a natural logarithm expression, cancelling {@code log(exp(x))} to {@code x} and
-	 * folding a finite constant operand to a {@link DoubleConstant}.
+	 * folding a constant operand to a {@link DoubleConstant}.
 	 *
 	 * <p>The {@code log(exp(x))} cancellation takes precedence. Otherwise a compile-time
-	 * constant operand whose {@code Math.log} is finite is folded to a {@link DoubleConstant}
-	 * holding that value, exactly as {@link Exp#of(Expression)} and
-	 * {@link Absolute#of(Expression)} fold their constant operands. A constant whose
-	 * {@code Math.log} is <em>not</em> finite — {@code log(0)} is {@code -Infinity},
-	 * {@code log(negative)} is {@code NaN} — is deliberately left as a {@link Logarithm} node, so
-	 * the device evaluates a real {@code log()} call rather than a non-finite literal. A
-	 * {@link DoubleConstant} renders a non-finite value as the IEEE-754 division that yields it
-	 * (see {@link io.almostrealism.lang.LanguageOperations#stringForDouble(double)}), and a
-	 * program containing one is compiled without the assumption of finite math (see
-	 * {@link Expression#containsNonFiniteLiteral()}); keeping the call avoids introducing such
-	 * a literal at all. A non-finite <em>operand</em> ({@code +Infinity}, {@code NaN}) is itself
-	 * a {@link DoubleConstant} and is rendered the same way whether or not this factory folds.
-	 * This finiteness guard is unique to {@code Logarithm} among the {@link UnaryMathFunction}
-	 * factories; the other factories fold non-finite results unconditionally.</p>
+	 * constant operand is folded to a {@link DoubleConstant} holding {@code Math.log} of it,
+	 * exactly as {@link Exp#of(Expression)} and {@link Absolute#of(Expression)} fold their
+	 * constant operands. That includes the non-finite results — {@code log(0)} is
+	 * {@code -Infinity}, {@code log(negative)} is {@code NaN} — which a {@link DoubleConstant}
+	 * renders as the IEEE-754 division that yields the value (see
+	 * {@link io.almostrealism.lang.LanguageOperations#stringForDouble(double)}); a program
+	 * containing one is compiled without the assumption of finite math (see
+	 * {@link Expression#containsNonFiniteLiteral()}).</p>
 	 *
 	 * <p>Non-FP operands are widened with {@link Expression#toDouble()} so the emitted
 	 * {@code log()} call always has a floating-point argument — Metal's {@code log()}
@@ -98,13 +91,13 @@ public class Logarithm extends UnaryMathFunction {
 	 * @param input the operand
 	 * @param <T>   the result type (always {@link Double})
 	 * @return {@code x} for {@code log(exp(x))}, a folded {@link DoubleConstant} for a constant
-	 *         operand with a finite {@code Math.log}, otherwise a new {@link Logarithm}
+	 *         operand, otherwise a new {@link Logarithm}
 	 */
 	public static <T> Expression<T> of(Expression input) {
 		if (input instanceof Exp) {
 			return (Expression<T>) input.getChildren().get(0);
 		}
 
-		return (Expression<T>) ofFinite(Math::log, input, Logarithm::new);
+		return (Expression<T>) of(Math::log, input, Logarithm::new);
 	}
 }
