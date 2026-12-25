@@ -19,6 +19,7 @@ import org.almostrealism.audio.notes.NoteAudioProvider;
 
 import org.almostrealism.audio.data.DelegateWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.PathResource;
 import org.almostrealism.audio.data.WaveDataProvider;
 
 import java.util.ArrayList;
@@ -34,7 +35,7 @@ import java.util.Collection;
  *
  * @see NoteAudioNode
  */
-public class AudioProviderNode implements NoteAudioNode {
+public class AudioProviderNode implements NoteAudioNode, PathResource {
 	/** Human-readable name of this node, typically derived from the provider key. */
 	private String name;
 
@@ -85,6 +86,16 @@ public class AudioProviderNode implements NoteAudioNode {
 
 	@Override
 	public String getName() { return name; }
+
+	/**
+	 * Returns the path of the audio file this node's audio comes from, which is
+	 * its {@link #getName() name}. For a {@link #isDelegate() delegate} this is
+	 * the file the audio is a range of.
+	 *
+	 * @return the file's path, or {@code null} if this node has not been given one
+	 */
+	@Override
+	public String getResourcePath() { return getName(); }
 
 	@Override
 	public String getIdentifier() { return identifier; }
