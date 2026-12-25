@@ -9,10 +9,14 @@ pass addresses it).
 
 A thread is answered only when it has a reply after its root comment and its
 latest comment ends with :data:`AGENT_REPLY_MARKER`, the hidden HTML comment the
-``github_pr_reply`` tool appends to every reply an agent posts. The author's
-login never decides it: agents post through the owner's account, so a login
-comparison would call every comment the owner writes answered the moment it is
-written. A resolved thread is never waiting.
+``github_pr_reply`` tool appends to every reply an agent posts, and was written
+by an account with write access to the repository: its ``authorAssociation`` is
+one of :data:`TRUSTED_ASSOCIATIONS`. The marker is public, so anyone who can
+reply to a thread can type it; the association gives it exactly the authority
+of someone who could resolve the thread anyway. The author's login never
+decides it: agents post through the owner's account, so a login comparison
+would call every comment the owner writes answered the moment it is written. A
+resolved thread is never waiting.
 
 The same rule is implemented by ``tools/mcp/manager/review_threads.py`` and
 ``io.flowtree.github.ReviewThread``; all three are driven by the shared
@@ -37,6 +41,15 @@ the same thread read twice is the same identifier.
 
 AGENT_REPLY_MARKER = "<!-- flowtree-agent-reply -->"
 
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+"""The GitHub ``authorAssociation`` values of accounts with write access. Only
+a marked reply from one of them answers a thread; any other value, or none,
+does not."""
+
+TRAILING_WHITESPACE = " \t\n\r\f\v"
+"""The characters that may follow the marker in an answering reply: ASCII
+whitespace only, the same set in every implementation of the rule."""
+
 THREADS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -46,7 +59,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
         nodes {
           isResolved
           comments(first: 1) { totalCount nodes { url path body createdAt author { login } } }
-          latest: comments(last: 1) { nodes { url body createdAt } }
+          latest: comments(last: 1) { nodes { url body createdAt authorAssociation } }
         }
       }
     }
@@ -67,18 +80,23 @@ def accepts_any_reply(value):
     return value == "true"
 
 
-def is_answered(comment_bodies, accept_any_reply=False):
+def is_answered(comment_bodies, accept_any_reply=False, latest_association=None):
     """Whether a thread whose comments, root first, have these bodies has been
-    answered by an agent: it has a reply after its root and its latest comment,
-    trailing whitespace aside, ends with :data:`AGENT_REPLY_MARKER` as every
-    agent reply does. A comment that merely quotes the marker is not an answer.
-    A single-comment thread never is. With ``accept_any_reply`` (the temporary
-    switch, :func:`accepts_any_reply`) any reply after the root answers it."""
+    answered by an agent: it has a reply after its root, its latest comment,
+    trailing :data:`TRAILING_WHITESPACE` aside, ends with
+    :data:`AGENT_REPLY_MARKER` as every agent reply does, and
+    ``latest_association`` (that comment's ``authorAssociation``, None when it
+    was not read) is one of :data:`TRUSTED_ASSOCIATIONS`. A comment that merely
+    quotes the marker is not an answer, and neither is one that an account
+    without write access ends with it. A single-comment thread never is. With
+    ``accept_any_reply`` (the temporary switch, :func:`accepts_any_reply`) any
+    reply after the root answers it."""
     if len(comment_bodies) < 2:
         return False
     if accept_any_reply:
         return True
-    return (comment_bodies[-1] or "").rstrip().endswith(AGENT_REPLY_MARKER)
+    return (latest_association in TRUSTED_ASSOCIATIONS
+            and (comment_bodies[-1] or "").rstrip(TRAILING_WHITESPACE).endswith(AGENT_REPLY_MARKER))
 
 
 def expects_reply(author):
@@ -154,7 +172,7 @@ def unanswered(nodes, accept_any_reply=False):
         if not expects_reply((root.get("author") or {}).get("login")):
             continue
         bodies = [root.get("body")] if count < 2 else [root.get("body"), latest.get("body")]
-        if is_answered(bodies, accept_any_reply):
+        if is_answered(bodies, accept_any_reply, latest.get("authorAssociation")):
             continue
         waiting.append({"url": root.get("url"), "path": root.get("path"),
                         "latest_url": latest.get("url") or root.get("url"),
