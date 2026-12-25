@@ -25,6 +25,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
+import java.util.function.BiFunction;
 
 /**
  * The set of git repositories a {@link Workstream} is bound to: the primary
@@ -71,6 +72,57 @@ final class RepositoryBinding implements ConsoleFeatures {
      */
     void setRepoUrl(String repoUrl) {
         this.repoUrl = repoUrl;
+    }
+
+    /**
+     * Returns the GitHub {@code owner/repo} slug of the primary repository; see
+     * {@link RepositoryUrl#getGitHubSlug()}.
+     *
+     * @return the slug, or {@code null} when the repository is unset or is not
+     *         hosted on {@code github.com}
+     */
+    String getGitHubSlug() {
+        return new RepositoryUrl(repoUrl).getGitHubSlug();
+    }
+
+    /**
+     * Lists the open pull requests of {@code branch} in the primary repository
+     * and in every dependent repository, since a workstream's branch is carried
+     * into each of them.
+     *
+     * <p>The answer is all or nothing: when any repository cannot be checked
+     * (it is not a GitHub repository, its pull requests cannot be listed, the
+     * listing fills a whole {@link GitHubProxyHandler#PULL_REQUEST_PAGE_SIZE page}
+     * and so may have left an open one on a later page, or a listed pull
+     * request's state cannot be read) the result is {@code null},
+     * never a partial list that would read as "nothing else open".</p>
+     *
+     * @param branch       the branch whose pull requests to list
+     * @param pullRequests lists the pull requests of {@code (owner/repo, branch)},
+     *                     as {@link GitHubProxyHandler#listPullRequestsForBranch}
+     *                     does, returning {@code null} when GitHub could not be asked
+     * @return the open pull requests, empty when every repository is known to
+     *         have none, or {@code null} when any repository could not be checked
+     */
+    List<PullRequest> openPullRequests(String branch,
+                                       BiFunction<String, String, List<PullRequest>> pullRequests) {
+        if (branch == null || branch.isEmpty()) return null;
+        List<String> repositories = new ArrayList<>();
+        repositories.add(repoUrl);
+        if (dependentRepos != null) repositories.addAll(dependentRepos);
+
+        List<PullRequest> open = new ArrayList<>();
+        for (String repository : repositories) {
+            String ownerRepo = new RepositoryUrl(repository).getGitHubSlug();
+            if (ownerRepo == null) return null;
+            List<PullRequest> listed = pullRequests.apply(ownerRepo, branch);
+            if (listed == null || listed.size() >= GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE) return null;
+            for (PullRequest pr : listed) {
+                if (!pr.hasReadableState()) return null;
+                if (pr.isOpen()) open.add(pr);
+            }
+        }
+        return open;
     }
 
     /**
@@ -197,16 +249,23 @@ final class RepositoryBinding implements ConsoleFeatures {
      * revision count as {@link CiTrigger.Outcome#ALREADY_STARTED}. Only a
      * successful listing with no open pull request leaves a dependent out.</p>
      *
-     * @param github     the GitHub operations, holding the per-organisation tokens
-     * @param githubOrg  the primary repository's organisation whose token to
-     *                   use; {@code null} to derive it from the repository URL
-     * @param baseBranch the workstream's base branch; {@code null} for {@code master}
-     * @param branch     the branch whose review loop settled
+     * <p>When {@code expectedHead} is given, the primary repository's run starts
+     * only while its head is still that commit; when a newer commit replaced it,
+     * nothing is started in any repository and the outcome is
+     * {@link CiTrigger.Outcome#SUPERSEDED}.</p>
+     *
+     * @param github       the GitHub operations, holding the per-organisation tokens
+     * @param githubOrg    the primary repository's organisation whose token to
+     *                     use; {@code null} to derive it from the repository URL
+     * @param baseBranch   the workstream's base branch; {@code null} for {@code master}
+     * @param branch       the branch whose review loop settled
+     * @param expectedHead the primary head commit the loop settled on, or
+     *                     {@code null} to start CI for whatever the head is
      * @return the primary repository's outcome, or {@code null} when nothing was
      *         attempted for it; dependent-repository outcomes are logged
      */
     CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String githubOrg,
-                                     String baseBranch, String branch) {
+                                     String baseBranch, String branch, String expectedHead) {
         if (settledCiTrigger == null || branch == null || branch.isEmpty()
                 || branch.equals(baseBranch != null ? baseBranch : "master")) {
             return null;
@@ -215,7 +274,7 @@ final class RepositoryBinding implements ConsoleFeatures {
         StringJoiner heads = new StringJoiner(",");
         if (dependentRepos != null) {
             for (String dependent : dependentRepos) {
-                String ownerRepo = GitHubProxyHandler.extractOwnerRepo(dependent);
+                String ownerRepo = new RepositoryUrl(dependent).getGitHubSlug();
                 if (ownerRepo == null) {
                     warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
                             + " not started: the dependent repository " + dependent
@@ -241,9 +300,10 @@ final class RepositoryBinding implements ConsoleFeatures {
             }
         }
         CiTrigger.Outcome primary = startSettledCiForRepo(github, repoUrl, githubOrg, branch,
-                heads.length() == 0 ? null : heads.toString());
+                heads.length() == 0 ? null : heads.toString(), expectedHead);
+        if (primary == CiTrigger.Outcome.SUPERSEDED) return primary;
         for (String dependent : companions) {
-            startSettledCiForRepo(github, dependent, null, branch, null);
+            startSettledCiForRepo(github, dependent, null, branch, null, null);
         }
         return primary;
     }
@@ -260,12 +320,15 @@ final class RepositoryBinding implements ConsoleFeatures {
      * @param companions the companion heads the run is tested against, as
      *                   {@link CiTrigger#start(GitHubProxyHandler, String, String, String, String)}
      *                   takes them; {@code null} when tested alone
+     * @param expectedHead the head commit the run is for, or {@code null} for
+     *                   whatever the head is
      * @return the outcome, or {@code null} when the repository is not on GitHub
      *         or no token is configured for its organisation
      */
     private CiTrigger.Outcome startSettledCiForRepo(GitHubProxyHandler github, String repoUrl,
-                                                    String githubOrg, String branch, String companions) {
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+                                                    String githubOrg, String branch, String companions,
+                                                    String expectedHead) {
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null) {
             return null;
         }
@@ -277,6 +340,6 @@ final class RepositoryBinding implements ConsoleFeatures {
                     + " not started: no GitHub token is configured for " + org);
             return null;
         }
-        return settledCiTrigger.start(github, ownerRepo, branch, companions, token);
+        return settledCiTrigger.start(github, ownerRepo, branch, companions, expectedHead, token);
     }
 }

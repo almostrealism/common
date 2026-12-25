@@ -16,7 +16,7 @@
 
 package org.almostrealism.collect.computations;
 
-import io.almostrealism.code.Computation;
+import io.almostrealism.code.ComputationBase;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
@@ -26,12 +26,13 @@ import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Computable;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 
 import java.util.ArrayList;
@@ -85,7 +86,7 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 
 	/**
 	 * Whether this concatenation is one group of the inputs of a larger concatenation that a
-	 * single kernel could not read (see {@link #create}). A group is computed by a kernel of its
+	 * single kernel could not read (see {@link #grouped(ProcessContext, int)}). A group is computed by a kernel of its
 	 * own, so that the larger concatenation reads it as one argument.
 	 */
 	private final boolean group;
@@ -176,42 +177,37 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 	}
 
 	/**
-	 * Creates the concatenation of the given inputs along the given axis, which exactly cover
-	 * the output along that axis.
+	 * Optimizes this concatenation for the context it compiles for. A single kernel computing
+	 * the concatenation takes every input as an argument, apart from the small inputs that are
+	 * folded into one aggregate argument (see {@link MemoryDataArgumentMap#isAggregationTarget(Supplier)}).
+	 * A concatenation of more large inputs than the
+	 * {@link ProcessContext#getArgumentLimit(Process) argument limit} of that context allows,
+	 * such as the experts of a mixture joined along a new leading axis, cannot be compiled as one
+	 * kernel, so it is replaced by its {@link #grouped(ProcessContext, int) grouped} form, which
+	 * is optimized in its place. The limit is known only here, once the graph is optimized for a
+	 * context, which is why the grouping is not decided when the concatenation is built.
 	 *
-	 * <p>A single kernel computing the concatenation takes every input as an argument, apart
-	 * from the small inputs that are folded into one aggregate argument (see
-	 * {@link MemoryDataArgumentMap#isAggregationTarget(Supplier)}). A concatenation of more large
-	 * inputs than the {@link io.almostrealism.code.ComputeContext#getArgumentLimit() argument limit}
-	 * of the context it compiles for allows, such as the experts of a mixture joined along a new
-	 * leading axis, cannot be compiled as one kernel. Its inputs are then divided, in order, into
-	 * consecutive {@link #isGroup() groups} that one kernel can read each; every group is a
-	 * concatenation computed by a kernel of its own, and the result is the concatenation of the
-	 * groups, which reads each of them as one argument. When there are still too many groups for
-	 * one kernel, the groups are grouped in the same way (see
-	 * {@link #create(TraversalPolicy, int, int, Producer[])}).</p>
-	 *
-	 * @param shape  the output shape
-	 * @param axis   the axis along which to concatenate
-	 * @param inputs the inputs, in order
-	 * @return the concatenation
+	 * @param ctx the context of the optimization
+	 * @return the optimized concatenation, grouped if one kernel cannot read every input
 	 */
-	@SafeVarargs
-	public static CollectionProducer create(TraversalPolicy shape, int axis, Producer<PackedCollection>... inputs) {
-		CollectionConcatenateComputation concat = new CollectionConcatenateComputation(shape, axis, inputs);
-		OptionalInt argumentLimit = Hardware.getLocalHardware().getComputer().getContext(concat).getArgumentLimit();
-		if (argumentLimit.isEmpty()) return concat;
+	@Override
+	public ComputationBase<PackedCollection, PackedCollection, Evaluable<? extends PackedCollection>> optimize(ProcessContext ctx) {
+		OptionalInt limit = ctx.getArgumentLimit(this);
+		if (limit.isPresent()) {
+			CollectionConcatenateComputation grouped = grouped(ctx, limit.getAsInt());
+			if (grouped != this) {
+				grouped.setComputeRequirements(getComputeRequirements());
+				return grouped.optimize(ctx);
+			}
+		}
 
-		return create(shape, axis, argumentLimit.getAsInt(), inputs);
+		return super.optimize(ctx);
 	}
 
 	/**
 	 * Creates the concatenation of the given inputs along the given axis, which exactly cover
-	 * the output along that axis, for a context whose kernels declare at most {@code limit}
-	 * arguments. Inputs that one kernel could not read together are divided, in order, into
-	 * consecutive {@link #isGroup() groups}, each computed by a kernel of its own, and groups
-	 * that are still too many are grouped again in the same way. An input whose own arguments
-	 * exceed the limit is left as it is, since no grouping makes it readable by one kernel.
+	 * the output along that axis, {@link #grouped(ProcessContext, int) grouped} for a context
+	 * whose kernels declare at most {@code limit} arguments.
 	 *
 	 * @param shape  the output shape
 	 * @param axis   the axis along which to concatenate
@@ -221,28 +217,43 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 	 * @return the concatenation
 	 */
 	@SafeVarargs
-	public static CollectionProducer create(TraversalPolicy shape, int axis, int limit,
-											Producer<PackedCollection>... inputs) {
+	public static CollectionConcatenateComputation create(TraversalPolicy shape, int axis, int limit,
+														  Producer<PackedCollection>... inputs) {
 		CollectionConcatenateComputation concat = new CollectionConcatenateComputation(shape, axis, inputs);
-		List<Integer> arguments = new ArrayList<>();
-		for (Producer<PackedCollection> input : inputs) {
-			arguments.add(MemoryDataArgumentMap.isAggregationTarget(input) ? 0 : Computation.getArgumentBound(input, limit));
-		}
+		return concat.grouped(ProcessContext.base(concat), limit);
+	}
 
-		while (!fitsArgumentLimit(arguments, limit)) {
+	/**
+	 * Returns this concatenation in a form that a context whose kernels declare at most
+	 * {@code limit} arguments can compile: this concatenation itself when one kernel can read
+	 * every input, and otherwise the concatenation of consecutive {@link #isGroup() groups} of the
+	 * inputs, each computed by a kernel of its own, with groups that are still too many grouped
+	 * again in the same way. The arguments each input takes are counted by
+	 * {@link MemoryDataArgumentMap#getArgumentCount(ProcessContext, Supplier, int)}. An input
+	 * whose own arguments exceed the limit is left as it is, since no grouping makes it readable
+	 * by one kernel.
+	 *
+	 * @param ctx   the context of the optimization deciding the kernel boundaries
+	 * @param limit the most arguments a kernel may declare
+	 * @return this concatenation, or its grouped form
+	 */
+	public CollectionConcatenateComputation grouped(ProcessContext ctx, int limit) {
+		CollectionConcatenateComputation concat = this;
+		List<Integer> arguments = concat.getArgumentCounts(ctx, limit);
+
+		while (!MemoryDataArgumentMap.fitsArgumentLimit(arguments, limit)) {
+			List<int[]> ranges = groupRanges(arguments, limit);
+			if (ranges.size() == arguments.size()) break;
+
 			List<Producer<PackedCollection>> groups = new ArrayList<>();
 			List<Integer> groupArguments = new ArrayList<>();
-			int start = 0;
-			for (int i = 1; i <= arguments.size(); i++) {
-				if (i < arguments.size() && fitsArgumentLimit(arguments.subList(start, i + 1), limit)) continue;
-
-				groups.add(concat.group(start, i));
-				groupArguments.add(i - start == 1 ? arguments.get(start) : 1);
-				start = i;
+			for (int[] range : ranges) {
+				groups.add(concat.group(range[0], range[1], true));
+				groupArguments.add(range[1] - range[0] == 1 ? arguments.get(range[0]) : 1);
 			}
 
-			if (groups.size() == arguments.size()) break;
-			concat = new CollectionConcatenateComputation(shape, axis, groups.toArray(new Producer[0]));
+			concat = copyConfigurationTo(new CollectionConcatenateComputation(getShape(), axis,
+					groups.toArray(new Producer[0])));
 			arguments = groupArguments;
 		}
 
@@ -250,15 +261,71 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 	}
 
 	/**
-	 * Returns consecutive inputs of this concatenation as one {@link #isGroup() group} of it: the
-	 * input itself when there is only one, otherwise their concatenation along the same axis,
-	 * computed by a kernel of its own.
+	 * Returns the inputs of this concatenation divided, in order, into consecutive groups that a
+	 * kernel declaring at most {@code limit} arguments reads each, as concatenations along the
+	 * same axis that are not computed by kernels of their own (a lone input is returned as it
+	 * is). Unlike {@link #grouped(ProcessContext, int)}, the groups are divided only once, so
+	 * that a consumer that reads a small part of each group, such as a row gather, can embed
+	 * each group in a kernel of its own reading only that part.
 	 *
-	 * @param start the position of the first input of the group
-	 * @param end   the position after the last input of the group
+	 * @param ctx   the context of the optimization deciding the kernel boundaries
+	 * @param limit the most arguments a kernel reading one group may declare
+	 * @return the groups, in order, which together cover the output along the axis
+	 */
+	public List<Producer<PackedCollection>> groups(ProcessContext ctx, int limit) {
+		List<Producer<PackedCollection>> groups = new ArrayList<>();
+		for (int[] range : groupRanges(getArgumentCounts(ctx, limit), limit)) {
+			groups.add(group(range[0], range[1], false));
+		}
+		return groups;
+	}
+
+	/**
+	 * Returns the standalone arguments a kernel reading each input of this concatenation
+	 * declares for it (see {@link MemoryDataArgumentMap#getArgumentCount(ProcessContext, Supplier, int)}).
+	 *
+	 * @param ctx   the context of the optimization deciding the kernel boundaries
+	 * @param limit the count past which the exact number does not matter
+	 * @return the arguments of each input, in order
+	 */
+	public List<Integer> getArgumentCounts(ProcessContext ctx, int limit) {
+		List<Integer> arguments = new ArrayList<>();
+		for (int i = 0; i < inputShapes.length; i++) {
+			arguments.add(MemoryDataArgumentMap.getArgumentCount(ctx, getInputs().get(i + 1), limit));
+		}
+		return arguments;
+	}
+
+	/**
+	 * Divides inputs taking the given numbers of arguments, in order, into the longest
+	 * consecutive runs that one kernel declaring at most {@code limit} arguments reads.
+	 *
+	 * @param arguments the arguments each input takes
+	 * @param limit     the most arguments a kernel may declare
+	 * @return the start and end (exclusive) position of each run
+	 */
+	private static List<int[]> groupRanges(List<Integer> arguments, int limit) {
+		List<int[]> ranges = new ArrayList<>();
+		int start = 0;
+		for (int i = 1; i <= arguments.size(); i++) {
+			if (i < arguments.size() && MemoryDataArgumentMap.fitsArgumentLimit(arguments.subList(start, i + 1), limit)) continue;
+
+			ranges.add(new int[] { start, i });
+			start = i;
+		}
+		return ranges;
+	}
+
+	/**
+	 * Returns consecutive inputs of this concatenation as one group of it: the input itself when
+	 * there is only one, otherwise their concatenation along the same axis.
+	 *
+	 * @param start    the position of the first input of the group
+	 * @param end      the position after the last input of the group
+	 * @param isolated whether the group is a {@link #isGroup() group} computed by a kernel of its own
 	 * @return the group
 	 */
-	private Producer<PackedCollection> group(int start, int end) {
+	private Producer<PackedCollection> group(int start, int end, boolean isolated) {
 		Producer<PackedCollection> first = (Producer<PackedCollection>) getInputs().get(start + 1);
 		if (end - start == 1) return first;
 
@@ -270,26 +337,7 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 		}
 
 		Producer<PackedCollection>[] members = getInputs().subList(start + 1, end + 1).toArray(new Producer[0]);
-		return new CollectionConcatenateComputation(new TraversalPolicy(dims), axis, true, members);
-	}
-
-	/**
-	 * Returns whether one kernel reading inputs that take the given numbers of arguments declares
-	 * no more arguments than the given limit: one for its output, one for the aggregate argument
-	 * that the inputs taking none are folded into, if there are any, and those of every input.
-	 *
-	 * @param arguments the arguments each input takes, zero for an input folded into the aggregate
-	 * @param limit     the most arguments a kernel may declare
-	 * @return {@code true} if a kernel reading the inputs fits the limit
-	 */
-	private static boolean fitsArgumentLimit(List<Integer> arguments, int limit) {
-		long total = 1 + (arguments.contains(0) ? 1 : 0);
-		for (int count : arguments) {
-			total += count;
-			if (total > limit) return false;
-		}
-
-		return true;
+		return new CollectionConcatenateComputation(new TraversalPolicy(dims), axis, isolated, members);
 	}
 
 	/**
@@ -420,6 +468,43 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 		}
 
 		return concat(axis, inputDeltas).reshape(fullShape);
+	}
+
+	/**
+	 * Returns the {@link ReduceAxis#OUT output-reduced} delta of this concatenation: each input
+	 * receives the part of the weight that lies over it along the concatenation axis, and the
+	 * inputs' own output-reduced deltas carry those parts to the target, where they are summed.
+	 * No term is larger than the weight, so the Jacobian is never formed. Every other case,
+	 * including a concatenation whose count is not fixed, is left to the supertype.
+	 *
+	 * @param target the producer with respect to which to differentiate
+	 * @param axis   the axis the delta is reduced along
+	 * @param weight the weight of each output, or null for ones
+	 * @return the reduced delta
+	 */
+	@Override
+	protected CollectionProducer deltaDependent(Producer<?> target, ReduceAxis axis,
+												Producer<PackedCollection> weight) {
+		if (axis != ReduceAxis.OUT || !isFixedCount()) {
+			return super.deltaDependent(target, axis, weight);
+		}
+
+		CollectionProducer outputWeight = weight == null
+				? constant(getShape(), 1.0) : c(weight).reshape(getShape());
+		CollectionProducer total = null;
+
+		for (int i = 0; i < inputShapes.length; i++) {
+			Producer<PackedCollection> input = (Producer<PackedCollection>) getInputs().get(i + 1);
+			if (input.cannotMatch(target)) continue;
+
+			int[] position = new int[inputShapes[i].getDimensions()];
+			position[this.axis] = offsets[i];
+			CollectionProducer part = c(input).delta(target, ReduceAxis.OUT,
+					subset(inputShapes[i].traverseEach(), outputWeight, position));
+			total = total == null ? part : total.add(part);
+		}
+
+		return total == null ? super.deltaDependent(target, axis, weight) : total;
 	}
 
 	/**

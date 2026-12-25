@@ -25,6 +25,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
@@ -69,6 +75,15 @@ import io.flowtree.workstream.Workstream;
  * own, so the check does not depend on this process's clock. A branch the
  * budget did not reach is reported as unknown ({@code null}), never with a
  * partial history, and is looked up by a later listing.</p>
+ *
+ * <p>The lookups are bounded by time as well as by count. A listing calls
+ * {@link #warmWithin}, which runs {@link #warm} on a background thread and
+ * waits for it only until the listing's deadline. A listing that reaches its
+ * deadline is answered from what the cache holds at that moment, so the
+ * branches not yet looked up are reported as unknown, while the warm goes on
+ * filling the cache for the listing that follows. At most one warm runs at a
+ * time, so repeated listings during a slow warm do not multiply the GitHub
+ * requests.</p>
  *
  * <p>Every {@link #warm} call first discards the entries that have outlived
  * their lifetime, so the cache holds only what recent listings asked about
@@ -281,6 +296,15 @@ final class PullRequestStateCache {
     /** The source of the current time, in epoch milliseconds. */
     private final LongSupplier clock;
 
+    /**
+     * Runs the warms {@link #warmWithin} starts, one at a time, on a daemon
+     * thread that exits when idle.
+     */
+    private final ThreadPoolExecutor warmer;
+
+    /** The warm {@link #warmWithin} started last; guarded by {@code this}. */
+    private Future<?> inFlight;
+
     /** Creates a cache that reads the system clock. */
     PullRequestStateCache() {
         this(System::currentTimeMillis);
@@ -293,6 +317,60 @@ final class PullRequestStateCache {
      */
     PullRequestStateCache(LongSupplier clock) {
         this.clock = clock;
+        this.warmer = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), runnable -> {
+                    Thread thread = new Thread(runnable, "pull-request-state-warm");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        this.warmer.allowCoreThreadTimeOut(true);
+    }
+
+    /**
+     * Warms the cache for {@code workstreams}, as {@link #warm} does, but
+     * waits no longer than {@code deadlineMs} for it. The warm runs on a
+     * background thread and is not cancelled at the deadline: it goes on
+     * filling the cache, so a later listing finds the branches this one could
+     * not wait for.
+     *
+     * <p>When a warm started by another listing is still running, this one
+     * waits for it first, within the same deadline, and then starts its own,
+     * which asks GitHub only about what the first did not answer.</p>
+     *
+     * <p>A warm that ends with an exception counts as finished; the branches
+     * it did not answer are reported as unknown, like those of a failed
+     * lookup. An interrupted wait returns {@code false} at once.</p>
+     *
+     * @param handler     the GitHub client to query
+     * @param workstreams the workstreams about to be reported
+     * @param deadlineMs  the longest to wait, in milliseconds
+     * @return {@code true} when the warm for {@code workstreams} finished
+     *         within the deadline, {@code false} when the listing must be
+     *         answered from a cache the warm is still filling
+     */
+    boolean warmWithin(GitHubProxyHandler handler, List<Workstream> workstreams, long deadlineMs) {
+        long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, deadlineMs));
+        List<Workstream> listed = List.copyOf(workstreams);
+        while (true) {
+            Future<?> running;
+            boolean started;
+            synchronized (this) {
+                started = inFlight == null || inFlight.isDone();
+                if (started) inFlight = warmer.submit(() -> warm(handler, listed));
+                running = inFlight;
+            }
+            try {
+                running.get(Math.max(0L, until - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (ExecutionException e) {
+                // The warm failed part way; what it answered is in the cache.
+            } catch (TimeoutException e) {
+                return false;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            if (started) return true;
+        }
     }
 
     /**
@@ -327,7 +405,7 @@ final class PullRequestStateCache {
         evictStale();
         Set<String> repositoryNames = new LinkedHashSet<>();
         for (Workstream ws : workstreams) {
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+            String ownerRepo = ws.getGitHubSlug();
             if (ownerRepo != null) repositoryNames.add(ownerRepo);
         }
         refreshPages(handler, repositoryNames);
@@ -397,7 +475,7 @@ final class PullRequestStateCache {
         Set<String> unreachable = new HashSet<>();
         for (Workstream ws : workstreams) {
             if (budget <= 0) break;
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+            String ownerRepo = ws.getGitHubSlug();
             String branch = ws.getDefaultBranch();
             if (ownerRepo == null || unreachable.contains(ownerRepo)) continue;
             RepositoryPage current = repositories.get(ownerRepo);

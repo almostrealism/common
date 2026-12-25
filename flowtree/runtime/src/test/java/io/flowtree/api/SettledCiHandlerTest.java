@@ -371,8 +371,16 @@ public class SettledCiHandlerTest extends TestSuiteBase {
                 + repoUrl + "\"" + fields + "}";
     }
 
-    /** A remediation pass whose validate run's gates passed. */
-    private static final String SETTLES = ",\"remediationPass\":true,\"settleWithoutReview\":true";
+    /** The head {@link RecordingGitHub} reports for {@link #BRANCH}. */
+    private static final String HEAD = "sha-" + BRANCH;
+
+    /** A remediation pass for the head commit whose validate run's gates passed. */
+    private static final String SETTLES = ",\"remediationPass\":true,\"settleWithoutReview\":true,"
+            + "\"triggerCommit\":\"" + HEAD + "\"";
+
+    /** The same pass for a commit that is no longer the head of {@link #BRANCH}. */
+    private static final String SETTLES_OLDER = ",\"remediationPass\":true,\"settleWithoutReview\":true,"
+            + "\"triggerCommit\":\"older0\"";
 
     /** A registration handler over the workstreams of {@code notifier}, with open companion PRs. */
     private static WorkstreamRegistrationHandler registrations(SlackNotifier notifier) {
@@ -380,7 +388,7 @@ public class SettledCiHandlerTest extends TestSuiteBase {
                 Collections.emptyMap(), null, session -> "",
                 msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{}"),
-                msg -> { }, (ownerRepo, branch) -> List.of(
+                (ownerRepo, branch) -> List.of(
                         new PullRequest(new ObjectMapper().createObjectNode().put("state", "open"))));
     }
 
@@ -486,6 +494,55 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         assertEquals(",\"settledCi\":\"STARTED\"", field);
         assertEquals(List.of("almostrealism/downstream@" + BRANCH, "almostrealism/common@" + BRANCH),
                 github.deployed);
+    }
+
+    /**
+     * A delayed submission for an older commit arrives after a newer one was
+     * pushed. Its review settled, but the newer head's gates and review have not
+     * run, so no repository's test run is started and the outcome says the
+     * commit was superseded.
+     */
+    @Test(timeout = 10000)
+    public void aWithheldReviewOfASupersededCommitStartsNothing() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPullRequests.add("almostrealism/common");
+
+        String field = handler(null, github, null).onReviewWithheld(
+                submission(DOWNSTREAM_REPO, SETTLES_OLDER), downstreamWorkstream(),
+                new RemediationBudgetGuard.Skip("already ran on commit older0", true));
+
+        assertEquals(",\"settledCi\":\"SUPERSEDED\"", field);
+        assertTrue(github.deployed.isEmpty());
+    }
+
+    /** The same holds when automated jobs are off: a superseded commit's refusal starts nothing. */
+    @Test(timeout = 10000)
+    public void anOffSwitchRefusalOfASupersededCommitStartsNothing() {
+        RecordingGitHub github = new RecordingGitHub();
+        SlackNotifier notifier = new SlackNotifier(null);
+        notifier.registerWorkstream(workstream("deployment:test"));
+
+        JsonNode body = json(handler(null, github, null).automatedRejection(
+                submission(COMMON_REPO, SETTLES_OLDER), null, registrations(notifier)));
+
+        assertEquals("SUPERSEDED", body.get("settledCi").asText());
+        assertTrue(github.deployed.isEmpty());
+    }
+
+    /**
+     * A settling submission that names no trigger commit cannot be matched to
+     * the head, so no test run is attempted on its behalf.
+     */
+    @Test(timeout = 10000)
+    public void aWithheldReviewWithoutATriggerCommitStartsNothing() {
+        RecordingGitHub github = new RecordingGitHub();
+
+        String field = handler(null, github, null).onReviewWithheld(
+                submission(COMMON_REPO, ",\"remediationPass\":true,\"settleWithoutReview\":true"),
+                workstream("deployment:test"), new RemediationBudgetGuard.Skip("already ran", true));
+
+        assertEquals(",\"settledCi\":\"" + SettledCiHandler.NOT_ATTEMPTED + "\"", field);
+        assertTrue(github.deployed.isEmpty());
     }
 
     /**

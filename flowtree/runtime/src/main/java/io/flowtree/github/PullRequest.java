@@ -18,7 +18,7 @@ package io.flowtree.github;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.slack.SlackNotifier;
+import io.flowtree.slack.SlackText;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -84,6 +84,23 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Reports whether {@code other} is this same pull request: the same number
+     * in the same repository, as read from each one's {@link #htmlUrl()}. A
+     * branch's listing and a webhook payload describe one pull request by
+     * different JSON, so identity is decided by these two values alone.
+     *
+     * @param other the pull request to compare with, or {@code null}
+     * @return {@code true} when both name a repository and a number and they
+     *         agree, ignoring the case of the repository
+     */
+    public boolean isSamePullRequest(PullRequest other) {
+        if (other == null) return false;
+        String repository = ownerRepoFromUrl(htmlUrl());
+        return repository != null && number() == other.number()
+                && repository.equalsIgnoreCase(ownerRepoFromUrl(other.htmlUrl()));
+    }
+
+    /**
      * Reports whether the pull request was merged.
      *
      * @return {@code true} when the pull request has a merge time
@@ -91,6 +108,16 @@ public record PullRequest(JsonNode json) {
     public boolean isMerged() {
         JsonNode mergedAt = json.path("merged_at");
         return !mergedAt.isMissingNode() && !mergedAt.isNull() && !mergedAt.asText().isEmpty();
+    }
+
+    /**
+     * Returns when the pull request was merged.
+     *
+     * @return the {@code merged_at} time, or {@code null} when it is not
+     *         merged or the time is not an ISO-8601 instant
+     */
+    public Instant mergedAt() {
+        return instant("merged_at");
     }
 
     /**
@@ -112,6 +139,18 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Reports whether the listing says what state the pull request is in:
+     * {@code open} or {@code closed}. A pull request whose state is absent or
+     * unrecognised is neither known to be open nor known to be finished.
+     *
+     * @return {@code true} when the state is {@code open} or {@code closed}
+     */
+    public boolean hasReadableState() {
+        String state = json.path("state").asText("");
+        return "open".equals(state) || "closed".equals(state);
+    }
+
+    /**
      * Returns the pull request's number.
      *
      * @return the number, or {@code 0} when the listing omits it
@@ -128,7 +167,19 @@ public record PullRequest(JsonNode json) {
      *         omits it or it is not an ISO-8601 instant
      */
     public Instant updatedAt() {
-        String text = json.path("updated_at").asText("");
+        return instant("updated_at");
+    }
+
+    /**
+     * Reads a time field of the listing.
+     *
+     * @param field the field name, such as {@code updated_at}
+     * @return the time, or {@code null} when the field is absent, null, or
+     *         not an ISO-8601 instant
+     */
+    private Instant instant(String field) {
+        JsonNode node = json.path(field);
+        String text = node.isNull() ? "" : node.asText("");
         if (text.isEmpty()) return null;
         try {
             return Instant.parse(text);
@@ -180,7 +231,7 @@ public record PullRequest(JsonNode json) {
         String label = "PR #" + number();
         String url = htmlUrl();
         String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
-        return title().isEmpty() ? link : link + " (" + SlackNotifier.escapeText(title()) + ")";
+        return title().isEmpty() ? link : link + " (" + new SlackText(title()).escaped() + ")";
     }
 
     /**

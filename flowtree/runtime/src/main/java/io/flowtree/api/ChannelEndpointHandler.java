@@ -23,11 +23,12 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.ChannelName;
 import io.flowtree.channel.ChannelRegistry;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.slack.NotifierRegistry;
+import org.almostrealism.io.JsonString;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.function.Function;
 
 /**
  * Serves the FlowTree memory channel registry for {@link FlowTreeApiEndpoint}.
@@ -73,11 +74,11 @@ final class ChannelEndpointHandler {
     /** Supplies the live workstreams, for subscriber counts. */
     private final NotifierRegistry notifiers;
 
-    /** Reads the POST body from a NanoHTTPD session. */
-    private final Function<IHTTPSession, String> readBody;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
 
-    /** Builds a 400 error response with the given message. */
-    private final Function<String, Response> errorResponse;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /** The channel conversation handler, or {@code null} when none is open. */
     private final ChannelMessageHandler messages;
@@ -92,19 +93,19 @@ final class ChannelEndpointHandler {
      * @param notifiers       the workspace notifier registry, for subscriber counts
      * @param messages        the channel conversation handler, or {@code null}
      * @param archivedChanged run after a request sets a channel's archived flag
-     * @param readBody        body reader supplied by the parent endpoint
-     * @param errorResponse   400-error response factory
+     * @param bodyReader      reads the request body of a session
+     * @param badRequest      builds the 400 response for a rejected request
      */
     ChannelEndpointHandler(ChannelRegistry registry, NotifierRegistry notifiers,
                            ChannelMessageHandler messages, Runnable archivedChanged,
-                           Function<IHTTPSession, String> readBody,
-                           Function<String, Response> errorResponse) {
+                           GitHubProxyHandler.BodyReader bodyReader,
+                           GitHubProxyHandler.ErrorResponder badRequest) {
         this.registry = registry;
         this.messages = messages;
         this.archivedChanged = archivedChanged;
         this.notifiers = notifiers;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -118,11 +119,11 @@ final class ChannelEndpointHandler {
     Response handleIfMatches(String uri, IHTTPSession session) {
         if (uri == null || !(uri.equals(URL_PREFIX) || uri.startsWith(URL_PREFIX + "/"))) return null;
         if (registry == null || !registry.isOpen()) {
-            return errorResponse.apply("The channel registry is not available on this controller");
+            return badRequest.respond("The channel registry is not available on this controller");
         }
         if (uri.equals(URL_PREFIX)) {
             if (!Method.GET.equals(session.getMethod())) {
-                return errorResponse.apply("Use GET " + URL_PREFIX + "?workspaceId=...");
+                return badRequest.respond("Use GET " + URL_PREFIX + "?workspaceId=...");
             }
             return list(RequestParameters.first(session, "workspaceId", null));
         }
@@ -132,22 +133,22 @@ final class ChannelEndpointHandler {
             return conversation(parts[0], parts[1], MESSAGES_ACTION.equals(action), session);
         }
         if (!Method.POST.equals(session.getMethod())) {
-            return errorResponse.apply("Use POST for " + URL_PREFIX + "/{workspaceId}/{name}");
+            return badRequest.respond("Use POST for " + URL_PREFIX + "/{workspaceId}/{name}");
         }
-        String body = readBody.apply(session);
-        if (body == null) return errorResponse.apply("Failed to read request body");
+        String body = bodyReader.read(session);
+        if (body == null) return badRequest.respond("Failed to read request body");
         boolean use = USE_ACTION.equals(action);
         if (!(parts.length == 2 || use) || parts[0].isEmpty() || parts[1].isEmpty()) {
-            return errorResponse.apply("Expected " + URL_PREFIX + "/{workspaceId}/{name}[/" + USE_ACTION + "]");
+            return badRequest.respond("Expected " + URL_PREFIX + "/{workspaceId}/{name}[/" + USE_ACTION + "]");
         }
         try {
             ChannelName name = ChannelName.of(parts[1]);
             return use ? use(parts[0], name, body) : update(parts[0], name, body);
         } catch (IllegalArgumentException | IllegalStateException e) {
-            return errorResponse.apply(e.getMessage());
+            return badRequest.respond(e.getMessage());
         } catch (IOException e) {
             return json(Response.Status.INTERNAL_ERROR,
-                    "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(e.getMessage()) + "}");
+                    "{\"ok\":false,\"error\":" + new JsonString(e.getMessage()) + "}");
         }
     }
 
@@ -164,24 +165,24 @@ final class ChannelEndpointHandler {
         Method expected = send ? Method.POST : Method.GET;
         if (workspaceId.isEmpty() || rawName.isEmpty() || messages == null
                 || !expected.equals(session.getMethod())) {
-            if (Method.POST.equals(session.getMethod()) && readBody.apply(session) == null) {
-                return errorResponse.apply("Failed to read request body");
+            if (Method.POST.equals(session.getMethod()) && bodyReader.read(session) == null) {
+                return badRequest.respond("Failed to read request body");
             }
-            return errorResponse.apply("Expected " + expected + " " + URL_PREFIX
+            return badRequest.respond("Expected " + expected + " " + URL_PREFIX
                     + "/{workspaceId}/{name}/" + (send ? MESSAGES_ACTION : MAILBOX_ACTION));
         }
         if (send) return messages.post(session, workspaceId, rawName);
         try {
             return messages.read(session, workspaceId, ChannelName.of(rawName));
         } catch (IllegalArgumentException e) {
-            return errorResponse.apply(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
     }
 
     /** Lists a workspace's channels. */
     private Response list(String workspaceId) {
         if (workspaceId == null || workspaceId.isEmpty()) {
-            return errorResponse.apply("Missing required parameter: workspaceId");
+            return badRequest.respond("Missing required parameter: workspaceId");
         }
         try {
             List<ChannelRegistry.Channel> channels = registry.list(workspaceId);
@@ -194,7 +195,7 @@ final class ChannelEndpointHandler {
             return json(Response.Status.OK, json.append("]}").toString());
         } catch (IOException e) {
             return json(Response.Status.INTERNAL_ERROR,
-                    "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(e.getMessage()) + "}");
+                    "{\"ok\":false,\"error\":" + new JsonString(e.getMessage()) + "}");
         }
     }
 
@@ -226,7 +227,7 @@ final class ChannelEndpointHandler {
         ChannelRegistry.Channel channel = registry.update(workspaceId, name, description, archived);
         if (channel == null) {
             return json(Response.Status.NOT_FOUND, "{\"ok\":false,\"error\":"
-                    + FlowTreeApiEndpoint.escapeJsonValue("Unknown channel '" + name + "' in workspace '"
+                    + new JsonString("Unknown channel '" + name + "' in workspace '"
                     + workspaceId + "'") + "}");
         }
         if (archived != null) archivedChanged.run();

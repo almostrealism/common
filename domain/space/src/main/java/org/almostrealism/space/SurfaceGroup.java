@@ -108,11 +108,14 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 
 	/**
 	 * Returns the {@link ShadableSurface} object stored by this {@link SurfaceGroup} object at
-	 * the specified index.
+	 * the specified index. Index-based access is how {@link SpacePartition} refers to the
+	 * surfaces its tree nodes hold, and subclasses that do not store their surfaces in this
+	 * group's list (such as {@link Mesh}) override it to supply them.
+	 *
+	 * @param index  the index of the surface
+	 * @return  the surface at that index
 	 */
-	@Deprecated
 	public ShadableSurface getSurface(int index) {
-		log("Call to deprecated getSurface method");
 		return this.surfaces.get(index);
 	}
 

@@ -20,6 +20,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -661,5 +662,34 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 		StringBuilder nul = new StringBuilder();
 		JsonFieldExtractor.appendLongMapJson(nul, "busy", null);
 		Assert.assertEquals(",\"busy\":{}", nul.toString());
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#ifBooleanPresent} applies a present field, including an explicit
+	 * {@code false}, and never invokes the action for an absent field.
+	 */
+	@Test(timeout = 10000)
+	public void ifBooleanPresentAppliesOnlyPresentFields() {
+		List<Boolean> applied = new ArrayList<>();
+		String body = "{\"on\":true,\"off\":false}";
+		JsonFieldExtractor.ifBooleanPresent(body, "on", applied::add);
+		JsonFieldExtractor.ifBooleanPresent(body, "off", applied::add);
+		JsonFieldExtractor.ifBooleanPresent(body, "missing", applied::add);
+		Assert.assertEquals(List.of(true, false), applied);
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#ifBooleanPresent} takes the value from the top-level field, so a
+	 * same-named key nested earlier in the body cannot override it, and a nested key alone does
+	 * not count as present. A present non-boolean value is applied as {@code false}.
+	 */
+	@Test(timeout = 10000)
+	public void ifBooleanPresentReadsTopLevelValue() {
+		List<Boolean> applied = new ArrayList<>();
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true},\"x\":false}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":false},\"x\":true}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true}}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"x\":\"true\"}", "x", applied::add);
+		Assert.assertEquals(List.of(false, true, false), applied);
 	}
 }
