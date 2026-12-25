@@ -570,35 +570,18 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	}
   	
 	/**
-	 * Returns an iterable over all {@link Triangle} objects in this mesh.
-	 * If a {@link VertexData} provider is configured, triangles are constructed on demand
-	 * from the provider; otherwise the internal triangle list is used.
+	 * Returns an iterator over the triangles of this mesh, which are its surfaces: the
+	 * same triangles {@link #getSurface(int)} addresses and {@link #getSurfaceCount()}
+	 * counts, so {@link #children()} and {@link #forEach} traverse them too. Triangles
+	 * of an internally stored mesh come from the triangle cache; triangles provided by a
+	 * {@link VertexData} are constructed on demand and not cached.
 	 *
-	 * @return an iterable of triangles
+	 * @return an iterator over the triangles of this mesh
 	 */
-	public Iterable<Triangle> triangles() {
-		return () -> {
-			if (vertexData == null) {
-				return Arrays.asList(getTriangles()).iterator();
-			} else {
-				return new Iterator<Triangle>() {
-					int i = 0;
-					
-					@Override
-					public boolean hasNext() {
-						return i < vertexData.getTriangleCount();
-					}
-					
-					@Override
-					public Triangle next() {
-						int[] t = vertexData.getTriangle(i);
-						i++;
-						return new Triangle(t[0], t[1], t[2],
-								Mesh.white.clone(), vertexData);
-					}
-				};
-			}
-		};
+	@Override
+	public Iterator<Triangle> iterator() {
+		boolean cache = vertexData == null;
+		return IntStream.range(0, getSurfaceCount()).mapToObj(i -> getTriangle(i, cache)).iterator();
 	}
 	
 	/**
@@ -840,7 +823,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public BoundingSolid calculateBoundingSolid() {
 		BoundingSolid bounds = null;
 
-		for (Triangle t : triangles()) {
+		for (Triangle t : this) {
 			BoundingSolid b = t.calculateBoundingSolid();
 			bounds = bounds == null ? b : bounds.combine(b);
 		}

@@ -35,8 +35,8 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.function.Consumer;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * A {@link SurfaceGroup} object allows {@link ShadableSurface} objects to be grouped together.
@@ -130,14 +130,22 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 		return this.surfaces.size();
 	}
 
+	/**
+	 * Streams the surfaces of this group in the order of {@link #iterator()}, so a subclass
+	 * that supplies its surfaces from elsewhere (such as {@link Mesh}) overrides only
+	 * {@link #iterator()} and every form of traversal agrees with {@link #getSurfaceCount()}.
+	 *
+	 * @return  the surfaces of this group
+	 */
 	@Override
-	public void forEach(Consumer<? super T> consumer) {
-		surfaces.forEach(consumer);
-	}
+	public Stream<T> children() { return StreamSupport.stream(spliterator(), false); }
 
-	@Override
-	public Stream<T> children() { return surfaces.stream(); }
-
+	/**
+	 * Returns an iterator over the surfaces of this group, the same surfaces
+	 * {@link #getSurface(int)} addresses and {@link #getSurfaceCount()} counts.
+	 *
+	 * @return  an iterator over the surfaces of this group
+	 */
 	@Override
 	public Iterator<T> iterator() { return surfaces.iterator(); }
 	

@@ -251,11 +251,38 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertSame(data, m.getVertexData());
 
 		int count = 0;
-		for (Triangle t : m.triangles()) {
+		for (Triangle t : m) {
 			Assert.assertNotNull(t);
 			count++;
 		}
 		Assert.assertEquals(1, count);
+	}
+
+	/**
+	 * Every form of traversal of a mesh covers the triangles that
+	 * {@link Mesh#getSurfaceCount()} counts, whether the triangles are stored internally
+	 * or provided by a {@link DefaultVertexData}.
+	 */
+	@Test(timeout = 30000)
+	public void traversalMatchesSurfaceCount() {
+		DefaultVertexData data = new DefaultVertexData(4, 2);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(1.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 1.0, 0.0));
+		data.getVertices().set(3, new Vector(1.0, 1.0, 0.0));
+		data.setTriangle(0, 0, 1, 2);
+		data.setTriangle(1, 1, 3, 2);
+
+		for (Mesh m : new Mesh[] { singleTriangle(), new Mesh(data) }) {
+			int[] viaForEach = new int[1];
+			m.forEach(t -> viaForEach[0]++);
+
+			Assert.assertEquals(m.getSurfaceCount(), m.children().count());
+			Assert.assertEquals(m.getSurfaceCount(), viaForEach[0]);
+			Assert.assertTrue(m.children().allMatch(t -> t != null));
+		}
+
+		Assert.assertEquals(2L, new Mesh(data).children().count());
 	}
 
 	/** loadTree builds the BSP acceleration structure and marks the mesh tree-loaded. */
