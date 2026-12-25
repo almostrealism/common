@@ -21,7 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.Tokenizer;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
 import org.almostrealism.ml.audio.AutoEncoder;
-import org.almostrealism.ml.audio.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionModel;
 
 import java.util.function.UnaryOperator;
 

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;

@@ -1,0 +1,243 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.ml.diffusion;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.Random;
+
+/**
+ * Tests that {@link DiffusionNoiseScheduler}'s device-computed cosine schedule matches
+ * a host-computed reference for every timestep.
+ */
+public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
+
+	/**
+	 * Tests the schedule against the reference cosine-schedule formulas: alphas_cumprod
+	 * from the clipped squared cosine, the per-step alphas ratios (alpha at step zero
+	 * equal to the first cumulative alpha), and the two square-root schedules observed
+	 * through {@code addNoise} with unit and zero inputs.
+	 */
+	@Test(timeout = 120000)
+	public void cosineScheduleReference() {
+		int steps = 32;
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(steps, new Random(1));
+
+		double s = 0.008;
+		double[] expected = new double[steps];
+
+		for (int t = 0; t < steps; t++) {
+			double progress = (t + 1.0) / steps;
+			double f = Math.cos((progress + s) / (1 + s) * Math.PI / 2);
+			expected[t] = Math.max(0.0001, Math.min(0.9999, f * f));
+		}
+
+		PackedCollection one = new PackedCollection(shape(1)).fill(1.0);
+		PackedCollection zero = new PackedCollection(shape(1));
+
+		for (int t = 0; t < steps; t++) {
+			assertEquals(expected[t], scheduler.getAlphaCumprod(t));
+
+			double expectedAlpha = t == 0 ? expected[0] : expected[t] / expected[t - 1];
+			assertEquals(expectedAlpha, scheduler.getAlpha(t));
+
+			assertEquals(Math.sqrt(expected[t]),
+					scheduler.addNoise(one, zero, t).get().evaluate().toDouble(0));
+			assertEquals(Math.sqrt(1.0 - expected[t]),
+					scheduler.addNoise(zero, one, t).get().evaluate().toDouble(0));
+		}
+	}
+
+	/**
+	 * Tests the DDIM timestep subsequence: evenly spaced from the last (highest-noise)
+	 * training timestep down to zero. A single inference step samples at the
+	 * highest-noise timestep, and a step count below one is rejected.
+	 */
+	@Test(timeout = 120000)
+	public void ddimTimesteps() {
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000, new Random(1));
+
+		Assert.assertArrayEquals(new int[] { 999 }, scheduler.getDDIMTimesteps(1));
+		Assert.assertArrayEquals(new int[] { 999, 0 }, scheduler.getDDIMTimesteps(2));
+		Assert.assertArrayEquals(new int[] { 999, 749, 500, 250, 0 }, scheduler.getDDIMTimesteps(5));
+
+		for (int invalid : new int[] { 0, -3 }) {
+			try {
+				scheduler.getDDIMTimesteps(invalid);
+				Assert.fail("getDDIMTimesteps(" + invalid + ") must be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertNotNull(expected.getMessage());
+			}
+		}
+	}
+
+	/**
+	 * The betas of a linear or scaled-linear schedule, from the published formulas:
+	 * {@code linspace(betaStart, betaEnd, N)} or {@code linspace(sqrt(betaStart), sqrt(betaEnd), N)^2}.
+	 */
+	private static double[] referenceBetas(BetaSchedule schedule, int steps, double betaStart, double betaEnd) {
+		double[] betas = new double[steps];
+		for (int t = 0; t < steps; t++) {
+			double fraction = (double) t / (steps - 1);
+			if (schedule == BetaSchedule.SCALED_LINEAR) {
+				double root = Math.sqrt(betaStart) + fraction * (Math.sqrt(betaEnd) - Math.sqrt(betaStart));
+				betas[t] = root * root;
+			} else {
+				betas[t] = betaStart + fraction * (betaEnd - betaStart);
+			}
+		}
+		return betas;
+	}
+
+	/** The cumulative product of {@code 1 - beta} up to and including each timestep. */
+	private static double[] referenceAlphaCumprod(double[] betas) {
+		double[] alphaBar = new double[betas.length];
+		double product = 1.0;
+		for (int t = 0; t < betas.length; t++) {
+			product *= 1.0 - betas[t];
+			alphaBar[t] = product;
+		}
+		return alphaBar;
+	}
+
+	/**
+	 * Tests the linear and scaled-linear schedules (with the latent diffusion endpoints 0.00085 and
+	 * 0.012 over 1000 steps) against the per-step alphas {@code 1 - beta} and their cumulative
+	 * product, computed here from the published formulas.
+	 */
+	@Test(timeout = 120000)
+	public void betaScheduleReference() {
+		int steps = 1000;
+		double betaStart = 0.00085;
+		double betaEnd = 0.012;
+
+		for (BetaSchedule schedule : new BetaSchedule[] { BetaSchedule.LINEAR, BetaSchedule.SCALED_LINEAR }) {
+			DiffusionNoiseScheduler scheduler =
+					new DiffusionNoiseScheduler(steps, schedule, betaStart, betaEnd, new Random(1));
+			double[] betas = referenceBetas(schedule, steps, betaStart, betaEnd);
+			double[] alphaBar = referenceAlphaCumprod(betas);
+
+			double maxError = 0.0;
+			for (int t = 0; t < steps; t++) {
+				assertEquals(1.0 - betas[t], scheduler.getAlpha(t));
+				maxError = Math.max(maxError, Math.abs(alphaBar[t] - scheduler.getAlphaCumprod(t)));
+			}
+
+			log(schedule + " alphaBar[0]=" + scheduler.getAlphaCumprod(0) + " alphaBar[N-1]="
+					+ scheduler.getAlphaCumprod(steps - 1) + " maxError=" + maxError);
+			Assert.assertTrue(schedule + " cumulative alphas differ by " + maxError, maxError < 1e-5);
+		}
+
+		double[] scaled = referenceAlphaCumprod(referenceBetas(BetaSchedule.SCALED_LINEAR, steps, betaStart, betaEnd));
+		double[] linear = referenceAlphaCumprod(referenceBetas(BetaSchedule.LINEAR, steps, betaStart, betaEnd));
+		Assert.assertTrue("the two schedules must differ", Math.abs(scaled[499] - linear[499]) > 0.01);
+	}
+
+	/**
+	 * Tests the leading and trailing DDIM spacings and the steps offset, and that an offset which
+	 * would move a timestep past the last training timestep is rejected.
+	 */
+	@Test(timeout = 120000)
+	public void ddimSpacingAndOffset() {
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000, new Random(1));
+
+		Assert.assertArrayEquals(new int[] { 901, 801, 701, 601, 501, 401, 301, 201, 101, 1 },
+				scheduler.getDDIMTimesteps(10, TimestepSpacing.LEADING, 1));
+		Assert.assertArrayEquals(new int[] { 999, 899, 799, 699, 599, 499, 399, 299, 199, 99 },
+				scheduler.getDDIMTimesteps(10, TimestepSpacing.TRAILING, 0));
+		Assert.assertArrayEquals(scheduler.getDDIMTimesteps(5),
+				scheduler.getDDIMTimesteps(5, TimestepSpacing.LINSPACE, 0));
+
+		try {
+			scheduler.getDDIMTimesteps(5, TimestepSpacing.LINSPACE, 1);
+			Assert.fail("an offset past the last training timestep must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNotNull(expected.getMessage());
+		}
+
+		DDIMSamplingStrategy strategy = new DDIMSamplingStrategy(scheduler, 0.0,
+				PredictionType.VELOCITY, TimestepSpacing.LEADING, 1);
+		double[] normalized = strategy.getTimesteps(1000, 10);
+		Assert.assertEquals(11, normalized.length);
+		assertEquals(0.901, normalized[0]);
+		assertEquals(0.001, normalized[9]);
+		Assert.assertTrue(normalized[10] < 0);
+	}
+
+	/**
+	 * Tests one deterministic DDIM update for each prediction type against the update computed
+	 * here from the published formulas, with {@code a = sqrt(alphaBar[t])}, {@code b = sqrt(1 - alphaBar[t])}:
+	 * the clean-sample and noise estimates are {@code ((x - b * e) / a, e)} for epsilon,
+	 * {@code (s, (x - a * s) / b)} for sample and {@code (a * x - b * v, a * v + b * x)} for velocity, and
+	 * the update is {@code sqrt(alphaBar[tPrev]) * x0 + sqrt(1 - alphaBar[tPrev]) * eps}. The final step
+	 * ({@code tPrev} negative) uses {@code alphaBar = 1} and so returns the clean-sample estimate.
+	 */
+	@Test(timeout = 120000)
+	public void ddimStepReference() {
+		int steps = 1000;
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(
+				steps, BetaSchedule.SCALED_LINEAR, 0.00085, 0.012, new Random(1));
+		double[] alphaBar = referenceAlphaCumprod(
+				referenceBetas(BetaSchedule.SCALED_LINEAR, steps, 0.00085, 0.012));
+
+		int size = 8;
+		Random random = new Random(7);
+		PackedCollection x = new PackedCollection(shape(size)).randnFill(random);
+		PackedCollection output = new PackedCollection(shape(size)).randnFill(random);
+
+		int[][] transitions = { { 501, 481 }, { 21, 1 }, { 1, -1 } };
+
+		for (PredictionType prediction : PredictionType.values()) {
+			for (int[] transition : transitions) {
+				int t = transition[0];
+				int tPrev = transition[1];
+				double a = Math.sqrt(alphaBar[t]);
+				double b = Math.sqrt(1.0 - alphaBar[t]);
+				double prevBar = tPrev >= 0 ? alphaBar[tPrev] : 1.0;
+
+				PackedCollection result = scheduler.stepDDIM(x, output, t, tPrev, 0.0, null, prediction).evaluate();
+
+				for (int i = 0; i < size; i++) {
+					double xi = x.toDouble(i);
+					double oi = output.toDouble(i);
+					double x0;
+					double eps;
+					if (prediction == PredictionType.EPSILON) {
+						x0 = (xi - b * oi) / a;
+						eps = oi;
+					} else if (prediction == PredictionType.SAMPLE) {
+						x0 = oi;
+						eps = (xi - a * oi) / b;
+					} else {
+						x0 = a * xi - b * oi;
+						eps = a * oi + b * xi;
+					}
+
+					x0 = Math.max(-10.0, Math.min(10.0, x0));
+					double expected = Math.sqrt(prevBar) * x0 + Math.sqrt(1.0 - prevBar) * eps;
+					assertEquals(prediction + " t=" + t + " tPrev=" + tPrev + " i=" + i,
+							expected, result.toDouble(i));
+				}
+
+				result.destroy();
+			}
+		}
+	}
+}

@@ -15,11 +15,11 @@
  */
 
 package org.almostrealism.studio.ml;
-import org.almostrealism.ml.audio.DDIMSamplingStrategy;
-import org.almostrealism.ml.audio.SamplingStrategy;
-import org.almostrealism.ml.audio.DiffusionModel;
-import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
-import org.almostrealism.ml.audio.DiffusionSampler;
+import org.almostrealism.ml.diffusion.DDIMSamplingStrategy;
+import org.almostrealism.ml.diffusion.SamplingStrategy;
+import org.almostrealism.ml.diffusion.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionNoiseScheduler;
+import org.almostrealism.ml.diffusion.DiffusionSampler;
 import org.almostrealism.ml.audio.AutoEncoder;
 
 import io.almostrealism.collect.TraversalPolicy;

@@ -17,8 +17,8 @@
 package org.almostrealism.studio.ml;
 import org.almostrealism.ml.audio.PingPongSamplingStrategy;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
-import org.almostrealism.ml.audio.DiffusionModel;
-import org.almostrealism.ml.audio.DiffusionSampler;
+import org.almostrealism.ml.diffusion.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionSampler;
 import org.almostrealism.ml.audio.AutoEncoder;
 
 import org.almostrealism.audio.data.WaveData;

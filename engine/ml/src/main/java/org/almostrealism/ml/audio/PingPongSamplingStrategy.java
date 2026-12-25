@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.SamplingStrategy;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -126,6 +127,20 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 			// No noise injection at final step
 			return denoised;
 		}
+	}
+
+	/**
+	 * The ping-pong step with a time per element: {@code denoised = x - t * modelOutput}, then
+	 * {@code (1 - tPrev) * denoised + tPrev * noise}, which for an element whose next time is zero
+	 * is the denoised value alone.
+	 */
+	@Override
+	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
+								   CollectionProducer t, CollectionProducer tPrev, PackedCollection noise) {
+		CollectionProducer denoised = cp(x).subtract(cp(modelOutput).multiply(t));
+		if (noise == null) return denoised;
+
+		return denoised.multiply(c(1.0).subtract(tPrev)).add(cp(noise).multiply(tPrev));
 	}
 
 	@Override

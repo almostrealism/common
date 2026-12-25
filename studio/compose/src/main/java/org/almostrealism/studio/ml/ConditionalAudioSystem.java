@@ -16,7 +16,7 @@
 
 package org.almostrealism.studio.ml;
 import org.almostrealism.ml.audio.DiffusionTransformer;
-import org.almostrealism.ml.audio.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionModel;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
 import org.almostrealism.ml.audio.AutoEncoder;
 

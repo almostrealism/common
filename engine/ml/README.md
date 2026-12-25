@@ -926,6 +926,9 @@ Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction
   (with optional adaptive projected guidance); wired into sampling via
   `DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)`.
+  It lives with the other domain-neutral diffusion types (`DiffusionModel`, `DiffusionSampler`,
+  `SamplingStrategy`, `DDIMSamplingStrategy`, `DiffusionNoiseScheduler`) in
+  `org.almostrealism.ml.diffusion`, which any model, not only an audio one, samples through.
 - **`DistributionShift`** (`LogSNRShift`, `FluxDistributionShift`, `LogitDistributionShift`) —
   warps the rectified-flow sampler's uniform timestep schedule so more steps land at the noise
   levels where structure emerges. Some implementations and configurations shift with the

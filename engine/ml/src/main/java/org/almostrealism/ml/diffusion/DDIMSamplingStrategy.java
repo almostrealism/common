@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -24,6 +24,11 @@ import org.almostrealism.collect.PackedCollection;
  *
  * <p>DDIM provides deterministic or semi-stochastic sampling that can be
  * faster than DDPM while maintaining quality.
+ *
+ * <p>The strategy is configured with what the model predicts ({@link PredictionType}) and how the
+ * inference timesteps are spread over the training timesteps ({@link TimestepSpacing}, plus a
+ * steps offset). The defaults, epsilon prediction over the {@link TimestepSpacing#LINSPACE}
+ * timesteps, are those of {@link #DDIMSamplingStrategy(DiffusionNoiseScheduler)}.</p>
  *
  * <p><b>GPU-First Design:</b> Methods return {@link CollectionProducer} to allow
  * composition into GPU computation graphs. See {@link SamplingStrategy} for details.</p>
@@ -39,6 +44,15 @@ public class DDIMSamplingStrategy implements SamplingStrategy {
 
 	/** Stochasticity parameter: 0 produces fully deterministic DDIM; 1 reproduces DDPM. */
 	private final double eta;
+
+	/** What the model output represents. */
+	private final PredictionType prediction;
+
+	/** How the inference timesteps are spread over the training timesteps. */
+	private final TimestepSpacing spacing;
+
+	/** Added to every inference timestep. */
+	private final int stepsOffset;
 
 	/**
 	 * Creates a DDIM strategy with deterministic sampling (eta = 0).
@@ -56,14 +70,32 @@ public class DDIMSamplingStrategy implements SamplingStrategy {
 	 * @param eta Stochasticity parameter (0 = deterministic, 1 = DDPM)
 	 */
 	public DDIMSamplingStrategy(DiffusionNoiseScheduler scheduler, double eta) {
+		this(scheduler, eta, PredictionType.EPSILON, TimestepSpacing.LINSPACE, 0);
+	}
+
+	/**
+	 * Creates a DDIM strategy for a model of the given prediction type, sampling the given
+	 * timestep spacing.
+	 *
+	 * @param scheduler Noise scheduler for alpha values
+	 * @param eta Stochasticity parameter (0 = deterministic, 1 = DDPM)
+	 * @param prediction What the model output represents
+	 * @param spacing How the inference timesteps are spread over the training timesteps
+	 * @param stepsOffset Added to every inference timestep (one for the latent diffusion family)
+	 */
+	public DDIMSamplingStrategy(DiffusionNoiseScheduler scheduler, double eta,
+								PredictionType prediction, TimestepSpacing spacing, int stepsOffset) {
 		this.scheduler = scheduler;
 		this.eta = eta;
+		this.prediction = prediction;
+		this.spacing = spacing;
+		this.stepsOffset = stepsOffset;
 	}
 
 	@Override
 	public double[] getTimesteps(int numSteps, int numInferenceSteps) {
 		// Return timesteps as normalized values [0, 1]
-		int[] intTimesteps = scheduler.getDDIMTimesteps(numInferenceSteps);
+		int[] intTimesteps = scheduler.getDDIMTimesteps(numInferenceSteps, spacing, stepsOffset);
 		double[] timesteps = new double[intTimesteps.length + 1];
 		for (int i = 0; i < intTimesteps.length; i++) {
 			timesteps[i] = (double) intTimesteps[i] / numSteps;
@@ -79,7 +111,7 @@ public class DDIMSamplingStrategy implements SamplingStrategy {
 		int tInt = (int) Math.round(t * scheduler.getNumSteps());
 		int tPrevInt = tPrev >= 0 ? (int) Math.round(tPrev * scheduler.getNumSteps()) : -1;
 
-		return scheduler.stepDDIM(x, modelOutput, tInt, tPrevInt, eta, noise);
+		return scheduler.stepDDIM(x, modelOutput, tInt, tPrevInt, eta, noise, prediction);
 	}
 
 	@Override
@@ -95,5 +127,14 @@ public class DDIMSamplingStrategy implements SamplingStrategy {
 	 */
 	public double getEta() {
 		return eta;
+	}
+
+	/**
+	 * Returns what the model output is interpreted as.
+	 *
+	 * @return The prediction type
+	 */
+	public PredictionType getPrediction() {
+		return prediction;
 	}
 }

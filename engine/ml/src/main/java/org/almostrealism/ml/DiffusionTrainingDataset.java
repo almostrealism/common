@@ -18,7 +18,7 @@ package org.almostrealism.ml;
 
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
+import org.almostrealism.ml.diffusion.DiffusionNoiseScheduler;
 import org.almostrealism.optimize.Dataset;
 import org.almostrealism.optimize.ValueTarget;
 
@@ -236,7 +236,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection> {
 		 * <p>The first axis of each sample is its batch axis, and the timestep is a per-batch
 		 * scalar, so the tensor has shape {@code (batchSize, 1)} with the same value in every
 		 * row. This is the shape a diffusion model declares for its timestep input (and the
-		 * shape {@link org.almostrealism.ml.audio.DiffusionSampler} supplies at inference), so
+		 * shape {@link org.almostrealism.ml.diffusion.DiffusionSampler} supplies at inference), so
 		 * the tensor can be fed to a compiled model without reshaping.</p>
 		 *
 		 * @param t         The integer diffusion timestep

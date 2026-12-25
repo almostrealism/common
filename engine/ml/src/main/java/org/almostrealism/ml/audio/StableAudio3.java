@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.DiffusionSampler;
+import org.almostrealism.ml.diffusion.ClassifierFreeGuidance;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;

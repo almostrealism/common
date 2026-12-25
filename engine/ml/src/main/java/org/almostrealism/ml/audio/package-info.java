@@ -20,7 +20,7 @@
  * <p>This package implements the audio generation pipeline including the
  * {@link org.almostrealism.ml.audio.DiffusionTransformer} for denoising,
  * the {@link org.almostrealism.ml.audio.OobleckAutoEncoder} for audio compression,
- * and the {@link org.almostrealism.ml.audio.DiffusionSampler} which owns the
+ * and the {@link org.almostrealism.ml.diffusion.DiffusionSampler} which owns the
  * diffusion sampling loop.</p>
  *
  * <h2>Architecture</h2>
@@ -34,11 +34,11 @@
  * </ol>
  *
  * <h2>Sampling Loop Ownership</h2>
- * <p>{@link org.almostrealism.ml.audio.DiffusionSampler} is the sole owner of the
+ * <p>{@link org.almostrealism.ml.diffusion.DiffusionSampler} is the sole owner of the
  * diffusion sampling loop. Do not write explicit timestep iteration loops; delegate
  * to the sampler instead.</p>
  *
- * @see org.almostrealism.ml.audio.DiffusionSampler
+ * @see org.almostrealism.ml.diffusion.DiffusionSampler
  * @see org.almostrealism.ml.audio.DiffusionTransformer
  * @see org.almostrealism.ml.audio.OobleckAutoEncoder
  */

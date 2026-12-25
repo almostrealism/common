@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.DiffusionModel;
 import ai.onnxruntime.OnnxTensor;
 import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtException;

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
@@ -26,8 +26,8 @@ import java.util.Random;
 /**
  * Noise scheduler for diffusion model training and sampling.
  *
- * <p>Implements a cosine noise schedule as used in improved diffusion models.
- * The scheduler handles adding noise during training and denoising during
+ * <p>Implements the cosine noise schedule of improved diffusion models, and the linear and
+ * scaled-linear beta schedules (see {@link BetaSchedule}). The scheduler handles adding noise during training and denoising during
  * inference (sampling).</p>
  *
  * <p>All operations use the Producer pattern for GPU-accelerated computation.
@@ -109,6 +109,29 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @param random Random number generator
 	 */
 	public DiffusionNoiseScheduler(int numSteps, Random random) {
+		this(numSteps, BetaSchedule.COSINE, 0.0, 0.0, random);
+	}
+
+	/**
+	 * Creates a noise scheduler from a named beta schedule.
+	 *
+	 * <p>For {@link BetaSchedule#LINEAR} the betas are
+	 * {@code beta[t] = betaStart + t * (betaEnd - betaStart) / (N - 1)}; for
+	 * {@link BetaSchedule#SCALED_LINEAR} they are the squares of the same interpolation between
+	 * {@code sqrt(betaStart)} and {@code sqrt(betaEnd)}. Either way {@code alpha[t] = 1 - beta[t]}
+	 * and {@code alphas_cumprod} is their cumulative product, all computed on the device.
+	 * {@link BetaSchedule#COSINE} ignores the start and end values and builds the schedule
+	 * described at {@link #DiffusionNoiseScheduler(int, Random)}.</p>
+	 *
+	 * @param numSteps Number of diffusion timesteps
+	 * @param schedule The beta schedule
+	 * @param betaStart The beta of the first timestep (unused for the cosine schedule)
+	 * @param betaEnd The beta of the last timestep (unused for the cosine schedule)
+	 * @param random Random number generator
+	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code [0, 1)}
+	 */
+	public DiffusionNoiseScheduler(int numSteps, BetaSchedule schedule,
+								   double betaStart, double betaEnd, Random random) {
 		this.numSteps = numSteps;
 		this.random = random;
 
@@ -117,27 +140,11 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		this.sqrtAlphasCumprod = new PackedCollection(numSteps);
 		this.sqrtOneMinusAlphasCumprod = new PackedCollection(numSteps);
 
-		final double s = 0.008;
-		final int steps = numSteps;
-
-		CollectionProducer f = cos(integers(1, steps + 1)
-				.divide(c((double) steps)).add(c(s)).divide(c(1 + s)).multiply(c(Math.PI / 2)));
-		CollectionProducer alphaBar = f.multiply(f);
-		greaterThan(alphaBar, c(0.9999), c(0.9999),
-				greaterThan(alphaBar, c(0.0001), alphaBar, c(0.0001)))
-				.into(alphasCumprod).evaluate();
+		schedule.alphasCumprod(numSteps, betaStart, betaEnd).into(alphasCumprod).evaluate();
+		schedule.alphas(numSteps, betaStart, betaEnd).into(alphas).evaluate();
 
 		sqrt(cp(alphasCumprod)).into(sqrtAlphasCumprod).evaluate();
 		sqrt(c(1.0).subtract(cp(alphasCumprod))).into(sqrtOneMinusAlphasCumprod).evaluate();
-
-		if (steps > 1) {
-			CollectionProducer previous =
-					pad(shape(steps), subset(shape(steps - 1), cp(alphasCumprod), 0), 1)
-							.add(pad(shape(steps), c(1.0), 0));
-			cp(alphasCumprod).divide(previous).into(alphas).evaluate();
-		} else {
-			cp(alphasCumprod).into(alphas).evaluate();
-		}
 	}
 
 	/**
@@ -267,6 +274,37 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 */
 	public CollectionProducer stepDDIM(PackedCollection xt, PackedCollection predictedNoise,
 									   int t, int tPrev, double eta, PackedCollection noise) {
+		return stepDDIM(xt, predictedNoise, t, tPrev, eta, noise, PredictionType.EPSILON);
+	}
+
+	/**
+	 * Performs a DDIM sampling step for a model of the given {@link PredictionType}.
+	 *
+	 * <p>The model output is first converted to a clean-sample estimate {@code x0} and a noise
+	 * estimate {@code eps}, with {@code a = sqrt(alphaBar[t])} and {@code b = sqrt(1 - alphaBar[t])}:</p>
+	 * <ul>
+	 *   <li>epsilon: {@code eps = output}, {@code x0 = (xt - b * eps) / a}</li>
+	 *   <li>sample: {@code x0 = output}, {@code eps = (xt - a * x0) / b}</li>
+	 *   <li>velocity: {@code x0 = a * xt - b * output}, {@code eps = a * output + b * xt}</li>
+	 * </ul>
+	 * <p>The update is then the DDIM step of Song et al. (equation 12):
+	 * {@code sqrt(alphaBar[tPrev]) * clip(x0) + sqrt(1 - alphaBar[tPrev] - sigma^2) * eps + sigma * noise},
+	 * where {@code clip} bounds the clean-sample estimate to [-10, 10], {@code alphaBar[tPrev]} is one
+	 * for a negative {@code tPrev} (the final step), and
+	 * {@code sigma = eta * sqrt((1 - alphaBar[tPrev]) / (1 - alphaBar[t])) * sqrt(1 - alphaBar[t] / alphaBar[tPrev])}.</p>
+	 *
+	 * @param xt Current noisy sample
+	 * @param modelOutput The model's prediction, interpreted according to {@code prediction}
+	 * @param t Current timestep
+	 * @param tPrev Previous timestep (can skip steps), or a negative value for the final step
+	 * @param eta DDIM stochasticity parameter (0 = deterministic, 1 = DDPM)
+	 * @param noise Pre-sampled noise for stochastic step (may be null for deterministic)
+	 * @param prediction What the model output represents
+	 * @return Producer for the denoised sample
+	 */
+	public CollectionProducer stepDDIM(PackedCollection xt, PackedCollection modelOutput,
+									   int t, int tPrev, double eta, PackedCollection noise,
+									   PredictionType prediction) {
 		double alphaBar = alphasCumprod.toDouble(t);
 		double alphaBarPrev = tPrev >= 0 ? alphasCumprod.toDouble(tPrev) : 1.0;
 
@@ -280,17 +318,11 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		double sqrtAlphaBarPrev = Math.sqrt(alphaBarPrev);
 		double directionCoef = Math.sqrt(1.0 - alphaBarPrev - sigma * sigma);
 
-		// GPU-accelerated computation:
-		// x0_pred = (xt - sqrt(1-alpha_bar) * noise) / sqrt(alpha_bar)
-		CollectionProducer x0Pred = cp(xt).subtract(cp(predictedNoise).multiply(sqrtOneMinusAlphaBar))
-				.divide(sqrtAlphaBar);
+		CollectionProducer x0Pred = prediction.cleanSample(xt, modelOutput, sqrtAlphaBar, sqrtOneMinusAlphaBar);
+		CollectionProducer epsPred = prediction.noise(xt, modelOutput, sqrtAlphaBar, sqrtOneMinusAlphaBar);
 
-		// Clip x0 prediction to [-10, 10]
 		CollectionProducer x0Clamped = min(max(x0Pred, c(-10.0)), c(10.0));
-
-		// result = sqrt(alpha_bar_prev) * x0_pred + directionCoef * predictedNoise
-		CollectionProducer result = x0Clamped.multiply(sqrtAlphaBarPrev)
-				.add(cp(predictedNoise).multiply(directionCoef));
+		CollectionProducer result = x0Clamped.multiply(sqrtAlphaBarPrev).add(epsPred.multiply(directionCoef));
 
 		// Add noise if eta > 0
 		if (eta > 0 && tPrev >= 0 && noise != null) {
@@ -341,20 +373,33 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @throws IllegalArgumentException if {@code numInferenceSteps} is less than one
 	 */
 	public int[] getDDIMTimesteps(int numInferenceSteps) {
-		if (numInferenceSteps < 1) {
-			throw new IllegalArgumentException(
-					"numInferenceSteps must be at least 1 (was " + numInferenceSteps + ")");
+		return getDDIMTimesteps(numInferenceSteps, TimestepSpacing.LINSPACE, 0);
+	}
+
+	/**
+	 * Creates timestep indices for DDIM sampling with the given spacing, each shifted by
+	 * {@code stepsOffset}, in descending order. {@link TimestepSpacing#LINSPACE} is the schedule
+	 * {@link #getDDIMTimesteps(int)} returns; {@link TimestepSpacing#LEADING} with an offset of one
+	 * is the schedule of the latent diffusion family.
+	 *
+	 * @param numInferenceSteps Number of steps for inference; at least one and at most the number
+	 *                          of training timesteps
+	 * @param spacing How the inference steps are spread over the training timesteps
+	 * @param stepsOffset Added to every timestep; must not move any timestep outside
+	 *                    {@code [0, numSteps - 1]}
+	 * @return Array of timestep indices, in descending order
+	 * @throws IllegalArgumentException if the step count or offset is out of range
+	 */
+	public int[] getDDIMTimesteps(int numInferenceSteps, TimestepSpacing spacing, int stepsOffset) {
+		int[] timesteps = spacing.timesteps(numSteps, numInferenceSteps);
+		for (int i = 0; i < timesteps.length; i++) {
+			timesteps[i] += stepsOffset;
+			if (timesteps[i] < 0 || timesteps[i] >= numSteps) {
+				throw new IllegalArgumentException("Steps offset " + stepsOffset + " moves timestep "
+						+ (timesteps[i] - stepsOffset) + " outside the " + numSteps + " training timesteps");
+			}
 		}
 
-		if (numInferenceSteps == 1) {
-			return new int[] { numSteps - 1 };
-		}
-
-		int[] timesteps = new int[numInferenceSteps];
-		double step = (double) (numSteps - 1) / (numInferenceSteps - 1);
-		for (int i = 0; i < numInferenceSteps; i++) {
-			timesteps[i] = (int) Math.round((numInferenceSteps - 1 - i) * step);
-		}
 		return timesteps;
 	}
 }

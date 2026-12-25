@@ -17,7 +17,7 @@
 package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
+import org.almostrealism.ml.diffusion.DiffusionNoiseScheduler;
 import org.almostrealism.optimize.ValueTarget;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;

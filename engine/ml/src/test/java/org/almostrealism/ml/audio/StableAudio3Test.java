@@ -358,7 +358,7 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 
 	/**
 	 * A non-finite guidance scale is rejected rather than propagated into
-	 * {@link ClassifierFreeGuidance}, where {@code NaN != 1.0} would enable guidance and
+	 * {@link org.almostrealism.ml.diffusion.ClassifierFreeGuidance}, where {@code NaN != 1.0} would enable guidance and
 	 * multiply the guided result by {@code NaN}.
 	 */
 	@Test(timeout = 240000)
