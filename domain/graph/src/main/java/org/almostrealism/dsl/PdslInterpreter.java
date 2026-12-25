@@ -20,6 +20,7 @@ import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.io.Console;
@@ -44,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 
@@ -303,13 +305,8 @@ public class PdslInterpreter {
 			throw new PdslParseException("Layer '" + name + "' not found");
 		}
 		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
-		SequentialBlock block = new SequentialBlock(inputShape);
-		try {
-			return buildLayer(def, block, args, programScope(args, block::state, requirements));
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, block::destroy);
-			throw e;
-		}
+		return Destroyable.initialize(new SequentialBlock(inputShape), block ->
+				buildLayer(def, block, args, programScope(args, block::state, requirements)));
 	}
 
 	/**
@@ -352,36 +349,20 @@ public class PdslInterpreter {
 	}
 
 	/**
-	 * Builds a layer definition in a scope of its own, directly inside the program scope: the
-	 * body sees its parameters and the program's {@code data} and {@code state} entries, and
-	 * nothing of the layer that called it. The build's compute requirements are applied to the
-	 * block as soon as it is complete, so they reach it wherever the caller places it,
-	 * including inside a composition that does not forward requirements to its parts.
-	 *
-	 * @param def          the layer definition
-	 * @param inputShape   the input tensor shape for the block
-	 * @param args         parameter bindings (name to value)
-	 * @param programScope the program scope of the build, from {@link #programScope}
-	 * @return the constructed block
-	 */
-	private SequentialBlock buildLayer(PdslNode.LayerDef def, TraversalPolicy inputShape,
-									   Map<String, Object> args, PdslProgramScope programScope) {
-		return buildLayer(def, new SequentialBlock(inputShape), args, programScope);
-	}
-
-	/**
-	 * Builds a layer definition into {@code block}, as
-	 * {@link #buildLayer(PdslNode.LayerDef, TraversalPolicy, Map, PdslProgramScope)} does into a
-	 * new block.
+	 * Builds a layer definition into {@code block}, in a scope of its own directly inside the
+	 * program scope: the body sees its parameters and the program's {@code data} and
+	 * {@code state} entries, and nothing of the layer that called it. The build's compute
+	 * requirements are applied to the block as soon as it is complete, so they reach it wherever
+	 * the caller places it, including inside a composition that does not forward requirements to
+	 * its parts.
 	 *
 	 * @param def          the layer definition
 	 * @param block        the empty block to build the layer into
 	 * @param args         parameter bindings (name to value)
 	 * @param programScope the program scope of the build, from {@link #programScope}
-	 * @return {@code block}
 	 */
-	private SequentialBlock buildLayer(PdslNode.LayerDef def, SequentialBlock block,
-									   Map<String, Object> args, PdslProgramScope programScope) {
+	private void buildLayer(PdslNode.LayerDef def, SequentialBlock block,
+							Map<String, Object> args, PdslProgramScope programScope) {
 		PdslEnvironment env = new PdslEnvironment(programScope);
 		for (PdslNode.Parameter param : def.getParameters()) {
 			Object value = args.get(param.getName());
@@ -401,7 +382,28 @@ public class PdslInterpreter {
 			programScope.exit();
 		}
 		programScope.applyRequirements(block);
-		return block;
+	}
+
+	/**
+	 * Builds the parts of a composition and places them in it. Until they are placed, no block
+	 * owns the parts, so if building or placing one fails, every part built so far is destroyed
+	 * before the failure propagates.
+	 *
+	 * @param count     the number of parts
+	 * @param part      builds the part at an index
+	 * @param placement places all the parts, in order
+	 */
+	private static void placeParts(int count, IntFunction<Block> part, Consumer<List<Block>> placement) {
+		List<Block> parts = new ArrayList<>();
+		try {
+			for (int i = 0; i < count; i++) {
+				parts.add(part.apply(i));
+			}
+			placement.accept(parts);
+		} catch (RuntimeException | Error e) {
+			parts.forEach(built -> Try.runAfterFailure(e, built::destroy));
+			throw e;
+		}
 	}
 
 	/**
@@ -458,8 +460,7 @@ public class PdslInterpreter {
 		if (def == null) {
 			throw new PdslParseException("Model '" + name + "' not found");
 		}
-		Model model = new Model(inputShape);
-		try {
+		return Destroyable.initialize(new Model(inputShape), model -> {
 			PdslEnvironment env = new PdslEnvironment(programScope(args, model::state, requirements));
 			for (PdslNode.Parameter param : def.getParameters()) {
 				if (!args.containsKey(param.getName())) {
@@ -470,11 +471,7 @@ public class PdslInterpreter {
 			}
 			if (trace != null) trace.recordInterpreted(definitionRecords(), args);
 			interpretModelBody(def.getBody(), model, env);
-			return model;
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, model::destroy);
-			throw e;
-		}
+		});
 	}
 
 	/**
@@ -720,7 +717,7 @@ public class PdslInterpreter {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			addToModel(model, result);
+			addToModel(model, result, env);
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			PdslNode.LetStatement let = (PdslNode.LetStatement) stmt;
 			Object value = evaluateExpression(let.getValue(), env);
@@ -913,23 +910,18 @@ public class PdslInterpreter {
 									   PdslEnvironment env, MixtureRouting routing,
 									   IntFunction<Object> member) {
 		TraversalPolicy inputShape = block.getOutputShape();
-		try {
-			List<Block> slots = new ArrayList<>();
-			for (int slot = 0; slot < routing.getSlots(); slot++) {
-				PdslEnvironment slotEnv = new PdslEnvironment(env);
-				slotEnv.set(mixture.getName(), member.apply(slot));
-				SequentialBlock body = new SequentialBlock(inputShape);
-				interpretBody(mixture.getBody(), body, slotEnv);
-				body.add(routing.gate(body.getOutputShape(), slot));
-				slots.add(body);
-			}
-
-			block.add(routing);
-			block.accum(slots);
-		} catch (RuntimeException e) {
-			routing.destroy();
-			throw e;
-		}
+		IntFunction<Block> slotBody = slot ->
+				Destroyable.initialize(new SequentialBlock(inputShape), body -> {
+					PdslEnvironment slotEnv = new PdslEnvironment(env);
+					slotEnv.set(mixture.getName(), member.apply(slot));
+					interpretBody(mixture.getBody(), body, slotEnv);
+					body.add(routing.gate(body.getOutputShape(), slot));
+				});
+		Destroyable.initialize(routing, stage ->
+				placeParts(stage.getSlots(), slotBody, slots -> {
+					block.add(stage);
+					block.accum(slots);
+				}));
 	}
 
 	/**
@@ -989,9 +981,8 @@ public class PdslInterpreter {
 			Block accumBlock = objectToBlock(result, block.getOutputShape(), env);
 			block.accum(accumBlock);
 		} else {
-			SequentialBlock subBlock = new SequentialBlock(block.getOutputShape());
-			interpretBody(accumStmt.getBody(), subBlock, new PdslEnvironment(env));
-			block.accum(subBlock);
+			block.accum(Destroyable.initialize(new SequentialBlock(block.getOutputShape()),
+					subBlock -> interpretBody(accumStmt.getBody(), subBlock, new PdslEnvironment(env))));
 		}
 	}
 
@@ -1006,9 +997,9 @@ public class PdslInterpreter {
 	private void interpretProduct(PdslNode.ProductStatement prodStmt,
 								  SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy shape = block.getOutputShape();
-		Block left = expressionToBlock(prodStmt.getLeft(), shape, env);
-		Block right = expressionToBlock(prodStmt.getRight(), shape, env);
-		block.product(left, right);
+		List<PdslNode.Expression> factors = List.of(prodStmt.getLeft(), prodStmt.getRight());
+		placeParts(factors.size(), i -> expressionToBlock(factors.get(i), shape, env),
+				parts -> block.product(parts.get(0), parts.get(1)));
 	}
 
 	/**
@@ -1018,14 +1009,12 @@ public class PdslInterpreter {
 	private void interpretAccumBlocks(PdslNode.AccumBlocksStatement accumStmt,
 									  SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy inputShape = block.getOutputShape();
-		List<Block> subBlocks = new ArrayList<>();
-		for (PdslNode.Expression expr : accumStmt.getBlocks()) {
-			subBlocks.add(expressionToBlock(expr, inputShape, env));
-		}
-		if (subBlocks.isEmpty()) {
+		List<PdslNode.Expression> branches = accumStmt.getBlocks();
+		if (branches.isEmpty()) {
 			throw new PdslParseException("accum_blocks requires at least one branch body");
 		}
-		block.accum(subBlocks);
+		placeParts(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
+				parts -> block.accum(parts));
 	}
 
 	/**
@@ -1035,11 +1024,9 @@ public class PdslInterpreter {
 	private void interpretConcatBlocks(PdslNode.ConcatBlocksStatement concatStmt,
 										SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy inputShape = block.getOutputShape();
-		List<Block> subBlocks = new ArrayList<>();
-		for (PdslNode.Expression expr : concatStmt.getBlocks()) {
-			subBlocks.add(expressionToBlock(expr, inputShape, env));
-		}
-		block.concat(subBlocks);
+		List<PdslNode.Expression> branches = concatStmt.getBlocks();
+		placeParts(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
+				parts -> block.concat(parts));
 	}
 
 	// ---- Expression evaluation ----
@@ -1363,10 +1350,8 @@ public class PdslInterpreter {
 			try {
 				PdslEnvironment bankEnv = new PdslEnvironment(env);
 				bankEnv.set("channel", ALL_CHANNELS);
-				SequentialBlock bankBlock =
-						new SequentialBlock(new TraversalPolicy(channels, signalSize));
-				interpretBody(stmt.getBody(), bankBlock, bankEnv);
-				block.add(bankBlock);
+				block.add(Destroyable.initialize(new SequentialBlock(new TraversalPolicy(channels, signalSize)),
+						bankBlock -> interpretBody(stmt.getBody(), bankBlock, bankEnv)));
 				Console.root().features(PdslInterpreter.class)
 						.log("forEachChannel vectorized=true channels=" + channels
 								+ " signalSize=" + signalSize);
@@ -1381,15 +1366,12 @@ public class PdslInterpreter {
 		}
 
 		TraversalPolicy singleChannelShape = new TraversalPolicy(1, signalSize);
-		List<Block> channelBlocks = new ArrayList<>();
-		for (int i = 0; i < channels; i++) {
+		placeParts(channels, i -> Destroyable.initialize(new SequentialBlock(singleChannelShape), channelBlock -> {
 			PdslEnvironment channelEnv = new PdslEnvironment(env);
 			channelEnv.set("channel", i);
-			SequentialBlock channelBlock = new SequentialBlock(singleChannelShape);
 			interpretBody(stmt.getBody(), channelBlock, channelEnv);
-			channelBlocks.add(channelBlock);
-		}
-		block.add(multiChannelDispatcher.perChannel(channelBlocks, channels, signalSize));
+		}), channelBlocks -> block.add(
+				multiChannelDispatcher.perChannel(channelBlocks, channels, signalSize)));
 	}
 
 	// ---- User-defined layer calls ----
@@ -1431,10 +1413,10 @@ public class PdslInterpreter {
 		}
 
 		PdslProgramScope programScope = callerEnv.programScope();
-		if (def.getReturnShape() == null) {
-			return (Function<TraversalPolicy, Block>) inputShape -> buildLayer(def, inputShape, args, programScope);
-		}
-		return buildLayer(def, declaredInputShape(def, args, programScope), args, programScope);
+		Function<TraversalPolicy, Block> factory = inputShape -> Destroyable.initialize(
+				new SequentialBlock(inputShape), block -> buildLayer(def, block, args, programScope));
+		if (def.getReturnShape() == null) return factory;
+		return factory.apply(declaredInputShape(def, args, programScope));
 	}
 
 	/**
@@ -1483,21 +1465,16 @@ public class PdslInterpreter {
 	}
 
 	/**
-	 * Adds a computed result to a model as a block layer, unwrapping factory functions if needed.
+	 * Adds a computed result to a model as a block layer, converted by
+	 * {@link #objectToBlock(Object, TraversalPolicy, PdslEnvironment)}, so that a block the caller
+	 * supplied as an argument of the build outlives the model.
 	 *
 	 * @param model  Target model
 	 * @param result Block or factory function to add
+	 * @param env    Current variable environment, whose program scope knows the build's arguments
 	 */
-	private void addToModel(Model model, Object result) {
-		if (result instanceof Block) {
-			model.add((Block) result);
-		} else if (result instanceof Function) {
-			model.add((Function<TraversalPolicy, ? extends Block>) result);
-		} else {
-			throw new PdslParseException(
-					"Cannot add " + (result == null ? "null" : result.getClass().getSimpleName())
-							+ " to model");
-		}
+	private void addToModel(Model model, Object result, PdslEnvironment env) {
+		model.add(shape -> objectToBlock(result, shape, env));
 	}
 
 	/**
@@ -1512,9 +1489,8 @@ public class PdslInterpreter {
 									TraversalPolicy inputShape, PdslEnvironment env) {
 		if (expr instanceof PdslNode.InlineBlock) {
 			PdslNode.InlineBlock inline = (PdslNode.InlineBlock) expr;
-			SequentialBlock subBlock = new SequentialBlock(inputShape);
-			interpretBody(inline.getBody(), subBlock, new PdslEnvironment(env));
-			return subBlock;
+			return Destroyable.initialize(new SequentialBlock(inputShape),
+					subBlock -> interpretBody(inline.getBody(), subBlock, new PdslEnvironment(env)));
 		}
 		Object result = evaluateExpression(expr, env);
 		return objectToBlock(result, inputShape, env);

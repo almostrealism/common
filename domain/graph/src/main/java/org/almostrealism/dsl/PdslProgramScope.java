@@ -26,6 +26,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -58,26 +59,51 @@ final class PdslProgramScope extends PdslEnvironment {
 	/**
 	 * Allocates the state {@link #zeros(TraversalPolicy)} creates, as state of the block or model
 	 * the build returns, such as {@link org.almostrealism.model.Model#state}, so that it is owned
-	 * and released by that result; {@code null} for an evaluation that builds no block.
+	 * and released by that result. An evaluation that builds no block returns what it allocates
+	 * to its caller, who owns it.
 	 */
 	private final Function<TraversalPolicy, PackedCollection> stateOwner;
 
-	/** Creates the program scope of an evaluation that builds no block, with no arguments. */
-	PdslProgramScope() { this(Collections.emptyList(), null); }
+	/**
+	 * Creates the program scope of an evaluation that builds no block, with no arguments. The
+	 * state it allocates is part of the result of the evaluation and belongs to the caller.
+	 */
+	PdslProgramScope() {
+		this(Collections.emptyList(), shape -> {
+			PackedCollection storage = new PackedCollection(shape);
+			storage.clear();
+			return storage;
+		});
+	}
 
 	/**
 	 * Creates the program scope of a build.
 	 *
 	 * @param arguments    the values the caller supplied to the build
-	 * @param stateOwner   allocates state owned by the block or model the build returns, or
-	 *                     {@code null} when the evaluation builds none
+	 * @param stateOwner   allocates zero-filled state owned by the block or model the build returns
 	 * @param requirements compute requirements applied to every layer the build constructs
 	 */
 	PdslProgramScope(Collection<?> arguments, Function<TraversalPolicy, PackedCollection> stateOwner,
 					 ComputeRequirement... requirements) {
 		this.requirements = requirements;
 		this.stateOwner = stateOwner;
-		arguments.stream().filter(Block.class::isInstance).map(Block.class::cast).forEach(argumentBlocks::add);
+		recordArgumentBlocks(arguments);
+	}
+
+	/**
+	 * Records every block the caller supplied: those that are arguments themselves and those that
+	 * are entries of a record argument, which a program reads by field access.
+	 *
+	 * @param values the arguments, or the entries of a record argument
+	 */
+	private void recordArgumentBlocks(Collection<?> values) {
+		for (Object value : values) {
+			if (value instanceof Block) {
+				argumentBlocks.add((Block) value);
+			} else if (value instanceof Map) {
+				recordArgumentBlocks(((Map<?, ?>) value).values());
+			}
+		}
 	}
 
 	/**
@@ -117,24 +143,17 @@ final class PdslProgramScope extends PdslEnvironment {
 	 */
 	Set<Block> consumedBranchOperands() { return consumedBranchOperands; }
 
-	/** Returns whether this build returns a block or model that owns the state {@code zeros} allocates. */
-	boolean hasStateOwner() { return stateOwner != null; }
-
 	/**
-	 * Allocates a zero-filled collection of {@code shape} as state of the block or model the
-	 * build returns, which owns it and releases it when destroyed.
+	 * Allocates a new collection of the given shape with every element zero: the storage a
+	 * stateful layer writes on one forward pass and reads on later ones, such as the key and
+	 * value caches of autoregressive attention. Each call allocates a distinct collection, so a
+	 * model that calls {@code zeros} once per layer gives every layer its own state. The block or
+	 * model the build returns owns it and releases it when destroyed.
 	 *
 	 * @param shape the shape of the collection
 	 * @return the zero-filled collection
-	 * @throws IllegalStateException if this build returns no block or model
 	 */
-	PackedCollection zeros(TraversalPolicy shape) {
-		if (stateOwner == null) {
-			throw new IllegalStateException("This evaluation builds no block to own the state");
-		}
-
-		return stateOwner.apply(shape);
-	}
+	PackedCollection zeros(TraversalPolicy shape) { return stateOwner.apply(shape); }
 
 	/** Applies the build's compute requirements, if any, to {@code block}. */
 	void applyRequirements(Block block) {

@@ -210,6 +210,37 @@ public class DestroyableReleaseAllTest {
 		Assert.assertEquals(List.of("run", "destroy"), events);
 	}
 
+	/** {@link Destroyable#initialize} returns the object it completed, and leaves it alive. */
+	@Test(timeout = 10000)
+	public void initializeReturnsTheCompletedTarget() {
+		List<String> events = new ArrayList<>();
+		OneShot target = new OneShot(events, null);
+
+		Assert.assertSame(target, Destroyable.initialize(target, OneShot::run));
+		Assert.assertEquals(List.of("run"), events);
+	}
+
+	/**
+	 * An object whose initialization fails is destroyed, and the initialization failure is the
+	 * one rethrown, with a failure to destroy the object attached as suppressed.
+	 */
+	@Test(timeout = 10000)
+	public void initializeDestroysTheTargetWhenItFails() {
+		List<String> events = new ArrayList<>();
+		IllegalStateException failure = new IllegalStateException("initialization failed");
+		IllegalArgumentException destroyFailure = new IllegalArgumentException("destroy failed");
+
+		try {
+			Destroyable.initialize(new OneShot(events, failure, destroyFailure), OneShot::run);
+			Assert.fail("The initialization failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+			Assert.assertArrayEquals(new Throwable[] { destroyFailure }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(List.of("run", "destroy"), events);
+	}
+
 	/** A one-shot operation that is not {@link Destroyable} is simply run once. */
 	@Test(timeout = 10000)
 	public void runOnceRunsPlainRunnable() {

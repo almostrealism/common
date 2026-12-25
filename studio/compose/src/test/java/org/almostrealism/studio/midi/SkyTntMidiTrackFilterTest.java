@@ -168,6 +168,39 @@ public class SkyTntMidiTrackFilterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The top-k threshold is the k-th largest logit among the valid ids. A larger logit outside
+	 * the mask takes no place, and a tie leaves the threshold at the shared value.
+	 */
+	@Test(timeout = 10000)
+	public void topThresholdRanksValidLogits() {
+		double[] logits = { 9.0, 0.5, -2.0, 3.0, 0.5, 1.0 };
+		int[] validIds = { 1, 2, 3, 4, 5 };
+
+		Assert.assertEquals("largest", 3.0, SkyTntMidi.topThreshold(logits, validIds, 1), 0.0);
+		Assert.assertEquals("second largest", 1.0, SkyTntMidi.topThreshold(logits, validIds, 2), 0.0);
+		Assert.assertEquals("tie for third", 0.5, SkyTntMidi.topThreshold(logits, validIds, 3), 0.0);
+		Assert.assertEquals("tie for fourth", 0.5, SkyTntMidi.topThreshold(logits, validIds, 4), 0.0);
+	}
+
+	/**
+	 * The ids the tokenizer permits at every step of every event type are one contiguous ascending
+	 * range, which is how the logits filter describes them.
+	 */
+	@Test(timeout = 10000)
+	public void validTokenIdsAreContiguous() {
+		SkyTntTokenizerV2 tokenizer = new SkyTntTokenizerV2();
+
+		for (int type = SkyTntTokenizerV2.EVENT_NOTE; type <= SkyTntTokenizerV2.EVENT_KEY_SIGNATURE; type++) {
+			for (int step = 0; step < SkyTntTokenizerV2.MAX_TOKEN_SEQ; step++) {
+				int[] ids = tokenizer.getValidTokenIds(step, type);
+				for (int i = 0; i < ids.length; i++) {
+					Assert.assertEquals("type " + type + " step " + step, ids[0] + i, ids[i]);
+				}
+			}
+		}
+	}
+
+	/**
 	 * The constructor stores the supplied config and builds a tokenizer, both
 	 * reachable through the public accessors without loading real weights.
 	 */

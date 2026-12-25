@@ -16,20 +16,28 @@
 
 package org.almostrealism.dsl;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
- * Destroying a block built by a PDSL program leaves alive everything the caller supplied to the
- * program: weight arguments, which the built-in layers borrow, and block arguments, which the
- * built block borrows as stages.
+ * Destroying a block or model built by a PDSL program leaves alive everything the caller supplied
+ * to the program: weight arguments, which the built-in layers borrow, and block arguments, which
+ * the result borrows as stages. A build that fails, or an attempt the interpreter abandons,
+ * releases what it had built.
  */
 public class PdslOwnershipTest extends TestSuiteBase {
 	/** The width of every layer. */
@@ -60,6 +68,24 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void destroyLeavesBlockArgumentAlive() {
+		assertBlockArgumentOutlives("staged", args -> args);
+	}
+
+	/** A block the caller supplied as an entry of a record argument belongs to the caller too. */
+	@Test(timeout = 60000)
+	public void destroyLeavesBlockInRecordArgumentAlive() {
+		assertBlockArgumentOutlives("staged_record", entries -> Map.of("parts", entries));
+	}
+
+	/**
+	 * Builds {@code layer} from a caller's block and weight, destroys the result, and checks that
+	 * both are still alive and that the caller's own release of the block releases its weights.
+	 *
+	 * @param layer     the layer that places the block as a stage
+	 * @param arguments forms the arguments of the layer from the {@code features} block and the
+	 *                  weight {@code w}
+	 */
+	private void assertBlockArgumentOutlives(String layer, UnaryOperator<Map<String, Object>> arguments) {
 		PackedCollection featureWeight = weight();
 		PackedCollection projection = weight();
 		CellularLayer features = dense(featureWeight).apply(shape(SIZE));
@@ -68,7 +94,7 @@ public class PdslOwnershipTest extends TestSuiteBase {
 		args.put("features", features);
 		args.put("w", projection);
 
-		Block block = build("staged", args);
+		Block block = build(layer, arguments.apply(args));
 		block.destroy();
 		Assert.assertFalse("the caller's block was released", featureWeight.isDestroyed());
 		Assert.assertFalse("the caller's weight was released", projection.isDestroyed());
@@ -76,6 +102,129 @@ public class PdslOwnershipTest extends TestSuiteBase {
 		features.destroy();
 		Assert.assertTrue("the caller's block did not own its weight", featureWeight.isDestroyed());
 		projection.destroy();
+	}
+
+	/** A block argument placed as a stage of a model belongs to the caller, as it does in a layer. */
+	@Test(timeout = 60000)
+	public void destroyLeavesBlockArgumentOfModelAlive() {
+		PackedCollection featureWeight = weight();
+		PackedCollection projection = weight();
+		CellularLayer features = dense(featureWeight).apply(shape(SIZE));
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("features", features);
+		args.put("w", projection);
+
+		PdslLoader loader = new PdslLoader();
+		Model model = loader.buildModel(loader.parseResource(FIXTURE), "staged_model", shape(SIZE), args);
+		Assert.assertEquals("stages of the model", 2, model.getBlocks().size());
+		model.destroy();
+		Assert.assertFalse("the caller's block was released", featureWeight.isDestroyed());
+		Assert.assertFalse("the caller's weight was released", projection.isDestroyed());
+
+		features.destroy();
+		projection.destroy();
+	}
+
+	/** A build that fails releases every block it had built, wherever it had placed it. */
+	@Test(timeout = 60000)
+	public void failedBuildReleasesBuiltBlocks() {
+		for (String layer : List.of("rejected_stage", "rejected_branch", "rejected_factor")) {
+			List<RecordedBlock> built = new ArrayList<>();
+
+			try {
+				recordingInterpreter(built).buildLayer(layer, shape(SIZE), new HashMap<>());
+				Assert.fail(layer + " was built");
+			} catch (PdslParseException expected) {
+				Assert.assertEquals(layer, "rejected", expected.getMessage());
+			}
+
+			Assert.assertEquals("blocks built by " + layer, 1, built.size());
+			Assert.assertTrue(layer + " kept a block it had built", built.get(0).destroyed);
+		}
+	}
+
+	/**
+	 * When a {@code for each channel} body has no form for the whole bank, the block built while
+	 * attempting one is released at once, and the blocks built per channel belong to the result.
+	 */
+	@Test(timeout = 60000)
+	public void rejectedBankAttemptIsReleased() {
+		List<RecordedBlock> built = new ArrayList<>();
+		Map<String, Object> args = new HashMap<>();
+		args.put("channels", 2);
+
+		Block block = recordingInterpreter(built).buildLayer("per_channel", shape(2, SIZE), args);
+		Assert.assertEquals("the bank attempt and one block per channel", 3, built.size());
+		Assert.assertTrue("the rejected bank attempt was kept", built.get(0).destroyed);
+		Assert.assertFalse("a channel's block was released", built.get(1).destroyed);
+		Assert.assertFalse("a channel's block was released", built.get(2).destroyed);
+
+		block.destroy();
+		Assert.assertTrue("a channel's block was kept", built.get(1).destroyed);
+		Assert.assertTrue("a channel's block was kept", built.get(2).destroyed);
+	}
+
+	/**
+	 * An interpreter of the {@link #FIXTURE} program with the primitives its failing layers use.
+	 * The channels of a {@code for each channel} are combined by a block that owns them.
+	 *
+	 * @param built receives every block the {@code recorded()} primitive builds
+	 * @return the interpreter
+	 */
+	private PdslInterpreter recordingInterpreter(List<RecordedBlock> built) {
+		PdslInterpreter interpreter = new PdslInterpreter(new PdslLoader().parseResource(FIXTURE));
+		interpreter.<Function<TraversalPolicy, Block>>registerPrimitive("recorded", (args, ctx) -> inputShape -> {
+			RecordedBlock block = new RecordedBlock(inputShape);
+			built.add(block);
+			return block;
+		});
+		interpreter.registerPrimitive("rejected", (args, ctx) -> {
+			throw new PdslParseException("rejected");
+		});
+		interpreter.<Function<TraversalPolicy, Block>>registerPrimitive("single_channel", (args, ctx) -> inputShape -> {
+			if (inputShape.length(0) != 1) throw new PdslParseException("one channel at a time");
+			return new SequentialBlock(inputShape);
+		});
+		interpreter.setMultiChannelDispatcher((blocks, channels, signalSize) -> {
+			SequentialBlock combined = new SequentialBlock(shape(channels, signalSize));
+			blocks.forEach(channel -> combined.add(new RecordedBlock(combined.getOutputShape(), channel)));
+			return combined;
+		});
+		return interpreter;
+	}
+
+	/** A block that records whether it was destroyed, and may own another. */
+	private static final class RecordedBlock extends SequentialBlock {
+		/** A block released with this one, or {@code null}. */
+		private final Block owned;
+		/** Whether this block has been destroyed. */
+		private boolean destroyed;
+
+		/**
+		 * Creates a block that owns nothing else.
+		 *
+		 * @param shape the input and output shape
+		 */
+		private RecordedBlock(TraversalPolicy shape) { this(shape, null); }
+
+		/**
+		 * Creates a block.
+		 *
+		 * @param shape the input and output shape
+		 * @param owned a block released with this one, or {@code null}
+		 */
+		private RecordedBlock(TraversalPolicy shape, Block owned) {
+			super(shape);
+			this.owned = owned;
+		}
+
+		@Override
+		public void destroy() {
+			super.destroy();
+			if (owned != null) owned.destroy();
+			destroyed = true;
+		}
 	}
 
 	/**

@@ -56,7 +56,7 @@ import java.util.function.Supplier;
  * reshape, permute, identity, scale, modulate, blend, concat_input, prepend, repeat, repeat_each,
  * sum_channels, capture, cache_write,
  * cache_read, scaled_dot_product, sqrt, shape, range, zeros). {@link PdslInterpreter} evaluates a call's
- * arguments and routes the call here via {@link #call(String, List, Set)}; domain
+ * arguments and routes the call here via {@link #call(String, List, PdslProgramScope)}; domain
  * libraries register additional primitives through {@link PdslInterpreter#registerPrimitive},
  * as a {@link PdslExtension} (the machine-learning engine's attention and rotary position
  * primitives) or a {@link PdslLoader} registrar (audio DSP), instead of extending this class.
@@ -85,7 +85,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 	/**
 	 * Creates the library. {@link PdslInterpreter} constructs the instance it owns, and tests in
-	 * the same package construct one directly to call {@link #call(String, List, Set)}.
+	 * the same package construct one directly to call {@link #call(String, List, PdslProgramScope)}.
 	 */
 	PdslBuiltins() { }
 
@@ -103,35 +103,18 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		return layer(name, inputShape, outputShape, forward, backward, weights, false, setup, requirements);
 	}
 
-
 	/**
-	 * Resolves and executes a built-in function by name for a build. Storage {@code zeros}
-	 * allocates in a build that returns a block or model is allocated through {@code scope} as
-	 * state of that result, which owns it.
+	 * Resolves and executes a built-in function by name. {@code scope} says who owns the storage
+	 * {@code zeros} allocates (see {@link PdslProgramScope#zeros(TraversalPolicy)}), and records
+	 * each branch {@code scaled_dot_product} composes, so that reusing one is rejected rather than
+	 * silently overwriting the first product's consumer.
 	 *
 	 * @param name  Name of the function
 	 * @param args  Evaluated arguments
-	 * @param scope the program scope of the current build
+	 * @param scope the program scope of the current build or evaluation
 	 * @return The result of the built-in, or {@code null} if the name is not a built-in
 	 */
 	Object call(String name, List<Object> args, PdslProgramScope scope) {
-		if ("zeros".equals(name) && scope.hasStateOwner()) return scope.zeros(zerosShape(args));
-		return call(name, args, scope.consumedBranchOperands());
-	}
-
-	/**
-	 * Resolves and executes a built-in function by name.
-	 *
-	 * @param name                   Name of the function
-	 * @param args                   Evaluated arguments
-	 * @param consumedBranchOperands the set of branch {@link Block}s already consumed as a
-	 *                               {@code scaled_dot_product} operand in the current build, to
-	 *                               which {@code scaled_dot_product} adds each branch it composes so
-	 *                               that reusing one is rejected rather than silently overwriting the
-	 *                               first product's consumer
-	 * @return The result of the built-in, or {@code null} if the name is not a built-in
-	 */
-	Object call(String name, List<Object> args, Set<Block> consumedBranchOperands) {
 		switch (name) {
 			case "dense": return callDense(args);
 			case "conv1d": return callConv1d(args);
@@ -170,11 +153,11 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "top_k_router": return callTopKRouter(args);
 			case "cache_write": return callCacheRow("cache_write", args, this::cacheWrite);
 			case "cache_read": return callCacheRow("cache_read", args, this::cacheRead);
-			case "scaled_dot_product": return callScaledDotProduct(args, consumedBranchOperands);
+			case "scaled_dot_product": return callScaledDotProduct(args, scope.consumedBranchOperands());
 			case "sqrt": return callSqrt(args);
 			case "shape": return callShape(args);
 			case "range": return callRange(args);
-			case "zeros": return callZeros(args);
+			case "zeros": return scope.zeros(zerosShape(args));
 			case "sinusoids": return callSinusoids(args);
 			default: return null;
 		}
@@ -1478,23 +1461,6 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		}
 		throw new PdslParseException(
 				"range() expects 3 arguments (source, shape, offset), got " + args.size());
-	}
-
-	/**
-	 * Allocates a new collection of the given shape with every element zero: the storage a
-	 * stateful layer writes on one forward pass and reads on later ones, such as the key and
-	 * value caches of autoregressive attention. Each call allocates a distinct collection, so a
-	 * model that calls {@code zeros} once per layer gives every layer its own state. Within a
-	 * build, {@link #call(String, List, PdslProgramScope)} allocates it through the build's scope
-	 * instead, so that what the build returns owns it.
-	 *
-	 * @param args [shape: TraversalPolicy]
-	 * @return the zero-filled collection
-	 */
-	private PackedCollection callZeros(List<Object> args) {
-		PackedCollection storage = new PackedCollection(zerosShape(args));
-		storage.clear();
-		return storage;
 	}
 
 	/**

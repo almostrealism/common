@@ -19,6 +19,7 @@ package io.almostrealism.lifecycle;
 import io.almostrealism.error.Try;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * A lifecycle interface for objects that require explicit cleanup of resources.
@@ -223,6 +224,27 @@ public interface Destroyable extends AutoCloseable {
 	 */
 	static void runOnce(Runnable operation) {
 		Try.runAll(List.of(operation), () -> destroy(operation));
+	}
+
+	/**
+	 * Completes a newly created object by running {@code initialization} on it, and returns it.
+	 * If the initialization fails, nobody will ever hold the incomplete object, so it is destroyed
+	 * before the failure propagates; a failure to destroy it is attached as suppressed, as by
+	 * {@link Try#runAfterFailure(Throwable, Runnable...)}.
+	 *
+	 * @param target         the newly created object
+	 * @param initialization completes the object
+	 * @param <T>            the type of the object
+	 * @return {@code target}, complete
+	 */
+	static <T extends Destroyable> T initialize(T target, Consumer<? super T> initialization) {
+		try {
+			initialization.accept(target);
+			return target;
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, target::destroy);
+			throw e;
+		}
 	}
 
 	/**

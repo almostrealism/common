@@ -20,8 +20,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.MemoryRegionList;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.ml.ModelBundle;
@@ -34,6 +36,7 @@ import org.almostrealism.optimize.MaskedTokenCrossEntropy;
 import org.almostrealism.optimize.ModelOptimizer;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.AfterClass;
@@ -41,6 +44,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.lang.ref.Reference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -51,6 +55,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Instruction fine-tuning of an audio-to-text captioner through {@link InstructionTuning}, on a
@@ -72,11 +78,12 @@ import java.util.Random;
  *       logits, and the adapter gradients, of the whole decoder run on the example;</li>
  *   <li>an example longer than the tuning's sequence, and adapters of another checkpoint, are
  *       refused;</li>
+ *   <li>destroying a tuning releases the state of the adapters' Adam updates;</li>
  *   <li>the peak memory of the cache step and of a training step is recorded at the decoder depth of
  *       the published checkpoint, 48 layers with the top four adapted.</li>
  * </ul>
  */
-public class VerdictFineTuningTest extends TestSuiteBase {
+public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Width of the decoder's residual stream. */
 	private static final int DIM = 16;
@@ -403,6 +410,57 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 			Files.deleteIfExists(file);
 			tuning.destroy();
 		}
+	}
+
+	/**
+	 * Destroying a tuning that has trained releases the state its Adam update keeps for every
+	 * adapter matrix, along with the matrices. The rank is 5, a factor no other size of the
+	 * synthetic decoder has, so a block of exactly a matrix's size belongs to an adapter. The Adam
+	 * state is three such blocks per matrix (a gradient copy and two moments), which stay allocated
+	 * while the tuning is reachable unless it releases them. Fewer blocks than that may remain: the
+	 * gradients the backward pass stores and the matrices' initial random values are left to garbage
+	 * collection.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void destroyReleasesAdapterUpdateState() {
+		Qwen3OmniCaptioner shared = captioner();
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		InstructionTuning tuning = new InstructionTuning(shared, SEQ_LEN, ADAPTED,
+				adapters().rank(5), LEARNING_RATE);
+		Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
+		int matrixCount = matrices.size();
+		long precision = Hardware.getLocalHardware().getPrecision().bytes();
+		Set<Long> sizes = matrices.values().stream()
+				.map(matrix -> matrix.getMemLength() * precision)
+				.collect(Collectors.toSet());
+
+		try (InstructionCache cache = tuning.cache(List.of(example("loud", 440.0, 0.8, LOUD)))) {
+			tuning.train(cache, 1);
+			long inUse = blocksOfSizes(baseline, sizes);
+			log("matrices=" + matrixCount + " inUse=" + inUse);
+			Assert.assertTrue("each matrix has a gradient copy and two moments: " + inUse,
+					inUse >= 4L * matrixCount);
+		} finally {
+			tuning.destroy();
+		}
+
+		long left = blocksOfSizes(baseline, sizes);
+		log("left=" + left);
+		Assert.assertTrue("the Adam state was left allocated: " + left, left < 3L * matrixCount);
+		Reference.reachabilityFence(tuning);
+	}
+
+	/**
+	 * Counts the blocks allocated since a baseline that have one of the given sizes.
+	 *
+	 * @param baseline the blocks allocated before the work
+	 * @param sizes    the sizes to count, in bytes
+	 * @return the number of blocks
+	 */
+	private long blocksOfSizes(Set<NativeRef<?>> baseline, Set<Long> sizes) {
+		return allocatedBlocks().stream()
+				.filter(block -> !baseline.contains(block) && sizes.contains(block.getSize()))
+				.count();
 	}
 
 	/**

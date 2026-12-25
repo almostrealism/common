@@ -1,7 +1,9 @@
 // Test fixture for PdslOwnershipTest.
 //
 // Destroying a block built from these layers must leave alive the weight and
-// block arguments the caller supplied.
+// block arguments the caller supplied, and a build that fails must release the
+// blocks it had already built. The test registers two primitives: recorded()
+// yields a block that records its release, and rejected() fails.
 
 // A single dense projection over a caller's weight.
 layer project(w: weight) {
@@ -12,4 +14,41 @@ layer project(w: weight) {
 layer staged(features: block, w: weight) {
     features
     dense(w)
+}
+
+// A caller's block read from a record argument and placed as a stage.
+layer staged_record(parts: record) {
+    parts.features
+    dense(parts.w)
+}
+
+// A caller's block placed as a stage of a model.
+model staged_model(features: block, w: weight) {
+    features
+    dense(w)
+}
+
+// The second statement of the body fails.
+layer rejected_stage() {
+    recorded()
+    rejected()
+}
+
+// The second branch fails after the first was built.
+layer rejected_branch() {
+    accum_blocks({ recorded() }, { rejected() })
+}
+
+// The second factor fails after the first was built.
+layer rejected_factor() {
+    product({ recorded() }, { rejected() })
+}
+
+// The body has no form that covers every channel at once, so it is attempted
+// for the whole bank and then built once per channel.
+layer per_channel(channels: int) {
+    for each channel {
+        recorded()
+        single_channel()
+    }
 }

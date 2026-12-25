@@ -104,6 +104,12 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/** The compiled upper layers, with their backward pass, or null until first needed. */
 	private CompiledModel upperCompiled;
 
+	/**
+	 * The Adam update installed on the upper layers, or null until they are first compiled. It owns
+	 * the state it keeps for every adapter matrix, and is released after {@link #upperCompiled}.
+	 */
+	private AdamOptimizer adapterUpdate;
+
 	/** The training loop over the compiled upper layers, or null until first needed. */
 	private ModelOptimizer optimizer;
 
@@ -421,7 +427,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 */
 	private CompiledModel upperCompiled() {
 		if (upperCompiled == null) {
-			upper.setParameterUpdate(new AdamOptimizer(learningRate, 0.9, 0.999));
+			if (adapterUpdate == null) adapterUpdate = new AdamOptimizer(learningRate, 0.9, 0.999);
+			upper.setParameterUpdate(adapterUpdate);
 			upperCompiled = upper.compile(true);
 		}
 
@@ -513,14 +520,17 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Releases what this tuning compiled and allocated: the compiled layers, the scoring operation
-	 * and its totals, and the adapters' matrices. The captioner and its checkpoint are left alone.
+	 * Releases what this tuning compiled and allocated: the training loop, the compiled layers, the
+	 * state of the adapters' Adam updates, the scoring operation and its totals, and the adapters'
+	 * matrices. The captioner and its checkpoint are left alone.
 	 */
 	@Override
 	public void destroy() {
 		Try.runAll(List.<Runnable>of(
+				() -> Destroyable.destroy(optimizer),
 				() -> Destroyable.destroy(lowerCompiled),
 				() -> Destroyable.destroy(upperCompiled),
+				() -> Destroyable.destroy(adapterUpdate),
 				() -> Destroyable.destroy(scoring),
 				() -> Destroyable.destroy(labelling),
 				() -> Destroyable.destroy(List.of(totals, tokenIds, lengths, nextTokens, labelTargets, labelVerdicts)),
