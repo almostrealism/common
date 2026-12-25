@@ -71,7 +71,7 @@ public class RemediationCompanionActivityTest extends TestSuiteBase {
     /** Returns an unresolved companion thread whose latest comment is {@code latestUrl} with {@code latestBody}. */
     private static ReviewThread companionThread(int comments, String latestUrl, String latestBody) {
         return new ReviewThread(false, comments, "Lib.java", 4, COMPANION_THREAD, "owner",
-                "Please handle the empty input.", latestUrl, latestBody);
+                "Please handle the empty input.", latestUrl, latestBody, "OWNER");
     }
 
     /** Returns the owning pull request, with no threads, and one companion at {@code head}. */

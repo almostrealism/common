@@ -160,7 +160,8 @@ import org.almostrealism.io.JsonString;
  * @see SlackNotifier
  * @see FlowTreeController
  */
-// TODO(review): file is approaching the 1600-line checkstyle FileLength hard limit (currently ~1580); plan a split into focused collaborators before it crosses the limit.
+// The split of this class into focused collaborators is tracked by the backlog task
+// "Refactor FlowTreeApiEndpoint to below the 1500-line recommendation".
 public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, StandardJob.SubmissionPath {
 
     /** Default port for the API endpoint. */
@@ -384,6 +385,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.secretsHandler = new SecretsRequestHandler(notifiers, bodyReader, badRequest);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
+        githubWebhook.setPullRequests(githubProxyHandler::listPullRequestsForBranch);
         this.branchQueue = new BranchQueue(() -> statsQueryHandler.store(), notifiers,
                 body -> submitRequest(body, false),
                 () -> server != null && server.getNodeGroup().getServers().length > 0,
@@ -602,7 +604,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.mailboxes = new MailboxRegistry(
                 new File(dataDirectory, MailboxRegistry.DIRECTORY_NAME));
         this.channelMessages = new ChannelMessageHandler(memory.getChannels(), notifiers, mailboxes,
-                memory, bodyReader::read, this::errorResponse);
+                memory, bodyReader, badRequest);
         if (pendingJobRecovery != null) pendingJobRecovery.close();
         this.pendingJobRecovery = new PendingJobRecovery(
                 new File(dataDirectory, PendingJobRecovery.DATABASE_NAME).getAbsolutePath());
@@ -772,7 +774,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         if (Method.GET.equals(method) && "/api/tracker/claimable".equals(uri)) {
             return trackerQueryHandler == null
-                    ? errorResponse("tracker service not configured")
+                    ? badRequest.respond("tracker service not configured")
                     : trackerQueryHandler.handleClaimable(session);
         }
 
@@ -838,7 +840,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         Response workspaceConfigResp = workspaceConfigHandler().handleIfMatches(uri, session);
         if (workspaceConfigResp != null) return workspaceConfigResp;
         Response channelResp = new ChannelEndpointHandler(memory.getChannels(), notifiers, channelMessages,
-                memory::requestPush, bodyReader::read, this::errorResponse).handleIfMatches(uri, session);
+                memory::requestPush, bodyReader, badRequest).handleIfMatches(uri, session);
         if (channelResp != null) return channelResp;
         if (Method.POST.equals(method)) {
             if ("/api/submit".equals(uri)) {
@@ -957,10 +959,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     private Response handleSubmit(String body, String pathWorkstreamId, boolean byPerson) {
         if (body == null) {
-            return errorResponse("Failed to read request body");
+            return badRequest.respond("Failed to read request body");
         }
         String legacyConfigErr = PhaseConfigResolver.rejectLegacyRequestFields(body);
-        if (legacyConfigErr != null) return errorResponse(legacyConfigErr);
+        if (legacyConfigErr != null) return badRequest.respond(legacyConfigErr);
 
         // A shell-command job runs a single command against the repository
         // instead of a coding agent. It is selected by jobType="shell" or by
@@ -972,16 +974,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         String prompt = JsonFieldExtractor.extractString(body, "prompt");
         if (shellJob) {
             if (command == null || command.isEmpty()) {
-                return errorResponse("Missing required field: command for jobType=shell");
+                return badRequest.respond("Missing required field: command for jobType=shell");
             }
         } else if (prompt == null || prompt.isEmpty()) {
-            return errorResponse("Missing required field: prompt");
+            return badRequest.respond("Missing required field: prompt");
         }
 
         // See the javadoc above for why this is shell-job-only.
         boolean selfNotify = JsonFieldExtractor.extractBoolean(body, "selfNotify");
         if (selfNotify && !shellJob) {
-            return errorResponse("selfNotify is only supported for shell-command jobs (jobType=shell)");
+            return badRequest.respond("selfNotify is only supported for shell-command jobs (jobType=shell)");
         }
 
         // Validate the request's own resource limits before the automated-job
@@ -989,7 +991,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         // is always a 400 rather than masked by an earlier path. See applyTo below.
         ResourceLimitOverrides limits = new ResourceLimitOverrides(body);
         String limitsError = limits.validationError();
-        if (limitsError != null) return errorResponse(limitsError);
+        if (limitsError != null) return badRequest.respond(limitsError);
 
         // Labels and the deduplication mode travel unencoded in the job wire
         // format, so a value that would not decode as written is refused here.
@@ -998,7 +1000,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             JsonFieldExtractor.extractStringObject(body, "requiredLabels").forEach(AbstractJobFactory::requireEncodableLabel);
             JobFactory.requireUnencodedEntry("deduplicationMode", deduplicationMode);
         } catch (IllegalArgumentException e) {
-            return errorResponse(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
 
         // Reject automated jobs when the gate is closed
@@ -1031,7 +1033,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         try {
             requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
         } catch (IllegalArgumentException e) {
-            return errorResponse(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
 
         // Resolved only as a dependent-repo match: decline rather than review
@@ -1054,7 +1056,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             String gitUserEmail = workstream.getGitUserEmail();
             if (gitUserName == null || gitUserName.isEmpty()
                     || gitUserEmail == null || gitUserEmail.isEmpty()) {
-                return errorResponse("Git identity not configured for workstream "
+                return badRequest.respond("Git identity not configured for workstream "
                     + workstreamId + ". Set gitUserName and gitUserEmail "
                     + "in the workstream config or via /flowtree config.");
             }
@@ -1092,7 +1094,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
         if (queued != null) return queued;
         if (server == null) {
-            return errorResponse("No FlowTree server configured");
+            return badRequest.respond("No FlowTree server configured");
         }
         NodeProxy[] peers = server.getNodeGroup().getServers();
         if (peers.length == 0) {
@@ -1157,7 +1159,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         JobOptionOverrides options = new JobOptionOverrides(body);
-        if (options.validationError() != null) return errorResponse(options.validationError());
+        if (options.validationError() != null) return badRequest.respond(options.validationError());
         options.applyTo(factory);
 
         // Operator grants: the controller reads them off the request body here
@@ -1202,7 +1204,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         PhaseConfigBundle fallbackBundle = PhaseConfigResolver.fallbackBundleFromRequest(body);
         SubmissionConfigResolver configResolver = SubmissionConfigResolver.resolve(
                 requestBundle, fallbackBundle, workstream, wsEntry);
-        if (configResolver.error() != null) return errorResponse(configResolver.error());
+        if (configResolver.error() != null) return badRequest.respond(configResolver.error());
         configResolver.applyTo(factory);
 
         // Auto-create PR on successful completion
@@ -1335,7 +1337,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * @return a fresh handler reflecting the current stats store and recorder
      */
     private StatusEventHandler statusEventHandler() {
-        return new StatusEventHandler(this::errorResponse, selfNotifyJobs, autoPrPublisher,
+        return new StatusEventHandler(badRequest, selfNotifyJobs, autoPrPublisher,
                 settledCiHandler, statsQueryHandler, jobLifecycleRecorder, notifiers, this::completeJob);
     }
 
@@ -1395,13 +1397,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     }
 
     /**
-     * Creates an error response with the specified message.
-     */
-    private Response errorResponse(String message) {
-        return badRequest.respond(message);
-    }
-
-    /**
      * Builds the {@code 500} response returned when an operation mutated
      * workstream config in memory but the YAML write failed. Centralised so
      * endpoints can report a non-durable write identically — never as success —
@@ -1440,7 +1435,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     /** Builds the {@code /api/workspaces/{id}/config} handler bound to this endpoint. */
     private WorkspaceConfigHandler workspaceConfigHandler() {
         return new WorkspaceConfigHandler(workspaceLookup, workspaceRenameHook,
-                listener, bodyReader::read, this::errorResponse, this::log, memory::workspaceChanged);
+                listener, bodyReader, badRequest, memory::workspaceChanged);
     }
 
     /**
@@ -1452,8 +1447,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     private MessageEndpointHandler messageEndpointHandler() {
         return new MessageEndpointHandler(notifiers, mailboxes, memory.getService(),
-                bodyReader::read, this::errorResponse, this::log, this::warn,
-                statsQueryHandler::recordPhase);
+                bodyReader, badRequest, statsQueryHandler::recordPhase);
     }
 
     /**
@@ -1499,7 +1493,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     private WorkstreamRegistrationHandler workstreamRegistrationHandler() {
         return new WorkstreamRegistrationHandler(notifiers, orgToWorkspaceId,
-                listener, bodyReader::read, this::errorResponse, this::log, githubProxyHandler::listPullRequestsForBranch,
+                listener, bodyReader, badRequest, githubProxyHandler::listPullRequestsForBranch,
                 memory.getChannels(), registrations.gate());
     }
 }
