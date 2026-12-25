@@ -797,10 +797,12 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * collection this data is itself a view of, that lies within this one.
 	 *
 	 * <p>The range each one occupies is the one {@link #overlaps(MemoryData)} compares, so data
-	 * that contains another also overlaps it.</p>
+	 * that contains another also overlaps it. Data whose {@link #isRegularLayout() layout} repeats,
+	 * skips or permutes elements may not occupy all of that range, so the only data it is known to
+	 * contain is itself and the views made from it.</p>
 	 *
 	 * @param other the memory data to compare with
-	 * @return {@code true} if no element of {@code other} is stored outside the memory of this data
+	 * @return {@code true} only if no element of {@code other} is stored outside the memory of this data
 	 * @see #overlaps(MemoryData)
 	 */
 	default boolean contains(MemoryData other) {
@@ -808,7 +810,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 			if (m == this) return true;
 		}
 
-		return getMem() != null && getMem() == other.getMem()
+		return isRegularLayout() && getMem() != null && getMem() == other.getMem()
 				&& getOffset() <= other.getOffset()
 				&& other.getOffset() + other.getOccupiedLength() <= getOffset() + getOccupiedLength();
 	}

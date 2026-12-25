@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.mem;
 
+import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
@@ -105,5 +106,39 @@ public class MemoryDataRegionTest extends TestSuiteBase {
 
 		Assert.assertFalse(a.overlaps(b));
 		Assert.assertFalse(a.range(new TraversalPolicy(4), 4).overlaps(b.range(new TraversalPolicy(4), 4)));
+	}
+
+	/**
+	 * A view that repeats two stored values eight times does not contain the values stored after
+	 * those two, though it has more elements than the distance to them. It does contain itself and
+	 * the views made from it, and the data it was made from contains it.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedViewContainsOnlyItsOwnViews() {
+		PackedCollection root = new PackedCollection(shape(SIZE));
+		PackedCollection stored = root.range(new TraversalPolicy(2), 0);
+		PackedCollection repeated = new PackedCollection(shape(8), 0, stored, 0, new RepeatTraversalOrdering(2));
+
+		Assert.assertFalse(repeated.contains(root.range(new TraversalPolicy(4), 2)));
+		Assert.assertFalse(repeated.contains(root));
+		Assert.assertTrue(repeated.contains(repeated));
+		Assert.assertTrue(repeated.contains(repeated.range(new TraversalPolicy(4), 2)));
+		Assert.assertTrue(stored.contains(repeated));
+		Assert.assertTrue(root.contains(repeated));
+		Assert.assertTrue(repeated.overlaps(stored));
+		Assert.assertTrue(stored.overlaps(repeated));
+	}
+
+	/** Data that has been destroyed refers to no memory, so it shares none with anything. */
+	@Test(timeout = 60000)
+	public void destroyedDataSharesNoMemory() {
+		PackedCollection a = new PackedCollection(shape(SIZE));
+		PackedCollection b = new PackedCollection(shape(SIZE));
+		a.destroy();
+		b.destroy();
+
+		Assert.assertFalse(a.overlaps(b));
+		Assert.assertFalse(a.contains(b));
+		Assert.assertFalse(new PackedCollection(shape(SIZE)).overlaps(a));
 	}
 }

@@ -17,7 +17,6 @@
 package org.almostrealism.ml.test;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.model.CompiledModel;
@@ -104,9 +103,7 @@ public class SequenceCrossAttentionGradientTest extends TestSuiteBase
 		compiled.forward(queryInput, contextInput);
 		compiled.backward(outputGradient);
 
-		Evaluable<PackedCollection> loss = multiply(cv(queryShape, 0), cv(queryShape, 1)).sum().get();
-		DoubleSupplier objective = () ->
-				loss.evaluate(compiled.forward(queryInput, contextInput), outputGradient).toDouble();
+		DoubleSupplier objective = outputObjective(compiled, outputGradient, queryInput, contextInput);
 
 		PackedCollection kvAnalytic = gradientOfSize(captured, 2 * DIM * DIM);
 		double[] kvNumeric = centralDifferences(toKv, EPS, objective);

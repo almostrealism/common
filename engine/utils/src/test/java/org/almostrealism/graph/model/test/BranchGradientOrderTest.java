@@ -19,6 +19,7 @@ package org.almostrealism.graph.model.test;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.BackwardPass;
+import org.almostrealism.layers.CapturedGradientCell;
 import org.almostrealism.layers.GradientAccumulationCell;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
@@ -258,6 +259,52 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 		GradientAccumulationCell cell = new GradientAccumulationCell("cycle", shape(SIZE));
 		cell.setReceptor(cell);
 		Assert.assertThrows(IllegalStateException.class, () -> cell.push(c(shape(SIZE), 1.0, 2.0, 3.0)));
+	}
+
+	/**
+	 * A pass started while another is being built, even one that fails, leaves the other to continue:
+	 * the gradients pushed before and after it are still delivered as one sum. The captured values
+	 * of a pass are known only within it.
+	 */
+	@Test(timeout = 60000)
+	public void passStartedWithinAnotherIsSeparate() {
+		PackedCollection outerSum = new PackedCollection(shape(SIZE));
+		PackedCollection innerSum = new PackedCollection(shape(SIZE));
+		GradientAccumulationCell outer = new GradientAccumulationCell("outer", shape(SIZE));
+		GradientAccumulationCell inner = new GradientAccumulationCell("inner", shape(SIZE));
+		int[] deliveries = new int[2];
+		outer.setReceptor(gradient -> {
+			deliveries[0]++;
+			return a("outer sum", p(outerSum.each()), gradient);
+		});
+		inner.setReceptor(gradient -> {
+			deliveries[1]++;
+			return a("inner sum", p(innerSum.each()), gradient);
+		});
+
+		CapturedGradientCell capture = new CapturedGradientCell("capture", shape(SIZE));
+		Runnable operation = BackwardPass.start("outer", List.of(capture), pass -> {
+			OperationList op = new OperationList("outer gradients");
+			op.add(outer.push(c(shape(SIZE), 1.0, 2.0, 3.0)));
+			op.add(BackwardPass.start("inner", List.of(), nested -> {
+				Assert.assertTrue(BackwardPass.capturesReadBy(cp(capture.getValue())).isEmpty());
+				return inner.push(c(shape(SIZE), 5.0, 6.0, 7.0));
+			}));
+			Assert.assertThrows(IllegalArgumentException.class, () -> BackwardPass.start("failing", List.of(),
+					nested -> { throw new IllegalArgumentException(); }));
+			Assert.assertEquals(List.of(capture), BackwardPass.capturesReadBy(cp(capture.getValue())));
+			op.add(outer.push(c(shape(SIZE), 10.0, 20.0, 30.0)));
+			return op;
+		}).get();
+
+		Assert.assertTrue(BackwardPass.capturesReadBy(cp(capture.getValue())).isEmpty());
+		Assert.assertArrayEquals("each pass must deliver one sum", new int[] { 1, 1 }, deliveries);
+
+		for (int run = 0; run < 2; run++) {
+			operation.run();
+			Assert.assertArrayEquals(new double[] { 11.0, 22.0, 33.0 }, outerSum.toArray(), 1e-6);
+			Assert.assertArrayEquals(new double[] { 5.0, 6.0, 7.0 }, innerSum.toArray(), 1e-6);
+		}
 	}
 
 	/**

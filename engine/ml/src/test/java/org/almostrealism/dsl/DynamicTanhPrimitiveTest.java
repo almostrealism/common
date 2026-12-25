@@ -17,7 +17,6 @@
 package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
@@ -179,8 +178,7 @@ public class DynamicTanhPrimitiveTest extends TestSuiteBase implements ModelTest
 			compiled.forward(input);
 			double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
 
-			Evaluable<PackedCollection> loss = multiply(cv(shape, 0), cv(shape, 1)).sum().get();
-			DoubleSupplier objective = () -> loss.evaluate(compiled.forward(input), outputGradient).toDouble();
+			DoubleSupplier objective = outputObjective(compiled, outputGradient, input);
 
 			PackedCollection affine = gamma != null ? gamma : beta;
 			assertGradientMatches(gamma != null ? "gamma" : "beta",

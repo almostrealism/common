@@ -110,6 +110,36 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * One propagation of {@code y = a * b * w} with {@code b} an added operand sends {@code g * b * w}
+	 * to the receptor of the input and {@code g * a * w} to that of the operand, both formed from the
+	 * weight before the step, and updates the weight once, by {@code g * a * b}.
+	 */
+	@Test(timeout = 60000)
+	public void addedOperandReceivesItsOwnGradient() {
+		PackedCollection b = pack(3.0, -1.0, 0.5, 2.0);
+		PackedCollection w = pack(1.0, 2.0, 3.0, 4.0);
+		double[] weight = w.doubleStream().toArray();
+		double[] operand = b.doubleStream().toArray();
+		double[] x = input().doubleStream().toArray();
+		double[] g = upstream().doubleStream().toArray();
+		PackedCollection inputGradient = new PackedCollection(shape(SIZE));
+		PackedCollection operandGradient = new PackedCollection(shape(SIZE));
+
+		Producer<PackedCollection> wp = p(w);
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("operands",
+				in -> c(in).multiply(p(b)).multiply(wp), ParameterUpdate.scaled(LEARNING_RATE), wp);
+		propagation.addOperand(p(b), into(operandGradient));
+		propagation.propagate(p(upstream()), p(input()), into(inputGradient)).get().run();
+
+		for (int i = 0; i < SIZE; i++) {
+			Assert.assertEquals("input " + i, g[i] * operand[i] * weight[i], inputGradient.toDouble(i), 1e-5);
+			Assert.assertEquals("operand " + i, g[i] * x[i] * weight[i], operandGradient.toDouble(i), 1e-5);
+			Assert.assertEquals("weight " + i, weight[i] - LEARNING_RATE * g[i] * x[i] * operand[i],
+					w.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
 	 * One step on {@code y = x * w1 * w2} moves each factor by the gradient formed from the other
 	 * factor's value before the step: {@code w1 -= lr * g * x * w2} and {@code w2 -= lr * g * x * w1},
 	 * both with the original weights. Updating {@code w1} before forming the gradient of {@code w2}

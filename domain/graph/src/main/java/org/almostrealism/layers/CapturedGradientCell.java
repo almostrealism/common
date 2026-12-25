@@ -93,7 +93,7 @@ public class CapturedGradientCell extends GradientAccumulationCell {
 	public Supplier<Runnable> pushGradientOf(CollectionProducer result, Producer<PackedCollection> gradient) {
 		OperationList op = new OperationList(getName() + " gradient");
 		for (PackedCollection view : viewsReadBy(result)) {
-			op.add(push(result.delta(p(view), ReduceAxis.OUT, gradient).reshape(view.getShape()).each(),
+			op.add(push(DefaultGradientPropagation.gradientOf(result, p(view), gradient),
 					view.getShape(), view.getOffset() - value.getOffset()));
 		}
 

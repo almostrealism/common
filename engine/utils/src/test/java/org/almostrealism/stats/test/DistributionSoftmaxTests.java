@@ -131,6 +131,33 @@ public class DistributionSoftmaxTests extends TestSuiteBase implements Distribut
 	}
 
 	/**
+	 * An item with several axes is one distribution: a matrix traversed at axis 0 is normalized as a
+	 * whole, and each matrix of a rank-3 collection traversed at axis 1 on its own. The shape of the
+	 * input is kept.
+	 */
+	@Test(timeout = 60000)
+	public void itemsWithSeveralAxes() {
+		double[] first = { -1.0, 0.0, -2.0, 0.5, 1.5, -0.25 };
+		double[] second = { 0.0, 0.0, 3.0, -1.0, 2.0, 1.0 };
+
+		PackedCollection matrices = pack(-1.0, 0.0, -2.0, 0.5, 1.5, -0.25,
+				0.0, 0.0, 3.0, -1.0, 2.0, 1.0).reshape(shape(2, 2, 3));
+		PackedCollection matrix = matrices.range(shape(2, 3), 0);
+
+		for (boolean subtractMax : new boolean[] { true, false }) {
+			PackedCollection whole = softmax(cp(matrix).traverse(0), subtractMax).evaluate();
+			String label = "matrix softmax(subtractMax=" + subtractMax + ")";
+			Assert.assertEquals(shape(2, 3), whole.getShape());
+			assertDistribution(label, expectedSoftmax(first), whole, 0);
+
+			PackedCollection each = softmax(cp(matrices).traverse(1), subtractMax).evaluate();
+			Assert.assertEquals(shape(2, 2, 3).traverse(1), each.getShape());
+			assertDistribution(label, expectedSoftmax(first), each, 0);
+			assertDistribution(label, expectedSoftmax(second), each, first.length);
+		}
+	}
+
+	/**
 	 * The masked variant treats an element equal to exactly zero as padding: it receives
 	 * probability zero and the other elements are normalized without it.
 	 */

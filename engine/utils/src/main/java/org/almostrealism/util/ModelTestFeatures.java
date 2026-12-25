@@ -136,7 +136,7 @@ public interface ModelTestFeatures extends TestFeatures {
 	default DoubleSupplier outputObjective(CompiledModel compiled, PackedCollection g,
 										   PackedCollection x, PackedCollection... auxiliary) {
 		TraversalPolicy flat = shape(g.getShape().getTotalSize());
-		Evaluable<PackedCollection> dot = multiply(cv(flat, 0), cp(g.reshape(flat))).sum().get();
+		Evaluable<PackedCollection> dot = dotProduct(cv(flat, 0), cp(g.reshape(flat))).get();
 		return () -> dot.evaluate(compiled.forward(x, auxiliary).reshape(flat)).toDouble(0);
 	}
 

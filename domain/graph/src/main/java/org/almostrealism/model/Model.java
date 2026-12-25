@@ -338,16 +338,17 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * }</pre>
 	 *
 	 * <p>The model writes the memory before the main chain runs, by an assignment of the block's
-	 * output that is part of the forward pass like any other operation. When it is trained, the gradients of
-	 * all the layers that read the memory are added up and sent back through the block, so its weights
-	 * train like those of the main chain. A block that merely writes its output to memory, with
-	 * {@link Block#andThen(org.almostrealism.graph.Receptor)}, receives no gradient from the layers
-	 * reading it, since nothing connects them to the block.</p>
+	 * output that is part of the forward pass like any other operation. When it is trained, the
+	 * gradients of all the layers that read the memory are added up and sent back through the block,
+	 * so its weights train like those of the main chain. A block that merely writes its output
+	 * to memory, with {@link Block#andThen(org.almostrealism.graph.Receptor)}, receives no gradient
+	 * from the layers reading it, since nothing connects them to the block.</p>
 	 *
 	 * <p>Layers read the memory as a whole or any contiguous part of it, in any shape. A layer whose
 	 * computation hides the memory it reads is refused when the model is compiled for training, since
-	 * it could read this memory without its gradient being noticed. Other auxiliary inputs must not read it, since they may run before the block.
-	 * The memory belongs to the model and is released by {@link #destroy()}.</p>
+	 * it could read this memory without its gradient being noticed. Other auxiliary inputs must not
+	 * read it, since they may run before the block. The memory belongs to the model and
+	 * is released by {@link #destroy()}.</p>
 	 *
 	 * @param b the auxiliary input block, complete, with no receptor for its output
 	 * @return the memory the block's output is captured in
@@ -360,7 +361,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 		captures.add(capture);
 		capture.setReceptor(b.getBackward());
 		PackedCollection value = capture.getValue();
-		Receptor<PackedCollection> write = output -> a(capture.getName(), p(value.each()), traverseEach(output));
+		Receptor<PackedCollection> write = output -> into(capture.getName(), output, p(value), false);
 		b.andThen(write);
 		return value;
 	}

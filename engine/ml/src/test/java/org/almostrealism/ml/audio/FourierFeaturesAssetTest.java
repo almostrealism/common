@@ -17,7 +17,6 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -133,9 +132,7 @@ public class FourierFeaturesAssetTest extends TestSuiteBase implements Diffusion
 			compiled.forward(input);
 			compiled.backward(outputGradient);
 
-			TraversalPolicy outputShape = shape(batch, outFeatures);
-			Evaluable<PackedCollection> loss = multiply(cv(outputShape, 0), cv(outputShape, 1)).sum().get();
-			DoubleSupplier objective = () -> loss.evaluate(compiled.forward(input), outputGradient).toDouble();
+			DoubleSupplier objective = outputObjective(compiled, outputGradient, input);
 
 			assertGradientMatches("frequencies",
 					centralDifferences(frequencies, FINITE_DIFFERENCE_STEP, objective),

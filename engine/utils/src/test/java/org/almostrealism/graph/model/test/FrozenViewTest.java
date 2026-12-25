@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph.model.test;
 
+import io.almostrealism.collect.RepeatTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.MemoryRegionList;
@@ -116,6 +117,38 @@ public class FrozenViewTest extends TestSuiteBase implements ModelTestFeatures {
 		update.destroy();
 		saved.forEach(region -> Assert.assertTrue("saved values must be released", region.isDestroyed()));
 		Assert.assertFalse("the weight belongs to the caller", weights.isDestroyed());
+	}
+
+	/**
+	 * Part of a weight cannot be put back through a view that repeats it, so an update of the weight
+	 * is refused rather than built without protecting what is frozen, while a weight elsewhere in the
+	 * allocation is still updated.
+	 */
+	@Test(timeout = 60000)
+	public void partFrozenThroughRepeatedViewIsRefused() {
+		PackedCollection read = root.range(shape(SIZE, SIZE), 0);
+		PackedCollection repeated = new PackedCollection(shape(2 * SIZE), 0,
+				read.range(shape(SIZE), 0), 0, new RepeatTraversalOrdering(SIZE));
+		ParameterUpdate<PackedCollection> update =
+				ParameterUpdate.scaled(LEARNING_RATE).excluding(List.of(repeated));
+
+		Assert.assertTrue(update.isAppliedTo(read));
+		Assert.assertTrue(update.isAppliedTo(trained));
+		Assert.assertThrows(UnsupportedOperationException.class,
+				() -> update.apply("dense", p(read), c(shape(SIZE, SIZE), new double[LENGTH])));
+		Assert.assertNotNull(update.apply("dense", p(trained), c(shape(SIZE, SIZE), new double[LENGTH])));
+	}
+
+	/** Data added to the frozen collection after the update was created is frozen as well. */
+	@Test(timeout = 60000)
+	public void frozenDataMayBeAddedLater() {
+		List<MemoryData> frozen = new ArrayList<>();
+		ParameterUpdate<PackedCollection> update = ParameterUpdate.scaled(LEARNING_RATE).excluding(frozen);
+		Assert.assertTrue(update.isAppliedTo(trained));
+
+		frozen.add(root.range(shape(LENGTH), LENGTH));
+		Assert.assertFalse(update.isAppliedTo(trained));
+		Assert.assertTrue(update.isAppliedTo(root.range(shape(SIZE, SIZE), 0)));
 	}
 
 	/**

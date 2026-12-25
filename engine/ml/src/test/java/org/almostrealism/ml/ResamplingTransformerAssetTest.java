@@ -17,7 +17,6 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.model.Block;
@@ -243,8 +242,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 			double[] feedForwardInGradient = recorder.gradientOfSize(2 * inner * dim);
 			double[] feedForwardOutGradient = recorder.gradientOfSize(dim * inner);
 
-			Evaluable<PackedCollection> loss = multiply(cv(shape, 0), cv(shape, 1)).sum().get();
-			DoubleSupplier objective = () -> loss.evaluate(compiled.forward(input), outputGradient).toDouble();
+			DoubleSupplier objective = outputObjective(compiled, outputGradient, input);
 
 			double[] fusedNumeric = centralDifferences(weights.require(key + ".self_attn.to_qkv.weight"),
 					FINITE_DIFFERENCE_STEP, objective);

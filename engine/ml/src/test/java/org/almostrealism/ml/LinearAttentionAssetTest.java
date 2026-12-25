@@ -167,12 +167,11 @@ public class LinearAttentionAssetTest extends TestSuiteBase implements Attention
 		}
 
 		PackedCollection input = config.input();
-		double[] outputGradient = config.outputGradient().toArray();
 		Model model = new Model(config.inputShape());
 		model.add(asset(config));
 		try (CompiledModel compiled = model.compile(false)) {
 			double[] estimate = extrapolatedDifferences(input, 1e-2,
-					() -> dot(outputGradient, compiled.forward(input).toArray()));
+					outputObjective(compiled, config.outputGradient(), input));
 			assertClose("input gradient, asset vs finite differences", estimate, assetInput, DIFFERENCE_TOLERANCE);
 		}
 	}
@@ -488,21 +487,6 @@ public class LinearAttentionAssetTest extends TestSuiteBase implements Attention
 		}
 
 		Assert.fail(label + " was accepted, building a block with output shape " + block.getOutputShape());
-	}
-
-	/**
-	 * Returns the dot product of two vectors.
-	 *
-	 * @param a the first vector
-	 * @param b the second vector
-	 * @return the dot product
-	 */
-	private static double dot(double[] a, double[] b) {
-		double sum = 0.0;
-		for (int i = 0; i < a.length; i++) {
-			sum += a[i] * b[i];
-		}
-		return sum;
 	}
 
 	/**

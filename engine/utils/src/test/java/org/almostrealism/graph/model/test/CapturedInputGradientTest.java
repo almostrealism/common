@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph.model.test;
 
+import io.almostrealism.collect.RepeatTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
@@ -131,8 +132,8 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
-	 * A composed layer reads the embedding besides its two operands. Its backward pass differentiates
-	 * the same operator once for each operand, and the embedding's share must be counted once.
+	 * A composed layer reads the embedding besides its two operands. Its backward pass forms a gradient
+	 * for each operand, and the embedding's share must still be counted once.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void composedReader() {
@@ -198,6 +199,16 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 		PackedCollection time = timeEmbedding();
 		main().add(layer("hidden", shape(SIZE), shape(SIZE),
 				in -> c(in).multiply(func(shape(SIZE), args -> time.range(shape(SIZE))))));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
+	}
+
+	/** A layer that reads the embedding through a view repeating part of it is refused for training. */
+	@Test(timeout = 60000)
+	public void repeatedViewIsRefused() {
+		PackedCollection time = timeEmbedding();
+		PackedCollection repeated = new PackedCollection(shape(SIZE), 0,
+				time.range(shape(1), 0), 0, new RepeatTraversalOrdering(1));
+		main().add(layer("repeated", shape(SIZE), shape(SIZE), in -> c(in).multiply(cp(repeated))));
 		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
 	}
 

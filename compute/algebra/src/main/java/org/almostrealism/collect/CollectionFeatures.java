@@ -954,9 +954,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 */
 	default CollectionProducer softmax(Producer<PackedCollection> input, boolean subtractMax) {
 		CollectionProducer logits = c(input);
-		int size = shape(logits).getSize();
-		CollectionProducer o = subtractMax ? subtractMax(logits) : logits.traverse();
-		o = o.exp().consolidate();
+		TraversalPolicy shape = shape(logits);
+		int size = shape.getSize();
+		CollectionProducer o = subtractMax ? subtractMax(logits) : logits.each();
+		o = o.exp().reshape(shape);
 		return o.divide(o.sum().expand(size));
 	}
 
@@ -995,8 +996,8 @@ public interface CollectionFeatures extends GradientFeatures {
 
 	/**
 	 * Subtracts the maximum of each item at the traversal axis of {@code input} from every element
-	 * of that item: {@code x_i - m}. The result is traversed one axis further than the input, with
-	 * one element per position.
+	 * of that item: {@code x_i - m}. The result has the shape of the input, traversed at each
+	 * element. An item may have any number of axes.
 	 *
 	 * <p>The maximum is held constant for differentiation ({@link #stopGradient(Producer)}). The
 	 * functions this shift serves, the softmax and the log-softmax, are invariant to any shift of an
@@ -1010,8 +1011,8 @@ public interface CollectionFeatures extends GradientFeatures {
 	 */
 	private CollectionProducer subtractMax(Producer<PackedCollection> input) {
 		CollectionProducer values = c(input);
-		int size = shape(values).getSize();
-		return values.traverse().subtract(stopGradient(values.max()).expand(size));
+		TraversalPolicy shape = shape(values);
+		return values.each().subtract(stopGradient(values.max()).expand(shape.getSize()).reshape(shape.traverseEach()));
 	}
 
 	/**

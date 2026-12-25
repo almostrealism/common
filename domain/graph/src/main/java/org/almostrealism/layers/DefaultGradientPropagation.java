@@ -26,6 +26,7 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.calculus.ReduceAxis;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
@@ -36,7 +37,9 @@ import org.almostrealism.io.SystemUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -95,8 +98,11 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	/** The learnable weight producers whose values are updated after each backward pass. */
 	private final Producer<PackedCollection>[] weights;
 
-	/** Whether the gradients of the captured values the operator reads are propagated as well. */
-	private boolean captureGradients = true;
+	/**
+	 * The operands of the operator other than its input, each with the receptor its gradient is sent
+	 * to; see {@link #addOperand(Producer, Receptor)}.
+	 */
+	private final Map<Producer<PackedCollection>, Receptor<PackedCollection>> operands = new LinkedHashMap<>();
 
 	/** The human-readable name used for logging and operation metadata. */
 	private String name;
@@ -153,15 +159,16 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	}
 
 	/**
-	 * Sets whether the gradients of the {@link BackwardPass#capturesReadBy(Producer) captured values}
-	 * the operator reads are propagated. A layer with several operands that differentiates the same
-	 * computation once for each of them leaves this on for exactly one of the propagations, so that
-	 * the gradient of a captured value is counted once.
+	 * Adds an operand of the operator besides its input, such as the output of the auxiliary branch
+	 * a composed layer combines with its input. One propagation differentiates the operator for all
+	 * of its operands, so whatever else the operator reads (a weight, or a captured value) is
+	 * differentiated once, however many operands there are.
 	 *
-	 * @param captureGradients {@code false} if another propagation of the same computation does so
+	 * @param operand the operand, as the operator reads it
+	 * @param next    receives the gradient of the operand
 	 */
-	public void setCaptureGradients(boolean captureGradients) {
-		this.captureGradients = captureGradients;
+	public void addOperand(Producer<PackedCollection> operand, Receptor<PackedCollection> next) {
+		operands.put(operand, next);
 	}
 
 	/**
@@ -169,7 +176,9 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 *
 	 * <p>Computes the input gradient ({@code δOut/δIn}) and all weight gradients
 	 * ({@code δOut/δWeight_i}), applies the weight updates, and pushes the input
-	 * gradient to {@code next} (if non-null).</p>
+	 * gradient to {@code next} (if non-null). The gradient of each other
+	 * {@link #addOperand(Producer, Receptor) operand} is computed along with that of the input and
+	 * pushed to the operand's own receptor just before it.</p>
 	 *
 	 * <p>Every gradient is computed from the weights as the forward pass used them, before any
 	 * of them is updated: the gradient of one weight may read another (the factors of a
@@ -220,8 +229,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		OperationList op = new OperationList("Gradient Propagation");
 
 		if (next != null) {
-			Producer<PackedCollection> deltaOutDeltaIn =
-					function.get().delta(input, ReduceAxis.OUT, gradient).reshape(inSize).each();
+			Producer<PackedCollection> deltaOutDeltaIn = gradientOf(function.get(), input, gradient);
 
 			if (enableDiagnosticGrad) {
 				PackedCollection deltaOut = new PackedCollection(shape(outSize, inSize)).traverse(1);
@@ -245,10 +253,16 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			}
 		}
 
-		if (captureGradients) {
-			for (CapturedGradientCell capture : BackwardPass.capturesReadBy(function.get())) {
-				op.add(capture.pushGradientOf(function.get(), gradient));
-			}
+		List<Supplier<Runnable>> operandPushes = new ArrayList<>();
+		operands.forEach((operand, receptor) -> {
+			PackedCollection operandGradient = new PackedCollection(shape(operand));
+			op.add(a(getName() + " (\u03B4Out/\u03B4Operand)", traverseEach(p(operandGradient)),
+					gradientOf(function.get(), operand, gradient)));
+			operandPushes.add(receptor.push(p(operandGradient)));
+		});
+
+		for (CapturedGradientCell capture : BackwardPass.capturesReadBy(function.get())) {
+			op.add(capture.pushGradientOf(function.get(), gradient));
 		}
 
 		List<Supplier<Runnable>> weightUpdates = new ArrayList<>();
@@ -287,6 +301,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			}
 		}
 
+		operandPushes.forEach(op::add);
 		if (next != null) op.add(next.push(p(gradOut)));
 		return op;
 	}
@@ -310,9 +325,25 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	}
 
 	/**
-	 * Forms the gradient of the weight at {@code index}: the operator's
-	 * {@link ReduceAxis#OUT output-reduced} delta with respect to that weight, weighted by the
-	 * upstream gradient and flattened to the weight's total size.
+	 * Forms the gradient of one value a computation reads: the computation's
+	 * {@link ReduceAxis#OUT output-reduced} delta with respect to that value, weighted by the
+	 * gradient of the computation and flattened to the value's total size. The gradients of inputs,
+	 * other operands, weights and captured values are all formed here.
+	 *
+	 * @param function the computation
+	 * @param target   the value to differentiate with respect to
+	 * @param gradient the gradient of {@code function}
+	 * @return the flattened gradient of {@code target}
+	 */
+	static Producer<PackedCollection> gradientOf(CollectionProducer function, Producer<PackedCollection> target,
+												 Producer<PackedCollection> gradient) {
+		int size = CollectionFeatures.getInstance().shape(target).getTotalSize();
+		return function.delta(target, ReduceAxis.OUT, gradient).reshape(size).each();
+	}
+
+	/**
+	 * Forms the {@link #gradientOf(CollectionProducer, Producer, Producer) gradient} of the weight
+	 * at {@code index}.
 	 *
 	 * @param gradient the upstream gradient ({@code δLoss/δOut})
 	 * @param input    the layer input
@@ -321,9 +352,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 */
 	private Producer<PackedCollection> weightGradient(Producer<PackedCollection> gradient,
 													  Producer<PackedCollection> input, int index) {
-		int weightSize = shape(weights[index]).getTotalSize();
-		CollectionProducer function = (CollectionProducer) operator.getResultant(input);
-		return function.delta(weights[index], ReduceAxis.OUT, gradient).reshape(weightSize).each();
+		return gradientOf((CollectionProducer) operator.getResultant(input), weights[index], gradient);
 	}
 
 	/**
