@@ -103,11 +103,12 @@ Delivered:
 * **Parity test** (`TangoUNetParityTest`) against a reference forward pass of the published
   weights, which fails with a message naming the missing fixture on a host without it, and the
   script `engine/ml/scripts/dump_tango_unet_reference.py` with instructions in
-  `engine/ml/scripts/README.md`. It builds the full-size network, so like the measurement
-  below it is marked high-memory and needs `AR_HARDWARE_MEMORY_SCALE=7`.
-* **What CI covers.** CI runs the `pipeline` test profile, which excludes high-memory tests, so
-  neither the parity test nor the measurement runs there: CI checks the network at the small
-  width only. The key names and shapes the unit tests check come from an enumeration of the
+  `engine/ml/scripts/README.md`. It builds the full-size network, so it needs
+  `AR_HARDWARE_MEMORY_SCALE=7`, which the CI lanes that run this module set.
+* **What CI covers.** CI runs the parity test, and it fails there until a lane provisions the
+  fixture: CI does not hide that agreement with the published model is unchecked. The
+  measurement below is high-memory and long-running, so the `pipeline` profile excludes it; the
+  unit tests check the network at the small width. The key names and shapes the unit tests check come from an enumeration of the
   module's description, not from a published file; that a real checkpoint has exactly those names
   is established only by the parity test. **No run of the parity test against a published
   checkpoint has been recorded yet**, so agreement with the published model is not established.

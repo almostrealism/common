@@ -20,7 +20,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.SAMEResamplingTestBase;
 import org.almostrealism.ml.StateDictionary;
-import org.almostrealism.util.TestProperties;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.File;
@@ -39,12 +39,11 @@ import java.util.List;
  * <p>Needs the exported U-Net weights ({@code AR_VOICELDM_UNET_WEIGHTS}) and the reference
  * directory ({@code AR_VOICELDM_UNET_REFERENCES}); system property first, then environment
  * variable, then the script's default output directories under {@code target/test-classes}.
- * Wherever the test runs it fails, naming what it looked for, when either is absent; it never skips
- * for want of them. It is declared high-memory, so the {@code pipeline} test profile skips it, and no
- * CI lane provisions the fixtures today: the parity it checks is established only on a host that
- * runs it outside that profile. The fixtures come from the published weights and are produced on a
- * host that has them; see {@code engine/ml/scripts/README.md} and
- * {@code engine/ml/docs/voiceldm-replication.md}.</p>
+ * Wherever the test runs, CI included, it fails, naming what it looked for, when either is absent;
+ * it never skips for want of them. The network width is fixed at VoiceLDM-M's, and a dump recorded
+ * for any other width fails rather than becoming the specification. The fixtures come from the
+ * published weights and are produced on a host that has them; see
+ * {@code engine/ml/scripts/README.md} and {@code engine/ml/docs/voiceldm-replication.md}.</p>
  */
 public class VoiceLDMUNetParityTest extends SAMEResamplingTestBase {
 
@@ -70,14 +69,13 @@ public class VoiceLDMUNetParityTest extends SAMEResamplingTestBase {
 	 * reference weights reproduces the reference guided prediction, within a small fraction of the
 	 * reference magnitude.
 	 *
-	 * <p>The full-size network holds about 2 GiB of float32 weights, more than the default memory
-	 * scale comfortably provides beside its activations, so the test is declared high-memory and
-	 * may need {@code AR_HARDWARE_MEMORY_SCALE=6}.</p>
+	 * <p>The full-size network held about 2 GiB of device memory in the measured guided step (see
+	 * {@code engine/ml/docs/voiceldm-replication.md}), which the memory scale of the CI lanes that
+	 * run this module accommodates.</p>
 	 *
 	 * @throws IOException if a reference file cannot be read
 	 */
 	@Test(timeout = 2400000)
-	@TestProperties(highMemory = true)
 	public void guidedStepMatchesReference() throws IOException {
 		File weightDir = firstExisting(WEIGHT_DIRS, "conv_in.weight");
 		File refDir = firstExisting(REFERENCE_DIRS, "voiceldm_unet_guided");
@@ -87,12 +85,14 @@ public class VoiceLDMUNetParityTest extends SAMEResamplingTestBase {
 				"AR_VOICELDM_UNET_REFERENCES", refDir != null, ComputeRequirement.GPU, ComputeRequirement.CPU);
 
 		float[] settings = loadFlat(refDir, "voiceldm_unet_settings");
-		int baseChannels = Math.round(settings[0]);
+		Assert.assertEquals("base channels the reference was dumped with (VoiceLDM-M expected)",
+				LatentDiffusionUNetConfig.VOICELDM_M_CHANNELS, Math.round(settings[0]));
 		int contentLength = Math.round(settings[1]);
 		double descriptionWeight = settings[2];
 		double contentWeight = settings[3];
 
-		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.voiceLdm(baseChannels, contentLength);
+		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.voiceLdm(
+				LatentDiffusionUNetConfig.VOICELDM_M_CHANNELS, contentLength);
 		int[] latent = { 1, config.getInChannels(), config.getLatentHeight(), config.getLatentWidth() };
 		int[] content = { 1, contentLength, config.getCrossAttentionDim() };
 		int[] description = { 1, config.getClassEmbedInputDim() };

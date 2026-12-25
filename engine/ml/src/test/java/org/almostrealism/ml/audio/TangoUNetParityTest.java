@@ -20,7 +20,6 @@ import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.SAMEResamplingTestBase;
 import org.almostrealism.ml.StateDictionary;
-import org.almostrealism.util.TestProperties;
 import org.junit.Test;
 
 import java.io.File;
@@ -36,11 +35,9 @@ import java.util.Arrays;
  * <p>Needs the exported U-Net weights ({@code AR_TANGO_UNET_WEIGHTS}) and the reference
  * directory ({@code AR_TANGO_UNET_REFERENCES}); system property first, then environment variable,
  * then the script's default output directories under {@code target/test-classes}. Wherever the test
- * runs it fails, naming what it looked for, when either is absent; it never skips for want of them.
- * It is declared high-memory, so the {@code pipeline} test profile skips it, and no CI lane
- * provisions the fixtures today: the parity it checks is established only on a host that runs it
- * outside that profile. The fixtures come from the published weights and are produced on a host
- * that has them; see {@code engine/ml/scripts/README.md}.</p>
+ * runs, CI included, it fails, naming what it looked for, when either is absent; it never skips for
+ * want of them. The fixtures come from the published weights and are produced on a host that has
+ * them; see {@code engine/ml/scripts/README.md}.</p>
  */
 public class TangoUNetParityTest extends SAMEResamplingTestBase {
 
@@ -69,13 +66,12 @@ public class TangoUNetParityTest extends SAMEResamplingTestBase {
 	 * magnitude.
 	 *
 	 * <p>The full-size U-Net holds about 4.9 GiB of device memory, more than the default memory
-	 * scale provides, so the test is declared high-memory and needs
-	 * {@code AR_HARDWARE_MEMORY_SCALE=7}; see {@code engine/ml/docs/tango-replication.md}.</p>
+	 * scale provides, so the test needs {@code AR_HARDWARE_MEMORY_SCALE=7}, which the CI lanes that
+	 * run this module set; see {@code engine/ml/docs/tango-replication.md}.</p>
 	 *
 	 * @throws IOException if a reference file cannot be read
 	 */
 	@Test(timeout = 2400000)
-	@TestProperties(highMemory = true)
 	public void forwardMatchesReference() throws IOException {
 		File weightDir = firstExisting(WEIGHT_DIRS, "conv_in.weight");
 		File refDir = firstExisting(REFERENCE_DIRS, "tango_unet_output");

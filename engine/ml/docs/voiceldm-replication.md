@@ -135,8 +135,8 @@ Delivered:
   instructions in `engine/ml/scripts/README.md`. The reference conditions come from the package's
   own encoders for neutral prompts, so the parity covers the network alone while using realistic
   inputs, including the padded null content.
-* **What CI covers.** As for Tango, CI excludes high-memory tests, so neither the parity test nor
-  the measurement runs there, and the names and shapes the unit tests check are enumerated from
+* **What CI covers.** As for Tango, CI runs the parity test, which fails there until a lane
+  provisions the fixture, and excludes the high-memory measurement; the names and shapes the unit tests check are enumerated from
   the module's description. Agreement with a published checkpoint is established only by the
   parity test, and **no run of it against a published checkpoint has been recorded yet**, so that
   agreement is not established.
@@ -154,7 +154,7 @@ pip install safetensors protobuf
 python engine/ml/scripts/dump_voiceldm_unet_reference.py --variant m
 ```
 
-Then run `VoiceLDMUNetParityTest` (high-memory). The outputs go to git-ignored directories under
+Then run `VoiceLDMUNetParityTest`. The outputs go to git-ignored directories under
 `engine/ml/target/test-classes`; never commit them.
 
 ### Measurements
