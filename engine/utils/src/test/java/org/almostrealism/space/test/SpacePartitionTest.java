@@ -158,9 +158,9 @@ public class SpacePartitionTest extends TestSuiteBase {
 		Assert.assertNotNull(loaded.getTransform(true));
 
 		PackedCollection expected = linear.intersectAt(ray(10.2, 0.2, 5.0, 0.0, 0.0, -1.0))
-				.get(0).get().evaluate();
+				.get(0).evaluate();
 		PackedCollection actual = loaded.intersectAt(ray(10.2, 0.2, 5.0, 0.0, 0.0, -1.0))
-				.get(0).get().evaluate();
+				.get(0).evaluate();
 
 		Assert.assertNotNull(expected);
 		Assert.assertNotNull(actual);

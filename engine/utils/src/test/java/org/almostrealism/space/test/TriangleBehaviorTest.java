@@ -113,7 +113,7 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Triangle smooth = new Triangle(v[0], v[1], v[2]);
 		smooth.setSmooth(true);
 
-		Vector n = new Vector(flat.getData().get(3), 0);
+		Vector n = new Vector(flat.triangleData().evaluate(), 9);
 		for (Vertex vertex : v) vertex.setNormal(new Vector(n.getX(), n.getY(), n.getZ()));
 
 		SurfaceGroup<Triangle> group = new SurfaceGroup<>();
@@ -149,10 +149,10 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Vector a = new Vector(1.0, 2.0, 3.0);
 		Triangle t = new Triangle(a, new Vector(2.0, 2.0, 3.0), new Vector(1.0, 3.0, 3.0));
 		a.setX(9.0);
-		Assert.assertEquals(1.0, t.getData().toDouble(6), 1e-6);
+		Assert.assertEquals(1.0, t.triangleData().evaluate().toDouble(6), 1e-6);
 
 		t.setVertices(a, new Vector(2.0, 2.0, 3.0), new Vector(1.0, 3.0, 3.0));
-		Assert.assertEquals(9.0, t.getData().toDouble(6), 1e-6);
+		Assert.assertEquals(9.0, t.triangleData().evaluate().toDouble(6), 1e-6);
 	}
 
 	/** getParticleVertices reports each vertex as an x/y/z triple. */
@@ -215,14 +215,16 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void setVerticesUpdatesData() {
 		Triangle t = new Triangle();
-		PackedCollection before = t.getData();
+		PackedCollection before = t.triangleData().evaluate();
 		Assert.assertNotNull(before);
+		Assert.assertEquals(0.0, before.toDouble(0), 1e-9);
 
 		t.setVertices(new Vector(0.0, 0.0, 0.0), new Vector(1.0, 0.0, 0.0), new Vector(0.0, 1.0, 0.0));
-		PackedCollection after = t.getData();
+		PackedCollection after = t.triangleData().evaluate();
 		Assert.assertNotNull(after);
-		// setVertices recomputes the data, producing a distinct backing collection.
+		// setVertices replaces the data, producing a distinct backing collection.
 		Assert.assertNotSame(before, after);
+		Assert.assertEquals(1.0, after.toDouble(0), 1e-9);
 		// 4 rows x 3 columns of precomputed triangle data.
 		Assert.assertEquals(12, after.getMemLength());
 	}
@@ -589,7 +591,7 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		t.setLocation(new Vector(-4.0, 7.0, 3.0));
 
 		double len = Math.sqrt(0.25 * 0.25 + 0.25 * 0.25 + 0.5 * 0.5);
-		PackedCollection inside = t.getNormalAt(vector(-3.5, 7.5, 3.0)).get().evaluate();
+		PackedCollection inside = t.getNormalAt(vector(-3.5, 7.5, 3.0)).evaluate();
 		Assert.assertEquals(0.25 / len, inside.toDouble(0), 1e-6);
 		Assert.assertEquals(0.25 / len, inside.toDouble(1), 1e-6);
 		Assert.assertEquals(0.5 / len, inside.toDouble(2), 1e-6);
@@ -615,6 +617,58 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Assert.assertEquals(10.5, point.toDouble(0), 1e-5);
 		Assert.assertEquals(20.5, point.toDouble(1), 1e-5);
 		Assert.assertEquals(30.0, point.toDouble(2), 1e-5);
+	}
+
+	/**
+	 * Without the transform, the flat normal of a triangle is the unit normal stored in its
+	 * data: for (0, 0, 0), (1, 0, 0.5), (0, 1, 0) that is the unit vector along (-0.5, 0, 1),
+	 * the same at every point of the triangle.
+	 */
+	@Test(timeout = 30000)
+	public void flatNormalWithoutTransformIsDataNormal() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(1.0, 0.0, 0.5), new Vector(0.0, 1.0, 0.0));
+		t.setUseTransform(false);
+
+		double len = Math.sqrt(0.25 + 1.0);
+		for (Producer<PackedCollection> point : new Producer[] {
+				vector(0.2, 0.2, 0.1), vector(0.0, 0.0, 0.0) }) {
+			PackedCollection normal = t.getNormalAt(point).get().evaluate();
+			Assert.assertEquals(-0.5 / len, normal.toDouble(0), 1e-5);
+			Assert.assertEquals(0.0, normal.toDouble(1), 1e-5);
+			Assert.assertEquals(1.0 / len, normal.toDouble(2), 1e-5);
+		}
+	}
+
+	/**
+	 * The distance of a ray's hit on a triangle is measured along the ray, in world space when
+	 * the triangle is translated, and is -1 when the ray passes beside the triangle.
+	 */
+	@Test(timeout = 30000)
+	public void intersectionDistance() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0), new RGB(0.5, 0.5, 0.5));
+		t.setUseTransform(false);
+		Assert.assertEquals(5.0, distance(t, ray(0.5, 0.5, 5.0, 0.0, 0.0, -1.0)), 1e-5);
+		Assert.assertEquals(-1.0, distance(t, ray(1.5, 1.5, 5.0, 0.0, 0.0, -1.0)), 1e-5);
+
+		Triangle moved = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0), new RGB(0.5, 0.5, 0.5));
+		moved.setLocation(new Vector(10.0, 20.0, 30.0));
+		Assert.assertEquals(10.0, distance(moved, ray(10.5, 20.5, 40.0, 0.0, 0.0, -1.0)), 1e-5);
+		Assert.assertEquals(-1.0, distance(moved, ray(0.5, 0.5, 40.0, 0.0, 0.0, -1.0)), 1e-5);
+	}
+
+	/**
+	 * Evaluates the distance at which a ray strikes a triangle.
+	 *
+	 * @param t    the triangle
+	 * @param ray  the ray
+	 * @return the distance along the ray, or -1 for a miss
+	 */
+	private double distance(Triangle t, Producer ray) {
+		Intersection hit = (Intersection) t.intersectAt(ray);
+		return hit.getDistance().get().evaluate().toDouble(0);
 	}
 
 	/**

@@ -179,30 +179,47 @@ public class SurfaceGroupNormalTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Verifies how children that do not supply their distance are treated. When no child
-	 * supplies one, the first child with a normal is used, even where a later child is nearer;
-	 * once any child supplies its distance, only such children are candidates.
+	 * Verifies how children that do not supply their distance are treated. A single child is
+	 * used without being measured; among several, the nearest cannot be chosen without every
+	 * distance, so the group refuses rather than guessing, whether no child or only some
+	 * children supply their distance.
 	 */
 	@Test(timeout = 30000)
 	public void childrenWithoutDistance() {
 		ShadableSurface first = withoutDistance(new Sphere(new Vector(0.0, 0.0, 0.0), 1.0));
 		ShadableSurface second = withoutDistance(new Sphere(new Vector(5.0, 0.0, 0.0), 1.0));
 
+		SurfaceGroup<ShadableSurface> single = new SurfaceGroup<>();
+		single.addSurface(second);
+
+		PackedCollection result = normalize(single.getNormalAt(vector(5.0, 1.0, 0.0))).evaluate();
+		Assert.assertEquals("Normal X", 0.0, result.toDouble(0), 0.01);
+		Assert.assertEquals("Normal Y", 1.0, result.toDouble(1), 0.01);
+
 		SurfaceGroup<ShadableSurface> unknown = new SurfaceGroup<>();
 		unknown.addSurface(first);
 		unknown.addSurface(second);
-
-		PackedCollection result = normalize(unknown.getNormalAt(vector(5.0, 1.0, 0.0))).evaluate();
-		Assert.assertEquals("Normal X", 5.0 / Math.sqrt(26.0), result.toDouble(0), 0.01);
-		Assert.assertEquals("Normal Y", 1.0 / Math.sqrt(26.0), result.toDouble(1), 0.01);
+		assertRefusesNormal(unknown);
 
 		SurfaceGroup<ShadableSurface> mixed = new SurfaceGroup<>();
 		mixed.addSurface(first);
 		mixed.addSurface(new Sphere(new Vector(5.0, 0.0, 0.0), 1.0));
+		assertRefusesNormal(mixed);
+	}
 
-		result = normalize(mixed.getNormalAt(vector(0.0, 1.0, 0.0))).evaluate();
-		Assert.assertEquals("Normal X", -5.0 / Math.sqrt(26.0), result.toDouble(0), 0.01);
-		Assert.assertEquals("Normal Y", 1.0 / Math.sqrt(26.0), result.toDouble(1), 0.01);
+	/**
+	 * Asserts that the group refuses to build its normal, because a child that supplies a
+	 * normal does not supply its distance.
+	 *
+	 * @param group  the group
+	 */
+	private void assertRefusesNormal(SurfaceGroup<ShadableSurface> group) {
+		try {
+			group.getNormalAt(vector(0.0, 1.0, 0.0));
+			Assert.fail("Expected the group to refuse a child without a distance");
+		} catch (UnsupportedOperationException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("does not supply its distance"));
+		}
 	}
 
 	/**

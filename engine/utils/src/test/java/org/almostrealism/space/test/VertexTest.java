@@ -59,6 +59,27 @@ public class VertexTest extends TestSuiteBase {
 		Assert.assertEquals(3.25, v.getZ(), 1e-12);
 	}
 
+	/**
+	 * A vertex built from a position does not share its storage: moving the source vector
+	 * afterwards leaves the vertex where it was, and its normal starts at zero.
+	 */
+	@Test(timeout = 10000)
+	public void positionConstructorIsIndependentOfSource() {
+		Vector p = new Vector(1.5, -2.0, 3.25);
+		Vertex v = new Vertex(p);
+		p.setX(7.0);
+		p.setZ(-4.0);
+
+		Assert.assertEquals(1.5, v.getX(), 1e-12);
+		Assert.assertEquals(-2.0, v.getY(), 1e-12);
+		Assert.assertEquals(3.25, v.getZ(), 1e-12);
+
+		Vector n = v.getNormal();
+		Assert.assertEquals(0.0, n.getX(), 1e-12);
+		Assert.assertEquals(0.0, n.getY(), 1e-12);
+		Assert.assertEquals(0.0, n.getZ(), 1e-12);
+	}
+
 	/** The color set on a vertex is returned unchanged, and scales linearly. */
 	@Test(timeout = 10000)
 	public void colorStoreAndScale() {

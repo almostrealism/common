@@ -178,8 +178,8 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	 * <p>The children are the surfaces of {@link #iterator()}, so a subclass that
 	 * supplies its surfaces from elsewhere (such as {@link Mesh}) is covered too. The
 	 * correct child is the one nearest to the point by
-	 * {@link ShadableSurface#distanceTo(Producer)}, the earlier one on a tie. When no child
-	 * that has a normal supplies its distance, the first of them is used.</p>
+	 * {@link ShadableSurface#distanceTo(Producer)}, the earlier one on a tie. A group with a
+	 * single child that has a normal uses that child without measuring it.</p>
 	 *
 	 * <p>The selection is a single computation, {@link #valueOfLeast(List, List)}, so the
 	 * normal is chosen inside the kernel for every point evaluated. The children are asked for
@@ -188,29 +188,45 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	 *
 	 * @param point a producer for the 3D point, in world space, at which to compute the normal
 	 * @return a producer for the surface normal vector, or null if no child supplies a normal
+	 * @throws UnsupportedOperationException if more than one child supplies a normal and one of
+	 *                                       them does not supply its distance, since the nearest
+	 *                                       child then cannot be chosen
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
 		Producer<PackedCollection> p = toLocal(point, true);
-		Producer<PackedCollection> first = null;
-		List<Producer<PackedCollection>> distances = new ArrayList<>();
+		List<T> children = new ArrayList<>();
 		List<Producer<PackedCollection>> normals = new ArrayList<>();
 
 		for (T child : this) {
 			Producer<PackedCollection> normal = child.getNormalAt(p);
 			if (normal == null) continue;
-			if (first == null) first = normal;
-
-			Producer<PackedCollection> distance = child.distanceTo(p);
-			if (distance != null) {
-				distances.add(distance);
-				normals.add(normal);
-			}
+			children.add(child);
+			normals.add(normal);
 		}
 
-		if (first == null) return null;
+		if (normals.isEmpty()) return null;
 
-		Producer<PackedCollection> selected = distances.isEmpty() ? first : valueOfLeast(distances, normals);
+		Producer<PackedCollection> selected;
+
+		if (normals.size() == 1) {
+			selected = normals.get(0);
+		} else {
+			List<Producer<PackedCollection>> distances = new ArrayList<>();
+
+			for (T child : children) {
+				Producer<PackedCollection> distance = child.distanceTo(p);
+				if (distance == null) {
+					throw new UnsupportedOperationException(child.getClass().getName()
+							+ " does not supply its distance, so the nearest surface cannot be chosen");
+				}
+
+				distances.add(distance);
+			}
+
+			selected = valueOfLeast(distances, normals);
+		}
+
 		TransformMatrix m = getTransform(true);
 		return m == null ? selected : m.transform(selected, TransformMatrix.TRANSFORM_AS_NORMAL);
 	}

@@ -18,8 +18,6 @@ package org.almostrealism.space;
 
 import io.almostrealism.code.Constant;
 import io.almostrealism.code.Operator;
-import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.ParticleGroup;
 import org.almostrealism.algebra.Vector;
@@ -34,7 +32,6 @@ import org.almostrealism.geometry.ShadableIntersection;
 import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.graph.mesh.TriangleFeatures;
 import org.almostrealism.graph.mesh.TriangleIntersectAt;
-import org.almostrealism.hardware.Input;
 
 /**
  * A {@link Triangle} represents a triangle in 3D space, serving as the fundamental
@@ -51,11 +48,12 @@ import org.almostrealism.hardware.Input;
  *   <li><b>Smooth shading</b>: Interpolates vertex normals for Phong-style smooth surfaces</li>
  *   <li><b>Vertex color interpolation</b>: Blends colors across the triangle face</li>
  *   <li><b>Texture coordinates</b>: UV mapping for texture sampling</li>
- *   <li><b>Hardware acceleration</b>: Precomputed data structures for efficient ray intersection</li>
+ *   <li><b>Hardware acceleration</b>: Intersection, distance and normals are computations over
+ *       the {@link #triangleData() triangle data}</li>
  * </ul>
  *
- * <p>The triangle stores precomputed data in a packed format for efficient ray-triangle
- * intersection using the Moller-Trumbore algorithm variant.
+ * <p>The triangle data is a packed 4x3 layout used for ray-triangle intersection with a
+ * Moller-Trumbore algorithm variant.
  *
  * @author Michael Murray
  * @see Mesh
@@ -63,9 +61,6 @@ import org.almostrealism.hardware.Input;
  * @see AbstractSurface
  */
 public class Triangle extends AbstractSurface implements ParticleGroup, TriangleFeatures {
-
-	/** Shared instance of {@link TriangleFeatures} for constructing triangle computation producers. */
-	private static final TriangleFeatures triangleFeat = TriangleFeatures.getInstance();
 
 	/** Shared vertex data provider when this triangle is part of a mesh. */
 	private Mesh.VertexData vertexData;
@@ -97,34 +92,8 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	/** Transform usage flag - when true, transformations are applied during intersection. */
 	private boolean useT = true;
 
-	/** The vertex positions given to {@link #setVertices}, or null once {@link #data} is computed from them. */
+	/** The vertex positions given to {@link #setVertices}, copied when they were set. */
 	private PackedCollection corners;
-
-	/** Precomputed triangle data for hardware-accelerated intersection, or null until it is used. */
-	private PackedCollection data;
-
-	/**
-	 * Evaluable that computes precomputed triangle data from vertex positions.
-	 * The output format is a 4x3 matrix containing edge vectors and face normal.
-	 */
-	public static final Evaluable<PackedCollection> dataProducer;
-
-	/**
-	 * Evaluable for computing ray-triangle intersections.
-	 * Takes ray data and triangle data as inputs, returns intersection distance.
-	 */
-	public static final Evaluable<PackedCollection> intersectAt;
-
-	static {
-		// Note: Input shape is (3, 3) for a single triangle - 3 vertices with 3 components each
-		// For batch processing with shape (N, 3, 3), use TriangleFeatures.triangle(Producer) directly
-		CollectionProducer triangle =
-				triangleFeat.triangle(Input.value(new TraversalPolicy(false, false, 3, 3), 0));
-		dataProducer = triangle.get();
-
-		intersectAt = TriangleIntersectAt.construct(Input.value(new TraversalPolicy(4, 3), 1),
-				Input.value(new TraversalPolicy(false, false, 6), 0)).get();
-	}
 
 	/**
 	 * Constructs a new {@link Triangle} with all vertices at the origin that is black.
@@ -202,30 +171,26 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	}
 
 	/**
-	 * Returns the precomputed triangle data used for hardware-accelerated intersection.
+	 * Returns the computation of the triangle data used for intersection, distance and
+	 * normals, from the positions the vertices had when they were last set.
 	 *
 	 * <p>The data is a 4x3 matrix containing:
 	 * <ul>
 	 *   <li>Row 0: Edge vector (p2 - p1)</li>
 	 *   <li>Row 1: Edge vector (p3 - p1)</li>
-	 *   <li>Row 2: Origin offset data</li>
+	 *   <li>Row 2: The first vertex (p1)</li>
 	 *   <li>Row 3: Face normal vector</li>
 	 * </ul>
 	 *
-	 * <p>The data is computed the first time it is used after the vertices are set, so a
-	 * triangle that is only traversed, bounded or read for its vertices runs no kernel.</p>
+	 * <p>The computation compiles into the kernel of whatever consumes it.</p>
 	 *
-	 * @return the precomputed triangle data
+	 * @return the computation of the triangle data, of shape {@code (4, 3)}
+	 * @see TriangleFeatures#triangle(Producer)
 	 */
-	public synchronized PackedCollection getData() {
-		if (data == null) {
-			data = dataProducer.evaluate(corners.traverse(0)).reshape(shape(4, 3)).traverse(1);
-			corners = null;
-		}
-
-		return data;
+	public CollectionProducer triangleData() {
+		return triangle(cp(corners));
 	}
-	
+
 	/**
 	 * Sets the vertices of this triangle to the specified positions.
 	 *
@@ -233,21 +198,19 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * but subsequent changes to those Vector objects will NOT be reflected in
 	 * intersection calculations. To update vertex positions, call this method again.
 	 *
-	 * <p>This method also discards the precomputed triangle data used for
-	 * hardware-accelerated intersection, which {@link #getData()} computes again from the
-	 * positions the vertices have now.
+	 * <p>The positions are copied, and {@link #triangleData()} describes the triangle
+	 * they form.
 	 *
 	 * @param p1 the first vertex position
 	 * @param p2 the second vertex position
 	 * @param p3 the third vertex position
 	 */
-	public synchronized void setVertices(Vector p1, Vector p2, Vector p3) {
+	public void setVertices(Vector p1, Vector p2, Vector p3) {
 		this.p1 = p1;
 		this.p2 = p2;
 		this.p3 = p3;
 
 		this.corners = getPointData();
-		this.data = null;
 	}
 
 	/**
@@ -394,20 +357,20 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 
 	/**
 	 * Returns a producer of the barycentric weights of a point with respect to this triangle,
-	 * computed by {@link TriangleFeatures#barycentricWeights(Producer, Producer)} over the
-	 * precomputed triangle data. The weights compile into the kernel of whatever consumes them.
+	 * computed by {@link TriangleFeatures#barycentricWeights(Producer, Producer)} over
+	 * {@link #triangleData()}. The weights compile into the kernel of whatever consumes them.
 	 *
 	 * @param point  a {@code (3)} point in the local space of this triangle
 	 * @return a {@code (3)} producer of the weights of the first, second and third vertex
 	 */
 	public CollectionProducer barycentricWeights(Producer<PackedCollection> point) {
-		return barycentricWeights(cp(getData()), point);
+		return barycentricWeights(triangleData(), point);
 	}
 
 	/**
 	 * Returns the distance from a point to the nearest point of this triangle, computed by
-	 * {@link TriangleFeatures#distanceToTriangle(Producer, Producer)} over the precomputed
-	 * triangle data.
+	 * {@link TriangleFeatures#distanceToTriangle(Producer, Producer)} over
+	 * {@link #triangleData()}.
 	 *
 	 * @param point  the point, in world space when the transform of this triangle is in use
 	 *               and otherwise in the space of its vertices
@@ -415,7 +378,7 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 */
 	@Override
 	public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) {
-		CollectionProducer distance = distanceToTriangle(cp(getData()), toLocal(point, useT));
+		CollectionProducer distance = distanceToTriangle(triangleData(), toLocal(point, useT));
 		return useT ? toWorldDistance(distance) : distance;
 	}
 
@@ -480,7 +443,7 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 
 			return normalize(n);
 		} else {
-			CollectionProducer n = normal(cp(getData()));
+			CollectionProducer n = normal(triangleData());
 
 			if (useT && getTransform(true) != null) {
 				return normalize(getTransform(true).transform(n, TransformMatrix.TRANSFORM_AS_NORMAL));
@@ -512,7 +475,7 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		Producer<Ray> local = ray;
 		if (ut) local = (Producer) t.getInverse().transform(ray);
 
-		return new ShadableIntersection(this, ray, TriangleIntersectAt.construct(cp(getData()), local));
+		return new ShadableIntersection(this, ray, TriangleIntersectAt.construct(triangleData(), local));
 	}
 
 	@Override
