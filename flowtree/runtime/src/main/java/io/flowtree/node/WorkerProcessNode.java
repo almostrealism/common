@@ -17,8 +17,6 @@
 package io.flowtree.node;
 
 import io.flowtree.job.Job;
-import io.flowtree.jobs.CodingAgentJobWorker;
-import io.flowtree.jobs.ContainerWorkerResult;
 import org.almostrealism.io.JobOutput;
 
 import java.io.BufferedReader;
@@ -42,9 +40,9 @@ import java.util.function.Consumer;
  * does — queueing, {@link #satisfies(Map) label routing}, relay, peer connections,
  * status — is inherited unchanged.
  *
- * <p>The worker process runs {@link CodingAgentJobWorker}, not a Server: it reads the
+ * <p>The worker process runs {@link JobWorker}, not a Server: it reads the
  * encoded job from its standard input, runs it, and writes a framed
- * {@link ContainerWorkerResult} line. Where that process runs is the subtype's choice,
+ * {@link WorkerResult} line. Where that process runs is the subtype's choice,
  * expressed entirely by the {@link ContainerRequest} it builds in
  * {@link #buildRequest(Job, String, String)} and by the {@link ContainerLauncher} it is
  * constructed with: a {@link DockerNode} starts a fresh container per job, and an
@@ -60,7 +58,7 @@ import java.util.function.Consumer;
  * <p>Three contracts that a Server normally supplies are met here:</p>
  * <ul>
  *   <li><b>Output transport.</b> The worker writes the job's output as a framed
- *       {@link ContainerWorkerResult} line; this Node parses it and forwards the output
+ *       {@link WorkerResult} line; this Node parses it and forwards the output
  *       to the job's own {@link Job#getOutputConsumer() output consumer}, delivering it
  *       to the same host sink an in-process run would.</li>
  *   <li><b>Success/failure signal.</b> A non-zero worker exit — the worker failing to
@@ -79,7 +77,7 @@ import java.util.function.Consumer;
  * @see DockerNode
  * @see AccountNode
  * @see ContainerLauncher
- * @see CodingAgentJobWorker
+ * @see JobWorker
  */
 public abstract class WorkerProcessNode extends Node {
 
@@ -257,7 +255,7 @@ public abstract class WorkerProcessNode extends Node {
 			ContainerRequest request = buildRequest(j, workerName, launchId);
 
 			ContainerSession session = launcher.launch(request);
-			ContainerWorkerResult result;
+			WorkerResult result;
 			int exit;
 			try {
 				if (worker.isCancelled()) launcher.kill(workerName);
@@ -363,21 +361,21 @@ public abstract class WorkerProcessNode extends Node {
 	 * @throws IOException  if the guard killed the worker for silence, or the stream
 	 *                      could not be read.
 	 */
-	private ContainerWorkerResult consumeOutput(ContainerSession session,
+	private WorkerResult consumeOutput(ContainerSession session,
 			RunningWorker worker) throws IOException {
 		BufferedReader reader = session.output();
 		AtomicLong lastActivity = new AtomicLong(System.currentTimeMillis());
 		AtomicBoolean killed = new AtomicBoolean(false);
 		Thread guard = startSilenceGuard(session, worker, lastActivity, killed);
 
-		ContainerWorkerResult result = null;
+		WorkerResult result = null;
 		try {
 			String line;
 			while ((line = reader.readLine()) != null) {
 				lastActivity.set(System.currentTimeMillis());
-				if (ContainerWorkerResult.isHeartbeat(line)) continue;
+				if (WorkerResult.isHeartbeat(line)) continue;
 
-				ContainerWorkerResult parsed = ContainerWorkerResult.parseLine(line);
+				WorkerResult parsed = WorkerResult.parseLine(line);
 				if (parsed != null) result = parsed;
 			}
 		} finally {
@@ -439,7 +437,7 @@ public abstract class WorkerProcessNode extends Node {
 	 * @param j       the job the output belongs to.
 	 * @param result  the worker's parsed result.
 	 */
-	private void forwardOutput(Job j, ContainerWorkerResult result) {
+	private void forwardOutput(Job j, WorkerResult result) {
 		Consumer<JobOutput> consumer = j.getOutputConsumer();
 		if (consumer == null) return;
 

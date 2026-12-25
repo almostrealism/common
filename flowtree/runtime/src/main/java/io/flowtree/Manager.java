@@ -17,6 +17,7 @@
 package io.flowtree;
 
 import io.flowtree.jobs.ExternalProcessJob;
+import io.flowtree.node.NodeGroup;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -65,9 +66,9 @@ public class Manager {
         task.setPriority(5.0);
 
         Properties p = new Properties();
-        p.setProperty("nodes.peers.max", "100");
+        p.setProperty(NodeGroup.NODE_PEERS_MAX_PROPERTY, "100");
         p.setProperty("group.taskjobs", "5");
-        p.setProperty("nodes.jobs.max", "2");
+        p.setProperty(NodeGroup.NODE_JOBS_MAX_PROPERTY, "2");
         p.setProperty("group.msc", "30");
         p.setProperty("server.status.file", "manager");
         p.setProperty("network.msg.verbose", "false");

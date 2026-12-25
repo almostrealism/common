@@ -23,14 +23,14 @@ import io.flowtree.channel.MemoryService;
 import io.flowtree.Server;
 import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.job.JobFactory;
-import io.flowtree.jobs.BlockReportRegistry;
+import io.flowtree.controller.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.JobDeliverable;
-import io.flowtree.jobs.CompletionListenerFanout;
+import io.flowtree.controller.CompletionListenerFanout;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
-import io.flowtree.jobs.PostCompletionCommandValidator;
+import io.flowtree.controller.PostCompletionCommandValidator;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
 import io.flowtree.msg.NodeProxy;
 import org.almostrealism.io.ConsoleFeatures;
@@ -385,6 +385,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.secretsHandler = new SecretsRequestHandler(notifiers, bodyReader, badRequest);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
+        githubWebhook.setPullRequests(githubProxyHandler::listPullRequestsForBranch);
         this.branchQueue = new BranchQueue(() -> statsQueryHandler.store(), notifiers,
                 body -> submitRequest(body, false),
                 () -> server != null && server.getNodeGroup().getServers().length > 0,
@@ -937,7 +938,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * <p>{@code selfNotify} is rejected unless {@code jobType=shell}: a shell command has no
      * agent intelligence to act on its own completion, so a wake-up is the only way that
      * completion becomes actionable, whereas a coding-agent job can already submit its own
-     * follow-up as its last action. See {@link io.flowtree.jobs.CompletionListenerFanout#fanoutSelf}.</p>
+     * follow-up as its last action. See {@link io.flowtree.controller.CompletionListenerFanout#fanoutSelf}.</p>
      *
      * <p>When resolution matches a workstream only because it lists the submitted {@code repoUrl}
      * among its {@code dependentRepos} (see

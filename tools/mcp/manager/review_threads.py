@@ -21,8 +21,10 @@ login comparison would call every owner comment answered the moment it was
 written. Instead every reply ``github_pr_reply`` posts ends with
 :data:`AGENT_REPLY_MARKER`, a hidden HTML comment, and a thread is answered
 only when it has a reply after its root and its latest comment ends with that
-marker (:func:`is_answered`). The same rule is implemented by
-``tools/ci/review_thread_state.py`` and ``io.flowtree.github.ReviewThread``;
+marker and was written by an account with write access (its
+``authorAssociation`` is one of :data:`TRUSTED_ASSOCIATIONS`), so a commenter
+who types the public marker cannot answer a thread (:func:`is_answered`). The same rule is implemented by
+``tools/ci/review_thread_state.py`` and ``io.flowtree.jobs.ReviewThread``;
 all three are driven by ``tools/ci/testdata/review-thread-cases.json``.
 
 GitHub requests go through ``server`` so the test suite's patches on
@@ -41,6 +43,7 @@ fragment ReviewComment on PullRequestReviewComment {
   originalLine
   body
   author { login }
+  authorAssociation
   createdAt
   replyTo { databaseId }
 }
@@ -135,6 +138,14 @@ AGENT_REPLY_MARKER = "<!-- flowtree-agent-reply -->"
 """The hidden HTML comment every agent reply ends with. GitHub renders it as
 nothing, so a reader sees only the reply's text."""
 
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+"""The GitHub ``authorAssociation`` values of accounts with write access. Only
+a marked reply from one of them answers a thread."""
+
+TRAILING_WHITESPACE = " \t\n\r\f\v"
+"""The characters that may follow the marker in an answering reply: ASCII
+whitespace only, the same set in every implementation of the rule."""
+
 THREAD_PAGE = 50
 """How many of a thread's newest comments the query reads, passed as its
 ``threadPage`` variable."""
@@ -158,24 +169,30 @@ def with_marker(body: str) -> str:
     return f"{text}\n\n{AGENT_REPLY_MARKER}"
 
 
-def is_answered(comment_bodies: list) -> bool:
+def is_answered(comment_bodies: list, latest_association: Optional[str] = None) -> bool:
     """Whether a thread whose comments, in thread order, have these bodies has
-    been answered by an agent: it has a reply after its root, and its latest
-    comment, trailing whitespace aside, ends with :data:`AGENT_REPLY_MARKER`
-    as :func:`with_marker` writes it. A comment that merely quotes or mentions
-    the marker is not an answer. A single-comment thread is never answered,
-    whoever wrote it.
+    been answered by an agent: it has a reply after its root, its latest
+    comment, trailing :data:`TRAILING_WHITESPACE` aside, ends with
+    :data:`AGENT_REPLY_MARKER` as :func:`with_marker` writes it, and that
+    comment's author has write access. A comment that merely quotes or
+    mentions the marker is not an answer, and neither is one an account
+    without write access ends with it. A single-comment thread is never
+    answered, whoever wrote it.
 
     Args:
         comment_bodies: The bodies of the thread's comments, root first; a
             long thread may be given as its root and its newest comments.
+        latest_association: The latest comment's GitHub ``authorAssociation``;
+            only :data:`TRUSTED_ASSOCIATIONS` answer. ``None`` when it was not
+            read, which never answers.
 
     Returns:
         ``True`` when an agent spoke last, ``False`` otherwise.
     """
     if len(comment_bodies) < 2:
         return False
-    return (comment_bodies[-1] or "").rstrip().endswith(AGENT_REPLY_MARKER)
+    return (latest_association in TRUSTED_ASSOCIATIONS
+            and (comment_bodies[-1] or "").rstrip(TRAILING_WHITESPACE).endswith(AGENT_REPLY_MARKER))
 
 
 def thread_comments(thread: dict) -> list:
@@ -235,7 +252,8 @@ def thread_comments(thread: dict) -> list:
             comment["thread_last_author"] = last_author
             comment["thread_answered"] = (
                 connection.get("totalCount", len(nodes)) > 1
-                and is_answered([n.get("body") for n in nodes]))
+                and is_answered([n.get("body") for n in nodes],
+                                nodes[-1].get("authorAssociation")))
         comments.append(comment)
     return comments
 
