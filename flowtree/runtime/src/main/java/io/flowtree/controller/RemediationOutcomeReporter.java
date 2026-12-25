@@ -21,7 +21,7 @@ import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.CommitStatus;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;

@@ -121,6 +121,28 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 	public static CompilationTimingListener compilationTimingListener;
 
 	/**
+	 * Runs a workload with the given listener receiving the compilations it causes, and restores
+	 * the previously registered {@link #compilationTimingListener} afterwards, whether or not the
+	 * workload completes normally. The listener only observes compilation; it does not change what
+	 * is compiled.
+	 *
+	 * @param <R>      the type of the workload's result
+	 * @param listener the listener to receive the compilations while the workload runs
+	 * @param workload the workload to run
+	 * @return the result of the workload
+	 */
+	public static <R> R observeCompilations(CompilationTimingListener listener, Supplier<R> workload) {
+		CompilationTimingListener previous = compilationTimingListener;
+		compilationTimingListener = listener;
+
+		try {
+			return workload.get();
+		} finally {
+			compilationTimingListener = previous;
+		}
+	}
+
+	/**
 	 * Global counter for assigning unique IDs to executor threads.
 	 */
 	public static int threadId = 0;

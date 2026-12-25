@@ -1,0 +1,95 @@
+name: "HPC Review Gate"
+
+# Named `pr-target-*` because it is triggered by `pull_request_target`.
+# GitHub's default Actions policy on a public repository blocks
+# `pull_request_target`; the owner permits it with one event-policy entry,
+# restricted to trusted actors, whose target is a single path pattern —
+# `.github/workflows/pr-target-*.yaml`. tools/tests/test_pr_target_workflow_naming.py
+# pins the prefix.
+#
+# Decides whether every class the HPC design review's risk gate flags on a pull
+# request is settled at the pull request's head: a ledger names its path, the
+# git blob id of its content at the head, and a CLEAN or FIXED verdict. A
+# flagged class with no such line — never reviewed, reviewed with the review
+# switched off, left UNRESOLVED, or changed after its verdict — is unsettled.
+# tools/ci/hpc_review_gate.py documents the decision.
+#
+# Why pull_request_target: the job's definition, the script and the risk
+# gate's rules (HpcRiskGate.java) all come from the target branch, so a pull
+# request cannot change the check that judges it. A change it makes to any of
+# them takes effect only after it merges. The job checks out the target branch
+# with no `ref:`, and fetches the pull request's commits as git objects only:
+# nothing from the pull request is checked out, built, imported or executed,
+# and the job holds no secret and a read-only token. Never add a `ref:` to the
+# checkout and never run a file from the head.
+#
+# HPC_REVIEW_GATE_ENFORCE is the one switch. While it is not exactly "true"
+# the gate reports what it found (warnings and the step summary) and passes;
+# set to "true" it fails the pull request on any unsettled flagged class. It
+# lives in this file, on the target branch, so a pull request cannot flip it
+# for itself, and it is not a repository variable. Every run prints the mode.
+# A check that cannot run (a git failure, rules it cannot read) fails in both
+# modes.
+#
+# No ledger is passed yet: the review's ledger is written on the agent host
+# that ran the job, and nothing publishes it where CI can read it. Until the
+# controller serves a signed copy, every flagged class reports as unreviewed.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [master]
+
+permissions: {}
+
+concurrency:
+  group: hpc-review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  hpc-review-gate:
+    name: HPC review gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      HPC_REVIEW_GATE_ENFORCE: "false"
+    steps:
+      - name: Checkout the target branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the pull request head as objects only
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          git fetch --no-tags "$REPO_URL" "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/head"
+          if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags "$REPO_URL" "$HEAD_SHA"
+          fi
+          git cat-file -e "${HEAD_SHA}^{commit}"
+
+      - name: Judge the head
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          ENFORCE=""
+          if [ "$HPC_REVIEW_GATE_ENFORCE" = "true" ]; then
+            ENFORCE="--enforce"
+            echo "HPC review gate: enforcing"
+          else
+            echo "HPC review gate: reporting only (HPC_REVIEW_GATE_ENFORCE is not true)"
+          fi
+          python3 -I tools/ci/hpc_review_gate.py \
+            --repo . \
+            --head "$HEAD_SHA" \
+            --base HEAD \
+            --rules flowtree/runtime/src/main/java/io/flowtree/jobs/HpcRiskGate.java \
+            --json "${RUNNER_TEMP}/hpc-review-gate.json" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            $ENFORCE

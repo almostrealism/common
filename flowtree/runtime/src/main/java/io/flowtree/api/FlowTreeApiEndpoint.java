@@ -23,14 +23,14 @@ import io.flowtree.channel.MemoryService;
 import io.flowtree.Server;
 import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.job.JobFactory;
-import io.flowtree.jobs.BlockReportRegistry;
+import io.flowtree.controller.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.JobDeliverable;
-import io.flowtree.jobs.CompletionListenerFanout;
+import io.flowtree.controller.CompletionListenerFanout;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
-import io.flowtree.jobs.PostCompletionCommandValidator;
+import io.flowtree.controller.PostCompletionCommandValidator;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
 import io.flowtree.msg.NodeProxy;
 import org.almostrealism.io.ConsoleFeatures;
@@ -950,7 +950,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * <p>{@code selfNotify} is rejected unless {@code jobType=shell}: a shell command has no
      * agent intelligence to act on its own completion, so a wake-up is the only way that
      * completion becomes actionable, whereas a coding-agent job can already submit its own
-     * follow-up as its last action. See {@link io.flowtree.jobs.CompletionListenerFanout#fanoutSelf}.</p>
+     * follow-up as its last action. See {@link io.flowtree.controller.CompletionListenerFanout#fanoutSelf}.</p>
      *
      * <p>A branch that more than one workstream commits to — above all a companion branch, which a
      * workstream of another repository carries as a dependent repository — is decided by
@@ -1327,7 +1327,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     private ShellCommandSubmissionHandler shellCommandSubmissionHandler() {
         return new ShellCommandSubmissionHandler(notifiers, listener,
-                delayedJobs, this::getListeningPort, selfNotifyJobs);
+                delayedJobs, this::getListeningPort, selfNotifyJobs, jobLifecycleRecorder);
     }
 
     /**

@@ -43,7 +43,6 @@ import java.util.Map;
  *
  * @author Michael Murray
  * @see CodingAgentJobEvent
- * @see JobCompletionListener
  */
 public class JobCompletionEvent {
 
@@ -197,8 +196,8 @@ public class JobCompletionEvent {
     /**
      * Whether the completing job asked its own workstream to be notified
      * with a wake-up job when this event fires. A job-level opt-in,
-     * currently only settable by {@link ShellCommandJob}; see
-     * {@link CompletionListenerFanout#fanoutSelf(String, JobCompletionEvent)}.
+     * currently only settable by {@link ShellCommandJob}. The receiver of the
+     * event, not the job, decides how the wake-up is delivered.
      */
     private boolean selfNotify;
 

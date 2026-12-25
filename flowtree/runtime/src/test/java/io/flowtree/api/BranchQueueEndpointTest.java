@@ -24,6 +24,7 @@ import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.QueuedJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.junit.After;
@@ -48,7 +49,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * End-to-end tests, over HTTP, of each branch's queue ({@link BranchQueue}):
@@ -578,33 +578,47 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
-     * A job only the workstream's notifier knows of (submitted by a Slack
-     * message, which writes no store row) is lost by the same rule: a queued
-     * job waits for it while it is recent, and is held and reported, naming it,
-     * once it has been pending past the lost threshold.
+     * A job a Slack message dispatched, which does not pass through the submit
+     * endpoint, records the controller-owned {@code SUBMITTED} row as an API
+     * submission does, so the queue sees it in the job store: a submission that
+     * asks to queue waits behind it instead of starting beside it.
      *
      * @throws IOException if a request fails
      */
     @Test(timeout = 60000)
-    public void lostJobOnlyTheNotifierReportsHoldsTheQueue() throws IOException {
-        Instant longAgo = Instant.now().minus(PendingJob.DEFAULT_LOST_THRESHOLD.plus(Duration.ofHours(1)));
-        AtomicReference<Instant> submitted = new AtomicReference<>(Instant.now());
-        notifier.onJobSubmitted(WORKSTREAM_ID,
-                new JobCompletionEvent("slack-job", JobCompletionEvent.Status.SUBMITTED, "from Slack") {
-                    @Override
-                    public Instant getEventTime() { return submitted.get(); }
-                });
-        String queued = queueId(submit("after-slack", queue()));
-        Assert.assertEquals("slack-job", field(entry(queued), "behindJobId"));
-        endpoint.completeJob(WORKSTREAM_ID, JobCompletionEvent.success("unrelated", "unrelated"));
-        assertEntry(queued, "QUEUED", 1);
+    public void slackDispatchedJobHoldsTheQueue() throws IOException {
+        notifier.setStatsStore(stats);
+        SlackDispatch slack = new SlackDispatch();
+        slack.setServer(server);
+        Assert.assertTrue("the Slack message dispatched a job",
+                slack.dispatch(notifier.getWorkstreams().get(WORKSTREAM_ID), "from Slack"));
+        String slackJob = server.queued.get(0).getTaskId();
+        Assert.assertEquals(List.of(slackJob),
+                stats.getPendingJobs(WORKSTREAM_ID).stream().map(PendingJob::jobId).toList());
 
-        submitted.set(longAgo);
-        endpoint.completeJob(WORKSTREAM_ID, JobCompletionEvent.success("unrelated-2", "unrelated"));
-        String held = entry(queued);
-        Assert.assertEquals("HELD", field(held, "state"));
-        Assert.assertTrue(held, field(held, "reason").contains("slack-job"));
-        Assert.assertTrue("nothing started beside the lost job", server.queued.isEmpty());
+        String queued = queueId(submit("after-slack", queue()));
+        Assert.assertEquals(slackJob, field(entry(queued), "behindJobId"));
+        Assert.assertEquals("nothing started beside the Slack job", 1, server.queued.size());
+    }
+
+    /** A Slack listener on the test notifier whose message submission the test drives directly. */
+    private final class SlackDispatch extends SlackListener {
+
+        /** Creates the listener over the test notifier. */
+        SlackDispatch() {
+            super(notifier);
+        }
+
+        /**
+         * Submits a job for {@code prompt} as a Slack message to the workstream's channel does.
+         *
+         * @param workstream the workstream the message was posted to
+         * @param prompt     the message text
+         * @return whether a job was dispatched
+         */
+        boolean dispatch(Workstream workstream, String prompt) {
+            return submitJob(workstream, prompt, null, null);
+        }
     }
 
     /**

@@ -18,6 +18,7 @@ package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.controller.JobLifecycleRecorder;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.ShellCommandJob;
 import io.flowtree.slack.NotifierRegistry;
@@ -25,6 +26,7 @@ import io.flowtree.slack.SlackListener;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntSupplier;
@@ -35,7 +37,8 @@ import java.util.function.IntSupplier;
  *
  * <p>Extracted from {@code FlowTreeApiEndpoint} so the shell-job construction
  * (repository/branch/working-directory resolution, required labels, the
- * submission notification, and delayed dispatch) has a single home instead of
+ * controller-owned {@code SUBMITTED} row, the submission notification, and
+ * delayed dispatch) has a single home instead of
  * inflating the endpoint's already-long dispatch method; see
  * {@code flowtree/CLAUDE.md}'s guidance that a file near its length cap should
  * be refactored into a cohesive collaborator rather than compressed.</p>
@@ -74,6 +77,8 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
      * rather than trusted from the posted status body.
      */
     private final Set<String> selfNotifyJobs;
+    /** Records the controller-owned {@code SUBMITTED} row of each job, as a coding-agent submission's is. */
+    private final JobLifecycleRecorder lifecycle;
 
     /**
      * Constructs a new handler bound to the given collaborators.
@@ -83,17 +88,21 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
      * @param delayedJobs    the endpoint's dispatch queue to its FlowTree server
      * @param listeningPort  supplies the endpoint's current listening port
      * @param selfNotifyJobs registry of job IDs eligible for self-notify on completion
+     * @param lifecycle      records each job's {@code SUBMITTED} row; one without a
+     *                       stats store records nothing
      */
     ShellCommandSubmissionHandler(NotifierRegistry notifiers,
                                   SlackListener listener,
                                   DelayedJobQueue delayedJobs,
                                   IntSupplier listeningPort,
-                                  Set<String> selfNotifyJobs) {
+                                  Set<String> selfNotifyJobs,
+                                  JobLifecycleRecorder lifecycle) {
         this.notifiers = notifiers;
         this.listener = listener;
         this.delayedJobs = delayedJobs;
         this.listeningPort = listeningPort;
         this.selfNotifyJobs = selfNotifyJobs;
+        this.lifecycle = lifecycle;
     }
 
     /**
@@ -109,7 +118,7 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
      * @param delaySeconds   delay before dispatch, or {@code 0} for immediate
      * @param selfNotify     when {@code true}, the job's own workstream is woken with
      *                       a follow-up job when this command completes; see
-     *                       {@code io.flowtree.jobs.CompletionListenerFanout#fanoutSelf}
+     *                       {@code io.flowtree.controller.CompletionListenerFanout#fanoutSelf}
      * @return the JSON submission response
      */
     Response handle(Workstream workstream, String command, String targetBranch, String repoUrl,
@@ -123,7 +132,8 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
         if (listener != null && listener.getDefaultWorkspacePath() != null) {
             factory.setDefaultWorkspacePath(listener.getDefaultWorkspacePath());
         }
-        for (Map.Entry<String, String> entry : workstream.requiredLabelsWith(requiredLabels).entrySet()) {
+        Map<String, String> labels = workstream.requiredLabelsWith(requiredLabels);
+        for (Map.Entry<String, String> entry : labels.entrySet()) {
             factory.setRequiredLabel(entry.getKey(), entry.getValue());
         }
         String jobUrl = workstream.jobUrl(listeningPort.getAsInt(), jobId);
@@ -134,6 +144,8 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
         JobCompletionEvent startEvent = JobCompletionEvent.started(
                 jobId, ShellCommandJob.summarizeCommand(command));
         startEvent.withGitInfo(factory.getTargetBranch(), null, null, null, false);
+        lifecycle.recordSubmitted(jobId, workstream.getWorkstreamId(), startEvent.getDescription(),
+                null, labels, Instant.now());
         notifiers.completionListener(workstream.getWorkstreamId())
                 .onJobSubmitted(workstream.getWorkstreamId(), startEvent);
 

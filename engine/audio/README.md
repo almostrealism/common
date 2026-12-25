@@ -601,7 +601,7 @@ metadata-edited copies hash differently and are not reported; near-duplicate det
 is out of scope. More precisely, a group is the files that held the same bytes *when
 they were hashed*: the identifier of a path is cached for the life of the process, so a
 file overwritten in place stays in its old group until the process restarts. Paths are
-recorded in canonical form, so a symbolic link and its target count as one path; two
+compared in canonical form, so a symbolic link and its target count as one path; two
 hard links to one file are two paths and do form a group.
 
 ### Internal Data Structures

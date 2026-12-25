@@ -378,6 +378,55 @@ public class MeshTest extends TestSuiteBase {
 		assertEquals(new Vector(0.5, 0.75, 2.0), v[5]);
 	}
 
+	/**
+	 * Extruding the face (0, 1, 2) of the unit right triangle by (0, 0, 1) creates the offset
+	 * vertices a = 3, b = 4, c = 5 and closes a triangular prism. Each face edge (pi, pj) and its
+	 * offset copy (ai, aj) bound a side quad, split into (pi, pj, ai) and (pj, aj, ai):
+	 * edge (0, 1) gives (0, 1, 3) and (1, 4, 3); edge (1, 2) gives (1, 2, 4) and (2, 5, 4);
+	 * edge (2, 0) gives (2, 0, 5) and (0, 3, 5). The cap is (3, 4, 5). The closed, triangulated
+	 * prism has twelve edges (three on each end, three vertical, one diagonal per side quad),
+	 * each shared by exactly two triangles.
+	 */
+	@Test(timeout = 30000)
+	public void extrudeFaceClosesPrism() {
+		Mesh m = singleTriangle();
+		m.extrudeFace(0, new Vector(0.0, 0.0, 1.0));
+
+		int[][] expected = {
+				{0, 1, 2},
+				{0, 1, 3}, {1, 4, 3},
+				{1, 2, 4}, {2, 5, 4},
+				{2, 0, 5}, {0, 3, 5},
+				{3, 4, 5}
+		};
+
+		int[][] data = m.getTriangleData();
+		Assert.assertEquals(expected.length, data.length);
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertArrayEquals("triangle " + i, expected[i], data[i]);
+		}
+
+		int[][] edgeUse = new int[6][6];
+		for (int[] t : data) {
+			for (int k = 0; k < 3; k++) {
+				int p = t[k];
+				int q = t[(k + 1) % 3];
+				edgeUse[Math.min(p, q)][Math.max(p, q)]++;
+			}
+		}
+
+		int edges = 0;
+		for (int p = 0; p < 6; p++) {
+			for (int q = p + 1; q < 6; q++) {
+				if (edgeUse[p][q] == 0) continue;
+				edges++;
+				Assert.assertEquals("edge " + p + "-" + q, 2, edgeUse[p][q]);
+			}
+		}
+
+		Assert.assertEquals(12, edges);
+	}
+
 	/** Extruding a face by a length offsets its vertices along the face normal by that length. */
 	@Test(timeout = 30000)
 	public void extrudeFaceAlongNormal() {

@@ -27,7 +27,7 @@ import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.QueuedJob;
 import io.flowtree.controller.QueuedJob.State;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.Workstream;
@@ -38,7 +38,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -67,8 +66,9 @@ import java.util.function.Supplier;
  * includes every agent CI dispatched to the branch, since CI dispatches through
  * the same submit path, and every other workstream committing to the branch of
  * another of the job's checkouts ({@link NotifierRegistry#findPeersOnBranch}). Each
- * workstream's jobs are those the job store records running or pending and
- * those its notifier still reports in flight
+ * workstream's jobs are those the job store records running or pending, since
+ * every path that dispatches a job records it there; a controller with no job
+ * store has only its notifiers, and counts the jobs they report in flight
  * ({@link NotifierRegistry#getInFlightJobIds}). A submission that sets
  * {@value #CONCURRENT_ON_BRANCH} is the explicit choice to run beside in-flight
  * work and is never queued.</p>
@@ -336,7 +336,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                         + " this controller has no data directory or no job store, so nothing can be queued");
             }
             return continuing.get() ? null : occupied(resolution, repoUrl, branch,
-                    inFlight(null, workstreamId, repoUrl, branch));
+                    inFlight(jobStore, workstreamId, repoUrl, branch));
         }
 
         List<QueuedJob> onBranch = refreshed(queue, jobStore, repoUrl, branch);
@@ -727,9 +727,10 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * Returns every running or pending job of every workstream committing to
      * the branch, newest first: the resolved workstream, every workstream
      * committing to the branch of {@code repoUrl}, and its peers through the job's
-     * other checkouts ({@link NotifierRegistry#findPeersOnBranch}). A job only
-     * the workstream's notifier reports in flight was submitted by a path that
-     * writes no store row; it counts as lost by the same rule ({@link #notified}).
+     * other checkouts ({@link NotifierRegistry#findPeersOnBranch}). The jobs are
+     * those the job store records, which every dispatch path writes; without a
+     * job store they are those the workstreams' notifiers report in flight, lost
+     * by the same rule ({@link #notified}).
      *
      * @param jobStore     the job store, or {@code null} when the controller has none
      * @param workstreamId the resolved workstream, or {@code null}
@@ -751,20 +752,18 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         }
         Instant now = Instant.now();
         List<InFlight> inFlight = new ArrayList<>();
-        Set<String> listed = new HashSet<>();
         for (String id : workstreams) {
-            if (jobStore != null) {
-                for (ActiveJob job : jobStore.getActiveJobs(id)) {
-                    if (listed.add(job.jobId())) inFlight.add(new InFlight(job.jobId(), job.startedAt(), false));
+            if (jobStore == null) {
+                for (String jobId : notifiers.getInFlightJobIds(id)) {
+                    inFlight.add(notified(id, jobId, now));
                 }
-                for (PendingJob job : jobStore.getPendingJobs(id)) {
-                    if (listed.add(job.jobId())) {
-                        inFlight.add(new InFlight(job.jobId(), job.submittedAt(), job.isLost(lostThreshold, now)));
-                    }
-                }
+                continue;
             }
-            for (String jobId : notifiers.getInFlightJobIds(id)) {
-                if (listed.add(jobId)) inFlight.add(notified(id, jobId, now));
+            for (ActiveJob job : jobStore.getActiveJobs(id)) {
+                inFlight.add(new InFlight(job.jobId(), job.startedAt(), false));
+            }
+            for (PendingJob job : jobStore.getPendingJobs(id)) {
+                inFlight.add(new InFlight(job, lostThreshold, now));
             }
         }
         inFlight.sort(Comparator.comparing(InFlight::since, Comparator.nullsFirst(Comparator.naturalOrder())).reversed());
@@ -784,9 +783,11 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     private InFlight notified(String workstreamId, String jobId, Instant now) {
         JobCompletionEvent event = notifiers.notifierFor(workstreamId).getJob(jobId);
         if (event == null) return new InFlight(jobId, null, false);
-        PendingJob job = new PendingJob(jobId, workstreamId, event.getEventTime(), null, null, event.getDescription());
-        return new InFlight(jobId, job.submittedAt(),
-                event.getStatus() == JobCompletionEvent.Status.SUBMITTED && job.isLost(lostThreshold, now));
+        if (event.getStatus() != JobCompletionEvent.Status.SUBMITTED) {
+            return new InFlight(jobId, event.getEventTime(), false);
+        }
+        return new InFlight(new PendingJob(jobId, workstreamId, event.getEventTime(), null, null,
+                event.getDescription()), lostThreshold, now);
     }
 
     /** Holds an entry and tells its workstream why. */
@@ -852,5 +853,19 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * @param since when it started, or when it was accepted if pending
      * @param lost  whether it is pending past the lost threshold
      */
-    private record InFlight(String jobId, Instant since, boolean lost) { }
+    private record InFlight(String jobId, Instant since, boolean lost) {
+
+        /**
+         * A job accepted but not yet started: in flight since it was accepted,
+         * and lost when it has waited past {@code lostThreshold}
+         * ({@link PendingJob#isLost}).
+         *
+         * @param job           the pending job
+         * @param lostThreshold the lost threshold
+         * @param now           the reference instant
+         */
+        InFlight(PendingJob job, Duration lostThreshold, Instant now) {
+            this(job.jobId(), job.submittedAt(), job.isLost(lostThreshold, now));
+        }
+    }
 }

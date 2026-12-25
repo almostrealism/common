@@ -17,7 +17,7 @@
 package io.flowtree.slack;
 
 import io.flowtree.Server;
-import io.flowtree.jobs.CiPromptScript;
+import io.flowtree.controller.CiPromptScript;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
@@ -26,6 +26,7 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -723,6 +724,11 @@ public class SlackListener implements ConsoleFeatures {
         JobCompletionEvent startEvent = JobCompletionEvent.started(factory.getTaskId(), factory.getDisplaySummary());
         startEvent.withGitInfo(workstream.getDefaultBranch(), null, null, null, false);
 
+        JobStatsStore statsStore = wsNotifier.getStatsStore();
+        if (statsStore != null) {
+            statsStore.recordJobSubmitted(factory.getTaskId(), workstream.getWorkstreamId(),
+                    factory.getDisplaySummary(), null, requiredLabels, Instant.now());
+        }
         wsNotifier.onJobSubmitted(workstream.getWorkstreamId(), startEvent, replyTo);
 
         // Queue locally — the NodeGroup relay mechanism distributes

@@ -26,9 +26,14 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Stream;
 
 /**
@@ -322,8 +327,11 @@ public class ContentIndexTest extends TestSuiteBase {
 	/**
 	 * When the file an identifier resolves to is deleted on disk without the index
 	 * being told, a lookup returns the next recorded copy that still exists, in
-	 * recording order, and returns {@code null} only once no copy is left. Reading
-	 * never changes the index, so the generation does not advance.
+	 * recording order, and returns {@code null} only once no copy is left. Each
+	 * lookup that returns something other than the previous lookup of the same
+	 * identifier advances the generation once (the first lookup has nothing to
+	 * differ from), so a derivation keyed on the generation is worked out again; a
+	 * lookup of an unknown identifier changes nothing.
 	 */
 	@Test(timeout = 60000)
 	public void deletedPrimaryResolvesToTheNextExistingCopy() throws IOException {
@@ -345,7 +353,299 @@ public class ContentIndexTest extends TestSuiteBase {
 		Assert.assertTrue(third.delete());
 		Assert.assertNull(index.fileFor("id-a"));
 		Assert.assertNull(index.fileFor("id-unknown"));
+		Assert.assertEquals(before + 2, index.getGeneration());
+	}
+
+	/**
+	 * Looking up an identifier that is not indexed, repeatedly, never advances the
+	 * generation, and neither does reading the generation when nothing on disk has
+	 * changed since the lookups.
+	 */
+	@Test(timeout = 60000)
+	public void stableLookupsDoNotAdvanceTheGeneration() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+		index.put("id-a", file);
+
+		long before = index.getGeneration();
+		for (int i = 0; i < 3; i++) {
+			Assert.assertNull(index.fileFor("id-missing"));
+			Assert.assertEquals(file, index.fileFor("id-a"));
+			Assert.assertEquals(before, index.getGeneration());
+		}
+	}
+
+	/**
+	 * Looking up an identifier that has no recorded path, on an index that has
+	 * nothing yet and on one that does, returns {@code null} and leaves the
+	 * generation where it was. Recording that identifier afterwards advances the
+	 * generation exactly once and the lookup finds it.
+	 */
+	@Test(timeout = 60000)
+	public void unknownIdentifierLookupsAreNotTracked() throws IOException {
+		ContentIndex index = new ContentIndex();
+		long empty = index.getGeneration();
+		Assert.assertNull(index.fileFor("id-new"));
+		Assert.assertEquals(empty, index.getGeneration());
+
+		File existing = newFile();
+		index.put("id-a", existing);
+		long before = index.getGeneration();
+		for (int i = 0; i < 100; i++) {
+			Assert.assertNull(index.fileFor("id-unknown-" + i));
+		}
+		Assert.assertNull(index.fileFor("id-new"));
 		Assert.assertEquals(before, index.getGeneration());
+
+		File added = newFile();
+		index.put("id-new", added);
+		Assert.assertEquals(before + 1, index.getGeneration());
+		Assert.assertEquals(added, index.fileFor("id-new"));
+		Assert.assertEquals(before + 1, index.getGeneration());
+	}
+
+	/**
+	 * An identifier whose recorded files are all gone is still tracked when looked
+	 * up, even though the lookup returns {@code null}: restoring the file advances
+	 * the generation at the next read.
+	 */
+	@Test(timeout = 60000)
+	public void recordedIdentifierWithNoExistingFileIsStillTracked() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+		index.put("id-a", file);
+		Assert.assertTrue(file.delete());
+
+		Assert.assertNull(index.fileFor("id-a"));
+		long gone = index.getGeneration();
+		Assert.assertEquals(gone, index.getGeneration());
+
+		Assert.assertTrue(file.createNewFile());
+		Assert.assertEquals(gone + 1, index.getGeneration());
+		Assert.assertEquals(file, index.fileFor("id-a"));
+	}
+
+	/**
+	 * A change to the entries forgets the lookups remembered before it: a file
+	 * deleted after the entries were replaced does not advance the generation
+	 * through a lookup made before the replacement, and the first lookup after
+	 * it does not advance the generation either.
+	 */
+	@Test(timeout = 60000)
+	public void replacingEntriesForgetsEarlierLookups() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+		index.put("id-a", file);
+		Assert.assertEquals(file, index.fileFor("id-a"));
+
+		long before = index.getGeneration();
+		index.replace(Map.of("id-a", file));
+		long replaced = index.getGeneration();
+		Assert.assertEquals(before + 1, replaced);
+
+		Assert.assertTrue(file.delete());
+		Assert.assertEquals(replaced, index.getGeneration());
+		Assert.assertNull(index.fileFor("id-a"));
+		Assert.assertEquals(replaced, index.getGeneration());
+	}
+
+	/**
+	 * A file deleted on disk after a lookup resolved to it advances the generation
+	 * the next time the generation is read, before anything looks the identifier up
+	 * again, so a value derived from that lookup and keyed on the generation is not
+	 * kept. Reading the generation again without a further change does not advance
+	 * it, and the recorded copies are left as they were.
+	 */
+	@Test(timeout = 60000)
+	public void deletingAResolvedFileAdvancesTheGeneration() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+		index.put("id-a", first);
+		index.put("id-a", second);
+
+		Assert.assertEquals(first, index.fileFor("id-a"));
+		long derived = index.getGeneration();
+		Assert.assertEquals(derived, index.getGeneration());
+
+		Assert.assertTrue(first.delete());
+		long after = index.getGeneration();
+		Assert.assertEquals(derived + 1, after);
+		Assert.assertEquals(second, index.fileFor("id-a"));
+		Assert.assertEquals(after, index.getGeneration());
+
+		Assert.assertTrue(first.createNewFile());
+		Assert.assertEquals("a restored file is resolved again, and that is a change too",
+				after + 1, index.getGeneration());
+		Assert.assertEquals(first, index.fileFor("id-a"));
+		Assert.assertEquals(List.of(first, second), index.filesFor("id-a"));
+	}
+
+	/**
+	 * Readers of the generation that race each other after a resolved file is
+	 * deleted all see it advanced: none of them can find the new answer already
+	 * remembered by another reader and still report the generation from before
+	 * the deletion.
+	 */
+	@Test(timeout = 60000)
+	public void concurrentReadersAllSeeADeletionAdvanceTheGeneration() throws Exception {
+		for (int round = 0; round < 50; round++) {
+			ContentIndex index = new ContentIndex();
+			File first = newFile();
+			File second = newFile();
+			index.put("id-a", first);
+			index.put("id-a", second);
+			Assert.assertEquals(first, index.fileFor("id-a"));
+			long derived = index.getGeneration();
+
+			Assert.assertTrue(first.delete());
+			int readers = 8;
+			CyclicBarrier start = new CyclicBarrier(readers);
+			ExecutorService executor = Executors.newFixedThreadPool(readers);
+			try {
+				List<Future<Long>> seen = new ArrayList<>();
+				for (int i = 0; i < readers; i++) {
+					seen.add(executor.submit(() -> {
+						start.await();
+						return index.getGeneration();
+					}));
+				}
+
+				for (Future<Long> generation : seen) {
+					Assert.assertEquals(derived + 1, generation.get().longValue());
+				}
+			} finally {
+				executor.shutdownNow();
+			}
+		}
+	}
+
+	/**
+	 * Two spellings of the same file, neither of them canonical, are one file: the
+	 * second is not recorded as a copy of the first, so no duplicate group of one
+	 * file is reported, and forgetting the file under either spelling forgets it.
+	 */
+	@Test(timeout = 60000)
+	public void twoNonCanonicalSpellingsAreOneFile() throws IOException {
+		File dir = Files.createTempDirectory("content-index-spellings").toFile();
+		File viaA = spelling(dir, "a");
+		File viaB = spelling(dir, "b");
+		Files.writeString(new File(dir, "x.wav").toPath(), "x");
+		Assert.assertNotEquals(viaA, viaB);
+		Assert.assertEquals(viaA.getCanonicalFile(), viaB.getCanonicalFile());
+
+		ContentIndex index = new ContentIndex();
+		index.put("id-x", viaA);
+		index.put("id-x", viaB);
+
+		Assert.assertEquals(List.of(viaA), index.filesFor("id-x"));
+		Assert.assertTrue(index.duplicateGroups().isEmpty());
+
+		index.forget(viaB);
+		Assert.assertNull(index.fileFor("id-x"));
+		Assert.assertEquals(0, index.size());
+	}
+
+	/**
+	 * A builder follows the same identity rule as a single put: two providers whose keys
+	 * spell one file differently record it once, and the spelling recorded is recognised
+	 * when the file is later forgotten under another.
+	 */
+	@Test(timeout = 60000)
+	public void recordingTwoSpellingsRecordsOneFile() throws IOException {
+		File dir = Files.createTempDirectory("content-index-recorded").toFile();
+		File viaA = spelling(dir, "a");
+		File viaB = spelling(dir, "b");
+		Files.writeString(new File(dir, "x.wav").toPath(), "x");
+
+		ContentIndex index = new ContentIndex();
+		ContentIndex.Builder builder = index.builder();
+		String identifier = builder.record(new FileWaveDataProvider(viaA));
+		Assert.assertEquals(identifier, builder.record(new FileWaveDataProvider(viaB)));
+		Assert.assertEquals(1, builder.install());
+
+		Assert.assertEquals(List.of(viaA), index.filesFor(identifier));
+		Assert.assertTrue(index.duplicateGroups().isEmpty());
+
+		index.forget(viaB);
+		Assert.assertEquals(0, index.size());
+	}
+
+	/**
+	 * Forgetting the copy an identifier resolves to because the file recorded before it
+	 * is gone from disk is a change like forgetting the first one: the generation
+	 * advances, with or without an earlier lookup, and an identifier left with no
+	 * existing copy is dropped.
+	 */
+	@Test(timeout = 60000)
+	public void forgettingTheCopyInUseAdvancesTheGeneration() throws IOException {
+		for (boolean lookup : new boolean[] { true, false }) {
+			ContentIndex index = new ContentIndex();
+			File first = newFile();
+			File second = newFile();
+			index.put("id-a", first);
+			index.put("id-a", second);
+
+			Assert.assertTrue(first.delete());
+			if (lookup) Assert.assertEquals(second, index.fileFor("id-a"));
+
+			long before = index.getGeneration();
+			index.forget(second);
+			Assert.assertEquals(before + 1, index.getGeneration());
+			Assert.assertNull(index.fileFor("id-a"));
+			Assert.assertEquals(0, index.size());
+		}
+	}
+
+	/**
+	 * Putting a further copy of content whose first file is gone, but which still
+	 * resolves to a later copy, changes neither what it resolves to nor the generation.
+	 */
+	@Test(timeout = 60000)
+	public void putKeepsTheCopyInUseWhenTheFirstFileIsGone() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+		File third = newFile();
+		index.put("id-a", first);
+		index.put("id-a", second);
+		Assert.assertTrue(first.delete());
+		Assert.assertEquals(second, index.fileFor("id-a"));
+
+		long before = index.getGeneration();
+		index.put("id-a", third);
+		Assert.assertEquals(second, index.fileFor("id-a"));
+		Assert.assertEquals(before, index.getGeneration());
+		Assert.assertEquals(List.of(second, third), index.filesFor("id-a"));
+	}
+
+	/**
+	 * A file re-indexed under a new identifier through another non-canonical
+	 * spelling leaves its old identifier, as it does when spelled the same way.
+	 */
+	@Test(timeout = 60000)
+	public void respellingUnderANewIdentifierLeavesTheOldOne() throws IOException {
+		File dir = Files.createTempDirectory("content-index-respelled").toFile();
+		File viaA = spelling(dir, "a");
+		File viaB = spelling(dir, "b");
+		Files.writeString(new File(dir, "x.wav").toPath(), "x");
+
+		ContentIndex index = new ContentIndex();
+		index.put("id-old", viaA);
+		index.put("id-new", viaB);
+
+		Assert.assertNull(index.fileFor("id-old"));
+		Assert.assertEquals(viaB, index.fileFor("id-new"));
+		Assert.assertEquals(1, index.size());
+	}
+
+	/**
+	 * Returns a spelling of {@code dir/x.wav} that goes through the subdirectory
+	 * {@code via} and back, creating the subdirectory so the spelling resolves.
+	 */
+	private static File spelling(File dir, String via) {
+		Assert.assertTrue(new File(dir, via).mkdirs());
+		return new File(dir, via + File.separator + ".." + File.separator + "x.wav");
 	}
 
 	/**
