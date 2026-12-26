@@ -326,6 +326,83 @@ public class CollectionPadTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Padding to the input's own shape with zero offsets needs no padding computation,
+	 * so {@code pad} returns the input producer itself.
+	 */
+	@Test(timeout = 30000)
+	public void padIdentityReturnsInput() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		CollectionProducer input = cp(data);
+
+		CollectionProducer padded = pad(shape(2, 3), input, 0, 0);
+		Assert.assertSame(input, padded);
+
+		PackedCollection result = padded.evaluate();
+		Assert.assertEquals(shape(2, 3), result.getShape());
+		for (int i = 0; i < 6; i++) {
+			assertEquals(i + 1.0, result.toDouble(i));
+		}
+	}
+
+	/**
+	 * When the target shape matches the input's dimensions but uses a different traversal
+	 * axis, {@code pad} returns the input traversed to that axis instead of padding it.
+	 */
+	@Test(timeout = 30000)
+	public void padIdentityTraversesAxis() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		CollectionProducer input = cp(data);
+
+		CollectionProducer padded = pad(shape(2, 3).traverse(1), input, 0, 0);
+		Assert.assertNotSame(input, padded);
+		Assert.assertEquals(1, shape(padded).getTraversalAxis());
+		Assert.assertEquals(6, shape(padded).getTotalSize());
+
+		PackedCollection result = padded.evaluate();
+		for (int i = 0; i < 6; i++) {
+			assertEquals(i + 1.0, result.toDouble(i));
+		}
+	}
+
+	/**
+	 * Zero offsets with a larger target shape still pad: the input fills the leading
+	 * positions and the remainder is zero.
+	 */
+	@Test(timeout = 30000)
+	public void padZeroOffsetLargerShape() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+
+		PackedCollection result = pad(shape(2, 4), cp(data), 0, 0).evaluate();
+		Assert.assertEquals(2, result.getShape().length(0));
+		Assert.assertEquals(4, result.getShape().length(1));
+		for (int i = 0; i < 2; i++) {
+			for (int j = 0; j < 3; j++) {
+				assertEquals(data.valueAt(i, j), result.valueAt(i, j));
+			}
+			assertEquals(0.0, result.valueAt(i, 3));
+		}
+	}
+
+	/**
+	 * A non-zero offset is never an identity: the data shifts by the offset and the
+	 * vacated leading position is zero.
+	 */
+	@Test(timeout = 30000)
+	public void padNonZeroOffset() {
+		PackedCollection data = pack(1.0, 2.0, 3.0);
+		CollectionProducer input = cp(data);
+
+		CollectionProducer padded = pad(shape(4), input, 1);
+		Assert.assertNotSame(input, padded);
+
+		PackedCollection result = padded.evaluate();
+		assertEquals(0.0, result.valueAt(0));
+		assertEquals(1.0, result.valueAt(1));
+		assertEquals(2.0, result.valueAt(2));
+		assertEquals(3.0, result.valueAt(3));
+	}
+
+	/**
 	 * Tests concatenation operation with a small batch of scalars.
 	 */
 	@Test(timeout = 30000)
