@@ -41,10 +41,12 @@ import java.util.List;
  * it as a plain dense layer. The output is {@code V @ x + bias}, with the base bias, which is not
  * adapted.</p>
  *
- * <p>The factors are initialized by the layer's {@link #setup() setup} operation, which runs when
+ * <p>New factors are initialized by the layer's {@link #setup() setup} operation, which runs when
  * the model holding the layer is compiled or reset, as for {@link LayerFeatures#dense dense} layers;
- * compiling or resetting the model again therefore discards what the factors have learned.
- * Once set up, the layer computes what the base layer computes: the delta is exactly zero
+ * compiling or resetting the model again therefore discards what the factors have learned. A layer
+ * created {@linkplain #LoRAVariantLinear(TraversalPolicy, PackedCollection, PackedCollection,
+ * LowRankAdapter) over trained factors} keeps them.
+ * Once new factors are set up, the layer computes what the base layer computes: the delta is exactly zero
  * (the up projection, or the LoRA-XS core, starts at zero), and each magnitude starts at
  * {@linkplain LowRankAdapter#rowDivisors the norm} the forward pass divides it by, computed by the same
  * graph, so every rescaling factor is one. The forms without a column magnitude reproduce the
@@ -167,10 +169,44 @@ public class LoRAVariantLinear extends AdapterLinear {
 			setup.add(a(p(columnMagnitude.each()), adapter.columnDivisors(cp(baseWeights)).traverseEach()));
 		}
 
-		Factor<PackedCollection> operator = denseOperator(inputShape, baseWeights.getShape(),
-				adapter.adapt(cp(baseWeights)), baseBias);
-		this.delegate = layer(getName(), getInputShape(), getOutputShape(),
-				operator, getWeights(), setup);
+		this.delegate = createDelegate(inputShape, setup);
+	}
+
+	/**
+	 * Creates an adapted linear layer over trained factors, such as those of an adapter checkpoint or
+	 * of another layer, to use them or to go on training them. Its setup leaves the factors as they
+	 * are, so they are kept however often the model is compiled or reset.
+	 *
+	 * <p>Ownership of the trained factors transfers to this layer, as for the trained matrices given
+	 * to {@link LoRALinear}: they are its {@link #getWeights() weights} and are released by
+	 * {@link #destroy()}. The fixed bases of a LoRA-XS adapter remain the caller's.</p>
+	 *
+	 * @param inputShape shape of the input (the last dimension is the input size)
+	 * @param baseWeights the frozen base weight, {@code [out, in]}
+	 * @param baseBias the frozen base bias, {@code [out]}, or {@code null}
+	 * @param adapter the adapter over the trained factors, of any form but plain LoRA
+	 * @throws IllegalArgumentException if the adapter is plain LoRA, the base weight is not a matrix,
+	 *         or its shape does not match the factors
+	 */
+	public LoRAVariantLinear(TraversalPolicy inputShape, PackedCollection baseWeights,
+							 PackedCollection baseBias, LowRankAdapter adapter) {
+		super(adapter.getType().requireVariant().getName(), adapter.getRank(), inputShape, baseWeights, baseBias);
+		this.adapter = adapter;
+		this.ownedBases = List.of();
+		this.delegate = createDelegate(inputShape, new OperationList(getName() + " init"));
+	}
+
+	/**
+	 * Creates the layer that computes with the adapted weight.
+	 *
+	 * @param inputShape shape of the input
+	 * @param setup the operation that initializes the factors
+	 * @return the delegate, whose weights are the trained factors
+	 */
+	private CellularLayer createDelegate(TraversalPolicy inputShape, OperationList setup) {
+		Factor<PackedCollection> operator = denseOperator(inputShape, getBaseWeights().getShape(),
+				adapter.adapt(cp(getBaseWeights())), getBaseBias());
+		return layer(getName(), getInputShape(), getOutputShape(), operator, getWeights(), setup);
 	}
 
 	@Override

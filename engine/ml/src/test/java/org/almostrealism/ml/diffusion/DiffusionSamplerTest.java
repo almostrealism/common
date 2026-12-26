@@ -319,7 +319,7 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		}
 
 		@Override
-		public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
+		public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
 			return delegate.addNoise(cleanSample, t, noise);
 		}
 	}

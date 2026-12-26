@@ -190,7 +190,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection>, Coll
 			// The sampled timestep is an argument of both kernels, so every timestep runs the same ones
 			try (PackedCollection t = PackedCollection.of(step)) {
 				// Create noisy sample: x_t = sqrt(alpha_t) * x_0 + sqrt(1-alpha_t) * noise
-				noisySample = scheduler.addNoise(cleanSample, noise, cp(t)).evaluate();
+				noisySample = scheduler.addNoise(cp(cleanSample), cp(noise), cp(t)).evaluate();
 				timestep = timestepTensor(cp(t), cleanSample.getShape().length(0)).evaluate();
 			}
 

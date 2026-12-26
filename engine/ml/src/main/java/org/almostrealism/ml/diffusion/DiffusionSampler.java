@@ -319,12 +319,11 @@ public class DiffusionSampler implements CodeFeatures {
 		// Add noise to start latent at the target timestep
 		double startT = timesteps[startStep];
 		PackedCollection noise = sampleNoise(startLatent.getShape().extent(), random);
-		// At the top of the schedule (t = 1) the start latent's coefficient is zero and the noise's
-		// is one, so the computation can simplify to the noise itself and evaluate to that very
-		// collection; it then becomes the loop's latent and must not be released here.
+		// A strategy may return the noise itself at a time where the start latent has no weight;
+		// it then becomes the loop's latent and must not be released here.
 		PackedCollection x = null;
-		try {
-			x = strategy.addNoise(startLatent, startT, noise).evaluate();
+		try (PackedCollection t = PackedCollection.of(startT)) {
+			x = strategy.addNoise(cp(startLatent), cp(t), cp(noise)).evaluate();
 		} finally {
 			if (x == null || x.getRootDelegate() != noise.getRootDelegate()) noise.destroy();
 		}
@@ -335,7 +334,7 @@ public class DiffusionSampler implements CodeFeatures {
 		}
 
 		// Advance random state to match what would have happened if we started from beginning
-		if (strategy.usesNoise()) advanceRandomState(random, startStep);
+		advanceRandomState(random, timesteps, startStep);
 
 		return runSchedule(x, timesteps, startStep, random, crossAttnCond, globalCond);
 	}
@@ -453,7 +452,7 @@ public class DiffusionSampler implements CodeFeatures {
 					checkNan(unconditional, "unconditional output at step " + step);
 					CollectionProducer denoised = strategy.cleanSample(cp(x), cp(conditional),
 							elementTimes(currentTimes, chunks));
-					prediction = guidance.guide(denoised, conditional, unconditional);
+					prediction = guidance.guide(denoised, cp(conditional), cp(unconditional));
 				}
 				modelTotal += System.currentTimeMillis() - start;
 
@@ -511,9 +510,10 @@ public class DiffusionSampler implements CodeFeatures {
 	 */
 	private CollectionProducer elementTimes(CollectionProducer chunkTimes, int chunks) {
 		int sequence = latentSequenceLength();
-		CollectionProducer perChunk = repeat(sequence / chunks,
-				traverse(1, chunkTimes.reshape(shape(chunks, 1))));
-		return repeat(latentShape.getTotalSize() / sequence, perChunk.reshape(shape(sequence))).reshape(latentShape);
+		CollectionProducer positionTimes = chunkTimes.reshape(shape(chunks, 1))
+				.repeat(1, sequence / chunks).reshape(shape(sequence));
+		return broadcast(latentShape, latentShape.getDimensions() - 1,
+				positionTimes.repeat(0, latentShape.length(0)));
 	}
 
 	/**
@@ -538,12 +538,17 @@ public class DiffusionSampler implements CodeFeatures {
 	/**
 	 * Advances the random state to simulate having run earlier steps, by drawing and discarding the
 	 * noise each of them would have drawn, so that it matches whatever form of noise the strategy
-	 * samples. This ensures reproducibility when starting from a non-zero step.
+	 * samples. As in {@link #runSchedule}, a step draws only when the strategy consumes noise at its
+	 * target time. This ensures reproducibility when starting from a non-zero step.
+	 *
+	 * @param random the source of the noise of each step
+	 * @param timesteps the strategy's schedule, one time per step boundary
+	 * @param startStep the first step that is run
 	 */
-	private void advanceRandomState(Random random, int startStep) {
+	private void advanceRandomState(Random random, double[] timesteps, int startStep) {
 		int[] shapeArray = latentShape.extent();
 		for (int i = 0; i < startStep; i++) {
-			sampleNoise(shapeArray, random).destroy();
+			if (strategy.usesNoise(timesteps[i + 1])) sampleNoise(shapeArray, random).destroy();
 		}
 	}
 

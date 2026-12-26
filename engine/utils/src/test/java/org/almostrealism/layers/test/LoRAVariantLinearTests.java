@@ -291,6 +291,48 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 	}
 
 	/**
+	 * A layer built over the trained factors of another adapter computes with them, and compiling it a
+	 * second time leaves them as they are rather than initializing them again.
+	 */
+	@Test(timeout = 120000)
+	public void trainedFactorsAreKept() {
+		TraversalPolicy inputShape = shape(ROWS, IN);
+		PackedCollection base = gaussian(shape(OUT, IN), 0.5);
+		PackedCollection input = gaussian(inputShape, 1.0);
+
+		LowRankAdapter trained = new LowRankAdapter(gaussian(shape(RANK, IN), 0.5), gaussian(shape(OUT, RANK), 0.5),
+				null, gaussian(shape(OUT), 1.0), gaussian(shape(IN), 1.0), ALPHA);
+		LoRAVariantLinear layer = new LoRAVariantLinear(inputShape, base, null, trained);
+		Assert.assertSame(trained, layer.getAdapter());
+		Assert.assertEquals(4, layer.getWeights().size());
+
+		List<double[]> before = new ArrayList<>();
+		layer.getWeights().forEach(factor -> before.add(factor.toArray()));
+		double[][] v = referenceAdaptedWeight(layer);
+		double[] x = input.toArray(0, ROWS * IN);
+		double[] expected = new double[ROWS * OUT];
+		for (int i = 0; i < expected.length * IN; i++) {
+			int row = i / (OUT * IN);
+			int output = i / IN % OUT;
+			expected[row * OUT + output] += v[output][i % IN] * x[row * IN + i % IN];
+		}
+
+		for (int compilation = 0; compilation < 2; compilation++) {
+			Model model = new Model(inputShape);
+			model.add(layer);
+			CompiledModel compiled = model.compile();
+			Assert.assertArrayEquals("output of compilation " + compilation, expected,
+					compiled.forward(input).toArray(0, ROWS * OUT), 1e-4);
+			for (int i = 0; i < before.size(); i++) {
+				Assert.assertArrayEquals("factor " + i + " after compilation " + compilation,
+						before.get(i), layer.getWeights().get(i).toArray(), 0.0);
+			}
+		}
+
+		layer.destroy();
+	}
+
+	/**
 	 * The layer rejects plain LoRA (which {@code LoRALinear} trains), a base weight that is not a
 	 * matrix, a rank below one, fixed bases for a form without a core, and bases of the wrong shape.
 	 */

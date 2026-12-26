@@ -60,9 +60,9 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 			assertEquals(expectedAlpha, scheduler.getAlpha(t));
 
 			assertEquals(Math.sqrt(expected[t]),
-					scheduler.addNoise(one, zero, c(t)).get().evaluate().toDouble(0));
+					scheduler.addNoise(cp(one), cp(zero),c(t)).get().evaluate().toDouble(0));
 			assertEquals(Math.sqrt(1.0 - expected[t]),
-					scheduler.addNoise(zero, one, c(t)).get().evaluate().toDouble(0));
+					scheduler.addNoise(cp(zero), cp(one),c(t)).get().evaluate().toDouble(0));
 		}
 	}
 
@@ -305,7 +305,7 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 		PackedCollection one = new PackedCollection(shape(6)).fill(1.0);
 		PackedCollection zero = new PackedCollection(shape(6));
 
-		double[] signal = scheduler.addNoise(one, zero, c(shape(6), -1, 0, 1, 3, 4, 9)).evaluate().toArray();
+		double[] signal = scheduler.addNoise(cp(one), cp(zero),c(shape(6), -1, 0, 1, 3, 4, 9)).evaluate().toArray();
 		int[] nearest = { 0, 0, 1, 3, 3, 3 };
 		for (int i = 0; i < nearest.length; i++) {
 			Assert.assertEquals("element " + i,

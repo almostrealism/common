@@ -134,10 +134,9 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 		return x.subtract(modelOutput.multiply(t));
 	}
 
+	/** The rectified-flow interpolation {@code (1 - t) * cleanSample + t * noise}. */
 	@Override
-	public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
-		// GPU-accelerated computation (caller decides when to evaluate):
-		// noisy = (1 - t) * clean + t * noise
-		return cp(cleanSample).multiply(1.0 - t).add(cp(noise).multiply(t));
+	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
+		return cleanSample.multiply(c(1.0).subtract(t)).add(noise.multiply(t));
 	}
 }

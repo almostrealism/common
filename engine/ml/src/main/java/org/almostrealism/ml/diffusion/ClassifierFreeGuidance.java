@@ -127,13 +127,13 @@ public class ClassifierFreeGuidance implements CodeFeatures {
 	 * @return a producer for the guided model output, in the same space as the inputs
 	 */
 	public CollectionProducer guide(CollectionProducer denoised,
-									PackedCollection conditional, PackedCollection unconditional) {
-		TraversalPolicy shape = conditional.getShape();
+									CollectionProducer conditional, CollectionProducer unconditional) {
+		TraversalPolicy shape = shape(conditional);
 		int batch = shape.length(0);
 		int width = shape.getTotalSize() / batch;
 		TraversalPolicy vectors = shape(batch, width);
 
-		CollectionProducer difference = cp(conditional).subtract(cp(unconditional)).reshape(vectors);
+		CollectionProducer difference = conditional.subtract(unconditional).reshape(vectors);
 
 		CollectionProducer guided;
 		if (apgScale == 0.0) {
@@ -146,6 +146,6 @@ public class ClassifierFreeGuidance implements CodeFeatures {
 					orthogonal.multiply(apgScale).add(difference.multiply(1.0 - apgScale));
 		}
 
-		return cp(conditional).add(guided.reshape(shape).multiply(scale - 1.0));
+		return conditional.add(guided.reshape(shape).multiply(scale - 1.0));
 	}
 }

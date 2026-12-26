@@ -162,8 +162,8 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 	}
 
 	@Override
-	public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
-		return scheduler.addNoise(cleanSample, noise, timestepIndex(c(t)));
+	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
+		return scheduler.addNoise(cleanSample, noise, timestepIndex(t));
 	}
 
 	/**

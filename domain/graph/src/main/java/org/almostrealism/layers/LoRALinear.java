@@ -18,11 +18,11 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 
 import java.util.Arrays;
 import java.util.List;
@@ -169,32 +169,18 @@ public class LoRALinear extends AdapterLinear {
 			this.loraB = new PackedCollection(shape(rank, outputSize));
 		}
 
-		// Create forward operator using same pattern as dense layer
-		TraversalPolicy flat = padDimensions(inputShape, 2)
-				.flatten(true, inputSize)
-				.traverse(1);
+		// The base and both low-rank projections are dense operators: x @ A is the projection
+		// of x by A^T, and (x @ A) @ B the projection of that by B^T
+		TraversalPolicy rankShape = inputShape.replaceDimension(inputShape.getDimensions() - 1, rank);
+		Factor<PackedCollection> base = denseOperator(inputShape, baseWeights, baseBias);
+		Factor<PackedCollection> down = denseOperator(inputShape, shape(rank, inputSize),
+				cp(loraA).transpose(), null);
+		Factor<PackedCollection> up = denseOperator(rankShape, shape(outputSize, rank),
+				cp(loraB).transpose(), null);
 
-		Factor<PackedCollection> forwardOp = in -> {
-			// Reshape input to flat shape (same pattern as dense layer)
-			in = reshape(flat, in);
-
-			// Base dense computation: y = Wx + b
-			CollectionProducer baseResult = baseBias != null
-					? matmul(p(baseWeights), in).add(cp(baseBias).reshape(outputSize, 1))
-					: matmul(p(baseWeights), in);
-
-			// LoRA computation: (alpha/rank) * x @ A @ B
-			// x is [batch, inputSize], A is [inputSize, rank], B is [rank, outputSize]
-			// x @ A = matmul(A^T, x^T)^T = [batch, rank]
-			// (x @ A) @ B = matmul(B^T, (x @ A)^T)^T = [batch, outputSize]
-			CollectionProducer xA = matmul(cp(loraA).transpose(), in);  // [rank, batch]
-			CollectionProducer loraResult = matmul(cp(loraB).transpose(), xA);  // [outputSize, batch]
-
-			// Combine base + scaled LoRA
-			CollectionProducer result = baseResult.add(loraResult.multiply(c(scale)));
-
-			return result.reshape(getOutputShape());
-		};
+		Factor<PackedCollection> forwardOp = in ->
+				c(base.getResultant(in)).add(c(up.getResultant(down.getResultant(in))).multiply(c(scale)))
+						.reshape(getOutputShape());
 
 		// Create the delegate using the layer() helper for proper initialization
 		this.delegate = layer(getName(), getInputShape(), getOutputShape(),
@@ -266,29 +252,35 @@ public class LoRALinear extends AdapterLinear {
 	 * Merges LoRA weights into the base weights, producing a single weight matrix
 	 * that can be used without LoRA runtime overhead.
 	 *
-	 * <p>The merged weight is: W_merged = W_base + (alpha/rank) * A @ B</p>
+	 * <p>The merged weight is: W_merged = W_base + (alpha/rank) * (A @ B)^T. The matrices are read
+	 * when the producer is evaluated, which the caller does where it assembles the weights of the
+	 * model to deploy.</p>
 	 *
-	 * @return A new PackedCollection containing the merged weights [outputSize, inputSize]
+	 * @return a producer of the merged weights [outputSize, inputSize]
 	 */
-	public PackedCollection mergeWeights() {
-		PackedCollection merged = new PackedCollection(shape(getOutputSize(), getInputSize()));
-
-		// Optimizing ahead of compilation isolates the matrix product into its
-		// own kernel; embedding it would unroll the inner-product sums into
-		// every element of the generated expression
-		Process.optimized(a(cp(merged), lowRankUpdate(cp(getBaseWeights()),
-				cp(loraB).transpose(), cp(loraA).transpose(), scale))).get().run();
-		return merged;
+	public CollectionProducer mergeWeights() {
+		return lowRankUpdate(cp(getBaseWeights()), cp(loraB).transpose(), cp(loraA).transpose(), scale)
+				.reshape(shape(getOutputSize(), getInputSize()));
 	}
 
 	/**
 	 * Creates a standard dense layer with the merged weights.
 	 * This can be used for efficient deployment after fine-tuning.
 	 *
+	 * <p>The setup operation of the returned layer computes the merged weights from this layer's
+	 * matrices. It runs when the model holding the returned layer is compiled or reset, so this
+	 * layer must not be destroyed before then.</p>
+	 *
 	 * @return A CellularLayer with merged weights
 	 */
 	public CellularLayer toMergedLayer() {
-		PackedCollection mergedWeights = mergeWeights();
-		return dense(getInputShape().traverse(0), mergedWeights, getBaseBias(), false);
+		PackedCollection merged = new PackedCollection(shape(getOutputSize(), getInputSize()));
+		OperationList setup = new OperationList(getName() + " merge");
+		setup.add(a(p(merged.each()), mergeWeights().traverseEach()));
+
+		PackedCollection bias = getBaseBias();
+		return layer("merged " + getName(), getInputShape(), getOutputShape(),
+				denseOperator(getInputShape().traverse(0), merged, bias),
+				bias == null ? List.of(merged) : List.of(merged, bias), setup);
 	}
 }

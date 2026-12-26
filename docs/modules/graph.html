@@ -623,7 +623,7 @@ LoRALinear loraLayer = new LoRALinear(
 List&lt;PackedCollection&gt; trainable = loraLayer.getWeights();  // [loraA, loraB]
 
 // After training, merge for deployment (no runtime overhead)
-PackedCollection merged = loraLayer.mergeWeights();
+PackedCollection merged = loraLayer.mergeWeights().evaluate();
 CellularLayer deploymentLayer = loraLayer.toMergedLayer();</code></pre>
                 </div>
 

@@ -106,8 +106,8 @@ public class FlowMatchingEulerSamplingStrategy implements SamplingStrategy, Code
 	 * noise time).
 	 */
 	@Override
-	public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
-		double noiseFraction = (t - cleanTime) / (noiseTime - cleanTime);
-		return cp(cleanSample).multiply(1.0 - noiseFraction).add(cp(noise).multiply(noiseFraction));
+	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
+		CollectionProducer noiseFraction = t.subtract(c(cleanTime)).divide(c(noiseTime - cleanTime));
+		return cleanSample.multiply(c(1.0).subtract(noiseFraction)).add(noise.multiply(noiseFraction));
 	}
 }

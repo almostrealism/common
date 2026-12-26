@@ -46,7 +46,8 @@ import java.util.Random;
  * int step = scheduler.sampleTimestep();
  * PackedCollection t = PackedCollection.of(step);
  * PackedCollection noise = scheduler.sampleNoiseLike(latent).evaluate();
- * PackedCollection noisyLatent = scheduler.addNoise(latent, noise, scheduler.cp(t)).evaluate();
+ * PackedCollection noisyLatent = scheduler.addNoise(
+ *         scheduler.cp(latent), scheduler.cp(noise), scheduler.cp(t)).evaluate();
  *
  * // Model predicts the noise
  * PackedCollection predictedNoise = model.forward(noisyLatent, timestep);
@@ -189,9 +190,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 *          of the schedule reads the value at that end
 	 * @return Producer for the noisy sample at timestep t
 	 */
-	public CollectionProducer addNoise(PackedCollection x0, PackedCollection noise, CollectionProducer t) {
+	public CollectionProducer addNoise(CollectionProducer x0, CollectionProducer noise, CollectionProducer t) {
 		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
-		return cp(x0).multiply(sqrt(alphaBar)).add(cp(noise).multiply(sqrt(c(1.0).subtract(alphaBar))));
+		return x0.multiply(sqrt(alphaBar)).add(noise.multiply(sqrt(c(1.0).subtract(alphaBar))));
 	}
 
 	/**

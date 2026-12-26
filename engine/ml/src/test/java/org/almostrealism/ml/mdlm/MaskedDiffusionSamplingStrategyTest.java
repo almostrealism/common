@@ -212,7 +212,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		PackedCollection noise = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random);
 		double[] u = noise.toArray();
 
-		double[] masked = strategy.addNoise(sequence, 0.5, noise).evaluate().toArray();
+		double[] masked = strategy.addNoise(cp(sequence), cp(PackedCollection.of(0.5)), cp(noise)).evaluate().toArray();
 		for (int p = 0; p < BATCH * SEQ_LEN; p++) {
 			Assert.assertEquals("position " + p, u[p * VOCAB] < 0.5 ? MASK : tokens[p], masked[p], 0.0);
 		}

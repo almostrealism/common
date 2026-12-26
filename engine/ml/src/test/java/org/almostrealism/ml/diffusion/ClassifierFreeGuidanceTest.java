@@ -52,7 +52,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		ClassifierFreeGuidance guidance = new ClassifierFreeGuidance(1.0, 1.0);
 		assertFalse(guidance.isActive());
 
-		PackedCollection out = guidance.guide(denoised(x, cond), cond, uncond).evaluate();
+		PackedCollection out = guidance.guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(cond, out);
 	}
 
@@ -65,7 +65,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		PackedCollection uncond = latent(random);
 		double scale = 3.0;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale, 0.0).guide(denoised(x, cond), cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale, 0.0).guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, 0.0), out);
 	}
 
@@ -78,7 +78,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		PackedCollection uncond = latent(random);
 		double scale = 2.5;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale).guide(denoised(x, cond), cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale).guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, 1.0), out);
 	}
 
@@ -92,7 +92,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		double scale = 4.0;
 		double apg = 0.3;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale, apg).guide(denoised(x, cond), cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale, apg).guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, apg), out);
 	}
 
@@ -202,7 +202,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		}
 
 		assertClose(expected, new ClassifierFreeGuidance(scale)
-				.guide(strategy.cleanSample(cp(x), cp(cond), c(t)), cond, uncond).evaluate());
+				.guide(strategy.cleanSample(cp(x), cp(cond), c(t)), cp(cond), cp(uncond)).evaluate());
 	}
 
 	/**

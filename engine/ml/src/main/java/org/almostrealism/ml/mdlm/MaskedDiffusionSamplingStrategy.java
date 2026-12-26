@@ -167,18 +167,18 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	 * first uniform value of {@code noise} is below {@code t}, the reference's {@code q_xt}.
 	 *
 	 * @param cleanSample the token ids, {@code (batch, seqLen)}
-	 * @param t           the probability that a position is masked
+	 * @param t           the probability that a position is masked, one value or one per position
 	 * @param noise       noise drawn by {@link #sampleNoise}, {@code (batch, seqLen, vocabSize)}
 	 * @return the masked sequence
 	 */
 	@Override
-	public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
-		TraversalPolicy tokens = cleanSample.getShape();
+	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
+		TraversalPolicy tokens = shape(cleanSample);
 		int batch = tokens.length(0);
 		int seqLen = tokens.length(1);
-		CollectionProducer uniform = cp(noise).reshape(batch, seqLen, vocabSize)
+		CollectionProducer uniform = noise.reshape(batch, seqLen, vocabSize)
 				.subset(shape(batch, seqLen, 1), 0, 0, 0).reshape(batch, seqLen);
-		return greaterThan(c(t), uniform, c(maskIndex), cp(cleanSample).reshape(batch, seqLen));
+		return greaterThan(t, uniform, c(maskIndex), cleanSample.reshape(batch, seqLen));
 	}
 
 	/**

@@ -166,12 +166,14 @@ public interface SamplingStrategy {
 	/**
 	 * Adds noise to a clean sample for img2img-style generation.
 	 *
-	 * <p>Returns a {@link CollectionProducer} for GPU-accelerated computation.</p>
+	 * <p>As in {@link #step}, every argument is a producer and the caller decides when to evaluate
+	 * the result. A time held in a collection is an argument of the kernel, so one kernel serves
+	 * every noise level; a constant time compiles a kernel of its own.</p>
 	 *
 	 * @param cleanSample The clean sample to add noise to
-	 * @param t Target timestep (noise level)
-	 * @param noise Pre-sampled noise tensor
-	 * @return Producer for the noisy sample at timestep t
+	 * @param t Target time (noise level), one value or one per element of {@code cleanSample}
+	 * @param noise Pre-sampled noise, in the form of {@link #sampleNoise}
+	 * @return Producer for the noisy sample at the time {@code t}
 	 */
-	CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise);
+	CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise);
 }

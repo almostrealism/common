@@ -302,23 +302,11 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	public PackedCollection getColumnMagnitude() { return columnMagnitude; }
 
 	/**
-	 * Returns the weight adapted by this adapter as a new collection the caller owns: the value of
-	 * {@link #adapt(CollectionProducer)}, for deploying a trained adapter when weights are loaded.
-	 * The given weight is not modified.
-	 *
-	 * @param weight the weight to adapt, as for {@link #adapt(CollectionProducer)}
-	 * @return the adapted weight, in the weight's shape
-	 * @throws IllegalArgumentException if the weight's shape does not match the factors
-	 */
-	public PackedCollection adapt(PackedCollection weight) {
-		return adapt(cp(weight)).evaluate();
-	}
-
-	/**
 	 * Returns the adapted weight, in the weight's shape: {@link #directed(CollectionProducer) the
 	 * direction}, with its rows and then its columns rescaled to the magnitudes this adapter has.
 	 * The factors are read when the producer is evaluated, so a graph built from it follows them as
-	 * they train.
+	 * they train. To deploy a trained adapter, the caller evaluates the producer where it assembles
+	 * the weights of the model.
 	 *
 	 * @param weight the weight to adapt, {@code [out, in]} or of more dimensions whose first is
 	 *               {@code out} and whose others span {@code in} values
@@ -428,8 +416,7 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 */
 	protected CollectionProducer scaledRows(CollectionProducer matrix, PackedCollection magnitudes) {
 		int rows = shape(matrix).length(0);
-		return scale(matrix, cp(magnitudes).reshape(shape(rows, 1)).traverse(1)
-				.divide(divisors(matrix)));
+		return rescale(matrix, cp(magnitudes).reshape(shape(rows, 1)).traverse(1), EPSILON);
 	}
 
 	/**

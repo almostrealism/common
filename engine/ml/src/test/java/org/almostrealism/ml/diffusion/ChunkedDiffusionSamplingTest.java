@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.audio.PingPongSamplingStrategy;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -27,12 +28,13 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.function.Supplier;
 
 /**
  * Tests for {@link DiffusionSampler#sampleChunked}: sampling with a time per chunk of the latent's
  * sequence axis, as chunk-wise autoregressive diffusion does.
  */
-public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
+public class ChunkedDiffusionSamplingTest extends TestSuiteBase implements CompilationMeasurementFeatures {
 
 	/** Shape of the sampled latent: batch, channels, sequence. */
 	private static final TraversalPolicy LATENT = new TraversalPolicy(1, 2, 32);
@@ -115,6 +117,61 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 						scalar.toDouble(i), chunked.toDouble(i), 1e-5);
 			}
 		}
+	}
+
+	/**
+	 * The loop builds the graph of its step anew for every step, and the kernels compiled for the
+	 * first run serve every later one: a run from another seed, a chunk-wise run on another schedule
+	 * of the same shape, a guided run, and noising to another strength compile nothing.
+	 */
+	@Test(timeout = 240000)
+	public void laterRunsCompileNoKernels() {
+		PackedCollection conditioning = new PackedCollection(shape(1, 1)).fill(1.0);
+		PackedCollection start = new PackedCollection(LATENT).randnFill(new Random(2));
+		PackedCollection first = PackedCollection.of(0.9, 0.9, 0.5, 0.9, 0.2, 0.5, 0.0, 0.0)
+				.reshape(new TraversalPolicy(4, 2));
+		PackedCollection second = PackedCollection.of(0.8, 0.8, 0.6, 0.7, 0.1, 0.4, 0.0, 0.0)
+				.reshape(new TraversalPolicy(4, 2));
+
+		SamplingStrategy[] strategies = {
+				new FlowMatchingEulerSamplingStrategy(),
+				new PingPongSamplingStrategy(DistributionShift.identity()),
+				new DDIMSamplingStrategy(new DiffusionNoiseScheduler(1000, new Random(1)), 1.0)
+		};
+
+		for (SamplingStrategy strategy : strategies) {
+			String name = strategy.getClass().getSimpleName();
+			DiffusionSampler sampler = new DiffusionSampler(new LinearVelocityModel(LATENT), strategy, 1000, LATENT)
+					.setNumInferenceSteps(8).setVerbose(false);
+			assertLaterRunCompilesNothing(name + " sample",
+					() -> sampler.sample(1L, null, null), () -> sampler.sample(2L, null, null));
+			assertLaterRunCompilesNothing(name + " sampleFrom",
+					() -> sampler.sampleFrom(start, 0.5, 1L, null, null),
+					() -> sampler.sampleFrom(start, 0.75, 1L, null, null));
+			assertLaterRunCompilesNothing(name + " sampleChunked",
+					() -> sampler.sampleChunked(1L, first, null, null),
+					() -> sampler.sampleChunked(1L, second, null, null));
+
+			sampler.setGuidance(new ClassifierFreeGuidance(2.0), conditioning, conditioning);
+			assertLaterRunCompilesNothing(name + " guided",
+					() -> sampler.sample(1L, null, null), () -> sampler.sample(2L, null, null));
+		}
+	}
+
+	/**
+	 * Asserts that a run compiles kernels and that a later one is served by them.
+	 *
+	 * @param label the label of the runs
+	 * @param first the run that compiles the kernels
+	 * @param later the run that must find them
+	 */
+	private void assertLaterRunCompilesNothing(String label, Supplier<PackedCollection> first,
+											   Supplier<PackedCollection> later) {
+		int compiled = measureCompilation(label, first).getKernels();
+		int added = measureWarmCompilation(label + " again", later).getKernels();
+		log(label + " kernels=" + compiled + " laterKernels=" + added);
+		Assert.assertTrue(label + " must compile kernels when none are cached", compiled > 0);
+		Assert.assertEquals(label + " must reuse them", 0, added);
 	}
 
 	/**
@@ -218,9 +275,10 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 		PackedCollection clean = PackedCollection.of(2.0, -4.0);
 		PackedCollection noise = PackedCollection.of(10.0, 8.0);
 		Assert.assertArrayEquals(new double[] { 8.0, 5.0 },
-				rising.addNoise(clean, 0.25, noise).evaluate().toArray(), 1e-5);
+				rising.addNoise(cp(clean), c(0.25), cp(noise)).evaluate().toArray(), 1e-5);
 		Assert.assertArrayEquals(new double[] { 4.0, -1.0 },
-				new FlowMatchingEulerSamplingStrategy().addNoise(clean, 0.25, noise).evaluate().toArray(), 1e-5);
+				new FlowMatchingEulerSamplingStrategy()
+						.addNoise(cp(clean), c(0.25), cp(noise)).evaluate().toArray(), 1e-5);
 
 		PackedCollection result = new DiffusionSampler(new LinearVelocityModel(LATENT), rising, 1000, LATENT)
 				.setNumInferenceSteps(4).setVerbose(false).sample(17L, null, null);

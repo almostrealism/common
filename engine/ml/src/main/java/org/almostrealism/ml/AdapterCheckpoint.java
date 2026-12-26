@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.CodeFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.LowRankAdapter;
 import org.almostrealism.persist.assets.SafetensorsReference;
@@ -42,8 +43,8 @@ import java.util.TreeMap;
  * {@code magnitude_r} and {@code magnitude_c}, and the adapter type and scaling numerator are
  * stored in the JSON {@value #CONFIGURATION} entry of the file's metadata. Each module's tensors
  * become one {@link LowRankAdapter}, and {@link #applyTo(StateDictionary, String)} maps every module
- * onto the weight it adapts in a base {@link StateDictionary} and returns the base
- * {@link StateDictionary#overlay overlaid} with the adapted weights.
+ * onto the weight it adapts in a base {@link StateDictionary} and returns a producer of each adapted
+ * weight, which the caller evaluates and {@link StateDictionary#overlay overlays} on the base.
  *
  * <p>The adapter types are {@code lora}, {@code dora-rows} (and its legacy name {@code dora}),
  * {@code dora-cols}, {@code bora}, and {@code lora-xs}, {@code dora-rows-xs},
@@ -55,9 +56,9 @@ import java.util.TreeMap;
  *
  * <p>The tensors are owned by the dictionary they were read from: the caller's for
  * {@link #AdapterCheckpoint(StateDictionary, String, double, StateDictionary)} and this
- * checkpoint's for {@link #load(File, StateDictionary)}. The adapted weights made by
- * {@link #applyTo} and the truncated bases are owned by this checkpoint and released by
- * {@link #destroy()}, so it must outlive every model built from an overlay it returned.</p>
+ * checkpoint's for {@link #load(File, StateDictionary)}. The truncated bases are owned
+ * by this checkpoint and released by {@link #destroy()}. The adapted weights belong to the caller
+ * that evaluates them: once they are evaluated this checkpoint is no longer needed.</p>
  */
 public class AdapterCheckpoint implements Destroyable, CodeFeatures {
 
@@ -83,7 +84,7 @@ public class AdapterCheckpoint implements Destroyable, CodeFeatures {
 	/** The dictionary of the checkpoint's tensors, when this checkpoint read it; otherwise {@code null}. */
 	private final StateDictionary owned;
 
-	/** Collections made by this checkpoint: truncated bases and every dictionary of adapted weights. */
+	/** The truncated bases made by this checkpoint. */
 	private final List<Destroyable> made;
 
 	/**
@@ -225,35 +226,35 @@ public class AdapterCheckpoint implements Destroyable, CodeFeatures {
 
 	/**
 	 * Adapts the weights of a base dictionary: every module whose weight the base holds as
-	 * {@code <modulePrefix><module>.weight} has that weight adapted, and the base is returned
-	 * {@link StateDictionary#overlay overlaid} with the adapted weights. As in the reference loader,
+	 * {@code <modulePrefix><module>.weight} has that weight adapted. As in the reference loader,
 	 * which applies one checkpoint to the diffusion model and to the conditioner, a module the base
-	 * does not hold is left for another base. The base is not modified; every weight no module
-	 * adapts is the base's own tensor.
+	 * does not hold is left for another base. The base is not modified.
+	 *
+	 * <p>Nothing is computed here. The caller evaluates each producer while this checkpoint and the
+	 * base are valid, and {@link StateDictionary#overlay overlays} the results on the base to
+	 * build a model from.</p>
 	 *
 	 * @param base         the base weights
 	 * @param modulePrefix the prefix of the base's names in front of a module name
-	 * @return the overlaid dictionary, valid while this checkpoint and the base are
+	 * @return a producer of every adapted weight, by the base's name for it, in name order
 	 * @throws IllegalArgumentException if no module names a weight of the base, or a weight's shape
 	 *                                  does not match its module's factors
 	 */
-	public StateDictionary applyTo(StateDictionary base, String modulePrefix) {
-		StateDictionary replaced = new StateDictionary(new HashMap<>());
-		made.add(replaced);
-
+	public Map<String, CollectionProducer> applyTo(StateDictionary base, String modulePrefix) {
+		Map<String, CollectionProducer> adapted = new TreeMap<>();
 		for (Map.Entry<String, LowRankAdapter> adapter : adapters.entrySet()) {
 			String key = modulePrefix + adapter.getKey() + ".weight";
 			if (base.containsKey(key)) {
-				replaced.put(key, adapter.getValue().adapt(base.get(key)));
+				adapted.put(key, adapter.getValue().adapt(cp(base.get(key))));
 			}
 		}
 
-		if (replaced.size() == 0) {
+		if (adapted.isEmpty()) {
 			throw new IllegalArgumentException("No adapter module names a weight of the base under the prefix "
 					+ modulePrefix);
 		}
 
-		return base.overlay(replaced);
+		return adapted;
 	}
 
 	/**

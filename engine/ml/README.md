@@ -762,8 +762,9 @@ LoRADiffusionTransformer loraModel = new LoRADiffusionTransformer(
 // Get trainable parameters (only LoRA weights)
 List<PackedCollection> trainable = loraModel.getTrainableParameters();
 
-// After training, merge LoRA into base model
-loraModel.mergeAllLoraWeights();
+// After training, merge each adapter into its base weight, to build a plain model from
+List<PackedCollection> merged = loraModel.mergeAllLoraWeights().stream()
+        .map(CollectionProducer::evaluate).toList();
 ```
 
 **AdapterConfig Options:**
@@ -943,15 +944,18 @@ layout the reference training code saves (`<module>.parametrizations.weight.0.<p
 adapter type and `alpha` in the file's `lora_config` metadata) for the types `lora`, `dora-rows`,
 `dora-cols`, `bora` and their `-xs` variants. Each module becomes a `LowRankAdapter`
 (`org.almostrealism.layers`), whose delta is added with `MatrixFeatures.lowRankUpdate`, as
-`LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns the base `StateDictionary`
-overlaid with the adapted weights; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
+`LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns a producer of each
+adapted weight, by its name in the base `StateDictionary`, to evaluate and overlay on it; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
 weights and `StableAudio3.CONDITIONER_ADAPTER_PREFIX` for the conditioner weights. The `-xs` types
 store only their core, so their `U`/`V` bases must be supplied separately.
 
 ```java
 AdapterCheckpoint adapters = AdapterCheckpoint.load(adapterDirectory, null);
-StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
-// build StableAudio3 from `adapted`; keep `adapters` alive while the model is in use
+StateDictionary adapted = new StateDictionary(new HashMap<>());
+adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX)
+        .forEach((name, weight) -> adapted.put(name, weight.evaluate()));
+adapters.destroy();
+// build StableAudio3 from `transformerWeights.overlay(adapted)`; `adapted` holds the adapted weights
 ```
 
 Other Stable Audio 3 building blocks:

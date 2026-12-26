@@ -439,11 +439,14 @@ The graph module provides built-in support for LoRA, enabling parameter-efficien
 | Class | Purpose |
 |-------|---------|
 | `LoRALinear` | Low-rank linear layer that wraps frozen base weights |
+| `LoRAVariantLinear` | Linear layer that trains a DoRA, BoRA or LoRA-XS adapter of frozen base weights |
+| `LowRankAdapter` | The factors of a trained adapter of any form, and the adapted weight they produce |
 | `AdapterConfig` | Configuration for which layers to adapt and hyperparameters |
 | `LowRankAdapterSupport` | Interface for models that support LoRA fine-tuning |
 | `ProjectionFactory` | Factory abstraction for creating dense vs LoRA layers |
 | `DenseProjectionFactory` | `ProjectionFactory` that creates standard dense layers |
 | `LoRAProjectionFactory` | `ProjectionFactory` that wraps targeted projections with LoRA and delegates the rest to a fallback |
+| `LoRAVariantProjectionFactory` | `ProjectionFactory` that wraps targeted projections with one of the `LoRAVariantLinear` forms |
 
 ### Basic Usage
 
@@ -463,7 +466,7 @@ LoRALinear loraLayer = new LoRALinear(
 List<PackedCollection> trainable = loraLayer.getWeights();  // [loraA, loraB]
 
 // After training, merge for deployment (no runtime overhead)
-PackedCollection merged = loraLayer.mergeWeights();
+PackedCollection merged = loraLayer.mergeWeights().evaluate();
 CellularLayer deploymentLayer = loraLayer.toMergedLayer();
 ```
 
@@ -508,6 +511,26 @@ List<PackedCollection> trainable = loraLayers.stream()
     .flatMap(l -> l.getWeights().stream())
     .toList();
 ```
+
+### DoRA, BoRA and LoRA-XS
+
+`LoRAVariantLinear` trains the forms of `LowRankAdapter.Type` other than plain LoRA, which rescale
+or factor the adapted weight. `ProjectionFactory.loraVariant` wraps the targeted projections with one:
+
+```java
+List<LoRAVariantLinear> layers = new ArrayList<>();
+ProjectionFactory factory = ProjectionFactory.loraVariant(config, LowRankAdapter.Type.DORA_ROWS, layers);
+```
+
+As with `LoRALinear`, `getWeights()` holds only the trained factors, and the base weight and bias stay
+the caller's. The factors are initialized when the model holding the layer is compiled or reset, so
+compiling it again discards what they have learned. To build another model over trained factors, pass
+the trained `LowRankAdapter` to the constructor that takes one: that layer has no initialization, so
+its factors are kept however often it is compiled. For deployment,
+`layer.getAdapter().adapt(cp(layer.getBaseWeights()))` is a producer of the adapted weight.
+
+The LoRA-XS forms train a small core between two fixed bases. Layers from the factory use random bases;
+to use the leading singular vectors of the base weight, pass them to the `LoRAVariantLinear` constructor.
 
 ### Implementing LowRankAdapterSupport
 
