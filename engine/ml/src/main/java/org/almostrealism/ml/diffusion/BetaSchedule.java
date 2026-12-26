@@ -70,11 +70,11 @@ public enum BetaSchedule implements CodeFeatures {
 			return clippedCosine(integers(1, steps + 1), steps);
 		}
 
-		/** Divides each cumulative alpha by the one before it, shifted in with a one at t = 0. */
+		/** Divides each cumulative alpha by the one before it, which is one at t = 0. */
 		@Override
 		public CollectionProducer alphas(int steps, double betaStart, double betaEnd) {
 			CollectionProducer alphaBar = alphasCumprod(steps, betaStart, betaEnd);
-			return alphaBar.divide(shift(alphaBar, 0, -1, GridBoundary.fixed(1.0)));
+			return alphaBar.divide(previousAlphasCumprod(alphaBar));
 		}
 	};
 
@@ -117,6 +117,18 @@ public enum BetaSchedule implements CodeFeatures {
 	 */
 	public CollectionProducer alphasCumprod(int steps, double betaStart, double betaEnd) {
 		return cumulativeProduct(alphas(steps, betaStart, betaEnd), false);
+	}
+
+	/**
+	 * The cumulative alpha of the timestep before every training timestep:
+	 * {@code alphaBar[t - 1]}, and one before the first timestep, where no noise has been added.
+	 * This holds for every schedule, since {@code alphaBar} is a cumulative product.
+	 *
+	 * @param alphasCumprod the cumulative alphas of the training timesteps
+	 * @return a producer of the preceding cumulative alphas, in the shape of {@code alphasCumprod}
+	 */
+	public CollectionProducer previousAlphasCumprod(CollectionProducer alphasCumprod) {
+		return shift(alphasCumprod, 0, -1, GridBoundary.fixed(1.0));
 	}
 
 	/**

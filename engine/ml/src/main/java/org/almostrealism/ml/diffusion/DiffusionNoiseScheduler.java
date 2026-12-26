@@ -18,7 +18,6 @@ package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
-import org.almostrealism.calculus.GridBoundary;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
@@ -75,6 +74,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	/** Random number generator used for noise sampling and timestep selection. */
 	private final Random random;
 
+	/** The schedule the alphas were computed from. */
+	private final BetaSchedule schedule;
+
 	/** Per-step alpha values derived from the beta schedule. */
 	private final PackedCollection alphas;
 
@@ -128,6 +130,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 								   double betaStart, double betaEnd, Random random) {
 		this.numSteps = numSteps;
 		this.random = random;
+		this.schedule = schedule;
 
 		this.alphasCumprod = new PackedCollection(numSteps);
 		this.alphas = new PackedCollection(numSteps);
@@ -330,7 +333,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @return a producer of the {@code numSteps} previous cumulative alphas
 	 */
 	private CollectionProducer previousAlphasCumprod() {
-		return shift(cp(alphasCumprod), 0, -1, GridBoundary.fixed(1.0));
+		return schedule.previousAlphasCumprod(cp(alphasCumprod));
 	}
 
 	/**
