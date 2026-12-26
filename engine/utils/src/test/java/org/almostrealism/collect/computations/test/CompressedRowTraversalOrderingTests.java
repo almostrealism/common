@@ -589,4 +589,21 @@ public class CompressedRowTraversalOrderingTests extends TestSuiteBase implement
 			}
 		}
 	}
+
+	/**
+	 * {@link TraversalPolicy#rowSegments()} returns the ordering's own enumeration of rows for a
+	 * two-dimensional shape whose column count matches the ordering, and is empty for a shape
+	 * with no ordering, a shape that is not two-dimensional, and a shape whose rows have a
+	 * different length from the ordering's rows.
+	 */
+	@Test(timeout = 30000)
+	public void rowSegmentsOfShape() {
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(3, OFFSETS, COLUMNS);
+
+		Assert.assertSame(order, new TraversalPolicy(order, 3, 3).rowSegments().orElseThrow());
+		Assert.assertTrue(new TraversalPolicy(3, 3).rowSegments().isEmpty());
+		Assert.assertTrue(new TraversalPolicy(order, 9).rowSegments().isEmpty());
+		Assert.assertTrue(new TraversalPolicy(order, 1, 3, 3).rowSegments().isEmpty());
+		Assert.assertTrue(new TraversalPolicy(order, 9, 1).rowSegments().isEmpty());
+	}
 }
