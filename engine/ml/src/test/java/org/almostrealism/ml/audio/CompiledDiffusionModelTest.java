@@ -71,7 +71,7 @@ public class CompiledDiffusionModelTest extends TestSuiteBase {
 		extra.put("dense.unknown", new PackedCollection(shape(2)));
 		DenseDenoiser rejected = new DenseDenoiser(new StateDictionary(extra));
 		try {
-			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+			IllegalStateException error = Assert.assertThrows(IllegalStateException.class,
 					() -> rejected.compile(null));
 			Assert.assertTrue(error.getMessage(), error.getMessage().contains("dense.unknown"));
 			Assert.assertTrue(error.getMessage(), error.getMessage().startsWith("1 weights"));
@@ -180,7 +180,7 @@ public class CompiledDiffusionModelTest extends TestSuiteBase {
 		extra.put("dense.unknown", new PackedCollection(shape(2)));
 		DenseDenoiser rejected = new DenseDenoiser(new StateDictionary(extra));
 		try {
-			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+			IllegalStateException error = Assert.assertThrows(IllegalStateException.class,
 					rejected::compileForTraining);
 			Assert.assertTrue(error.getMessage(), error.getMessage().contains("dense.unknown"));
 		} finally {

@@ -132,6 +132,33 @@ public class WeightGroupShapedRequireTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A weight read as a producer counts as read, and {@link StateDictionary#requireAllRead(String)}
+	 * fails, naming the reader and every unread weight, until each weight is read or accounted for.
+	 */
+	@Test(timeout = 60000)
+	public void requireAllReadNamesEveryUnreadWeight() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv.weight", integers(0, 12).reshape(shape(4, 3)).evaluate());
+		weights.put("conv.bias", integers(0, 4).evaluate());
+		weights.put("extra.weight", integers(0, 2).evaluate());
+
+		try (StateDictionary dictionary = new StateDictionary(weights)) {
+			dictionary.producer("conv.weight");
+			Assert.assertEquals(Set.of("conv.bias", "extra.weight"), dictionary.unreadKeys());
+
+			IllegalStateException error = Assert.assertThrows(IllegalStateException.class,
+					() -> dictionary.requireAllRead("the test model"));
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("the test model"));
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("conv.bias"));
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("extra.weight"));
+
+			dictionary.require("conv.bias", shape(4));
+			dictionary.markRead("extra.weight");
+			dictionary.requireAllRead("the test model");
+		}
+	}
+
 	/** A weight the dictionary does not hold is refused even when a shape is expected. */
 	@Test(timeout = 60000)
 	public void missingWeightIsRefused() {

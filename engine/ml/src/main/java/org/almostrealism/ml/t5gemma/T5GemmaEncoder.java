@@ -27,10 +27,8 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * A T5Gemma text encoder: token ids become embeddings scaled by the square root of the hidden
@@ -196,10 +194,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public Block block() {
 		if (encoder == null) {
 			encoder = buildEncoder();
-			Set<String> unused = weights.unreadKeys();
-			if (!unused.isEmpty()) {
-				throw new IllegalStateException("Weights not consumed by the encoder: " + unused);
-			}
+			weights.requireAllRead("the encoder");
 		}
 
 		return encoder;
@@ -392,32 +387,19 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	}
 
 	/**
-	 * Takes a weight of the given shape from the dictionary, marking it consumed. The weight must
-	 * carry exactly the expected shape: the asset reads every weight from the checkpoint with the
-	 * shape the stored tensor carries, so a tensor whose rank or per-axis lengths differ from the
-	 * expected ones — even when its total element count matches — is rejected rather than silently
-	 * reinterpreted, which would feed a mis-shaped tensor into the layer's projections.
+	 * Reads a weight of the given shape from the dictionary through
+	 * {@link StateDictionary#require(String, TraversalPolicy)}, which records it as read. A tensor
+	 * whose per-axis lengths differ from the expected ones (other than by trailing unit dimensions),
+	 * even when its total element count matches, is rejected rather than reinterpreted, and the
+	 * weight is returned viewed in the expected shape.
 	 *
 	 * @param key  the weight key
 	 * @param dims the expected shape
 	 * @return the weight
+	 * @throws IllegalArgumentException if the dictionary lacks the weight or holds it in another shape
 	 */
 	PackedCollection weight(String key, int... dims) {
-		PackedCollection value = weights.get(key);
-		if (value == null) {
-			throw new IllegalArgumentException("Missing weight " + key);
-		}
-
-		TraversalPolicy actual = value.getShape();
-		TraversalPolicy expected = shape(dims);
-		if (actual.getDimensions() != expected.getDimensions()
-				|| !Arrays.equals(actual.extent(), expected.extent())) {
-			throw new IllegalArgumentException("Weight " + key + " has shape " + actual
-					+ " but " + expected + " was expected");
-		}
-
-		weights.markRead(key);
-		return value;
+		return weights.require(key, shape(dims));
 	}
 
 	@Override

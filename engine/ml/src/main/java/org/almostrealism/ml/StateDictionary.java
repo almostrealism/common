@@ -137,7 +137,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 	/**
 	 * The names of the weights a model built from this dictionary has read through
-	 * {@link #require(String, TraversalPolicy)} or accounted for with {@link #markRead(String)}, so
+	 * {@link #require(String, TraversalPolicy)} or {@link #producer(String)}, or accounted for with
+	 * {@link #markRead(String)}, so
 	 * that {@link #unreadKeys()} can report a checkpoint tensor no part of the model uses.
 	 */
 	private final Set<String> readKeys = ConcurrentHashMap.newKeySet();
@@ -528,7 +529,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Returns the values of a weight as a {@link CollectionProducer}. A weight held in a
 	 * block-quantised form is returned as its {@link BlockQuantizedTensor#dequantize()
 	 * dequantisation}, so a kernel reading it dequantises it on the device; any other weight is
-	 * read from its collection.
+	 * read from its collection. Either way the weight is recorded as read, so that
+	 * {@link #unreadKeys()} no longer reports it.
 	 *
 	 * @param key Weight key
 	 * @return a producer of the weight's values
@@ -537,7 +539,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	@Override
 	public CollectionProducer producer(String key) {
 		BlockQuantizedTensor tensor = quantized.get(key);
-		return tensor == null ? cp(require(key)) : tensor.dequantize();
+		CollectionProducer values = tensor == null ? cp(require(key)) : tensor.dequantize();
+		markRead(key);
+		return values;
 	}
 
 	/**
@@ -617,9 +621,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
-	 * Records that a model built from this dictionary accounts for the named weight: one it read
-	 * other than through {@link #require(String, TraversalPolicy)}, or one the checkpoint carries
-	 * for a feature the model's configuration leaves out.
+	 * Records that a model built from this dictionary accounts for the named weight without reading
+	 * it: one the checkpoint carries for a feature the model's configuration leaves out. A weight the
+	 * model reads is recorded by {@link #require(String, TraversalPolicy)} or {@link #producer(String)}.
 	 *
 	 * @param key the weight's name
 	 */
@@ -637,6 +641,22 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Set<String> unread = new TreeSet<>(keySet());
 		unread.removeAll(readKeys);
 		return java.util.Collections.unmodifiableSet(unread);
+	}
+
+	/**
+	 * Fails when a weight of this dictionary is {@link #unreadKeys() unread}: the check a model built
+	 * from the dictionary makes once it has read its weights, so that a checkpoint tensor no part of
+	 * the model uses (a misnamed key, or a feature the model leaves out without accounting for it)
+	 * is refused rather than silently ignored.
+	 *
+	 * @param reader a description of the model that read the weights, for the failure message
+	 * @throws IllegalStateException naming every weight the model did not read
+	 */
+	public void requireAllRead(String reader) {
+		Set<String> unread = unreadKeys();
+		if (!unread.isEmpty()) {
+			throw new IllegalStateException(unread.size() + " weights were not read by " + reader + ": " + unread);
+		}
 	}
 
 	/**

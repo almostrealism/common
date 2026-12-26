@@ -24,8 +24,6 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.Set;
-
 /**
  * A {@link DiffusionModel} whose network is a {@link Model} assembled from the weights of a
  * {@link StateDictionary} and compiled once, on first use: the life cycle every such denoiser
@@ -99,8 +97,8 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	 * given after the network was compiled without it is refused rather than silently ignored.
 	 *
 	 * @param profile the profile to compile with, or {@code null}
-	 * @throws IllegalArgumentException if the weights hold a tensor the network does not use
-	 * @throws IllegalStateException    if the network was already compiled with another profile
+	 * @throws IllegalStateException if the weights hold a tensor the network does not use, or the
+	 *                               network was already compiled with another profile
 	 */
 	public void compile(OperationProfile profile) {
 		if (compiled != null) {
@@ -123,8 +121,8 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	 * compiled network first.
 	 *
 	 * @return the compiled network, which this model owns
-	 * @throws IllegalArgumentException if the weights hold a tensor the network does not use
-	 * @throws IllegalStateException    if the network is already compiled
+	 * @throws IllegalStateException if the weights hold a tensor the network does not use, or the
+	 *                               network is already compiled
 	 */
 	public CompiledModel compileForTraining() {
 		if (isCompiled()) {
@@ -158,7 +156,10 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	 */
 	private void compileNetwork(boolean backprop, OperationProfile profile) {
 		Model m = getModel();
-		validateWeights();
+		if (stateDictionary != null) {
+			stateDictionary.requireAllRead(getClass().getSimpleName());
+		}
+
 		compiled = m.compile(backprop, profile);
 		this.profile = profile;
 	}
@@ -228,22 +229,6 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	protected void markWeightUsed(String key) {
 		if (stateDictionary != null) {
 			stateDictionary.markRead(key);
-		}
-	}
-
-	/**
-	 * Checks that the network read every weight of the dictionary, as the dictionary's
-	 * {@link StateDictionary#unreadKeys() unread keys} report.
-	 *
-	 * @throws IllegalArgumentException naming a weight the network did not use
-	 */
-	protected void validateWeights() {
-		if (stateDictionary == null) return;
-
-		Set<String> unused = stateDictionary.unreadKeys();
-		if (!unused.isEmpty()) {
-			throw new IllegalArgumentException(unused.size()
-					+ " weights were not used by the model, such as " + unused.iterator().next());
 		}
 	}
 

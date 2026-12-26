@@ -231,9 +231,12 @@ public interface DiffusionFeatures extends LayerFeatures {
 	/**
 	 * The geometric frequency ladder every fixed Fourier feature projection uses: {@code outFeatures / 2}
 	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
-	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly.
+	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly. It is
+	 * {@code minFreq} times the {@link #sinusoidalFrequencies(Producer, int, double, double) sinusoidal
+	 * ladder} with a frequency shift of one whose ratio of first to last frequency is
+	 * {@code minFreq / maxFreq}, so a ladder of a single frequency is {@code minFreq}.
 	 *
-	 * @param outFeatures number of output features (even)
+	 * @param outFeatures number of output features (even, at least two)
 	 * @param minFreq     first frequency
 	 * @param maxFreq     last frequency
 	 * @return a producer of the frequency matrix
@@ -244,11 +247,8 @@ public interface DiffusionFeatures extends LayerFeatures {
 		}
 
 		int half = outFeatures / 2;
-		double logMin = Math.log(minFreq);
-		double logMax = Math.log(maxFreq);
-		double logStep = half == 1 ? 0.0 : (logMax - logMin) / (half - 1);
-
-		return exp(integers(0, half).multiply(logStep).add(logMin)).reshape(half, 1);
+		return sinusoidalFrequencies(integers(0, half), outFeatures, 1.0, minFreq / maxFreq)
+				.multiply(minFreq).reshape(half, 1);
 	}
 
 	/**

@@ -170,23 +170,28 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 
 	/**
 	 * Deterministic Fourier features of a scalar: {@code [cos(2 pi t f), sin(2 pi t f)]} over the
-	 * geometric frequency ladder of {@link #expoFourierFrequencies}. This is
-	 * {@link #fourierFeatures} with a fixed rather than learned frequency matrix.
+	 * geometric frequency ladder of {@link #expoFourierFrequencies}. With a fixed ladder this is the
+	 * cosine-first {@link #sinusoidalPositions(Producer, int, boolean, double, double, double)
+	 * sinusoidal table} of the timesteps scaled by {@code 2 pi minFreq}, so it is built as that table,
+	 * the one the timestep embeddings of {@link #timesteps} use, and registers no trainable weight
+	 * (unlike the learned {@link #fourierFeatures(int, int, int, PackedCollection)}).
 	 *
 	 * @param batchSize   batch size
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     lowest frequency
 	 * @param maxFreq     highest frequency
 	 * @return a block mapping {@code [batch, 1]} to {@code [batch, outFeatures]}
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
 	default Block expoFourierFeatures(int batchSize, int outFeatures, double minFreq, double maxFreq) {
-		// The geometric frequency ladder is deterministic, so it stays a producer operand and is not
-		// registered as a trainable weight (unlike the learned fourierFeatures asset path).
-		CollectionProducer frequencies = expoFourierFrequencies(outFeatures, minFreq, maxFreq);
+		if (outFeatures % 2 != 0) {
+			throw new IllegalArgumentException("Output features must be even for Fourier features");
+		}
+
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
-				in -> fourierFeatures(batchSize, outFeatures, in, frequencies));
+				in -> sinusoidalPositions(in, outFeatures, true, 1.0, 2 * Math.PI * minFreq, minFreq / maxFreq));
 	}
 
 	/**

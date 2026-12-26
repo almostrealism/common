@@ -110,7 +110,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(layout.weights(WEIGHT_SEED)));
 		try {
 			unet.getModel();
-			unet.validateWeights();
+			unet.getStateDictionary().requireAllRead("the U-Net");
 		} finally {
 			unet.destroy();
 		}
@@ -144,8 +144,9 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		extra.put("down_blocks.3.attentions.0.norm.weight", new PackedCollection(shape(16)));
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(extra));
 		unet.getModel();
-		error = Assert.assertThrows(IllegalArgumentException.class, unet::validateWeights);
-		Assert.assertTrue(error.getMessage(), error.getMessage().contains("down_blocks.3.attentions.0.norm.weight"));
+		IllegalStateException unread = Assert.assertThrows(IllegalStateException.class,
+				() -> unet.getStateDictionary().requireAllRead("the U-Net"));
+		Assert.assertTrue(unread.getMessage(), unread.getMessage().contains("down_blocks.3.attentions.0.norm.weight"));
 	}
 
 	/** The U-Net has no use for freshly allocated weights, so both constructors refuse a missing dictionary. */

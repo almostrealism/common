@@ -568,7 +568,7 @@ public class DiffusionTransformer extends CompiledDiffusionModel implements Diff
 			args.put("memory_tokens",
 					weight("model.model.transformer.memory_tokens", numMemoryTokens, embedDim));
 		} else {
-			// Irrelevant when disabled; expected-unused so validateWeights() accepts checkpoints carrying it
+			// Irrelevant when disabled; expected-unused so the unread-weight check accepts checkpoints carrying it
 			markWeightUsed("model.model.transformer.memory_tokens");
 		}
 
@@ -718,7 +718,7 @@ public class DiffusionTransformer extends CompiledDiffusionModel implements Diff
 		boolean hasCrossAttention = condTokenDim > 0 && condEmbed != null;
 
 		// When cross-attention is disabled, mark those weight keys as expected-unused
-		// so that validateWeights() does not reject them
+		// so that the unread-weight check does not reject them
 		if (!hasCrossAttention) {
 			for (int i = 0; i < depth; i++) {
 				String prefix = "model.model.transformer.layers." + i;
@@ -741,7 +741,7 @@ public class DiffusionTransformer extends CompiledDiffusionModel implements Diff
 		boolean adaLN = conditioningMode == ConditioningMode.ADALN;
 
 		// When adaLN conditioning is disabled, the adaLN weights are irrelevant; mark those keys as
-		// expected-unused so that validateWeights() does not reject checkpoints that include them.
+		// expected-unused so that the unread-weight check does not reject checkpoints that include them.
 		if (!adaLN) {
 			for (int i = 0; i < depth; i++) {
 				markWeightUsed(scaleShiftGateKey(i));

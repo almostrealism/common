@@ -140,6 +140,51 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		return expected;
 	}
 
+	/**
+	 * The general sinusoidal table pads an odd width with a final zero, honours a maximum period other
+	 * than the Transformer's, reads positions of any shape, and holds a single unit frequency when its
+	 * width leaves room for only one sine and cosine.
+	 */
+	@Test(timeout = 120000)
+	public void sinusoidalPositionsPadAnOddWidthAndAcceptAnyMaxPeriod() {
+		PackedCollection positions = pack(0.0, 0.5, 3.0, 11.0).reshape(shape(2, 2));
+		double[] t = { 0.0, 0.5, 3.0, 11.0 };
+
+		double[] odd = sinusoidalPositions(cp(positions), 7, false, 0.0, 2.0, 100.0).evaluate().toArray();
+		Assert.assertEquals(4 * 7, odd.length);
+		for (int p = 0; p < 4; p++) {
+			for (int i = 0; i < 3; i++) {
+				double argument = 2.0 * t[p] * Math.exp(-Math.log(100.0) * i / 3.0);
+				Assert.assertEquals("sin p=" + p + " i=" + i, Math.sin(argument), odd[p * 7 + i], TOLERANCE);
+				Assert.assertEquals("cos p=" + p + " i=" + i, Math.cos(argument), odd[p * 7 + 3 + i], TOLERANCE);
+			}
+			Assert.assertEquals("padding p=" + p, 0.0, odd[p * 7 + 6], 0.0);
+		}
+
+		double[] single = sinusoidalPositions(cp(positions), 3, true, 5.0, 1.0, 10000.0).evaluate().toArray();
+		Assert.assertEquals(4 * 3, single.length);
+		for (int p = 0; p < 4; p++) {
+			Assert.assertEquals("cos p=" + p, Math.cos(t[p]), single[p * 3], TOLERANCE);
+			Assert.assertEquals("sin p=" + p, Math.sin(t[p]), single[p * 3 + 1], TOLERANCE);
+			Assert.assertEquals("padding p=" + p, 0.0, single[p * 3 + 2], 0.0);
+		}
+	}
+
+	/**
+	 * A table narrower than one sine and cosine, or one whose frequency shift leaves several
+	 * frequencies with no spacing between them, is refused.
+	 */
+	@Test(timeout = 60000)
+	public void sinusoidalPositionsRejectAWidthOrShiftWithoutSpacing() {
+		PackedCollection positions = pack(1.0, 2.0);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> sinusoidalPositions(cp(positions), 1, false, 0.0, 1.0, 10000.0));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> sinusoidalPositions(cp(positions), 8, false, 4.0, 1.0, 10000.0));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> sinusoidalFrequencies(cp(positions), 6, 3.0, 10000.0));
+	}
+
 	/** Timestep features hold a sine and a cosine per frequency, so their width must be even and positive. */
 	@Test(timeout = 60000)
 	public void timestepFeaturesRejectAnOddWidth() {
