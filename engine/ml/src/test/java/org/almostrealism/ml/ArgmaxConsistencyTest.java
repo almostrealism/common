@@ -23,7 +23,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Pins the host-side argmax behavior shared by
+ * Pins the argmax behavior shared by
  * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])},
  * {@link PackedCollection#argmax()} and the greedy branch of
  * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, java.util.Random)},
@@ -103,10 +103,10 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void nanAfterTheFirstIsNeverChosen() {
-		double[] values = { 1.0, Double.NaN, 3.0, Double.NaN, 2.0 };
-		Assert.assertEquals(2, argmax(values));
-		Assert.assertEquals(2, pack(values).argmax());
-		Assert.assertEquals(2, AutoregressiveModel.sampleToken(pack(values), SIZE, 0.0, 1.0, null));
+		PackedCollection values = pack(1.0, Double.NaN, 3.0, Double.NaN, 2.0);
+		Assert.assertEquals(2, argmax(values.toArray()));
+		Assert.assertEquals(2, values.argmax());
+		Assert.assertEquals(2, AutoregressiveModel.sampleToken(values, SIZE, 0.0, 1.0, null));
 	}
 
 	/**
@@ -115,9 +115,9 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void nanFirstIsHeld() {
-		double[] values = { Double.NaN, 1.0, 3.0, 2.0, -1.0 };
-		Assert.assertEquals(0, argmax(values));
-		Assert.assertEquals(0, pack(values).argmax());
+		PackedCollection values = pack(Double.NaN, 1.0, 3.0, 2.0, -1.0);
+		Assert.assertEquals(0, argmax(values.toArray()));
+		Assert.assertEquals(0, values.argmax());
 	}
 
 	/**
