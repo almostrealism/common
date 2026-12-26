@@ -23,7 +23,7 @@ import java.util.Map;
 /**
  * A {@link WorkerProcessNode} that runs each job as another account of the host the
  * Server runs on. Where a native {@link Node} runs its jobs inside the Server's process,
- * as the Server's own account, an account Node starts one {@code CodingAgentJobWorker}
+ * as the Server's own account, an account Node starts one {@code JobWorker}
  * per job as the configured {@code nodes.<i>.account}, through
  * {@link AccountProcessLauncher}. One Server can therefore spread its host capacity over
  * several accounts, each with its own home directory, workspace, credentials store and

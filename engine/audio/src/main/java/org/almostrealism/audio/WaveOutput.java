@@ -383,13 +383,13 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 	 * @return supplier of a Runnable that performs the copy when executed
 	 */
 	public Supplier<Runnable> export(int channel, PackedCollection destination) {
-		TraversalPolicy shape = shape(getChannelData(channel));
+		CollectionProducer channelData = getChannelData(channel);
+		TraversalPolicy shape = shape(channelData);
 		int len = destination.getMemLength();
 		if (shape.getTotalSize() > 1 && shape.getTotalSize() > len)
 			len = shape.getTotalSize();
 
-		Evaluable<PackedCollection> d = getChannelData(channel).get();
-		return copy("WaveOutput Export", d::evaluate, () -> destination, len);
+		return copy("WaveOutput Export", channelData, p(destination), len);
 	}
 
 	/**

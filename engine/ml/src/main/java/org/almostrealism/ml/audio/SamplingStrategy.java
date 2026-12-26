@@ -103,6 +103,23 @@ public interface SamplingStrategy {
 	}
 
 	/**
+	 * Samples the noise one sampling step consumes, which {@link #step} and {@link #addNoise} receive
+	 * as their {@code noise} argument. The default is standard Gaussian noise of the latent's shape,
+	 * which is what a continuous diffusion process adds; a strategy whose step draws its randomness in
+	 * another form (such as the uniform values a categorical draw consumes) samples that instead.
+	 *
+	 * <p>Note: Random number generation is inherently CPU-bound, so this
+	 * returns {@link PackedCollection} directly.</p>
+	 *
+	 * @param shape Shape of the latent tensor
+	 * @param random Random number generator
+	 * @return the noise of one step
+	 */
+	default PackedCollection sampleNoise(int[] shape, Random random) {
+		return new PackedCollection(shape).randnFill(random);
+	}
+
+	/**
 	 * Adds noise to a clean sample for img2img-style generation.
 	 *
 	 * <p>Returns a {@link CollectionProducer} for GPU-accelerated computation.</p>

@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.controller.PromptTestInstructionLinter;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 

@@ -102,7 +102,7 @@ import java.util.stream.IntStream;
  * <h2>Scope Lifecycle</h2>
  * <ol>
  *   <li>Creation: Scope is instantiated with a name and optional metadata</li>
- *   <li>Population: Statements, variables, and child scopes are added</li>
+ *   <li>Population: Statements and child scopes are added</li>
  *   <li>Argument Resolution: Dependencies are resolved via {@link #convertArgumentsToRequiredScopes(KernelStructureContext)}</li>
  *   <li>Simplification: Expressions are simplified for optimal code generation</li>
  *   <li>Code Generation: The scope is written to a {@link CodePrintWriter}</li>
@@ -178,18 +178,6 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 */
 	private final List<Variable<?, ?>> parameters;
 
-	/**
-	 * Expression assignments (variable declarations and assignments) in this scope.
-	 * @deprecated This field is scheduled for removal; use statements instead.
-	 */
-	private final List<ExpressionAssignment<?>> variables; // TODO  Remove
-
-	/**
-	 * Method references called within this scope.
-	 * @deprecated This field is scheduled for removal.
-	 */
-	private final List<Method> methods; // TODO  Remove
-
 	/** Performance metrics to be recorded during scope execution. */
 	private final List<Metric> metrics;
 
@@ -219,14 +207,12 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 	/**
 	 * Creates an empty {@link Scope} with no name or metadata.
-	 * <p>All internal collections (statements, parameters, variables, methods,
-	 * metrics, and required scopes) are initialized as empty lists.</p>
+	 * <p>All internal collections (statements, parameters, metrics, and
+	 * required scopes) are initialized as empty lists.</p>
 	 */
 	public Scope() {
 		this.statements = new ArrayList<>();
 		this.parameters = new ArrayList<>();
-		this.variables = new ArrayList<>();
-		this.methods = new ArrayList<>();
 		this.metrics = new ArrayList<>();
 		this.required = new ArrayList<>();
 	}
@@ -434,22 +420,68 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
-	 * Returns the expression assignments in this scope.
+	 * Returns whether {@code statement} is a {@link Statement#isCallOf(Scope) plain call} of one of
+	 * the {@link #getRequiredScopes() required scopes} of this scope. Such a call reads and writes
+	 * what the required scope reads and writes, so the analyses of this scope account for it
+	 * through the required scope. Any other statement answers for itself.
 	 *
-	 * @return the list of expression assignments
-	 * @deprecated Use {@link #getStatements()} instead; this field is scheduled for removal.
+	 * @param statement a statement of this scope
+	 * @return true if the statement is a plain call of a required scope of this scope
 	 */
-	@Deprecated
-	public List<ExpressionAssignment<?>> getVariables() { return variables; }
+	public boolean isRequiredCall(Statement<?> statement) {
+		return requiredScopeIndex(statement) >= 0;
+	}
+
+	/** Returns the position of the required scope {@code statement} is a plain call of, or -1. */
+	private int requiredScopeIndex(Statement<?> statement) {
+		return IntStream.range(0, required.size())
+				.filter(i -> statement.isCallOf(required.get(i))).findFirst().orElse(-1);
+	}
 
 	/**
-	 * Returns the method references in this scope.
+	 * Returns whether the code this scope generates is its statements followed by each of its
+	 * children once, in order, as {@link #callAhead(List)} requires. A scope that repeats its
+	 * children ({@link Repeated}) or chooses among them ({@link Cases}) answers {@code false}.
 	 *
-	 * @return the list of methods
-	 * @deprecated This field is scheduled for removal.
+	 * @return true if the children of this scope run once each, in order, after its statements
 	 */
-	@Deprecated
-	public List<Method> getMethods() { return methods; }
+	public boolean isSequence() {
+		return true;
+	}
+
+	/**
+	 * Composes this scope so that a call of each of the given scopes runs ahead of all of its
+	 * content. Its children become a new child that {@link #getRequiredScopes() requires} the given
+	 * scopes and holds only a {@link #call(Expression[]) call} of each, a new child holding the
+	 * statements of this scope (when it has any), and the children it already had. A pass that places
+	 * statements at the front of a scope therefore cannot place them ahead of the calls.
+	 *
+	 * @param called the scopes to call, in the order the calls must run
+	 * @throws UnsupportedOperationException if this scope is not a {@link #isSequence() sequence},
+	 *                                       so that a child placed first would not run first
+	 */
+	public void callAhead(List<? extends Scope<?>> called) {
+		if (called.isEmpty()) return;
+		if (!isSequence()) {
+			throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot run calls ahead of its content");
+		}
+
+		Scope<T> calls = new Scope<>(getName() + "_calls");
+
+		for (Scope<?> s : called) {
+			calls.getRequiredScopes().add(s);
+			calls.getStatements().add(s.call());
+		}
+
+		if (!statements.isEmpty()) {
+			Scope<T> body = new Scope<>(getName() + "_body");
+			body.getStatements().addAll(statements);
+			statements.clear();
+			add(0, body);
+		}
+
+		add(0, calls);
+	}
 
 	/**
 	 * Returns the child scopes contained within this scope.
@@ -688,8 +720,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 	/**
 	 * Collects and maps all arguments for this scope.
-	 * <p>Arguments are collected from statements, variables, child scopes, methods, metrics,
-	 * and required scopes. If arguments have already been computed and cached, the cached
+	 * <p>Arguments are collected from statements, child scopes, calls, metrics, and required
+	 * scopes. If arguments have already been computed and cached, the cached
 	 * version is returned.</p>
 	 *
 	 * @param <A>    the type to map arguments to
@@ -701,10 +733,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		List<Argument<?>> args = new ArrayList<>();
 
 		if (arguments == null) {
-			args.addAll(Argument.dependencies(statements
-					.stream().flatMap(e -> e.getDependencies().stream()).collect(Collectors.toList())));
-			args.addAll(Argument.dependencies(variables
-					.stream().flatMap(e -> e.getDependencies().stream()).collect(Collectors.toList())));
+			args.addAll(Argument.dependencies(statements.stream()
+					.filter(Predicate.not(this::isRequiredCall))
+					.flatMap(e -> e.getDependencies().stream()).collect(Collectors.toList())));
 			Argument.sort(args);
 
 			List<ArrayVariable<?>> ownArrays = new ArrayList<>();
@@ -724,11 +755,10 @@ public class Scope<T> extends ArrayList<Scope<T>>
 					.filter(v -> !declaredParameters.contains(v.getVariable().getName()))
 					.forEach(args::add);
 
-			methods.stream()
-					.map(Method::getArguments)
+			getRequiredScopes().stream()
+					.filter(s -> statements.stream().anyMatch(st -> st.isCallOf(s)))
+					.map(Scope::getArgumentVariables)
 					.flatMap(List::stream)
-					.filter(v -> v instanceof InstanceReference)
-					.map(v -> ((InstanceReference<?, ?>) v).getReferent())
 					.forEach(v -> args.add(new Argument((Variable) v, Expectation.EVALUATE_AHEAD)));
 
 			metrics.stream()
@@ -765,9 +795,15 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * <ol>
 	 *   <li>Recursively process child scopes first (depth-first)</li>
 	 *   <li>For each dependency, check if it's backed by a {@link Computation}</li>
-	 *   <li>If the computation can be inlined, absorb it; otherwise, add as a required scope</li>
+	 *   <li>If the computation can be inlined, absorb it; otherwise, call it as a required scope</li>
+	 *   <li>{@link #callAhead(List) Compose} this scope so that those calls run ahead of its content</li>
 	 *   <li>Cache the resulting arguments list for future calls</li>
 	 * </ol>
+	 *
+	 * <p>A scope that is not a {@link #isSequence() sequence} cannot run a call ahead of its
+	 * content, so it leaves such a dependency as an argument: the parent scope, which runs before
+	 * it, converts it in turn, and at the top of the tree the computation remains a kernel of its
+	 * own whose result is passed in.</p>
 	 *
 	 * @param context the kernel structure context for scope generation
 	 * @return list of scope names that were converted (for deduplication in parent scopes)
@@ -791,6 +827,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 		List<Argument<?>> args = new ArrayList<>();
 		List<Computation> convertedComputations = new ArrayList<>();
+		List<Scope<?>> called = new ArrayList<>();
 
 		getDependencies()
 				.stream()
@@ -874,16 +911,16 @@ public class Scope<T> extends ArrayList<Scope<T>>
 					// s.convertArgumentsToRequiredScopes();
 					convertedScopes.addAll(s.convertArgumentsToRequiredScopes(context));
 
-					// Attempt to simply include the scope
-					// inline, otherwise introduce a method
+					// Inline the scope, otherwise call it ahead of this scope's content
 					if (tryAbsorb(s)) {
 						convertedComputations.add(computation);
 						convertedScopes.add(s.getName());
 						return s.getDependencies();
+					} else if (!isSequence()) {
+						return Collections.singletonList(arg);
 					} else {
 						s.setEmbedded(true);
-						required.add(s);
-						methods.add(s.call());
+						called.add(s);
 						convertedComputations.add(computation);
 						convertedScopes.add(s.getName());
 
@@ -896,6 +933,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 				.flatMap(List::stream)
 				.forEach(args::add);
 
+		callAhead(called);
+		called.forEach(s -> args.addAll(s.arguments()));
 		this.arguments = args;
 		return convertedScopes;
 	}
@@ -931,11 +970,11 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	/**
 	 * Attempts to inline the specified scope into this scope.
 	 * <p>Inlining is only successful if the specified scope contains only simple
-	 * assignments without declarations. Scopes with child scopes, method references,
-	 * or variable declarations cannot be inlined.</p>
+	 * assignments without declarations. Scopes with child scopes, required scopes, or variable
+	 * declarations cannot be inlined.</p>
 	 *
-	 * <p>When successful, the variables and statements from the specified scope
-	 * are prepended to this scope's collections.</p>
+	 * <p>When successful, the statements of the specified scope are placed ahead of the
+	 * statements of this scope.</p>
 	 *
 	 * @param s the scope to attempt to inline
 	 * @return true if the scope was successfully inlined, false otherwise
@@ -945,23 +984,21 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 		if (!s.isInlineable()) return false;
 		if (!s.getChildren().isEmpty()) return false;
-		if (!s.getMethods().isEmpty()) return false;
-		if (s.getVariables().stream().anyMatch(ExpressionAssignment::isDeclaration)) return false;
+		if (!s.getRequiredScopes().isEmpty()) return false;
 		if (s.getStatements().stream()
 				.map(v -> v instanceof ExpressionAssignment ? (ExpressionAssignment) v : null)
 				.filter(Objects::nonNull).anyMatch(ExpressionAssignment::isDeclaration)) {
 			return false;
 		}
 
-		IntStream.range(0, s.getVariables().size()).forEach(i -> variables.add(i, s.getVariables().get(i)));
-		IntStream.range(0, s.getStatements().size()).forEach(i -> statements.add(i, s.getStatements().get(i)));
+		statements.addAll(0, s.getStatements());
 		return true;
 	}
 
 	/**
-	 * Writes the {@link Method}s and {@link Variable}s for this {@link Scope}
-	 * to the specified {@link CodePrintWriter}, then writes any {@link Scope}s
-	 * included as children of this {@link Scope}, in that order.
+	 * Writes the {@link Statement}s of this {@link Scope} to the specified
+	 * {@link CodePrintWriter}, then writes any {@link Scope}s included as children
+	 * of this {@link Scope}, and then its {@link Metric}s, in that order.
 	 *
 	 * @param w  {@link CodePrintWriter} to use for encoding the {@link Scope}.
 	 */
@@ -975,9 +1012,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 			}
 		}
 
-		for (Method m : getMethods()) { w.println(m); }
 		for (Statement s : getStatements()) { w.println(s); }
-		for (ExpressionAssignment<?> v : getVariables()) { w.println(v); }
 		for (Scope s : getChildren()) { s.write(w); }
 		for (Metric m : getMetrics()) { w.println(m); }
 		w.flush();
@@ -986,9 +1021,10 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	/**
 	 * Creates a simplified version of this scope by applying expression simplification
 	 * to all contained elements.
-	 * <p>This method recursively simplifies child scopes, required scopes, methods,
-	 * statements, and variables. It also processes expression replacements to extract
-	 * common subexpressions.</p>
+	 * <p>This method recursively simplifies child scopes, required scopes and statements.
+	 * It also processes expression replacements to extract common subexpressions. Simplifying a
+	 * required scope can remove arguments from its function, so a {@link #isRequiredCall(Statement)
+	 * call} of one becomes the {@link #call(Expression[]) call} of the simplified scope.</p>
 	 *
 	 * @param context the kernel structure context providing simplification rules
 	 * @param depth   the current recursion depth (used for nested simplification)
@@ -1003,17 +1039,11 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		scope.getParameters().addAll(getParameters());
 
 		UnaryOperator simplification = simplification(context);
-		scope.getMethods().addAll((List) getMethods()
-				.stream().map(simplification).collect(Collectors.toList()));
-
-		scope.getStatements().addAll(processReplacements((List) getStatements()
-						.stream().map(simplification).collect(Collectors.toList()),
+		scope.getStatements().addAll(processReplacements((List) getStatements().stream()
+						.map(s -> isRequiredCall(s) ? scope.getRequiredScopes().get(requiredScopeIndex(s)).call()
+								: simplification.apply(s)).collect(Collectors.toList()),
 				ExpressionCache::getCurrentFrequentExpressions));
-
-		scope.getVariables().addAll((List) getVariables()
-				.stream().map(simplification).collect(Collectors.toList()));
 		scope.getMetrics().addAll(getMetrics());
-
 
 		Set<KernelIndexChild> kernelChildren = new HashSet<>();
 		if (getKernelChildren() != null) kernelChildren.addAll(getKernelChildren());
@@ -1085,10 +1115,10 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * at the scope level.
 	 *
 	 * <p>Each statement rewrites its own expressions through
-	 * {@link Statement#replace(Expression, Expression)}, {@link #getVariables() variables}
-	 * through {@link ExpressionAssignment#replace(Expression, Expression)}, and child scopes
-	 * are rewritten recursively. Methods, metrics, parameters, required scopes and kernel
-	 * children are carried over unchanged. Subclasses that store expressions outside the
+	 * {@link Statement#replace(Expression, Expression)}, except a {@link #isRequiredCall(Statement)
+	 * call of a required scope}, whose arguments must remain those of the function it calls, and
+	 * child scopes are rewritten recursively. Those calls, metrics, parameters, required scopes
+	 * and kernel children are carried over unchanged. Subclasses that store expressions outside the
 	 * statement list — such as {@link Repeated} loop bounds or {@link Cases} branch
 	 * conditions — override this method to rewrite those as well.</p>
 	 *
@@ -1103,9 +1133,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 		scope.getRequiredScopes().addAll(getRequiredScopes());
 		scope.getParameters().addAll(getParameters());
-		scope.getMethods().addAll(getMethods());
-		getStatements().forEach(s -> scope.getStatements().add((Statement<?>) s.replace(target, replacement)));
-		getVariables().forEach(v -> scope.getVariables().add(v.replace(target, replacement)));
+		getStatements().forEach(s -> scope.getStatements().add(
+				isRequiredCall(s) ? s : (Statement<?>) s.replace(target, replacement)));
 		scope.getMetrics().addAll(getMetrics());
 
 		if (getKernelChildren() != null) scope.setKernelChildren(new HashSet<>(getKernelChildren()));
@@ -1118,7 +1147,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * descendants as a flat list, or {@code null} when the scope tree contains anything
 	 * whose memory behavior cannot be analyzed as a plain sequence of assignments.
 	 *
-	 * <p>Methods, metrics, and statements that are not {@link ExpressionAssignment}s are
+	 * <p>Metrics, and statements that are not {@link ExpressionAssignment}s (such as calls), are
 	 * opaque to this analysis, so any of them yields {@code null}. So does a scope that
 	 * generates code besides its statements, declarations and children, which is why each
 	 * subclass that generates such code overrides this method to return {@code null}: the code it adds may
@@ -1128,7 +1157,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * @return the assignments in traversal order, or {@code null} if the tree is not analyzable
 	 */
 	public List<ExpressionAssignment<?>> collectAssignments() {
-		if (!getMethods().isEmpty() || !getMetrics().isEmpty()) return null;
+		if (!getMetrics().isEmpty()) return null;
 
 		List<ExpressionAssignment<?>> assignments = new ArrayList<>();
 
@@ -1136,8 +1165,6 @@ public class Scope<T> extends ArrayList<Scope<T>>
 			if (!(stmt instanceof ExpressionAssignment)) return null;
 			assignments.add((ExpressionAssignment<?>) stmt);
 		}
-
-		assignments.addAll(getVariables());
 
 		for (Scope<?> child : getChildren()) {
 			List<ExpressionAssignment<?>> childAssignments = child.collectAssignments();
@@ -1151,9 +1178,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	/**
 	 * Returns whether the only code this scope runs besides its statements, declarations and
 	 * children is the body of its {@link #getRequiredScopes() required scopes}: it has no metrics,
-	 * no required scope declares parameters of its own, and every method is a
-	 * {@link Method#isCallOf(Scope) plain call} of a required scope. Its reads and writes are then
-	 * those of its content and of its required scopes.
+	 * no required scope declares parameters of its own, and every {@link Statement#isCall() call} among
+	 * its statements is a {@link #isRequiredCall(Statement) plain call} of a required scope. Its reads
+	 * and writes are then those of its content and of its required scopes.
 	 *
 	 * @return true if this scope calls nothing but its parameterless required scopes
 	 */
@@ -1164,11 +1191,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 			if (!required.getParameters().isEmpty()) return false;
 		}
 
-		for (Method<?> method : getMethods()) {
-			if (getRequiredScopes().stream().noneMatch(method::isCallOf)) return false;
-		}
-
-		return true;
+		return getStatements().stream()
+				.filter(Statement::isCall)
+				.allMatch(this::isRequiredCall);
 	}
 
 	/**
@@ -1179,7 +1204,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * child scope answers for its own content in turn. A required scope is generated as a separate
 	 * function that answers for its own writes the same way, so when the scope
 	 * {@link #isCallingOnlyRequiredScopes() calls nothing else} they are part of the answer. Any
-	 * other method, and any metric, runs code that is not among its statements, so a scope with one
+	 * other call, and any metric, runs code that is not among its statements, so a scope with one
 	 * may write anything and the answer is always {@code true}.</p>
 	 *
 	 * <p>This accounts for the code that {@link #write(CodePrintWriter)} generates from the
@@ -1189,7 +1214,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *
 	 * <p>That an expression never writes is a contract on the code generated here, not a
 	 * property checked for each expression: a call that may write ({@link Method}, such as a
-	 * {@link #call(Expression[]) call of a scope}) belongs among the statements or methods of the
+	 * {@link #call(Expression[]) call of a scope}) belongs among the statements of the
 	 * scope, where it is accounted for, and the function it calls among the required scopes,
 	 * which answer for it.</p>
 	 */
@@ -1202,11 +1227,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		}
 
 		for (Statement<?> statement : getStatements()) {
-			if (statement.containsAssignment(array, start, end)) return true;
-		}
-
-		for (ExpressionAssignment<?> declaration : getVariables()) {
-			if (declaration.containsAssignment(array, start, end)) return true;
+			if (!isRequiredCall(statement) && statement.containsAssignment(array, start, end)) return true;
 		}
 
 		for (Scope<?> child : getChildren()) {
@@ -1234,7 +1255,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *
 	 * <p>Like {@link #containsAssignment(ArrayVariable, long, long)}, the names are read off the
 	 * scope itself: each of its {@link Statement statements} and declarations adds what it
-	 * assigns, and each child scope adds what its own content assigns.</p>
+	 * assigns, and each child scope adds what its own content assigns. A {@link #isRequiredCall(Statement)
+	 * call of a required scope} adds nothing: what the called function writes is accounted for
+	 * by {@link #containsAssignment(ArrayVariable, long, long)}.</p>
 	 */
 	@Override
 	public void appendAssignedNames(Set<String> names) {
@@ -1256,11 +1279,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 */
 	public void appendAssignedNames(Set<String> names, Predicate<Statement<?>> included) {
 		for (Statement<?> statement : getStatements()) {
-			if (included.test(statement)) statement.appendAssignedNames(names);
-		}
-
-		for (ExpressionAssignment<?> declaration : getVariables()) {
-			if (included.test(declaration)) declaration.appendAssignedNames(names);
+			if (!isRequiredCall(statement) && included.test(statement)) statement.appendAssignedNames(names);
 		}
 
 		for (Scope<?> child : getChildren()) {
@@ -1349,19 +1368,10 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		}
 	}
 
-	/**
-	 * Adds to {@code roots} the root of every {@link Expression} tree this scope holds itself,
-	 * not counting its children: what each declaration and then each statement
-	 * {@link Statement#appendExpressionRoots(List) contributes}, then every method. A subclass that
-	 * holds other expressions adds them too, as {@link Cases} and {@link Repeated} do.
-	 *
-	 * @param roots the list to add the expression roots to
-	 * @see ScopeExpressionCollector#collect(Scope)
-	 */
+	/** Adds to {@code roots} the {@link Statement#appendExpressionRoots(List) expressions} of this scope's
+	 * own statements, not those of its children. A subclass that holds other expressions adds them too. */
 	public void appendExpressionRoots(List<Expression<?>> roots) {
-		getVariables().stream().filter(Objects::nonNull).forEach(v -> v.appendExpressionRoots(roots));
 		getStatements().stream().filter(Objects::nonNull).forEach(s -> s.appendExpressionRoots(roots));
-		getMethods().stream().filter(Objects::nonNull).forEach(roots::add);
 	}
 
 	/**
@@ -1401,7 +1411,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * scope itself: each of its {@link Statement statements} and declarations records what it
 	 * reads, each child scope records what its own content reads, and so does each required scope
 	 * when the scope {@link #isCallingOnlyRequiredScopes() calls nothing else}. A scope with any
-	 * other method, or a metric, may read anything, so for it every position is read.</p>
+	 * other call, or a metric, may read anything, so for it every position is read.</p>
 	 *
 	 * <p>A subclass that generates any other code which may read memory must override this
 	 * method to account for it, as {@link Repeated} does for its loop condition and interval,
@@ -1421,12 +1431,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 
 		for (Statement<?> statement : getStatements()) {
 			if (reads.isEverything()) return;
-			statement.appendReadPositions(reads);
-		}
-
-		for (ExpressionAssignment<?> declaration : getVariables()) {
-			if (reads.isEverything()) return;
-			declaration.appendReadPositions(reads);
+			if (!isRequiredCall(statement)) statement.appendReadPositions(reads);
 		}
 
 		for (Scope<?> child : getChildren()) {

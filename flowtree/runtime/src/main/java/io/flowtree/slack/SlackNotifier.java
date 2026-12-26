@@ -31,7 +31,7 @@ import io.flowtree.JsonFieldExtractor;
 import io.flowtree.jobs.DependentRepoPush;
 import io.flowtree.jobs.HarnessStatusReporter;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.IOException;

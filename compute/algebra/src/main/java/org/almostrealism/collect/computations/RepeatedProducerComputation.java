@@ -222,7 +222,7 @@ public abstract class RepeatedProducerComputation extends CollectionProducerComp
 		}
 
 		Repeated<PackedCollection> scope = createScope(Repeated::new);
-		scope.setInterval(e(getMemLength()));
+		scope.setInterval(e(getIterationStep()));
 
 		String i = getVariablePrefix() + "_i";
 		scope.setIndex(new Variable<>(i));
@@ -247,14 +247,43 @@ public abstract class RepeatedProducerComputation extends CollectionProducerComp
 				"Repeated (Body)");
 
 		Scope<PackedCollection> body = new Scope<>(getFunctionName() + "_body", bodyMetadata);
+		appendIterationStatements(body, context, index, ref);
+
+		scope.add(body);
+		return scope;
+	}
+
+	/**
+	 * Returns the amount by which the loop index advances after each pass through the body. By
+	 * default the body {@link #appendIterationStatements handles} one iteration for each of the
+	 * {@link #getMemLength() elements} the work item writes, element {@code j} taking the
+	 * iteration {@code index + j}, so the index advances by the memory length. A computation
+	 * whose body is one iteration that updates all of those elements together advances by one.
+	 *
+	 * @return the step of the loop index
+	 */
+	protected int getIterationStep() {
+		return getMemLength();
+	}
+
+	/**
+	 * Adds to the given scope the statements of one iteration of the loop: one assignment of
+	 * {@link #getExpression(Expression, Expression)} for each of the {@link #getMemLength()
+	 * elements} the work item writes. A computation whose iteration updates several output
+	 * elements that read one another overrides this to order those updates.
+	 *
+	 * @param body    the body scope the statements are added to
+	 * @param context the {@link KernelStructureContext} of the kernel being generated
+	 * @param index   the first output position of the work item's block
+	 * @param ref     the loop index
+	 */
+	protected void appendIterationStatements(Scope<PackedCollection> body, KernelStructureContext context,
+											 Expression index, DefaultIndex ref) {
 		for (int j = 0; j < getMemLength(); j++) {
 			Expression<?> out = getDestination(new KernelIndex(context), ref, e(j));
 			Expression<?> val = getExpression(index, ref.add(j));
 			body.getStatements().add(out.assign(val));
 		}
-
-		scope.add(body);
-		return scope;
 	}
 
 	/**

@@ -123,22 +123,23 @@ public class ArrayColorBuffer implements ColorBuffer, ConsoleFeatures {
 		else
 			rgb = this.back;
 		
-		int x = (int) (u * rgb.length);
-		if (x >= rgb.length) x = rgb.length - 1;
-		int y = (int) (v * rgb[x].length);
-		if (y >= rgb[x].length) y = rgb[x].length - 1;
+		int x = Math.max(0, Math.min(rgb.length - 1, (int) Math.floor(u * rgb.length)));
+		int y = Math.max(0, Math.min(rgb[x].length - 1, (int) Math.floor(v * rgb[x].length)));
 		
 		double l1 = (1.0 / rgb.length);
 		double l2 = (1.0 / rgb[x].length);
 		
 		double pu = u - (x + 0.5) * l1;
 		double pv = v - (y + 0.5) * l2;
+
+		// At a cell centre the inverse-square weight of that cell is infinite, so its colour is the result
+		if (pu == 0.0 && pv == 0.0 && rgb[x][y] != null) return rgb[x][y].clone();
 		
 		AverageColor c = new AverageColor();
 		c.setInvert(true);
 		double a, b, b2;
 		
-		b = l2 - pv;
+		b = l2 + pv;
 		b2 = b * b;
 		
 		if (x > 0 && y > 0) {
@@ -172,21 +173,21 @@ public class ArrayColorBuffer implements ColorBuffer, ConsoleFeatures {
 			c.addColor(a * a + b2, rgb[x + 1][y]);
 		}
 		
-		b = l2 + pv;
+		b = l2 - pv;
 		b2 = b * b;
 		
 		if (x > 0 && y < rgb[x].length - 1) {
-			a = l1 + u;
+			a = l1 + pu;
 			c.addColor(a * a + b2, rgb[x - 1][y + 1]);
 		}
 		
-		if (y < rgb.length - 1) {
-			a = u;
+		if (y < rgb[x].length - 1) {
+			a = pu;
 			c.addColor(a * a + b2, rgb[x][y + 1]);
 		}
 		
 		if (x < rgb.length - 1 && y < rgb[x].length - 1) {
-			a = l1 - u;
+			a = l1 - pu;
 			c.addColor(a * a + b2, rgb[x + 1][y + 1]);
 		}
 		

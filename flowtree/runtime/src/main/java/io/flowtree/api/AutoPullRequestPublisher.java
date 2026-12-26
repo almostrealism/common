@@ -21,7 +21,7 @@ import io.flowtree.github.BranchCommit;
 import io.flowtree.github.BranchHistory;
 import io.flowtree.github.CompanionDescription;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.DependentRepoPush;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.io.ConsoleFeatures;
