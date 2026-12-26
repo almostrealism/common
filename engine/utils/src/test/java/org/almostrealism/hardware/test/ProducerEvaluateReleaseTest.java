@@ -57,6 +57,12 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	private static final int REPEATS = 5;
 
 	/**
+	 * The angle between consecutive elements, in radians. It keeps every angle small enough that
+	 * a single-precision cosine is accurate to well within the tolerance of the checks.
+	 */
+	private static final double ANGLE_STEP = 0.001;
+
+	/**
 	 * After the evaluation only the result is held, after destroying the result nothing is held,
 	 * and the result read before it was destroyed has the expected values, so nothing it depends
 	 * on was released underneath it.
@@ -75,7 +81,7 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 				describeAllocatedMemory(5), resultBytes, held);
 
 		for (int i : new int[] { 0, 1, ROWS * COLUMNS / 2 + 7, ROWS * COLUMNS - 1 }) {
-			assertEquals(Math.cos(i) * 0.01, result.toDouble(i), 1e-5);
+			assertEquals(expected(i), result.toDouble(i), 1e-5);
 		}
 
 		result.destroy();
@@ -120,7 +126,7 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		PackedCollection fourth = held.evaluate();
 
 		for (PackedCollection result : List.of(first, second, third, fourth)) {
-			assertEquals(Math.cos(last) * 0.01, result.toDouble(last), 1e-5);
+			assertEquals(expected(last), result.toDouble(last), 1e-5);
 		}
 
 		List.of(first, second, third, fourth).forEach(PackedCollection::destroy);
@@ -222,7 +228,7 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	 */
 	private void assertExpectedAndDestroy(PackedCollection result) {
 		for (int i : new int[] { 0, ROWS * COLUMNS / 2 + 7, ROWS * COLUMNS - 1 }) {
-			assertEquals(Math.cos(i) * 0.01, result.toDouble(i), 1e-5);
+			assertEquals(expected(i), result.toDouble(i), 1e-5);
 		}
 
 		result.destroy();
@@ -235,6 +241,16 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	 * @return the expression
 	 */
 	private CollectionProducer constantExpression(TraversalPolicy shape) {
-		return cos(integers(0, shape.getTotalSize())).multiply(0.01).reshape(shape);
+		return cos(integers(0, shape.getTotalSize()).multiply(ANGLE_STEP)).multiply(0.01).reshape(shape);
+	}
+
+	/**
+	 * The value {@link #constantExpression} has at {@code index}.
+	 *
+	 * @param index the position in the value
+	 * @return the expected value
+	 */
+	private static double expected(int index) {
+		return Math.cos(index * ANGLE_STEP) * 0.01;
 	}
 }
