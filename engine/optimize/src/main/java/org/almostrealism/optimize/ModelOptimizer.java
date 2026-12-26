@@ -19,6 +19,7 @@ package org.almostrealism.optimize;
 import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.streams.Semaphore;
@@ -145,8 +146,10 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 
 	/**
 	 * The gradient of the loss with respect to the model output, written for each sample by
-	 * {@link #lossGradient}, or {@code null} until that operation is first needed.
+	 * {@link #lossGradient}, or {@code null} until that operation is first needed. Allocated here
+	 * and released by {@link #destroy()} after the operation that writes it.
 	 */
+	@Owned
 	private PackedCollection gradient;
 
 	/**
@@ -312,7 +315,8 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Releases the loss gradient, the loss terms and the operations compiled to write them. The
+	 * Releases the loss gradient, the loss terms and the operations compiled to write them: the
+	 * operations and the terms first, then the {@link Owned} gradient the operations write. The
 	 * model and the datasets are not released (see the ownership notes on this class). The
 	 * optimizer must not be used afterwards, and must not be destroyed while a call to
 	 * {@link #optimize(int)} is in progress; a repeated call is harmless.
@@ -320,8 +324,7 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	@Override
 	public void destroy() {
 		releaseLossOperations();
-		Destroyable.destroy(gradient);
-		this.gradient = null;
+		Destroyable.super.destroy();
 	}
 
 	/**

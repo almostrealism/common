@@ -17,6 +17,7 @@
 package org.almostrealism.audio.filter;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.data.WaveData;
@@ -31,6 +32,10 @@ import org.almostrealism.hardware.mem.MemoryDataCopy;
  * varies over time according to an ADSR envelope. The cutoff sweeps from
  * 0 Hz to {@code filterPeak} Hz based on the envelope shape.</p>
  *
+ * <p>The input and output buffers and the clock are created here and declared {@link Owned};
+ * {@link #destroy()} releases them together with the ADSR parameter collections. The processor
+ * must not be used after it is destroyed.</p>
+ *
  * @see EnvelopeProcessor
  * @see MultiOrderFilterEnvelopeProcessor
  */
@@ -40,13 +45,16 @@ public class FilterEnvelopeProcessor extends AbstractEnvelopeProcessor implement
 	public static double filterPeak = 20000;
 
 	/** Time source driving the filter's sample-by-sample processing. */
-	private final TimeCell clock;
+	@Owned
+	private TimeCell clock;
 
 	/** Input audio buffer; audio is copied here before processing. */
-	private final PackedCollection input;
+	@Owned
+	private PackedCollection input;
 
 	/** Output audio buffer; processed audio is written here. */
-	private final PackedCollection output;
+	@Owned
+	private PackedCollection output;
 
 	/** Compiled processing pipeline that applies the filter envelope to the input buffer. */
 	private final Runnable process;
@@ -81,18 +89,5 @@ public class FilterEnvelopeProcessor extends AbstractEnvelopeProcessor implement
 		new MemoryDataCopy("FilterEnvelopeProcessor input", input, this.input).get().run();
 		process.run();
 		new MemoryDataCopy("FilterEnvelopeProcessor output", this.output.range(shape(output.getMemLength())), output).get().run();
-	}
-
-	/**
-	 * Releases the native memory held by this processor: the input and output
-	 * buffers, the clock's time and reset state, and the ADSR parameter
-	 * collections. The processor must not be used after this call.
-	 */
-	@Override
-	public void destroy() {
-		clock.destroy();
-		input.destroy();
-		output.destroy();
-		destroyParameters();
 	}
 }
