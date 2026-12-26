@@ -105,6 +105,41 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The greedy selection a generator runs on the device agrees with the host sampler: the
+	 * unique maximum, the first of tied maxima, and only the first {@code vocabSize} logits
+	 * considered. The operation compiled by the first call is reused by the later ones, and a
+	 * positive temperature without a source of randomness is still greedy. Destroying a generator
+	 * a second time is harmless.
+	 */
+	@Test(timeout = 60000)
+	public void deviceGreedySamplerAgreesWithHost() {
+		try (PackedCollection position = new PackedCollection(1);
+			 PackedCollection temperature = new PackedCollection(1)) {
+			AutoregressiveModel<Integer> distinctModel =
+					new AutoregressiveModel<>(position, null, null, null, temperature);
+			AutoregressiveModel<Integer> truncatedModel =
+					new AutoregressiveModel<>(position, null, null, null, temperature);
+
+			try {
+				Assert.assertEquals(2, distinctModel.sampleToken(distinct(), SIZE, null));
+				Assert.assertEquals(1, distinctModel.sampleToken(tied(), SIZE, null));
+				Assert.assertEquals(3, distinctModel.sampleToken(
+						pack(0.0, 1.0, 2.0, 9.0, 4.0), SIZE, null));
+
+				Assert.assertEquals(0, truncatedModel.sampleToken(distinct(), 2, null));
+
+				distinctModel.setTemperature(0.8);
+				Assert.assertEquals(2, distinctModel.sampleToken(distinct(), SIZE, null));
+			} finally {
+				distinctModel.destroy();
+				truncatedModel.destroy();
+			}
+
+			distinctModel.destroy();
+		}
+	}
+
+	/**
 	 * Empty inputs have no maximum, for both the array form and the greedy sampler. A
 	 * {@code vocabSize} of {@code 0} routes an empty {@code values} array through
 	 * {@code argmax}, so the sampler agrees with the array form and yields {@code -1}
