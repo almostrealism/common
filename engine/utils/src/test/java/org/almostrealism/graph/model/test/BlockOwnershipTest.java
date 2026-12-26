@@ -17,17 +17,20 @@
 package org.almostrealism.graph.model.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Which collections {@link SequentialBlock#destroy()} and {@link Model#destroy()} release:
@@ -35,7 +38,7 @@ import java.util.List;
  * of a child it {@link SequentialBlock#borrow(org.almostrealism.model.Block) borrows}, nor weights
  * a layer was given.
  */
-public class BlockOwnershipTest extends TestSuiteBase {
+public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestFeatures {
 	/** The width of every layer. */
 	private static final int SIZE = 4;
 
@@ -196,6 +199,26 @@ public class BlockOwnershipTest extends TestSuiteBase {
 				Assert.assertTrue("an allocated weight was not released", weight.isDestroyed());
 			}
 		}
+	}
+
+	/**
+	 * A layer composed with an auxiliary branch owns the record of the branch's output it
+	 * allocates, so destroying the layer and then the branch, which belongs to whoever placed it,
+	 * leaves no allocation behind.
+	 */
+	@Test(timeout = 60000)
+	public void composedLayerReleasesAuxiliaryRecord() {
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		CellularLayer branch = layer();
+		CellularLayer composed = compose("aux product", shape(SIZE), branch,
+				(in, other) -> multiply(in, other));
+
+		Assert.assertFalse(blocksSince(baseline).isEmpty());
+
+		composed.destroy();
+		branch.destroy();
+		Assert.assertEquals(Set.of(), blocksSince(baseline));
 	}
 
 	/**

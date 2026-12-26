@@ -18,7 +18,6 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
@@ -559,13 +558,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 					return next.push(operator.compose(input, auxOutput));
 				}),
-				null, Collections.emptyList(), setup) {
-			@Override
-			public void destroy() {
-				super.destroy();
-				Destroyable.destroy(auxInput);
-			}
-		};
+				null, Collections.emptyList(),
+				auxInput == null ? Collections.emptyList() : List.of(auxInput), setup);
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);

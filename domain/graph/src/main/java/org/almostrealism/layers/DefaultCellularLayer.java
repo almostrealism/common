@@ -74,8 +74,10 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	private List<PackedCollection> weights;
 
 	/**
-	 * The {@link #weights} allocated for this layer, which it releases when it is destroyed. It
-	 * borrows every other weight from whoever supplied it, and that weight outlives the layer.
+	 * The collections allocated for this layer, which it releases when it is destroyed: those of
+	 * its {@link #weights}, and any other state the layer alone writes and reads, such as the
+	 * record of an auxiliary input. It borrows every other weight from whoever supplied it, and
+	 * that weight outlives the layer.
 	 */
 	private List<PackedCollection> owned;
 
@@ -213,9 +215,10 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * @param forward     the forward-pass transformation cell
 	 * @param backward    the backward-pass gradient cell
 	 * @param weights     the learnable parameter collections for this layer
-	 * @param owned       those of the weights that were allocated for this layer, which releases
-	 *                    them when it is destroyed; the others belong to whoever supplied them,
-	 *                    such as a {@code StateDictionary}, and outlive the layer
+	 * @param owned       the collections that were allocated for this layer, among its weights or
+	 *                    other state it alone uses, which it releases when it is destroyed; the
+	 *                    other weights belong to whoever supplied them, such as a
+	 *                    {@code StateDictionary}, and outlive the layer
 	 * @param setup       the setup operation to run before the first forward pass
 	 */
 	public DefaultCellularLayer(String name,
