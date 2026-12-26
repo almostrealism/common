@@ -93,15 +93,31 @@ class GradientAccumulator implements Cell<PackedCollection>, CodeFeatures, Destr
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> input) {
-		return BackwardPass.build(() -> {
-			BackwardPass.defer(this);
-
+		return contribute(() -> {
 			OperationList ops = new OperationList(name + " Aggregate");
 			ops.add(a(name + " aggregate", p(gradient().each()), add(p(gradient().each()), input)));
 			if (DefaultGradientPropagation.enableDiagnosticGrad) {
 				ops.add(() -> () -> gradient().print());
 			}
 			return ops;
+		});
+	}
+
+	/**
+	 * Builds the operations of a push that contributes gradients to this accumulator, either
+	 * directly ({@link #push}) or through the backward cells whose receptor it is (the backward
+	 * cell of a {@link ParallelBlock}, which distributes its gradient to its children). The
+	 * accumulator is recorded for release by the {@link BackwardPass} open on this thread, which
+	 * is opened for this push if there is none, so its sum is sent upstream once, after every
+	 * contribution of the pass.
+	 *
+	 * @param contributions builds the operations that add to the sum
+	 * @return the operations of the push, followed by those of the releases of a pass it opened
+	 */
+	Supplier<Runnable> contribute(Supplier<Supplier<Runnable>> contributions) {
+		return BackwardPass.build(() -> {
+			BackwardPass.defer(this);
+			return contributions.get();
 		});
 	}
 

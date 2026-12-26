@@ -238,9 +238,7 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 			backward = new Cell<>() {
 				@Override
 				public Supplier<Runnable> push(Producer<PackedCollection> outputGradient) {
-					return BackwardPass.build(() -> {
-						BackwardPass.defer(gradient);
-
+					return gradient.contribute(() -> {
 						OperationList ops = new OperationList(name() + "-backward");
 						for (int i = 0; i < children.size(); i++) {
 							Cell<PackedCollection> childBackward = children.get(i).getBackward();
