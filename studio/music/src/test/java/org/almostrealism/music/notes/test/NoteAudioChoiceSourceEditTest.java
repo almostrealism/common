@@ -55,11 +55,23 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 					return null;
 				});
 
-		/** Creates a source for the file at a path. */
-		CountingSource(String path) { super(path, WesternChromatic.C1); }
+		/** The pattern notes this source offers. */
+		private final List<PatternNoteAudio> patternNotes;
+
+		/** Creates a source for the file at a path, offering one valid pattern note. */
+		CountingSource(String path) { this(path, note(true)); }
+
+		/** Creates a source for the file at a path, offering the given pattern notes. */
+		CountingSource(String path, PatternNoteAudio... patternNotes) {
+			super(path, WesternChromatic.C1);
+			this.patternNotes = List.of(patternNotes);
+		}
 
 		/** Returns the counting note. */
 		@Override public List<NoteAudio> getLoadedNotes() { return List.of(note); }
+
+		/** Returns the pattern notes given at construction, without reading the file. */
+		@Override public List<PatternNoteAudio> getPatternNotes() { return patternNotes; }
 	}
 
 	/** Creates a choice holding the given sources, in order. */
@@ -94,6 +106,29 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		Assert.assertFalse(choice.replaceSource(absent, new CountingSource("/c.wav")));
 		Assert.assertEquals(List.of(held), choice.getSources());
 		Assert.assertEquals(0, held.released.get() + absent.released.get());
+	}
+
+	/**
+	 * A source that offers a different number of valid pattern notes than the one it would
+	 * replace (one that cannot be played, or one that offers more) is refused: putting it in
+	 * would move what every other note's selection resolves to. Nothing changes and nothing
+	 * is released.
+	 */
+	@Test(timeout = 10000)
+	public void replaceSourceRefusesASourceOfferingADifferentNumberOfNotes() {
+		CountingSource first = new CountingSource("/a.wav");
+		CountingSource middle = new CountingSource("/b.wav");
+		CountingSource last = new CountingSource("/c.wav");
+		NoteAudioChoice choice = choice(first, middle, last);
+		List<PatternNoteAudio> offered = choice.getValidPatternNotes();
+
+		Assert.assertFalse(choice.replaceSource(middle, new CountingSource("/unplayable.wav", note(false))));
+		Assert.assertFalse(choice.replaceSource(middle, new CountingSource("/empty.wav", new PatternNoteAudio[0])));
+		Assert.assertFalse(choice.replaceSource(middle, new CountingSource("/two.wav", note(true), note(true))));
+
+		Assert.assertEquals(List.of(first, middle, last), choice.getSources());
+		Assert.assertEquals(offered, choice.getValidPatternNotes());
+		Assert.assertEquals(0, first.released.get() + middle.released.get() + last.released.get());
 	}
 
 	/** Removing sources releases each one removed, and only those. */

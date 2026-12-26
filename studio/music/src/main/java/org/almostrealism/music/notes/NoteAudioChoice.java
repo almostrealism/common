@@ -261,18 +261,29 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	 * list keeps its length and order and every note selection resolves to the same
 	 * position as before. Sources are compared with {@link Object#equals}.
 	 *
+	 * <p>Note selections resolve against {@link #getValidPatternNotes()}, to which each
+	 * source contributes its own {@link NoteAudioSource#getValidPatternNotes() valid
+	 * pattern notes}. So the replacement is refused, and nothing changes, unless
+	 * {@code to} offers as many valid pattern notes as {@code from} does: a source that
+	 * offers fewer or more (a file that cannot be read, for instance) would move the
+	 * position every other note's selection resolves to.</p>
+	 *
 	 * <p>This choice owns its sources, so the source taken out releases its cached
 	 * audio here (see {@link #removeSources(Collection)}).</p>
 	 *
 	 * @param from the source to take out
 	 * @param to   the source to put in its place
-	 * @return whether {@code from} was in this choice and was replaced
+	 * @return whether {@code from} was in this choice and was replaced; {@code false}
+	 *         when it is not in this choice, or when {@code to} does not offer as many
+	 *         valid pattern notes as {@code from}
 	 */
 	public boolean replaceSource(NoteAudioSource from, NoteAudioSource to) {
+		Objects.requireNonNull(to, "to");
 		int position = sources == null ? -1 : sources.indexOf(from);
 		if (position < 0) return false;
+		if (to.getValidPatternNotes().size() != from.getValidPatternNotes().size()) return false;
 
-		sources.set(position, Objects.requireNonNull(to, "to"));
+		sources.set(position, to);
 		release(from);
 		return true;
 	}
