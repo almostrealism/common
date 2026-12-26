@@ -155,6 +155,62 @@ public class WaveOutputChannelTest extends TestSuiteBase implements CellFeatures
 		}
 	}
 
+	/**
+	 * A destination shorter than the channel buffer receives the leading frames of the
+	 * channel, as many as it holds, and nothing is written past its end.
+	 */
+	@Test(timeout = 60000)
+	public void exportIntoShorterDestinationCopiesLeadingFrames() {
+		WaveOutput out = new WaveOutput(() -> null, 24, RATE, 8, false);
+		PackedCollection backing = new PackedCollection(6);
+
+		try {
+			pushAll(out, 0, 2.0);
+			backing.fill(-9.0);
+
+			PackedCollection destination = backing.range(shape(3));
+			out.export(0, destination).get().run();
+
+			for (int i = 0; i < 3; i++) {
+				Assert.assertEquals("frame " + i, 2.0 * VALUES[i], backing.toDouble(i), 1e-6);
+			}
+			for (int i = 3; i < 6; i++) {
+				Assert.assertEquals("past the destination " + i, -9.0, backing.toDouble(i), 0.0);
+			}
+		} finally {
+			backing.destroy();
+			out.destroy();
+		}
+	}
+
+	/**
+	 * A destination longer than the channel buffer receives the whole channel in its
+	 * leading range and keeps its remaining values.
+	 */
+	@Test(timeout = 60000)
+	public void exportIntoLongerDestinationKeepsTheRemainder() {
+		WaveOutput out = new WaveOutput(() -> null, 24, RATE, 5, false);
+		PackedCollection destination = new PackedCollection(9);
+
+		try {
+			pushAll(out, 0, 2.0);
+			destination.fill(-9.0);
+
+			out.export(0, destination).get().run();
+
+			for (int i = 0; i < VALUES.length; i++) {
+				Assert.assertEquals("frame " + i, 2.0 * VALUES[i], destination.toDouble(i), 1e-6);
+			}
+			Assert.assertEquals("unwritten channel frame", 0.0, destination.toDouble(4), 0.0);
+			for (int i = 5; i < 9; i++) {
+				Assert.assertEquals("past the channel " + i, -9.0, destination.toDouble(i), 0.0);
+			}
+		} finally {
+			destination.destroy();
+			out.destroy();
+		}
+	}
+
 	/** The CSV export writes one "index,value" line per counted frame. */
 	@Test(timeout = 60000)
 	public void csvListsEachCountedFrame() throws IOException {

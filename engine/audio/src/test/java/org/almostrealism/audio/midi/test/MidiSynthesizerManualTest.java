@@ -678,8 +678,8 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		log("AudioBuffer max: " + audioBufferMax);
 
 		log("Frames written so far: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + bufferLine.getPeakAmplitude());
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
+		log("Peak amplitude: " + bufferLine.peak().evaluate().toDouble(0));
 
 		// Release the note
 		log("\nReleasing note...");
@@ -695,16 +695,16 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		log("\n=== Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
 		log("Duration written: " + String.format("%.3f", bufferLine.getDurationWritten()) + " seconds");
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
-		log("RMS amplitude: " + String.format("%.6f", bufferLine.getRmsAmplitude()));
-		log("Zero crossings: " + bufferLine.countZeroCrossings());
-		log("Estimated frequency: " + String.format("%.1f", bufferLine.estimateFrequency()) + " Hz");
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
+		log("RMS amplitude: " + String.format("%.6f", bufferLine.rms().evaluate().toDouble(0)));
+		log("Zero crossings: " + Math.round(bufferLine.zeroCrossings().evaluate().toDouble(0)));
+		log("Estimated frequency: " + String.format("%.1f", bufferLine.frequency().evaluate().toDouble(0)) + " Hz");
 
 		// Sample some values from the buffer
 		log("\nFirst 10 samples:");
 		for (int i = 0; i < 10 && i < bufferLine.getTotalFramesWritten(); i++) {
-			log("  [" + i + "] = " + bufferLine.getSample(i));
+			log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 		}
 
 		// Check mid-buffer samples (should be in the note)
@@ -712,12 +712,12 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		if (midPoint > 0) {
 			log("\nSamples around frame " + midPoint + " (during note):");
 			for (int i = midPoint; i < midPoint + 10 && i < bufferLine.getTotalFramesWritten(); i++) {
-				log("  [" + i + "] = " + bufferLine.getSample(i));
+				log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 			}
 		}
 
 		// Verify we got audio
-		if (bufferLine.hasAudio()) {
+		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {
 			log("\n[OK] SUCCESS: Synthesizer is producing audio output!");
 			log("  If you're not hearing sound through speakers, the issue is in");
 			log("  the audio output device selection or system audio routing.");
@@ -859,8 +859,8 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Mid-test Check ===");
 		log("Frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
 
 		// Continue for another 500ms
 		Thread.sleep(500);
@@ -869,17 +869,17 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Final Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
-		log("RMS amplitude: " + String.format("%.6f", bufferLine.getRmsAmplitude()));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
+		log("RMS amplitude: " + String.format("%.6f", bufferLine.rms().evaluate().toDouble(0)));
 
 		// Sample first 20 values
 		log("\nFirst 20 samples:");
 		for (int i = 0; i < 20 && i < bufferLine.getTotalFramesWritten(); i++) {
-			log("  [" + i + "] = " + bufferLine.getSample(i));
+			log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 		}
 
-		if (bufferLine.hasAudio()) {
+		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {
 			log("\n[OK] SUCCESS: SineWaveCell produces audio through CellList + BufferedOutputScheduler!");
 			log("  This means the scheduler works fine with simple cells.");
 			log("  The issue is specific to PolyphonicSynthesizer integration.");
@@ -996,16 +996,16 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + bufferLine.hasAudio());
-		log("Peak amplitude: " + String.format("%.6f", bufferLine.getPeakAmplitude()));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
+		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
 
 		// Sample first 20 values
 		log("\nFirst 20 samples:");
 		for (int i = 0; i < 20 && i < bufferLine.getTotalFramesWritten(); i++) {
-			log("  [" + i + "] = " + bufferLine.getSample(i));
+			log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 		}
 
-		if (bufferLine.hasAudio()) {
+		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {
 			log("\n[OK] SUCCESS: WaveCell works through scheduler (as expected)");
 		} else {
 			log("\n[FAIL] FAILURE: Even WaveCell fails through scheduler!");

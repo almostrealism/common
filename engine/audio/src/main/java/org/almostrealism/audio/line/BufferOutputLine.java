@@ -16,6 +16,8 @@
 
 package org.almostrealism.audio.line;
 
+import org.almostrealism.CodeFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 /**
@@ -37,11 +39,20 @@ import org.almostrealism.collect.PackedCollection;
  * Like {@link MockOutputLine}, this class simulates read position advancement
  * based on elapsed time to support realistic testing with {@link BufferedOutputScheduler}.
  * </p>
+ * <p>
+ * Measurements of the captured audio are producers ({@link #nonZeroFrames()}, {@link #peak()},
+ * {@link #rms()}, {@link #zeroCrossings()}, {@link #frequency()}): a caller composes them into
+ * its own graph or realizes them at the top of its call stack, such as a test assertion. Each
+ * contains a reduction over the whole buffer, so it should be evaluated through the
+ * optimizing path ({@link io.almostrealism.relation.Producer#evaluate(Object...)}), where
+ * the optimizer can isolate that reduction. Realizing it with {@code get()} instead inlines
+ * the reduction, which does not compile in a reasonable time for a buffer of audio length.
+ * </p>
  *
  * @see MockOutputLine for testing without data capture
  * @see BufferedOutputScheduler for scheduled output management
  */
-public class BufferOutputLine extends SimulatedOutputLine {
+public class BufferOutputLine extends SimulatedOutputLine implements CodeFeatures {
 	/** The underlying audio storage buffer. */
 	private final PackedCollection buffer;
 
@@ -53,6 +64,13 @@ public class BufferOutputLine extends SimulatedOutputLine {
 
 	/** When true, the write position wraps around to the beginning instead of stopping at capacity. */
 	private boolean circular;
+
+	/**
+	 * The number of frames that hold captured audio, as a one-element collection that the
+	 * measurement producers read, so that a producer built once measures whatever has been
+	 * captured when it is evaluated.
+	 */
+	private final PackedCollection capturedFrameCount;
 
 	/**
 	 * Creates a BufferOutputLine with the specified capacity.
@@ -72,9 +90,11 @@ public class BufferOutputLine extends SimulatedOutputLine {
 	public BufferOutputLine(int capacityFrames, int sampleRate) {
 		super(capacityFrames, sampleRate);
 		this.buffer = new PackedCollection(capacityFrames);
+		this.capturedFrameCount = new PackedCollection(1);
 		this.writePosition = 0;
 		this.totalFramesWritten = 0;
 		this.circular = true;
+		updateCapturedFrameCount();
 	}
 
 	@Override
@@ -82,7 +102,8 @@ public class BufferOutputLine extends SimulatedOutputLine {
 		int frameCount = LineUtilities.frameCount(sample);
 		int bufferSize = getBufferSize();
 
-		for (int i = 0; i < frameCount; i++) {
+		int offset = 0;
+		while (offset < frameCount) {
 			if (writePosition >= bufferSize) {
 				if (circular) {
 					writePosition = 0;
@@ -91,10 +112,14 @@ public class BufferOutputLine extends SimulatedOutputLine {
 				}
 			}
 
-			buffer.setFrom(writePosition, sample, i, 1);
-			writePosition++;
-			totalFramesWritten++;
+			int frames = Math.min(frameCount - offset, bufferSize - writePosition);
+			buffer.setFrom(writePosition, sample, offset, frames);
+			writePosition += frames;
+			totalFramesWritten += frames;
+			offset += frames;
 		}
+
+		updateCapturedFrameCount();
 	}
 
 	@Override
@@ -103,6 +128,7 @@ public class BufferOutputLine extends SimulatedOutputLine {
 		writePosition = 0;
 		totalFramesWritten = 0;
 		buffer.clear();
+		updateCapturedFrameCount();
 	}
 
 	@Override
@@ -110,6 +136,16 @@ public class BufferOutputLine extends SimulatedOutputLine {
 		super.destroy();
 		writePosition = 0;
 		totalFramesWritten = 0;
+		updateCapturedFrameCount();
+	}
+
+	/**
+	 * Records the number of captured frames in {@link #capturedFrameCount}, where the
+	 * measurement producers read it.
+	 */
+	private void updateCapturedFrameCount() {
+		int frames = capturedFrames();
+		capturedFrameCount.fill(frames);
 	}
 
 	/**
@@ -122,19 +158,15 @@ public class BufferOutputLine extends SimulatedOutputLine {
 	}
 
 	/**
-	 * Returns a copy of the buffer containing only the written samples.
-	 * If more frames have been written than the buffer size (due to circular
-	 * wrapping), returns the full buffer.
+	 * Returns a producer for the captured samples: the frames written so far, or the whole
+	 * buffer once circular writing has wrapped. The number of frames is the capture at the
+	 * time this method is called; the samples are read from the buffer when the producer is
+	 * evaluated.
 	 *
-	 * @return A PackedCollection containing the captured audio
+	 * @return a producer with one element per captured frame
 	 */
-	public PackedCollection getCapturedAudio() {
-		int framesToCopy = (int) Math.min(totalFramesWritten, getBufferSize());
-		PackedCollection result = new PackedCollection(framesToCopy);
-
-		result.setFrom(0, buffer, 0, framesToCopy);
-
-		return result;
+	public CollectionProducer getCapturedAudio() {
+		return cp(buffer).subset(shape(capturedFrames()), 0);
 	}
 
 	/**
@@ -186,107 +218,100 @@ public class BufferOutputLine extends SimulatedOutputLine {
 	}
 
 	/**
-	 * Returns the sample value at the specified frame index.
+	 * Returns the number of frames that hold captured audio: every frame written, or the
+	 * whole buffer once circular writing has wrapped.
 	 *
-	 * @param frame The frame index
-	 * @return The sample value at that frame
+	 * @return the number of captured frames
 	 */
-	public double getSample(int frame) {
-		return buffer.toDouble(frame);
+	private int capturedFrames() {
+		return (int) Math.min(totalFramesWritten, getBufferSize());
 	}
 
 	/**
-	 * Returns the peak absolute amplitude in the captured audio.
+	 * Selects, from one value per consecutive frame position starting at {@code first}, the
+	 * values whose position lies within the capture, with zero in place of the others. A
+	 * stale value beyond the capture is not selected, so it has no effect on the result even
+	 * when it is not finite.
 	 *
-	 * @return The peak amplitude (0.0 to 1.0+ range)
+	 * <p>The captured length is read from {@link #capturedFrameCount} when the producer is
+	 * evaluated, so the producer stays valid as more frames are written. The result is
+	 * traversed as a single item, because {@code max} and {@code sum} reduce once per
+	 * traversal item.</p>
+	 *
+	 * @param first  the frame position of the first value
+	 * @param values one value per frame position
+	 * @return a producer with one element per value
 	 */
-	public double getPeakAmplitude() {
-		double peak = 0.0;
-		int framesToCheck = (int) Math.min(totalFramesWritten, getBufferSize());
-
-		for (int i = 0; i < framesToCheck; i++) {
-			double abs = Math.abs(buffer.toDouble(i));
-			if (abs > peak) {
-				peak = abs;
-			}
-		}
-
-		return peak;
+	private CollectionProducer captured(int first, CollectionProducer values) {
+		int length = shape(values).getTotalSize();
+		return greaterThan(cp(capturedFrameCount), integers(first, first + length), values, c(0.0))
+				.reshape(shape(length));
 	}
 
 	/**
-	 * Returns the RMS (root mean square) amplitude of the captured audio.
+	 * Returns a producer for the number of captured frames whose sample is not zero, which is
+	 * zero exactly when the captured audio is silent. A sample that is not a number is not
+	 * equal to zero, so it is counted.
 	 *
-	 * @return The RMS amplitude
+	 * @return a producer shaped {@code [1]}
 	 */
-	public double getRmsAmplitude() {
-		int framesToCheck = (int) Math.min(totalFramesWritten, getBufferSize());
-		if (framesToCheck == 0) return 0.0;
-
-		double sumSquares = 0.0;
-		for (int i = 0; i < framesToCheck; i++) {
-			double sample = buffer.toDouble(i);
-			sumSquares += sample * sample;
-		}
-
-		return Math.sqrt(sumSquares / framesToCheck);
+	public CollectionProducer nonZeroFrames() {
+		return captured(0, equals(cp(buffer), c(0.0), c(0.0), c(1.0))).sum();
 	}
 
 	/**
-	 * Checks if the captured audio contains any non-zero samples.
+	 * Returns a producer for the peak absolute amplitude of the captured audio, which is
+	 * zero when nothing has been captured.
 	 *
-	 * @return true if any sample is non-zero
+	 * @return a producer shaped {@code [1]}
 	 */
-	public boolean hasAudio() {
-		int framesToCheck = (int) Math.min(totalFramesWritten, getBufferSize());
-		for (int i = 0; i < framesToCheck; i++) {
-			if (buffer.toDouble(i) != 0.0) {
-				return true;
-			}
-		}
-		return false;
+	public CollectionProducer peak() {
+		return captured(0, cp(buffer)).abs().max();
 	}
 
 	/**
-	 * Counts zero crossings in the captured audio, which can be used
-	 * to estimate frequency content.
+	 * Returns a producer for the RMS (root mean square) amplitude of the captured audio,
+	 * which is zero when nothing has been captured.
 	 *
-	 * @return The number of zero crossings
+	 * <p>The squares are added by {@link #sum(io.almostrealism.relation.Producer)}, which
+	 * keeps one running total in the precision of the device. In single precision its
+	 * rounding error grows with the length of the capture: one second of loud audio can
+	 * measure almost one part in ten thousand away from the exact value.</p>
+	 *
+	 * @return a producer shaped {@code [1]}
 	 */
-	public int countZeroCrossings() {
-		int framesToCheck = (int) Math.min(totalFramesWritten, getBufferSize());
-		if (framesToCheck < 2) return 0;
-
-		int crossings = 0;
-		double prevSample = buffer.toDouble(0);
-
-		for (int i = 1; i < framesToCheck; i++) {
-			double sample = buffer.toDouble(i);
-			if ((prevSample >= 0 && sample < 0) || (prevSample < 0 && sample >= 0)) {
-				crossings++;
-			}
-			prevSample = sample;
-		}
-
-		return crossings;
+	public CollectionProducer rms() {
+		CollectionProducer count = cp(capturedFrameCount);
+		return greaterThan(count, c(0.0),
+				captured(0, cp(buffer)).magnitude().divide(count.sqrt()), c(0.0));
 	}
 
 	/**
-	 * Estimates the fundamental frequency of the captured audio using
-	 * zero-crossing analysis. This is a simple approximation suitable
-	 * for testing periodic waveforms.
+	 * Returns a producer for the number of zero crossings in the captured audio: the
+	 * consecutive captured frames of which one is negative and the other is not.
 	 *
-	 * @return The estimated frequency in Hz, or 0 if insufficient data
+	 * @return a producer shaped {@code [1]}
 	 */
-	public double estimateFrequency() {
-		int crossings = countZeroCrossings();
-		int framesToCheck = (int) Math.min(totalFramesWritten, getBufferSize());
+	public CollectionProducer zeroCrossings() {
+		int pairs = getBufferSize() - 1;
+		if (pairs < 1) return c(0.0);
 
-		if (crossings < 2 || framesToCheck < 2) return 0.0;
+		CollectionProducer previous = greaterThanOrEqual(cp(buffer).subset(shape(pairs), 0), c(0.0));
+		CollectionProducer next = greaterThanOrEqual(cp(buffer).subset(shape(pairs), 1), c(0.0));
+		return captured(1, previous.subtract(next).abs()).sum();
+	}
 
-		double durationSeconds = framesToCheck / (double) getSampleRate();
-		double cyclesPerSecond = crossings / (2.0 * durationSeconds);
-
-		return cyclesPerSecond;
+	/**
+	 * Returns a producer for the fundamental frequency of the captured audio, in Hz,
+	 * estimated from the zero crossings: half a cycle per crossing over the captured
+	 * duration. It is zero when fewer than two crossings were captured.
+	 *
+	 * @return a producer shaped {@code [1]}
+	 */
+	public CollectionProducer frequency() {
+		CollectionProducer crossings = zeroCrossings();
+		CollectionProducer cyclesPerSecond = crossings.multiply(c(getSampleRate()))
+				.divide(cp(capturedFrameCount).multiply(c(2.0)));
+		return greaterThan(crossings, c(1.5), cyclesPerSecond, c(0.0));
 	}
 }
