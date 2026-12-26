@@ -73,6 +73,25 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/** Shared default factory instance, created lazily at the default output sample rate. */
 	protected static WaveDetailsFactory defaultFactory;
 
+	/**
+	 * Version of the rule by which {@link #similarity(WaveDetails, WaveDetails)} and
+	 * {@link #batchSimilarity(WaveDetails, List)} turn two feature analyses into a score.
+	 *
+	 * <p>A similarity map that is stored is stored with this version, and a map stored
+	 * under any other version (including a map stored before versions were recorded,
+	 * which reads as {@code 0}) is discarded when it is loaded, so that scores computed by
+	 * an earlier rule are recomputed instead of being ranked beside scores of the current
+	 * one. Increase this whenever the rule changes what score a pair of analyses gets.</p>
+	 *
+	 * <ul>
+	 *   <li>{@code 0}: no version recorded; the rule compared a sound's silent padding
+	 *       with the frames of a longer sound.</li>
+	 *   <li>{@code 1}: frames in which only one of the two sounds is sounding count as
+	 *       zero.</li>
+	 * </ul>
+	 */
+	public static final int SIMILARITY_VERSION = 1;
+
 	/** Default batch size for batched similarity computation. */
 	public static final int SIMILARITY_BATCH_SIZE = 100;
 
@@ -663,11 +682,28 @@ public class WaveDetailsFactory implements CodeFeatures {
 		PackedCollection inputA = frames < framesA ? dataA.range(rangeShape) : dataA;
 		PackedCollection inputB = frames < framesB ? dataB.range(rangeShape) : dataB;
 
-		double[] values = cosineSimilarityEvaluable(frames, bins)
-				.evaluate(inputA, inputB).doubleStream().toArray();
-
-		return soundingSimilarity(values, 0, frames,
+		return soundingSimilarity(frameCosines(inputA, inputB, frames, bins), 0, frames,
 				a.getValidFeatureFrameCount(), b.getValidFeatureFrameCount());
+	}
+
+	/**
+	 * Computes the cosine similarity of each pair of corresponding frames of two feature
+	 * tensors: element {@code i} of the result is the cosine of row {@code i} of {@code a}
+	 * and row {@code i} of {@code b}. The arithmetic runs through the same compiled graph
+	 * the factory's similarity uses, cached per {@code (frames, bins)}, so a caller that
+	 * stacks many pairs into one tensor pays for one evaluation.
+	 *
+	 * @param a      the first tensor, holding exactly {@code frames * bins} values laid out
+	 *               as {@code [frames, bins]}; to compare the leading frames of a longer
+	 *               tensor, pass a {@link PackedCollection#range range} view of them
+	 * @param b      the second tensor, laid out like {@code a}
+	 * @param frames the number of frames (rows) to compare
+	 * @param bins   the number of values in each frame
+	 * @return the {@code frames} per-frame cosines; a frame that is zero in either tensor
+	 *         has no direction and yields {@code NaN}
+	 */
+	public static double[] frameCosines(PackedCollection a, PackedCollection b, int frames, int bins) {
+		return cosineSimilarityEvaluable(frames, bins).evaluate(a, b).doubleStream().toArray();
 	}
 
 	/**
@@ -740,9 +776,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 				stackedTargets.setFrom(b * elementsPerItem, targetRange, 0, elementsPerItem);
 			}
 
-			double[] allValues = cosineSimilarityEvaluable(totalFrames, bins)
-					.evaluate(stackedQuery, stackedTargets)
-					.doubleStream().toArray();
+			double[] allValues = frameCosines(stackedQuery, stackedTargets, totalFrames, bins);
 
 			for (int b = 0; b < actualBatch; b++) {
 				WaveDetails target = targets.get(batchStart + b);
@@ -802,8 +836,11 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/**
 	 * Computes trimmed mean of per-frame similarity values, removing
 	 * the bottom 10% and top 2 values to reduce outlier effects.
+	 *
+	 * @param values the per-frame similarities
+	 * @return the trimmed mean, or {@code -1} when there are no values
 	 */
-	private static double trimmedMean(double[] values) {
+	public static double trimmedMean(double[] values) {
 		if (values.length == 0) return -1.0;
 
 		int skip = 0;
