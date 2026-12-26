@@ -144,9 +144,9 @@ public interface MemoryDataFeatures {
 	 *
 	 * <p>Default: {@code true}. Either form exposes the {@link Producer}s it was given to
 	 * optimization, and neither can expose what a {@link Supplier} does. A copy through
-	 * {@link Assignment} is a kernel that batches with the surrounding work in the backend's command
-	 * stream, and copies of equal length between {@link Supplier}s share one compiled
-	 * kernel. It is the intended end state; {@link MemoryDataCopy} stays available as the
+	 * {@link Assignment} batches with the surrounding work in the backend's command stream. Between
+	 * existing collections it is performed by the compute context; otherwise it is a kernel, and
+	 * copies of equal length between {@link Supplier}s share one. It is the intended end state; {@link MemoryDataCopy} stays available as the
 	 * fallback, selected by disabling this setting, until both are removed. The two are not
 	 * interchangeable for every caller: an {@link Assignment} writes its whole destination, so
 	 * a copy into only the first part of a longer target {@link Producer} works through

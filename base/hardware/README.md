@@ -319,6 +319,12 @@ public class MyProcessor implements CodeFeatures {
 }
 ```
 
+The copy is an `Assignment`, performed by the compute context when both sides are existing collections
+and by a kernel otherwise. An `Assignment` writes its whole destination, so `length` must equal the
+size of the target; a target producer with more elements is rejected. To write only the first part of
+a longer target, copy into a `range(...)` of it. Setting `AR_HARDWARE_ASSIGNMENT_COPY=disabled` selects
+a `MemoryDataCopy` instead.
+
 **Using `into()` Pattern for Evaluated Results:**
 
 ```java

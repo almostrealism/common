@@ -62,7 +62,8 @@ public class AssignmentCopyKernelTest extends TestSuiteBase {
 	public void supplierCopy() {
 		try (PackedCollection src = integers(0, N).evaluate();
 			 PackedCollection dst = new PackedCollection(N)) {
-			logCompiledKernels("supplierCopy", true, copy("supplier copy", () -> src, () -> dst, N).get());
+			logCompiledKernels("supplierCopy", true,
+					() -> copy("supplier copy", () -> src, () -> dst, N).get().run());
 			Assert.assertArrayEquals(src.toArray(), dst.toArray(), 0.0);
 		}
 	}
@@ -72,7 +73,8 @@ public class AssignmentCopyKernelTest extends TestSuiteBase {
 	public void collectionCopy() {
 		try (PackedCollection src = integers(0, N).evaluate();
 			 PackedCollection dst = new PackedCollection(N)) {
-			logCompiledKernels("collectionCopy", true, copy("collection copy", p(src), p(dst), N).get());
+			logCompiledKernels("collectionCopy", true,
+					() -> copy("collection copy", p(src), p(dst), N).get().run());
 			Assert.assertArrayEquals(src.toArray(), dst.toArray(), 0.0);
 		}
 	}
@@ -83,7 +85,7 @@ public class AssignmentCopyKernelTest extends TestSuiteBase {
 		try (PackedCollection src = integers(0, N).evaluate();
 			 PackedCollection dst = new PackedCollection(N)) {
 			logCompiledKernels("computedCopy", true,
-					copy("computed copy", cp(src).multiply(2.0), p(dst), N).get());
+					() -> copy("computed copy", cp(src).multiply(2.0), p(dst), N).get().run());
 			Assert.assertEquals(2.0 * (N - 1), dst.toDouble(N - 1), 0.0);
 		}
 	}
@@ -100,7 +102,7 @@ public class AssignmentCopyKernelTest extends TestSuiteBase {
 			list.add(copy("chained copy", () -> src, () -> mid, N));
 			list.add(a(cp(out).each(), cp(mid).each().multiply(3.0)));
 
-			logCompiledKernels("chainedCopy", true, list.get());
+			logCompiledKernels("chainedCopy", true, () -> list.get().run());
 			Assert.assertEquals(3.0 * N, out.toDouble(N - 1), 0.0);
 		}
 	}
@@ -140,7 +142,8 @@ public class AssignmentCopyKernelTest extends TestSuiteBase {
 	 *
 	 * @param label      the name of the case in the log
 	 * @param withSource whether to log the source of each kernel as well as its digest
-	 * @param work       the work to run
+	 * @param work       the work to run, which also obtains the operation, so that anything
+	 *                   compiled before its first run is recorded
 	 */
 	private void logCompiledKernels(String label, boolean withSource, Runnable work) {
 		Hardware.getLocalHardware().getComputer().evictAllInstructions();
