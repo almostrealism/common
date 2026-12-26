@@ -615,6 +615,9 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * resolves to the same structural transpose when it amounts to one, so that an enumeration
 	 * written directly does not lose the sparse form either.</p>
 	 *
+	 * <p>The result has as many dimensions as the collection, so the transpose of a
+	 * {@code [1, n]} matrix is the {@code [n, 1]} matrix rather than a vector.</p>
+	 *
 	 * @param collection the collection to transpose
 	 * @return a producer for the transposed collection
 	 */
@@ -634,7 +637,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 		if (transposed.isPresent()) return transposed.get();
 
 		CollectionProducer result = enumerate(shape.getTraversalAxis() + 1, 1, collection);
-		return result.reshape(shape(result).trim());
+		return result.reshape(shape(result).trim(shape.getDimensions()));
 	}
 
 	/**

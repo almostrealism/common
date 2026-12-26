@@ -470,7 +470,19 @@ public interface VectorFeatures extends ScalarFeatures {
 	 */
 	default CollectionProducer rescale(Producer<PackedCollection> vectors, Producer<PackedCollection> magnitudes,
 									   double epsilon) {
-		return scale(vectors, divide(magnitudes, length(vectors).add(c(epsilon))));
+		return scale(vectors, divide(magnitudes, rescaleDivisors(vectors, epsilon)));
+	}
+
+	/**
+	 * Returns what {@link #rescale} divides each magnitude by: the length of every vector plus
+	 * {@code epsilon}. Rescaling to magnitudes that hold these values leaves the vectors as they are.
+	 *
+	 * @param vectors the vector, or batch of vectors with shape {@code (N, M)}, to be rescaled
+	 * @param epsilon added to every length, so that a zero vector stays zero
+	 * @return a producer for one divisor per vector
+	 */
+	default CollectionProducer rescaleDivisors(Producer<PackedCollection> vectors, double epsilon) {
+		return length(vectors).add(c(epsilon));
 	}
 
 	/**

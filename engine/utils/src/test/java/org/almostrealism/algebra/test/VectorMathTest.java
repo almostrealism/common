@@ -358,4 +358,38 @@ public class VectorMathTest extends TestSuiteBase {
 			}
 		}
 	}
+
+	/**
+	 * Tests that {@code rescale} gives each vector of a batch its own magnitude and keeps its
+	 * direction, whatever the sign of the magnitude, that a zero vector stays zero, and that
+	 * epsilon is added to the length rather than replacing it.
+	 */
+	@Test(timeout = 30000)
+	public void rescaleSetsMagnitudes() {
+		PackedCollection vectors = pack(3.0, 4.0, 0.0, 0.0, 0.0, -2.0).reshape(shape(3, 2));
+		PackedCollection magnitudes = pack(10.0, 7.0, -1.0).reshape(shape(3, 1));
+
+		PackedCollection rescaled = rescale(cp(vectors), cp(magnitudes).traverse(1), 1e-6).evaluate();
+		Assert.assertEquals(6, rescaled.getShape().getTotalSize());
+		Assert.assertArrayEquals(new double[] { 6.0, 8.0, 0.0, 0.0, 0.0, 1.0 }, rescaled.toArray(), 1e-4);
+
+		PackedCollection offset = rescale(cp(vectors), cp(magnitudes).traverse(1), 5.0).evaluate();
+		Assert.assertArrayEquals(new double[] { 3.0, 4.0, 0.0, 0.0, 0.0, 2.0 / 7.0 }, offset.toArray(), 1e-5);
+	}
+
+	/**
+	 * Tests that {@code rescaleDivisors} is the length of each vector plus epsilon, and that
+	 * {@code rescale} to those values leaves the vectors as they are.
+	 */
+	@Test(timeout = 30000)
+	public void rescaleToDivisorsIsIdentity() {
+		PackedCollection vectors = pack(3.0, 4.0, 0.0, 0.0, 0.0, -2.0).reshape(shape(3, 2));
+
+		PackedCollection divisors = rescaleDivisors(cp(vectors), 0.5).evaluate();
+		Assert.assertArrayEquals(new double[] { 5.5, 0.5, 2.5 }, divisors.toArray(), 1e-5);
+
+		PackedCollection rescaled = rescale(cp(vectors),
+				cp(divisors.reshape(shape(3, 1))).traverse(1), 0.5).evaluate();
+		Assert.assertArrayEquals(vectors.toArray(), rescaled.toArray(), 1e-5);
+	}
 }

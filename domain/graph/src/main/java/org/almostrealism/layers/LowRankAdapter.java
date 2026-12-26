@@ -324,7 +324,7 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 
 		CollectionProducer adapted = rowScaled(directed(weight));
 		if (columnMagnitude != null) {
-			adapted = scaledRows(columns(adapted), columnMagnitude).transpose();
+			adapted = scaledRows(adapted.transpose().traverse(0), columnMagnitude).transpose();
 		}
 
 		return adapted.reshape(shape);
@@ -371,7 +371,7 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 * @return a producer of the {@code out} row divisors
 	 */
 	public CollectionProducer rowDivisors(CollectionProducer weight) {
-		return divisors(directed(weight)).reshape(shape(getOutputSize()));
+		return rescaleDivisors(directed(weight), EPSILON).reshape(shape(getOutputSize()));
 	}
 
 	/**
@@ -383,17 +383,8 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 * @return a producer of the {@code in} column divisors
 	 */
 	public CollectionProducer columnDivisors(CollectionProducer weight) {
-		return divisors(columns(rowScaled(directed(weight)))).reshape(shape(getInputSize()));
-	}
-
-	/**
-	 * Returns the columns of a matrix of the adapted weight's size as the rows of a matrix.
-	 *
-	 * @param matrix the {@code [out, in]} matrix
-	 * @return the {@code [in, out]} transpose
-	 */
-	private CollectionProducer columns(CollectionProducer matrix) {
-		return matrix.transpose().reshape(shape(getInputSize(), getOutputSize()));
+		CollectionProducer columns = rowScaled(directed(weight)).transpose().traverse(0);
+		return rescaleDivisors(columns, EPSILON).reshape(shape(getInputSize()));
 	}
 
 	/**
@@ -417,17 +408,6 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	protected CollectionProducer scaledRows(CollectionProducer matrix, PackedCollection magnitudes) {
 		int rows = shape(matrix).length(0);
 		return rescale(matrix, cp(magnitudes).reshape(shape(rows, 1)).traverse(1), EPSILON);
-	}
-
-	/**
-	 * Returns what a magnitude divides every row of a matrix by: the row's norm plus
-	 * {@link #EPSILON}.
-	 *
-	 * @param matrix the matrix, {@code [rows, columns]}
-	 * @return the producer of one divisor per row
-	 */
-	private CollectionProducer divisors(CollectionProducer matrix) {
-		return length(matrix).add(c(EPSILON));
 	}
 
 	/**

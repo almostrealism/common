@@ -24,6 +24,7 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -440,6 +441,39 @@ public class DenseBatchedOutputTest extends TestSuiteBase implements LayerFeatur
 				assertEquals("bias traversal " + bias.getShape() + " output " + i, expected[i], output.toDouble(i));
 			}
 			compiled.destroy();
+		}
+	}
+
+	/**
+	 * Tests that a linear projection of a batch is correct when the weight has a single output,
+	 * a single input, or both, whose transpose has an axis of length one.
+	 */
+	@Test(timeout = 60000)
+	public void linearWithUnitAxes() {
+		int batchSize = 3;
+		int[][] sizes = {{2, 1}, {1, 2}, {1, 1}};
+
+		for (int[] size : sizes) {
+			int in = size[0];
+			int out = size[1];
+			PackedCollection weights = new PackedCollection(shape(out, in)).randnFill();
+			PackedCollection bias = new PackedCollection(shape(out)).randnFill();
+			PackedCollection input = new PackedCollection(shape(batchSize, in)).randnFill();
+
+			PackedCollection output = linear(cp(input), weights, bias).evaluate();
+			Assert.assertEquals(batchSize * out, output.getShape().getTotalSize());
+
+			for (int b = 0; b < batchSize; b++) {
+				for (int o = 0; o < out; o++) {
+					double expected = bias.toDouble(o);
+					for (int i = 0; i < in; i++) {
+						expected += weights.valueAt(o, i) * input.valueAt(b, i);
+					}
+
+					Assert.assertEquals("in " + in + " out " + out + " row " + b,
+							expected, output.toDouble(b * out + o), 1e-5);
+				}
+			}
 		}
 	}
 }

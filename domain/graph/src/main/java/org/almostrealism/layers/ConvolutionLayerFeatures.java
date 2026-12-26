@@ -23,7 +23,6 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
-import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.algebra.computations.LoopedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -971,8 +970,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		PackedCollection magnitude = weightG.reshape(shape(channels, 1)).traverse(1);
 		PackedCollection destination = result.reshape(shape(channels, vSize)).traverse(1);
 
-		CollectionProducer weights = VectorFeatures.getInstance()
-				.rescale(cp(direction), cp(magnitude), LowRankAdapter.EPSILON).traverse(1);
+		CollectionProducer weights = rescale(cp(direction), cp(magnitude), LowRankAdapter.EPSILON);
 
 		// Optimizing ahead of compilation isolates the norm reduction into its
 		// own kernel; embedding it would unroll the sum into every element of

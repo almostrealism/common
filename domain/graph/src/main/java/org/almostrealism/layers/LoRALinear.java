@@ -174,9 +174,9 @@ public class LoRALinear extends AdapterLinear {
 		TraversalPolicy rankShape = inputShape.replaceDimension(inputShape.getDimensions() - 1, rank);
 		Factor<PackedCollection> base = denseOperator(inputShape, baseWeights, baseBias);
 		Factor<PackedCollection> down = denseOperator(inputShape, shape(rank, inputSize),
-				cp(loraA).transpose(), null);
+				cp(loraA).transpose().traverse(0), null);
 		Factor<PackedCollection> up = denseOperator(rankShape, shape(outputSize, rank),
-				cp(loraB).transpose(), null);
+				cp(loraB).transpose().traverse(0), null);
 
 		Factor<PackedCollection> forwardOp = in ->
 				c(base.getResultant(in)).add(c(up.getResultant(down.getResultant(in))).multiply(c(scale)))
@@ -259,7 +259,8 @@ public class LoRALinear extends AdapterLinear {
 	 * @return a producer of the merged weights [outputSize, inputSize]
 	 */
 	public CollectionProducer mergeWeights() {
-		return lowRankUpdate(cp(getBaseWeights()), cp(loraB).transpose(), cp(loraA).transpose(), scale)
+		return lowRankUpdate(cp(getBaseWeights()),
+				cp(loraB).transpose().traverse(0), cp(loraA).transpose().traverse(0), scale)
 				.reshape(shape(getOutputSize(), getInputSize()));
 	}
 

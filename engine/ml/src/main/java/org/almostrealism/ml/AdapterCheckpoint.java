@@ -151,7 +151,7 @@ public class AdapterCheckpoint implements Destroyable, CodeFeatures {
 					int in = v.getShape().length(0);
 					up = cp(u).subset(shape(u.getShape().length(0), rank), 0, 0).evaluate();
 					made.add(up);
-					down = cp(v).subset(shape(in, rank), 0, 0).transpose().reshape(shape(rank, in)).evaluate();
+					down = cp(v).subset(shape(in, rank), 0, 0).transpose().evaluate();
 					made.add(down);
 				} else {
 					down = parts.get("lora_A");

@@ -167,7 +167,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 					factors.get(QKV + PART + "lora_B"), ALPHA / RANK);
 
 			String seconds = StableAudio3.CONDITIONER_ADAPTER_PREFIX + SECONDS + ".weight";
-			StateDictionary adaptedConditioner = overlay(adapters, conditioner,StableAudio3.CONDITIONER_ADAPTER_PREFIX);
+			StateDictionary adaptedConditioner = overlay(adapters, conditioner, StableAudio3.CONDITIONER_ADAPTER_PREFIX);
 			assertFactorizedForward(conditioner.get(seconds), adaptedConditioner.get(seconds),
 					factors.get(SECONDS + PART + "lora_A"), null, factors.get(SECONDS + PART + "lora_B"), ALPHA / RANK);
 		} finally {
@@ -512,7 +512,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		StateDictionary file = new StateDictionary(factors);
 		AdapterCheckpoint adapters = new AdapterCheckpoint(file, "lora", ALPHA, null);
 		try {
-			return output(overlay(adapters, base,StableAudio3.TRANSFORMER_ADAPTER_PREFIX));
+			return output(overlay(adapters, base, StableAudio3.TRANSFORMER_ADAPTER_PREFIX));
 		} finally {
 			adapters.destroy();
 			file.destroy();

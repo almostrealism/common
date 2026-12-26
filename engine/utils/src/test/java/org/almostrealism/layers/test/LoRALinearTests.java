@@ -337,18 +337,21 @@ public class LoRALinearTests extends TestSuiteBase implements LayerFeatures {
 	/**
 	 * The forward pass equals {@code W x + b + (alpha / rank) * (x @ A @ B)}, computed here from the
 	 * matrices, for shapes in which an axis could be mistaken for another: as many input rows as
-	 * outputs, a single input feature, a single output and a single row.
+	 * outputs, a single input feature, a single output, a single row and a rank of one. The merged
+	 * weight {@code W + (alpha / rank) * (A @ B)^T} is checked for the same shapes.
 	 */
 	@Test(timeout = 120000)
 	public void forwardFollowsTheFormulaForAmbiguousShapes() {
-		int[][] cases = { { 4, 3, 4 }, { 3, 1, 4 }, { 4, 5, 1 }, { 1, 5, 4 }, { 2, 2, 2 } };
-		int rank = 2;
+		int[][] cases = { { 4, 3, 4, 2 }, { 3, 1, 4, 2 }, { 4, 5, 1, 2 }, { 1, 5, 4, 2 }, { 2, 2, 2, 2 },
+				{ 4, 3, 4, 1 }, { 1, 5, 4, 1 }, { 3, 1, 4, 1 }, { 4, 5, 1, 1 } };
 		double alpha = 6.0;
 
 		for (int[] sizes : cases) {
 			int rows = sizes[0];
 			int in = sizes[1];
 			int out = sizes[2];
+			int rank = sizes[3];
+			String label = rows + " rows, " + in + " to " + out + ", rank " + rank;
 			PackedCollection weights = new PackedCollection(shape(out, in)).randnFill(random);
 			PackedCollection bias = new PackedCollection(shape(out)).randnFill(random);
 			PackedCollection a = new PackedCollection(shape(in, rank)).randnFill(random);
@@ -356,8 +359,12 @@ public class LoRALinearTests extends TestSuiteBase implements LayerFeatures {
 			PackedCollection input = new PackedCollection(shape(rows, in)).randnFill(random);
 
 			Model model = new Model(shape(rows, in));
-			model.add(new LoRALinear(shape(rows, in), weights, bias, rank, alpha, new PackedCollection[] { a, b }));
+			LoRALinear layer = new LoRALinear(shape(rows, in), weights, bias, rank, alpha,
+					new PackedCollection[] { a, b });
+			model.add(layer);
 			double[] actual = model.compile().forward(input).toArray(0, rows * out);
+			double[] merged = layer.mergeWeights().evaluate().toArray();
+			Assert.assertEquals(label, out * in, merged.length);
 
 			double[] w = weights.toArray();
 			double[] offsets = bias.toArray();
@@ -371,9 +378,11 @@ public class LoRALinearTests extends TestSuiteBase implements LayerFeatures {
 						double weight = w[o * in + i];
 						for (int k = 0; k < rank; k++) weight += alpha / rank * down[i * rank + k] * up[k * out + o];
 						expected += weight * x[r * in + i];
+						Assert.assertEquals(label + ", merged weight " + o + ", " + i, weight, merged[o * in + i],
+								TOLERANCE * (1.0 + Math.abs(weight)));
 					}
 
-					Assert.assertEquals(rows + " rows, " + in + " to " + out + ", row " + r + " output " + o,
+					Assert.assertEquals(label + ", row " + r + " output " + o,
 							expected, actual[r * out + o], TOLERANCE * (1.0 + Math.abs(expected)));
 				}
 			}
