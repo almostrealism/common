@@ -189,6 +189,33 @@ public class RenderedNoteAudio implements Destroyable {
 	}
 
 	/**
+	 * Returns the within-note frame a render window beginning at absolute frame
+	 * {@code windowStart} starts this note from: how far into the note the window lies, or
+	 * {@code 0} when the note begins inside (or after the start of) the window.
+	 *
+	 * @param windowStart the window's absolute start frame
+	 * @return the within-note sampling offset, never negative
+	 */
+	public int samplingOffset(int windowStart) {
+		return Math.max(0, windowStart - offset);
+	}
+
+	/**
+	 * Returns the most raw-source frames a batched resample reads from any one layer of this
+	 * note when it renders the {@code windowWidth} frames of the window beginning at absolute
+	 * frame {@code windowStart}: the {@link BatchedNoteInputs#sourceReadLength(int, int)} of
+	 * this note's batched inputs at the window's {@link #samplingOffset(int) sampling offset}.
+	 *
+	 * @param windowStart the window's absolute start frame
+	 * @param windowWidth the frames the window renders (the per-note row length)
+	 * @return the most raw frames any layer reads, before any rounding
+	 * @throws NullPointerException if this note carries no {@link #getBatchedInputs() batched inputs}
+	 */
+	public int sourceReadLength(int windowStart, int windowWidth) {
+		return batchedInputs.sourceReadLength(samplingOffset(windowStart), windowWidth);
+	}
+
+	/**
 	 * Returns the estimated number of frames this note will produce.
 	 *
 	 * <p>This estimate is computed from the note's duration before the

@@ -141,8 +141,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * front-loaded real-time rendering, not a compile step: it made "setup" cost several times the
 	 * playback duration and masked the true real-time performance. It also existed to hide a
 	 * mid-stream first-evaluation stall that was later found to be a failed compile-time analysis
-	 * rather than kernel compilation, and was fixed at the source
-	 * ({@code BatchedPatternRenderer.sumNoteAxis}); the remaining mid-stream cost of a
+	 * rather than kernel compilation, and was fixed at the source (the loop-replacement analysis
+	 * substitutes {@code ExplicitExpressionMatrix} entries only on demand); the remaining mid-stream cost of a
 	 * first-encountered shape is ordinary lazy compilation on the render-ahead producer thread,
 	 * off the consumer's clock. If compile stalls ever prove problematic again, the correct
 	 * replacement is a bounded compile-only warm that renders just enough buffers to reach each

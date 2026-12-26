@@ -144,6 +144,31 @@ public class MultiOrderFilterConvolutionTest extends TestSuiteBase implements Fi
 	}
 
 	/**
+	 * Verifies that a per-sample cutoff over a multi-row {@code [rows, samples]} series filters
+	 * each row as an independent channel: every row equals the per-sample low-pass of that row
+	 * alone, reading zeros beyond its own ends rather than the neighboring rows' samples.
+	 */
+	@Test(timeout = 30000)
+	public void convolutionWithPerSampleCutoffPerRow() {
+		int rows = 3;
+		int rowLength = 96;
+		int filterOrder = 20;
+		int sampleRate = 44100;
+
+		PackedCollection signal = twoToneSignal(rows * rowLength);
+		PackedCollection cutoffs = rampCutoffs(rows * rowLength);
+
+		PackedCollection result = lowPass(cp(signal.reshape(shape(rows, rowLength))),
+				cp(cutoffs), sampleRate, filterOrder).get().evaluate();
+
+		for (int r = 0; r < rows; r++) {
+			assertPerSampleLowPass(signal.range(shape(rowLength), r * rowLength),
+					cutoffs.range(shape(rowLength), r * rowLength),
+					result.range(shape(rowLength), r * rowLength), sampleRate, filterOrder);
+		}
+	}
+
+	/**
 	 * Verifies that a materialized {@code [samples, taps]} coefficient bank, which carries
 	 * the default traversal axis 0 rather than the axis an expression produces, is still
 	 * read as one tap row per sample with the tap count taken from the trailing dimension.

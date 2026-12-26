@@ -30,7 +30,7 @@ import org.junit.Test;
  * Tests for {@link ArithmeticSequenceComputation} covering value correctness,
  * constructor variants, {@code multiply()}, {@code signature()}, and the
  * instruction-cache isolation regression (different constants must not share
- * a compiled kernel).
+ * a compiled kernel), and the per-axis {@code gridIndex} built from it.
  *
  * @author Michael Murray
  */
@@ -433,6 +433,80 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 		PackedCollection result = integers(0, len).multiply(factor).get().evaluate();
 		for (int i = 0; i < len; i++) {
 			assertEquals(i * factor, result.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * {@code gridIndex(shape(rows, columns), axis)} gives every element its row (axis 0) or its
+	 * column (axis 1). The row length 237 is one for which {@code floor(k * 237 / 237.0)} is not
+	 * exact on every backend, so the first element of each row is checked explicitly.
+	 */
+	@Test(timeout = 30000)
+	public void indicesAlongEachAxisOfAGrid() {
+		int rows = 4;
+		int columns = 237;
+
+		PackedCollection rowIndex = gridIndex(shape(rows, columns), 0).evaluate();
+		PackedCollection columnIndex = gridIndex(shape(rows, columns), 1).evaluate();
+		assertEquals(rows * columns, rowIndex.getMemLength());
+		assertEquals(rows * columns, columnIndex.getMemLength());
+
+		for (int r = 0; r < rows; r++) {
+			for (int c = 0; c < columns; c++) {
+				assertEquals(r, rowIndex.toDouble(r * columns + c));
+				assertEquals(c, columnIndex.toDouble(r * columns + c));
+			}
+		}
+	}
+
+	/**
+	 * For a three-dimensional shape the middle axis repeats each position across the inner
+	 * axis and repeats that block across the outer axis.
+	 */
+	@Test(timeout = 30000)
+	public void indicesAlongTheMiddleAxis() {
+		PackedCollection result = gridIndex(shape(2, 3, 4), 1).evaluate();
+		assertEquals(24, result.getMemLength());
+
+		for (int i = 0; i < 2; i++) {
+			for (int j = 0; j < 3; j++) {
+				for (int k = 0; k < 4; k++) {
+					assertEquals(j, result.toDouble((i * 3 + j) * 4 + k));
+				}
+			}
+		}
+	}
+
+	/** For a one-dimensional shape the only axis has nothing to repeat over, so the result is the sequence itself. */
+	@Test(timeout = 30000)
+	public void indicesOfAOneDimensionalShape() {
+		PackedCollection result = gridIndex(shape(7), 0).evaluate();
+		assertEquals(7, result.getMemLength());
+
+		for (int i = 0; i < 7; i++) {
+			assertEquals(i, result.toDouble(i));
+		}
+	}
+
+	/** A negative axis is refused rather than being read as an offset from the last axis. */
+	@Test(timeout = 10000)
+	public void indicesRefusesANegativeAxis() {
+		try {
+			gridIndex(shape(2, 3), -1);
+			Assert.fail("axis -1 must be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage().contains("axis -1"));
+		}
+	}
+
+	/** An axis outside the shape is refused before any computation is built. */
+	@Test(timeout = 10000)
+	public void indicesRefusesAnAxisOutsideTheShape() {
+		try {
+			gridIndex(shape(2, 3), 2);
+			Assert.fail("axis 2 of a two-dimensional shape must be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage().contains("axis 2"));
 		}
 	}
 

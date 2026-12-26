@@ -25,7 +25,6 @@ import org.almostrealism.ml.audio.DiffusionSampler;
 import org.almostrealism.ml.audio.AutoEncoder;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionFeatures;
@@ -327,7 +326,12 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 	}
 
 	/**
-	 * Generates audio and saves to a WAV file.
+	 * Generates audio, limits its peak and saves it to a WAV file. This is the output
+	 * boundary of the generator, so the peak limiting is evaluated here: audio whose peak
+	 * exceeds 1.0 is scaled to a peak of 0.95 with {@link #scaleToPeak(Producer, double, double)},
+	 * leaving a small amount of headroom, and quieter audio is left unchanged. The result is
+	 * evaluated into a new buffer rather than over the samples it reads, and that buffer is
+	 * released once the file is written.
 	 *
 	 * @param seed Random seed
 	 * @param outputPath Path for the output WAV file
@@ -335,8 +339,14 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 	 */
 	public void generateAndSave(long seed, Path outputPath) throws IOException {
 		WaveData audio = generate(seed);
-		normalizeAudio(audio);
-		audio.save(outputPath.toFile());
+		try (WaveData limited = new WaveData(
+				scaleToPeak(cp(audio.getData()), 1.0, 0.95).evaluate(), audio.getSampleRate())) {
+			if (verbose) log("Normalized audio (applied peak limiting if needed)");
+			if (!limited.save(outputPath.toFile())) {
+				throw new IOException("Unable to save audio to " + outputPath);
+			}
+		}
+
 		log("Saved audio to: " + outputPath);
 	}
 
@@ -355,7 +365,7 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 		// the autoencoder decodes a single, unbatched latent (e.g. (64, 256)). Drop the
 		// leading batch axis so the autoencoder receives exactly the rank it requires.
 		PackedCollection latentItem = latent.reshape(latent.getShape().subset(1));
-		PackedCollection audioData = autoEncoder.decode(cp(latentItem)).get().evaluate();
+		PackedCollection audioData = autoEncoder.decode(cp(latentItem)).evaluate();
 
 		int audioLength = (int) (audioData.getMemLength() / 2); // 2 channels
 
@@ -370,22 +380,6 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 		}
 
 		return stereoData;
-	}
-
-	/**
-	 * Normalizes the given audio in-place so that its peak amplitude does not exceed 1.0,
-	 * leaving a small amount of headroom: audio whose peak exceeds 1.0 is scaled to a
-	 * peak of 0.95 with {@link #scaleToPeak(Producer, double, double)}, and quieter
-	 * audio is left unchanged. The graph is optimized before it is written back so
-	 * the peak reduction is isolated rather than inlined at every sample.
-	 *
-	 * @param audio the audio to normalize
-	 */
-	private void normalizeAudio(WaveData audio) {
-		PackedCollection data = audio.getData();
-		Process.optimized(scaleToPeak(cp(data), 1.0, 0.95)).get().into(data).evaluate();
-
-		if (verbose) log("Normalized audio (applied peak limiting if needed)");
 	}
 
 	/**

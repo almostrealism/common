@@ -133,7 +133,7 @@ by the persistence layer and the cleanup accounting.
 
 A stored similarity map (the legacy map and each feature set's map) is written with
 `WaveDetailsFactory.SIMILARITY_VERSION`, the version of the rule that turns two feature
-analyses into a score. `AudioLibraryPersistence.decode` loads a map only when its version
+analyses into a score. `ProtobufWaveDetailsStore.decode` loads a map only when its version
 is the current one; a map from an earlier rule (or written before the version was
 recorded, which reads as `0`) is dropped without asking, whether the record comes from
 the store, a legacy library file or a migration. Its scores are recomputed when they are
@@ -463,8 +463,8 @@ message FeatureSet {
 
 `feature_sets` (field 21) is additive. The legacy fields 11 and 12–16 are left
 exactly where they are and are preserved verbatim on every round-trip;
-`AudioLibraryPersistence.encode`/`decode` is the single serialization point (also
-used by `ProtobufWaveDetailsStore`), encoding each `WaveFeatures` into a
+`ProtobufWaveDetailsStore.encode`/`decode` is the single serialization point (also
+used by the legacy `AudioLibraryPersistence` batch files), encoding each `WaveFeatures` into a
 `FeatureSet` while writing the legacy fields from the legacy slot unchanged.
 
 A previous release reads only fields 11 and 12–16; proto3 forward compatibility
@@ -486,7 +486,7 @@ harder consequence, however. The computed slots are recomputable, but a **user
 correction** and the **origins** are not: if an earlier release re-saves a record (for
 example after its own background analysis touches it), it drops those fields for good.
 This loss on a downgrade-and-resave is accepted; within a release that knows the fields,
-every write goes through `AudioLibraryPersistence.encode`, so nothing is lost.
+every write goes through `ProtobufWaveDetailsStore.encode`, so nothing is lost.
 `AudioLayerGroupPersistence.extractChannels` copies the message with `toBuilder()` and so
 carries the fields into a channel-subset copy unchanged.
 

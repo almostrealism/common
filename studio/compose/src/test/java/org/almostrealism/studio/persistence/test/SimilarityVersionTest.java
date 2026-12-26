@@ -110,7 +110,7 @@ public class SimilarityVersionTest extends TestSuiteBase {
 	 * @return the encoded record without similarity versions
 	 */
 	private static Audio.WaveDetailData oldRuleRecord(WaveDetails details) {
-		Audio.WaveDetailData.Builder data = AudioLibraryPersistence.encode(details, null).toBuilder()
+		Audio.WaveDetailData.Builder data = ProtobufWaveDetailsStore.encode(details, null).toBuilder()
 				.clearSimilarityVersion();
 		for (int i = 0; i < data.getFeatureSetsCount(); i++) {
 			data.setFeatureSets(i, data.getFeatureSets(i).toBuilder().clearSimilarityVersion());
@@ -136,12 +136,12 @@ public class SimilarityVersionTest extends TestSuiteBase {
 	/** Scores written by the current rule are written with its version and read back. */
 	@Test(timeout = 60000)
 	public void currentRuleScoresRoundTrip() {
-		Audio.WaveDetailData data = AudioLibraryPersistence.encode(detailsWithScores("a", "b"), null);
+		Audio.WaveDetailData data = ProtobufWaveDetailsStore.encode(detailsWithScores("a", "b"), null);
 		Assert.assertEquals(WaveDetailsFactory.SIMILARITY_VERSION, data.getSimilarityVersion());
 		Assert.assertEquals(WaveDetailsFactory.SIMILARITY_VERSION,
 				data.getFeatureSets(0).getSimilarityVersion());
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(data);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(data, true);
 		Assert.assertEquals(Map.of("b", STALE_SCORE), decoded.getFeatures(MODEL).getSimilarities());
 		Assert.assertEquals(Map.of("b", STALE_SCORE), decoded.getLegacySimilarities());
 	}
@@ -149,12 +149,12 @@ public class SimilarityVersionTest extends TestSuiteBase {
 	/** A record with no similarity version, or another version, loads without its scores. */
 	@Test(timeout = 60000)
 	public void otherVersionScoresAreDiscardedOnDecode() {
-		assertNoScores(AudioLibraryPersistence.decode(oldRuleRecord(detailsWithScores("a", "b"))));
+		assertNoScores(ProtobufWaveDetailsStore.decode(oldRuleRecord(detailsWithScores("a", "b")), true));
 
-		Audio.WaveDetailData future = AudioLibraryPersistence.encode(detailsWithScores("a", "b"), null)
+		Audio.WaveDetailData future = ProtobufWaveDetailsStore.encode(detailsWithScores("a", "b"), null)
 				.toBuilder().setSimilarityVersion(WaveDetailsFactory.SIMILARITY_VERSION + 1).build();
 		Assert.assertTrue("legacy scores of another version are discarded",
-				AudioLibraryPersistence.decode(future).getLegacySimilarities().isEmpty());
+				ProtobufWaveDetailsStore.decode(future, true).getLegacySimilarities().isEmpty());
 	}
 
 	/**

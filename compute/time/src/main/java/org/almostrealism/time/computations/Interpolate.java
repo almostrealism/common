@@ -323,7 +323,7 @@ public class Interpolate extends CollectionProducerComputationBase {
 	 * @return the cursor value for this kernel instance
 	 */
 	protected Expression getTime() {
-		return getArgument(2).reference(kernel());
+		return getCollectionArgumentVariable(2).getValueAt(kernel());
 	}
 
 	/**
@@ -333,12 +333,29 @@ public class Interpolate extends CollectionProducerComputationBase {
 	 */
 	protected Expression<Double> getRate() {
 		if (applyRate) {
-			return getArgument(3).valueAt(0);
+			return getCollectionArgumentVariable(3).getValueAt(e(0));
 		}
 
 		return e(1.0);
 	}
 
+	/**
+	 * Generates the interpolation of the series at the position of each kernel instance.
+	 *
+	 * <p>With {@link #enableFunctionalPosition}, the bracketing samples follow from the fractional
+	 * index of the position: the last sample strictly before it and the one after that. A position
+	 * at index {@code 0} has no sample before it, so both brackets are sample {@code 0} there,
+	 * while a position inside the first interval is bracketed by samples {@code 0} and {@code 1}
+	 * like any other. A position before the series leaves the bracket at the start of the series,
+	 * past the position, and so yields the default result of zero.</p>
+	 *
+	 * <p>The position and the rate are read by value, as the expressions that define them. When
+	 * either is computed within this kernel, a reference to its memory may see an element that no
+	 * kernel instance has written yet, such as the one element of a rate that all of them read.</p>
+	 *
+	 * @param context the kernel structure context for scope generation
+	 * @return the kernel scope of the interpolation
+	 */
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
 		Scope<PackedCollection> scope = createScope(Scope::new);
@@ -372,7 +389,7 @@ public class Interpolate extends CollectionProducerComputationBase {
 		Expression bankl_value = getSeriesValue(left);
 		Expression bankr_time = Product.of(Exponent.of(rate, e(-1.0)), timeForIndex.apply(right));
 		Expression bankr_value = getSeriesValue(right);
-		Expression cursor = getArgument(2).reference(kernel(context));
+		Expression cursor = getCollectionArgumentVariable(2).getValueAt(kernel(context));
 
 		Expression<Double> time = getTime().multiply(rate);
 		Expression index = indexForTime.apply(time);
@@ -385,7 +402,7 @@ public class Interpolate extends CollectionProducerComputationBase {
 			body.assign(right, idx);
 
 			Scope<PackedCollection> bump = new Scope<>();
-			bump.assign(left, left.add(e(1)));
+			bump.assign(left, idx.greaterThan(e(0)).conditional(idx, e(0)));
 			bump.assign(right, right.add(e(1)));
 			body.addCase(timeForIndex.apply(idx).neq(time), bump);
 		}

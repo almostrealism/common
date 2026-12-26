@@ -147,7 +147,7 @@ public class BatchedNoteGatherTest extends TestSuiteBase implements TemporalFeat
 
 		PackedCollection out = renderer.buildBatchedSssChainPlacedFromScalars(
 				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr,
-				pack(0.0), TARGET_LENGTH)
+				pack(0.0), null, null, TARGET_LENGTH)
 				.get().evaluate();
 
 		// ── Reference: production envelope filters on the same resampled sources. ──
@@ -156,8 +156,8 @@ public class BatchedNoteGatherTest extends TestSuiteBase implements TemporalFeat
 
 		PackedCollection mergedColl = new PackedCollection(TARGET_LENGTH);
 		for (int l = 0; l < LAYERS; l++) {
-			PackedCollection resampled = renderer.buildResampleProducer(in.getSources()[l],
-							in.getScalar(BatchedNoteInputs.ratioIndex(l)))
+			PackedCollection resampled = renderer.getSignalChain().resample(in.getSources()[l],
+							c(in.getScalar(BatchedNoteInputs.ratioIndex(l))), null, null)
 					.get().evaluate();
 			ParameterizedLayerEnvelope.Filter lf =
 					(ParameterizedLayerEnvelope.Filter) ((PatternNoteLayer) inner.getLayers().get(l)).getFilter();
