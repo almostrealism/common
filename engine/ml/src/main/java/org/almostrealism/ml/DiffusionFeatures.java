@@ -192,12 +192,12 @@ public interface DiffusionFeatures extends LayerFeatures {
 		int hDim = inputCount / 2;
 		CollectionProducer frequencies = integers(0, hDim)
 				.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp()
-				.multiply(scale).reshape(1, hDim);
+				.reshape(hDim, 1);
 
 		return input -> {
 			int batch = shape(input).getTotalSize();
 			return sinusoids(shape(batch, inputCount),
-					matmul(c(input).reshape(batch, 1), frequencies), flip);
+					sinusoidArguments(c(input).reshape(batch, 1), frequencies, scale), flip);
 		};
 	}
 
@@ -222,8 +222,24 @@ public interface DiffusionFeatures extends LayerFeatures {
 			throw new IllegalArgumentException("Output features must be even for Fourier features");
 		}
 
-		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), c(frequencies).transpose(1)));
-		return sinusoids(shape(batchSize, outFeatures), f, true);
+		return sinusoids(shape(batchSize, outFeatures),
+				sinusoidArguments(input, frequencies, 2.0 * Math.PI), true);
+	}
+
+	/**
+	 * The arguments of a sinusoidal embedding, {@code scale * input * frequencies^T}: the projection
+	 * every sinusoidal embedding of this interface starts with, whether its frequencies are learned
+	 * ({@link #fourierFeatures(int, int, Producer, Producer)}) or a geometric ladder
+	 * ({@link #timesteps(int, boolean, double, double, int)}), so that both build the same graph.
+	 *
+	 * @param input       the input, {@code [batch, inFeatures]}
+	 * @param frequencies the frequency matrix, {@code [n, inFeatures]}
+	 * @param scale       the factor applied to every argument
+	 * @return a producer of the arguments, {@code [batch, n]}
+	 */
+	private CollectionProducer sinusoidArguments(Producer<PackedCollection> input,
+												 Producer<PackedCollection> frequencies, double scale) {
+		return multiply(c(scale), matmul(c(input), c(frequencies).transpose(1)));
 	}
 
 	/**
