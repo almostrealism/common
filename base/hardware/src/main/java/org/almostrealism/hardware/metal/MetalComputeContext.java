@@ -107,6 +107,16 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * finite true value into NaN. {@code tanh} and {@code atan2} are the functions here whose true
 	 * value is finite everywhere yet whose fast-math implementation can produce NaN, which is why
 	 * they alone are made precise.</p>
+	 *
+	 * <p>Fast math also lets the compiler reassociate floating-point sums, which undoes the order of
+	 * operations the expression tree chose. A finite-difference stencil such as
+	 * {@code ((f[i+1] - f[i]) - (f[i] - f[i-1]))} subtracts neighbouring values first so that the
+	 * small variation of a field offset by a large constant survives single precision; reassociated
+	 * into {@code (f[i+1] + f[i-1]) - 2 f[i]} it rounds at the magnitude of the field instead, and
+	 * which form a kernel gets then depends on incidental details of its source, such as the order in
+	 * which its index variables are declared. {@code #pragma clang fp reassociate(off)} keeps the
+	 * arithmetic in the order the expression tree wrote it, while the other fast-math relaxations
+	 * stay in effect.</p>
 	 */
 	private static String includes = "#include <metal_stdlib>\n" +
 									"using metal::min;\n" +
@@ -124,7 +134,9 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									"using metal::tan;\n" +
 									// Only atan2 and tanh; see the field javadoc for why the others stay fast-math.
 									"using metal::precise::atan2;\n" +
-									"using metal::precise::tanh;\n";
+									"using metal::precise::tanh;\n" +
+									// TODO(review): measure kernel timing with reassociation off (reductions, matmul) on Metal.
+									"#pragma clang fp reassociate(off)\n";
 
 	/** The primary Metal device used for kernel compilation and execution. */
 	private MTLDevice mainDevice;
