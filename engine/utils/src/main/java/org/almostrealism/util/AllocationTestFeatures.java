@@ -85,18 +85,32 @@ public interface AllocationTestFeatures {
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	private long accountedBytes(ToLongFunction<HardwareMemoryProvider<?>> reading) {
+		return requireAccountingMemoryProviders().stream().mapToLong(reading).sum();
+	}
+
+	/**
+	 * The {@link #accountingMemoryProviders() accounting memory providers}, failing when there
+	 * are none, so that a measurement taken on a backend that does not account for its
+	 * allocations fails instead of reading as if nothing were allocated.
+	 *
+	 * @return the providers, which are never empty
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	private List<HardwareMemoryProvider<?>> requireAccountingMemoryProviders() {
 		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
 		Assert.assertFalse("No memory provider of the configured backends accounts for its allocations",
 				providers.isEmpty());
-		return providers.stream().mapToLong(reading).sum();
+		return providers;
 	}
 
 	/**
 	 * Restarts the high-water mark of every accounting memory provider from what it holds now,
 	 * so that {@link #peakAllocatedMemory()} measures only the operation that follows.
+	 *
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default void resetPeakAllocatedMemory() {
-		accountingMemoryProviders().forEach(HardwareMemoryProvider::resetPeakAllocatedMemory);
+		requireAccountingMemoryProviders().forEach(HardwareMemoryProvider::resetPeakAllocatedMemory);
 	}
 
 	/**
@@ -107,9 +121,10 @@ public interface AllocationTestFeatures {
 	 *
 	 * @param data the data whose memory is measured, such as the weights of a model
 	 * @return the allocated bytes holding {@code data}
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long allocatedMemoryOf(Collection<? extends MemoryData> data) {
-		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
+		List<HardwareMemoryProvider<?>> providers = requireAccountingMemoryProviders();
 		Set<MemoryData> roots = Collections.newSetFromMap(new IdentityHashMap<>());
 		long bytes = 0;
 
@@ -146,10 +161,13 @@ public interface AllocationTestFeatures {
 	 * it is not disturbed by memory that earlier work releases while the measured work runs.
 	 *
 	 * @return the blocks allocated now
+	 * @throws AssertionError if no configured memory provider accounts for its allocations, so
+	 *                        that an empty baseline and a reading of 0 bytes since it cannot pass
+	 *                        for a measurement
 	 */
 	default Set<NativeRef<?>> allocatedBlocks() {
 		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
-		accountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
+		requireAccountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
 		return blocks;
 	}
 
@@ -159,6 +177,7 @@ public interface AllocationTestFeatures {
 	 *
 	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
 	 * @return the bytes held by the blocks that are not in {@code baseline}
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long allocatedSince(Set<NativeRef<?>> baseline) {
 		return allocatedBlocks().stream()
