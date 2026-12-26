@@ -138,15 +138,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private GgufMetadata metadata;
 
 	/**
-	 * Whether this dictionary owns the native memory of its tensors. A dictionary that loads its
-	 * weights from files or is constructed with its own map owns them, so {@link #destroy()}
-	 * releases them. A {@link #group} shares another dictionary's tensors rather than copying them,
-	 * so it is non-owning: destroying a group clears its own view without touching the shared
-	 * weights the root dictionary (and any sibling group) still rely on.
-	 */
-	private final boolean owning;
-
-	/**
 	 * The names of the weights read from this dictionary with {@link #get}, {@link #require},
 	 * {@link #producer} or {@link #getQuantized}, directly or through a {@link #group} or
 	 * {@link #overlay} of it, together with those a reader {@link #declareUnused declared unused};
@@ -157,9 +148,14 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private final Set<String> readKeys = ConcurrentHashMap.newKeySet();
 
 	/**
-	 * The dictionary this one is a {@link #group} or {@link #overlay} of, in
-	 * which every read of this view is recorded as well; {@code null} for a dictionary that is not
-	 * a view of another.
+	 * The dictionary this one is a {@link #group} or {@link #overlay} of, in which every read of
+	 * this view is recorded as well; {@code null} for a dictionary that is not a view of another.
+	 *
+	 * <p>It also says whether this dictionary owns the native memory of its tensors. A dictionary
+	 * that loads its weights from files or is constructed with its own map has no source and owns
+	 * them, so {@link #destroy()} releases them. A view shares its source's tensors rather than
+	 * copying them, so it owns none: destroying a view clears its own map without touching the
+	 * shared weights the source (and any sibling view) still rely on.</p>
 	 */
 	private final StateDictionary source;
 
@@ -177,7 +173,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary(String weightsDirectory) throws IOException {
 		super(weightsDirectory);
-		this.owning = true;
 		this.source = null;
 		this.sourcePrefix = "";
 		init();
@@ -191,7 +186,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary(AssetGroupInfo assets) throws IOException {
 		super(assets);
-		this.owning = true;
 		this.source = null;
 		this.sourcePrefix = "";
 		init();
@@ -205,7 +199,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary(List<Asset> assets) throws IOException {
 		super(assets);
-		this.owning = true;
 		this.source = null;
 		this.sourcePrefix = "";
 		init();
@@ -218,19 +211,19 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), new HashMap<>(), null, true, null, "");
+		this(weights, new HashMap<>(), new HashMap<>(), null, null, "");
 	}
 
 	/**
-	 * Create a {@link StateDictionary} over the given weight map, owning or sharing them. A sharing
-	 * (non-owning) dictionary is the backing of {@link #group}: it exposes tensors held by another
-	 * dictionary without taking responsibility for their native memory.
+	 * Create a {@link StateDictionary} over the given weight map, owning them when it has no
+	 * {@code source} and sharing them otherwise. A sharing dictionary is the backing of
+	 * {@link #group} and {@link #overlay}: it exposes tensors held by its source without taking
+	 * responsibility for their native memory.
 	 *
 	 * @param weights         Map of weight names to PackedCollections
 	 * @param sourceEncodings the integer source encoding of each entry that has one
 	 * @param quantized       the weights held in a block-quantised form
 	 * @param metadata        the metadata of the GGUF file the weights came from, or {@code null}
-	 * @param owning          whether this dictionary owns the tensors' native memory
 	 * @param source          the dictionary this one is a view of, or {@code null} when it is not
 	 *                        a view
 	 * @param sourcePrefix    the prefix that turns a name of this view into its name in
@@ -239,13 +232,11 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private StateDictionary(Map<String, PackedCollection> weights,
 							Map<String, NumberSystem> sourceEncodings,
 							Map<String, BlockQuantizedTensor> quantized,
-							GgufMetadata metadata, boolean owning,
-							StateDictionary source, String sourcePrefix) {
+							GgufMetadata metadata, StateDictionary source, String sourcePrefix) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
 		this.quantized = quantized;
 		this.metadata = metadata;
-		this.owning = owning;
 		this.source = source;
 		this.sourcePrefix = sourcePrefix;
 	}
@@ -655,7 +646,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		quantized.forEach((key, tensor) -> {
 			if (key.startsWith(prefix)) memberQuantized.put(key.substring(prefix.length()), tensor);
 		});
-		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false, this, prefix);
+		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, this, prefix);
 	}
 
 	/**
@@ -712,7 +703,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false, this, "");
+		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, this, "");
 	}
 
 	/**
@@ -908,7 +899,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		}
 
 		BlockQuantizedTensor replaced = quantized == null ? null : quantized.remove(key);
-		if (replaced != null && owning) {
+		if (replaced != null && source == null) {
 			replacedQuantized.add(replaced);
 		}
 
@@ -1009,13 +1000,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	@Override
 	public void destroy() {
 		if (weights != null) {
-			if (owning) weights.values().forEach(PackedCollection::destroy);
+			if (source == null) weights.values().forEach(PackedCollection::destroy);
 			weights.clear();
 			weights = null;
 		}
 
 		if (quantized != null) {
-			if (owning) quantized.values().forEach(BlockQuantizedTensor::destroy);
+			if (source == null) quantized.values().forEach(BlockQuantizedTensor::destroy);
 			quantized.clear();
 		}
 
