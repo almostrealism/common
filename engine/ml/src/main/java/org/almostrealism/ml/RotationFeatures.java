@@ -388,9 +388,11 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 	 * {@link #applyRotaryPositionEmbedding}, these rotate all {@code dimHead} dimensions of each
 	 * head (a shorter array rotates only a leading part of each head).
 	 *
-	 * <p>This is the single definition of the RoPE inverse-frequency table; sinusoidal encodings
-	 * such as {@link org.almostrealism.ml.midi.FundamentalMusicEmbedding} use it rather than
-	 * repeating the formula. Like {@link #computeRopeFreqs(int, CollectionProducer)}, it must build
+	 * <p>The table is the {@link #sinusoidalFrequencies(Producer, int, double, double) frequency
+	 * ladder} of sinusoidal encodings with no frequency shift and a maximum period of
+	 * {@code theta}, so RoPE and the sinusoidal position tables build one computation. Rotary
+	 * embeddings such as {@link org.almostrealism.ml.midi.FundamentalMusicEmbedding} use this
+	 * method rather than repeating the formula. Like {@link #computeRopeFreqs(int, CollectionProducer)}, it must build
 	 * its result with {@link CollectionProducer} operations, never a Java loop feeding a constant
 	 * collection: that would hide the table from the native compiler and from automatic
 	 * differentiation.</p>
@@ -431,7 +433,7 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 					extremeExponent + ", which underflow single precision for head dimension " + dimHead);
 		}
 
-		return exp(integers(0, dimHead / 2).multiply(-2.0 * Math.log(theta) / dimHead));
+		return sinusoidalFrequencies(integers(0, dimHead / 2), dimHead, 0.0, theta);
 	}
 
 	/**

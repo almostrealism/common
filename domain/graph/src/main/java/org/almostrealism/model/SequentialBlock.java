@@ -18,6 +18,7 @@ package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Named;
@@ -89,9 +90,10 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 	/**
 	 * State this block allocated through {@link #state(TraversalPolicy)}: collections its layers
-	 * read and write but do not own, released by {@link #destroy()}.
+	 * read and write but do not own, released by {@link #destroy()} as an {@link Owned} field.
 	 */
-	private final List<PackedCollection> state = new ArrayList<>();
+	@Owned
+	private List<PackedCollection> state = new ArrayList<>();
 
 	/**
 	 * The operations that initialize {@link #state(TraversalPolicy, Function) state} this block
@@ -284,8 +286,13 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 *
 	 * @param shape the shape of the state
 	 * @return the zero-filled collection, valid until this block is destroyed
+	 * @throws IllegalStateException if this block has been destroyed
 	 */
 	public PackedCollection state(TraversalPolicy shape) {
+		if (state == null) {
+			throw new IllegalStateException("Cannot allocate state for a destroyed block");
+		}
+
 		PackedCollection storage = new PackedCollection(shape);
 		state.add(storage);
 		storage.clear();
@@ -849,9 +856,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 		downstream = null;
 		upstream = null;
-
-		state.forEach(PackedCollection::destroy);
-		state.clear();
 		stateSetup.clear();
+
+		Block.super.destroy();
 	}
 }
