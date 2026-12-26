@@ -45,7 +45,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.almostrealism.persist.index.test.DiskStoreTestSupport.deleteRecursively;
 import static org.almostrealism.persist.index.test.DiskStoreTestSupport.makeRecord;
-import static org.almostrealism.persist.index.test.DiskStoreTestSupport.vec;
 
 /**
  * Tests that {@link ProtobufDiskStore#flush()} persists the records and the
@@ -125,8 +124,8 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 			Assert.assertTrue(dir.mkdirs());
 
 			ProtobufDiskStore<TestRecordProto.TestRecord> store = open(dir);
-			store.put("r0", makeRecord("r0", "zero", 0), vec(1, 0, 0, 0));
-			store.put("r1", makeRecord("r1", "one", 1), vec(0, 1, 0, 0));
+			store.put("r0", makeRecord("r0", "zero", 0), pack(1, 0, 0, 0));
+			store.put("r1", makeRecord("r1", "one", 1), pack(0, 1, 0, 0));
 			store.flush();
 
 			BlockingVector holder = new BlockingVector(1, 0, 0, 0);
@@ -167,7 +166,7 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 		AtomicReference<Boolean> completedDuringWrite = new AtomicReference<>();
 
 		HookedStore store = new HookedStore(tempDir);
-		store.put("r0", makeRecord("r0", "zero", 0), vec(1, 0, 0, 0));
+		store.put("r0", makeRecord("r0", "zero", 0), pack(1, 0, 0, 0));
 		store.hook = () -> {
 			Thread reader = start(() -> read.set(store.get("r0").getContent()));
 			try {
@@ -202,7 +201,7 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 		AtomicReference<Thread> second = new AtomicReference<>();
 
 		HookedStore store = new HookedStore(tempDir);
-		store.put("r0", makeRecord("r0", "zero", 0), vec(1, 0, 0, 0));
+		store.put("r0", makeRecord("r0", "zero", 0), pack(1, 0, 0, 0));
 		store.hook = () -> {
 			store.hook = null;
 			second.set(start(store::flush));
@@ -240,10 +239,10 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 		AtomicReference<Thread> closer = new AtomicReference<>();
 
 		HookedStore store = new HookedStore(tempDir);
-		store.put("r0", makeRecord("r0", "zero", 0), vec(1, 0, 0, 0));
+		store.put("r0", makeRecord("r0", "zero", 0), pack(1, 0, 0, 0));
 		store.hook = () -> {
 			store.hook = null;
-			putter.set(start(() -> store.put("r1", makeRecord("r1", "one", 1), vec(0, 1, 0, 0))));
+			putter.set(start(() -> store.put("r1", makeRecord("r1", "one", 1), pack(0, 1, 0, 0))));
 			awaitWaiting(putter.get());
 			closer.set(start(store::close));
 			awaitWaiting(closer.get());
@@ -318,7 +317,7 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	 *
 	 * @param store the store opened on the fixture
 	 */
-	private static void assertLegacyContent(ProtobufDiskStore<TestRecordProto.TestRecord> store) {
+	private void assertLegacyContent(ProtobufDiskStore<TestRecordProto.TestRecord> store) {
 		Assert.assertEquals(4, store.size());
 		Assert.assertEquals(makeRecord("a", "alpha", 1), store.get("a"));
 		Assert.assertEquals(makeRecord("b", "bravo-2", 22), store.get("b"));
@@ -336,7 +335,7 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 			Assert.assertTrue("vector of " + id, store.hasIndexedEmbedding(id));
 		}
 		Assert.assertFalse(store.hasIndexedEmbedding("c"));
-		Assert.assertEquals("d", store.searchIdentifiers(vec(0, 0, 0, 1), 1).get(0).id);
+		Assert.assertEquals("d", store.searchIdentifiers(pack(0, 0, 0, 1), 1).get(0).id);
 	}
 
 	/**

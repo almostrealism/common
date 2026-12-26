@@ -96,9 +96,12 @@ public enum ContainerEngine implements KeyedConstant {
 	abstract ContainerLauncher launcher(NodeConfig config);
 
 	/**
-	 * Checks that every container Node of a node list can run its containers on this host
-	 * as this account, by building each one's launcher as the Server does, and fails, which
-	 * ends the process with a non-zero status, when one cannot.
+	 * Checks every container Node of a node list by building each one's launcher through
+	 * {@link NodeConfig#containerLauncher()}, the call a {@link DockerNode} makes, and fails,
+	 * which ends the process with a non-zero status, when one is refused. Every entry is
+	 * checked for its configuration, an image among it; a {@link #PODMAN} entry is also
+	 * checked for running its containers on this host as this account, while
+	 * {@link #DOCKER} makes no check of the host or its daemon.
 	 *
 	 * @param args  the path of the {@code nodes.properties} file.
 	 * @throws IOException  If the file cannot be read.

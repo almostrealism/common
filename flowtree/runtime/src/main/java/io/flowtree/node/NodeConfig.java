@@ -498,13 +498,17 @@ public class NodeConfig {
 
 	/**
 	 * Returns the launcher that runs the containers of the container Node this entry
-	 * describes, a docker or a Colima one, through its {@link #engine() engine}.
+	 * describes, a docker or a Colima one, through its {@link #engine() engine}. Every
+	 * container Node needs an image, so an entry without one is refused here, before any
+	 * engine is asked, and the Server and the installer's check refuse it alike.
 	 *
 	 * @return  The launcher; never {@code null}.
+	 * @throws IllegalArgumentException  If no image was configured.
 	 * @throws IllegalStateException  If the engine cannot run the Node's containers on this
 	 *         host as they are configured.
 	 */
 	ContainerLauncher containerLauncher() {
+		requireImage();
 		return engine.launcher(this);
 	}
 

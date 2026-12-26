@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.filter;
 
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.PackedCollection;
 
 /**
@@ -29,24 +30,33 @@ import org.almostrealism.collect.PackedCollection;
  * the {@link EnvelopeSection} built from it — so that every processor driven by the same
  * ADSR controls shares one definition of them rather than copying it.</p>
  *
+ * <p>The parameter collections are declared {@link Owned}. This class is not itself
+ * {@link io.almostrealism.lifecycle.Destroyable}; a subclass that is releases them through the
+ * default {@code destroy()}, which every override in that subclass must reach.</p>
+ *
  * @see FilterEnvelopeProcessor
  * @see MultiOrderFilterEnvelopeProcessor
  */
 public abstract class AbstractEnvelopeProcessor implements EnvelopeProcessor, EnvelopeFeatures {
 	/** Single-element collection holding the total envelope duration in seconds. */
-	private final PackedCollection duration;
+	@Owned
+	private PackedCollection duration;
 
 	/** Single-element collection holding the envelope attack time in seconds. */
-	private final PackedCollection attack;
+	@Owned
+	private PackedCollection attack;
 
 	/** Single-element collection holding the envelope decay time in seconds. */
-	private final PackedCollection decay;
+	@Owned
+	private PackedCollection decay;
 
 	/** Single-element collection holding the envelope sustain level (0.0–1.0). */
-	private final PackedCollection sustain;
+	@Owned
+	private PackedCollection sustain;
 
 	/** Single-element collection holding the envelope release time in seconds. */
-	private final PackedCollection release;
+	@Owned
+	private PackedCollection release;
 
 	/**
 	 * Allocates the five single-element collections that hold the ADSR parameters.
@@ -69,20 +79,6 @@ public abstract class AbstractEnvelopeProcessor implements EnvelopeProcessor, En
 	 */
 	protected EnvelopeSection envelope() {
 		return envelope(cp(duration), cp(attack), cp(decay), cp(sustain), cp(release));
-	}
-
-	/**
-	 * Releases the native memory backing the ADSR parameter collections.
-	 *
-	 * <p>Intended for subclasses that manage their own lifecycle; the parameter block is
-	 * owned here, so its destruction belongs here too.</p>
-	 */
-	protected void destroyParameters() {
-		duration.destroy();
-		attack.destroy();
-		decay.destroy();
-		sustain.destroy();
-		release.destroy();
 	}
 
 	@Override

@@ -449,6 +449,18 @@ public class PodmanNodeTest extends TestSuiteBase {
 		Assert.assertTrue(e.getMessage(), e.getMessage().contains("Unknown container engine"));
 	}
 
+	/**
+	 * The installer's check refuses a docker Node without an image, as the Server does when
+	 * it builds that Node, rather than passing a node list the Server will not start.
+	 */
+	@Test(timeout = 10000)
+	public void theInstallCheckRefusesAContainerNodeWithoutAnImage() throws IOException {
+		Path imageless = write("imageless.properties", "nodes.0.kind=docker\n");
+		IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+				() -> ContainerEngine.main(new String[] { imageless.toString() }));
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains("nodes.0.image"));
+	}
+
 	/** Returns a launcher that drives the stand-in. */
 	private PodmanCliContainerLauncher launcher(NodeConfig config) {
 		return new PodmanCliContainerLauncher(config, podman.toString(), environment);
