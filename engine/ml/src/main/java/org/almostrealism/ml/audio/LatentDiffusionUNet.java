@@ -21,15 +21,11 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.UNetFeatures;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Deque;
-import java.util.List;
 
 /**
  * The conditional U-Net of a latent diffusion model, assembled for inference from a checkpoint in the
@@ -54,7 +50,8 @@ import java.util.List;
  *
  * <p>The spatial transformers' input and output projections are read as matrices whether the
  * checkpoint stores them as matrices or as 1x1 convolution kernels: the two layouts hold the same
- * values in the same order, and every weight is checked by size.</p>
+ * values in the same order, and the shape check of every weight ignores trailing dimensions of size
+ * one.</p>
  *
  * <p>The network:</p>
  * <pre>
@@ -95,31 +92,22 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	/** The architecture. */
 	private final LatentDiffusionUNetConfig config;
 
-	/** The shape of every skip connection, in the order the encoder half saves them. */
-	private final List<TraversalPolicy> skipShapes;
-
-	/** The shape of the map after every encoder level, the middle block and every decoder level. */
-	private final List<TraversalPolicy> levelShapes;
-
 	/** The caller's validity of every context token, {@code [1, contextLength]}, or {@code null}. */
 	private final PackedCollection contextMask;
 
 	/**
 	 * The timestep input: the timestep embedding, joined with the projected global conditioning, if
-	 * any, and then the first residual block's shift.
+	 * any. Every residual block projects its shift on a branch of it.
 	 *
 	 * @see #timeShift(String, int)
 	 */
 	private SequentialBlock embedding;
 
 	/**
-	 * The point of {@link #embedding} every residual block after the first branches its shift from,
-	 * or {@code null} until the first one is added.
+	 * The context input, whose branches the cross-attention keys and values are projected on. It is a
+	 * {@link SequentialBlock} so that a parameter update given to the model reaches those projections.
 	 */
-	private BranchBlock embeddingSplit;
-
-	/** The context input, whose branches the cross-attention keys and values are projected on. */
-	private Block context;
+	private SequentialBlock context;
 
 	/**
 	 * Creates a U-Net whose cross-attention reads every context token. Nothing is built until the
@@ -156,8 +144,6 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 
 		this.config = config;
 		this.contextMask = contextMask;
-		this.skipShapes = new ArrayList<>();
-		this.levelShapes = new ArrayList<>();
 	}
 
 	/**
@@ -175,22 +161,6 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	public TraversalPolicy getLatentShape() {
 		return shape(BATCH, config.getInChannels(), config.getLatentHeight(), config.getLatentWidth());
 	}
-
-	/**
-	 * Returns the shape of every skip connection, in the order the encoder half saves them (the
-	 * decoder half reads them in the reverse order). Empty until the network is built.
-	 *
-	 * @return the skip connection shapes
-	 */
-	public List<TraversalPolicy> getSkipShapes() { return Collections.unmodifiableList(skipShapes); }
-
-	/**
-	 * Returns the shape of the map after every resolution level of the encoder half, then after the
-	 * middle block, then after every level of the decoder half. Empty until the network is built.
-	 *
-	 * @return the level shapes
-	 */
-	public List<TraversalPolicy> getLevelShapes() { return Collections.unmodifiableList(levelShapes); }
 
 	@Override
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
@@ -239,7 +209,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		embedding.add(time);
 		network.addInput(embedding);
 
-		context = passThrough(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
+		context = new SequentialBlock(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
 		network.addInput(context);
 
 		if (config.hasClassEmbedding()) {
@@ -291,8 +261,6 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 						createWeight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
 				saveSkip(unet, skips);
 			}
-
-			levelShapes.add(current(unet));
 		}
 	}
 
@@ -308,7 +276,6 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		addResnet(unet, "mid_block.resnets.0", channels);
 		addTransformer(unet, "mid_block.attentions.0", config.getAttentionHeads(deepest));
 		addResnet(unet, "mid_block.resnets.1", channels);
-		levelShapes.add(current(unet));
 	}
 
 	/**
@@ -339,8 +306,6 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 						createWeight(prefix + ".upsamplers.0.conv.weight", channels, channels, 3, 3),
 						createWeight(prefix + ".upsamplers.0.conv.bias", channels)));
 			}
-
-			levelShapes.add(current(unet));
 		}
 
 		if (!skips.isEmpty()) {
@@ -439,26 +404,15 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 
 	/**
 	 * Projects the embedding to a residual block's per-channel shift,
-	 * {@code linear(silu(embedding))}.
-	 *
-	 * <p>The shift of the first residual block stays on the embedding's own chain and every later one
-	 * is projected on a branch of it. The backward pass reaches the first residual block last, so the
-	 * gradient of its shift is the one that carries the sum of all of them on to the timestep and
-	 * class embedding weights. The residual blocks must therefore be added in the order they run.</p>
+	 * {@code linear(silu(embedding))}, on a branch of the embedding. A backward pass sums the
+	 * gradients of every shift before it passes them on to the timestep and class embedding weights.
 	 *
 	 * @param prefix      the residual block's weight prefix
 	 * @param outChannels the residual block's output channels
 	 * @return the block producing the shift, {@code [1, outChannels]}
 	 */
 	private Block timeShift(String prefix, int outChannels) {
-		SequentialBlock shift;
-		if (embeddingSplit == null) {
-			embeddingSplit = embedding.add(new BranchBlock(embedding.getOutputShape()));
-			shift = embedding;
-		} else {
-			shift = embeddingSplit.append(new SequentialBlock(embeddingSplit.getOutputShape()));
-		}
-
+		SequentialBlock shift = embedding.branch();
 		shift.add(silu());
 		shift.add(dense(createWeight(prefix + ".time_emb_proj.weight", outChannels, config.getBlocksTimeEmbedDim()),
 				createWeight(prefix + ".time_emb_proj.bias", outChannels)));
@@ -473,7 +427,6 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	 * @param skips the skip connections saved so far, to which the new one is pushed
 	 */
 	private void saveSkip(SequentialBlock unet, Deque<Block> skips) {
-		skipShapes.add(current(unet));
 		skips.push(unet.branch());
 	}
 

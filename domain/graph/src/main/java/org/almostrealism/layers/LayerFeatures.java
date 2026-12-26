@@ -270,7 +270,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 				});
 				op.add(next.push(in));
 				return op;
-			}), Cell.of((in, next) -> next.push(in)));
+			}), Cell.of((Factor<PackedCollection>) in -> in));
 	}
 
 	/**
@@ -580,7 +580,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			TraversalPolicy outputShape = shape.flatten(preserveCount);
 			return new DefaultBlock(shape, outputShape,
 					Cell.of((in, next) -> next.push(reshape(outputShape, in))),
-					Cell.of((in, next) -> next.push(reshape(shape, in))));
+					Cell.of((Factor<PackedCollection>) in -> reshape(shape, in)));
 		};
 	}
 
@@ -590,7 +590,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *
 	 * <p>The backward pass is a true gradient pass-through (gradient of the identity
 	 * function is the identity function), not a no-op — gradients flow through
-	 * pass-through blocks unchanged.</p>
+	 * pass-through blocks unchanged. At the head of a model input, where nothing takes the
+	 * gradient, it ends there.</p>
 	 *
 	 * <p>The name {@code passThrough} avoids clashing with
 	 * {@link org.almostrealism.algebra.MatrixFeatures#identity(TraversalPolicy)
@@ -603,7 +604,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default Block passThrough(TraversalPolicy shape) {
 		return new DefaultBlock(shape, shape,
 				Cell.of((in, next) -> next.push(in)),
-				Cell.of((in, next) -> next.push(in)));
+				Cell.of((Factor<PackedCollection>) in -> in));
 	}
 
 	/**
@@ -619,7 +620,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 		return new DefaultBlock(inputShape, outputShape,
 				Cell.of((in, next) -> next.push(reshape(outputShape, in))),
-				Cell.of((in, next) -> next.push(reshape(inputShape, in))));
+				Cell.of((Factor<PackedCollection>) in -> reshape(inputShape, in)));
 	}
 
 	/**
@@ -762,7 +763,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					ops.add(next.push(in));
 					return ops;
 				}),
-				Cell.of((in, next) -> next.push(in)));
+				Cell.of((Factor<PackedCollection>) in -> in));
 	}
 
 	/**
@@ -839,8 +840,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		return new DefaultBlock(inputShape, subsetShape,
 				Cell.of((in, next) ->
 						next.push(subset(subsetShape, in, pos))),
-				Cell.of((in, next) ->
-						next.push(pad(inputShape, new TraversalPolicy(true, pos), in))));
+				Cell.of((Factor<PackedCollection>) in ->
+						pad(inputShape, new TraversalPolicy(true, pos), in)));
 	}
 
 	/**
@@ -856,8 +857,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			return new DefaultBlock(inputShape, paddedShape,
 				Cell.of((in, next) ->
 						next.push(pad(paddedShape, in, pos))),
-				Cell.of((in, next) ->
-						next.push(subset(inputShape, in, pos))));
+				Cell.of((Factor<PackedCollection>) in ->
+						subset(inputShape, in, pos)));
 	}
 
 	/**

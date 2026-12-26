@@ -79,10 +79,9 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	 *
 	 * <p>The shift is an operand of the graph, computed by an input of the same
 	 * {@link org.almostrealism.model.Model}, so a backward pass reaches the projection and the
-	 * embedding behind it. When several residual blocks share an embedding, a
-	 * {@link org.almostrealism.model.BranchBlock} sums the gradients of its branches and passes them on
-	 * only with the gradient of the chain it is on, so the first residual block to run, whose gradient
-	 * arrives last, takes its shift from that chain and the others from the branches.</p>
+	 * embedding behind it. Residual blocks that share an embedding each take their shift from a
+	 * {@link org.almostrealism.model.SequentialBlock#branch() branch} of it, and the backward pass sums
+	 * the gradients of the branches.</p>
 	 *
 	 * @param inputShape     the input shape {@code [batch, inChannels, height, width]}
 	 * @param groups         the number of normalization groups

@@ -197,14 +197,14 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 					{ 8, 8, 4 }, { 16, 4, 2 }, { 24, 2, 1 }, { 40, 2, 1 },
 					{ 40, 2, 1 },
 					{ 40, 4, 2 }, { 24, 8, 4 }, { 16, 16, 8 }, { 8, 16, 8 } };
-			LatentDiffusionUNetTest.assertShapes("level", levels, unet.getLevelShapes());
 
 			int[][] skips = {
 					{ 8, 16, 8 }, { 8, 16, 8 }, { 8, 16, 8 }, { 8, 8, 4 },
 					{ 16, 8, 4 }, { 16, 8, 4 }, { 16, 4, 2 },
 					{ 24, 4, 2 }, { 24, 4, 2 }, { 24, 2, 1 },
 					{ 40, 2, 1 }, { 40, 2, 1 } };
-			LatentDiffusionUNetTest.assertShapes("skip", skips, unet.getSkipShapes());
+			LatentDiffusionUNetTest.assertPathShapes(unet,
+					new int[] { 6, 8, 8, 6, 3, 10, 10, 10, 6 }, levels, skips);
 		} finally {
 			unet.destroy();
 		}
@@ -306,8 +306,10 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 	/**
 	 * The timestep and class embeddings are edges of the graph in both ways of joining them, so a
 	 * backward pass through the whole network reaches the projection of the description, the
-	 * first layer of the timestep embedding and the shift projection of a residual block that reads
-	 * the embedding on a branch rather than on its own chain. The recorded gradient {@code g} of each
+	 * first layer of the timestep embedding, the shift projections of the first and of a later
+	 * residual block, and the key projection of a cross-attention, which is computed on a branch of
+	 * the context. The gradient of the timestep embedding is right only if it holds the sum of the
+	 * gradients of every residual block's shift. The recorded gradient {@code g} of each
 	 * weight {@code w} is checked along its own direction: {@code (L(w + e g) - L(w - e g)) / 2e}
 	 * must be {@code |g|^2}, which must not be zero.
 	 */
@@ -326,7 +328,9 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 				PackedCollection outputGradient = new PackedCollection(unet.getLatentShape()).randnFill(random);
 
 				List<String> trained = List.of("class_embedding.weight", "time_embedding.linear_1.weight",
-						"down_blocks.2.resnets.1.time_emb_proj.weight");
+						"down_blocks.0.resnets.0.time_emb_proj.bias",
+						"down_blocks.2.resnets.1.time_emb_proj.weight",
+						"mid_block.attentions.0.transformer_blocks.0.attn2.to_k.weight");
 				List<PackedCollection> recorded = new ArrayList<>();
 				Model model = unet.getModel();
 				// Other weights share these sizes, by which a recorded gradient is matched to its weight

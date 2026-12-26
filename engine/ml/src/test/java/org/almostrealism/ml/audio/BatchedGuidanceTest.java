@@ -75,6 +75,28 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
 	}
 
+	/**
+	 * Dual guidance, which declares four passes with a different conditioning each, reaches the same
+	 * latent whether the model makes them in one call or in four. The two weights differ, so passes
+	 * taken in another order would give another latent.
+	 */
+	@Test(timeout = 120000)
+	public void batchedDualGuidanceMatchesSeparatePasses() {
+		PerEntryModel separate = new PerEntryModel(1);
+		PerEntryModel together = new PerEntryModel(4);
+		PackedCollection[] positive = conditioning(1, 3);
+		PackedCollection[] negative = conditioning(1, 5);
+		DiffusionGuidance guidance = new DualClassifierFreeGuidance(5.0, 2.0);
+		PackedCollection expected = sampler(separate, 1).setGuidance(guidance, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+		PackedCollection actual = sampler(together, 1).setGuidance(guidance, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+
+		Assert.assertEquals(4 * STEPS, separate.calls);
+		Assert.assertEquals(STEPS, together.calls);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
+	}
+
 	/** A model that takes no conditioning at all receives none in the batch either. */
 	@Test(timeout = 120000)
 	public void absentConditioningStaysAbsent() {
@@ -117,7 +139,7 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 
 		IllegalArgumentException rejection = Assert.assertThrows(IllegalArgumentException.class,
 				() -> sample(incomplete, 1, conditioning(1, 3), conditioning(1, 5)));
-		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("two batches"));
+		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("2 batches of"));
 	}
 
 	/**

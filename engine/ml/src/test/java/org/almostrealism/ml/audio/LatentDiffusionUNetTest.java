@@ -22,6 +22,9 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.Block;
+import org.almostrealism.model.BranchBlock;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestProperties;
@@ -30,9 +33,12 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Tests of {@link LatentDiffusionUNet} on small synthetic weights under the published checkpoint
@@ -44,7 +50,7 @@ import java.util.Random;
  *   <li>the key mapping reads every published tensor, rejects a missing, misshapen or unknown one,
  *       and the published Tango layout has the published parameter count</li>
  *   <li>the map has the expected shape after every level, and every skip connection the expected
- *       shape</li>
+ *       shape, also for a latent whose sizes the levels do not divide</li>
  *   <li>the same inputs give the same output, and changing the context, the timestep or a valid
  *       context token changes it while changing a masked token does not</li>
  *   <li>one sampling step of {@link DiffusionSampler} with {@link DDIMSamplingStrategy} runs the network
@@ -61,6 +67,13 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 
 	/** The features of each context token of the small configuration. */
 	private static final int CONTEXT_DIM = 6;
+
+	/**
+	 * The blocks on the main path of every encoder level, the middle block and every decoder level of
+	 * the small configuration: residual blocks, spatial transformers, resamplers, skip connections and
+	 * their joins.
+	 */
+	private static final int[] BLOCKS_PER_LEVEL = { 8, 8, 8, 4, 3, 7, 10, 10, 9 };
 
 	/** The difference an input change must at least cause in the output. */
 	private static final double SENSITIVITY = 1e-4;
@@ -142,14 +155,53 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 					{ 8, 8, 4 }, { 16, 4, 2 }, { 16, 2, 1 }, { 16, 2, 1 },
 					{ 16, 2, 1 },
 					{ 16, 4, 2 }, { 16, 8, 4 }, { 16, 16, 8 }, { 8, 16, 8 } };
-			assertShapes("level", levels, unet.getLevelShapes());
 
 			int[][] skips = {
 					{ 8, 16, 8 }, { 8, 16, 8 }, { 8, 16, 8 }, { 8, 8, 4 },
 					{ 16, 8, 4 }, { 16, 8, 4 }, { 16, 4, 2 },
 					{ 16, 4, 2 }, { 16, 4, 2 }, { 16, 2, 1 },
 					{ 16, 2, 1 }, { 16, 2, 1 } };
-			assertShapes("skip", skips, unet.getSkipShapes());
+			assertPathShapes(unet, BLOCKS_PER_LEVEL, levels, skips);
+		} finally {
+			unet.destroy();
+		}
+	}
+
+	/**
+	 * A latent whose sizes are not divisible by the down-sampling factor runs: the encoder rounds
+	 * 13x7 up to 7x4, 4x2 and 2x1, the decoder returns through the same sizes, so every skip
+	 * connection joins a map of its own size, and the output has the latent's shape and is finite.
+	 */
+	@Test(timeout = 900000)
+	public void oddLatentReturnsThroughTheEncoderSizes() {
+		LatentDiffusionUNetConfig config = new LatentDiffusionUNetConfig(4, 4, new int[] { 8, 16, 16, 16 },
+				new boolean[] { true, true, true, false }, new int[] { 2, 2, 4, 4 }, 2,
+				4, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 13, 7, true, 0.0, 1000);
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED)));
+
+		try {
+			Random random = new Random(13);
+			PackedCollection x = new PackedCollection(unet.getLatentShape()).randnFill(random);
+			PackedCollection context = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(random);
+			PackedCollection output = unet.forward(x, pack(0.4).reshape(shape(1, 1)), context, null);
+
+			int[][] levels = {
+					{ 8, 7, 4 }, { 16, 4, 2 }, { 16, 2, 1 }, { 16, 2, 1 },
+					{ 16, 2, 1 },
+					{ 16, 4, 2 }, { 16, 7, 4 }, { 16, 13, 7 }, { 8, 13, 7 } };
+
+			int[][] skips = {
+					{ 8, 13, 7 }, { 8, 13, 7 }, { 8, 13, 7 }, { 8, 7, 4 },
+					{ 16, 7, 4 }, { 16, 7, 4 }, { 16, 4, 2 },
+					{ 16, 4, 2 }, { 16, 4, 2 }, { 16, 2, 1 },
+					{ 16, 2, 1 }, { 16, 2, 1 } };
+			assertPathShapes(unet, BLOCKS_PER_LEVEL, levels, skips);
+
+			Assert.assertArrayEquals(new int[] { 1, 4, 13, 7 }, output.getShape().extent());
+			double[] values = output.toArray();
+			for (double v : values) Assert.assertTrue("output must be finite", Double.isFinite(v));
+			Assert.assertTrue("output must not vanish", maxAbs(values) > SENSITIVITY);
 		} finally {
 			unet.destroy();
 		}
@@ -345,6 +397,32 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 		double max = 0;
 		for (double v : values) max = Math.max(max, Math.abs(v));
 		return max;
+	}
+
+	/**
+	 * Asserts the shapes the assembled network has along its main path, read from the output shapes
+	 * of the blocks it is made of. The path is the input convolution and its skip connection, the
+	 * blocks of every level, and the output stage; a skip connection is a {@link BranchBlock}.
+	 *
+	 * @param unet           the network
+	 * @param blocksPerLevel the blocks of every encoder level, the middle block and every decoder level
+	 * @param levels         the channels, height and width after each of them
+	 * @param skips          the channels, height and width of every skip connection, in encoder order
+	 */
+	static void assertPathShapes(LatentDiffusionUNet unet, int[] blocksPerLevel, int[][] levels, int[][] skips) {
+		List<Block> path = ((SequentialBlock) unet.getModel().lastBlock()).getBlocks();
+		Assert.assertEquals("blocks on the main path", 2 + IntStream.of(blocksPerLevel).sum() + 1, path.size());
+
+		List<TraversalPolicy> levelShapes = new ArrayList<>();
+		int end = 2;
+		for (int blocks : blocksPerLevel) {
+			end += blocks;
+			levelShapes.add(path.get(end - 1).getOutputShape());
+		}
+
+		assertShapes("level", levels, levelShapes);
+		assertShapes("skip", skips, path.stream().filter(BranchBlock.class::isInstance)
+				.map(Block::getOutputShape).collect(Collectors.toList()));
 	}
 
 	/**

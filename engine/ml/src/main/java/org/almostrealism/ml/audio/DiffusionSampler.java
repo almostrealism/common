@@ -455,7 +455,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 				PackedCollection output = model.forward(latents, tTensor, crossAttn, global);
 				if (output.getMemLength() != (long) conditionings.size() * latentShape.getTotalSize()) {
 					throw new IllegalArgumentException("The model returned " + output.getShape() + " for " +
-							batchCount(conditionings.size()) + " batches of " + latentShape);
+							conditionings.size() + " batches of " + latentShape);
 				}
 
 				for (int i = 0; i < conditionings.size(); i++) {
@@ -528,17 +528,6 @@ public class DiffusionSampler implements ConsoleFeatures {
 		}
 
 		return joined;
-	}
-
-	/**
-	 * Names a number of batches in words where it is small, for messages.
-	 *
-	 * @param count the number of batches
-	 * @return the count in words up to four, otherwise in digits
-	 */
-	private static String batchCount(int count) {
-		String[] words = { "zero", "one", "two", "three", "four" };
-		return count < words.length ? words[count] : String.valueOf(count);
 	}
 
 	/**

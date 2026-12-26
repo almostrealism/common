@@ -26,9 +26,11 @@ import java.util.Arrays;
  * <p>The network has one resolution level per entry of {@link #getBlockOutChannels()}. Each level of
  * the encoder half runs {@link #getLayersPerBlock()} residual blocks, each followed by a spatial
  * transformer when the level has cross-attention, and every level but the last halves the map with a
- * strided convolution. A middle block (residual block, spatial transformer, residual block) joins
+ * strided convolution, which rounds an odd size up. A middle block (residual block, spatial transformer, residual block) joins
  * the halves, and the decoder half mirrors the encoder with one more residual block per level, each
- * taking a skip connection from the encoder half, and an upsampler on every level but the last.</p>
+ * taking a skip connection from the encoder half, and an upsampler on every level but the last, which
+ * ends at the size of the skip connection it leads to. The latent may therefore have any height and
+ * width.</p>
  *
  * <p>Every residual block receives the timestep embedding, {@link #getTimeEmbedDim()} wide, and every
  * spatial transformer attends to a context of {@link #getContextLength()} tokens of
@@ -123,9 +125,9 @@ public final class LatentDiffusionUNetConfig {
 	 * @param flipSinToCos           whether the timestep features put the cosines first
 	 * @param freqShift              the frequency spacing shift of the timestep features
 	 * @param trainTimesteps         the number of timesteps of the training schedule
-	 * @throws IllegalArgumentException if the per-level arrays differ in length, a level's channels
-	 *                                  are not divisible by its heads or by the normalization groups,
-	 *                                  or the latent cannot be halved once per level boundary
+	 * @throws IllegalArgumentException if the per-level arrays differ in length, or a level's
+	 *                                  channels are not divisible by its heads or by the
+	 *                                  normalization groups
 	 */
 	public LatentDiffusionUNetConfig(int inChannels, int outChannels, int[] blockOutChannels,
 									 boolean[] crossAttention, int[] attentionHeads, int layersPerBlock,
@@ -144,12 +146,6 @@ public final class LatentDiffusionUNetConfig {
 						+ " channels, not divisible by its " + attentionHeads[i] + " heads and "
 						+ normGroups + " normalization groups");
 			}
-		}
-
-		int scale = 1 << (levels - 1);
-		if (latentHeight % scale != 0 || latentWidth % scale != 0) {
-			throw new IllegalArgumentException("A " + latentHeight + "x" + latentWidth
-					+ " latent cannot be halved " + (levels - 1) + " times");
 		}
 
 		this.inChannels = inChannels;

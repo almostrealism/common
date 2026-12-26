@@ -61,8 +61,8 @@ mapping and is the cheaper check.
   a representative sentence, which is a choice, not a published figure.
 * The package samples latents of `int(seconds * 102.4) // 4` rows. For the default 10 seconds this
   is 256, which halves cleanly through the U-Net; for other lengths the reference U-Net up-samples
-  to the size of each skip connection. Lengths that do not give a multiple of 8 rows are not
-  supported yet (see the tracker task below).
+  to the size of each skip connection, and `LatentDiffusionUNet` does the same.
+  `LatentDiffusionUNetConfig.voiceLdm` describes the 256-row network only.
 
 ## Licences
 
@@ -89,12 +89,12 @@ projection layout are options of the shared U-Net, and dual guidance is a sample
 | GroupNorm, residual block with timestep injection, spatial transformer with cross-attention, strided down-sampling, up-sampling, skip connections, timestep features | **Reused** from the Tango replication | `UNetFeatures`, `unet_blocks.pdsl`, `unet_resampling.pdsl`, `NormalizationLayerFeatures.norm`, `ConvolutionLayerFeatures.convolution2d`, `DiffusionFeatures` |
 | U-Net assembly and `diffusers` checkpoint mapping | **Reused** from the Tango replication | `LatentDiffusionUNet`, `LatentDiffusionUNetConfig` |
 | Global (class) conditioning: linear projection, concatenated with or added to the timestep embedding | **New** in stage 1, a general option of the U-Net | `LatentDiffusionUNetConfig.withClassEmbedding`, `LatentDiffusionUNet` |
-| Transformer projections stored as 1x1 convolutions | **Reused** loading: the weights load as matrices, and the size check covers both layouts, so the configuration does not record the layout | `LatentDiffusionUNet` (weight loading) |
+| Transformer projections stored as 1x1 convolutions | **Reused** loading: the weights load as matrices, and the shape check, which ignores trailing unit dimensions, accepts both layouts, so the configuration does not record the layout | `LatentDiffusionUNet` (weight loading) |
 | VoiceLDM U-Net configuration | **New** | `LatentDiffusionUNetConfig.voiceLdm` |
 | Dual classifier-free guidance | **New** in stage 1, general to any model with cross-attention and global conditions | `DualClassifierFreeGuidance` (a `DiffusionGuidance`), `DiffusionSampler.setGuidance(DiffusionGuidance, ...)` |
 | DDIM sampling loop | Existing | `DiffusionSampler`, `DDIMSamplingStrategy` |
 | `scaled_linear` betas with epsilon prediction and steps offset | **Gap** — shared with Tango, already filed as "Diffusion scheduler: scaled_linear betas and v-prediction for DDIM" | `DiffusionNoiseScheduler` |
-| Latent heights not divisible by `2^(levels-1)` | **Gap**, filed | `LatentDiffusionUNet` |
+| Latent heights not divisible by `2^(levels-1)` (4 s of audio is 102 rows) | **Reused**: each decoder level up-samples to the size of the skip connection it joins | `LatentDiffusionUNet`, `DiffusionFeatures.upsample` |
 | SpeechT5 text encoder | Needs work (stage 2) | — |
 | Duration model (durator) | Needs work (stage 2) | — |
 | CLAP text encoder and projection | Needs work (stage 3); `org.almostrealism.ml.clap` is a different CLAP (CLAP2, rotary attention), not reusable as is | — |
