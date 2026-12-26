@@ -71,7 +71,7 @@ import java.util.function.Consumer;
  * @see CheckpointDecoder
  * @author Michael Murray
  */
-public class Qwen3 extends CheckpointDecoder<Qwen3Config> {
+public class Qwen3 extends CheckpointDecoder<Qwen3Config, StateDictionary> {
 	static {
 		// Disable off-heap memory allocation for simplicity
 		System.setProperty("AR_HARDWARE_OFF_HEAP_SIZE", "0");

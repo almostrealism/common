@@ -34,7 +34,7 @@ import org.almostrealism.ml.CheckpointDecoder;
  *
  * @see GptOssConfig
  */
-public class GptOss extends CheckpointDecoder<GptOssConfig> {
+public class GptOss extends CheckpointDecoder<GptOssConfig, GptOssCheckpoint> {
 	/**
 	 * Builds and compiles the decoder of the checkpoint's configuration.
 	 *

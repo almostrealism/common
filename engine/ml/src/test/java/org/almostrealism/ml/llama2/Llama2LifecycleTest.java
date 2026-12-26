@@ -17,6 +17,7 @@
 package org.almostrealism.ml.llama2;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.CheckpointDecoder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -69,7 +70,7 @@ public class Llama2LifecycleTest extends TestSuiteBase {
 			String checkpoint = writeCheckpoint(checkpointFile).toString();
 			String tokenizer = writeTokenizer(tokenizerFile).toString();
 
-			Llama2 first = new Llama2(checkpoint, tokenizer);
+			Llama2 first = Llama2.load(checkpoint, tokenizer);
 			PackedCollection position = first.getAutoregressiveModel().getPosition();
 			List<String> before;
 			try {
@@ -82,11 +83,45 @@ public class Llama2LifecycleTest extends TestSuiteBase {
 			Assert.assertTrue("generator position was not released", position.isDestroyed());
 			first.destroy();
 
-			try (Llama2 second = new Llama2(checkpoint, tokenizer)) {
+			try (Llama2 second = Llama2.load(checkpoint, tokenizer)) {
 				Assert.assertFalse("a new instance shares the released position",
 						second.getAutoregressiveModel().getPosition().isDestroyed());
 				Assert.assertEquals(before, generate(second));
 			}
+		} finally {
+			Files.deleteIfExists(checkpointFile);
+			Files.deleteIfExists(tokenizerFile);
+			Files.deleteIfExists(dir);
+		}
+	}
+
+	/**
+	 * Destroying a {@link Llama2} releases the checkpoint it read, including the embedding table
+	 * that the shared classifier aliases, and a second destroy is harmless even though that table
+	 * appears under two names.
+	 */
+	@Test(timeout = 600000)
+	public void destroyReleasesCheckpoint() throws IOException {
+		Path dir = Files.createTempDirectory("llama2-checkpoint");
+		Path checkpointFile = dir.resolve("model.bin");
+		Path tokenizerFile = dir.resolve("tokenizer.bin");
+		try {
+			Llama2 llama = Llama2.load(writeCheckpoint(checkpointFile).toString(),
+					writeTokenizer(tokenizerFile).toString());
+			Llama2Weights checkpoint = llama.getWeights();
+			PackedCollection wq = checkpoint.get(Llama2Weights.WQ);
+			PackedCollection embeddings = checkpoint.get(CheckpointDecoder.EMBEDDINGS);
+			PackedCollection classifier = checkpoint.get(Llama2Weights.WCLS);
+
+			Assert.assertSame("the checkpoint's classifier is not shared", embeddings, classifier);
+			Assert.assertFalse("weights were released before destroy", wq.isDestroyed());
+
+			llama.destroy();
+			Assert.assertTrue("query weights were not released", wq.isDestroyed());
+			Assert.assertTrue("embedding table was not released", embeddings.isDestroyed());
+
+			llama.destroy();
+			Assert.assertTrue(classifier.isDestroyed());
 		} finally {
 			Files.deleteIfExists(checkpointFile);
 			Files.deleteIfExists(tokenizerFile);

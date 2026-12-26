@@ -46,8 +46,9 @@ import java.util.Map;
  * autoregressive driver, the compiled model and the position.</p>
  *
  * @param <C> the type of the decoder's configuration
+ * @param <W> the type of the checkpoint the decoder reads its weights from
  */
-public abstract class CheckpointDecoder<C extends TransformerConfig>
+public abstract class CheckpointDecoder<C extends TransformerConfig, W extends WeightGroup>
 		implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	/** The name of the token embedding table, {@code [vocab, dim]}, in a checkpoint. */
 	public static final String EMBEDDINGS = "model.embed_tokens.weight";
@@ -56,7 +57,7 @@ public abstract class CheckpointDecoder<C extends TransformerConfig>
 	protected final C config;
 
 	/** The decoder's weights, under the names the PDSL model reads. */
-	protected final WeightGroup weights;
+	protected final W weights;
 
 	/** The autoregressive driver over the compiled decoder. */
 	protected final AutoregressiveModel<Integer> model;
@@ -75,7 +76,7 @@ public abstract class CheckpointDecoder<C extends TransformerConfig>
 	 * @param profile      the profile to record the compiled operations in; may be null
 	 * @param requirements the compute requirements of the compiled model
 	 */
-	protected CheckpointDecoder(C config, WeightGroup weights, OperationProfile profile,
+	protected CheckpointDecoder(C config, W weights, OperationProfile profile,
 								ComputeRequirement... requirements) {
 		this.config = config;
 		this.weights = weights;
@@ -144,6 +145,9 @@ public abstract class CheckpointDecoder<C extends TransformerConfig>
 
 	/** Returns the decoder's sizes. @return the configuration */
 	public C getConfig() { return config; }
+
+	/** Returns the checkpoint the decoder reads its weights from. @return the weights */
+	public W getWeights() { return weights; }
 
 	/** Returns the compiled decoder, which maps one embedding to one position's logits. @return the compiled decoder */
 	public CompiledModel getCompiledModel() { return compiledModel; }

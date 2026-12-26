@@ -116,7 +116,7 @@ public class Llama2InferenceTest extends TestSuiteBase implements ConsoleFeature
 				Files.exists(Paths.get(CHECKPOINT_PATH)));
 
 		log("Loading Llama2 model from " + CHECKPOINT_PATH);
-		Llama2 llama = new Llama2(CHECKPOINT_PATH, TOKENIZER_PATH);
+		Llama2 llama = Llama2.load(CHECKPOINT_PATH, TOKENIZER_PATH);
 		llama.setTemperature(0.0);
 
 		int steps = 32;
@@ -145,7 +145,7 @@ public class Llama2InferenceTest extends TestSuiteBase implements ConsoleFeature
 				Files.exists(Paths.get(CHECKPOINT_PATH)));
 
 		log("Loading Llama2 model from " + CHECKPOINT_PATH);
-		Llama2 llama = new Llama2(CHECKPOINT_PATH, TOKENIZER_PATH);
+		Llama2 llama = Llama2.load(CHECKPOINT_PATH, TOKENIZER_PATH);
 		llama.setTemperature(0.0);
 
 		int steps = 48;
@@ -171,7 +171,7 @@ public class Llama2InferenceTest extends TestSuiteBase implements ConsoleFeature
 		Assume.assumeTrue("Checkpoint not available",
 				Files.exists(Paths.get(CHECKPOINT_PATH)));
 
-		Llama2 llama = new Llama2(CHECKPOINT_PATH, TOKENIZER_PATH);
+		Llama2 llama = Llama2.load(CHECKPOINT_PATH, TOKENIZER_PATH);
 
 		// stories110M has known dimensions
 		log("Model loaded successfully");

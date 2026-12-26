@@ -30,6 +30,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
@@ -39,12 +40,15 @@ import java.util.function.Consumer;
  * {@code /pdsl/llama2.pdsl}, driven one token at a time by an {@link AutoregressiveModel}.
  * Supports greedy and temperature-based sampling with BPE tokenization.</p>
  *
+ * <p>The checkpoint is read by {@link #load(String, String)}, so unlike other {@link CheckpointDecoder}s it is owned
+ * here: {@link #destroy()} releases it together with the compiled decoder.</p>
+ *
  * @author Michael Murray
  * @see Llama2Config
  * @see Llama2Weights
  * @see AutoregressiveModel
  */
-public class Llama2 extends CheckpointDecoder<Llama2Config> {
+public class Llama2 extends CheckpointDecoder<Llama2Config, Llama2Weights> {
 	static {
 		System.setProperty("AR_HARDWARE_OFF_HEAP_SIZE", "0");
 		System.setProperty("AR_EXPRESSION_WARNINGS", "disabled");
@@ -72,7 +76,7 @@ public class Llama2 extends CheckpointDecoder<Llama2Config> {
 		String checkpoint = args.length > 0 ? args[0] : "stories110M.bin";
 		String prompt = args.length > 1 ? args[1] : null;
 
-		Llama2 llama = new Llama2(checkpoint);
+		Llama2 llama = Llama2.load(checkpoint);
 		llama.setTemperature(0.0);
 
 		long duration = llama.run(steps, prompt,
@@ -89,29 +93,40 @@ public class Llama2 extends CheckpointDecoder<Llama2Config> {
 	 * {@code tokenizer.bin} in the current working directory.
 	 *
 	 * @param checkpoint path to the checkpoint file
+	 * @return the model, which owns the checkpoint it read
 	 * @throws IOException if the checkpoint or tokenizer cannot be read
 	 */
-	public Llama2(String checkpoint) throws IOException {
-		this(checkpoint, "tokenizer.bin");
+	public static Llama2 load(String checkpoint) throws IOException {
+		return load(checkpoint, "tokenizer.bin");
 	}
 
 	/**
-	 * Loads a Llama2 model from a binary checkpoint and tokenizer.
+	 * Loads a Llama2 model from a binary checkpoint and tokenizer. The model owns the checkpoint it
+	 * reads: if the decoder cannot be compiled or the tokenizer cannot be read, the checkpoint is
+	 * released before the failure is rethrown.
 	 *
 	 * @param checkpoint path to the checkpoint file
 	 * @param tokenizer  path to the tokenizer binary file
+	 * @return the model, which owns the checkpoint it read
 	 * @throws IOException if the checkpoint or tokenizer cannot be read
 	 */
-	public Llama2(String checkpoint, String tokenizer) throws IOException {
-		// TODO(review): this creates an owning Llama2Weights that destroy() never releases; own and release it.
-		this(Llama2Weights.read(checkpoint), tokenizer, new OperationProfile());
+	public static Llama2 load(String checkpoint, String tokenizer) throws IOException {
+		Llama2Weights weights = Llama2Weights.read(checkpoint);
+
+		try {
+			return new Llama2(weights, tokenizer, new OperationProfile());
+		} catch (IOException | RuntimeException | Error e) {
+			Try.runAfterFailure(e, weights::destroy);
+			throw e;
+		}
 	}
 
 	/**
 	 * Builds and compiles the decoder of a checkpoint, then reads the tokenizer. If the tokenizer
-	 * cannot be read, the compiled decoder is released before the failure is rethrown.
+	 * cannot be read, the compiled decoder is released before the failure is rethrown; the
+	 * checkpoint is released by {@link #load(String, String)}, which read it.
 	 *
-	 * @param weights   the checkpoint, which must outlive the decoder
+	 * @param weights   the checkpoint, owned and released by this decoder once it is constructed
 	 * @param tokenizer path to the tokenizer binary file
 	 * @param profile   the profile to record the compiled operations in
 	 * @throws IOException if the tokenizer cannot be read
@@ -123,7 +138,7 @@ public class Llama2 extends CheckpointDecoder<Llama2Config> {
 		try {
 			readTokenizer(tokenizer);
 		} catch (IOException | RuntimeException | Error e) {
-			Try.runAfterFailure(e, this::destroy);
+			Try.runAfterFailure(e, super::destroy);
 			throw e;
 		}
 	}
@@ -159,6 +174,16 @@ public class Llama2 extends CheckpointDecoder<Llama2Config> {
 	 * @return the profile the decoder was compiled with
 	 */
 	public OperationProfile getProfile() { return profile; }
+
+	/**
+	 * Releases the compiled decoder, as {@link CheckpointDecoder#destroy()} does, and then the
+	 * checkpoint this decoder read; both releases are attempted even when the first fails. A
+	 * repeated call is harmless.
+	 */
+	@Override
+	public void destroy() {
+		Try.runAll(List.<Runnable>of(super::destroy, weights::destroy));
+	}
 
 	/** Returns {@code llama2}. @return the model's name */
 	@Override
