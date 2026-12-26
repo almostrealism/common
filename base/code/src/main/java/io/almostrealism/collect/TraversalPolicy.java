@@ -31,6 +31,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -213,6 +214,20 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 
 	@Override
 	public TraversalOrdering getOrder() { return order; }
+
+	/**
+	 * Returns the enumeration of the rows of this shape, viewed as a matrix, as the
+	 * {@link TraversalOrdering#segments(int) segments} of its ordering: one segment per row,
+	 * listing the stored entries of that row. A computation that visits only the stored
+	 * entries of each row (a sparse product or scatter) requires such an enumeration.
+	 *
+	 * @return the segments of the ordering, one per row; empty when this shape is not
+	 *         two-dimensional, has no ordering, or its ordering does not enumerate its rows
+	 */
+	public Optional<OrderingSegments> rowSegments() {
+		if (getDimensions() != 2 || order == null) return Optional.empty();
+		return order.segments(length(1));
+	}
 
 	/**
 	 * Returns {@code true} if the axes of the output space are a permutation, other than

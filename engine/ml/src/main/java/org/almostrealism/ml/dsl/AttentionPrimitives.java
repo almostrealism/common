@@ -41,8 +41,8 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  *
  * <p>The language core in {@code ar-graph} holds only domain-agnostic built-ins. These primitives
  * build the stages of attention ({@code attention_scores}, {@code causal_mask},
- * {@code weighted_values}, {@code sequence_causal_mask}, {@code key_mask}) and of rotary position
- * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
+ * {@code weighted_values}, {@code sequence_causal_mask}, {@code key_mask}, {@code sequence_windows})
+ * and of rotary position embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
  * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
  * {@link AttentionFeatures} and {@link RotationFeatures} method of the same purpose. This class is
  * a {@link PdslExtension} named in {@code META-INF/services}, so every {@link PdslInterpreter}
@@ -63,6 +63,7 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 		interpreter.registerPrimitive("weighted_values", this::weightedValues);
 		interpreter.registerPrimitive("sequence_causal_mask", this::sequenceCausalMask);
 		interpreter.registerPrimitive("key_mask", this::keyMask);
+		interpreter.registerPrimitive("sequence_windows", this::sequenceWindows);
 		interpreter.registerPrimitive("rope_rotation", this::ropeRotation);
 		interpreter.registerPrimitive("sequence_rope", this::sequenceRope);
 		interpreter.registerPrimitive("mra_rope_rotation", this::mraRopeRotation);
@@ -142,7 +143,8 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * underflows to zero, and every other score is left unchanged, so each position attends only to
 	 * itself and the positions before it. It is the full-sequence counterpart of
 	 * {@code causal_mask(position)}, which masks the keys after the single query of one
-	 * autoregressive step, as {@code sequence_rope} is of {@code rope_rotation}.
+	 * autoregressive step, as {@code sequence_rope} is of {@code rope_rotation}. The layer is the one
+	 * {@code add(mask)} builds for the same mask.
 	 *
 	 * @param args must be empty
 	 * @param ctx  the call context
@@ -160,8 +162,7 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 				throw new PdslParseException("sequence_causal_mask() expects a [batch, heads, queries, keys]"
 						+ " score shape, got " + scoresShape);
 			}
-			return layer("causalMask", scoresShape, scoresShape,
-					logits -> add(c(logits), causalLogitMask(scoresShape)));
+			return addBroadcast(causalLogitMask(scoresShape)).apply(scoresShape);
 		};
 	}
 
@@ -196,6 +197,30 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 			CollectionProducer bias = mask.forInput(scoresShape).add(-1.0).multiply(MASKED_LOGIT_PENALTY);
 			return layer("keyMask", scoresShape, scoresShape,
 					logits -> add(c(logits), broadcast(scoresShape, 3, bias)));
+		};
+	}
+
+	/**
+	 * {@code sequence_windows(windows, size, stride, lead)}: the windows of a sequence laid out one row
+	 * per head, as batch entries. On a {@code [batch, heads, seq_len, head_dim]} input the result is
+	 * {@code [batch * windows, heads, size, head_dim]}, whose entry {@code b * windows + n} holds the
+	 * positions of batch entry {@code b} that begin at {@code n * stride - lead}, with zeros beyond
+	 * either end of the sequence. The last window must reach the end of the sequence.
+	 *
+	 * @param args four integer arguments: windows, size, stride, lead
+	 * @param ctx  the call context
+	 * @return a factory that creates the layer for a {@code [batch, heads, seq_len, head_dim]} input
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#sequenceWindows
+	 */
+	private Function<TraversalPolicy, Block> sequenceWindows(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("sequence_windows", args, 4, "windows, size, stride, lead");
+		return inputShape -> {
+			if (inputShape.getDimensions() != 4) {
+				throw new PdslParseException("sequence_windows() expects a [batch, heads, seq_len, head_dim]"
+						+ " input shape, got " + inputShape);
+			}
+			return sequenceWindows(inputShape, toInt(args.get(0)), toInt(args.get(1)),
+					toInt(args.get(2)), toInt(args.get(3)));
 		};
 	}
 

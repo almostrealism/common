@@ -89,8 +89,9 @@ A directory that holds any `.safetensors` file is read as a published checkpoint
 safetensors files are the weights, and its other files (configuration, tokenizer) are
 ignored. Each file's JSON header is read to locate its tensors (`SafetensorsReference.locate`),
 and the values stay in the file and are read through the same mapping as the protobuf path.
-BF16, F16, F32, F64, I32 and I64 tensors are supported, the integer types with the exactness
-limits above. A file of any size can be read. One mapping addresses at most 2 GB, so a larger
+BF16, F16, F32, F64, U8, I32 and I64 tensors are supported, the integer types with the exactness
+limits above. A U8 tensor reads as the values 0 to 255 of its bytes; the protobuf format has no
+byte payload, so saving it writes `data_i32`. A file of any size can be read. One mapping addresses at most 2 GB, so a larger
 file, such as a 4 GB shard of a published checkpoint, is mapped as overlapping windows: one starts
 every 1 GB (`FileMapping.WINDOW_STRIDE`) and runs for up to 2 GB. Each tensor reads its values
 through `FileMapping.range`, a view of exactly its own bytes. A tensor in such a file can be at
