@@ -35,8 +35,10 @@ import java.util.List;
  * {@link Scope#getChildren()} says which expressions it holds through
  * {@link Scope#appendExpressionRoots(List)}, and each of its statements through
  * {@link Statement#appendExpressionRoots(List)}: a write (an assignment or an
- * atomic accumulation) contributes its destination and value, a {@link Cases} scope its branch conditions and a
- * {@link Repeated} loop its condition and stride.</p>
+ * atomic accumulation) contributes its destination and value, a {@link Method} call
+ * itself (its arguments are its children), a {@link Cases} scope its branch conditions
+ * and a {@link Repeated} loop its condition and stride. Every statement type states
+ * its expressions there, so none is skipped.</p>
  *
  * <p>Identity-shared sub-trees are not removed up front: the collector simply
  * appends every Expression it finds, and an analysis that must count a shared

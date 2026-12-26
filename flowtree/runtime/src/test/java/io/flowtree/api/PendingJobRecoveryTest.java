@@ -86,12 +86,12 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             CodingAgentJob.Factory submitted = new CodingAgentJob.Factory("submitted work");
             submitted.setTargetBranch("feature/submitted");
             String submittedId = submitted.getTaskId();
-            stats.recordJobSubmitted(submittedId, "ws-1", "submitted work", null, null, now);
+            stats.recordJobSubmitted(submittedId, "ws-1", "submitted work", null, null, now, null, null);
             previous.persist(submittedId, submitted.encode());
 
             CodingAgentJob.Factory started = new CodingAgentJob.Factory("started work");
             String startedId = started.getTaskId();
-            stats.recordJobSubmitted(startedId, "ws-1", "started work", null, null, now);
+            stats.recordJobSubmitted(startedId, "ws-1", "started work", null, null, now, null, null);
             stats.recordJobStarted(startedId, "ws-1", "started work", "node-a", now.plusSeconds(60));
             previous.persist(startedId, started.encode());
 
@@ -133,7 +133,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             Instant now = Instant.parse("2026-08-22T12:00:00Z");
             CodingAgentJob.Factory factory = new CodingAgentJob.Factory("work");
             String jobId = factory.getTaskId();
-            stats.recordJobSubmitted(jobId, "ws-1", "work", null, null, now);
+            stats.recordJobSubmitted(jobId, "ws-1", "work", null, null, now, null, null);
             recovery.persist(jobId, factory.encode());
 
             recovery.clear(jobId);
@@ -165,7 +165,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
 
             CodingAgentJob.Factory previous = new CodingAgentJob.Factory("previous process work");
             String previousId = previous.getTaskId();
-            stats.recordJobSubmitted(previousId, "ws-1", "previous process work", null, null, now);
+            stats.recordJobSubmitted(previousId, "ws-1", "previous process work", null, null, now, null, null);
             PendingJobRecovery before = newRecovery(dir);
             before.persist(previousId, previous.encode());
             before.close();
@@ -174,7 +174,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             try {
                 CodingAgentJob.Factory fresh = new CodingAgentJob.Factory("fresh work");
                 String freshId = fresh.getTaskId();
-                stats.recordJobSubmitted(freshId, "ws-1", "fresh work", null, null, now.plusSeconds(5));
+                stats.recordJobSubmitted(freshId, "ws-1", "fresh work", null, null, now.plusSeconds(5), null, null);
                 current.persist(freshId, fresh.encode());
 
                 Assert.assertEquals("both jobs are still SUBMITTED", 2, pendingIds(stats).size());
@@ -201,7 +201,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             Instant now = Instant.parse("2026-08-22T12:00:00Z");
             CodingAgentJob.Factory factory = new CodingAgentJob.Factory("durable work");
             String jobId = factory.getTaskId();
-            stats.recordJobSubmitted(jobId, "ws-1", "durable work", null, null, now);
+            stats.recordJobSubmitted(jobId, "ws-1", "durable work", null, null, now, null, null);
 
             PendingJobRecovery first = newRecovery(dir);
             first.persist(jobId, factory.encode());

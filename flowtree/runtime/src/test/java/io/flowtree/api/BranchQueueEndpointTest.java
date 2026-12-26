@@ -19,6 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.BranchQueueStore;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.QueuedJob;
@@ -421,7 +422,7 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         Workstream owner = workstream("ws-branch-queue-owner", "https://github.com/example-org/owner.git");
         owner.setDependentRepos(List.of(REPO));
         notifier.registerWorkstream(owner);
-        stats.recordJobSubmitted("owner-job", owner.getWorkstreamId(), "owner work", "ci", Map.of(), Instant.now());
+        stats.recordJobSubmitted("owner-job", owner.getWorkstreamId(), "owner work", "ci", Map.of(), Instant.now(), null, null);
         return owner;
     }
 
@@ -464,7 +465,7 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     @Test(timeout = 60000)
     public void lostJobAheadHoldsEvenWhenRunningAnyway() throws IOException {
         Instant longAgo = Instant.now().minus(PendingJob.DEFAULT_LOST_THRESHOLD.plus(Duration.ofHours(1)));
-        stats.recordJobSubmitted("lost-job", WORKSTREAM_ID, "never started", "ci", Map.of(), longAgo);
+        stats.recordJobSubmitted("lost-job", WORKSTREAM_ID, "never started", "ci", Map.of(), longAgo, null, null);
         String queued = queueId(submit("after-lost", queue() + ",\"onAheadFailure\":\"run\""));
         Assert.assertEquals("lost-job", field(entry(queued), "behindJobId"));
 
@@ -486,7 +487,7 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     @Test(timeout = 60000)
     public void concurrentSubmissionRunsPastALostJob() throws IOException {
         Instant longAgo = Instant.now().minus(PendingJob.DEFAULT_LOST_THRESHOLD.plus(Duration.ofHours(1)));
-        stats.recordJobSubmitted("lost-job", WORKSTREAM_ID, "never started", "ci", Map.of(), longAgo);
+        stats.recordJobSubmitted("lost-job", WORKSTREAM_ID, "never started", "ci", Map.of(), longAgo, null, null);
         String queued = queueId(submit("after-lost", queue()));
         endpoint.completeJob(WORKSTREAM_ID, JobCompletionEvent.success("unrelated", "unrelated"));
         Assert.assertEquals("HELD", field(entry(queued), "state"));
@@ -615,7 +616,7 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         Workstream owner = workstream("ws-branch-queue-owner", "https://github.com/example-org/owner.git");
         owner.setDependentRepos(List.of(REPO));
         notifier.registerWorkstream(owner);
-        stats.recordJobSubmitted("owner-job", owner.getWorkstreamId(), "owner work", "ci", Map.of(), Instant.now());
+        stats.recordJobSubmitted("owner-job", owner.getWorkstreamId(), "owner work", "ci", Map.of(), Instant.now(), null, null);
 
         String queued = submit("after-owner", queue());
         Assert.assertTrue(queued, queued.contains("\"queued\":true"));
@@ -640,6 +641,97 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         post("/api/submit", body("both", queue() + ",\"concurrentOnBranch\":true"), 400);
         post("/api/submit", "{\"jobType\":\"shell\",\"command\":\"ls\",\"workstreamId\":\"" + WORKSTREAM_ID
                 + "\",\"queueOnBranch\":true}", 400);
+    }
+
+    /**
+     * A job another workstream was submitted for with this branch named
+     * explicitly (not that workstream's own branch) holds the queue, as it
+     * holds the branch gate: a submission that asked to queue is queued behind
+     * it rather than refused, and starts once that job ends.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void explicitBranchJobOfAnotherWorkstreamHoldsTheQueue() throws IOException {
+        Workstream other = workstream("ws-branch-queue-other", REPO);
+        other.setDefaultBranch("feature/other");
+        notifier.registerWorkstream(other);
+        stats.recordJobSubmitted("other-job", other.getWorkstreamId(), "explicit-branch work", "ci", Map.of(),
+                Instant.now(), BRANCH, REPO);
+
+        String queued = submit("after-other", queue());
+        Assert.assertTrue(queued, queued.contains("\"queued\":true"));
+        Assert.assertFalse(queued, queued.contains("\"refusal\""));
+        String entry = queueId(queued);
+        Assert.assertEquals("other-job", field(entry(entry), "behindJobId"));
+        Assert.assertTrue("nothing starts beside the other workstream's job", server.queued.isEmpty());
+
+        endpoint.completeJob(other.getWorkstreamId(),
+                new JobCompletionEvent("other-job", JobCompletionEvent.Status.SUCCESS, "done"));
+        Assert.assertEquals(List.of("after-other"), prompts());
+        Assert.assertEquals("STARTED", field(entry(entry), "state"));
+    }
+
+    /**
+     * A job of a workstream whose own branch is this one, but which was
+     * submitted for another branch, does not hold the queue: the queue, like
+     * the gate, judges each job by the branch recorded for it.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void jobRecordedForAnotherBranchDoesNotHoldTheQueue() throws IOException {
+        Workstream sibling = workstream("ws-branch-queue-sibling", REPO);
+        notifier.registerWorkstream(sibling);
+        stats.recordJobSubmitted("sibling-job", sibling.getWorkstreamId(), "work elsewhere", "ci", Map.of(),
+                Instant.now(), "feature/elsewhere", REPO);
+
+        String started = submit("now", queue());
+        Assert.assertFalse(started, started.contains("\"queued\""));
+        Assert.assertEquals(List.of("now"), prompts());
+    }
+
+    /**
+     * When which jobs are in flight cannot be read, a submission that asked to
+     * queue is neither started nor queued behind nothing: unknown is not
+     * "none", so the gate refuses it with its reason and no entry is recorded.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queueSubmissionIsRefusedWhileJobStateIsUnknown() throws IOException {
+        stats.close();
+
+        String reply = post("/api/submit", body("unknown", queue()), 200);
+        Assert.assertNull(reply, JsonFieldExtractor.extractString(reply, "jobId"));
+        Assert.assertNull(reply, JsonFieldExtractor.extractString(reply, "queueId"));
+        Assert.assertTrue(reply, JsonFieldExtractor.extractBoolean(reply, "skipped"));
+        Assert.assertEquals(reply, BranchSubmissionGate.JOB_STATE_UNKNOWN, field(reply, "refusal"));
+        Assert.assertTrue(reply, field(reply, "reason").contains("cannot be determined"));
+        Assert.assertTrue("nothing was dispatched", server.queued.isEmpty());
+        Assert.assertTrue("nothing was queued", waitingQueueIds().isEmpty());
+    }
+
+    /**
+     * A queue decision that could not read which jobs are in flight refuses the
+     * submission on that failure, even when the store answers the very next
+     * read: the submission is decided once, not by whichever of two reads
+     * happens to succeed.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queueSubmissionIsRefusedWhenOnlyTheQueueReadFails() throws IOException {
+        stats.failNextPendingRead = true;
+
+        String reply = post("/api/submit", body("flaky", queue()), 200);
+        Assert.assertFalse("the failed read was consumed", stats.failNextPendingRead);
+        Assert.assertNull(reply, JsonFieldExtractor.extractString(reply, "jobId"));
+        Assert.assertTrue(reply, JsonFieldExtractor.extractBoolean(reply, "skipped"));
+        Assert.assertEquals(reply, BranchSubmissionGate.JOB_STATE_UNKNOWN, field(reply, "refusal"));
+        Assert.assertTrue(reply, field(reply, "reason").contains("failed once"));
+        Assert.assertTrue("nothing was dispatched", server.queued.isEmpty());
+        Assert.assertTrue("nothing was queued", waitingQueueIds().isEmpty());
     }
 
     /** The request fields that ask to queue. */
@@ -766,10 +858,15 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         wire(endpoint, notifier);
     }
 
-    /** Wires an endpoint to the server, store and data directory and registers the workstream. */
+    /**
+     * Wires an endpoint and its notifier to the server, store and data
+     * directory, as the controller does (both read the one job store), and
+     * registers the workstream.
+     */
     private void wire(FlowTreeApiEndpoint target, SlackNotifier registry) {
         target.setServer(server);
         target.setStatsStore(stats);
+        registry.setStatsStore(stats);
         target.setDataDirectory(dataDir);
         registry.registerWorkstream(workstream(WORKSTREAM_ID, REPO));
     }
@@ -782,6 +879,9 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
 
         /** How many trigger reasons have been recorded. */
         private volatile int recorded;
+
+        /** Whether the next pending-job listing fails, as a store that cannot be read does. */
+        private volatile boolean failNextPendingRead;
 
         /**
          * Creates the store over an HSQLDB file database.
@@ -797,6 +897,15 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
             reasons.put(jobId, triggerReason);
             recorded++;
             super.setTriggerReason(jobId, triggerReason);
+        }
+
+        @Override
+        public synchronized List<PendingJob> getPendingJobs(String workstreamId) {
+            if (failNextPendingRead) {
+                failNextPendingRead = false;
+                throw new JobStateUnavailableException("the pending-job query failed once", null);
+            }
+            return super.getPendingJobs(workstreamId);
         }
     }
 
