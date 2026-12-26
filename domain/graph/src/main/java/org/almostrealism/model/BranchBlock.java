@@ -116,10 +116,17 @@ public class BranchBlock implements Block, Learning, Tracking {
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Runs the setup of every {@link #append(Block) appended} child. A child is part of this
+	 * branch point, so nothing else in the model runs its setup.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return new OperationList("BranchBlock Setup");
+		OperationList setup = new OperationList("BranchBlock Setup");
+		children.forEach(child -> setup.add(child.setup()));
+		return setup;
 	}
 
 	/**

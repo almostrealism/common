@@ -18,7 +18,6 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Factor;
@@ -48,7 +47,7 @@ import java.util.function.Supplier;
  * <p>{@link LayerFeatures} extends this interface, so any class that implements
  * {@code LayerFeatures} continues to see every convolution method without
  * modification. Default methods here call {@link #layer(String, TraversalPolicy,
- * TraversalPolicy, Factor, List, Supplier, ComputeRequirement...) layer(...)},
+ * TraversalPolicy, Factor, List, List, Supplier, ComputeRequirement...) layer(...)},
  * {@link #pad(TraversalPolicy, TraversalPolicy, int...) pad(...)} and
  * {@link #randnInit(PackedCollection, double) randnInit(...)} — the abstract
  * declarations below — which {@link LayerFeatures} satisfies via its existing
@@ -69,8 +68,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * Creates a cellular layer with learnable weights, some of which it owns, and an explicit
 	 * setup operation.
 	 *
-	 * <p>Declared abstractly so that the 2-D convolutions below can give the layer the filters and
-	 * biases they allocate. The default implementation lives on {@link LayerFeatures}.</p>
+	 * <p>Declared abstractly so that the convolutions below can wire their weights into the layer,
+	 * and the 2-D ones can also give it the filters and biases they allocate. The default
+	 * implementation lives on {@link LayerFeatures}.</p>
 	 *
 	 * @param name         a human-readable label for the layer
 	 * @param inputShape   the expected input shape
@@ -86,28 +86,6 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 						Factor<PackedCollection> operator,
 						List<PackedCollection> weights,
 						List<PackedCollection> owned,
-						Supplier<Runnable> setup,
-						ComputeRequirement... requirements);
-
-	/**
-	 * Creates a cellular layer with learnable weights and an explicit setup operation.
-	 *
-	 * <p>This signature is declared abstractly so that the convolution default methods
-	 * below can wire weights and parameter-initialisation operations into the layer.
-	 * The default implementation lives on {@link LayerFeatures}.</p>
-	 *
-	 * @param name         a human-readable label for the layer
-	 * @param inputShape   the expected input shape
-	 * @param outputShape  the shape produced by the operator
-	 * @param operator     the differentiable forward operator
-	 * @param weights      the learnable parameter collections
-	 * @param setup        the setup operation to run before the first forward pass
-	 * @param requirements optional compute requirements
-	 * @return the constructed {@link CellularLayer}
-	 */
-	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
-						Factor<PackedCollection> operator,
-						List<PackedCollection> weights,
 						Supplier<Runnable> setup,
 						ComputeRequirement... requirements);
 
@@ -251,7 +229,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 
 		return layer("conv1d", inputShape.traverse(1), outputShape.traverse(1),
 					operator, bias != null ? List.of(filters, bias) : List.of(filters),
-					new OperationList(), requirements);
+					List.of(), new OperationList(), requirements);
 	}
 
 	/**
@@ -289,7 +267,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 				shape(batchSize, outputChannels, outLength).traverseEach(),
 				input -> convolution1d(input, filters, bias, stride, padding, dilation),
 				bias != null ? List.of(filters, bias) : List.of(filters),
-				new OperationList(), requirements);
+				List.of(), new OperationList(), requirements);
 	}
 
 	/**
@@ -459,7 +437,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 
 		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
 					operator, bias != null ? List.of(filters, bias) : List.of(filters),
-					new OperationList(), requirements);
+					List.of(), new OperationList(), requirements);
 	}
 
 	/**
@@ -979,47 +957,10 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
-	 * Computes normalized weights from weight normalization parameters.
-	 * W = g * v / ||v|| where ||v|| is computed per output channel.
-	 */
-	default PackedCollection computeWeightNormWeights(PackedCollection weightG,
-													  PackedCollection weightV,
-													  int outChannels, int inChannels, int kernelSize) {
-		// weightG shape: (outChannels, 1, 1)
-		// weightV shape: (outChannels, inChannels, kernelSize)
-		// Output shape: (outChannels, inChannels, kernelSize)
-		return weightNormWeights(weightG, weightV,
-				shape(outChannels, inChannels, kernelSize));
-	}
-
-	/**
-	 * Computes weight-normalized weights W = g * v / ||v||, where the L2 norm of the
-	 * direction tensor v is taken per leading-dimension channel and g supplies one
-	 * magnitude per channel. The {@link #weightNorm} operation is run at once, for a caller
-	 * that holds the weights itself; the caller owns the returned collection.
-	 *
-	 * @param weightG Magnitude parameter, one value per leading-dimension channel
-	 * @param weightV Direction parameter matching {@code resultShape}
-	 * @param resultShape The output shape, whose leading dimension is the channel count
-	 * @return The normalized weights with shape {@code resultShape}
-	 */
-	default PackedCollection weightNormWeights(PackedCollection weightG,
-											   PackedCollection weightV,
-											   TraversalPolicy resultShape) {
-		PackedCollection result = new PackedCollection(resultShape);
-
-		// Optimizing ahead of compilation isolates the norm reduction into its
-		// own kernel; embedding it would unroll the sum into every element of
-		// the generated expression
-		Process.optimized(weightNorm(weightG, weightV, result)).get().run();
-
-		return result;
-	}
-
-	/**
 	 * Returns the operation that writes the weight-normalized weights W = g * v / ||v|| into
 	 * {@code result}, where the L2 norm of the direction tensor v is taken per leading-dimension
-	 * channel and g supplies one magnitude per channel.
+	 * channel and g supplies one magnitude per channel. The leading dimension is the output
+	 * channel for a convolution and the input channel for a transposed one.
 	 *
 	 * <p>The whole normalization is a single computation over the weight collections:
 	 * the per-channel norms are a banked reduction, and the scaled result is a
@@ -1101,16 +1042,5 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 				shape(inChannels, outChannels, kernelSize), weightG, weightV,
 				filters -> convTranspose1d(batchSize, inChannels, outChannels, seqLength,
 						kernelSize, stride, padding, outputPadding, filters, bias, requirements));
-	}
-
-	/**
-	 * Computes normalized weights for transposed convolution.
-	 * W = g * v / ||v|| where ||v|| is computed per input channel (first dimension).
-	 */
-	default PackedCollection computeWeightNormWeightsTransposed(PackedCollection weightG,
-																PackedCollection weightV,
-																int inChannels, int outChannels, int kernelSize) {
-		return weightNormWeights(weightG, weightV,
-				shape(inChannels, outChannels, kernelSize));
 	}
 }

@@ -22,9 +22,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Pins the host-side argmax behavior shared by
- * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])},
- * {@link PackedCollection#argmax()} and the greedy branch of
+ * Pins the argmax behavior shared by the host-side
+ * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])} and
+ * {@link PackedCollection#argmax()} and the device greedy selection of
  * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, java.util.Random)},
  * so that all three agree on the same input: the index of the largest value,
  * the first such index when the maximum is tied, and {@code -1} for an empty input.
@@ -105,7 +105,7 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The greedy selection a generator runs on the device agrees with the host sampler: the
+	 * The greedy selection a generator keeps compiled agrees with the host argmax: the
 	 * unique maximum, the first of tied maxima, and only the first {@code vocabSize} logits
 	 * considered. The operation compiled by the first call is reused by the later ones, and a
 	 * positive temperature without a source of randomness is still greedy. Destroying a generator
@@ -140,10 +140,9 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Empty inputs have no maximum, for both the array form and the greedy sampler. A
-	 * {@code vocabSize} of {@code 0} routes an empty {@code values} array through
-	 * {@code argmax}, so the sampler agrees with the array form and yields {@code -1}
-	 * rather than throwing.
+	 * Empty inputs have no maximum, for both the array form and the greedy sampler: with a
+	 * {@code vocabSize} of {@code 0} the sampler agrees with the array form and yields
+	 * {@code -1} rather than throwing.
 	 */
 	@Test(timeout = 30000)
 	public void emptyInput() {

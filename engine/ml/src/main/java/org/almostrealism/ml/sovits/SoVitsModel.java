@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.layers.ParameterUpdate;
@@ -28,6 +29,10 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.time.HarmonicSourceFeatures;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The inference path of the so-vits-svc singing voice conversion synthesizer, from frame-rate
@@ -63,8 +68,9 @@ import org.almostrealism.time.HarmonicSourceFeatures;
  * built over a fresh input: composing all of them into one expression would make every reuse of
  * an intermediate (a residual read twice, a signal read by three residual blocks) multiply
  * through the depth of the graph. The stage methods are public so that each stage can be
- * evaluated alone against reference activations. Sequence masks are omitted: inference runs on
- * whole, unpadded sequences, for which the published masks are all ones.</p>
+ * evaluated alone against reference activations, once {@link #setup()} has computed the filters of
+ * the weight-normalised convolutions; compiling the model runs it. Sequence masks are omitted:
+ * inference runs on whole, unpadded sequences, for which the published masks are all ones.</p>
  */
 public class SoVitsModel extends Model implements RelativePositionAttentionFeatures, HarmonicSourceFeatures {
 
@@ -82,6 +88,9 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 	/** The number of content frames. */
 	private final int frames;
+
+	/** Every convolution read from the weights, to be set up and destroyed with this model. */
+	private final List<ConvolutionWeights> convolutions = new ArrayList<>();
 
 	/** The content projection {@code pre}. */
 	private final ConvolutionWeights contentProjection;
@@ -105,8 +114,8 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	private final ConvolutionWeights decoderPost;
 
 	/**
-	 * The decoder's upsampling filters, {@code [in, out, kernel]} per stage, computed by this model
-	 * from their weight-normalised form.
+	 * The decoder's upsampling filters, {@code [in, out, kernel]} per stage: state of this model
+	 * that its setup computes from their weight-normalised form.
 	 */
 	private final PackedCollection[] upsampleFilters;
 
@@ -138,8 +147,9 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	private final PackedCollection source;
 
 	/**
-	 * Binds the weights of the inference path, resolving weight-normalised convolutions into their
-	 * effective filters, and assembles the model for a batch of sequences of one length.
+	 * Binds the weights of the inference path and assembles the model for a batch of sequences of
+	 * one length. The effective filters of weight-normalised convolutions are computed by
+	 * {@link #setup()}, which reads the weights when it runs.
 	 *
 	 * @param config  the hyperparameters
 	 * @param weights the weights under the published names
@@ -154,21 +164,21 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 		this.batch = batch;
 		this.frames = frames;
 
-		this.contentProjection = new ConvolutionWeights(weights, "pre");
+		this.contentProjection = convolution("pre");
 		this.encoderLayers = new EncoderLayer[config.getEncoderLayers()];
 		for (int i = 0; i < encoderLayers.length; i++) {
 			encoderLayers[i] = new EncoderLayer(i);
 		}
 
-		this.priorProjection = new ConvolutionWeights(weights, "enc_p.proj");
+		this.priorProjection = convolution("enc_p.proj");
 		this.couplings = new FlowCoupling[config.getFlowCouplings()];
 		for (int c = 0; c < couplings.length; c++) {
 			couplings[c] = new FlowCoupling("flow.flows." + config.getCouplingIndex(c) + ".");
 		}
 
-		this.decoderPre = new ConvolutionWeights(weights, "dec.conv_pre");
-		this.speakerProjection = new ConvolutionWeights(weights, "dec.cond");
-		this.decoderPost = new ConvolutionWeights(weights, "dec.conv_post");
+		this.decoderPre = convolution("dec.conv_pre");
+		this.speakerProjection = convolution("dec.cond");
+		this.decoderPost = convolution("dec.conv_post");
 
 		int stages = config.getUpsampleStages();
 		int blocks = config.getResidualBlocks();
@@ -177,10 +187,11 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 		this.residualFirst = new ConvolutionWeights[stages][blocks][];
 		this.residualSecond = new ConvolutionWeights[stages][blocks][];
 		for (int i = 0; i < stages; i++) {
+			PackedCollection magnitude = weights.require("dec.ups." + i + ".weight_g");
 			PackedCollection direction = weights.require("dec.ups." + i + ".weight_v");
-			upsampleFilters[i] = weightNormWeights(weights.require("dec.ups." + i + ".weight_g"),
-					direction, direction.getShape());
-			excitation[i] = new ConvolutionWeights(weights, "dec.noise_convs." + i);
+			upsampleFilters[i] = state(direction.getShape(),
+					filters -> weightNorm(magnitude, direction, filters));
+			excitation[i] = convolution("dec.noise_convs." + i);
 			for (int j = 0; j < blocks; j++) {
 				String block = "dec.resblocks." + (i * blocks + j) + ".";
 				residualFirst[i][j] = convolutions(block + "convs1.", config.getResidualDilations(j).length);
@@ -446,6 +457,18 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	}
 
 	/**
+	 * Reads the parameters of one convolution, which this model sets up and destroys.
+	 *
+	 * @param name the convolution's name in the weights
+	 * @return its parameters
+	 */
+	private ConvolutionWeights convolution(String name) {
+		ConvolutionWeights result = new ConvolutionWeights(weights, name);
+		convolutions.add(result);
+		return result;
+	}
+
+	/**
 	 * The convolutions {@code prefix + k} for {@code k < count}.
 	 *
 	 * @param prefix the name before the index
@@ -454,13 +477,26 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	 */
 	private ConvolutionWeights[] convolutions(String prefix, int count) {
 		ConvolutionWeights[] result = new ConvolutionWeights[count];
-		for (int k = 0; k < count; k++) result[k] = new ConvolutionWeights(weights, prefix + k);
+		for (int k = 0; k < count; k++) result[k] = convolution(prefix + k);
 		return result;
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Computes the filters of the weight-normalised convolutions as well, which the layers read.</p>
+	 */
+	@Override
+	public Supplier<Runnable> setup() {
+		OperationList setup = new OperationList("SoVitsModel Setup");
+		convolutions.forEach(convolution -> setup.add(convolution.setup()));
+		setup.add(super.setup());
+		return setup;
+	}
+
+	/**
 	 * Destroys the model's layers, the buffers its auxiliary inputs are captured into, and the
-	 * convolution parameters it resolved. The weights themselves belong to the
+	 * convolution filters it computed. The weights themselves belong to the
 	 * {@link StateDictionary} the model was given and are not released.
 	 */
 	@Override
@@ -473,22 +509,7 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 		initialPhase.destroy();
 		source.destroy();
 
-		contentProjection.destroy();
-		for (EncoderLayer layer : encoderLayers) layer.destroy();
-		priorProjection.destroy();
-		for (FlowCoupling coupling : couplings) coupling.destroy();
-		decoderPre.destroy();
-		speakerProjection.destroy();
-		decoderPost.destroy();
-
-		for (int i = 0; i < upsampleFilters.length; i++) {
-			upsampleFilters[i].destroy();
-			excitation[i].destroy();
-			for (int j = 0; j < residualFirst[i].length; j++) {
-				for (ConvolutionWeights conv : residualFirst[i][j]) conv.destroy();
-				for (ConvolutionWeights conv : residualSecond[i][j]) conv.destroy();
-			}
-		}
+		convolutions.forEach(ConvolutionWeights::destroy);
 	}
 
 	/**
@@ -526,12 +547,12 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 			this.index = index;
 			String attention = ENCODER + "attn_layers." + index + ".";
 			String ffn = ENCODER + "ffn_layers." + index + ".";
-			this.query = new ConvolutionWeights(weights, attention + "conv_q");
-			this.key = new ConvolutionWeights(weights, attention + "conv_k");
-			this.value = new ConvolutionWeights(weights, attention + "conv_v");
-			this.output = new ConvolutionWeights(weights, attention + "conv_o");
-			this.feedForward1 = new ConvolutionWeights(weights, ffn + "conv_1");
-			this.feedForward2 = new ConvolutionWeights(weights, ffn + "conv_2");
+			this.query = convolution(attention + "conv_q");
+			this.key = convolution(attention + "conv_k");
+			this.value = convolution(attention + "conv_v");
+			this.output = convolution(attention + "conv_o");
+			this.feedForward1 = convolution(ffn + "conv_1");
+			this.feedForward2 = convolution(ffn + "conv_2");
 		}
 
 		/**
@@ -550,16 +571,6 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 					weights.require(ENCODER + "norm_layers_2." + index + ".gamma"),
 					weights.require(ENCODER + "norm_layers_2." + index + ".beta"),
 					SoVitsConfig.NORM_EPSILON);
-		}
-
-		/** Destroys the convolution parameters this layer resolved. */
-		void destroy() {
-			query.destroy();
-			key.destroy();
-			value.destroy();
-			output.destroy();
-			feedForward1.destroy();
-			feedForward2.destroy();
 		}
 	}
 
@@ -589,20 +600,11 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 		 * @param prefix the coupling's name with a trailing dot
 		 */
 		FlowCoupling(String prefix) {
-			this.input = new ConvolutionWeights(weights, prefix + "pre");
+			this.input = convolution(prefix + "pre");
 			this.layers = convolutions(prefix + "enc.in_layers.", config.getFlowLayers());
 			this.resSkip = convolutions(prefix + "enc.res_skip_layers.", config.getFlowLayers());
-			this.condition = new ConvolutionWeights(weights, prefix + "enc.cond_layer");
-			this.output = new ConvolutionWeights(weights, prefix + "post");
-		}
-
-		/** Destroys the convolution parameters this coupling resolved. */
-		void destroy() {
-			input.destroy();
-			for (ConvolutionWeights layer : layers) layer.destroy();
-			for (ConvolutionWeights conv : resSkip) conv.destroy();
-			condition.destroy();
-			output.destroy();
+			this.condition = convolution(prefix + "enc.cond_layer");
+			this.output = convolution(prefix + "post");
 		}
 
 		/**

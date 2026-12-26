@@ -554,7 +554,8 @@ return (int) indexOfMax.into(selected).evaluate(considered).toDouble(0);
 ```
 
 The static form of `sampleToken` it delegates to is the host-side sampling
-helper. It reads the logits once with `toArray(0, vocabSize)` — a single
+helper. Called with a temperature of zero it runs the same device selection as the
+instance method and reads back only the index; at a positive temperature it reads the logits once with `toArray(0, vocabSize)` — a single
 sanctioned device-to-host transfer at the step boundary — and operates on the
 resulting host array, applying temperature scaling, a stable softmax, optional
 nucleus (top-p) filtering, and categorical sampling. The recent

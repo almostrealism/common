@@ -18,7 +18,6 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -500,7 +499,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * record is still written for the backward pass and for a branch that this pass does not reach.</p>
 	 *
 	 * <p>The composed layer owns the auxiliary input record and releases it when it is destroyed;
-	 * the auxiliary branch itself belongs to whoever placed it in the model.</p>
+	 * the auxiliary branch itself belongs to whoever placed it in the model, which runs the
+	 * branch's setup and destroys it.</p>
 	 *
 	 * @param name         a human-readable label for the composed layer
 	 * @param inputShape   the main input shape
@@ -536,11 +536,6 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 		Cell.CaptureReceptor<PackedCollection> auxReceptor = new Cell.CaptureReceptor<>();
 		auxExit.setReceptor(auxReceptor);
 
-		Supplier<Runnable> setup = new OperationList();
-		if (aux instanceof Setup) {
-			setup = ((Setup) aux).setup();
-		}
-
 		DefaultCellularLayer layer = new DefaultCellularLayer(name, outputShape,
 				Cell.of((input, next) -> {
 					if (next == null) return new OperationList();
@@ -559,7 +554,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 					return next.push(operator.compose(input, auxOutput));
 				}),
 				null, Collections.emptyList(),
-				auxInput == null ? Collections.emptyList() : List.of(auxInput), setup);
+				auxInput == null ? Collections.emptyList() : List.of(auxInput),
+				new OperationList());
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);

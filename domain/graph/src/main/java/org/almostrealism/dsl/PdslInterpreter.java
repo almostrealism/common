@@ -693,7 +693,7 @@ public class PdslInterpreter {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			addToModel(model, result, env);
+			model.add(shape -> objectToBlock(result, shape, env));
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			PdslNode.LetStatement let = (PdslNode.LetStatement) stmt;
 			Object value = evaluateExpression(let.getValue(), env);
@@ -730,7 +730,7 @@ public class PdslInterpreter {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			addToBlock(block, result, env);
+			block.add(objectToBlock(result, block.getOutputShape(), env));
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			interpretLet((PdslNode.LetStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.BranchStatement) {
@@ -765,7 +765,7 @@ public class PdslInterpreter {
 			// Return is handled by evaluating and adding the final expression
 			Object result = evaluateExpression(
 					((PdslNode.ReturnStatement) stmt).getValue(), env);
-			addToBlock(block, result, env);
+			block.add(objectToBlock(result, block.getOutputShape(), env));
 		} else {
 			throw new PdslParseException(
 					"Unsupported statement: " + stmt.getClass().getSimpleName());
@@ -1415,32 +1415,6 @@ public class PdslInterpreter {
 	}
 
 	// ---- Block construction helpers ----
-
-	/**
-	 * Appends a computed result to a sequential block, converted by
-	 * {@link #objectToBlock(Object, TraversalPolicy, PdslEnvironment)}, so that a block the caller
-	 * supplied as an argument of the build outlives the block being built.
-	 *
-	 * @param block  Target block
-	 * @param result Block or factory function to append
-	 * @param env    Current variable environment, whose program scope knows the build's arguments
-	 */
-	private void addToBlock(SequentialBlock block, Object result, PdslEnvironment env) {
-		block.add(objectToBlock(result, block.getOutputShape(), env));
-	}
-
-	/**
-	 * Adds a computed result to a model as a block layer, converted by
-	 * {@link #objectToBlock(Object, TraversalPolicy, PdslEnvironment)}, so that a block the caller
-	 * supplied as an argument of the build outlives the model.
-	 *
-	 * @param model  Target model
-	 * @param result Block or factory function to add
-	 * @param env    Current variable environment, whose program scope knows the build's arguments
-	 */
-	private void addToModel(Model model, Object result, PdslEnvironment env) {
-		model.add(shape -> objectToBlock(result, shape, env));
-	}
 
 	/**
 	 * Evaluates an expression and wraps the result as a {@link Block} with the given input shape.

@@ -17,11 +17,13 @@
 package org.almostrealism.graph.model.test;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -181,6 +183,32 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 			later.destroy();
 			Assert.assertTrue("the later gradient was not released", laterGradient.isDestroyed());
 			Assert.assertSame(original, backward.getReceptor());
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * A compile that cannot deliver the input gradient, because the first block has no backward
+	 * cell, fails without leaving a receptor on the last block, whose cell would otherwise write
+	 * into the output of the failed compile whenever the model is compiled again.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void failedGradientCompileRestoresReceptor() {
+		Model model = new Model(shape(SIZE));
+		model.add(new DefaultBlock(shape(SIZE), shape(SIZE),
+				Cell.of((Factor<PackedCollection>) in -> in), null));
+		model.add(dense(weight()));
+		Cell<PackedCollection> forward = model.lastBlock().getForward();
+		Receptor<PackedCollection> original = forward.getReceptor();
+
+		Assert.assertThrows(NullPointerException.class, () -> model.compile(true, true));
+		Assert.assertSame(original, forward.getReceptor());
+
+		try (CompiledModel compiled = model.compile(false);
+			 PackedCollection input = sin(integers(0, SIZE)).evaluate()) {
+			Assert.assertNotEquals(0.0, compiled.forward(input).toDouble(0), 0.0);
+			Assert.assertSame(original, forward.getReceptor());
 		} finally {
 			model.destroy();
 		}

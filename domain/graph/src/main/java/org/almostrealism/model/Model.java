@@ -177,6 +177,21 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
+	 * Allocates state that this model owns, as {@link #state(TraversalPolicy)} does, whose values
+	 * are set by an initialization that runs as part of this model's {@link #setup()}.
+	 *
+	 * @param shape          the shape of the state
+	 * @param initialization the setup operation that initializes the allocated collection
+	 * @return the collection, zero-filled until {@link #setup()} runs and valid until this model
+	 *         is destroyed
+	 * @see SequentialBlock#state(TraversalPolicy, Function)
+	 */
+	public PackedCollection state(TraversalPolicy shape,
+								  Function<PackedCollection, Supplier<Runnable>> initialization) {
+		return blocks.state(shape, initialization);
+	}
+
+	/**
 	 * Sets the parameter update strategy for the main chain and every auxiliary input block that
 	 * implements {@link Learning}, so that a weight computed on an auxiliary input (the key/value
 	 * projection of cross-attention, which lives on a branch of the context input) trains like one

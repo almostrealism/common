@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.util.TestSuiteBase;
@@ -57,7 +58,8 @@ public class ConvolutionWeightsTest extends TestSuiteBase {
 	/**
 	 * Weight-normalised filters are {@code g * v / ||v||} per output channel: with directions
 	 * {@code (3, 4)} and {@code (0, 5)}, both of norm 5, and magnitudes 2 and 3, the filters are
-	 * {@code (1.2, 1.6)} and {@code (0, 3)}. Without a bias entry the bias is null.
+	 * {@code (1.2, 1.6)} and {@code (0, 3)}. They are computed by the setup, and are zero before
+	 * it. Without a bias entry the bias is null.
 	 */
 	@Test(timeout = 60000)
 	public void weightNormalisedFilters() {
@@ -69,6 +71,10 @@ public class ConvolutionWeightsTest extends TestSuiteBase {
 		ConvolutionWeights conv = new ConvolutionWeights(dict, "conv");
 		Assert.assertEquals(2, conv.getKernelSize());
 		Assert.assertNull(conv.getBias());
+		Assert.assertArrayEquals("the filters were computed before setup", new double[4],
+				conv.getWeight().doubleStream().toArray(), 0.0);
+
+		Process.optimized(conv.setup()).get().run();
 		Assert.assertArrayEquals(new double[] {1.2, 1.6, 0.0, 3.0},
 				conv.getWeight().doubleStream().toArray(), 1e-6);
 

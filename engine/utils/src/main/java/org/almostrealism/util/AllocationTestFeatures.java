@@ -33,7 +33,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.LongPredicate;
 import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Test support for measuring how much native memory the configured backends hold, so that a
@@ -155,9 +157,10 @@ public interface AllocationTestFeatures {
 	/**
 	 * Reads {@link #allocatedSince(Set)} until it is at most {@code limit} or
 	 * {@code timeoutMillis} have passed, for the reason {@link #settledAllocatedMemory} waits.
-	 * Garbage collection may run during the wait and release memory of its own accord, so a test
-	 * of what {@code destroy()} releases keeps the destroyed object reachable until the reading
-	 * is taken.
+	 * Garbage collection may run during the wait and release memory of its own accord, so a block
+	 * held when the wait begins that the collector reclaims during it
+	 * ({@link ReleaseOrigin#COLLECTED}) was leaked rather than released, and its bytes are still
+	 * counted: the wait for asynchronous releases cannot hide a leak.
 	 *
 	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
 	 * @param limit         the reading that ends the wait early
@@ -165,16 +168,15 @@ public interface AllocationTestFeatures {
 	 * @return the last reading
 	 */
 	default long settledAllocatedSince(Set<NativeRef<?>> baseline, long limit, long timeoutMillis) {
-		return settled(() -> allocatedSince(baseline), limit, timeoutMillis);
+		return settled(unreleasedSince(baseline, size -> true, NativeRef::getSize), limit, timeoutMillis);
 	}
 
 	/**
 	 * Counts the {@link #blocksSince(Set, LongPredicate) blocks allocated since} {@code baseline}
 	 * whose size is accepted, until there are at most {@code limit} of them or {@code timeoutMillis} have
 	 * passed, for the reason {@link #settledAllocatedMemory} waits. The sizes accepted are those an
-	 * owner must release, so a block counted when the wait begins that the garbage collector
-	 * reclaims during it ({@link ReleaseOrigin#COLLECTED}) was leaked rather than released, and is
-	 * still counted: the wait for asynchronous releases cannot hide a leak.
+	 * owner must release, so a block the garbage collector reclaims during the wait is still
+	 * counted, as {@link #settledAllocatedSince} counts its bytes.
 	 *
 	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
 	 * @param size          accepts the sizes to count, in bytes
@@ -184,10 +186,25 @@ public interface AllocationTestFeatures {
 	 */
 	default long settledBlocksSince(Set<NativeRef<?>> baseline, LongPredicate size,
 									long limit, long timeoutMillis) {
-		Set<NativeRef<?>> counted = blocksSince(baseline, size);
-		return settled(() -> blocksSince(baseline, size).size() + counted.stream()
-				.filter(block -> block.getFreedBy() == ReleaseOrigin.COLLECTED).count(),
-				limit, timeoutMillis);
+		return settled(unreleasedSince(baseline, size, block -> 1), limit, timeoutMillis);
+	}
+
+	/**
+	 * A reading, for {@link #settled}, of the blocks allocated since {@code baseline} that no owner
+	 * has released: those still allocated, and those held when this method is called that the
+	 * garbage collector has reclaimed since.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param size     accepts the sizes to include, in bytes
+	 * @param measure  what each block adds to the reading
+	 * @return the reading
+	 */
+	private LongSupplier unreleasedSince(Set<NativeRef<?>> baseline, LongPredicate size,
+										 ToLongFunction<NativeRef<?>> measure) {
+		Set<NativeRef<?>> held = blocksSince(baseline, size);
+		return () -> Stream.concat(blocksSince(baseline, size).stream(),
+						held.stream().filter(block -> block.getFreedBy() == ReleaseOrigin.COLLECTED))
+				.mapToLong(measure).sum();
 	}
 
 	/**

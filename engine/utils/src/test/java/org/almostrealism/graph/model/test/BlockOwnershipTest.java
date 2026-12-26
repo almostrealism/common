@@ -18,6 +18,7 @@ package org.almostrealism.graph.model.test;
 
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.ForwardOnlyBlock;
@@ -191,6 +192,28 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
+	 * A branch runs the setup of the block it branches to exactly once, whether its output is left
+	 * for something else to read or accumulated into the main path by a composed layer.
+	 */
+	@Test(timeout = 60000)
+	public void branchRunsSetupOnce() {
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		PackedCollection branched = block.branch()
+				.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+
+		SequentialBlock accumulated = new SequentialBlock(shape(SIZE));
+		PackedCollection residual = accumulated.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		accumulated.add(layer());
+		block.accum(accumulated);
+
+		block.setup().get().run();
+		for (double value : branched.toArray()) Assert.assertEquals(2.5, value, 0.0);
+		for (double value : residual.toArray()) Assert.assertEquals(2.5, value, 0.0);
+
+		block.destroy();
+	}
+
+	/**
 	 * A layer built over weights it was given borrows them, whichever factory builds it: they stay
 	 * alive when it is destroyed, directly or as the body of a residual branch.
 	 */
@@ -281,6 +304,42 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 			Assert.assertFalse(supplied.isDestroyed());
 			supplied.destroy();
 		}
+	}
+
+	/**
+	 * A block that nobody destroys and the garbage collector reclaims while a settled reading waits
+	 * is still part of that reading, so waiting cannot turn a leak into a release.
+	 */
+	@Test(timeout = 60000)
+	public void settledReadingCountsCollectedBlocks() throws InterruptedException {
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		List<PackedCollection> leaked = new ArrayList<>();
+		leaked.add(new PackedCollection(shape(1024)).fill(1.0));
+		NativeRef<?> block = blocksSince(baseline).iterator().next();
+		long size = allocatedSince(baseline);
+
+		// Starts leaking only once the reading below has begun to wait
+		Thread collector = new Thread(() -> {
+			try {
+				Thread.sleep(500);
+				leaked.clear();
+
+				while (block.getFreedBy() == null) {
+					System.gc();
+					Thread.sleep(50);
+				}
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		collector.start();
+
+		long settled = settledAllocatedSince(baseline, 0, 5000);
+		collector.interrupt();
+		collector.join();
+
+		Assert.assertEquals("the block was not collected", ReleaseOrigin.COLLECTED, block.getFreedBy());
+		Assert.assertEquals(size, settled);
 	}
 
 	/**

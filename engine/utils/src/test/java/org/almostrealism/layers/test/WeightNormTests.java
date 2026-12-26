@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers.test;
 
+import io.almostrealism.compute.Process;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.ConvolutionLayerFeatures;
@@ -30,9 +31,9 @@ import org.junit.Test;
 public class WeightNormTests extends TestSuiteBase implements ConvolutionLayerFeatures {
 
 	/**
-	 * Tests both weight-norm layouts against the reference formula: for each leading
-	 * channel, every element is scaled by its channel's magnitude over its channel's
-	 * L2 norm (plus epsilon).
+	 * Tests {@link #weightNorm} against the reference formula: for each leading channel,
+	 * every element is scaled by its channel's magnitude over its channel's L2 norm (plus
+	 * epsilon), however the dimensions after the leading one are laid out.
 	 */
 	@Test(timeout = 120000)
 	public void weightNormReference() {
@@ -46,8 +47,11 @@ public class WeightNormTests extends TestSuiteBase implements ConvolutionLayerFe
 		PackedCollection weightV = new PackedCollection(shape(channels, other, kernel));
 		rand(weightV.getShape()).multiply(2.0).add(-1.0).into(weightV.traverseEach()).evaluate();
 
-		PackedCollection standard = computeWeightNormWeights(weightG, weightV, channels, other, kernel);
-		PackedCollection transposed = computeWeightNormWeightsTransposed(weightG, weightV, channels, other, kernel);
+		PackedCollection standard = new PackedCollection(shape(channels, other, kernel));
+		Process.optimized(weightNorm(weightG, weightV, standard)).get().run();
+
+		PackedCollection flat = new PackedCollection(shape(channels, other * kernel));
+		Process.optimized(weightNorm(weightG.reshape(shape(channels)), weightV, flat)).get().run();
 
 		int vSize = other * kernel;
 
@@ -63,7 +67,7 @@ public class WeightNormTests extends TestSuiteBase implements ConvolutionLayerFe
 			for (int i = 0; i < vSize; i++) {
 				double expected = weightV.toDouble(c * vSize + i) * scale;
 				assertEquals(expected, standard.toDouble(c * vSize + i));
-				assertEquals(expected, transposed.toDouble(c * vSize + i));
+				assertEquals(expected, flat.toDouble(c * vSize + i));
 			}
 		}
 	}

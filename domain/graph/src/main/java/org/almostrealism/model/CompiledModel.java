@@ -426,44 +426,38 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 		InputContainer outputGradient = new InputContainer(model.lastBlock().getOutputShape());
 
-		PackedCollection output = new PackedCollection(model.lastBlock().getOutputShape());
-		Receptor<PackedCollection> outputReceptor = out ->
-				Ops.o().a("Model Forward Output", Ops.o().p(output), out);
-
-		// Chain with existing receptor if one was set (e.g., via andThen() for cache writes)
 		Cell<PackedCollection> lastForward = model.lastBlock().getForward();
 		Receptor<PackedCollection> existingReceptor = lastForward.getReceptor();
-		if (existingReceptor != null) {
-			lastForward.setReceptor(Receptor.to(existingReceptor, outputReceptor));
-		} else {
-			lastForward.setReceptor(outputReceptor);
-		}
-
-		PackedCollection gradOut;
 		Cell<PackedCollection> firstBackward = returnGradient ? model.firstBlock().getBackward() : null;
 		Receptor<PackedCollection> existingBackwardReceptor = returnGradient ? firstBackward.getReceptor() : null;
 
-		if (returnGradient) {
-			gradOut = new PackedCollection(model.firstBlock().getInputShape());
-			Receptor<PackedCollection> gradientReceptor = out ->
-					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
-			firstBackward.setReceptor(existingBackwardReceptor == null ? gradientReceptor :
-					Receptor.to(existingBackwardReceptor, gradientReceptor));
-		} else {
-			gradOut = null;
-		}
-
-		if (!backprop) {
-			model.setInputTracking(false);
-		} else if (Layer.ioTracking) {
-			model.setInputTracking(true);
-		}
+		PackedCollection output = new PackedCollection(model.lastBlock().getOutputShape());
+		PackedCollection gradOut = returnGradient ? new PackedCollection(model.firstBlock().getInputShape()) : null;
 
 		boolean share = !backprop && enableMemorySharing && !model.isLayerOutputsRetained();
 		MemorySharingRegime memorySharing = null;
 		MemorySharingRegime retainedMemory = null;
 
 		try {
+			// Chain with existing receptor if one was set (e.g., via andThen() for cache writes)
+			Receptor<PackedCollection> outputReceptor = out ->
+					Ops.o().a("Model Forward Output", Ops.o().p(output), out);
+			lastForward.setReceptor(existingReceptor == null ? outputReceptor :
+					Receptor.to(existingReceptor, outputReceptor));
+
+			if (returnGradient) {
+				Receptor<PackedCollection> gradientReceptor = out ->
+						Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
+				firstBackward.setReceptor(existingBackwardReceptor == null ? gradientReceptor :
+						Receptor.to(existingBackwardReceptor, gradientReceptor));
+			}
+
+			if (!backprop) {
+				model.setInputTracking(false);
+			} else if (Layer.ioTracking) {
+				model.setInputTracking(true);
+			}
+
 			List<Cell<PackedCollection>> cells = model.forward();
 			OperationList forward = new OperationList("CompiledModel Forward", model.getComputeRequirements());
 			for (int i = cells.size() - 1; i >= 0; i--) {

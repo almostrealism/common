@@ -539,7 +539,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 		if (indexOfMax == null) {
 			selected = new PackedCollection(1);
-			indexOfMax = Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
+			indexOfMax = greedySelection(vocabSize);
 		}
 
 		PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
@@ -547,10 +547,22 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
+	 * Compiles the greedy selection both forms of {@code sampleToken} run: the position of the
+	 * largest of {@code vocabSize} logits, the first of any that tie.
+	 *
+	 * @param vocabSize number of entries the operation considers
+	 * @return the compiled operation, taking the logits as its argument
+	 */
+	private static Evaluable<PackedCollection> greedySelection(int vocabSize) {
+		return Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
+	}
+
+	/**
 	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering.
 	 *
-	 * <p>When temperature is 0 or random is null, uses greedy argmax.
-	 * Otherwise applies temperature scaling, optional nucleus filtering, and categorical sampling.</p>
+	 * <p>When temperature is 0 or random is null, selects greedily with the same device operation as
+	 * {@link #sampleToken(PackedCollection, int, Random)}, or returns {@code -1} when there are no
+	 * entries to consider. Otherwise applies temperature scaling, optional nucleus filtering, and categorical sampling.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider
@@ -561,12 +573,16 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 */
 	public static int sampleToken(PackedCollection logits, int vocabSize,
 								  double temperature, double topP, Random random) {
-		double[] values = logits.toArray(0, vocabSize);
-
 		if (temperature <= 0.0 || random == null) {
-			return Ops.o().argmax(values);
+			if (vocabSize == 0) return -1;
+
+			try (PackedCollection selected = new PackedCollection(1)) {
+				PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
+				return (int) greedySelection(vocabSize).into(selected).evaluate(considered).toDouble(0);
+			}
 		}
 
+		double[] values = logits.toArray(0, vocabSize);
 		double[] probs = new double[vocabSize];
 		double maxLogit = Double.NEGATIVE_INFINITY;
 		for (int i = 0; i < vocabSize; i++) {

@@ -19,7 +19,6 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Countable;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
@@ -39,7 +38,6 @@ import org.almostrealism.model.DefaultBlock;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -255,25 +253,6 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
-	 * Creates a pass-through layer factory that invokes {@code consumer} with each forward-pass value.
-	 *
-	 * @param consumer the consumer that receives the evaluated output for inspection
-	 * @return a function that creates a monitoring block for any input shape
-	 */
-	default Function<TraversalPolicy, Block> monitor(Consumer<PackedCollection> consumer) {
-		return layer(Cell.of((in, next) -> {
-				OperationList op = new OperationList("Monitor Layer");
-				op.add(() -> {
-					Evaluable<PackedCollection> eval = in.get();
-
-					return () -> consumer.accept(eval.evaluate());
-				});
-				op.add(next.push(in));
-				return op;
-			}), Cell.of((in, next) -> next.push(in)));
-	}
-
-	/**
 	 * Creates a shape-independent block factory from forward and backward factors.
 	 *
 	 * @param forward  the forward-pass differentiable factor
@@ -410,7 +389,6 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @throws IllegalArgumentException if the operator produces an incompatible shape
 	 * @see #validateFactorShape(String, TraversalPolicy, TraversalPolicy, Factor)
 	 */
-	@Override
 	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
 								Factor<PackedCollection> operator,
 								List<PackedCollection> weights,

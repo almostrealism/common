@@ -19,8 +19,12 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.lifecycle.Setup;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.WeightGroup;
+
+import java.util.function.Supplier;
 
 /**
  * The parameters of one 1D convolution: its filters, shaped
@@ -31,21 +35,28 @@ import org.almostrealism.model.WeightGroup;
  *
  * <p>The filters are the effective weights the convolution applies. Parameters read from a
  * {@link WeightGroup} with {@link #ConvolutionWeights(WeightGroup, String)} may be stored
- * weight-normalised, as a magnitude and a direction; their filters are then computed by this
- * object, which owns them and releases them when it is {@link #destroy() destroyed}. Filters and
- * biases supplied by a caller, and those read from a group as stored, are borrowed and never
- * released here.</p>
+ * weight-normalised, as a magnitude and a direction; their filters are then computed by the
+ * {@link #setup()} of this object, which owns them and releases them when it is
+ * {@link #destroy() destroyed}. They are zero-filled until that setup has run, so whatever applies
+ * the convolution includes it in its own setup. Filters and biases supplied by a caller, and those
+ * read from a group as stored, are borrowed, need no setup and are never released here.</p>
  *
  * @see ResidualConvolutionFeatures
  */
-public class ConvolutionWeights implements Destroyable, LayerFeatures {
+public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 	/** The filters, shaped {@code [outputChannels, inputChannels, kernelSize]}. */
 	private final PackedCollection weight;
 
 	/** The bias, shaped {@code [outputChannels]}, or null. */
 	private final PackedCollection bias;
 
-	/** The filters this object computed from a weight-normalised form, or null if it computed none. */
+	/** The magnitude the filters are computed from, or null for filters used as stored. */
+	private PackedCollection magnitude;
+
+	/** The direction the filters are computed from, or null for filters used as stored. */
+	private PackedCollection direction;
+
+	/** The filters this object computes from a weight-normalised form, or null if it computes none. */
 	@Owned
 	private PackedCollection resolved;
 
@@ -64,9 +75,10 @@ public class ConvolutionWeights implements Destroyable, LayerFeatures {
 
 	/**
 	 * Reads the parameters of the convolution named {@code prefix} in a weight group: the stored
-	 * {@code prefix.weight}, or, for a weight-normalised convolution, the filters computed from its
-	 * {@code prefix.weight_g} magnitude and {@code prefix.weight_v} direction, normalised over
-	 * everything but the leading axis (the PyTorch default); and its {@code prefix.bias}, if any.
+	 * {@code prefix.weight}, or, for a weight-normalised convolution, the filters {@link #setup()}
+	 * computes from its {@code prefix.weight_g} magnitude and {@code prefix.weight_v} direction,
+	 * normalised over everything but the leading axis (the PyTorch default); and its
+	 * {@code prefix.bias}, if any.
 	 *
 	 * @param weights the weight group, which keeps ownership of the weights it holds
 	 * @param prefix  the convolution's name
@@ -77,9 +89,9 @@ public class ConvolutionWeights implements Destroyable, LayerFeatures {
 		if (weights.containsKey(prefix + ".weight")) {
 			this.weight = weights.require(prefix + ".weight");
 		} else {
-			PackedCollection direction = weights.require(prefix + ".weight_v");
-			this.resolved = weightNormWeights(weights.require(prefix + ".weight_g"),
-					direction, direction.getShape());
+			this.magnitude = weights.require(prefix + ".weight_g");
+			this.direction = weights.require(prefix + ".weight_v");
+			this.resolved = new PackedCollection(direction.getShape());
 			this.weight = resolved;
 		}
 
@@ -109,6 +121,18 @@ public class ConvolutionWeights implements Destroyable, LayerFeatures {
 		}
 
 		return candidate.reshape(channels);
+	}
+
+	/**
+	 * Returns the operation that computes the filters of a weight-normalised convolution by
+	 * {@link #weightNorm}, or an empty one for filters used as stored. It reads the magnitude and
+	 * direction from the weight group, which must still hold them when it runs.
+	 *
+	 * @return the operation to run before the convolution is applied
+	 */
+	@Override
+	public Supplier<Runnable> setup() {
+		return resolved == null ? new OperationList() : weightNorm(magnitude, direction, resolved);
 	}
 
 	/** Returns the filters, shaped {@code [outputChannels, inputChannels, kernelSize]}. */
