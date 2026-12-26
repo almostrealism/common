@@ -16,11 +16,15 @@
 
 package org.almostrealism.time.computations.test;
 
+import io.almostrealism.code.Computation;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.scope.Method;
+import io.almostrealism.scope.Scope;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationOperation;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.time.AcceleratedTimeSeries;
 import org.almostrealism.time.CursorPair;
@@ -198,6 +202,37 @@ public class AcceleratedTimeSeriesOperationsTest extends TestSuiteBase implement
 		Assert.assertEquals(2, series.getLength());
 		Assert.assertEquals(30.0, series.valueAt(index + 6.0).getValue(), Math.pow(10, -10));
 		Assert.assertEquals(30.0, series.valueAt(p(cursors)).get().evaluate().toDouble(), Math.pow(10, -10));
+	}
+
+	/**
+	 * An assignment of a time-series value cannot inline the value computation, whose scope
+	 * declares variables, so the assignment's kernel calls it as a required scope. The kernel is
+	 * composed so that the call runs in a child of its own ahead of the child holding the
+	 * assignment, and the assigned value is the one the series holds at the cursor.
+	 */
+	@Test(timeout = 30000)
+	public void assignedValueIsCalledAheadOfAssignment() {
+		init();
+		AcceleratedComputationOperation<Void> op = Hardware.getLocalHardware().getComputer()
+				.compileRunnable((Computation<Void>) assign());
+		op.run();
+		Assert.assertEquals(24.0, value.toDouble(0), Math.pow(10, -10));
+
+		Scope<?> kernel = op.getCompiler().getScope();
+		Assert.assertTrue("The kernel's content is composed into children", kernel.getStatements().isEmpty());
+		Assert.assertEquals(2, kernel.getChildren().size());
+
+		Scope<?> calls = kernel.getChildren().get(0);
+		Assert.assertEquals(1, calls.getRequiredScopes().size());
+		Assert.assertTrue(calls.getRequiredScopes().get(0).getName().contains("acceleratedTimeSeriesValueAt"));
+		Assert.assertEquals(1, calls.getStatements().size());
+		Assert.assertTrue("The calls child holds only the call", calls.isRequiredCall(calls.getStatements().get(0)));
+
+		Scope<?> body = kernel.getChildren().get(1);
+		Assert.assertTrue(body.getRequiredScopes().isEmpty());
+		Assert.assertFalse(body.getStatements().isEmpty());
+		Assert.assertTrue("The body holds no calls",
+				body.getStatements().stream().noneMatch(s -> s instanceof Method));
 	}
 
 	/**
