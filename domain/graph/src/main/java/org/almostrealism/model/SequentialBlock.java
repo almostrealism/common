@@ -79,7 +79,10 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/** The ordered list of child blocks. */
 	private List<Block> blocks;
 
-	/** The setup operations of this block itself, which run before those of its children. */
+	/**
+	 * The setup operations of this block itself, which run before those of its children: the
+	 * initialization given to the constructor, if any, and then those given to {@link #addSetup}.
+	 */
 	private final List<Supplier<Runnable>> setup;
 
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
@@ -110,9 +113,25 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * @param inputShape the shape of data arriving at the first block's forward cell
 	 */
 	public SequentialBlock(TraversalPolicy inputShape) {
+		this(inputShape, null);
+	}
+
+	/**
+	 * Creates an empty sequential block with the given input shape and an operation of its own to
+	 * run during setup, ahead of the setup of the child blocks. A block whose children were given
+	 * their weights uses it to initialize those weights when the model is set up, as a layer that
+	 * creates its own weights does.
+	 *
+	 * @param inputShape     the shape of data arriving at the first block's forward cell
+	 * @param initialization the operation to run during {@link #setup()}, or {@code null} for none
+	 */
+	public SequentialBlock(TraversalPolicy inputShape, Supplier<Runnable> initialization) {
 		this.inputShape = inputShape;
 		this.blocks = new ArrayList<>();
 		this.setup = new ArrayList<>();
+		if (initialization != null) {
+			this.setup.add(initialization);
+		}
 
 		this.push = in -> {
 			OperationList op = new OperationList();
@@ -609,7 +628,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Runs the operations given to {@link #addSetup} and then the setup of every child block.</p>
+	 * <p>Runs this block's own initialization, when it was given one, then the operations given to
+	 * {@link #addSetup}, and then the setup of each child block in order.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {

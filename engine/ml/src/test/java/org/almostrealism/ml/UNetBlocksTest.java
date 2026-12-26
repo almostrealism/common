@@ -135,11 +135,25 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		return expected;
 	}
 
-	/** Timestep features hold a sine and a cosine per frequency, so their width must be even and positive. */
+	/**
+	 * Timestep features hold a sine and a cosine per frequency, so a width too narrow for one pair
+	 * is rejected when the features are requested; an odd width is padded with a final zero.
+	 */
 	@Test(timeout = 60000)
-	public void timestepFeaturesRejectAnOddWidth() {
-		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(7, true, 0.0, 1.0));
+	public void timestepFeaturesRejectAWidthBelowTwo() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(1, true, 0.0, 1.0));
 		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(0, true, 0.0, 1.0));
+
+		PackedCollection timesteps = new PackedCollection(shape(2, 1)).fill(3.0, 0.25);
+		double[] odd = run(timestepLayer(2, 7, true, 0.0, 1.0), timesteps);
+		double[] even = expectedTimestepFeatures(timesteps, 6, true, 0.0, 1.0);
+		for (int b = 0; b < 2; b++) {
+			for (int i = 0; i < 6; i++) {
+				Assert.assertEquals(even[b * 6 + i], odd[b * 7 + i], 1e-5);
+			}
+
+			Assert.assertEquals(0.0, odd[b * 7 + 6], 0.0);
+		}
 	}
 
 	/** The attention heads must divide the width of the projections. */
@@ -256,7 +270,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			}
 		}
 		assertMatches("upsample", conv2d(repeated, 1, 2, 8, 12, values(weight), values(bias), 3, 3, 1, 1),
-				run(upsample(shape, weight, bias), input));
+				run(upsample(shape, 8, 12, weight, bias), input));
 	}
 
 	/**

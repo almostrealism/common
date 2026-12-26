@@ -21,9 +21,13 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.function.DoubleConsumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Diffusion sampler that owns the sampling (inference) loop.
@@ -148,6 +152,12 @@ public class DiffusionSampler implements ConsoleFeatures {
 	 * the declaration says so, and combines the predictions with the guidance.
 	 * {@link ClassifierFreeGuidance} makes two passes (its null conditioning is the negative
 	 * prompt) and {@link DualClassifierFreeGuidance} four.
+	 *
+	 * <p>A model that {@linkplain DiffusionModel#supportsBatchSize accepts} the latent's batch size
+	 * times the number of declared conditionings is run once per step, over a batch holding the
+	 * entries of each conditioning in the declared order. Each null input must then have the shape
+	 * of the input it replaces, with the latent's batch size as its first axis. Any other model is
+	 * run once per conditioning.</p>
 	 *
 	 * <p>Each null conditioning is whatever the model was trained to see when that condition is
 	 * absent (the encoding of a negative, empty or placeholder prompt); it is not a zero tensor.
@@ -318,6 +328,9 @@ public class DiffusionSampler implements ConsoleFeatures {
 	 * checks, {@link SamplingStrategy#step}, or the progress callback still releases
 	 * them (and the latent then in flight) on the way out, rather than only on the
 	 * normal path.</p>
+	 *
+	 * <p>When the guided predictions are made in one batch, the conditioning they share across
+	 * every step is joined once, ahead of the first.</p>
 	 */
 	private PackedCollection runSamplingLoop(PackedCollection x, int startStep,
 											 Random random, PackedCollection crossAttnCond,
@@ -332,15 +345,25 @@ public class DiffusionSampler implements ConsoleFeatures {
 		long modelTotal = 0;
 		long samplingTotal = 0;
 
-		PackedCollection tTensor = new PackedCollection(new TraversalPolicy(latentShape.length(0), 1));
 		int totalSteps = numInferenceSteps - startStep;
 		boolean guided = isGuided();
+		int passes = guided ? guidance.getConditionings().size() : 1;
+		boolean batched = guided && model.supportsBatchSize(passes * latentShape.length(0));
+		PackedCollection tTensor = new PackedCollection(
+				new TraversalPolicy((batched ? passes : 1) * latentShape.length(0), 1));
 
+		PackedCollection crossAttn = null;
+		PackedCollection global = null;
 		PackedCollection currentNoise = null;
 		PackedCollection currentModelOutput = null;
 		boolean completed = false;
 
 		try {
+			crossAttn = batched ? joinConditioning("cross-attention conditioning",
+					c -> c.crossAttn(crossAttnCond, nullCrossAttnCond)) : crossAttnCond;
+			global = batched ? joinConditioning("global conditioning",
+					c -> c.global(globalCond, nullGlobalCond)) : globalCond;
+
 			for (int step = startStep; step < numInferenceSteps; step++) {
 				double t = timesteps[step];
 				double tPrev = timesteps[step + 1];
@@ -348,7 +371,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 				tTensor.fill(t);
 
 				long start = System.currentTimeMillis();
-				PackedCollection modelOutput = predict(x, tTensor, t, crossAttnCond, globalCond);
+				PackedCollection modelOutput = predict(x, tTensor, t, crossAttn, global, batched);
 				currentModelOutput = guided ? modelOutput : null;
 				modelTotal += System.currentTimeMillis() - start;
 
@@ -383,6 +406,8 @@ public class DiffusionSampler implements ConsoleFeatures {
 			completed = true;
 		} finally {
 			tTensor.destroy();
+			if (batched && crossAttn != null) crossAttn.destroy();
+			if (batched && global != null) global.destroy();
 			if (currentNoise != null) currentNoise.destroy();
 			if (currentModelOutput != null) currentModelOutput.destroy();
 			if (!completed) x.destroy();
@@ -396,46 +421,124 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Runs the model for one step, applying guidance when it is enabled.
+	 * Makes the prediction of one step, applying guidance when it is enabled.
 	 *
-	 * <p>Under guidance the model runs once per declared conditioning. The model may hand back
-	 * the same output buffer on every call, so every prediction but the last is copied before the
-	 * next pass overwrites it. The guided prediction is evaluated here because the sampling step
-	 * consumes it as data.</p>
+	 * <p>Guidance combines one prediction per declared conditioning. They come from a single call
+	 * to the model over a batch holding the entries of each conditioning in the declared order, or
+	 * from one call per conditioning. The model may hand back the same output buffer on every call,
+	 * so with separate calls every prediction but the last is copied before the next pass
+	 * overwrites it. The guided prediction is evaluated here because the sampling step consumes it
+	 * as data.</p>
 	 *
 	 * @param x the current noisy latent
-	 * @param tTensor the timestep tensor supplied to the model
+	 * @param tTensor the timestep tensor supplied to the model, with an entry for each of its batch
 	 * @param t the timestep value (the noise level of {@code x})
-	 * @param crossAttnCond cross-attention conditioning
-	 * @param globalCond global conditioning
-	 * @return the model prediction for this step
+	 * @param crossAttn cross-attention conditioning, already joined over the conditionings if batched
+	 * @param global global conditioning, already joined over the conditionings if batched
+	 * @param batched whether one call to the model makes every prediction
+	 * @return the prediction for this step, which the caller owns only if guidance is active
 	 */
 	private PackedCollection predict(PackedCollection x, PackedCollection tTensor, double t,
-									 PackedCollection crossAttnCond, PackedCollection globalCond) {
+									 PackedCollection crossAttn, PackedCollection global, boolean batched) {
 		if (!isGuided()) {
-			return model.forward(x, tTensor, crossAttnCond, globalCond);
+			return model.forward(x, tTensor, crossAttn, global);
 		}
 
 		List<DiffusionGuidance.Conditioning> conditionings = guidance.getConditionings();
+		List<PackedCollection> predictions = new ArrayList<>();
 		List<PackedCollection> copies = new ArrayList<>();
+		PackedCollection latents = null;
+
 		try {
-			List<PackedCollection> predictions = new ArrayList<>();
-			for (int i = 0; i < conditionings.size(); i++) {
-				DiffusionGuidance.Conditioning c = conditionings.get(i);
-				PackedCollection output = model.forward(x, tTensor,
-						c.crossAttn(crossAttnCond, nullCrossAttnCond), c.global(globalCond, nullGlobalCond));
-				if (i < conditionings.size() - 1) {
-					output = output.clone();
-					copies.add(output);
+			if (batched) {
+				latents = joinBatches("latent", Collections.nCopies(conditionings.size(), x));
+				PackedCollection output = model.forward(latents, tTensor, crossAttn, global);
+				if (output.getMemLength() != (long) conditionings.size() * latentShape.getTotalSize()) {
+					throw new IllegalArgumentException("The model returned " + output.getShape() + " for " +
+							batchCount(conditionings.size()) + " batches of " + latentShape);
 				}
 
-				predictions.add(output);
+				for (int i = 0; i < conditionings.size(); i++) {
+					predictions.add(output.get(i, latentShape));
+				}
+			} else {
+				for (int i = 0; i < conditionings.size(); i++) {
+					DiffusionGuidance.Conditioning c = conditionings.get(i);
+					PackedCollection output = model.forward(x, tTensor,
+							c.crossAttn(crossAttn, nullCrossAttnCond), c.global(global, nullGlobalCond));
+					if (i < conditionings.size() - 1) {
+						output = output.clone();
+						copies.add(output);
+					}
+
+					predictions.add(output);
+				}
 			}
 
 			return guidance.combine(x, t, predictions).evaluate();
 		} finally {
+			if (latents != null) latents.destroy();
 			copies.forEach(PackedCollection::destroy);
 		}
+	}
+
+	/**
+	 * Joins the values one conditioning input takes in each pass the guidance declares into a
+	 * single batch, in the declared order.
+	 *
+	 * @param name  what the input is, for the failure message
+	 * @param input the value of the input under a conditioning, or null if the model takes none
+	 * @return a new collection holding every pass's value, or null when the model takes none
+	 */
+	private PackedCollection joinConditioning(String name,
+											  Function<DiffusionGuidance.Conditioning, PackedCollection> input) {
+		return joinBatches(name, guidance.getConditionings().stream().map(input).collect(Collectors.toList()));
+	}
+
+	/**
+	 * Copies the values of one model input, one per prediction, into a single batch.
+	 *
+	 * @param name   what the input is, for the failure message
+	 * @param values the value for each prediction, in order; each null if the model takes none
+	 * @return a new collection holding all of them, or null when every value is null
+	 * @throws IllegalArgumentException if only some are given, their shapes differ, or their first
+	 *                                  axis is not the latent's batch
+	 */
+	private PackedCollection joinBatches(String name, List<PackedCollection> values) {
+		if (values.stream().allMatch(Objects::isNull)) return null;
+
+		if (values.stream().anyMatch(Objects::isNull)) {
+			throw new IllegalArgumentException("The " + name + " is given for only some of the " +
+					values.size() + " predictions; a model that makes them in one batch needs it for each");
+		}
+
+		TraversalPolicy shape = values.get(0).getShape();
+		for (PackedCollection value : values) {
+			if (!shape.equalsIgnoreAxis(value.getShape()) || shape.length(0) != latentShape.length(0)) {
+				throw new IllegalArgumentException("The " + name + " of shape " + shape + " and its value of shape " +
+						value.getShape() + " for another prediction cannot form one batch; each needs the same " +
+						"shape, starting with the latent's batch size of " + latentShape.length(0));
+			}
+		}
+
+		PackedCollection joined = new PackedCollection(
+				shape.traverse(0).replaceDimension(0, values.size() * shape.length(0)));
+		for (int i = 0; i < values.size(); i++) {
+			joined.setFrom(i * values.get(i).getMemLength(), values.get(i));
+		}
+
+		return joined;
+	}
+
+	/**
+	 * Names a number of batches in words where it is small, for messages.
+	 *
+	 * @param count the number of batches
+	 * @return the count in words up to four, otherwise in digits
+	 */
+	private static String batchCount(int count) {
+		String[] words = { "zero", "one", "two", "three", "four" };
+		return count < words.length ? words[count] : String.valueOf(count);
 	}
 
 	/**

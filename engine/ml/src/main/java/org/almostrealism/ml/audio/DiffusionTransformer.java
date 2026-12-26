@@ -891,7 +891,7 @@ public class DiffusionTransformer extends CheckpointDiffusionModel implements Di
 
 		// Provide a zero tensor for null conditioning when the model expects the input
 		if (globalCondDim > 0 && globalCond == null) {
-			globalCond = new PackedCollection(globalCondDim);
+			globalCond = new PackedCollection(getModel().getInputShape().length(0), globalCondDim);
 		}
 
 		if (hasCrossAttn && globalCondDim > 0) {
@@ -903,6 +903,17 @@ public class DiffusionTransformer extends CheckpointDiffusionModel implements Di
 		} else {
 			return compiled.forward(x, t);
 		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>This model is compiled for one batch size, that of its latent input, and accepts no
+	 * other.</p>
+	 */
+	@Override
+	public boolean supportsBatchSize(int batchSize) {
+		return getModel().getInputShape().length(0) == batchSize;
 	}
 
 	@Override

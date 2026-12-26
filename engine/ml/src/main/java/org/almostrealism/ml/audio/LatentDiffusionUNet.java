@@ -67,7 +67,8 @@ import java.util.List;
  * h      = resnet(transformer(resnet(h, temb), context), temb)       mid_block
  * for each level, deepest first, for each of layersPerBlock + 1 blocks:
  *     h  = resnet(concat(h, skip), temb); h = transformer(h, context) if cross-attention
- *     after the last block of every level but the full-resolution one: h = upsample(h)
+ *     after the last block of every level but the full-resolution one: h = upsample(h) to the
+ *     resolution of the next skip, which is double or, for an odd encoder size, one less
  * out    = conv_out(silu(group_norm(h)))
  * </pre>
  *
@@ -333,7 +334,8 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 			}
 
 			if (level > 0) {
-				unet.add(upsample(current(unet),
+				TraversalPolicy target = skips.getFirst().getOutputShape();
+				unet.add(upsample(current(unet), target.length(2), target.length(3),
 						createWeight(prefix + ".upsamplers.0.conv.weight", channels, channels, 3, 3),
 						createWeight(prefix + ".upsamplers.0.conv.bias", channels)));
 			}

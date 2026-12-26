@@ -19,10 +19,10 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
-import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
@@ -97,7 +97,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * {@code unet_upsample} and {@code unet_downsample} layers are the single definition of the
 	 * structure that {@link #upsample(int, int)} and {@link #downsample(int, int)} build: a
 	 * rearrangement of the feature map (nearest-neighbour 2x upsampling, or a pixel unshuffle that
-	 * folds each 2x2 block of pixels into the channels) followed by a convolution.
+	 * folds each 2x2 block of pixels into the channels) followed by a convolution. Its
+	 * {@code unet_upsample_to} layer is the upsampling that ends at a given height and width, built by
+	 * {@link #upsample(TraversalPolicy, int, int, PackedCollection, PackedCollection)}.
 	 */
 	String UNET_RESAMPLING_ASSET = "/pdsl/unet_resampling.pdsl";
 
@@ -138,7 +140,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * Creates sinusoidal timestep embeddings with default scale.
 	 *
 	 * @param inputCount Output embedding dimension (will use inputCount/2 frequencies)
-	 * @param flip Whether to flip the frequency order
+	 * @param flip Whether the cosines come before the sines
 	 * @param downscaleFreqShift Shift applied to frequency downscaling
 	 * @return Factor that computes timestep embeddings from input timesteps
 	 */
@@ -150,7 +152,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * Creates sinusoidal timestep embeddings with custom scale.
 	 *
 	 * @param inputCount Output embedding dimension
-	 * @param flip Whether to flip the frequency order
+	 * @param flip Whether the cosines come before the sines
 	 * @param downscaleFreqShift Shift applied to frequency downscaling
 	 * @param scale Scaling factor for the embeddings
 	 * @return Factor that computes timestep embeddings from input timesteps
@@ -167,94 +169,28 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * can use to condition its predictions. The embeddings use exponentially-spaced
 	 * frequencies for a smooth representation across all timesteps.</p>
 	 *
-	 * <p>With {@code half = inputCount / 2}, frequency {@code i} is
-	 * {@code exp(-ln(maxPeriod) * i / (half - downscaleFreqShift))}, and the argument of
-	 * timestep {@code t} at that frequency is {@code scale * t * frequency}. The embedding
-	 * holds the sines of the {@code half} arguments followed by their cosines, or the cosines
-	 * followed by the sines when {@code flip} is set: the timestep embedding of the latent
-	 * diffusion U-Nets of image and audio diffusion models. A {@code scale} other than one lets
-	 * a caller that holds the timestep as a fraction of the training schedule embed it as the
-	 * step index the model was trained on.</p>
+	 * <p>With {@code h = inputCount / 2} frequencies {@code w_i = exp(-ln(maxPeriod) * i / (h -
+	 * downscaleFreqShift))}, the embedding of timestep {@code t} is {@code sin(scale * t * w_i)} in
+	 * its first {@code h} entries and {@code cos(scale * t * w_i)} in the next {@code h}, or the
+	 * cosines first when {@code flip} is set; an odd {@code inputCount} leaves a final zero. It is
+	 * the {@link #sinusoidalPositions(io.almostrealism.relation.Producer, int, boolean, double,
+	 * double, double) sinusoidal table} of the timesteps, the one a Transformer's position table is built from.</p>
 	 *
-	 * @param inputCount Output embedding dimension, which must be even (uses inputCount/2 frequencies)
-	 * @param flip Whether the cosines come first
+	 * @param inputCount Output embedding dimension, at least two (uses inputCount/2 frequencies)
+	 * @param flip Whether the cosines come before the sines
 	 * @param downscaleFreqShift Shift applied when computing frequency spacing
-	 * @param scale Factor applied to the timestep before it multiplies the frequencies
+	 * @param scale Scaling factor applied to the arguments of the sinusoids
 	 * @param maxPeriod Maximum period for the sinusoidal functions (default 10000)
-	 * @return Factor mapping a {@code [batch, 1]} timestep input to its {@code [batch, inputCount]} embedding
-	 * @throws IllegalArgumentException if {@code inputCount} is odd or smaller than two
+	 * @return Factor that maps {@code n} timesteps to their {@code [n, inputCount]} embeddings
+	 * @throws IllegalArgumentException if {@code inputCount} is smaller than two, too narrow for a
+	 *                                  single sine and cosine
 	 */
 	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, int maxPeriod) {
-		if (inputCount < 2 || inputCount % 2 != 0) {
-			throw new IllegalArgumentException("Timestep embeddings require an even width, not " + inputCount);
+		if (inputCount < 2) {
+			throw new IllegalArgumentException("Timestep embeddings require a width of at least two, not " + inputCount);
 		}
 
-		int hDim = inputCount / 2;
-		CollectionProducer frequencies = integers(0, hDim)
-				.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp()
-				.reshape(hDim, 1);
-
-		return input -> {
-			int batch = shape(input).getTotalSize();
-			return sinusoids(shape(batch, inputCount),
-					sinusoidArguments(c(input).reshape(batch, 1), frequencies, scale), flip);
-		};
-	}
-
-	/**
-	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer, so that
-	 * a computed (rather than learned) frequency ladder can drive it without leaving the graph: the
-	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and
-	 * then their cosines followed by their sines, whether the frequencies are learned or a
-	 * geometric ladder.
-	 *
-	 * @param batchSize   batch dimension
-	 * @param outFeatures number of output features; must be even for sin/cos pairs
-	 * @param input       the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param frequencies the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @return a producer of the Fourier feature projection, {@code [batchSize, outFeatures]}
-	 * @throws IllegalArgumentException if {@code outFeatures} is odd
-	 */
-	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
-											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
-		return sinusoids(shape(batchSize, outFeatures),
-				sinusoidArguments(input, frequencies, 2.0 * Math.PI), true);
-	}
-
-	/**
-	 * The arguments of a sinusoidal embedding, {@code scale * input * frequencies^T}: the projection
-	 * every sinusoidal embedding of this interface starts with, whether its frequencies are learned
-	 * ({@link #fourierFeatures(int, int, Producer, Producer)}) or a geometric ladder
-	 * ({@link #timesteps(int, boolean, double, double, int)}), so that both build the same graph.
-	 *
-	 * @param input       the input, {@code [batch, inFeatures]}
-	 * @param frequencies the frequency matrix, {@code [n, inFeatures]}
-	 * @param scale       the factor applied to every argument
-	 * @return a producer of the arguments, {@code [batch, n]}
-	 */
-	private CollectionProducer sinusoidArguments(Producer<PackedCollection> input,
-												 Producer<PackedCollection> frequencies, double scale) {
-		return multiply(c(scale), matmul(c(input), c(frequencies).transpose(1)));
-	}
-
-	/**
-	 * The cosines and sines of {@code arguments} side by side, the step every sinusoidal embedding
-	 * of this interface ends with, whatever its arguments are.
-	 *
-	 * @param shape        the shape of the embedding, {@code [batch, 2 * n]}
-	 * @param arguments    the arguments, {@code [batch, n]}
-	 * @param cosinesFirst whether the cosines precede the sines
-	 * @return a producer of the embedding
-	 */
-	private CollectionProducer sinusoids(TraversalPolicy shape, CollectionProducer arguments,
-										 boolean cosinesFirst) {
-		return cosinesFirst ? concat(shape, cos(arguments), sin(arguments))
-				: concat(shape, sin(arguments), cos(arguments));
+		return input -> sinusoidalPositions(input, inputCount, flip, downscaleFreqShift, scale, maxPeriod);
 	}
 
 	/**
@@ -277,6 +213,11 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * timestep -> Linear(inputCount, timeLen) -> SiLU -> Linear(timeLen, outLen)
 	 * </pre>
 	 *
+	 * <p>The structure is the one {@link #siluMlp(TraversalPolicy, PackedCollection, PackedCollection,
+	 * PackedCollection, PackedCollection, ComputeRequirement...)} builds. The weights are drawn during
+	 * the block's setup, as those of {@link #dense(int, int)} are: a normal sample divided by the
+	 * width of the layer's input, with a bias of zero.</p>
+	 *
 	 * @param inputCount Dimension of input timestep features
 	 * @param timeLen Hidden layer dimension
 	 * @param outLen Output dimension (typically matches model hidden dimension)
@@ -288,12 +229,13 @@ public interface DiffusionFeatures extends LayerFeatures {
 		PackedCollection weightOut = new PackedCollection(shape(outLen, timeLen));
 		PackedCollection biasOut = new PackedCollection(shape(outLen));
 
-		// Initialized as dense(int, int) initializes its own: randn / inputSize, and a zero bias
-		SequentialBlock mlp = new SequentialBlock(shape(inputCount));
-		mlp.add(siluMlp(shape(inputCount), weightIn, biasIn, weightOut, biasOut));
-		mlp.addSetup(randnInit(weightIn, 1.0 / inputCount));
-		mlp.addSetup(randnInit(weightOut, 1.0 / timeLen));
-		return mlp;
+		OperationList initialization = new OperationList();
+		initialization.add(randnInit(weightIn, 1.0 / inputCount));
+		initialization.add(randnInit(weightOut, 1.0 / timeLen));
+
+		SequentialBlock embedding = new SequentialBlock(shape(inputCount), initialization);
+		embedding.add(siluMlp(shape(inputCount), weightIn, biasIn, weightOut, biasOut));
+		return embedding;
 	}
 
 	/**
@@ -326,6 +268,51 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 */
 	default Function<TraversalPolicy, Block> upsample(int dim, int dimOut) {
 		return shape -> resamplingStage("unet_upsample", shape, dim, dimOut, 3);
+	}
+
+	/**
+	 * Builds an upsampling stage that ends at the given height and width, from an existing
+	 * convolution weight and bias. A U-Net decoder uses it to reach the resolution of the encoder
+	 * map it is about to be joined with.
+	 *
+	 * <p>A strided 3x3 downsampling convolution with padding 1
+	 * ({@link #convolution2d(TraversalPolicy, PackedCollection, PackedCollection, int, int,
+	 * ComputeRequirement...)} with a stride of 2) rounds an odd size up, so a height of 102 passes
+	 * through 51, 26 and 13. Doubling 26 gives 52 rows where the encoder had 51; this stage gives
+	 * the 51 that resizing by nearest neighbour to that size gives, which is the convention of the
+	 * reference latent diffusion U-Nets. Each target size is therefore twice the input size or one
+	 * less than that, and any other is rejected.</p>
+	 *
+	 * <p>The structure is the {@code unet_upsample_to} layer of {@link #UNET_RESAMPLING_ASSET}.</p>
+	 *
+	 * @param inputShape the shape of the feature map, {@code [batch, channels, h, w]}
+	 * @param height     the output height, {@code 2 * h} or {@code 2 * h - 1}
+	 * @param width      the output width, {@code 2 * w} or {@code 2 * w - 1}
+	 * @param weight     the convolution weight, {@code [outChannels, channels, 3, 3]}
+	 * @param bias       the convolution bias, {@code [outChannels]}, or {@code null}
+	 * @return a block mapping {@code inputShape} to {@code [batch, outChannels, height, width]}
+	 * @throws IllegalArgumentException if either target size is not one this stage can end at
+	 */
+	default Block upsample(TraversalPolicy inputShape, int height, int width,
+						   PackedCollection weight, PackedCollection bias) {
+		if (inputShape.getDimensions() != 4) {
+			throw new IllegalArgumentException("upsampling takes a [batch, channels, height, width] map, not "
+					+ inputShape);
+		}
+
+		int doubledHeight = 2 * inputShape.length(2);
+		int doubledWidth = 2 * inputShape.length(3);
+		if (height < doubledHeight - 1 || height > doubledHeight
+				|| width < doubledWidth - 1 || width > doubledWidth) {
+			throw new IllegalArgumentException("a " + inputShape.length(2) + "x" + inputShape.length(3)
+					+ " map cannot be upsampled to " + height + "x" + width
+					+ "; each size must be double the input's, or one less than that");
+		}
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("out_height", height);
+		args.put("out_width", width);
+		return resamplingStage("unet_upsample_to", inputShape, weight, bias, args);
 	}
 
 	/**
@@ -370,10 +357,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 
 	/**
 	 * Builds a layer of {@link #UNET_RESAMPLING_ASSET} for a {@code [batch, channels, height, width]}
-	 * feature map, binding the dimensions of the map and a new convolution weight and bias. The
-	 * block's {@link Block#setup() setup} initializes them as
-	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
-	 * initializes an untrained convolution: normal samples scaled by
+	 * feature map, binding the dimensions of the map and a new convolution weight and bias. They are
+	 * initialized as {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
+	 * initializes an untrained convolution, during the block's setup: normal samples scaled by
 	 * {@code 1 / (convChannels * kernel * kernel)}. The asset validates the map against the weight
 	 * only while the layer is built, so when it rejects the map (for example because its channels
 	 * do not match {@code convChannels}) the weight and bias are destroyed before the exception
@@ -392,12 +378,13 @@ public interface DiffusionFeatures extends LayerFeatures {
 		PackedCollection weight = new PackedCollection(shape(outChannels, convChannels, kernel, kernel));
 		PackedCollection bias = new PackedCollection(shape(outChannels));
 		double scale = 1.0 / (convChannels * kernel * kernel);
+		OperationList initialization = new OperationList();
+		initialization.add(randnInit(weight, scale));
+		initialization.add(randnInit(bias, scale));
 
 		try {
-			SequentialBlock stage = new SequentialBlock(inputShape);
-			stage.add(resamplingLayer(layer, inputShape, weight, bias));
-			stage.addSetup(randnInit(weight, scale));
-			stage.addSetup(randnInit(bias, scale));
+			SequentialBlock stage = new SequentialBlock(inputShape, initialization);
+			stage.add(resamplingStage(layer, inputShape, weight, bias, new HashMap<>()));
 			return stage;
 		} catch (RuntimeException e) {
 			weight.destroy();
@@ -407,32 +394,20 @@ public interface DiffusionFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Builds the upsampling stage of {@link #UNET_RESAMPLING_ASSET} over a convolution a checkpoint
-	 * supplies: nearest-neighbour 2x upsampling followed by a 3x3 convolution with zero padding 1,
-	 * {@code (batch, channels, h, w) -> (batch, outChannels, 2h, 2w)}.
-	 *
-	 * @param inputShape the feature map shape {@code [batch, channels, height, width]}
-	 * @param convWeight the convolution weight {@code [outChannels, channels, 3, 3]}
-	 * @param convBias   the convolution bias {@code [outChannels]}, or {@code null}
-	 * @return the upsampling block
-	 */
-	default Block upsample(TraversalPolicy inputShape, PackedCollection convWeight, PackedCollection convBias) {
-		return resamplingLayer("unet_upsample", inputShape, convWeight, convBias);
-	}
-
-	/**
 	 * Builds a layer of {@link #UNET_RESAMPLING_ASSET} for a {@code [batch, channels, height, width]}
-	 * feature map, binding the dimensions of the map and the convolution weight and bias.
+	 * feature map from an existing convolution weight and bias.
 	 *
 	 * @param layer      the layer of the asset to build
 	 * @param inputShape the shape of the feature map
-	 * @param weight     the convolution weight
-	 * @param bias       the convolution bias, or {@code null}
+	 * @param weight     the convolution weight, {@code [outChannels, inChannels, kernel, kernel]}
+	 * @param bias       the convolution bias, {@code [outChannels]}, or {@code null}
+	 * @param extraArgs  arguments the layer takes beyond the map's dimensions and the convolution
 	 * @return the resampling block
 	 */
-	private Block resamplingLayer(String layer, TraversalPolicy inputShape,
-								  PackedCollection weight, PackedCollection bias) {
-		Map<String, Object> args = new HashMap<>();
+	private Block resamplingStage(String layer, TraversalPolicy inputShape,
+								  PackedCollection weight, PackedCollection bias,
+								  Map<String, Object> extraArgs) {
+		Map<String, Object> args = new HashMap<>(extraArgs);
 		args.put("batch", inputShape.length(0));
 		args.put("channels", inputShape.length(1));
 		args.put("height", inputShape.length(2));

@@ -47,7 +47,7 @@ import java.util.Map;
  *
  * <p>The convolution into the first resolution level and the strided 3x3 downsampler between levels
  * are plain convolutions ({@code convolution2d} with stride 1 and 2). The upsampler is
- * {@link #upsample(TraversalPolicy, PackedCollection, PackedCollection)} of
+ * {@link #upsample(TraversalPolicy, int, int, PackedCollection, PackedCollection)} of
  * {@link DiffusionFeatures}, and the timestep features are
  * a {@link #layer layer} of {@link #timesteps(int, boolean, double, double)}. A skip connection from the encoder
  * half to the decoder half is a {@link org.almostrealism.model.SequentialBlock#branch() branch} of
