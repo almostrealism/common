@@ -18,6 +18,7 @@ package io.flowtree.api;
 
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.ActiveJob;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.jobs.JobCompletionEvent;
@@ -127,8 +128,8 @@ public final class PullRequestEventHandler implements ConsoleFeatures {
      * @param body the request body, or {@code null}
      * @return a JSON object carrying {@code ok}, the {@code cancelled} job ids
      *         and their {@code count}; or {@code ok:false} with an
-     *         {@code error} when the branch or repository is missing or the
-     *         branch resolves ambiguously,
+     *         {@code error} when the branch or repository is missing, the
+     *         branch resolves ambiguously or the job store cannot be read,
      *         so the caller can tell a failed cancellation from one that found
      *         nothing to cancel
      */
@@ -148,7 +149,7 @@ public final class PullRequestEventHandler implements ConsoleFeatures {
         List<String> cancelled;
         try {
             cancelled = cancelInFlightJobs(repoUrl, headBranch, prNumber, merged, eventInstant);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JobStateUnavailableException e) {
             return "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(e.getMessage()) + "\"}";
         }
 
@@ -180,6 +181,8 @@ public final class PullRequestEventHandler implements ConsoleFeatures {
      * @throws IllegalArgumentException when {@code repoUrl} is absent, or the
      *         branch resolves to more than one workstream; nothing is
      *         cancelled, and the message says what is missing
+     * @throws JobStateUnavailableException when the job store cannot list the
+     *         workstream's jobs; nothing is cancelled
      */
     public List<String> cancelInFlightJobs(String repoUrl, String headBranch,
             String prNumber, boolean merged, Instant eventInstant) {
@@ -208,14 +211,16 @@ public final class PullRequestEventHandler implements ConsoleFeatures {
         String workstreamId = resolution.match().getWorkstreamId();
 
         String reason = reasonFor(prNumber, merged, headBranch);
-        for (ActiveJob job : statsStore.getActiveJobs(workstreamId)) {
+        List<ActiveJob> active = statsStore.getActiveJobs(workstreamId);
+        List<PendingJob> pending = statsStore.getPendingJobs(workstreamId);
+        for (ActiveJob job : active) {
             if (job.jobId() == null) continue;
             Instant accepted = statsStore.getSubmittedAt(job.jobId());
             if (accepted == null) accepted = job.startedAt();
             if (accepted == null || !accepted.isBefore(cutoff)) continue;
             cancel(workstreamId, job.jobId(), job.description(), reason, cancelled);
         }
-        for (PendingJob job : statsStore.getPendingJobs(workstreamId)) {
+        for (PendingJob job : pending) {
             if (job.jobId() == null || job.submittedAt() == null
                     || !job.submittedAt().isBefore(cutoff)) {
                 continue;
