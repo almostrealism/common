@@ -136,11 +136,11 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	 *
 	 * @param shape  the shape of the token sequence, {@code (batch, seqLen)}
 	 * @param random not read; the start is not random
-	 * @return a sequence of mask tokens
+	 * @return a producer of a sequence of mask tokens
 	 */
 	@Override
-	public PackedCollection sampleInitialNoise(int[] shape, Random random) {
-		return new PackedCollection(shape).fill(maskIndex);
+	public CollectionProducer sampleInitialNoise(int[] shape, Random random) {
+		return constant(new TraversalPolicy(shape), maskIndex);
 	}
 
 	/**
@@ -154,12 +154,12 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	 *
 	 * @param shape  the shape of the token sequence, {@code (batch, seqLen)}
 	 * @param random the source of the noise
-	 * @return the noise, {@code (batch, seqLen, vocabSize)}
+	 * @return a producer of the noise, {@code (batch, seqLen, vocabSize)}
 	 */
 	@Override
-	public PackedCollection sampleNoise(int[] shape, Random random) {
+	public CollectionProducer sampleNoise(int[] shape, Random random) {
 		int[] noiseShape = IntStream.concat(IntStream.of(shape), IntStream.of(vocabSize)).toArray();
-		return new PackedCollection(noiseShape).randFill(random);
+		return rand(new TraversalPolicy(noiseShape), random);
 	}
 
 	/**

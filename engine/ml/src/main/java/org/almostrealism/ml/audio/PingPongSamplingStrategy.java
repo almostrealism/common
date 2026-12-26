@@ -17,10 +17,9 @@
 package org.almostrealism.ml.audio;
 
 import org.almostrealism.ml.diffusion.DistributionShift;
+import org.almostrealism.ml.diffusion.FlowMatchingEulerSamplingStrategy;
 import org.almostrealism.ml.diffusion.SamplingStrategy;
-import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
-import org.almostrealism.collect.PackedCollection;
 
 /**
  * Ping-pong (rectified flow) sampling strategy.
@@ -30,14 +29,17 @@ import org.almostrealism.collect.PackedCollection;
  * {@code 2}; a length-adaptive {@link LogSNRShift} or any other warp can be supplied to match a
  * particular model's sampling schedule.
  *
- * <p>Each step interpolates between the denoised prediction and fresh noise:
+ * <p>The process is the rectified flow of {@link FlowMatchingEulerSamplingStrategy} in the
+ * convention where time one is noise and time zero is clean, and its clean-sample estimate and
+ * noising are that strategy's. Instead of an Euler step, each step goes all the way to the clean
+ * estimate and noises it again to the next time with fresh noise:
  * {@code x_{t-1} = (1 - sigma_{t-1}) * denoised + sigma_{t-1} * noise}.
  *
  * @see SamplingStrategy
  * @see DistributionShift
  * @author Michael Murray
  */
-public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures {
+public class PingPongSamplingStrategy extends FlowMatchingEulerSamplingStrategy {
 
 	/** Warp applied to the uniform timestep grid. */
 	private final DistributionShift shift;
@@ -102,11 +104,13 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 	 */
 	public DistributionShift getShift() { return shift; }
 
+	/** The schedule for a latent of no particular length; see {@link #getTimesteps(int, int, int)}. */
 	@Override
 	public double[] getTimesteps(int numSteps, int numInferenceSteps) {
 		return getTimesteps(numSteps, numInferenceSteps, 0);
 	}
 
+	/** The uniform grid from {@code sigmaMax} to {@code sigmaMin}, warped by the shift. */
 	@Override
 	public double[] getTimesteps(int numSteps, int numInferenceSteps, int sequenceLength) {
 		double[] timesteps = shift.schedule(numInferenceSteps, sigmaMax, sequenceLength);
@@ -115,9 +119,10 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 	}
 
 	/**
-	 * The ping-pong step: {@code denoised = x - t * modelOutput}, then
-	 * {@code (1 - tPrev) * denoised + tPrev * noise}, which for an element whose next time is zero
-	 * is the denoised value alone. Without noise the step is the denoised value.
+	 * The ping-pong step: the {@link #cleanSample clean estimate} {@code x - t * modelOutput},
+	 * {@link #addNoise noised} to {@code tPrev}, {@code (1 - tPrev) * denoised + tPrev * noise},
+	 * which for an element whose next time is zero is the denoised value alone. Without noise the
+	 * step is the denoised value.
 	 */
 	@Override
 	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
@@ -125,18 +130,12 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 		CollectionProducer denoised = cleanSample(x, modelOutput, t);
 		if (noise == null) return denoised;
 
-		return denoised.multiply(c(1.0).subtract(tPrev)).add(noise.multiply(tPrev));
+		return addNoise(denoised, tPrev, noise);
 	}
 
-	/** The rectified-flow estimate {@code x - t * modelOutput}. */
+	/** Every step but the last draws fresh noise. */
 	@Override
-	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
-		return x.subtract(modelOutput.multiply(t));
-	}
-
-	/** The rectified-flow interpolation {@code (1 - t) * cleanSample + t * noise}. */
-	@Override
-	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
-		return cleanSample.multiply(c(1.0).subtract(t)).add(noise.multiply(t));
+	public boolean usesNoise() {
+		return true;
 	}
 }

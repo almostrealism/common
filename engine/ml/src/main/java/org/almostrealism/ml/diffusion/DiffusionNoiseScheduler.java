@@ -30,9 +30,9 @@ import java.util.Random;
  * scaled-linear beta schedules (see {@link BetaSchedule}). The scheduler handles adding noise
  * during training and denoising during inference (sampling).</p>
  *
- * <p>All operations use the Producer pattern for GPU-accelerated computation.
- * Schedule values are stored as {@link PackedCollection} objects and computed
- * using hardware acceleration.</p>
+ * <p>All operations use the Producer pattern for GPU-accelerated computation. The schedule
+ * values are producers of the {@link BetaSchedule}, composed into every computation that reads
+ * them; nothing is realized when the scheduler is built.</p>
  *
  * <p>Timesteps are producers. A timestep that changes from call to call is held in a collection, as
  * below: it is then an argument of the kernel, and one kernel serves every timestep. A constant
@@ -84,10 +84,10 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	private final BetaSchedule schedule;
 
 	/** Per-step alpha values derived from the beta schedule. */
-	private final PackedCollection alphas;
+	private final CollectionProducer alphas;
 
 	/** Cumulative product of alphas, representing signal retention at each timestep. */
-	private final PackedCollection alphasCumprod;
+	private final CollectionProducer alphasCumprod;
 
 	/**
 	 * Creates a noise scheduler with cosine schedule.
@@ -132,11 +132,8 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		this.random = random;
 		this.schedule = schedule;
 
-		this.alphasCumprod = new PackedCollection(numSteps);
-		this.alphas = new PackedCollection(numSteps);
-
-		schedule.alphasCumprod(numSteps, betaStart, betaEnd).into(alphasCumprod).evaluate();
-		schedule.alphas(numSteps, betaStart, betaEnd).into(alphas).evaluate();
+		this.alphasCumprod = schedule.alphasCumprod(numSteps, betaStart, betaEnd);
+		this.alphas = schedule.alphas(numSteps, betaStart, betaEnd);
 	}
 
 	/**
@@ -191,7 +188,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @return Producer for the noisy sample at timestep t
 	 */
 	public CollectionProducer addNoise(CollectionProducer x0, CollectionProducer noise, CollectionProducer t) {
-		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
+		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
 		return x0.multiply(sqrt(alphaBar)).add(noise.multiply(sqrt(c(1.0).subtract(alphaBar))));
 	}
 
@@ -208,7 +205,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 */
 	public CollectionProducer cleanSample(CollectionProducer xt, CollectionProducer modelOutput,
 										  CollectionProducer t, PredictionType prediction) {
-		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
+		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
 		return prediction.cleanSample(xt, modelOutput, sqrt(alphaBar), sqrt(c(1.0).subtract(alphaBar)));
 	}
 
@@ -230,9 +227,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 */
 	public CollectionProducer step(CollectionProducer xt, CollectionProducer predictedNoise,
 								   CollectionProducer t, CollectionProducer noise) {
-		CollectionProducer alpha = scheduleAt(cp(alphas), t);
-		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
-		CollectionProducer alphaBarPrev = scheduleAt(schedule.previousAlphasCumprod(cp(alphasCumprod)), t);
+		CollectionProducer alpha = scheduleAt(alphas, t);
+		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
+		CollectionProducer alphaBarPrev = scheduleAt(schedule.previousAlphasCumprod(alphasCumprod), t);
 
 		CollectionProducer beta = c(1.0).subtract(alpha);
 		CollectionProducer variance = c(1.0).subtract(alphaBar);
@@ -313,9 +310,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 			throw new IllegalArgumentException("A stochastic DDIM step (eta = " + eta + ") requires noise");
 		}
 
-		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
+		CollectionProducer alphaBar = scheduleAt(alphasCumprod, t);
 		CollectionProducer alphaBarPrev = scheduleAt(
-				schedule.previousAlphasCumprod(cp(alphasCumprod)), tPrev.add(c(1.0)));
+				schedule.previousAlphasCumprod(alphasCumprod), tPrev.add(c(1.0)));
 
 		CollectionProducer x0Clamped = bound(cleanSample(xt, modelOutput, t, prediction), -10.0, 10.0);
 		CollectionProducer epsPred = prediction.noise(xt, modelOutput,
@@ -365,24 +362,45 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	}
 
 	/**
-	 * Gets the cumulative alpha (alpha_bar) at timestep t.
+	 * The cumulative alpha ({@code alpha_bar}) of every training timestep, computed by the
+	 * {@link BetaSchedule} when the producer is evaluated.
 	 *
-	 * @param t Timestep
-	 * @return Alpha cumulative product at t
+	 * @return a producer of the {@link #getNumSteps()} cumulative alphas
 	 */
-	public double getAlphaCumprod(int t) {
-		return alphasCumprod.toDouble(t);
+	public CollectionProducer alphasCumprod() {
+		return alphasCumprod;
 	}
 
 	/**
-	 * Gets the per-step alpha at timestep t: the ratio of consecutive cumulative
-	 * alphas, with alpha at step zero equal to the first cumulative alpha.
+	 * The per-step alpha of every training timestep: the ratio of consecutive cumulative alphas,
+	 * with alpha at step zero equal to the first cumulative alpha.
 	 *
-	 * @param t Timestep
-	 * @return Alpha at t
+	 * @return a producer of the {@link #getNumSteps()} alphas
 	 */
-	public double getAlpha(int t) {
-		return alphas.toDouble(t);
+	public CollectionProducer alphas() {
+		return alphas;
+	}
+
+	/**
+	 * The fraction of the training timesteps a timestep index stands for, {@code t / numSteps}: the
+	 * time a model trained on this schedule is given.
+	 *
+	 * @param t the timestep indices
+	 * @return a producer of the normalized times, in the shape of {@code t}
+	 */
+	public CollectionProducer normalizedTime(CollectionProducer t) {
+		return t.divide(c((double) numSteps));
+	}
+
+	/**
+	 * The training timestep index a {@link #normalizedTime normalized time} stands for: the time
+	 * times the number of training timesteps, rounded to the nearest integer.
+	 *
+	 * @param time the normalized times
+	 * @return a producer of the indices, in the shape of {@code time}
+	 */
+	public CollectionProducer timestepIndex(CollectionProducer time) {
+		return round(time.multiply(c((double) numSteps)));
 	}
 
 	/**

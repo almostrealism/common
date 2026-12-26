@@ -152,8 +152,9 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		int t = 400;
 
 		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000, new Random(1));
-		double signal = Math.sqrt(scheduler.getAlphaCumprod(t));
-		double noise = Math.sqrt(1.0 - scheduler.getAlphaCumprod(t));
+		double alphaBar = scheduler.alphasCumprod().evaluate().toDouble(t);
+		double signal = Math.sqrt(alphaBar);
+		double noise = Math.sqrt(1.0 - alphaBar);
 
 		for (PredictionType prediction : PredictionType.values()) {
 			double[] coefficients = switch (prediction) {

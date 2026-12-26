@@ -64,7 +64,7 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase implements Compi
 		double[][] reference = { { 1.0, 1.0 }, { 0.5, 1.0 }, { 0.0, 0.25 }, { 0.0, 0.0 } };
 
 		PackedCollection result = sampler.sampleChunked(11L, times, null, null);
-		PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(11L));
+		PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(11L)).evaluate();
 
 		double[] factor = { 1.0, 1.0 };
 		for (int s = 0; s < 3; s++) {
@@ -229,7 +229,7 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase implements Compi
 
 		double[] times = strategy.getTimesteps(1000, 4);
 		Random random = new Random(19L);
-		PackedCollection expected = strategy.sampleInitialNoise(LATENT.extent(), random);
+		PackedCollection expected = strategy.sampleInitialNoise(LATENT.extent(), random).evaluate();
 		for (int i = 0; i < 4; i++) {
 			PackedCollection output = cp(expected).multiply(RATE).evaluate();
 			PackedCollection noise = new PackedCollection(LATENT).randnFill(random);
@@ -282,7 +282,7 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase implements Compi
 
 		PackedCollection result = new DiffusionSampler(new LinearVelocityModel(LATENT), rising, 1000, LATENT)
 				.setNumInferenceSteps(4).setVerbose(false).sample(17L, null, null);
-		PackedCollection initial = rising.sampleInitialNoise(LATENT.extent(), new Random(17L));
+		PackedCollection initial = rising.sampleInitialNoise(LATENT.extent(), new Random(17L)).evaluate();
 		for (int i = 0; i < LATENT.getTotalSize(); i++) {
 			assertEquals("element " + i, initial.toDouble(i) * Math.pow(1.0 + RATE / 4, 4), result.toDouble(i), 1e-5);
 		}
@@ -309,7 +309,7 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase implements Compi
 						.setVerbose(false);
 
 				PackedCollection result = sampler.sampleChunked(13L, idle, null, null);
-				PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(13L));
+				PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(13L)).evaluate();
 				Assert.assertArrayEquals(prediction + " eta=" + eta, noise.toArray(), result.toArray(), 0.0);
 			}
 		}
@@ -360,7 +360,7 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase implements Compi
 		PackedCollection staggered = PackedCollection.of(1.0, 1.0, 0.0, 0.5)
 				.reshape(new TraversalPolicy(2, 2));
 		PackedCollection result = sampler.sampleChunked(29L, staggered, null, null);
-		PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(29L));
+		PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(29L)).evaluate();
 
 		int sequence = LATENT.length(2);
 		for (int i = 0; i < LATENT.getTotalSize(); i++) {
@@ -387,7 +387,7 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase implements Compi
 				.setNumInferenceSteps(1).setVerbose(false)
 				.setGuidance(new ClassifierFreeGuidance(2.0), new PackedCollection(1), null)
 				.sample(37L, null, null).toArray();
-		double[] x = strategy.sampleInitialNoise(LATENT.extent(), new Random(37L)).toArray();
+		double[] x = strategy.sampleInitialNoise(LATENT.extent(), new Random(37L)).evaluate().toArray();
 
 		double normSq = 0.0;
 		double dot = 0.0;

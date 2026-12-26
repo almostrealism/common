@@ -149,7 +149,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		for (int s = 0; s < ts.length - 1; s++) {
 			PackedCollection tokens = randomTokens(random, 0.6);
 			PackedCollection logits = randomLogits(random);
-			PackedCollection noise = ts[s + 1] > 0 ? strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random) : null;
+			PackedCollection noise = ts[s + 1] > 0 ? strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random).evaluate() : null;
 
 			double[] actual = strategy.step(cp(tokens), cp(logits), c(ts[s]), c(ts[s + 1]),
 					noise == null ? null : cp(noise)).evaluate().toArray();
@@ -170,7 +170,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		double[] tokens = sequence.toArray();
 		PackedCollection logits = randomLogits(random);
 
-		PackedCollection noise = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random);
+		PackedCollection noise = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random).evaluate();
 		Assert.assertArrayEquals(tokens, strategy.step(cp(sequence), cp(logits),
 				c(0.7), c(0.3), cp(noise)).evaluate().toArray(), 0.0);
 		Assert.assertArrayEquals(tokens, strategy.step(cp(sequence), cp(logits),
@@ -209,7 +209,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		Random random = new Random(SEED);
 		PackedCollection sequence = randomTokens(random, 0.0);
 		double[] tokens = sequence.toArray();
-		PackedCollection noise = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random);
+		PackedCollection noise = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random).evaluate();
 		double[] u = noise.toArray();
 
 		double[] masked = strategy.addNoise(cp(sequence), cp(PackedCollection.of(0.5)), cp(noise)).evaluate().toArray();
@@ -274,7 +274,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		double[] again = sampler.sampleFrom(clean, 0.5, 11L, null, null).toArray();
 		Assert.assertArrayEquals(first, again, 0.0);
 
-		double[] uniforms = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, new Random(11L)).toArray();
+		double[] uniforms = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, new Random(11L)).evaluate().toArray();
 		double startT = strategy.getTimesteps(0, 6)[3];
 		for (int p = 0; p < BATCH * SEQ_LEN; p++) {
 			Assert.assertTrue("token " + first[p], first[p] >= 0 && first[p] < MASK);

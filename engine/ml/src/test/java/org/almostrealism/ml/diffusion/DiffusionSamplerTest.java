@@ -130,7 +130,7 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 
 		PackedCollection positive = new PackedCollection(shape(1, 1)).fill(1.0);
 		PackedCollection output = sampler.sample(42L, null, positive);
-		PackedCollection noise = strategy.sampleInitialNoise(latentShape.extent(), new Random(42L));
+		PackedCollection noise = strategy.sampleInitialNoise(latentShape.extent(), new Random(42L)).evaluate();
 
 		assertEquals(2, model.calls);
 		assertEquals(1, model.conditionedCalls);
@@ -306,12 +306,12 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		}
 
 		@Override
-		public PackedCollection sampleInitialNoise(int[] shape, Random random) {
+		public CollectionProducer sampleInitialNoise(int[] shape, Random random) {
 			return delegate.sampleInitialNoise(shape, random);
 		}
 
 		@Override
-		public PackedCollection sampleNoise(int[] shape, Random random) {
+		public CollectionProducer sampleNoise(int[] shape, Random random) {
 			if (lastShape != null && !Arrays.equals(lastShape, shape)) consistentShape = false;
 			lastShape = shape.clone();
 			draws++;

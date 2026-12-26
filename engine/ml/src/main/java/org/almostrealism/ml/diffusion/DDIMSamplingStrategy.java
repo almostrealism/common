@@ -98,8 +98,9 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 	 * the final-step indicator, which stands for the index before the first timestep.
 	 *
 	 * <p>A normalized time stands for a training timestep of the scheduler, whose alphas
-	 * {@link #step} looks up by it, so the scheduler's own step count is what normalizes it here
-	 * and what recovers the index there.</p>
+	 * {@link #step} looks up by it, so the times here are the scheduler's
+	 * {@link DiffusionNoiseScheduler#normalizedTime normalized times}, which its
+	 * {@link DiffusionNoiseScheduler#timestepIndex} turns back into indices on the device.</p>
 	 *
 	 * @param numSteps the sampler's step count, which this strategy does not use
 	 * @param numInferenceSteps the number of inference steps
@@ -125,24 +126,14 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 	@Override
 	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
 								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
-		return scheduler.stepDDIM(x, modelOutput, timestepIndex(t), timestepIndex(tPrev), eta, noise, prediction);
+		return scheduler.stepDDIM(x, modelOutput, scheduler.timestepIndex(t), scheduler.timestepIndex(tPrev),
+				eta, noise, prediction);
 	}
 
 	/** The estimate of the scheduler at the training timestep the time stands for, for this prediction type. */
 	@Override
 	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
-		return scheduler.cleanSample(x, modelOutput, timestepIndex(t), prediction);
-	}
-
-	/**
-	 * The training timestep index a normalized time stands for: the time times the number of
-	 * training timesteps, rounded to the nearest integer.
-	 *
-	 * @param t the normalized times
-	 * @return a producer of the indices, in the shape of {@code t}
-	 */
-	private CollectionProducer timestepIndex(CollectionProducer t) {
-		return round(t.multiply(c((double) scheduler.getNumSteps())));
+		return scheduler.cleanSample(x, modelOutput, scheduler.timestepIndex(t), prediction);
 	}
 
 	/** DDIM injects noise only when it is stochastic (eta greater than zero). */
@@ -163,7 +154,7 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 
 	@Override
 	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
-		return scheduler.addNoise(cleanSample, noise, timestepIndex(t));
+		return scheduler.addNoise(cleanSample, noise, scheduler.timestepIndex(t));
 	}
 
 	/**

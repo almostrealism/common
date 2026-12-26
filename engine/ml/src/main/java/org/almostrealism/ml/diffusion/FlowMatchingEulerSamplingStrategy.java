@@ -86,13 +86,29 @@ public class FlowMatchingEulerSamplingStrategy implements SamplingStrategy, Code
 	@Override
 	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
 								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
-		return x.add(modelOutput.multiply(tPrev.subtract(t)));
+		return euler(x, modelOutput, t, tPrev);
 	}
 
 	/** The sample reached by following the velocity all the way to the clean time. */
 	@Override
 	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
-		return step(x, modelOutput, t, c(cleanTime), null);
+		return euler(x, modelOutput, t, c(cleanTime));
+	}
+
+	/**
+	 * Follows the velocity from time {@code t} to time {@code target}: {@code x + v * (target - t)}.
+	 * Both {@link #step} and {@link #cleanSample} are this move, so a subclass that redefines the
+	 * step in terms of the clean sample does not route the clean sample back through its own step.
+	 *
+	 * @param x the latent at time {@code t}
+	 * @param modelOutput the predicted velocity
+	 * @param t the current time
+	 * @param target the time to move to
+	 * @return the latent at the target time
+	 */
+	private CollectionProducer euler(CollectionProducer x, CollectionProducer modelOutput,
+									 CollectionProducer t, CollectionProducer target) {
+		return x.add(modelOutput.multiply(target.subtract(t)));
 	}
 
 	/** Euler integration is deterministic. */

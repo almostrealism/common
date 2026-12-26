@@ -52,12 +52,14 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 
 		PackedCollection one = new PackedCollection(shape(1)).fill(1.0);
 		PackedCollection zero = new PackedCollection(shape(1));
+		double[] alphaBar = scheduler.alphasCumprod().evaluate().toArray();
+		double[] alphas = scheduler.alphas().evaluate().toArray();
 
 		for (int t = 0; t < steps; t++) {
-			assertEquals(expected[t], scheduler.getAlphaCumprod(t));
+			assertEquals(expected[t], alphaBar[t]);
 
 			double expectedAlpha = t == 0 ? expected[0] : expected[t] / expected[t - 1];
-			assertEquals(expectedAlpha, scheduler.getAlpha(t));
+			assertEquals(expectedAlpha, alphas[t]);
 
 			assertEquals(Math.sqrt(expected[t]),
 					scheduler.addNoise(cp(one), cp(zero),c(t)).get().evaluate().toDouble(0));
@@ -135,15 +137,17 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 					new DiffusionNoiseScheduler(steps, schedule, betaStart, betaEnd, new Random(1));
 			double[] betas = referenceBetas(schedule, steps, betaStart, betaEnd);
 			double[] alphaBar = referenceAlphaCumprod(betas);
+			double[] actualAlphas = scheduler.alphas().evaluate().toArray();
+			double[] actualAlphaBar = scheduler.alphasCumprod().evaluate().toArray();
 
 			double maxError = 0.0;
 			for (int t = 0; t < steps; t++) {
-				assertEquals(1.0 - betas[t], scheduler.getAlpha(t));
-				maxError = Math.max(maxError, Math.abs(alphaBar[t] - scheduler.getAlphaCumprod(t)));
+				assertEquals(1.0 - betas[t], actualAlphas[t]);
+				maxError = Math.max(maxError, Math.abs(alphaBar[t] - actualAlphaBar[t]));
 			}
 
-			log(schedule + " alphaBar[0]=" + scheduler.getAlphaCumprod(0) + " alphaBar[N-1]="
-					+ scheduler.getAlphaCumprod(steps - 1) + " maxError=" + maxError);
+			log(schedule + " alphaBar[0]=" + actualAlphaBar[0] + " alphaBar[N-1]="
+					+ actualAlphaBar[steps - 1] + " maxError=" + maxError);
 			Assert.assertTrue(schedule + " cumulative alphas differ by " + maxError, maxError < 1e-5);
 		}
 
@@ -249,13 +253,13 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 		for (BetaSchedule schedule : new BetaSchedule[] { BetaSchedule.LINEAR, BetaSchedule.SCALED_LINEAR }) {
 			DiffusionNoiseScheduler scheduler =
 					new DiffusionNoiseScheduler(1, schedule, betaStart, betaEnd, new Random(1));
-			assertEquals(1.0 - betaStart, scheduler.getAlpha(0));
-			assertEquals(1.0 - betaStart, scheduler.getAlphaCumprod(0));
+			assertEquals(1.0 - betaStart, scheduler.alphas().evaluate().toDouble(0));
+			assertEquals(1.0 - betaStart, scheduler.alphasCumprod().evaluate().toDouble(0));
 		}
 
 		DiffusionNoiseScheduler cosine = new DiffusionNoiseScheduler(1, new Random(1));
-		assertEquals(0.0001, cosine.getAlphaCumprod(0));
-		assertEquals(0.0001, cosine.getAlpha(0));
+		assertEquals(0.0001, cosine.alphasCumprod().evaluate().toDouble(0));
+		assertEquals(0.0001, cosine.alphas().evaluate().toDouble(0));
 		Assert.assertArrayEquals(new int[] { 0 }, cosine.getDDIMTimesteps(1, TimestepSpacing.LINSPACE, 0));
 	}
 
@@ -307,9 +311,10 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 
 		double[] signal = scheduler.addNoise(cp(one), cp(zero),c(shape(6), -1, 0, 1, 3, 4, 9)).evaluate().toArray();
 		int[] nearest = { 0, 0, 1, 3, 3, 3 };
+		double[] alphaBar = scheduler.alphasCumprod().evaluate().toArray();
 		for (int i = 0; i < nearest.length; i++) {
 			Assert.assertEquals("element " + i,
-					Math.sqrt(scheduler.getAlphaCumprod(nearest[i])), signal[i], 1e-5);
+					Math.sqrt(alphaBar[nearest[i]]), signal[i], 1e-5);
 		}
 
 		CollectionProducer last = c(shape(6), 3, 3, 3, 3, 3, 3);
@@ -369,9 +374,10 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 					new DiffusionNoiseScheduler(steps, schedule, 0.0001, 0.02, new Random(1));
 			double[] expected = new double[size];
 			double[] sample = new double[size];
+			double[] alphasCumprod = scheduler.alphasCumprod().evaluate().toArray();
 			for (int i = 0; i < size; i++) {
-				double alphaBar = scheduler.getAlphaCumprod(first + i / targets);
-				double alphaBarPrev = scheduler.getAlphaCumprod(i % targets);
+				double alphaBar = alphasCumprod[first + i / targets];
+				double alphaBarPrev = alphasCumprod[i % targets];
 				sample[i] = Math.sqrt(1.0 - alphaBar);
 				expected[i] = (1.0 - alphaBarPrev) * Math.sqrt(alphaBar / alphaBarPrev / (1.0 - alphaBar));
 			}

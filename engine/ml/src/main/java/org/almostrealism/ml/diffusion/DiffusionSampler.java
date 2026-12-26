@@ -184,8 +184,7 @@ public class DiffusionSampler implements CodeFeatures {
 	public PackedCollection sample(long seed, PackedCollection crossAttnCond,
 								   PackedCollection globalCond) {
 		Random random = new Random(seed);
-		int[] shapeArray = latentShape.extent();
-		PackedCollection x = strategy.sampleInitialNoise(shapeArray, random);
+		PackedCollection x = sampleInitialNoise(random);
 
 		double[] timesteps = strategy.getTimesteps(numSteps, numInferenceSteps, latentSequenceLength());
 		return runSchedule(x, timesteps, 0, random, crossAttnCond, globalCond);
@@ -241,7 +240,7 @@ public class DiffusionSampler implements CodeFeatures {
 		}
 
 		Random random = new Random(seed);
-		PackedCollection x = strategy.sampleInitialNoise(latentShape.extent(), random);
+		PackedCollection x = sampleInitialNoise(random);
 		return runSamplingLoop(x, cp(chunkTimes), step -> strategy.usesNoise(), 0, steps,
 				random, crossAttnCond, globalCond);
 	}
@@ -528,11 +527,25 @@ public class DiffusionSampler implements CodeFeatures {
 	}
 
 	/**
-	 * Samples the noise of one step, in the form the strategy's step consumes. This is inherently
-	 * CPU-bound due to random number generation.
+	 * Draws the noise of one step, in the form the strategy's step consumes, at the boundary of
+	 * that step.
+	 *
+	 * @param shape the shape of the latent
+	 * @param random the source of the noise
+	 * @return the noise, owned by the caller
 	 */
 	private PackedCollection sampleNoise(int[] shape, Random random) {
-		return strategy.sampleNoise(shape, random);
+		return strategy.sampleNoise(shape, random).evaluate();
+	}
+
+	/**
+	 * Draws the sample a run starts from, at the boundary where the run begins.
+	 *
+	 * @param random the source of the noise
+	 * @return the initial latent, owned by the caller
+	 */
+	private PackedCollection sampleInitialNoise(Random random) {
+		return strategy.sampleInitialNoise(latentShape.extent(), random).evaluate();
 	}
 
 	/**

@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.diffusion;
 
+import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
@@ -46,7 +48,7 @@ import java.util.Random;
  * @see DiffusionSampler
  * @author Michael Murray
  */
-public interface SamplingStrategy {
+public interface SamplingStrategy extends CollectionFeatures {
 
 	/**
 	 * Returns the timestep schedule for this strategy.
@@ -133,34 +135,35 @@ public interface SamplingStrategy {
 	}
 
 	/**
-	 * Samples initial noise for starting the diffusion process.
+	 * The initial sample the diffusion process starts from: by default standard Gaussian noise of
+	 * the latent's shape.
 	 *
-	 * <p>Note: Random number generation is inherently CPU-bound, so this
-	 * returns {@link PackedCollection} directly.</p>
+	 * <p>Like every other method of a strategy, this returns a producer: the caller evaluates it
+	 * once, where the sampling run begins, and the values are drawn from {@code random} then.</p>
 	 *
 	 * @param shape Shape of the latent tensor
 	 * @param random Random number generator
-	 * @return Initial noisy sample
+	 * @return Producer of the initial sample
 	 */
-	default PackedCollection sampleInitialNoise(int[] shape, Random random) {
-		return new PackedCollection(shape).randnFill(random);
+	default CollectionProducer sampleInitialNoise(int[] shape, Random random) {
+		return randn(new TraversalPolicy(shape), random);
 	}
 
 	/**
-	 * Samples the noise one sampling step consumes, which {@link #step} and {@link #addNoise} receive
-	 * as their {@code noise} argument. The default is standard Gaussian noise of the latent's shape,
+	 * The noise one sampling step consumes, which {@link #step} and {@link #addNoise} receive as
+	 * their {@code noise} argument. The default is standard Gaussian noise of the latent's shape,
 	 * which is what a continuous diffusion process adds; a strategy whose step draws its randomness in
 	 * another form (such as the uniform values a categorical draw consumes) samples that instead.
 	 *
-	 * <p>Note: Random number generation is inherently CPU-bound, so this
-	 * returns {@link PackedCollection} directly.</p>
+	 * <p>The caller evaluates the producer at the boundary of the step that consumes it, and the
+	 * values are drawn from {@code random} then.</p>
 	 *
 	 * @param shape Shape of the latent tensor
 	 * @param random Random number generator
-	 * @return the noise of one step
+	 * @return Producer of the noise of one step
 	 */
-	default PackedCollection sampleNoise(int[] shape, Random random) {
-		return new PackedCollection(shape).randnFill(random);
+	default CollectionProducer sampleNoise(int[] shape, Random random) {
+		return randn(new TraversalPolicy(shape), random);
 	}
 
 	/**

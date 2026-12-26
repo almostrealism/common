@@ -221,7 +221,8 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection>, Coll
 		}
 
 		/**
-		 * The timestep tensor holding the normalized timestep value {@code t / numSteps}.
+		 * The timestep tensor holding the scheduler's
+		 * {@link DiffusionNoiseScheduler#normalizedTime normalized time} of the timestep.
 		 *
 		 * <p>The first axis of each sample is its batch axis, and the timestep is a per-batch
 		 * scalar, so the tensor has shape {@code (batchSize, 1)} with the same value in every
@@ -234,7 +235,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection>, Coll
 		 * @return Producer of the {@code (batchSize, 1)} normalized timestep
 		 */
 		private CollectionProducer timestepTensor(CollectionProducer t, int batchSize) {
-			return t.divide(c((double) scheduler.getNumSteps())).repeat(batchSize);
+			return scheduler.normalizedTime(t).repeat(batchSize);
 		}
 	}
 }
