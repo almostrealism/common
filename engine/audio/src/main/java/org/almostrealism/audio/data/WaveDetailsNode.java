@@ -16,9 +16,11 @@
 
 package org.almostrealism.audio.data;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Tree;
 import io.almostrealism.util.FrequencyCache;
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.similarity.SimilaritySearch;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 
@@ -27,7 +29,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -63,6 +64,15 @@ import java.util.stream.Collectors;
  * can be computed interactively for a library larger than memory. Children are
  * resolved to files through the library's identifier index.
  * <p>
+ * The root need not be an item of the library: details describing any clip
+ * ({@link AudioLibrary#describeClip(WaveDataProvider)}) give a tree whose first
+ * level is the library's items that sound most like that clip, with the clip's
+ * own file (if any) as the root's resource path. Such a root has no identifier,
+ * so no score against it is stored on the library's items. A root made by
+ * {@link #forClip} owns the clip's details, and {@link #destroy() destroying} it
+ * releases them; destroying any other node releases nothing, since its details
+ * belong to the library.
+ * <p>
  * Example usage:
  * <pre>
  * WaveDetailsNode root = new WaveDetailsNode(library, "kick_drum.wav");
@@ -75,22 +85,12 @@ import java.util.stream.Collectors;
  * @see WaveDetails
  * @see Tree
  */
-public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
-	/**
-	 * Comparator for sorting similarity scores in descending order.
-	 * Higher similarity values appear first.
-	 */
-	private static final Comparator<Map.Entry<String, Double>> comparator =
-			Map.Entry.<String, Double>comparingByValue().reversed();
-
-	/** Fewest nearest items scored when computing a node's children. */
-	private static final int MIN_CANDIDATES = 100;
+public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, ConsoleFeatures {
+	/** How many similar items a node lists under it unless a child limit is given. */
+	public static final int DEFAULT_CHILD_LIMIT = 20;
 
 	/** Nearest items scored per child the node may list. */
 	private static final int CANDIDATES_PER_CHILD = 5;
-
-	/** Number of children a node lists when no child limit is given. */
-	public static final int DEFAULT_CHILD_LIMIT = 20;
 
 	/**
 	 * Largest difference between two similarity scores for records of the
@@ -158,15 +158,30 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	private List<WaveDetailsNode> children;
 
 	/**
+	 * Whether this node created its {@link #details} ({@link #forClip}) and is the only
+	 * holder of them, so {@link #destroy()} releases their native feature memory. The
+	 * details of every other node are the library's own and are never released here.
+	 */
+	private boolean ownsDetails;
+
+	/**
+	 * Content identifier of the sound this node represents: its details' identifier, or, for a
+	 * clip whose details have none ({@link #forClip}), that of the clip's file. {@code null}
+	 * if neither is known. A copy of the sound with this content is not listed as similar to it.
+	 */
+	private String contentIdentifier;
+
+	/**
 	 * Returns how many of the nearest items by mean-pooled embedding a node
-	 * scores when computing its children: at least {@value #MIN_CANDIDATES},
-	 * and {@value #CANDIDATES_PER_CHILD} per child it may list.
+	 * scores when computing its children: at least
+	 * {@link SimilaritySearch#RANKED_CANDIDATES}, and
+	 * {@value #CANDIDATES_PER_CHILD} per child it may list.
 	 *
 	 * @param childLimit maximum number of children the node may list
 	 * @return the number of nearest items scored
 	 */
 	public static int candidateCount(int childLimit) {
-		return Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
+		return Math.max(SimilaritySearch.RANKED_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
 	}
 
 	/**
@@ -186,7 +201,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	/**
 	 * Creates a node for the given audio sample details with default settings.
 	 * <p>
-	 * Uses a child limit of {@value #DEFAULT_CHILD_LIMIT} and no exclusions.
+	 * Uses the {@link #DEFAULT_CHILD_LIMIT default child limit} and no exclusions.
 	 *
 	 * @param library the audio library containing similar samples
 	 * @param details the audio sample metadata for this node
@@ -229,6 +244,64 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		this.resourcePath = resourcePath;
 		this.childLimit = childLimit;
 		this.excludedIdentifiers = excludedIdentifiers;
+		this.contentIdentifier = details == null ? null : details.getIdentifier();
+	}
+
+	/**
+	 * Describes a clip that need not belong to the library
+	 * ({@link AudioLibrary#describeClip(WaveDataProvider)}) and returns a root for it
+	 * whose first level, the library's items that sound most like the clip, is already
+	 * computed. Nothing is added to the library. When the clip has a file, the library's
+	 * own copies of that file, under any name, are left out of the tree as a library
+	 * item's copies are.
+	 * <p>
+	 * The described details hold native feature memory that only the returned root
+	 * refers to, so the root owns them: {@link #destroy() destroying} the root once it
+	 * is no longer needed releases them (its children are the library's own items and
+	 * are not released). If computing the first level fails, the root is destroyed
+	 * here before the failure is rethrown, since it is never returned.
+	 *
+	 * @param library      the library whose items become the root's children
+	 * @param provider     the audio of the clip
+	 * @param resourcePath the clip's file, if it has one, as the root's resource path
+	 * @param childLimit   maximum number of similar items to list under each node
+	 * @return the root, or {@code null} if the provider supplies no audio
+	 * @throws IllegalStateException if the library has no feature provider configured
+	 */
+	public static WaveDetailsNode forClip(AudioLibrary library, WaveDataProvider provider,
+										  String resourcePath, int childLimit) {
+		WaveDetails query = library.describeClip(provider);
+		if (query == null) return null;
+
+		// The details have no identifier, so that no score is stored against them; the file's
+		// own identifier is what tells the library's copies of the clip from other sounds
+		String identifier = resourcePath == null ? null :
+				FileWaveDataProvider.computeIdentifier(new File(resourcePath));
+
+		WaveDetailsNode root = new WaveDetailsNode(library, query, resourcePath,
+				childLimit, identifier == null ? Collections.emptySet() : Set.of(identifier));
+		root.contentIdentifier = identifier;
+		root.ownsDetails = true;
+
+		try {
+			root.prepareChildren();
+			return root;
+		} catch (RuntimeException e) {
+			root.destroy();
+			throw e;
+		}
+	}
+
+	/**
+	 * Releases the native feature memory of this node's details when this node owns
+	 * them (a root made by {@link #forClip}); for any other node, whose details are the
+	 * library's own, nothing is released. The children are never released, and a
+	 * destroyed root's children must not be {@link #refreshChildren() refreshed}.
+	 */
+	@Override
+	public void destroy() {
+		if (ownsDetails) details.releaseFeatureData();
+		Destroyable.super.destroy();
 	}
 
 	/**
@@ -284,7 +357,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 *   <li>Retrieves similarity scores for the nearest items from
 	 *       {@link AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)}</li>
 	 *   <li>Filters out any samples in the exclusion set</li>
-	 *   <li>Sorts samples by similarity (highest first)</li>
+	 *   <li>Sorts samples by similarity ({@link SimilaritySearch#mostSimilarFirst})</li>
 	 *   <li>Skips samples with no file in the library, files already listed, and
 	 *       other copies of a sound already listed (or of this node's own file)</li>
 	 *   <li>Selects the top {@link #childLimit} matches</li>
@@ -303,41 +376,41 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		PathResolver paths = new PathResolver();
 		Set<String> listedPaths = new HashSet<>();
 		List<ListedSound> listedSounds = new ArrayList<>();
-		if (resourcePath != null) listedSounds.add(ListedSound.of(details.getIdentifier(), resourcePath, 1.0));
+		if (resourcePath != null) listedSounds.add(ListedSound.of(contentIdentifier, resourcePath, 1.0));
 
 		List<WaveDetailsNode> nodes = new ArrayList<>();
-		for (Map.Entry<String, Double> entry : similarities.entrySet().stream().sorted(comparator).toList()) {
+		for (WaveDetailsStore.NeighborResult entry : SimilaritySearch.mostSimilarFirst(similarities)) {
 			if (nodes.size() >= childLimit) break;
-			if (excluded.contains(entry.getKey())) continue;
+			if (excluded.contains(entry.identifier())) continue;
 
-			String path = paths.pathFor(entry.getKey());
+			String path = paths.pathFor(entry.identifier());
 			if (path == null) {
-				logCandidate("Dropped (no file)", entry.getKey(), null, entry.getValue());
+				logCandidate("Dropped (no file)", entry.identifier(), null, entry.similarity());
 				continue;
 			} else if (!listedPaths.add(path)) {
-				logCandidate("Dropped (path already listed)", entry.getKey(), path, entry.getValue());
+				logCandidate("Dropped (path already listed)", entry.identifier(), path, entry.similarity());
 				continue;
 			}
 
 			// The same sound saved under another path has its own identifier, and
 			// so its own record, but it is the same file as far as the user can tell
-			ListedSound sound = ListedSound.of(entry.getKey(), path, entry.getValue());
+			ListedSound sound = ListedSound.of(entry.identifier(), path, entry.similarity());
 			List<ListedSound> sameName = listedSounds.stream().filter(sound::sameName).toList();
 			ListedSound same = sameName.stream().filter(listed -> sameSound(sound, listed)).findFirst().orElse(null);
 			if (same != null) {
-				logCandidate("Dropped (same sound as " + same.path() + ")", entry.getKey(), path, entry.getValue());
+				logCandidate("Dropped (same sound as " + same.path() + ")", entry.identifier(), path, entry.similarity());
 				continue;
 			}
 
-			WaveDetails d = library.get(entry.getKey());
+			WaveDetails d = library.get(entry.identifier());
 			if (d == null) {
-				logCandidate("Dropped (no details)", entry.getKey(), path, entry.getValue());
+				logCandidate("Dropped (no details)", entry.identifier(), path, entry.similarity());
 				continue;
 			}
 
 			if (!sameName.isEmpty()) {
 				logCandidate("Kept (name already listed at " + sameName.get(0).path() + ")",
-						entry.getKey(), path, entry.getValue());
+						entry.identifier(), path, entry.similarity());
 			}
 
 			listedSounds.add(sound);
@@ -348,7 +421,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		// ancestors and their siblings), this node, and all of its children, so
 		// that a deeper column never repeats a sound already shown to its left
 		Set<String> childExclusions = new HashSet<>(excluded);
-		childExclusions.add(details.getIdentifier());
+		childExclusions.add(contentIdentifier);
 		nodes.stream()
 				.map(WaveDetailsNode::getDetails)
 				.map(WaveDetails::getIdentifier)

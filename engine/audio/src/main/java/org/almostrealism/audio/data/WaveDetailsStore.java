@@ -488,10 +488,12 @@ public interface WaveDetailsStore extends Closeable {
 	void close();
 
 	/**
-	 * Result of a nearest neighbor search.
+	 * One item found by a search and its similarity to the query: a result of a nearest
+	 * neighbor search, or of an exact ranking
+	 * ({@link org.almostrealism.audio.similarity.SimilaritySearch#ranked}).
 	 *
 	 * @param identifier the content identifier of the neighbor
 	 * @param similarity the similarity score (higher is more similar)
 	 */
-	record NeighborResult(String identifier, float similarity) {}
+	record NeighborResult(String identifier, double similarity) {}
 }
