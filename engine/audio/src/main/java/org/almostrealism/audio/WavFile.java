@@ -718,6 +718,7 @@ public class WavFile implements AutoCloseable {
 
 	/**
 	 * Reads a single sample value from the input buffer, refilling from the stream as needed.
+	 * The value is sign-extended when {@link WavFormat#isSigned()} and zero-extended otherwise.
 	 *
 	 * @return the raw sample value as a long
 	 * @throws IOException if the input stream encounters an error or has insufficient data
@@ -735,7 +736,7 @@ public class WavFile implements AutoCloseable {
 			}
 
 			int v = buffer[bufferPointer];
-			if (b < bytesPerSample - 1 || bytesPerSample == 1) v &= 0xFF;
+			if (b < bytesPerSample - 1 || !format.isSigned()) v &= 0xFF;
 			val += (long) v << (b * 8);
 
 			bufferPointer++;

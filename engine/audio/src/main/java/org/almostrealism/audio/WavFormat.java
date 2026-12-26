@@ -345,9 +345,10 @@ final class WavFormat {
 	/**
 	 * Returns whether samples are signed. The WAVE format stores integer samples in a
 	 * single byte as unsigned and every wider sample as signed, so this depends on the
-	 * container and not on how many of its bits are valid.
+	 * container and not on how many of its bits are valid. {@link WavFile} sign-extends
+	 * the samples it reads by the same rule.
 	 */
-	private boolean isSigned() { return bytesPerSample > 1; }
+	boolean isSigned() { return bytesPerSample > 1; }
 
 	/** Returns the speaker positions of an extensible header's channels, or 0. */
 	long getChannelMask() { return channelMask; }
