@@ -18,6 +18,7 @@ package io.flowtree.node;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -52,6 +53,15 @@ public class ContainerRequest {
 	/** The memory allotment (a {@code --memory} value), or {@code null} to leave unbounded. */
 	private final String memory;
 
+	/** The host name the container sees as its own, or {@code null} for the runtime's choice. */
+	private final String hostname;
+
+	/** The compute devices passed to the container; never {@code null}. */
+	private final List<String> devices;
+
+	/** The host paths mounted read-only at the same path; never {@code null}. */
+	private final List<String> hostPaths;
+
 	/** Environment variables injected into the container; never {@code null}. */
 	private final Map<String, String> env;
 
@@ -75,6 +85,9 @@ public class ContainerRequest {
 		this.image = builder.image;
 		this.cpus = builder.cpus;
 		this.memory = builder.memory;
+		this.hostname = builder.hostname;
+		this.devices = List.copyOf(builder.devices);
+		this.hostPaths = List.copyOf(builder.hostPaths);
 		this.env = Collections.unmodifiableMap(new LinkedHashMap<>(builder.env));
 		this.readOnlyMounts = Collections.unmodifiableMap(new LinkedHashMap<>(builder.readOnlyMounts));
 		this.transcriptHostDir = builder.transcriptHostDir;
@@ -117,6 +130,44 @@ public class ContainerRequest {
 	 */
 	public String memory() {
 		return memory;
+	}
+
+	/**
+	 * Returns the host name the container sees as its own.
+	 *
+	 * @return  the host name, or {@code null} to leave it to the runtime.
+	 */
+	public String hostname() {
+		return hostname;
+	}
+
+	/**
+	 * Returns the compute devices passed to the container.
+	 *
+	 * @return  the devices, each a device file or a device interface name; never {@code null}.
+	 */
+	public List<String> devices() {
+		return devices;
+	}
+
+	/**
+	 * Returns the {@link #devices()} that are device files, leaving out those named through
+	 * the Container Device Interface.
+	 *
+	 * @return  the paths of the device files, in order; never {@code null}.
+	 */
+	public List<String> deviceFiles() {
+		return devices.stream().filter(device -> device.startsWith("/dev/")).toList();
+	}
+
+	/**
+	 * Returns the host paths mounted read-only at the same path inside the container.
+	 * They belong to the host, so a launcher mounts them as they are.
+	 *
+	 * @return  the host paths; never {@code null}.
+	 */
+	public List<String> hostPaths() {
+		return hostPaths;
 	}
 
 	/**
@@ -183,6 +234,15 @@ public class ContainerRequest {
 		/** The memory allotment, or {@code null} to leave it unbounded. */
 		private String memory;
 
+		/** The container's host name, or {@code null} for the runtime's choice. */
+		private String hostname;
+
+		/** The compute devices passed to the container. */
+		private List<String> devices = List.of();
+
+		/** The host paths mounted read-only at the same path. */
+		private List<String> hostPaths = List.of();
+
 		/** Environment variables to inject into the container. */
 		private final Map<String, String> env = new LinkedHashMap<>();
 
@@ -227,6 +287,39 @@ public class ContainerRequest {
 		 */
 		public Builder memory(String memory) {
 			this.memory = memory;
+			return this;
+		}
+
+		/**
+		 * Sets the host name the container sees as its own.
+		 *
+		 * @param hostname  the host name, or {@code null} to leave it to the runtime.
+		 * @return  this builder.
+		 */
+		public Builder hostname(String hostname) {
+			this.hostname = hostname;
+			return this;
+		}
+
+		/**
+		 * Sets the compute devices passed to the container.
+		 *
+		 * @param devices  the devices, each a device file or a device interface name.
+		 * @return  this builder.
+		 */
+		public Builder devices(List<String> devices) {
+			this.devices = devices;
+			return this;
+		}
+
+		/**
+		 * Sets the host paths mounted read-only at the same path inside the container.
+		 *
+		 * @param hostPaths  the absolute host paths.
+		 * @return  this builder.
+		 */
+		public Builder hostPaths(List<String> hostPaths) {
+			this.hostPaths = hostPaths;
 			return this;
 		}
 

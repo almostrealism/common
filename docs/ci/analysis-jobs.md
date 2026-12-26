@@ -57,7 +57,8 @@ source whose position it cannot know (relative against absolute, a home
 directory, an unset variable) counts as overlapping, mounts taken through
 `volumes_from` or `extends` count as the service's own, and an agent that may run
 more than one replica shares its writable mounts with itself. Path-gated on `agent_isolation_changed`, which also watches
-`DockerNode.java` and `DockerCliContainerLauncher.java`; depends only on
+`DockerNode.java`, `DockerCliContainerLauncher.java` and
+`PodmanCliContainerLauncher.java`; depends only on
 `changes` (no Maven build). Does not upload coverage. Part of the `all-checks`
 gate (skipped → treated as passing).
 

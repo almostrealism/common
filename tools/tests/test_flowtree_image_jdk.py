@@ -92,7 +92,9 @@ class FlowtreeImageJdkTest(unittest.TestCase):
         Maven stage it copies Maven from — must both resolve from JDK_MAJOR, or a
         single-value upgrade would still leave one at the old major."""
         text = _read(_AGENT)
-        self.assertIn("FROM eclipse-temurin:${JDK_MAJOR}-jdk-jammy", text,
+        # The registry is part of each name because podman, which also builds
+        # this image, does not assume one for a short name.
+        self.assertIn("FROM docker.io/library/eclipse-temurin:${JDK_MAJOR}-jdk-jammy", text,
                       "the agent base image must use ${JDK_MAJOR}")
         self.assertIn("maven:3-eclipse-temurin-${JDK_MAJOR}", text,
                       "the agent Maven stage must use ${JDK_MAJOR}")
@@ -100,7 +102,7 @@ class FlowtreeImageJdkTest(unittest.TestCase):
         # declaration must come before the first FROM.
         self.assertLess(text.index("ARG JDK_MAJOR="), text.index("\nFROM "),
                         "ARG JDK_MAJOR must be declared globally, before the first FROM")
-        self.assertIn("FROM maven:3-eclipse-temurin-${JDK_MAJOR} AS maven", text,
+        self.assertIn("FROM docker.io/library/maven:3-eclipse-temurin-${JDK_MAJOR} AS maven", text,
                       "the Maven image must be a named stage so its FROM line carries the variable")
 
     def test_no_copy_from_uses_a_variable(self):

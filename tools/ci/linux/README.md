@@ -29,7 +29,10 @@ reinstalls it there. Nothing else is done on the machine, then or later.
 2. Installs what that account needs: JDK 17, jq, Maven (the version the CI
    image builds with, from Apache, when the distribution's is older than 3.9),
    and the claude CLI under the account's own npm prefix. When the machine
-   gets container Nodes, the account joins the `docker` group.
+   gets container Nodes, the account joins the `docker` group. With
+   `--container-engine podman` it prepares rootless podman for the account
+   instead, and the account stays out of that group (see
+   `flowtree/docs/operations/PODMAN_HOST.md`).
 3. Gives that account GitHub access over SSH, which jobs clone and push
    with. It records GitHub's host keys in `~flowtree/.ssh/known_hosts`, read
    from `https://api.github.com/meta` so nothing is trusted on first sight.
@@ -42,7 +45,8 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    own account, not `flowtree`, so step 4 gives it a copy owned by that
    account's user ID (read from the image), with GitHub's host keys, in
    `/var/lib/flowtree-agent/flowtree-ssh`, a directory only root can write,
-   and sets `SSH_KEY_DIR` to it in `agent.env`. The host account with the
+   and sets `SSH_KEY_DIR` to it in `agent.env`. (Under podman a container
+   runs as `flowtree` itself, so there the copy belongs to `flowtree`.) The host account with the
    same user ID, if there is one, can read that copy too. When the image is
    not on the machine yet this is skipped with a warning; build it and run
    the setup again. When the host Server is already running, the setup offers
@@ -77,6 +81,7 @@ machine can be added unattended with `--yes`:
 | this host's name, proposing the short hostname (or, on a re-run, the name it already has) | `--server dgx-spark` |
 | the controller's address | `--controller mac-studio` (or `FLOWTREE_ROOT_HOST`) |
 | the Nodes to run, with a proposal | `--host-nodes N --container-nodes M` |
+| the engine that runs the container Nodes (never asked; docker unless given) | `--container-engine podman` |
 | the Claude token for the agent | `--token-file FILE` (or `CLAUDE_CODE_OAUTH_TOKEN`) |
 | the GitHub token for the runner | `GITHUB_PAT` |
 

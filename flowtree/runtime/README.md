@@ -277,6 +277,12 @@ nodes.3.image=flowtree/agent:latest
   `colima` context when none is set — never the ambient context. A `docker` Node
   uses `nodes.<i>.context` when set and the ambient context otherwise.
 - `nodes.<i>.cpus` and `nodes.<i>.memory` become `docker run --cpus/--memory`.
+- `nodes.<i>.engine=podman` runs a `docker` Node's containers with rootless
+  podman, and refuses to start unless those limits are enforced
+  (`nodes.<i>.limits=optional` accepts a Node without them).
+- `nodes.<i>.devices` and `nodes.<i>.mounts` list the devices and read-only host
+  directories a podman Node's jobs may use. See
+  [Container Nodes on a podman host](../docs/operations/PODMAN_HOST.md).
 
 Credentials are unchanged: they ride the serialized job as they always have.
 The values a job does not carry — the agent token (`CLAUDE_CODE_OAUTH_TOKEN` or
@@ -408,6 +414,7 @@ Servers discover each other through explicit connection (host + port) or through
 | `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context, account) read from `nodes.<i>.*` |
 | `WorkerProcessNode` | A `Node` that runs each job in a separate `JobWorker` process: launch, output, cancellation and silence guard |
 | `DockerNode` | A `WorkerProcessNode` that runs each job in a fresh Docker container for isolation |
+| `ContainerEngine` | The engine a `DockerNode` uses (`docker` by default, or `podman`); supplies the matching launcher |
 | `AccountNode` | A `WorkerProcessNode` that runs each job on the host as another account, through `sudo` |
 | `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |

@@ -14,6 +14,11 @@
 # The `runtime` labels below are what the end-to-end smoke (smoke.sh)
 # routes its two jobs by; keep them, or pass smoke.sh the labels you use.
 #
+# On a host whose container engine is podman, add nodes.<i>.engine=podman to a
+# docker Node and name its image localhost/flowtree/agent:latest. Its cpus and
+# memory are then required and proven at start; GPU devices are listed in
+# nodes.<i>.devices. See flowtree/docs/operations/PODMAN_HOST.md.
+#
 # Each docker/colima Node starts one container per job from its image; the
 # image's entrypoint runs a single JobWorker, never a Server.
 # install.sh builds that image into each container Node's daemon (its

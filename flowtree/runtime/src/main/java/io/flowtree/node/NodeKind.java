@@ -54,7 +54,8 @@ public enum NodeKind {
 	},
 
 	/**
-	 * A Node that runs each job in a fresh Docker container, overriding
+	 * A Node that runs each job in a fresh container of the configured
+	 * {@link ContainerEngine} (docker by default), overriding
 	 * {@link Node#launch(io.flowtree.job.Job)} to hand the job to a
 	 * {@link DockerNode} worker. Its platform is a property of the configured
 	 * {@code nodes.<i>.image}, not of the host, so {@link #describesHost()} is
@@ -142,21 +143,6 @@ public enum NodeKind {
 	 */
 	boolean describesHost() {
 		return true;
-	}
-
-	/**
-	 * Labels the given Node with this kind under {@link #LABEL}, unless the key
-	 * already has a value: a configured label is never overwritten, as with an
-	 * {@link AutomaticLabel}. Unlike the host's automatic labels this applies to
-	 * every kind, container kinds included, since the kind describes the Node
-	 * itself rather than the machine it runs on.
-	 *
-	 * @param node  The Node this kind was configured for.
-	 */
-	void applyTo(Node node) {
-		if (!node.getLabels().containsKey(LABEL)) {
-			node.setLabel(LABEL, key);
-		}
 	}
 
 	/**

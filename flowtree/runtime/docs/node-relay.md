@@ -310,7 +310,9 @@ Every Node of a typed configuration, container kinds included, also gets
 `colima` or `account`; `NodeKind.LABEL`), unless `nodes.<i>.labels.node-kind`
 already sets it. Several runtimes can share a platform, so this is what
 tells them apart: `platform:linux,node-kind:docker` reaches a Linux host's
-Docker containers and not a Mac's Colima ones. A host set up with
+Docker containers and not a Mac's Colima ones. A container Node also gets
+`container-engine` set to `docker` or `podman` (`ContainerEngine.LABEL`), from
+its `nodes.<i>.engine`. A host set up with
 `tools/bin/fleet linux host` also labels each Node it configures
 `server=<the host's name>`, so `server:dgx-spark,node-kind:docker` reaches
 the containers of that one host.
@@ -497,6 +499,9 @@ handle.
 | `nodes.<i>.image` | -- | Worker image for a container Node |
 | `nodes.<i>.cpus` / `nodes.<i>.memory` | unbounded | Resource limits passed to `docker run` for a container Node |
 | `nodes.<i>.context` | ambient (`docker`), `colima` (`colima`) | `docker --context` a container Node targets |
+| `nodes.<i>.engine` | `docker` | Engine of a `docker` Node: `docker` or `podman` |
+| `nodes.<i>.devices` / `nodes.<i>.mounts` | none | Devices, and read-only host directories, a podman Node's jobs may use |
+| `nodes.<i>.limits` | `required` | Whether a podman Node may start without enforced resource limits (`optional`) |
 | `nodes.<i>.account` | -- | Host account an `account` Node runs its jobs as |
 | `nodes.jobs.max` | `4` | Maximum job queue depth per Node |
 | `nodes.peers.max` | `10` | Maximum peer connections per Node; must be positive, or the `NodeGroup` refuses to start |

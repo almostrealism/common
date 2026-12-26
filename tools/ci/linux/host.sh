@@ -15,7 +15,9 @@ set -euo pipefail
 #   2. Installs what the account needs: JDK 17, jq, Maven (from Apache when
 #      the distribution's is older than 3.9, which jobs need) and the claude
 #      CLI (from npm, under the account's home), and puts the account in the
-#      docker group when the machine has container Nodes.
+#      docker group when the machine has docker Nodes. For podman Nodes it
+#      installs podman and prepares the account to run rootless containers
+#      under enforced limits (see prepare_podman); no group is needed.
 #   3. Gives the account GitHub access over SSH, which jobs clone and push
 #      with: records GitHub's host keys (read from its API over HTTPS) and,
 #      when GitHub does not accept the account's key, generates one if there
@@ -58,7 +60,9 @@ set -euo pipefail
 #                          it (default: FLOWTREE_ROOT_HOST, else asked); the
 #                          port defaults to 7766
 #   --host-nodes N         Nodes that run jobs on the host itself, with its GPU
-#   --container-nodes N    Nodes that run each job in a Docker container
+#   --container-nodes N    Nodes that run each job in a container
+#   --container-engine E   what runs those containers: docker (the default,
+#                          which must be installed already) or podman
 #   --token-file FILE      read the Claude token from FILE instead of asking
 #                          (or set CLAUDE_CODE_OAUTH_TOKEN)
 #   --git-email ADDRESS    the email of the commits the agent makes
@@ -95,6 +99,7 @@ SERVER=""
 CONTROLLER="${FLOWTREE_ROOT_HOST:-}"
 HOST_NODES=""
 CONTAINER_NODES=""
+CONTAINER_ENGINE="docker"
 TOKEN_FILE=""
 GIT_EMAIL=""
 REF="master"
@@ -103,7 +108,7 @@ RECONFIGURE=false
 ASSUME_YES=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --user|--server|--controller|--host-nodes|--container-nodes|--token-file|--git-email|--ref)
+        --user|--server|--controller|--host-nodes|--container-nodes|--container-engine|--token-file|--git-email|--ref)
             if [ "$#" -lt 2 ]; then
                 echo "ERROR: $1 needs a value." >&2
                 exit 2
@@ -114,6 +119,7 @@ while [ "$#" -gt 0 ]; do
                 --controller) CONTROLLER="$2" ;;
                 --host-nodes) HOST_NODES="$2" ;;
                 --container-nodes) CONTAINER_NODES="$2" ;;
+                --container-engine) CONTAINER_ENGINE="$2" ;;
                 --token-file) TOKEN_FILE="$2" ;;
                 --git-email) GIT_EMAIL="$2" ;;
                 --ref) REF="$2"; REF_GIVEN=true ;;
@@ -131,6 +137,13 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+case "${CONTAINER_ENGINE}" in
+    docker|podman) ;;
+    *)
+        echo "ERROR: --container-engine must be docker or podman (got '${CONTAINER_ENGINE}')." >&2
+        exit 2
+        ;;
+esac
 
 if [ "$(uname -s)" != "Linux" ]; then
     echo "ERROR: this sets up a Linux agent host; on macOS see tools/ci/macos/README.md." >&2
@@ -402,6 +415,72 @@ write_owned_by() {
         rm -f "${tmp}"; exit 1' _ "$1" "$2" "$3"
 }
 
+# Whether the nodes.properties on stdin has a docker Node driven by ENGINE; one
+# that names no engine is driven by docker.
+has_engine_node() {
+    awk -v engine="$1" '
+        { line = $0; sub(/^[ \t]+/, "", line); value = line }
+        line ~ /^nodes\.[0-9]+\.(kind|engine)([ \t]*[=:]|[ \t])/ {
+            sub(/^[^ \t=:]+[ \t]*[=:]?[ \t]*/, "", value)
+            sub(/[ \t]+$/, "", value)
+            split(line, part, /[. \t=:]+/)
+            if (part[3] == "kind") kind[part[2]] = tolower(value)
+            else driven[part[2]] = tolower(value)
+        }
+        END {
+            for (i in kind)
+                if (kind[i] == "docker" && ((i in driven) ? driven[i] : "docker") == engine) found = 1
+            exit !found
+        }'
+}
+
+# Echoes the first subordinate ID above every range already given out in FILES,
+# where a new range can start without overlapping another account's.
+next_subordinate_id() {
+    { cat "$@" 2>/dev/null || true; } \
+        | awk -F: 'BEGIN { next_id = 100000 } $2 + $3 > next_id { next_id = $2 + $3 } END { print next_id }'
+}
+
+# Prepares the machine for the service account's rootless podman containers:
+#   - podman, the setuid helpers that map its users, and crun, the one OCI
+#     runtime that can keep the account's device groups;
+#   - a range of subordinate user and group IDs, when the account has none;
+#   - lingering, so its systemd manager (which owns its podman service and its
+#     containers) runs from boot without a login;
+#   - the cpu and memory controllers delegated to that manager. systemd leaves
+#     some of them out by default, and the containers' limits are then refused.
+prepare_podman() {
+    local uid first dropin content
+    if ! command -v podman >/dev/null 2>&1 || ! command -v newuidmap >/dev/null 2>&1 \
+            || ! command -v crun >/dev/null 2>&1 || [ ! -e /usr/lib/systemd/user/dbus.socket ]; then
+        echo "  Installing podman"
+        sudo apt-get update -qq
+        # With what it recommends: its network and storage helpers are among that.
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq podman crun uidmap dbus-user-session
+    fi
+    if ! grep -q "^${SERVICE_USER}:" /etc/subuid 2>/dev/null \
+            || ! grep -q "^${SERVICE_USER}:" /etc/subgid 2>/dev/null; then
+        first="$(next_subordinate_id /etc/subuid /etc/subgid)"
+        echo "  Giving ${SERVICE_USER} the subordinate IDs ${first}-$((first + 65535))"
+        sudo usermod --add-subuids "${first}-$((first + 65535))" \
+            --add-subgids "${first}-$((first + 65535))" "${SERVICE_USER}"
+    fi
+    sudo loginctl enable-linger "${SERVICE_USER}"
+
+    uid="$(id -u "${SERVICE_USER}")"
+    dropin="/etc/systemd/system/user@${uid}.service.d/50-flowtree-delegate.conf"
+    content="$(printf '[Service]\nDelegate=cpu cpuset io memory pids\n')"
+    if [ "$(cat "${dropin}" 2>/dev/null || true)" != "${content}" ]; then
+        echo "  Delegating the cpu and memory controllers to ${SERVICE_USER} (${dropin})"
+        sudo install -d -o root -g root -m 755 "${dropin%/*}"
+        printf '%s\n' "${content}" | sudo tee "${dropin}" >/dev/null
+        sudo systemctl daemon-reload
+        # Only a restarted manager has the new controllers; its services restart with it.
+        sudo systemctl restart "user@${uid}.service"
+    fi
+    echo "  ✓ podman is ready for ${SERVICE_USER} ($(podman --version))"
+}
+
 # ── 1. Account ──────────────────────────────────────────────────────
 
 echo "Setting up ${SERVER} as a FlowTree agent host (service account: ${SERVICE_USER})"
@@ -567,7 +646,7 @@ if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
     echo ""
     echo "  Detected: ${CPUS} CPUs, ${MEMORY_GB} GB memory, GPU: ${GPU}, Docker: ${DOCKER}"
     proposed=0
-    if [ "${DOCKER}" = yes ]; then
+    if [ "${DOCKER}" = yes ] || [ "${CONTAINER_ENGINE}" = podman ]; then
         by_cpu=$(( (CPUS - RESERVED_CPUS) / CONTAINER_CPUS ))
         by_memory=$(( (MEMORY_GB - RESERVED_MEMORY_GB) / CONTAINER_MEMORY_GB ))
         proposed=$(( by_cpu < by_memory ? by_cpu : by_memory ))
@@ -581,8 +660,9 @@ if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
         echo "ERROR: a host needs at least one Node." >&2
         exit 1
     fi
-    if [ "${CONTAINER_NODES}" -gt 0 ] && [ "${DOCKER}" != yes ]; then
+    if [ "${CONTAINER_NODES}" -gt 0 ] && [ "${CONTAINER_ENGINE}" = docker ] && [ "${DOCKER}" != yes ]; then
         echo "ERROR: container Nodes need Docker, which is not installed here." >&2
+        echo "  To run them with podman instead, add --container-engine podman." >&2
         exit 1
     fi
     {
@@ -598,7 +678,12 @@ if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
         while [ "${n}" -lt "${CONTAINER_NODES}" ]; do
             printf '\nnodes.%d.kind=docker\n' "${i}"
             printf 'nodes.%d.labels.platform=linux\n' "${i}"
-            printf 'nodes.%d.image=flowtree/agent:latest\n' "${i}"
+            if [ "${CONTAINER_ENGINE}" = podman ]; then
+                printf 'nodes.%d.engine=podman\n' "${i}"
+                printf 'nodes.%d.image=localhost/flowtree/agent:latest\n' "${i}"
+            else
+                printf 'nodes.%d.image=flowtree/agent:latest\n' "${i}"
+            fi
             printf 'nodes.%d.cpus=%d\n' "${i}" "${CONTAINER_CPUS}"
             printf 'nodes.%d.memory=%dg\n' "${i}" "${CONTAINER_MEMORY_GB}"
             i=$((i + 1))
@@ -624,7 +709,13 @@ if [ -n "${SERVER_LABELS}" ]; then
     RESTART_FOR="${RESTART_FOR:+${RESTART_FOR} and }the Node labels"
 fi
 
-if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}" \
+# The docker group is as good as root, so an account whose container Nodes all
+# use podman is never put in it.
+DOCKER_DRIVEN=false
+if has_engine_node docker < <(as_service cat "${NODES_FILE}"); then DOCKER_DRIVEN=true; fi
+if has_engine_node podman < <(as_service cat "${NODES_FILE}"); then prepare_podman; fi
+
+if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}" && [ "${DOCKER_DRIVEN}" = true ] \
         && ! grep -qx docker <<< "$(id -nG "${SERVICE_USER}" | tr ' ' '\n')"; then
     echo "  Adding ${SERVICE_USER} to the docker group, for its container Nodes"
     sudo usermod -aG docker "${SERVICE_USER}"
@@ -697,11 +788,18 @@ fi
 # image's account, not the service account, so it gets a copy owned by that
 # account's ID, in a directory only root can write. The key is read as the
 # service account, so a link left in its place yields nothing it cannot read.
+# Podman maps the service account itself to the image's, so there the copy
+# belongs to the service account.
 AGENT_SSH_ROOT="/var/lib/flowtree-agent"
 AGENT_SSH_DIR="${AGENT_SSH_ROOT}/${SERVICE_USER}-ssh"
 if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}"; then
     CONTAINER_IMAGE="$(sudo sed -n 's/^nodes\.[0-9]*\.image=//p' "${NODES_FILE}" | head -n 1)"
-    CONTAINER_UID="$(container_uid "${CONTAINER_IMAGE}")"
+    # TODO(review): with both docker and podman Nodes, one key copy cannot suit both engines' owners
+    if [ "${DOCKER_DRIVEN}" = true ]; then
+        CONTAINER_UID="$(container_uid "${CONTAINER_IMAGE}")"
+    else
+        CONTAINER_UID="$(id -u "${SERVICE_USER}")"
+    fi
     if [ -z "${CONTAINER_UID}" ]; then
         echo "  WARNING: the container image '${CONTAINER_IMAGE}' is not on this machine, so container" >&2
         echo "    Nodes are not given the GitHub key; build it and run this again." >&2
