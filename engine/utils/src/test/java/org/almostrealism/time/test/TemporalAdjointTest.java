@@ -42,7 +42,7 @@ import java.util.function.Supplier;
  * Checks {@link TemporalAdjoint} driven directly by a {@link SimulationRunner}, without any model:
  * its accumulators, adjoint state and drive gradient against central finite differences of
  * {@code Σ G·readout}, the timing of its restore and readout injection, the final-state restore,
- * a non-linear readout, a linear system with a closed-form adjoint, and the size of its state VJP.
+ * a non-linear readout, a linear system with a closed-form adjoint, and the size of its step.
  */
 public class TemporalAdjointTest extends TrajectoryTestBase {
 	/** An addition to a unit's drive that outweighs the largest input its coupling can give it. */
@@ -484,18 +484,40 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 	}
 
 	/**
-	 * No computation in the state VJP of the adjoint is larger than the forward step's largest,
-	 * so no {@code N × N} Jacobian is formed for the state path.
+	 * No computation in an adjoint step (the restore, the VJPs with respect to the state, the drive
+	 * and every vector parameter, and the copy back) is larger than the forward step's largest, so
+	 * none of them forms an {@code N × N} Jacobian. The horizon is one step, so that the recordings
+	 * are no larger than one row. The coupling matrix is not a target here, because its gradient
+	 * has {@code N × N} values by nature.
 	 */
 	@Test(timeout = 120000)
-	public void stateGradientFormsNoJacobian() {
-		Population p = new Population(31, true);
-		RecordedRun run = new RecordedRun(p.population, 2, 1, identityReadout(p.population), 1);
-		run.buildAdjoint(new ArrayList<>());
+	public void stepFormsNoJacobian() {
+		checkStepFormsNoJacobian(true);
+	}
+
+	/** As {@link #stepFormsNoJacobian()}, with one gain and one time constant for every unit. */
+	@Test(timeout = 120000)
+	public void broadcastStepFormsNoJacobian() {
+		checkStepFormsNoJacobian(false);
+	}
+
+	/**
+	 * Asserts that no computation in one adjoint step of a population is larger than the largest of
+	 * its forward step.
+	 *
+	 * @param perUnit whether the gain and time constant hold one value per unit
+	 */
+	private void checkStepFormsNoJacobian(boolean perUnit) {
+		Population p = new Population(31, perUnit);
+		RecordedRun run = new RecordedRun(p.population, 1, 1, identityReadout(p.population), 1);
+		run.buildAdjoint(List.of(cp(p.gain), cp(p.bias), cp(p.tau), p.scaleProducer));
 
 		long forward = largestComputation(p.population.nextState());
 		Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		long adjoint = largestComputation(run.adjoint.stateGradient(), visited);
+		long adjoint = largestComputation(run.adjoint.tick(), visited);
+		Assert.assertTrue("The walk must reach the row gathers of the restore", visited.stream()
+				.anyMatch(CollectionRowGatherComputation.class::isInstance));
+
 		StringBuilder large = new StringBuilder();
 		for (Object node : visited) {
 			if (node instanceof CollectionProducer && !((CollectionProducer) node).isProvider()
@@ -506,7 +528,7 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		}
 
 		log("forward=" + forward + " adjoint=" + adjoint + " larger:" + large);
-		Assert.assertTrue("state VJP holds computations larger than the forward step's " + forward
+		Assert.assertTrue("The adjoint step holds computations larger than the forward step's " + forward
 				+ ":" + large, adjoint <= forward);
 
 		run.destroy();

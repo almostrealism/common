@@ -124,7 +124,8 @@ The runner has one boundary input, the **readout injection** at interval `k`, wh
 `0, k, 2k, ...`, which are exactly the forward times that are positive multiples of `k`. It reads
 row `⌊t/k⌋` of the loss gradient at the forward time `t = T − 1 − m`, gathered directly from that
 buffer. Whenever the injection is due `t = (j + 1)k − 1`, so the quotient lies `1/k` below the next
-row and truncates to `j` even when a fast-math compile rounds it.
+row and truncates to `j` even when a fast-math compile rounds it (at FP32, for horizons below 2²³
+steps).
 
 After `run(T)` the accumulators hold `∂L/∂θ`, `λ` holds `∂L/∂r_0`, the drive gradient holds
 `∂L/∂u_t` for every `t`, and the state holds `r_0`. The model then copies `λ` out and applies the
@@ -168,8 +169,9 @@ allocates one-value gain and time constant and a zero bias, which the step reads
 borrowed ones; `getParameters()` returns the collections themselves, and `getTimeConstant()` the
 time constant, which `getParameters()` omits unless it is log-parameterized.
 
-The adjoint's state VJP of this step forms no computation larger than the step itself
-(`TemporalAdjointTest.stateGradientFormsNoJacobian`). The rectifier in it is `max(x, 0)`, and the
+The adjoint step of this system, with the gain, bias, time constant and row scale as targets, forms
+no computation larger than the forward step's largest (`TemporalAdjointTest.stepFormsNoJacobian`);
+only the gradient of `W` has `n × n` values, by nature. The rectifier in it is `max(x, 0)`, and the
 element-wise maximum and minimum (`CollectionExtremumComputation`) declare their element-wise
 partial, one for the operand that is selected and zero for the other, so no diagonal `n × n`
 Jacobian is contracted.

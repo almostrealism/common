@@ -611,6 +611,36 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 	}
 
 	/**
+	 * A step function passes a weight of zero on to the product it reads. The entry gradient of
+	 * {@code floor(A·x)} still has one element per stored entry, as every other gradient of the
+	 * entries does, rather than the logical shape of the matrix, so that of
+	 * {@code floor(A·x) + A·x} can sum the two and is the entry gradient of {@code A·x} alone.
+	 */
+	@Test(timeout = 120000)
+	public void entryGradientOfStepFunction() {
+		Sparse sparse = fixed();
+		int count = COLUMNS.length;
+		PackedCollection x = pattern(sparse.cols, 1, 5);
+		PackedCollection g = pattern(sparse.rows, 2, 9);
+		CollectionProducer entries = cp(sparse.matrix(pattern(count, 3, 7)));
+		CollectionProducer product = matmul(entries, cp(x));
+		CollectionProducer upstream = cp(g).reshape(shape(product));
+
+		CollectionProducer step = floor(product).delta(entries, ReduceAxis.OUT, upstream);
+		CollectionProducer sum = floor(product).add(product).delta(entries, ReduceAxis.OUT, upstream);
+		assertEquals(count, shape(step).getTotalSize());
+		assertEquals(count, shape(sum).getTotalSize());
+
+		double[] expected = sparse.entryGradient(host(g), host(x), 1);
+		for (ComputeRequirement backend : backends()) {
+			assertValues("step entry gradient on " + backend, new double[count],
+					evaluate(step, backend).toArray(0, count));
+			assertValues("summed entry gradient on " + backend, expected,
+					evaluate(sum, backend).toArray(0, count));
+		}
+	}
+
+	/**
 	 * The entry tangent of a matrix that stores no entries is its single unused element, the same
 	 * padding as its entry gradient. The Jacobian-vector product with that tangent is still the
 	 * reduced segmented product, not the general Jacobian, and it is zero in every row because the

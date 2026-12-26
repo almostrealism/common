@@ -268,8 +268,11 @@ public abstract class CollectionProducerComputationBase
 	 * that implementation. A reduced delta is linear in its weight, so one with a weight that
 	 * is {@link Algebraic#isZero(Object) algebraically zero} is zero, and no input is
 	 * differentiated to find that out: the output-reduced delta of a step function ends at the
-	 * step, whatever its input is computed from. Every other case is the
-	 * {@link #deltaDependent dependent delta}, which is where the extension points of a
+	 * step, whatever its input is computed from. The exception is the output-reduced delta with
+	 * respect to a target whose shape carries an ordering: a computation may form it over the
+	 * stored members of the target rather than in its logical shape (see {@link ReduceAxis}), so
+	 * only the derivative of that computation knows the shape of the zeros. Every other case is
+	 * the {@link #deltaDependent dependent delta}, which is where the extension points of a
 	 * computation's derivative begin. This method is not overridden.
 	 */
 	@Override
@@ -278,7 +281,8 @@ public abstract class CollectionProducerComputationBase
 			return CollectionProducerComputation.super.delta(target, axis, weight);
 		}
 
-		if (axis != ReduceAxis.NONE && weight != null && Algebraic.isZero(weight)) {
+		if (axis != ReduceAxis.NONE && weight != null && Algebraic.isZero(weight)
+				&& (axis == ReduceAxis.IN || shape(target).getOrder() == null)) {
 			return zeros(axis.resultShape(getShape(), shape(target)));
 		}
 

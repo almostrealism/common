@@ -275,16 +275,6 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	}
 
 	/**
-	 * Returns the vector-Jacobian product of the step with respect to the state,
-	 * {@code F.delta(r, OUT, λ)}: the producer the state VJP of each adjoint step assigns.
-	 *
-	 * @return a producer of the next adjoint state
-	 */
-	public CollectionProducer stateGradient() {
-		return system.nextState().delta(cp(system.getState()), ReduceAxis.OUT, cp(lambda));
-	}
-
-	/**
 	 * Prepares a sweep: writes the recorded final state {@code r_T} into the system's state, which
 	 * the first readout injection reads, and zeroes {@code λ}, every accumulator and the drive
 	 * gradient.
@@ -334,7 +324,8 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 						steps * driveSize, driveSize, driveSize,
 						cp(driveGradient), driveVjp, forwardTime())));
 
-		tick.add(a("adjointStateGradient", cp(lambdaNext), stateGradient()));
+		tick.add(a("adjointStateGradient", cp(lambdaNext),
+				next.delta(cp(state), ReduceAxis.OUT, cp(lambda))));
 		tick.add(a("adjointCopyBack", cp(lambda), cp(lambdaNext)));
 		return tick;
 	}
@@ -348,8 +339,10 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	 * that row is gathered from the loss gradient itself. The gather truncates the quotient. The
 	 * injection is only due when {@code t = (j + 1)k − 1}, where the quotient is
 	 * {@code j + (k − 1)/k}: for {@code k = 1} it is {@code t} exactly, and otherwise it is
-	 * {@code 1/k} short of the next row, so a rounded quotient still selects row {@code j} for
-	 * every {@code t} the step counter can hold exactly.</p>
+	 * {@code 1/k} short of the next row, so a rounded quotient still selects row {@code j}: for
+	 * every {@code t} the step counter can hold exactly when the division is correctly rounded,
+	 * and for the lower half of that range (2<sup>23</sup> steps at FP32) when a fast-math compile
+	 * multiplies by the reciprocal of {@code k} instead.</p>
 	 *
 	 * @return the injection operation
 	 */
