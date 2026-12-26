@@ -110,8 +110,8 @@ public class ExpressionRootsTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A scope reports its declarations, then its statements, then its methods, and nothing for
-	 * its children.
+	 * A scope reports its declarations, assignments and method calls in statement order, and
+	 * nothing for its children.
 	 */
 	@Test(timeout = 30000)
 	public void scopeAddsDeclarationsStatementsAndMethodsButNotChildren() {
@@ -122,10 +122,10 @@ public class ExpressionRootsTests extends TestSuiteBase {
 		Method<Double> call = new Method<>(Double.class, "external", new DoubleConstant(2.0));
 
 		Scope<Void> scope = new Scope<>("parent");
+		scope.getStatements().add(new ExpressionAssignment<>(true, declared, one));
 		scope.getStatements().add(new ExpressionAssignment<>(target, source));
 		scope.getStatements().add(new Termination());
-		scope.getVariables().add(new ExpressionAssignment<>(true, declared, one));
-		scope.getMethods().add(call);
+		scope.getStatements().add(call);
 
 		Scope<Void> child = new Scope<>("child");
 		child.getStatements().add(new ExpressionAssignment<>(

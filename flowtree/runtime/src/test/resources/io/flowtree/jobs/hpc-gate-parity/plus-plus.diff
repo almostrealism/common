@@ -1,0 +1,10 @@
+diff --git a/engine/ml/src/main/java/org/example/Counter.java b/engine/ml/src/main/java/org/example/Counter.java
+index 1111111..2222222 100644
+--- a/engine/ml/src/main/java/org/example/Counter.java
++++ b/engine/ml/src/main/java/org/example/Counter.java
+@@ -3,3 +3,6 @@ public class Counter {
+     int count;
++    void step(Producer p) {
++++count; out = p.evaluate();
++    }
+ }
