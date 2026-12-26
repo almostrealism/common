@@ -31,6 +31,7 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.optimize.AdamOptimizer;
 import org.almostrealism.optimize.MaskedTokenCrossEntropy;
 import org.almostrealism.optimize.ModelOptimizer;
+import org.almostrealism.optimize.TrainingProgress;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
 
@@ -39,6 +40,10 @@ import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -146,6 +151,12 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/** Whether {@link #tokenIds} has been computed. */
 	private boolean tokenIdsReady;
 
+	/** Whether the caller has asked the work in progress to stop; see {@link #setCancellation}. */
+	private BooleanSupplier cancellation = () -> false;
+
+	/** What is told of each finished epoch of training, or null; see {@link #setProgressCallback}. */
+	private Consumer<TrainingProgress> progress;
+
 	/**
 	 * Prepares the tuning of a captioner's decoder.
 	 *
@@ -212,6 +223,43 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	public Qwen3MoeSequenceModel getLowerModel() { return lower; }
 
 	/**
+	 * Sets what tells {@link #cache}, {@link #train} and {@link #score} to stop. It is asked
+	 * before each example (each sample, for training); once it answers {@code true}, the work
+	 * stops with a {@link CancellationException}. A cache being built is released; training
+	 * leaves the adapters with the updates of the examples trained so far, part way through an
+	 * epoch.
+	 *
+	 * @param cancellation answers whether to stop; never null
+	 */
+	public void setCancellation(BooleanSupplier cancellation) {
+		this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
+		if (optimizer != null) optimizer.setCancellation(cancellation);
+	}
+
+	/**
+	 * Sets what {@link #train} tells at the end of each epoch: the {@link ModelOptimizer}'s
+	 * {@link ModelOptimizer#setProgressCallback progress}, given once the epoch's work has finished
+	 * and before any decision to stop, so that the adapters can be {@link #save saved} as that epoch
+	 * left them. A caller that keeps every epoch this way trains in one run, which is the same
+	 * computation as a run without the callback.
+	 *
+	 * @param progress told of each finished epoch, or null for none
+	 */
+	public void setProgressCallback(Consumer<TrainingProgress> progress) {
+		this.progress = progress;
+		if (optimizer != null) optimizer.setProgressCallback(progress);
+	}
+
+	/**
+	 * Stops the work in progress if the {@link #setCancellation cancellation} asks for it.
+	 *
+	 * @throws CancellationException if it does
+	 */
+	private void checkCancelled() {
+		if (cancellation.getAsBoolean()) throw new CancellationException("Instruction tuning was cancelled");
+	}
+
+	/**
 	 * Returns the number of positions an example takes: its prompt, as the chat template lays it out
 	 * for its clips and question, followed by its answer and the end of the message.
 	 *
@@ -231,16 +279,21 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * {@link InstructionExample#destroy() released} once it is cached, so an iterable that loads
 	 * the examples as it is iterated holds one example's clips at a time.
 	 *
+	 * <p>Any failure, a {@link #setCancellation cancellation} or an exception thrown by the
+	 * iterable itself among them, releases the cache built so far before it is passed on.</p>
+	 *
 	 * @param examples the examples
 	 * @return the cache, owned by the caller
 	 * @throws IllegalArgumentException if an example's sequence is longer than {@link #getSeqLen()}
 	 *                                  positions, or the captioner refuses one of its clips
+	 * @throws CancellationException    if the cancellation asked for caching to stop
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
 		InstructionCache cache = new InstructionCache();
 		try {
 			for (InstructionExample example : examples) {
 				try {
+					checkCancelled();
 					append(cache, example);
 				} finally {
 					example.destroy();
@@ -304,11 +357,14 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Trains the adapters over cached examples for a number of epochs: a run of the
-	 * {@link ModelOptimizer}, one Adam step per example.
+	 * {@link ModelOptimizer}, one Adam step per example. The
+	 * {@link #setProgressCallback progress callback}, if any, is told of each epoch as it finishes.
 	 *
 	 * @param examples the cached training examples
 	 * @param epochs   the most passes over the examples
 	 * @return the optimizer's report of the run
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for
+	 *                               training to stop
 	 */
 	public TrainingResult train(InstructionCache examples, int epochs) {
 		ModelOptimizer optimizer = optimizer();
@@ -328,6 +384,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * @param training the cached training examples, whose verdicts make the baseline
 	 * @return the figures
 	 * @throws IllegalArgumentException if either cache is empty
+	 * @throws CancellationException    if the {@link #setCancellation cancellation} asked for
+	 *                                  scoring to stop
 	 */
 	public InstructionEvaluation score(InstructionCache heldOut, InstructionCache training) {
 		if (heldOut.size() == 0 || training.size() == 0) {
@@ -337,6 +395,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		totals.clear();
 		Iterator<PackedCollection> verdicts = heldOut.getVerdicts().iterator();
 		for (ValueTarget<PackedCollection> sample : heldOut) {
+			checkCancelled();
 			upperCompiled().forward(sample.getInput());
 			verdict.set(verdicts.next());
 			target.set(sample.getExpectedOutput());
@@ -395,8 +454,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			}
 
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
-			bundle.requireConfig("rank", String.valueOf(upper.getAdapterConfig().getRank()));
-			bundle.requireConfig("alpha", String.valueOf(upper.getAdapterConfig().getAlpha()));
+			bundle.requireConfig(ModelBundle.RANK, String.valueOf(upper.getAdapterConfig().getRank()));
+			bundle.requireConfig(ModelBundle.ALPHA, String.valueOf(upper.getAdapterConfig().getAlpha()));
 			upper.loadAdapterWeights(bundle.getWeights());
 		} finally {
 			bundle.destroy();
@@ -439,6 +498,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			optimizer = new ModelOptimizer(upperCompiled());
 			optimizer.setLossFunction(new MaskedTokenCrossEntropy());
 			optimizer.setLogFrequency(1);
+			optimizer.setCancellation(cancellation);
+			optimizer.setProgressCallback(progress);
 		}
 
 		return optimizer;

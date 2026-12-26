@@ -19,9 +19,9 @@ package org.almostrealism.studio.ml;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.ml.qwen3.InstructionCache;
 import org.almostrealism.ml.qwen3.InstructionEvaluation;
 import org.almostrealism.ml.qwen3.InstructionExample;
@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.function.IntConsumer;
 
 /**
  * A folder of instruction examples for fine-tuning an audio-to-text captioner: questions about one
@@ -88,7 +89,9 @@ import java.util.Set;
  *   --seconds S      hear at most the first S seconds of each clip (default: 30)
  *   --seq-len T      positions every example is padded to (default: 512)
  * </pre>
- * <p>The adapters are on the attention projections of the top layers. The lower layers run once
+ * <p>The options and their defaults are those of {@link InstructionTuningSettings}, which also
+ * loads the captioner and makes the tuning, for this command line and any other program that tunes
+ * on such a folder. The adapters are on the attention projections of the top layers. The lower layers run once
  * per example and their output is cached; only the top layers run during training. The held-out
  * examples are evaluated before and after training, and the bundle records both, the final
  * training loss, the checkpoint's hash, the layers, the rank and the dataset's and template's
@@ -106,6 +109,15 @@ public class InstructionDataset implements ConsoleFeatures {
 	/** The name of the manifest in the folder. */
 	public static final String MANIFEST = "manifest.json";
 
+	/** The provenance key of the format and its version. */
+	public static final String DATASET_FORMAT = "dataset_format";
+
+	/** The manifest member, and provenance key, of the version of the examples. */
+	public static final String DATASET_VERSION = "dataset_version";
+
+	/** The manifest member, and provenance key, of the version of the question template. */
+	public static final String TEMPLATE_VERSION = "template_version";
+
 	/** The split of the examples trained on. */
 	public static final String TRAIN = "train";
 
@@ -114,7 +126,7 @@ public class InstructionDataset implements ConsoleFeatures {
 
 	/** The members of the manifest. */
 	private static final Set<String> MANIFEST_MEMBERS =
-			Set.of("format", "format_version", "dataset_version", "template_version", "examples");
+			Set.of("format", "format_version", DATASET_VERSION, TEMPLATE_VERSION, "examples");
 
 	/** The members of an example. */
 	private static final Set<String> EXAMPLE_MEMBERS = Set.of("id", "audio", "question", "answer", "split");
@@ -171,8 +183,8 @@ public class InstructionDataset implements ConsoleFeatures {
 					+ "; this reader reads version " + FORMAT_VERSION);
 		}
 
-		this.datasetVersion = text(manifest, "dataset_version", MANIFEST);
-		this.templateVersion = text(manifest, "template_version", MANIFEST);
+		this.datasetVersion = text(manifest, DATASET_VERSION, MANIFEST);
+		this.templateVersion = text(manifest, TEMPLATE_VERSION, MANIFEST);
 		String examplesName = text(manifest, "examples", MANIFEST);
 		Path examplesFile = inside(examplesName, MANIFEST + ": examples");
 		if (!Files.isRegularFile(examplesFile)) {
@@ -355,9 +367,9 @@ public class InstructionDataset implements ConsoleFeatures {
 	 */
 	public Map<String, String> provenance() {
 		Map<String, String> provenance = new LinkedHashMap<>();
-		provenance.put("dataset_format", FORMAT + "/" + FORMAT_VERSION);
-		provenance.put("dataset_version", datasetVersion);
-		provenance.put("template_version", templateVersion);
+		provenance.put(DATASET_FORMAT, FORMAT + "/" + FORMAT_VERSION);
+		provenance.put(DATASET_VERSION, datasetVersion);
+		provenance.put(TEMPLATE_VERSION, templateVersion);
 		return provenance;
 	}
 
@@ -372,6 +384,21 @@ public class InstructionDataset implements ConsoleFeatures {
 	 *         cannot be read
 	 */
 	public Iterable<InstructionExample> examples(boolean heldOut, Qwen3OmniCaptioner captioner) {
+		return examples(heldOut, captioner, 0, read -> { });
+	}
+
+	/**
+	 * Returns the examples of a split prepared for a captioner, as {@link #examples(boolean,
+	 * Qwen3OmniCaptioner)} does, telling of each example as it is reached.
+	 *
+	 * @param heldOut   whether to return the held-out examples rather than the training ones
+	 * @param captioner the captioner the audio is prepared for
+	 * @param before    the count of examples read before the first of this split
+	 * @param reached   told, as each example is reached, how many were read before it
+	 * @return the examples, read one at a time
+	 */
+	private Iterable<InstructionExample> examples(boolean heldOut, Qwen3OmniCaptioner captioner,
+												  int before, IntConsumer reached) {
 		List<Entry> split = entries.stream().filter(entry -> entry.heldOut() == heldOut).toList();
 		return () -> new Iterator<>() {
 			private int next;
@@ -382,6 +409,7 @@ public class InstructionDataset implements ConsoleFeatures {
 			@Override
 			public InstructionExample next() {
 				if (!hasNext()) throw new NoSuchElementException();
+				reached.accept(before + next);
 				Entry entry = split.get(next++);
 				try {
 					return entry.question().example(entry.id(), entry.answer(), captioner);
@@ -409,37 +437,10 @@ public class InstructionDataset implements ConsoleFeatures {
 			return;
 		}
 
-		if ((args.length - 3) % 2 != 0) {
-			throw new IllegalArgumentException("Option " + args[args.length - 1] + " has no value");
-		}
-
-		int layers = 4;
-		int rank = 8;
-		double alpha = -1;
-		int epochs = 3;
-		double learningRate = 1e-4;
-		double seconds = SampleCaptions.DEFAULT_SECONDS;
-		int seqLen = 512;
-		for (int i = 3; i + 1 < args.length; i += 2) {
-			switch (args[i]) {
-				case "--layers" -> layers = Integer.parseInt(args[i + 1]);
-				case "--rank" -> rank = Integer.parseInt(args[i + 1]);
-				case "--alpha" -> alpha = Double.parseDouble(args[i + 1]);
-				case "--epochs" -> epochs = Integer.parseInt(args[i + 1]);
-				case "--lr" -> learningRate = Double.parseDouble(args[i + 1]);
-				case "--seconds" -> seconds = Double.parseDouble(args[i + 1]);
-				case "--seq-len" -> seqLen = Integer.parseInt(args[i + 1]);
-				default -> throw new IllegalArgumentException("Unknown option " + args[i]);
-			}
-		}
-
+		InstructionTuningSettings settings = InstructionTuningSettings.parse(args, 3);
 		InstructionDataset dataset = new InstructionDataset(Path.of(args[0]));
-		AdapterConfig adapters = new AdapterConfig().rank(rank).alpha(alpha > 0 ? alpha : 2.0 * rank)
-				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV, AdapterConfig.TargetLayer.SELF_ATTENTION_OUT);
-		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(args[1],
-				seconds * SampleQuestion.MAX_SAMPLES, SampleCaptions.DEFAULT_TOKENS)) {
-			dataset.tune(new InstructionTuning(captioner, seqLen, layers, adapters, learningRate),
-					epochs, Path.of(args[2]));
+		try (Qwen3OmniCaptioner captioner = settings.loadCaptioner(args[1])) {
+			dataset.tune(settings.tuning(captioner), settings.epochs(), Path.of(args[2]));
 		}
 
 		System.exit(0);
@@ -457,28 +458,128 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * @throws IOException if the bundle cannot be written
 	 */
 	public void tune(InstructionTuning tuning, int epochs, Path output) throws IOException {
-		Qwen3OmniCaptioner captioner = tuning.getCaptioner();
-		InstructionCache training = null;
-		InstructionCache heldOut = null;
+		Prepared prepared = prepare(tuning, read -> { });
 		try {
-			training = tuning.cache(examples(false, captioner));
-			heldOut = tuning.cache(examples(true, captioner));
-			InstructionEvaluation before = tuning.score(heldOut, training);
+			InstructionEvaluation before = prepared.score();
 			log("Before training, held out: " + before);
 
-			TrainingResult result = tuning.train(training, epochs);
-			InstructionEvaluation after = tuning.score(heldOut, training);
+			TrainingResult result = prepared.train(epochs);
+			InstructionEvaluation after = prepared.score();
 			log("After " + epochs + " epochs, held out: " + after + ", training losses: "
 					+ result.getTrainLossHistory());
 
-			Map<String, Double> metrics = new LinkedHashMap<>(before.toMetrics("held_out_before_"));
-			metrics.putAll(after.toMetrics("held_out_"));
-			metrics.put("final_train_loss", result.getFinalTrainLoss());
-			tuning.save(output, provenance(), metrics);
+			prepared.save(output, InstructionEvaluation.comparison(before, after, result.getFinalTrainLoss()));
 			log("Saved the adapters to " + output);
 		} finally {
-			if (training != null) training.destroy();
-			if (heldOut != null) heldOut.destroy();
+			prepared.destroy();
+		}
+	}
+
+	/**
+	 * Caches this folder's examples through a tuning, the first step of {@link #tune}, so that a
+	 * program can take the steps that follow one at a time: score, train and save, each on the
+	 * {@link Prepared} result, with the tuning's {@link InstructionTuning#setCancellation
+	 * cancellation} and {@link InstructionTuning#setProgressCallback progress} as it needs between
+	 * them. The training examples are cached first, then the held-out ones; the audio is prepared for
+	 * the {@link InstructionTuning#getCaptioner() captioner the tuning adapts}.
+	 *
+	 * @param tuning  the tuning of a captioner; the result owns it, and it is released here if
+	 *                caching fails
+	 * @param reached told, as each example is reached, how many were read before it, the training
+	 *                examples counting first; the count of each split is {@link #ids}'s size
+	 * @return the cached examples with their tuning, owned by the caller
+	 * @throws IllegalArgumentException if the tuning refuses an example, as
+	 *                                  {@link InstructionTuning#cache} does
+	 */
+	public Prepared prepare(InstructionTuning tuning, IntConsumer reached) {
+		Qwen3OmniCaptioner captioner = tuning.getCaptioner();
+		InstructionCache training = null;
+		Prepared prepared = null;
+		try {
+			training = tuning.cache(examples(false, captioner, 0, reached));
+			InstructionCache heldOut = tuning.cache(examples(true, captioner, ids(false).size(), reached));
+			prepared = new Prepared(tuning, training, heldOut);
+			return prepared;
+		} finally {
+			if (prepared == null) {
+				if (training != null) training.destroy();
+				tuning.destroy();
+			}
+		}
+	}
+
+	/**
+	 * This folder's examples cached through a tuning by {@link #prepare}: the steps of
+	 * {@link #tune} after caching, each over both splits, and the release of the caches and the
+	 * tuning together.
+	 */
+	public final class Prepared implements Destroyable {
+		/** The tuning the examples were cached through. */
+		private final InstructionTuning tuning;
+
+		/** The cached training examples. */
+		private final InstructionCache training;
+
+		/** The cached held-out examples. */
+		private final InstructionCache heldOut;
+
+		/**
+		 * Holds cached examples with their tuning.
+		 *
+		 * @param tuning   the tuning
+		 * @param training the cached training examples
+		 * @param heldOut  the cached held-out examples
+		 */
+		private Prepared(InstructionTuning tuning, InstructionCache training, InstructionCache heldOut) {
+			this.tuning = tuning;
+			this.training = training;
+			this.heldOut = heldOut;
+		}
+
+		/**
+		 * Returns the tuning, for its cancellation, its progress callback and loading adapters.
+		 *
+		 * @return the tuning
+		 */
+		public InstructionTuning getTuning() { return tuning; }
+
+		/**
+		 * Scores the held-out examples with the adapters as they stand; see
+		 * {@link InstructionTuning#score}.
+		 *
+		 * @return the figures
+		 */
+		public InstructionEvaluation score() {
+			return tuning.score(heldOut, training);
+		}
+
+		/**
+		 * Trains the adapters over the training examples; see {@link InstructionTuning#train}.
+		 *
+		 * @param epochs the most passes over the training examples
+		 * @return the optimizer's report of the run
+		 */
+		public TrainingResult train(int epochs) {
+			return tuning.train(training, epochs);
+		}
+
+		/**
+		 * Saves the adapters with this folder's {@link #provenance() provenance}; see
+		 * {@link InstructionTuning#save}.
+		 *
+		 * @param output  the file to write the adapter bundle to
+		 * @param metrics the figures to record
+		 * @throws IOException if the bundle cannot be written
+		 */
+		public void save(Path output, Map<String, Double> metrics) throws IOException {
+			tuning.save(output, provenance(), metrics);
+		}
+
+		/** Releases the caches and the tuning. */
+		@Override
+		public void destroy() {
+			training.destroy();
+			heldOut.destroy();
 			tuning.destroy();
 		}
 	}

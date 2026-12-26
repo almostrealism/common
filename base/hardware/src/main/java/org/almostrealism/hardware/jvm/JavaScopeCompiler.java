@@ -179,16 +179,10 @@ final class JavaScopeCompiler {
 			}
 		}
 
-		for (Method<?> method : scope.getMethods()) {
-			steps.add(call(method, expressions));
-		}
-
+		// Calls of required scopes are statements in the list, placed ahead of
+		// the statements that read what the called functions write
 		for (Statement<?> statement : scope.getStatements()) {
 			steps.add(statement(statement, expressions));
-		}
-
-		for (ExpressionAssignment<?> variable : scope.getVariables()) {
-			steps.add(statement(variable, expressions));
 		}
 
 		if (scope instanceof Repeated) {

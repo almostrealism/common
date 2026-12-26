@@ -37,6 +37,30 @@ import java.util.Map;
 public record InstructionEvaluation(int examples, double verdictAccuracy, double majorityVerdictAccuracy,
 									double meanNegativeLogLikelihood) {
 
+	/** The name, after the prefix, of the {@link #examples()} metric. */
+	public static final String EXAMPLES = "examples";
+
+	/** The name, after the prefix, of the {@link #verdictAccuracy()} metric. */
+	public static final String VERDICT_ACCURACY = "verdict_accuracy";
+
+	/** The name, after the prefix, of the {@link #majorityVerdictAccuracy()} metric. */
+	public static final String MAJORITY_VERDICT_ACCURACY = "majority_verdict_accuracy";
+
+	/** The name, after the prefix, of the {@link #meanNegativeLogLikelihood()} metric. */
+	public static final String MEAN_NLL = "mean_nll";
+
+	/** The name, after the prefix, of the {@link #perplexity()} metric. */
+	public static final String PERPLEXITY = "perplexity";
+
+	/** The prefix of the held-out figures before tuning, in the metrics of {@link #comparison}. */
+	public static final String BEFORE_PREFIX = "held_out_before_";
+
+	/** The prefix of the held-out figures after tuning, in the metrics of {@link #comparison}. */
+	public static final String AFTER_PREFIX = "held_out_";
+
+	/** The name of the last training loss, in the metrics of {@link #comparison}. */
+	public static final String FINAL_TRAIN_LOSS = "final_train_loss";
+
 	/**
 	 * Returns the perplexity of the answers: the exponential of
 	 * {@link #meanNegativeLogLikelihood()}.
@@ -56,11 +80,50 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	 */
 	public Map<String, Double> toMetrics(String prefix) {
 		Map<String, Double> metrics = new LinkedHashMap<>();
-		metrics.put(prefix + "examples", (double) examples);
-		metrics.put(prefix + "verdict_accuracy", verdictAccuracy);
-		metrics.put(prefix + "majority_verdict_accuracy", majorityVerdictAccuracy);
-		metrics.put(prefix + "mean_nll", meanNegativeLogLikelihood);
-		metrics.put(prefix + "perplexity", perplexity());
+		metrics.put(prefix + EXAMPLES, (double) examples);
+		metrics.put(prefix + VERDICT_ACCURACY, verdictAccuracy);
+		metrics.put(prefix + MAJORITY_VERDICT_ACCURACY, majorityVerdictAccuracy);
+		metrics.put(prefix + MEAN_NLL, meanNegativeLogLikelihood);
+		metrics.put(prefix + PERPLEXITY, perplexity());
 		return metrics;
+	}
+
+	/**
+	 * Reads figures written by {@link #toMetrics} with the same prefix.
+	 *
+	 * @param metrics the metrics
+	 * @param prefix  the prefix of every name
+	 * @return the figures
+	 * @throws IllegalArgumentException if one of the figures is missing
+	 */
+	public static InstructionEvaluation fromMetrics(Map<String, Double> metrics, String prefix) {
+		return new InstructionEvaluation((int) Math.round(metric(metrics, prefix + EXAMPLES)),
+				metric(metrics, prefix + VERDICT_ACCURACY), metric(metrics, prefix + MAJORITY_VERDICT_ACCURACY),
+				metric(metrics, prefix + MEAN_NLL));
+	}
+
+	/**
+	 * Returns the metrics an adapter records of its tuning: the held-out figures before it
+	 * ({@link #BEFORE_PREFIX}) and after it ({@link #AFTER_PREFIX}), and the last training loss
+	 * ({@link #FINAL_TRAIN_LOSS}).
+	 *
+	 * @param before         the held-out figures before tuning
+	 * @param after          the held-out figures after tuning
+	 * @param finalTrainLoss the average loss of the last training epoch
+	 * @return the metrics, in a stable order
+	 */
+	public static Map<String, Double> comparison(InstructionEvaluation before, InstructionEvaluation after,
+												 double finalTrainLoss) {
+		Map<String, Double> metrics = new LinkedHashMap<>(before.toMetrics(BEFORE_PREFIX));
+		metrics.putAll(after.toMetrics(AFTER_PREFIX));
+		metrics.put(FINAL_TRAIN_LOSS, finalTrainLoss);
+		return metrics;
+	}
+
+	/** Returns one metric, which must be present. */
+	private static double metric(Map<String, Double> metrics, String name) {
+		Double value = metrics.get(name);
+		if (value == null) throw new IllegalArgumentException("The metrics have no " + name);
+		return value;
 	}
 }

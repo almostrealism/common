@@ -36,7 +36,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -134,6 +137,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 
 	/** Optional callback invoked at the end of each epoch with training progress. */
 	private Consumer<TrainingProgress> progressCallback;
+
+	/** Whether the caller has asked for training to stop; checked before each sample. */
+	private BooleanSupplier cancellation = () -> false;
 
 	/** Number of iterations between logged loss messages; 0 disables logging. */
 	private int logFrequency;
@@ -444,6 +450,18 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	}
 
 	/**
+	 * Sets what tells training to stop. It is asked before each sample; once it answers
+	 * {@code true}, {@link #optimize(int)} waits for the work already issued and throws a
+	 * {@link CancellationException}. The model is then part way through an epoch: its weights
+	 * hold the updates of the samples trained so far.
+	 *
+	 * @param cancellation answers whether training should stop; never null
+	 */
+	public void setCancellation(BooleanSupplier cancellation) {
+		this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
+	}
+
+	/**
 	 * Returns the logging frequency.
 	 *
 	 * @return the number of iterations between log messages
@@ -672,6 +690,8 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 * @param iterations the maximum number of epochs to run
 	 * @return TrainingResult containing loss history and metrics
 	 * @throws RuntimeException if no dataset samples produce valid results
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for training
+	 *                               to stop, once the work already issued has finished
 	 * @throws IllegalStateException if a validation dataset is set and none of its samples
 	 *                               produces a valid loss, including when it has no samples
 	 */
@@ -701,6 +721,10 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 
 			try {
 				v: for (ValueTarget<?> target : data) {
+					if (cancellation.getAsBoolean()) {
+						throw new CancellationException("Training was cancelled");
+					}
+
 					// Input
 					PackedCollection input = target.getInput();
 					PackedCollection[] arguments = target.getArguments();

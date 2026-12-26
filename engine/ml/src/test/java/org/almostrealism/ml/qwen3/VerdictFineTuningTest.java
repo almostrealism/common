@@ -182,11 +182,14 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 		InstructionCache heldOut = tuning.cache(heldOutExamples());
 		try {
 			InstructionEvaluation fitBefore = tuning.score(training, training);
+			List<Double> told = new ArrayList<>();
+			tuning.setProgressCallback(progress -> told.add(progress.getTrainLoss()));
 			TrainingResult result = tuning.train(training, EPOCHS);
 			InstructionEvaluation fitAfter = tuning.score(training, training);
 			InstructionEvaluation evaluation = tuning.score(heldOut, training);
 
 			List<Double> losses = result.getTrainLossHistory();
+			Assert.assertEquals("every epoch is told to the progress callback, with its loss", losses, told);
 			log("trainLoss=" + losses + " fitBefore=" + fitBefore + " fitAfter=" + fitAfter
 					+ " heldOut=" + evaluation);
 			Assert.assertTrue("the training loss must fall: " + losses,
