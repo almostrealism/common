@@ -51,8 +51,9 @@ import java.util.function.Supplier;
  *
  * <p>The {@link #copy} methods create memory copy operations with two implementation strategies:</p>
  * <ul>
- *   <li><b>{@link MemoryDataCopy} (default):</b> Direct memory-to-memory copy via memcpy-style operations</li>
- *   <li><b>{@link Assignment} (when enableAssignmentCopy=true):</b> Copy via kernel-based assignment</li>
+ *   <li><b>{@link Assignment} (default, enableAssignmentCopy=true):</b> Copy via kernel-based assignment</li>
+ *   <li><b>{@link MemoryDataCopy} (fallback, enableAssignmentCopy=false):</b> Direct memory-to-memory
+ *       copy via memcpy-style operations</li>
  * </ul>
  *
  * <h3>Copy</h3>
@@ -70,8 +71,9 @@ import java.util.function.Supplier;
  * }</pre>
  *
  * <h3>Assignment-Based Copy</h3>
- * <p>Setting the {@code AR_HARDWARE_ASSIGNMENT_COPY} property to {@code enabled} makes
- * {@code copy()} create an {@link Assignment} instead of a {@link MemoryDataCopy}.</p>
+ * <p>{@code copy()} creates an {@link Assignment} by default. Setting the
+ * {@code AR_HARDWARE_ASSIGNMENT_COPY} property to {@code disabled} makes it create a
+ * {@link MemoryDataCopy} instead.</p>
  *
  * <h2>Producer vs Supplier Overloads</h2>
  *
@@ -140,22 +142,22 @@ public interface MemoryDataFeatures {
 	 * Controls whether {@link #copy} methods use {@link Assignment} (true) or
 	 * {@link MemoryDataCopy} (false).
 	 *
-	 * <p>Default: {@code false}. Either form exposes the {@link Producer}s it was given to
+	 * <p>Default: {@code true}. Either form exposes the {@link Producer}s it was given to
 	 * optimization, and neither can expose what a {@link Supplier} does. A copy through
 	 * {@link Assignment} is a kernel that batches with the surrounding work in the backend's command
 	 * stream, and copies of equal length between {@link Supplier}s share one compiled
-	 * kernel. It is the intended end state, after which this setting and
-	 * {@link MemoryDataCopy} are to be removed. The two are not yet interchangeable for
-	 * every caller: an {@link Assignment} writes its whole destination, so a copy into only
-	 * the first part of a longer target {@link Producer} works through
-	 * {@link MemoryDataCopy} alone.</p>
+	 * kernel. It is the intended end state; {@link MemoryDataCopy} stays available as the
+	 * fallback, selected by disabling this setting, until both are removed. The two are not
+	 * interchangeable for every caller: an {@link Assignment} writes its whole destination, so
+	 * a copy into only the first part of a longer target {@link Producer} works through
+	 * {@link MemoryDataCopy} alone, and is rejected while this setting is on.</p>
 	 *
 	 * <p>Runtime-configurable via the {@code AR_HARDWARE_ASSIGNMENT_COPY} system property
-	 * (enabled/disabled), defaulting to disabled. As an interface field it is
+	 * (enabled/disabled), defaulting to enabled. As an interface field it is
 	 * {@code public static final}, so the value is resolved once at class initialization;
 	 * consumers compiled against a prior constant value must be rebuilt to observe a change.</p>
 	 */
-	boolean enableAssignmentCopy = SystemUtils.isEnabled("AR_HARDWARE_ASSIGNMENT_COPY").orElse(false);
+	boolean enableAssignmentCopy = SystemUtils.isEnabled("AR_HARDWARE_ASSIGNMENT_COPY").orElse(true);
 
 	/**
 	 * Creates an {@link Assignment} operation that assigns the value producer's output to the result producer.
@@ -175,7 +177,7 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a memory copy operation from source to target.
 	 *
-	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true, or {@link MemoryDataCopy} otherwise (the default).</p>
+	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true (the default), or {@link MemoryDataCopy} otherwise.</p>
 	 *
 	 * @param source Supplier providing the source memory
 	 * @param target Supplier providing the target memory
@@ -189,8 +191,8 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a named memory copy operation from source to target.
 	 *
-	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true, or {@link MemoryDataCopy}
-	 * otherwise (the default). The name is used for debugging and profiling.</p>
+	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true (the default), or
+	 * {@link MemoryDataCopy} otherwise. The name is used for debugging and profiling.</p>
 	 *
 	 * <p>The suppliers are called each time the copy runs, so the memory they return may change from
 	 * one run to the next. They are for memory that already exists: a supplier that evaluates a
@@ -216,7 +218,7 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a memory copy operation from source producer to target producer.
 	 *
-	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true, or {@link MemoryDataCopy} otherwise (the default).</p>
+	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true (the default), or {@link MemoryDataCopy} otherwise.</p>
 	 *
 	 * @param source Producer that outputs the source memory
 	 * @param target Producer that outputs the target memory
@@ -231,8 +233,8 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a named memory copy operation from source producer to target producer.
 	 *
-	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true, or {@link MemoryDataCopy}
-	 * otherwise (the default). The name is used for debugging and profiling.</p>
+	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true (the default), or
+	 * {@link MemoryDataCopy} otherwise. The name is used for debugging and profiling.</p>
 	 *
 	 * <p>The {@link Assignment} has one kernel thread per element of a target that is {@link Countable}
 	 * or has a {@link Shape}, so its kernel is the same size whatever the length. A target that reports

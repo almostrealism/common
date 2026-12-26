@@ -1534,17 +1534,23 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 	/**
 	 * Returns the shared {@link MetalComputeContext}, or null when the current hardware
 	 * configuration exposes no Metal backend (in which case these tests are skipped).
+	 *
+	 * <p>Absence is decided by {@link Hardware#isAvailable}, which never throws. A host whose
+	 * configuration includes Metal but whose context cannot be obtained fails here, rather than
+	 * being reported as a host without Metal.</p>
+	 *
+	 * @return the Metal compute context, or null when no Metal backend is configured
+	 * @throws IllegalStateException if a Metal backend is configured but exposes no Metal context
 	 */
 	public static MetalComputeContext metalContext() {
-		try {
-			return Hardware.getLocalHardware()
-					.getComputeContexts(false, true, ComputeRequirement.MTL).stream()
-					.filter(MetalComputeContext.class::isInstance)
-					.map(MetalComputeContext.class::cast)
-					.findFirst().orElse(null);
-		} catch (RuntimeException e) {
-			return null;
-		}
+		Hardware hardware = Hardware.getLocalHardware();
+		if (!hardware.isAvailable(ComputeRequirement.MTL)) return null;
+
+		return hardware.getComputeContexts(false, true, ComputeRequirement.MTL).stream()
+				.filter(MetalComputeContext.class::isInstance)
+				.map(MetalComputeContext.class::cast)
+				.findFirst().orElseThrow(() -> new IllegalStateException(
+						"A Metal backend is configured but exposes no MetalComputeContext"));
 	}
 
 	/**
