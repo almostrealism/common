@@ -30,6 +30,7 @@ instance methods of `CollectionProducer`, `GradientFeatures`, `ActivationFeature
 | negation | `x.minus()`, `x.multiply(-1)` | `multiply(double)` dispatches `-1` to `minus()` |
 | square | `sq(x)`, `x.sq()` | the instance method calls `sq(this)` |
 | position of the maximum | `indexOfMax(x)`, `indicesOfMax(x, 1)` for `x` of any shape traversed as one group | `indicesOfMax` is the `IndexOfMaxComputation` for every `k` |
+| reciprocal | `x.reciprocal()`, `reciprocal(x)`, `pow(x, c(-1.0))`, `x.pow(-1.0)`, `divide(c(1.0), x)` | every path dispatches to the quotient `divide(c(1.0), x)` (evidence: `ReciprocalProgramTests`) |
 
 ## Findings: pairs that build different computations
 
@@ -53,13 +54,6 @@ same kernel source, but their classes and signatures differ, so that source is c
 once for each, and each differentiates by the rule of its own class.
 
 Evidence: `CollectionRequestAuditTests.squareIsTwoComputations`.
-
-### The reciprocal is two computations
-
-`x.reciprocal()` is the power `pow(x, -1)`; `divide(c(1.0), x)` is a quotient. As for the square,
-the kernel source is the same and the classes, signatures and derivative rules are not.
-
-Evidence: `CollectionRequestAuditTests.reciprocalIsTwoComputations`.
 
 ### The top-k routing stage computes the maximum score twice
 
