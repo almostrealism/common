@@ -168,13 +168,13 @@ class FlowTreeCliCommands {
 					"# Below is a sample config file representing the default\n" +
 					"# configuration (a different config file may have\n" +
 					"# been specified or values may have been changed since\n" +
-					"# the time that rings started, meaning this is not\n" +
+					"# the time that the node started, meaning this is not\n" +
 					"# necessarily the configuration that is loaded).\n" +
 					"# Use the confighelp command to learn more about each value.\n\n" +
 					buf;
 		} else if (c.endsWith("server.port")) {
 			return "# The port that the NodeGroup server accepts connections on.\n" +
-					"# This port is the port that should be opened by other Rings\n" +
+					"# This port is the port that should be opened by other FlowTree\n" +
 					"# servers to establish a connection with this server.\n" +
 					"# Default: 6767\n" +
 					"# See also:\n" +

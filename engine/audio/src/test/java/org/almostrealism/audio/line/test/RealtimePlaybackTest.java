@@ -42,7 +42,7 @@ public class RealtimePlaybackTest extends TestSuiteBase implements CellFeatures,
 	/**
 	 * Tests basic buffered real-time playback using BufferedOutputScheduler with a
 	 * Producer source (WaveCell from file). This is the fundamental pattern for all
-	 * real-time audio in Rings - exactly like MixerTests but with SourceDataOutputLine
+	 * real-time audio in the audio framework - exactly like MixerTests but with SourceDataOutputLine
 	 * for actual hardware playback.
 	 */
 	@Test(timeout = 60000)

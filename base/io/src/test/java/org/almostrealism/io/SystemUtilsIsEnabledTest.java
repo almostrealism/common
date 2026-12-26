@@ -125,8 +125,8 @@ public class SystemUtilsIsEnabledTest {
 	}
 
 	/**
-	 * The exact production round-trip: the value shipped in
-	 * {@code AudioUnit/Rings/Info.plist} ({@code -DAR_PDSL_MIXDOWN=enabled})
+	 * The exact production round-trip: the value a client application ships
+	 * in its plug-in launch configuration ({@code -DAR_PDSL_MIXDOWN=enabled})
 	 * must resolve to {@code true} the way {@code MixdownManager} reads it.
 	 */
 	@Test(timeout = 30000)

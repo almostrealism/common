@@ -17,17 +17,13 @@
 package org.almostrealism.util;
 
 import io.almostrealism.expression.Expression;
+import io.almostrealism.relation.Tree;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeExpressionCollector;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.PackedCollection;
 
-import java.util.ArrayDeque;
-import java.util.Collections;
-import java.util.Deque;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
@@ -127,26 +123,7 @@ public class CompilationMeasurement {
 				.flatMap(s -> ScopeExpressionCollector.collect(s).stream())
 				.collect(Collectors.toList());
 		this.treeNodes = roots.stream().mapToLong(Expression::countNodes).sum();
-		this.distinctExpressions = countDistinct(roots);
-	}
-
-	/**
-	 * Counts the distinct expression objects, by identity, reachable from the given roots.
-	 *
-	 * @param roots the expression roots
-	 * @return the number of distinct objects
-	 */
-	private static long countDistinct(List<Expression<?>> roots) {
-		Set<Expression<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-		Deque<Expression<?>> pending = new ArrayDeque<>(roots);
-
-		while (!pending.isEmpty()) {
-			Expression<?> e = pending.pop();
-			if (e == null || !seen.add(e)) continue;
-			pending.addAll(e.getChildren());
-		}
-
-		return seen.size();
+		this.distinctExpressions = Tree.countDistinctInstances(roots);
 	}
 
 	/**

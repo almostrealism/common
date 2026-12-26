@@ -61,7 +61,7 @@ public class WorkstreamTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void testDependsOnRepoMatchesByIdentity() {
-        Workstream ws = workstreamOn("git@github.com:almostrealism/ringsdesktop.git");
+        Workstream ws = workstreamOn("git@github.com:almostrealism/downstream-app.git");
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
         assertTrue("a dependent repo matches across URL spellings",
@@ -69,7 +69,7 @@ public class WorkstreamTest extends TestSuiteBase {
         assertTrue("identical spelling matches too",
                 ws.dependsOnRepo("https://github.com/almostrealism/common.git"));
         assertFalse("the primary repo is not a dependent repo",
-                ws.dependsOnRepo("git@github.com:almostrealism/ringsdesktop.git"));
+                ws.dependsOnRepo("git@github.com:almostrealism/downstream-app.git"));
         assertFalse("an unlisted repo does not match",
                 ws.dependsOnRepo("git@github.com:almostrealism/other.git"));
     }
@@ -80,7 +80,7 @@ public class WorkstreamTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void testDependsOnRepoHandlesAbsentInputs() {
-        Workstream none = workstreamOn("git@github.com:almostrealism/ringsdesktop.git");
+        Workstream none = workstreamOn("git@github.com:almostrealism/downstream-app.git");
         assertFalse("a null dependentRepos list is no dependency",
                 none.dependsOnRepo("git@github.com:almostrealism/common.git"));
 
@@ -88,7 +88,7 @@ public class WorkstreamTest extends TestSuiteBase {
         assertFalse("an empty dependentRepos list is no dependency",
                 none.dependsOnRepo("git@github.com:almostrealism/common.git"));
 
-        Workstream ws = workstreamOn("git@github.com:almostrealism/ringsdesktop.git");
+        Workstream ws = workstreamOn("git@github.com:almostrealism/downstream-app.git");
         ws.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
         assertFalse("a null query repo matches nothing", ws.dependsOnRepo(null));
         assertFalse("an empty query repo matches nothing", ws.dependsOnRepo(""));
@@ -101,14 +101,14 @@ public class WorkstreamTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void testMatchesRepoAndDependsOnRepoAreDistinct() {
-        Workstream ws = workstreamOn("git@github.com:almostrealism/ringsdesktop.git");
+        Workstream ws = workstreamOn("git@github.com:almostrealism/downstream-app.git");
         ws.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
 
-        assertTrue(ws.matchesRepo("git@github.com:almostrealism/ringsdesktop.git"));
+        assertTrue(ws.matchesRepo("git@github.com:almostrealism/downstream-app.git"));
         assertFalse(ws.matchesRepo("git@github.com:almostrealism/common.git"));
 
         assertTrue(ws.dependsOnRepo("git@github.com:almostrealism/common.git"));
-        assertFalse(ws.dependsOnRepo("git@github.com:almostrealism/ringsdesktop.git"));
+        assertFalse(ws.dependsOnRepo("git@github.com:almostrealism/downstream-app.git"));
     }
 
     /**
@@ -190,14 +190,14 @@ public class WorkstreamTest extends TestSuiteBase {
     public void testSettledCiStartsDependentRepoWithOpenPr() {
         RecordingGitHub github = new RecordingGitHub();
         github.openPrRepos.add("almostrealism/common");
-        Workstream ws = workstreamOn("https://github.com/almostrealism/ringsdesktop.git");
+        Workstream ws = workstreamOn("https://github.com/almostrealism/downstream-app.git");
         ws.setBaseBranch("master");
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
         assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null));
         assertTrue("the primary repo gets its test deployment",
-                github.deployed.contains("almostrealism/ringsdesktop"));
+                github.deployed.contains("almostrealism/downstream-app"));
         assertTrue("the dependent repo with an open PR gets its own test deployment",
                 github.deployed.contains("almostrealism/common"));
     }
@@ -210,14 +210,14 @@ public class WorkstreamTest extends TestSuiteBase {
     @Test(timeout = 15000)
     public void testSettledCiSkipsDependentRepoWithoutOpenPr() {
         RecordingGitHub github = new RecordingGitHub();
-        Workstream ws = workstreamOn("https://github.com/almostrealism/ringsdesktop.git");
+        Workstream ws = workstreamOn("https://github.com/almostrealism/downstream-app.git");
         ws.setBaseBranch("master");
         ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
         ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
 
         assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared", null));
         assertTrue("the primary repo is still deployed",
-                github.deployed.contains("almostrealism/ringsdesktop"));
+                github.deployed.contains("almostrealism/downstream-app"));
         assertFalse("a dependent repo with no open PR on the branch is not deployed",
                 github.deployed.contains("almostrealism/common"));
     }

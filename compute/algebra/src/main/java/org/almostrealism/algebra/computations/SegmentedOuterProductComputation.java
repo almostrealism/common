@@ -142,8 +142,7 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 	 */
 	private static TraversalPolicy outputShape(TraversalPolicy matrixShape, int width) {
 		TraversalOrdering order = matrixShape.getOrder();
-		if (matrixShape.getDimensions() != 2 || width <= 0 || order == null
-				|| order.segments(matrixShape.length(1)).isEmpty()
+		if (width <= 0 || matrixShape.rowSegments().isEmpty()
 				|| order.memberSegments(matrixShape.length(1)).isEmpty()
 				|| order.getLength().isEmpty()) {
 			throw new IllegalArgumentException("Cannot sample " + width + " columns at the entries of " + matrixShape);

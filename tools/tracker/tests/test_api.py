@@ -82,7 +82,7 @@ class TestProjects(unittest.TestCase):
         self.assertEqual(resp.json()["projects"], [])
 
     def test_create_and_get(self):
-        resp = self.client.post("/v1/projects", json={"name": "Rings", "workspace_id": "W1"})
+        resp = self.client.post("/v1/projects", json={"name": "Studio", "workspace_id": "W1"})
         self.assertEqual(resp.status_code, 201)
         body = resp.json()
         self.assertTrue(body["ok"])
@@ -90,7 +90,7 @@ class TestProjects(unittest.TestCase):
 
         resp2 = self.client.get(f"/v1/projects/{project_id}")
         self.assertEqual(resp2.status_code, 200)
-        self.assertEqual(resp2.json()["project"]["name"], "Rings")
+        self.assertEqual(resp2.json()["project"]["name"], "Studio")
 
     def test_create_requires_name(self):
         resp = self.client.post("/v1/projects", json={})
@@ -124,7 +124,7 @@ class TestReleases(unittest.TestCase):
 
     def setUp(self):
         self.client, self.store, self.db_path = _make_client()
-        proj_resp = self.client.post("/v1/projects", json={"name": "Rings", "workspace_id": "W1"})
+        proj_resp = self.client.post("/v1/projects", json={"name": "Studio", "workspace_id": "W1"})
         self.project_id = proj_resp.json()["project"]["id"]
 
     def tearDown(self):
@@ -172,7 +172,7 @@ class TestTasks(unittest.TestCase):
 
     def setUp(self):
         self.client, self.store, self.db_path = _make_client()
-        proj_resp = self.client.post("/v1/projects", json={"name": "Rings", "workspace_id": "W1"})
+        proj_resp = self.client.post("/v1/projects", json={"name": "Studio", "workspace_id": "W1"})
         self.project_id = proj_resp.json()["project"]["id"]
 
     def tearDown(self):
@@ -426,7 +426,7 @@ class TestProjectSummary(unittest.TestCase):
 
     def setUp(self):
         self.client, self.store, self.db_path = _make_client()
-        proj_resp = self.client.post("/v1/projects", json={"name": "Rings", "workspace_id": "W1"})
+        proj_resp = self.client.post("/v1/projects", json={"name": "Studio", "workspace_id": "W1"})
         self.project_id = proj_resp.json()["project"]["id"]
         rel_resp = self.client.post(
             "/v1/releases", json={"name": "0.38", "project_id": self.project_id}
@@ -572,7 +572,7 @@ class TestArtifacts(unittest.TestCase):
     def setUp(self):
         self.client, self.store, self.db_path = _make_client()
         proj = self.client.post(
-            "/v1/projects", json={"name": "Rings", "workspace_id": "W1"})
+            "/v1/projects", json={"name": "Studio", "workspace_id": "W1"})
         self.project_id = proj.json()["project"]["id"]
         task = self.client.post(
             "/v1/tasks", json={"title": "Task", "project_id": self.project_id})

@@ -28,7 +28,7 @@ import javax.sound.sampled.SourceDataLine;
  * An {@link OutputLine} implementation that wraps a Java Sound API {@link SourceDataLine}
  * for real-time audio playback through system audio devices (speakers, headphones).
  * <p>
- * This class bridges the Rings audio framework with the Java Sound API, converting
+ * This class bridges the audio framework with the Java Sound API, converting
  * {@link PackedCollection} audio data to byte arrays in the appropriate format
  * and writing them to the hardware audio line.
  * <p>
