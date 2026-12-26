@@ -742,6 +742,21 @@ caller decision, not a capability escalation, so an in-flight agent may set it. 
 removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
 refused by name.
 
+This guard is the early, readable refusal. The controller enforces the same rule itself,
+atomically, for every source that submits through `/api/submit` (this tool, CI, schedules,
+`/flowtree` commands; a person's channel message and a completion-listener wake-up do not): its
+`BranchSubmissionGate` refuses a coding-agent job while another job on the same repository
+branch is active or pending — a `LOST` or `UNRESPONSIVE` job included — whichever workstream
+holds that branch, as its own branch or as a dependent repository's. Each job in flight is
+judged by the repository and branch recorded for it at submission, so a job sent to an
+explicit `targetBranch` on another workstream blocks that branch too. The tool forwards
+`concurrent_on_branch` as `concurrentOnBranch`, the only way past the controller's check,
+and reports the controller's refusal as `ok=False` with `refusal: "collision"` and the
+`blocking_jobs`. When the controller cannot read which jobs are in flight it refuses with
+`refusal: "jobStateUnknown"` instead, reported as `ok=False` with that refusal: no job is
+known to block the branch, so the submission is retried once the controller's job store
+answers rather than queued or run beside one.
+
 ### Submission preflight
 
 Before anything is sent to the controller, `workstream_submit_task` also refuses a job
