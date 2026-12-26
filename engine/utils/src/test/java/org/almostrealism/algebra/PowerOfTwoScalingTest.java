@@ -23,6 +23,9 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.PowerOfTwo;
 import io.almostrealism.expression.Sine;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.expression.Sum;
+import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.lang.LanguageOperationsStub;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.scope.ExpressionCache;
 import org.almostrealism.collect.CollectionProducer;
@@ -248,6 +251,57 @@ public class PowerOfTwoScalingTest extends TestSuiteBase {
 							expected, values[i * n + j], 1e-5);
 				}
 			}
+		}
+	}
+
+	/**
+	 * The upper bound of a power is never below its value when the exponent is known to be
+	 * negative, where the power of the bounds is a fraction.
+	 */
+	@Test(timeout = 10000)
+	public void upperBoundOfANegativeExponent() {
+		Expression<Double> x = Sine.of(new StaticReference<>(Double.class, "x"));
+		Expression<Double> exponent = Sum.<Double>of(x, new DoubleConstant(-2.0));
+		Expression<Double> power = Exponent.of(new DoubleConstant(2.0), exponent);
+
+		Assert.assertEquals(-1L, exponent.upperBound(null).getAsLong());
+		Assert.assertEquals(1L, power.upperBound(null).getAsLong());
+	}
+
+	/**
+	 * A replaced exponent changes the rendered decomposition together with the power, and a
+	 * replaced base gives the power of the new base rather than a power of two.
+	 */
+	@Test(timeout = 10000)
+	public void replacedOperandsAreRendered() {
+		LanguageOperations lang = new LanguageOperationsStub();
+		Expression<Double> x = new StaticReference<>(Double.class, "x");
+		Expression<Double> y = new StaticReference<>(Double.class, "y");
+		Expression<Double> power = Exponent.of(new DoubleConstant(2.0), x);
+
+		Assert.assertEquals(Exponent.of(new DoubleConstant(2.0), y).getExpression(lang),
+				power.replace(x, y).getExpression(lang));
+		Assert.assertEquals(0.125, power.replace(x, new DoubleConstant(-3.0)).doubleValue().getAsDouble(), 0.0);
+		Assert.assertEquals(Exponent.of(y, x).getExpression(lang),
+				power.replace(new DoubleConstant(2.0), y).getExpression(lang));
+	}
+
+	/**
+	 * The derivative of {@code x 2^x} is {@code 2^x (1 + x ln 2)}, so a graph that contains the
+	 * power among other operations is not differentiated through the decomposition either.
+	 */
+	@Test(timeout = 60000)
+	public void derivativeOfACompositeIsThatOfThePower() {
+		double[] input = { 0.0, 1.0, -2.0, 0.5, 1.25 };
+		int n = input.length;
+		CollectionProducer x = cp(pack(0.0, 1.0, -2.0, 0.5, 1.25));
+
+		double[] values = x.multiply(pow(c(2.0), x)).delta(x).evaluate().toArray(0, n * n);
+
+		for (int i = 0; i < n * n; i++) {
+			double v = input[i / n];
+			double expected = i / n == i % n ? Math.pow(2.0, v) * (1.0 + v * Math.log(2.0)) : 0.0;
+			Assert.assertEquals("element " + i, expected, values[i], 1e-5);
 		}
 	}
 }

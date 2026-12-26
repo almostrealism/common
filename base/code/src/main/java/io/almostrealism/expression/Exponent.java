@@ -90,12 +90,18 @@ public class Exponent extends Expression<Double> {
 	@Override
 	public String getWrappedExpression(LanguageOperations lang) { return getExpression(lang); }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The power of the bounds is rounded up, since a negative bound of the exponent gives a
+	 * fraction: {@code 2^x} for {@code x} at most {@code -1} is at most {@code 0.5}, not zero.</p>
+	 */
 	@Override
 	protected OptionalLong computeUpperBound(KernelStructureContext context) {
 		OptionalLong l = getChildren().get(0).upperBound(context);
 		OptionalLong r = getChildren().get(1).upperBound(context);
 		if (l.isPresent() && r.isPresent()) {
-			return OptionalLong.of((long) Math.pow(l.getAsLong(), r.getAsLong()));
+			return OptionalLong.of((long) Math.ceil(Math.pow(l.getAsLong(), r.getAsLong())));
 		}
 
 		return OptionalLong.empty();

@@ -19,7 +19,6 @@ package io.almostrealism.expression;
 import io.almostrealism.lang.LanguageOperations;
 
 import java.util.List;
-import java.util.OptionalDouble;
 
 /**
  * An {@link Exponent} whose base is the constant {@code 2}, rendered so that it is exact whenever
@@ -68,8 +67,9 @@ public class PowerOfTwo extends Exponent {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The children are the base, the exponent, the fraction and the whole part; a constant
-	 * exponent folds to its power.</p>
+	 * <p>The children are the base, the exponent, the fraction and the whole part. A replaced base
+	 * or a constant exponent is no longer this power, whose decomposition then does not apply, so
+	 * the result is the {@link Exponent#of(Expression, Expression) power} of those two.</p>
 	 */
 	@Override
 	public Expression<Double> recreate(List<Expression<?>> children) {
@@ -77,16 +77,19 @@ public class PowerOfTwo extends Exponent {
 			throw new UnsupportedOperationException();
 		}
 
+		Expression<Double> base = (Expression<Double>) children.get(0);
 		Expression<Double> exponent = (Expression<Double>) children.get(1);
-		OptionalDouble value = exponent.doubleValue();
-		if (value.isPresent()) return new DoubleConstant(Math.pow(2.0, value.getAsDouble()));
+		if (base.doubleValue().orElse(0.0) != 2.0 || exponent.doubleValue().isPresent()) {
+			return Exponent.of(base, exponent);
+		}
 
 		return new PowerOfTwo(exponent, (Expression<Double>) children.get(2),
 				(Expression<Double>) children.get(3)).process();
 	}
 
 	/**
-	 * Creates {@code 2^exponent}, folding a constant exponent to its value.
+	 * Creates {@code 2^exponent} for {@link Exponent#create(Expression, Expression)}, which has
+	 * already folded a constant exponent and is the only way to obtain a {@link PowerOfTwo}.
 	 *
 	 * <p>The exponent is read three times (by the power, its whole part and its fraction) and
 	 * the whole part twice, and each read is {@link Expression#process() processed} so the
@@ -95,17 +98,14 @@ public class PowerOfTwo extends Exponent {
 	 * {@link io.almostrealism.scope.CommonSubexpressions common sub-expression replacement},
 	 * and the generated code computes it once rather than once for every read.</p>
 	 *
-	 * @param exponent the exponent
-	 * @return a constant, or a new {@link PowerOfTwo}
+	 * @param exponent the exponent, whose value is not constant
+	 * @return a new {@link PowerOfTwo}
 	 */
-	public static Expression<Double> of(Expression<Double> exponent) {
-		OptionalDouble value = exponent.doubleValue();
-		if (value.isPresent()) return new DoubleConstant(Math.pow(2.0, value.getAsDouble()));
-
+	protected static PowerOfTwo of(Expression<Double> exponent) {
 		Expression<Double> whole = Max.of(
 				Min.of(Floor.of(exponent.process()), new DoubleConstant(WHOLE_LIMIT)),
 				new DoubleConstant(-WHOLE_LIMIT));
-		Expression<Double> fraction = Difference.of(exponent.process(), whole);
+		Expression<Double> fraction = Difference.of(exponent.process(), whole.process());
 		return new PowerOfTwo(exponent.process(), fraction, whole.process());
 	}
 }

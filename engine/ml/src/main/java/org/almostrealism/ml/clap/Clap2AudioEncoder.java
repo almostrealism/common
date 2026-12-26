@@ -309,16 +309,10 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 	 *
 	 * @param timePatches the number of patches along the time axis
 	 * @return the angle table
-	 * @throws IllegalArgumentException if the audio head dimension is not divisible by four
 	 */
 	public CollectionProducer axialAngles(int timePatches) {
 		int pairs = config.getAudioHeadDim() / 2;
 		int quarter = pairs / 2;
-		if (pairs != 2 * quarter) {
-			throw new IllegalArgumentException("Axial rotary angles need a head dimension divisible by "
-					+ "four, not " + config.getAudioHeadDim());
-		}
-
 		int patches = Clap2Config.FREQUENCY_PATCHES * timePatches;
 
 		TraversalPolicy grid = shape(Clap2Config.FREQUENCY_PATCHES, timePatches, 2, quarter);

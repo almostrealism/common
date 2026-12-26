@@ -370,14 +370,19 @@ public class LanguageOperationsTest extends TestSuiteBase {
 	/**
 	 * Every backend renders a power of two by scaling exactly by its whole part: the C-family
 	 * languages with {@code ldexp} of an {@code exp2} of the fraction, with the whole part converted
-	 * to {@code int}, and JavaScript, which has neither, with a product of two {@code Math.pow}
+	 * to {@code int} (native code using the single-precision functions for single precision, as it
+	 * uses {@code powf}), and JavaScript, which has neither, with a product of two {@code Math.pow}
 	 * calls. A {@link PowerOfTwo} renders its fraction and whole part through that method and never
 	 * through the general {@code pow}.
 	 */
 	@Test(timeout = 30000)
 	public void powerOfTwoRendersAnExactScaling() {
 		for (Precision p : List.of(Precision.FP32, Precision.FP64)) {
-			for (LanguageOperations lang : List.of(new CJNILanguageOperations(p),
+			Assert.assertEquals(p == Precision.FP64 ?
+							"ldexp(exp2(f), (int) (w))" : "ldexpf(exp2f(f), (int) (w))",
+					new CJNILanguageOperations(p).powerOfTwo("f", "w"));
+
+			for (LanguageOperations lang : List.of(
 					new CLanguageOperations(p, false, false), new OpenCLLanguageOperations(p),
 					new MetalLanguageOperations(p), new CudaLanguageOperations(p))) {
 				Assert.assertEquals(lang.getClass().getSimpleName(),
