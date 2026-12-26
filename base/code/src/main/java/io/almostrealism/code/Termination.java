@@ -75,6 +75,14 @@ public class Termination implements Statement<Termination> {
 	@Override
 	public boolean containsNonFiniteLiteral() { return false; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Nothing: terminating execution is made of no expression.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) { }
+
 	@Override
 	public Termination simplify(KernelStructureContext context, int depth) {
 		return this;

@@ -22,6 +22,7 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Fragment;
 import io.almostrealism.scope.ReadPositions;
+import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.scope.VariableReferenceSupport;
 
@@ -137,19 +138,6 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	default void appendDeclaredArrays(List<ArrayVariable<?>> arrays) { }
 
 	/**
-	 * Adds to {@code roots} the root of every {@link Expression} tree this statement holds, so
-	 * that an analysis over the expressions of a {@link io.almostrealism.scope.Scope}
-	 * ({@link io.almostrealism.scope.Scope#appendExpressionRoots(List)}) learns them by asking
-	 * each statement rather than by inspecting its kind.
-	 *
-	 * <p>This default adds nothing: a statement that does not say otherwise contributes no
-	 * expression to such an analysis.</p>
-	 *
-	 * @param roots the list to add the expression roots to
-	 */
-	default void appendExpressionRoots(List<Expression<?>> roots) { }
-
-	/**
 	 * Returns whether this statement updates memory with an atomic operation, so that a
 	 * compute context can learn whether a program needs the language extensions atomics require
 	 * by asking its statements rather than by inspecting their kind.
@@ -176,6 +164,47 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	 * @see io.almostrealism.scope.Scope#containsNonFiniteLiteral()
 	 */
 	default boolean containsNonFiniteLiteral() { return true; }
+
+	/**
+	 * Returns whether this statement calls a function whose body is not part of it, so that a
+	 * {@link io.almostrealism.scope.Scope} can learn whether it runs code besides its own content
+	 * by asking its statements rather than by inspecting their kind.
+	 *
+	 * <p>This default answers {@code false}: a statement that does not say otherwise calls
+	 * nothing.</p>
+	 *
+	 * @return {@code true} if this statement is a call
+	 * @see io.almostrealism.scope.Scope#isCallingOnlyRequiredScopes()
+	 */
+	default boolean isCall() { return false; }
+
+	/**
+	 * Returns whether this statement is a plain call of {@code scope}: one that runs nothing but
+	 * the function generated for {@code scope}, so that what it reads and writes is what
+	 * {@code scope} reads and writes.
+	 *
+	 * <p>This default answers {@code false}: a statement that does not say otherwise is not
+	 * a call of any scope.</p>
+	 *
+	 * @param scope a scope that may be generated as a separate function
+	 * @return {@code true} if this statement is a plain call of {@code scope}
+	 * @see io.almostrealism.scope.Scope#isRequiredCall(Statement)
+	 */
+	default boolean isCallOf(Scope<?> scope) { return false; }
+
+	/**
+	 * Adds to {@code roots} every {@link Expression} this statement is made of, so that an
+	 * analysis of the expressions in a {@link io.almostrealism.scope.Scope} tree can reach them
+	 * by asking each statement rather than by inspecting its kind.
+	 *
+	 * <p>There is no default: an expression a statement left out would be invisible to every such
+	 * analysis, so each statement states its expressions, and one made of none adds nothing.</p>
+	 *
+	 * @param roots the list to add the expressions to
+	 * @see io.almostrealism.scope.Scope#appendExpressionRoots(List)
+	 * @see io.almostrealism.scope.ScopeExpressionCollector
+	 */
+	void appendExpressionRoots(List<Expression<?>> roots);
 
 	/**
 	 * Returns a copy of this statement with every occurrence of {@code target} within its

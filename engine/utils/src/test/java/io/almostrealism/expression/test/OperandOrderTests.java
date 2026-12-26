@@ -34,9 +34,10 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * Verifies that sums and products put their operands in one canonical order
+ * Verifies that products and integer sums put their operands in one canonical order
  * ({@link NAryExpression#operandOrder()}), so that the same operands generate the same code,
- * and so the same floating-point rounding, whatever order they were written in.
+ * and so the same rounding, whatever order they were written in. A floating-point sum keeps
+ * the order its terms were written in instead (see {@code SumAdditionOrderTests}).
  */
 public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatures {
 	/** Language operations used to render expressions to source. */
@@ -49,9 +50,20 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 
 	/** Three floating-point operands of the same depth and size. */
 	private List<Expression<?>> operands() {
-		return List.of(new StaticReference<>(Double.class, "a"),
-				new StaticReference<>(Double.class, "b"),
-				new StaticReference<>(Double.class, "c"));
+		return operands(Double.class);
+	}
+
+	/**
+	 * Returns three operands of the given type, of the same depth and size.
+	 *
+	 * @param type the type of the operands
+	 * @param <T>  the type of the operands
+	 * @return the operands
+	 */
+	private <T> List<Expression<?>> operands(Class<T> type) {
+		return List.of(new StaticReference<>(type, "a"),
+				new StaticReference<>(type, "b"),
+				new StaticReference<>(type, "c"));
 	}
 
 	/** A floating-point product renders the same for every order of its operands. */
@@ -60,10 +72,10 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 		assertOrderIndependent("product", Product::of);
 	}
 
-	/** A floating-point sum renders the same for every order of its terms. */
+	/** An integer sum renders the same for every order of its terms. */
 	@Test(timeout = 30000)
-	public void sumIsIndependentOfWrittenOrder() {
-		assertOrderIndependent("sum", Sum::of);
+	public void integerSumIsIndependentOfWrittenOrder() {
+		assertOrderIndependent("sum", Integer.class, Sum::of);
 	}
 
 	/**
@@ -122,16 +134,6 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 	}
 
 	/**
-	 * Three shifted views of one input added in different written orders compute identical
-	 * values on the device.
-	 */
-	@Test(timeout = 60000)
-	public void kernelSumIsIndependentOfWrittenOrder() {
-		assertKernelOrderIndependent(v -> v[0].add(v[1]).add(v[2]),
-				v -> v[2].add(v[1]).add(v[0]));
-	}
-
-	/**
 	 * Asserts that combining the operands in every written order produces equal expressions
 	 * with identical generated code.
 	 *
@@ -139,7 +141,20 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 	 * @param combine creates the expression from operands in a written order
 	 */
 	private void assertOrderIndependent(String name, Function<Expression<?>[], Expression<?>> combine) {
-		List<Expression<?>> x = operands();
+		assertOrderIndependent(name, Double.class, combine);
+	}
+
+	/**
+	 * Asserts that combining operands of the given type in every written order produces equal
+	 * expressions with identical generated code.
+	 *
+	 * @param name    the operation, for messages
+	 * @param type    the type of the operands
+	 * @param combine creates the expression from operands in a written order
+	 */
+	private void assertOrderIndependent(String name, Class<?> type,
+										Function<Expression<?>[], Expression<?>> combine) {
+		List<Expression<?>> x = operands(type);
 		Expression<?> reference = null;
 
 		for (int[] order : PERMUTATIONS) {

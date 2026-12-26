@@ -28,11 +28,29 @@ import io.almostrealism.scope.Method;
  * <p>Returns simple, human-readable expressions for all operations (e.g., {@code pow(a, b)},
  * {@code min(a, b)}) and uses the Unicode pi character ({@code \u03C0}) for {@link #pi()}.
  * Variable offsets are not supported ({@link #isVariableOffsetSupported()} returns
- * {@code false}) and the precision is fixed at {@link io.almostrealism.code.Precision#FP64}.</p>
+ * {@code false}) and the precision is {@link io.almostrealism.code.Precision#FP64} unless
+ * another is given.</p>
  */
 public class LanguageOperationsStub implements LanguageOperations {
+	/** The precision of floating point values. */
+	private final Precision precision;
+
+	/** Creates a stub whose precision is {@link Precision#FP64}. */
+	public LanguageOperationsStub() {
+		this(Precision.FP64);
+	}
+
+	/**
+	 * Creates a stub with the given precision.
+	 *
+	 * @param precision the precision of floating point values
+	 */
+	public LanguageOperationsStub(Precision precision) {
+		this.precision = precision;
+	}
+
 	@Override
-	public Precision getPrecision() { return Precision.FP64; }
+	public Precision getPrecision() { return precision; }
 
 	@Override
 	public String pi() {
@@ -69,6 +87,24 @@ public class LanguageOperationsStub implements LanguageOperations {
 	@Override
 	public String kernelIndex(int index) {
 		return "kernel" + index;
+	}
+
+	/**
+	 * {@inheritDoc} Returns {@code lane}.
+	 *
+	 * <p>This language renders {@link io.almostrealism.expression.Expression#signature()
+	 * signatures}, which are taken of every expression, including those of kernels that assign
+	 * several lanes to a work item, so it names the lane rather than refusing it.</p>
+	 */
+	@Override
+	public String laneIndex() {
+		return "lane";
+	}
+
+	/** {@inheritDoc} Returns {@code laneSum(value)}, for the same reason as {@link #laneIndex()}. */
+	@Override
+	public String laneSum(String value) {
+		return "laneSum(" + value + ")";
 	}
 
 	@Override

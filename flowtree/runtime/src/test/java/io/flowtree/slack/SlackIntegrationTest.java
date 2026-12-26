@@ -22,7 +22,7 @@ import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 

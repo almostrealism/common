@@ -22,8 +22,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.github.PullRequest;
-import io.flowtree.github.ReviewThread;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;

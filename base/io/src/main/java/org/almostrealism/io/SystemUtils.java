@@ -231,17 +231,21 @@ public class SystemUtils {
 	/**
 	 * Gets a property value as an integer.
 	 *
+	 * <p>Surrounding whitespace is ignored, and a blank value is treated as a missing
+	 * one, as a deployment that declares {@code KEY=} means "use the default". A value
+	 * that is not an integer is reported with a warning naming the key and the value.</p>
+	 *
 	 * @param key the property key
-	 * @return an OptionalInt containing the parsed value, or empty if not found or invalid
+	 * @return an OptionalInt containing the parsed value, or empty if not found, blank or invalid
 	 */
 	public static OptionalInt getInt(String key) {
 		String value = getProperty(key);
-		if (value == null) {
+		if (value == null || value.isBlank()) {
 			return OptionalInt.empty();
 		}
 
 		try {
-			return OptionalInt.of(Integer.parseInt(value));
+			return OptionalInt.of(Integer.parseInt(value.trim()));
 		} catch (NumberFormatException e) {
 			Console.root().warn("Invalid value for " + key + ": " + value);
 			return OptionalInt.empty();

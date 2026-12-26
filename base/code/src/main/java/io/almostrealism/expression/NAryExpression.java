@@ -243,11 +243,12 @@ public class NAryExpression<T> extends Expression<T> {
 	 * {@link #operandOrder()} defines, so that an operation over the same operands is always
 	 * created with the same operand order whatever order they were written in.
 	 *
-	 * <p>For floating-point arithmetic the order matters to the value: {@code (a + b) + c} and
-	 * {@code (a + c) + b} round differently, and so do the corresponding products. Without a
-	 * canonical order, two computations that build the same sum or product from operands written
-	 * in a different order generate different code, which computes different roundings and
-	 * compiles to a different kernel. With it they generate identical code.</p>
+	 * <p>For floating-point arithmetic the order matters to the value: {@code (a * b) * c} and
+	 * {@code (a * c) * b} round differently. Without a canonical order, two computations that
+	 * build the same product from operands written in a different order generate different code,
+	 * which computes different roundings and compiles to a different kernel. With it they generate
+	 * identical code. A floating-point {@link Sum} is the exception: it keeps the order its terms
+	 * were written in, and only integer sums are put in this order.</p>
 	 *
 	 * @param operands the operands of the expression being created
 	 * @param <E>      the type of the operands
