@@ -253,6 +253,36 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				w.q, null, w.k, null, w.v, null, w.out, w.outBias, context, null));
 	}
 
+	/**
+	 * Cross-attention with one fused key and value projection refuses heads that do not divide its
+	 * width, and query/key normalization given for only one of the queries and the keys.
+	 */
+	@Test(timeout = 60000)
+	public void fusedCrossAttentionRejectsInconsistentArguments() {
+		Random random = new Random(18);
+		int dim = 4;
+		PackedCollection toQ = gaussian(shape(dim, dim), random);
+		PackedCollection toKv = gaussian(shape(2 * dim, dim), random);
+		PackedCollection toOut = gaussian(shape(dim, dim), random);
+		PackedCollection norm = gaussian(shape(dim / 2), random);
+		Block context = passThrough(shape(1, 2, dim));
+
+		IllegalArgumentException heads = Assert.assertThrows(IllegalArgumentException.class,
+				() -> sequenceCrossAttention(1, 5, 2, dim, 3, toQ, toKv, toOut,
+						null, null, null, null, context, null));
+		Assert.assertTrue(heads.getMessage(), heads.getMessage().contains("3 heads do not divide"));
+
+		IllegalArgumentException queryOnly = Assert.assertThrows(IllegalArgumentException.class,
+				() -> sequenceCrossAttention(1, 5, 2, dim, 2, toQ, toKv, toOut,
+						norm, null, null, null, context, null));
+		Assert.assertTrue(queryOnly.getMessage(), queryOnly.getMessage().contains("QK-Norm"));
+
+		IllegalArgumentException keyOnly = Assert.assertThrows(IllegalArgumentException.class,
+				() -> sequenceCrossAttention(1, 5, 2, dim, 2, toQ, toKv, toOut,
+						null, null, norm, null, context, null));
+		Assert.assertTrue(keyOnly.getMessage(), keyOnly.getMessage().contains("QK-Norm"));
+	}
+
 	/** A residual block that changes its channels runs its skip path through a 1x1 convolution. */
 	@Test(timeout = 180000)
 	public void resnetBlockWithShortcutMatchesTheFormula() {
@@ -448,6 +478,37 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				attention(values(input), seqLen, values(context), contextLen, values(mask), heads, w.named()),
 				run(contextInput -> projectedCrossAttention(1, seqLen, contextLen, heads,
 						w.q, null, w.k, null, w.v, null, w.out, w.outBias, contextInput, cp(mask)),
+						shape(1, seqLen, dim), input, context));
+	}
+
+	/**
+	 * Cross-attention without query/key normalization whose keys and values come from one fused
+	 * projection, the key rows first, attends exactly as with separate key and value projections:
+	 * both forms build the same {@code cross_attention} layer.
+	 */
+	@Test(timeout = 180000)
+	public void fusedCrossAttentionWithoutNormalizationMatchesTheFormula() {
+		Random random = new Random(19);
+		int seqLen = 5;
+		int dim = 4;
+		int contextLen = 3;
+		int heads = 2;
+
+		PackedCollection input = gaussian(shape(1, seqLen, dim), random);
+		PackedCollection context = gaussian(shape(1, contextLen, dim), random);
+		AttentionWeights w = new AttentionWeights(random, dim, dim);
+		PackedCollection toKv = concat(0, cp(w.k), cp(w.v)).evaluate();
+		Assert.assertArrayEquals(new int[] { 2 * dim, dim }, toKv.getShape().extent());
+
+		Map<String, PackedCollection> weights = new HashMap<>();
+		w.putInto(weights, "");
+		weights.put("to_out.0.bias", new PackedCollection(shape(dim)));
+		double[] everyKey = { 1.0, 1.0, 1.0 };
+
+		assertMatches("fused cross attention",
+				attention(values(input), seqLen, values(context), contextLen, everyKey, heads, named(weights, "")),
+				run(contextInput -> sequenceCrossAttention(1, seqLen, contextLen, dim, heads,
+						w.q, toKv, w.out, null, null, null, null, contextInput, null),
 						shape(1, seqLen, dim), input, context));
 	}
 

@@ -64,7 +64,7 @@ import org.junit.Test;
  */
 public class CrossAttentionSublayerAssetTest extends TestSuiteBase implements TransformerBlockFeatures {
 
-	/** Batch dimension; scaled-dot-product attention currently asserts a batch size of 1. */
+	/** Batch dimension; the parity comparison runs a single batch entry. */
 	private static final int BATCH = 1;
 	/** Query sequence length (the residual stream the sub-layer operates on). */
 	private static final int SEQ_LEN = 4;

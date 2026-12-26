@@ -130,8 +130,10 @@ dictionary rather than the network now owns the weights.
 The memory figures are what the memory providers hold when sampled
 (`AllocationTestFeatures.allocatedMemory`), not a high-water mark; the framework does not track a
 peak, so a transient within the step is not seen. The default memory scale (about 4 GB) is
-too small for the network, so the measurement is marked long-running and high-memory and
-runs only where those tests are enabled.
+too small for the network, so the measurement needs `AR_HARDWARE_MEMORY_SCALE=7`, the scale the
+module's CI lanes run at. Like the parity test it is not marked high-memory, so the pipeline
+profile runs it: it is the only test that builds the full-size network without external
+fixtures, and a lane that cannot hold the network fails it rather than skipping it.
 
 The compile fits comfortably: no expression-depth or kernel-size problem appeared at the
 full size. The step time has not been optimized: at 3.2 s per step a clip sampled with 100

@@ -435,14 +435,17 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 	 * the step. The weights are seeded synthetic values under the published names
 	 * ({@link LatentDiffusionUNetWeightFixture}), so the full-size network computes on non-zero
 	 * activations and the output, which must have the latent's shape, must be finite and must not
-	 * vanish. The weights alone take 3.5 GB of device memory, so the measurement runs only where
-	 * long-running, high-memory tests are enabled.
+	 * vanish. The weights alone take 3.5 GB of device memory, and the network about 4.9 GiB, so the
+	 * test needs {@code AR_HARDWARE_MEMORY_SCALE=7}, the scale the module's test lanes run at, as
+	 * {@link TangoUNetParityTest} does. It is not marked high-memory, so the pipeline profile runs it:
+	 * it is the one test that builds the full-size network without external fixtures, and a lane that
+	 * cannot hold that network fails here rather than skipping the only check that it can.
 	 *
 	 * @throws IOException if the profile cannot be saved
 	 */
 	@Test(timeout = 2400000)
 	@TestDepth(3)
-	@TestProperties(longRunning = true, highMemory = true)
+	@TestProperties(longRunning = true)
 	public void tangoDenoisingStepMeasurement() throws IOException {
 		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.tango(16);
 		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("tango_unet_step"));
