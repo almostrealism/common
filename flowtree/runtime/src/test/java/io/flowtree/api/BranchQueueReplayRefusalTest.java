@@ -31,6 +31,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
@@ -41,10 +42,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * What {@link BranchQueue} does with the answer when it replays a waiting
- * entry's submission: a {@link BranchSubmissionGate} refusal
- * ({@code refusal: "collision"} or {@code "jobStateUnknown"}) means the entry has not had its turn, so it
- * stays queued and starts on a later pass; any other skip finishes it.
+ * What {@link BranchQueue} does when it replays a waiting entry's submission:
+ * {@link BranchQueue#admit} refusing the replay beside work in flight
+ * ({@code refusal: "collision"} or {@code "jobStateUnknown"}) means the entry has
+ * not had its turn, so it stays queued and starts on a later pass; any other skip
+ * finishes it. The replay passes {@link BranchQueue#admit} as it does in the
+ * controller, and the answer of the rest of the submit path is stubbed.
  */
 public class BranchQueueReplayRefusalTest extends TestSuiteBase {
 
@@ -67,6 +70,10 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
     private final AtomicReference<String> reply = new AtomicReference<>();
     /** The bodies replayed, in order. */
     private final List<String> replayed = new CopyOnWriteArrayList<>();
+    /** Runs when a replay reaches the submit path, before the queue admits it; {@code null} for nothing. */
+    private final AtomicReference<Runnable> beforeAdmit = new AtomicReference<>();
+    /** The target of every entry. */
+    private BranchSubmissionGate.Target target;
 
     /**
      * Opens a job store and a queue over a registered workstream.
@@ -86,9 +93,13 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
         ws.setRepoUrl(REPO);
         notifier.registerWorkstream(ws);
         NotifierRegistry registry = new NotifierRegistry(notifier, Map.of());
-        queue = new BranchQueue(() -> stats, registry, new BranchSubmissionGate(registry), body -> {
+        target = BranchSubmissionGate.Target.of(ws, REPO, BRANCH);
+        queue = new BranchQueue(() -> stats, registry, body -> {
             replayed.add(body);
-            return reply.get();
+            Runnable racer = beforeAdmit.get();
+            if (racer != null) racer.run();
+            Response admitted = queue.submit(body, b -> queue.admit(b, true, target));
+            return admitted == null ? reply.get() : read(admitted);
         }, () -> true, Duration.ofHours(1));
         queue.open(dataDir);
     }
@@ -101,23 +112,27 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
     }
 
     /**
-     * An entry whose replay the gate refuses goes back to {@code QUEUED} rather
-     * than being finished, and starts on the next pass the gate admits.
+     * An entry whose replay is refused because a job started on the branch after
+     * the queue found it free, by a path that does not take the queue lock, goes
+     * back to {@code QUEUED} rather than being finished, and starts on the next
+     * pass once that job has ended.
      *
      * @throws IOException if a response cannot be read
      */
     @Test(timeout = 60000)
     public void gateRefusalKeepsTheEntryQueued() throws IOException {
         String queueId = queueBehindAheadJob();
-        reply.set("{\"ok\":true,\"skipped\":true,\"reason\":\"branch taken\",\"refusal\":\"collision\","
-                + "\"blockingJobs\":[]}");
+        reply.set("{\"ok\":true,\"jobId\":\"replayed-job\"}");
+        beforeAdmit.set(() -> stats.recordJobSubmitted("racer", WORKSTREAM_ID, "racer", "slack", Map.of(),
+                Instant.now(), BRANCH, REPO));
         queue.advance(REPO, BRANCH);
         Assert.assertFalse("the entry was replayed", replayed.isEmpty());
         String refused = queue.entryJson(queueId);
         Assert.assertEquals(refused, "QUEUED", JsonFieldExtractor.extractString(refused, "state"));
         Assert.assertEquals(refused, 1, JsonFieldExtractor.extractInt(refused, "position"));
 
-        reply.set("{\"ok\":true,\"jobId\":\"replayed-job\"}");
+        beforeAdmit.set(null);
+        stats.recordJobCompleted(WORKSTREAM_ID, new JobCompletionEvent("racer", JobCompletionEvent.Status.SUCCESS, "done"));
         queue.advance(REPO, BRANCH);
         String started = queue.entryJson(queueId);
         Assert.assertEquals(started, "STARTED", JsonFieldExtractor.extractString(started, "state"));
@@ -125,17 +140,18 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
     }
 
     /**
-     * An entry whose replay the gate refuses because the jobs in flight cannot
-     * be read ({@code refusal: "jobStateUnknown"}) has not had its turn either:
-     * it goes back to {@code QUEUED} at its place rather than being finished.
+     * An entry whose replay is refused because the jobs in flight became
+     * unreadable after the queue found the branch free
+     * ({@code refusal: "jobStateUnknown"}) has not had its turn either: it goes
+     * back to {@code QUEUED} at its place rather than being finished.
      *
      * @throws IOException if a response cannot be read
      */
     @Test(timeout = 60000)
     public void unknownJobStateRefusalKeepsTheEntryQueued() throws IOException {
         String queueId = queueBehindAheadJob();
-        reply.set("{\"ok\":true,\"skipped\":true,\"reason\":\"cannot be determined\",\"refusal\":\""
-                + BranchSubmissionGate.JOB_STATE_UNKNOWN + "\",\"blockingJobs\":[]}");
+        reply.set("{\"ok\":true,\"jobId\":\"replayed-job\"}");
+        beforeAdmit.set(stats::close);
         queue.advance(REPO, BRANCH);
         Assert.assertFalse("the entry was replayed", replayed.isEmpty());
         String refused = queue.entryJson(queueId);
@@ -228,10 +244,23 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
      */
     private String enqueue() throws IOException {
         String body = "{\"prompt\":\"queued\",\"workstreamId\":\"" + WORKSTREAM_ID + "\",\"queueOnBranch\":true}";
-        Response response = queue.submit(body, b -> queue.admit(b, true, WORKSTREAM_ID, REPO, BRANCH));
-        String json = new String(response.getData().readAllBytes(), StandardCharsets.UTF_8);
+        String json = read(queue.submit(body, b -> queue.admit(b, true, target)));
         String queueId = JsonFieldExtractor.extractString(json, "queueId");
         Assert.assertNotNull("the submission was queued: " + json, queueId);
         return queueId;
+    }
+
+    /**
+     * Reads a response's body.
+     *
+     * @param response the response
+     * @return its JSON
+     */
+    private static String read(Response response) {
+        try {
+            return new String(response.getData().readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 }

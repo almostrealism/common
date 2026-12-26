@@ -16,6 +16,7 @@
 
 package io.flowtree.api;
 
+import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStateUnavailableException;
@@ -50,11 +51,13 @@ import java.util.Map;
  * that has gone quiet ({@code UNRESPONSIVE}) or was never picked up
  * ({@code LOST}) still counts: either can still take the branch.</p>
  *
- * <p>Atomicity comes from {@link BranchQueue}: every committing submission
- * passes {@link BranchQueue#admit}, which takes the queue lock and holds it
- * until the submission returns, so the in-flight check made here and the
- * accepted job's {@code SUBMITTED} row, with its target, are one step and no
- * two submissions are decided at once. Every source that submits through
+ * <p>This gate says which jobs hold a branch and words the refusal;
+ * {@link BranchQueue#admit} makes the one decision. Every committing submission
+ * passes it: it takes the queue lock, holds it until the submission returns,
+ * reads {@link #jobsInFlight} once, and starts the job, queues it, or refuses
+ * it with this gate's refusal. The in-flight read and the accepted job's
+ * {@code SUBMITTED} row, with its target, are therefore one step and no two
+ * submissions are decided at once. Every source that submits through
  * {@code POST /api/submit} or its in-process form reaches this gate: a tool or
  * CI, a schedule, a person's {@code /flowtree} command, and the controller's
  * own re-runs. A person's message in a workstream channel
@@ -97,26 +100,16 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     }
 
     /**
-     * Decides whether a job may start on the branch it commits to, refusing it
-     * while another job on that branch is in flight. Call it only from a
-     * submission that {@link BranchQueue#admit} admitted to start now: the
-     * queue lock it holds is what makes this check and the job's recorded
-     * {@code SUBMITTED} row one step.
+     * Refuses a submission because jobs are in flight on its branch.
+     * {@link BranchQueue#admit} decides that the submission would start beside
+     * them, from the {@link #jobsInFlight} it read under the queue lock, so this
+     * refusal and the job's recorded {@code SUBMITTED} row are one step.
      *
-     * @param target             the submission's target ({@link Target#of})
-     * @param concurrentOnBranch the submission's explicit choice to run
-     *                           beside a job in flight on the branch
-     * @return the refusal, or {@code null} when the job may start
+     * @param target   the submission's target ({@link Target#of})
+     * @param blocking the jobs in flight on its branch; not empty
+     * @return the {@link #COLLISION} refusal, naming each blocking job
      */
-    Refusal check(Target target, boolean concurrentOnBranch) {
-        if (concurrentOnBranch) return null;
-        List<BlockingJob> blocking;
-        try {
-            blocking = overlapping(target);
-        } catch (JobStateUnavailableException e) {
-            return unknown(target, e);
-        }
-        if (blocking.isEmpty()) return null;
+    Refusal collision(Target target, List<BlockingJob> blocking) {
         StringBuilder reason = new StringBuilder(target.describe()).append(" work is already in flight on it:");
         for (BlockingJob job : blocking) {
             reason.append(" job ").append(job.jobId()).append(" on workstream ").append(job.workstreamId())
@@ -130,9 +123,8 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
 
     /**
      * Refuses a submission because which jobs are in flight on its branch could
-     * not be read, by this gate or by the {@link BranchQueue} deciding whether
-     * it waits. The failure that was seen is the answer: unknown is not "none",
-     * and the store is not asked again in the hope of a different reply.
+     * not be read. The failure that was seen is the answer: unknown is not
+     * "none", and the store is not asked again in the hope of a different reply.
      *
      * @param target  the submission's target ({@link Target#of})
      * @param failure why the jobs in flight could not be read
@@ -147,37 +139,35 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     }
 
     /**
-     * Returns the jobs in flight, on any registered workstream, that share the
-     * branch a job of {@code workstreamId} would commit to, by the same
-     * {@link Target#overlaps} predicate that refuses a submission. The
-     * controller's {@link BranchQueue} orders work by this answer, so the queue
-     * never starts a job the gate would then refuse, and never lets a
-     * submission that asked to queue run into the gate's refusal instead.
+     * Returns the target of a job of {@code workstreamId} recorded by name only,
+     * as a {@link BranchQueue} entry is: {@link Target#of} its workstream when
+     * that is registered, otherwise the repository and branch as recorded.
      *
      * @param workstreamId the workstream the job runs on
-     * @param repoUrl      the repository the job names, or {@code null} for the workstream's own
-     * @param branch       the branch the job names, or {@code null} for the workstream's own
-     * @return the jobs in flight on that branch, each with its workstream
-     * @throws JobStateUnavailableException when a workstream's jobs cannot be
-     *         listed: which jobs are in flight is then unknown
+     * @param repoUrl      the repository the job names
+     * @param branch       the branch the job names
+     * @return the target
      */
-    List<BlockingJob> jobsInFlight(String workstreamId, String repoUrl, String branch) {
+    Target target(String workstreamId, String repoUrl, String branch) {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
-        Target target = workstream != null ? Target.of(workstream, repoUrl, branch)
+        return workstream != null ? Target.of(workstream, repoUrl, branch)
                 : new Target(workstreamId, null, repoUrl, branch);
-        return overlapping(target);
     }
 
     /**
-     * Finds the jobs in flight, on any registered workstream or on the
-     * target's own workstream, whose target overlaps {@code target}.
+     * Returns the jobs in flight, on any registered workstream or on the
+     * target's own workstream, whose target {@link Target#overlaps} the
+     * {@code target}. This one answer is what {@link BranchQueue} orders a
+     * branch's work by and what refuses a submission that would start beside
+     * that work. A job whose record shows it has ended is not in flight.
      *
      * @param target the job being decided on; its workstream may not be
      *               registered yet, and is {@code null} when it is unknown
-     * @return the overlapping jobs
-     * @throws JobStateUnavailableException when a workstream's jobs cannot be listed
+     * @return the overlapping jobs, each with its workstream and record
+     * @throws JobStateUnavailableException when a workstream's jobs, or a
+     *         job's record, cannot be read: which jobs are in flight is then unknown
      */
-    private List<BlockingJob> overlapping(Target target) {
+    List<BlockingJob> jobsInFlight(Target target) {
         Map<String, Workstream> workstreams = new LinkedHashMap<>(notifiers.allWorkstreams());
         if (target.workstream() != null) workstreams.putIfAbsent(target.workstreamId(), target.workstream());
         List<BlockingJob> blocking = new ArrayList<>();
@@ -190,9 +180,13 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
                 throw new JobStateUnavailableException("the jobs of workstream " + workstreamId
                         + " cannot be listed: " + e.getMessage(), e);
             }
+            SlackNotifier owner = notifiers.notifierFor(workstreamId);
+            JobStatsStore store = owner == null ? null : owner.getStatsStore();
             for (String jobId : inFlight) {
-                if (targetOf(jobId, workstream).overlaps(target)) {
-                    blocking.add(new BlockingJob(jobId, workstreamId));
+                JobRecord recorded = store == null ? null : store.getJobRecord(jobId);
+                if (recorded != null && recorded.pending() == null && recorded.active() == null) continue;
+                if (targetOf(jobId, recorded, workstream).overlaps(target)) {
+                    blocking.add(new BlockingJob(jobId, workstreamId, recorded));
                 }
             }
         }
@@ -205,14 +199,11 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      * or, for a job held only in memory, the branch its event names.
      *
      * @param jobId      the job
+     * @param recorded   the job's record, or {@code null} when it has none
      * @param workstream the workstream it runs on
      * @return the job's target
-     * @throws JobStateUnavailableException when the job's record cannot be read
      */
-    private Target targetOf(String jobId, Workstream workstream) {
-        SlackNotifier owner = notifiers.notifierFor(workstream.getWorkstreamId());
-        JobStatsStore store = owner == null ? null : owner.getStatsStore();
-        JobRecord recorded = store == null ? null : store.getJobRecord(jobId);
+    private Target targetOf(String jobId, JobRecord recorded, Workstream workstream) {
         if (recorded != null) {
             return Target.of(workstream, recorded.repoUrl(), recorded.event().getTargetBranch());
         }
@@ -296,8 +287,11 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      *
      * @param jobId        the job
      * @param workstreamId the workstream it runs on
+     * @param record       its record as read when it was found in flight, with
+     *                     its pending or active row; {@code null} for a job held
+     *                     only in memory
      */
-    public record BlockingJob(String jobId, String workstreamId) {
+    public record BlockingJob(String jobId, String workstreamId, JobRecord record) {
     }
 
     /**
@@ -314,13 +308,12 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     public record Refusal(String code, String reason, List<BlockingJob> blockingJobs) {
 
         /**
-         * Returns the fields the refusal adds to the submission's skip
-         * response: its {@code refusal} code and the blocking jobs, each with
-         * its leading comma.
+         * Returns the submission's skip response: the reason, the
+         * {@code refusal} code and the blocking jobs.
          *
-         * @return the JSON fields
+         * @return the response
          */
-        public String responseFields() {
+        Response toResponse() {
             StringBuilder json = new StringBuilder(",\"refusal\":\"" + JsonFieldExtractor.escapeJson(code)
                     + "\",\"blockingJobs\":[");
             for (int i = 0; i < blockingJobs.size(); i++) {
@@ -329,7 +322,7 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
                         .append("\",\"workstreamId\":\"")
                         .append(JsonFieldExtractor.escapeJson(blockingJobs.get(i).workstreamId())).append("\"}");
             }
-            return json.append(']').toString();
+            return FlowTreeApiEndpoint.skippedResponse(reason, json.append(']').toString());
         }
     }
 }

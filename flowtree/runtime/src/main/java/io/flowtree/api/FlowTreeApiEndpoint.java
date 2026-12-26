@@ -216,9 +216,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     /** Starts a workstream's settled CI on job completion and on demand. */
     private final SettledCiHandler settledCiHandler;
 
-    /** Admits at most one job in flight per repository branch; see {@link BranchSubmissionGate}. */
-    private final BranchSubmissionGate branchGate;
-
     /** Answers {@code GET /api/runners/select} and {@code GET /api/runners} for CI. */
     private final RunnerQueryHandler runnerQueryHandler;
 
@@ -379,7 +376,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         super(port);
         setTempFileManagerFactory(RequestSpool::new);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
-        this.branchGate = new BranchSubmissionGate(notifiers);
         this.memory = new MemoryIntegration(notifiers);
         this.registrations = new RegistrationEndpoints(notifiers, () -> tracker, bodyReader);
         notifiers.addCompletionListener(memory);
@@ -391,7 +387,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
         githubWebhook.setPullRequests(githubProxyHandler::listPullRequestsForBranch);
-        this.branchQueue = new BranchQueue(() -> statsQueryHandler.store(), notifiers, branchGate,
+        this.branchQueue = new BranchQueue(() -> statsQueryHandler.store(), notifiers,
                 body -> submitRequest(body, false),
                 () -> server != null && server.getNodeGroup().getServers().length > 0,
                 PendingJob.DEFAULT_LOST_THRESHOLD);
@@ -966,7 +962,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * sets {@code concurrentOnBranch}; the refusal is a skip with
      * {@code refusal: "collision"} naming the blocking jobs, or
      * {@code refusal: "jobStateUnknown"} when the jobs in flight cannot be read.
-     * The check is made under the queue lock {@link BranchQueue#admit} holds for
+     * {@link BranchQueue#admit} makes the check under the queue lock it holds for
      * the rest of this call, so it and the job's {@code SUBMITTED} row are atomic;
      * see {@link BranchSubmissionGate}.</p>
      *
@@ -1098,15 +1094,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest, console()).validate(
                 workstreamId, command, JsonFieldExtractor.extractString(body, "postCompletionCommand"), prompt);
         if (testLimitsRejection != null) return testLimitsRejection;
-        // Start now, or wait behind the branch's in-flight work; see BranchQueue.
-        Response queued;
-        BranchSubmissionGate.Target target = BranchSubmissionGate.Target.of(workstream, bodyRepoUrl, targetBranch);
-        try {
-            queued = branchQueue.admit(body, !shellJob, workstreamId, target.repoUrl(), target.branch());
-        } catch (JobStateUnavailableException e) {
-            BranchSubmissionGate.Refusal refusal = branchGate.unknown(target, e);
-            return skippedResponse(refusal.reason(), refusal.responseFields());
-        }
+        // Start now, wait behind the branch's in-flight work, or be refused beside it; see BranchQueue.
+        Response queued = branchQueue.admit(body, !shellJob,
+                BranchSubmissionGate.Target.of(workstream, bodyRepoUrl, targetBranch));
         if (queued != null) return queued;
         if (server == null) {
             return badRequest.respond("No FlowTree server configured");
@@ -1116,16 +1106,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             String json = "{\"ok\":false,\"error\":\"No agents connected\"}";
             return newFixedLengthResponse(Response.Status.OK,
                     "application/json", json);
-        }
-
-        // One job in flight per branch, decided before any guard below records anything.
-        if (!shellJob) {
-            BranchSubmissionGate.Refusal refusal = branchGate.check(target,
-                    JsonFieldExtractor.extractBoolean(body, BranchQueue.CONCURRENT_ON_BRANCH));
-            if (refusal != null) {
-                log("Refused job submission on workstream " + workstreamId + ": " + refusal.reason());
-                return skippedResponse(refusal.reason(), refusal.responseFields());
-            }
         }
 
         // Remediation passes are gated per PR, after the no-server/no-agents
@@ -1427,7 +1407,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * @param fields the guard's own JSON fields, each with its leading comma; empty for none
      * @return the response
      */
-    private Response skippedResponse(String reason, String fields) {
+    static Response skippedResponse(String reason, String fields) {
         return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
                 + "\"reason\":\"" + JsonFieldExtractor.escapeJson(reason) + "\"" + fields + "}");
     }
