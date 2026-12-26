@@ -179,16 +179,8 @@ final class JavaScopeCompiler {
 			}
 		}
 
-		for (Method<?> method : scope.getMethods()) {
-			steps.add(call(method, expressions));
-		}
-
 		for (Statement<?> statement : scope.getStatements()) {
 			steps.add(statement(statement, expressions));
-		}
-
-		for (ExpressionAssignment<?> variable : scope.getVariables()) {
-			steps.add(statement(variable, expressions));
 		}
 
 		if (scope instanceof Repeated) {

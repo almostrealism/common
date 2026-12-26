@@ -311,7 +311,7 @@ public class JavaComputeContextTest extends TestSuiteBase {
 
 			Scope<Void> caller = new Scope<>("caller");
 			caller.getRequiredScopes().add(callee);
-			caller.getMethods().add(callee.call(e(3)));
+			caller.getStatements().add(callee.call(e(3)));
 
 			PackedCollection destination = new PackedCollection(1);
 			run(caller, Map.of("out", destination, "x", pack(4.0)));
@@ -377,7 +377,7 @@ public class JavaComputeContextTest extends TestSuiteBase {
 
 			Scope<Void> caller = new Scope<>("callsEarlyReturn");
 			caller.getRequiredScopes().add(callee);
-			caller.getMethods().add(callee.call());
+			caller.getStatements().add(callee.call());
 			caller.getStatements().add(new ExpressionAssignment<>(out.reference(e(2)), e(3.0)));
 
 			PackedCollection destination = new PackedCollection(3);
@@ -445,7 +445,7 @@ public class JavaComputeContextTest extends TestSuiteBase {
 
 		Scope<Void> caller = new Scope<>("caller");
 		caller.getRequiredScopes().add(callee);
-		caller.getMethods().add(callee.call());
+		caller.getStatements().add(callee.call());
 
 		UnsupportedConstructException e = rejected(caller);
 		Assert.assertEquals("call to scaled", e.getConstruct());
