@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -104,6 +105,35 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
+	 * Builds the Fourier feature projection as a {@link CollectionProducer}, the producer-level
+	 * counterpart of {@link #fourierFeatures(int, int, int, PackedCollection)}.
+	 * <p>
+	 * Projects {@code input} through {@code learnedWeights}, scales by {@code 2*pi}, and concatenates
+	 * the cosine components ({@code outFeatures / 2}) followed by the sine components
+	 * ({@code outFeatures / 2}) into a single {@code [batchSize, outFeatures]} producer. Returning a
+	 * producer (rather than a {@link Block}) lets callers compose the Fourier features directly into a
+	 * larger computation graph without an intervening host evaluation; this is the form reused by
+	 * {@link NumberConditioner}.
+	 * </p>
+	 *
+	 * @param batchSize      batch dimension
+	 * @param outFeatures    number of output features; must be even for sin/cos pairs
+	 * @param input          the scalar input producer of shape {@code [batchSize, inFeatures]}
+	 * @param learnedWeights the projection weight matrix of shape {@code [outFeatures/2, inFeatures]}
+	 * @return a producer of the Fourier feature projection
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
+	 */
+	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
+											   Producer<PackedCollection> input, PackedCollection learnedWeights) {
+		if (outFeatures % 2 != 0) {
+			throw new IllegalArgumentException("Output features must be even for Fourier features");
+		}
+
+		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), cp(learnedWeights).transpose(1)));
+		return concat(shape(batchSize, outFeatures), cos(f), sin(f));
+	}
+
+	/**
 	 * Builds a two-layer MLP timestep embedding that maps a scalar timestep
 	 * to a dense conditioning vector.
 	 * <p>
@@ -169,30 +199,24 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * Deterministic Fourier features of a scalar: {@code [cos(2 pi t f), sin(2 pi t f)]} over the
-	 * geometric frequency ladder of {@link #expoFourierFrequencies}. With a fixed ladder this is the
-	 * cosine-first {@link #sinusoidalPositions(Producer, int, boolean, double, double, double)
-	 * sinusoidal table} of the scalars scaled by {@code 2 pi minFreq}, so it is built as that table,
-	 * the one the timestep embeddings of {@link #timesteps} use.
+	 * Deterministic Fourier features of a scalar {@code t}: {@code [cos(2 pi t f), sin(2 pi t f)]} over
+	 * {@code outFeatures / 2} frequencies {@code f} spaced uniformly in log space from {@code minFreq}
+	 * to {@code maxFreq}. These are the cosine-first {@link #timesteps(int, boolean, double, double,
+	 * double) timestep embeddings} with a frequency shift of one, a scale of {@code 2 pi minFreq} and a
+	 * ratio of first to last frequency of {@code minFreq / maxFreq}, and are built as such.
 	 *
-	 * @param input       the scalars, one per batch entry
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     lowest frequency
 	 * @param maxFreq     highest frequency
-	 * @return a producer of the {@code [batch, outFeatures]} features
+	 * @return a factor mapping {@code [batch, 1]} scalars to their {@code [batch, outFeatures]} features
 	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
-	default CollectionProducer expoFourierFeatures(Producer<PackedCollection> input, int outFeatures,
-												   double minFreq, double maxFreq) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
-		return sinusoidalPositions(input, outFeatures, true, 1.0, 2 * Math.PI * minFreq, minFreq / maxFreq);
+	default Factor<PackedCollection> expoFourierFeatures(int outFeatures, double minFreq, double maxFreq) {
+		return timesteps(outFeatures, true, 1.0, 2 * Math.PI * minFreq, minFreq / maxFreq);
 	}
 
 	/**
-	 * The {@link #expoFourierFeatures(Producer, int, double, double) deterministic Fourier features}
+	 * The {@link #expoFourierFeatures(int, double, double) deterministic Fourier features}
 	 * as a layer over {@code [batch, 1]} timesteps. It registers no trainable weight, unlike the
 	 * learned {@link #fourierFeatures(int, int, int, PackedCollection)}.
 	 *
@@ -204,14 +228,10 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
 	default Block expoFourierFeatures(int batchSize, int outFeatures, double minFreq, double maxFreq) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
-				in -> expoFourierFeatures(in, outFeatures, minFreq, maxFreq));
+				expoFourierFeatures(outFeatures, minFreq, maxFreq));
 	}
 
 	/**

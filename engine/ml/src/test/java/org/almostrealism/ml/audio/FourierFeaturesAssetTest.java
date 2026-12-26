@@ -44,7 +44,7 @@ import java.util.function.DoubleSupplier;
  *       in plain double precision on the host, so the value, the {@code 2π} factor and the cosine-then-sine
  *       ordering are checked independently of the framework layers; and</li>
  *   <li>the Java producer assembly that preceded the asset (the {@code concat(cos(...), sin(...))} producer
- *       form of {@link DiffusionTransformerFeatures#fourierFeatures(int, int, Producer, Producer)},
+ *       form of {@link DiffusionTransformerFeatures#fourierFeatures(int, int, Producer, PackedCollection)},
  *       which the pre-migration block form wrapped in a single {@code layer}), so the migration is pinned
  *       against the exact structure it replaced.</li>
  * </ul>
@@ -100,7 +100,9 @@ public class FourierFeaturesAssetTest extends TestSuiteBase implements Diffusion
 		double maxFreq = 50.0;
 
 		PackedCollection timestep = seededInput(batch, 1, new Random(21));
-		PackedCollection frequencies = evaluate(expoFourierFrequencies(outFeatures, minFreq, maxFreq));
+		PackedCollection frequencies = evaluate(
+				sinusoidalFrequencies(integers(0, outFeatures / 2), outFeatures, 1.0, minFreq / maxFreq)
+						.multiply(minFreq).reshape(outFeatures / 2, 1));
 
 		double[] expected = hostReference(timestep, frequencies, batch, outFeatures / 2);
 		double[] actual = run(expoFourierFeatures(batch, outFeatures, minFreq, maxFreq), timestep, shape(batch, 1));
@@ -198,7 +200,7 @@ public class FourierFeaturesAssetTest extends TestSuiteBase implements Diffusion
 		return layer("fourierFeaturesReference",
 				shape(batchSize, inFeatures),
 				shape(batchSize, outFeatures),
-				in -> fourierFeatures(batchSize, outFeatures, in, cp(frequencies)));
+				in -> fourierFeatures(batchSize, outFeatures, in, frequencies));
 	}
 
 	/**

@@ -25,10 +25,7 @@ import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Deque;
-import java.util.List;
 
 /**
  * The conditional U-Net of a latent diffusion model, assembled for inference from a checkpoint in the
@@ -80,12 +77,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	/** The architecture. */
 	private final LatentDiffusionUNetConfig config;
 
-	/** The shape of every skip connection, in the order the encoder half saves them. */
-	private final List<TraversalPolicy> skipShapes;
-
-	/** The shape of the map after every encoder level, the middle block and every decoder level. */
-	private final List<TraversalPolicy> levelShapes;
-
 	/** The caller's validity of every context token, {@code [1, contextLength]}, or {@code null}. */
 	private final PackedCollection contextMask;
 
@@ -95,7 +86,7 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 *
 	 * @see #timeShift(String, int)
 	 */
-	private SequentialBlock embedding;
+	private Block embedding;
 
 	/** The context input, whose branches the cross-attention keys and values are projected on. */
 	private SequentialBlock context;
@@ -141,8 +132,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 
 		this.config = config;
 		this.contextMask = contextMask;
-		this.skipShapes = new ArrayList<>();
-		this.levelShapes = new ArrayList<>();
 	}
 
 	/**
@@ -160,22 +149,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	public TraversalPolicy getLatentShape() {
 		return shape(BATCH, config.getInChannels(), config.getLatentHeight(), config.getLatentWidth());
 	}
-
-	/**
-	 * Returns the shape of every skip connection, in the order the encoder half saves them (the
-	 * decoder half reads them in the reverse order). Empty until the network is built.
-	 *
-	 * @return the skip connection shapes
-	 */
-	public List<TraversalPolicy> getSkipShapes() { return Collections.unmodifiableList(skipShapes); }
-
-	/**
-	 * Returns the shape of the map after every resolution level of the encoder half, then after the
-	 * middle block, then after every level of the decoder half. Empty until the network is built.
-	 *
-	 * @return the level shapes
-	 */
-	public List<TraversalPolicy> getLevelShapes() { return Collections.unmodifiableList(levelShapes); }
 
 	/**
 	 * Runs the network on a noisy latent, its timestep and the cross-attention context. The U-Net has
@@ -216,7 +189,7 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 
 		int timeDim = config.getTimeEmbedDim();
 		int firstChannels = config.getChannels(0);
-		Block time = timestepEmbedding(BATCH, timeDim,
+		embedding = timestepEmbedding(BATCH, timeDim,
 				layer("timestepFeatures", shape(BATCH, 1), shape(BATCH, firstChannels),
 						timesteps(firstChannels, config.isFlipSinToCos(), config.getFreqShift(),
 								config.getTrainTimesteps())),
@@ -224,8 +197,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 				weight("time_embedding.linear_1.bias", timeDim),
 				weight("time_embedding.linear_2.weight", timeDim, timeDim),
 				weight("time_embedding.linear_2.bias", timeDim));
-		embedding = new SequentialBlock(time.getInputShape());
-		embedding.add(time);
 		network.addInput(embedding);
 
 		context = new SequentialBlock(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
@@ -276,8 +247,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 						weight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
 				saveSkip(unet, skips);
 			}
-
-			levelShapes.add(unet.getOutputShape());
 		}
 	}
 
@@ -293,7 +262,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 		addResnet(unet, "mid_block.resnets.0", channels);
 		addTransformer(unet, "mid_block.attentions.0", config.getAttentionHeads(deepest));
 		addResnet(unet, "mid_block.resnets.1", channels);
-		levelShapes.add(unet.getOutputShape());
 	}
 
 	/**
@@ -323,8 +291,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 						weight(prefix + ".upsamplers.0.conv.weight", channels, channels, 3, 3),
 						weight(prefix + ".upsamplers.0.conv.bias", channels)));
 			}
-
-			levelShapes.add(unet.getOutputShape());
 		}
 
 		if (!skips.isEmpty()) {
@@ -405,7 +371,7 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 * Projects the embedding to a residual block's per-channel shift,
 	 * {@code linear(silu(embedding))}.
 	 *
-	 * <p>Every shift is projected on its own {@link SequentialBlock#branch() branch} of the embedding,
+	 * <p>Every shift is projected on its own {@link Block#branch() branch} of the embedding,
 	 * so a backward pass sums the gradients of all of them into the timestep embedding weights.</p>
 	 *
 	 * @param prefix      the residual block's weight prefix
@@ -430,7 +396,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 * @param skips the skip connections saved so far, to which the new one is pushed
 	 */
 	private void saveSkip(SequentialBlock unet, Deque<Block> skips) {
-		skipShapes.add(unet.getOutputShape());
 		skips.push(unet.branch());
 	}
 }

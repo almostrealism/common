@@ -98,6 +98,43 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	}
 
 	/**
+	 * The gradient the timestep features pass to the timesteps is the analytic one: a sine
+	 * {@code sin(w t)} contributes {@code w cos(w t)} and a cosine {@code -w sin(w t)}, each times the
+	 * gradient of its feature. The host derivative keeps the two functions apart, so it also checks
+	 * the device's form of the cosine as a sine a quarter turn ahead.
+	 */
+	@Test(timeout = 120000)
+	public void timestepFeaturesPassTheAnalyticGradient() {
+		int width = 8;
+		int half = width / 2;
+		PackedCollection timesteps = pack(0.0, 17.0, 999.0).reshape(shape(3, 1));
+		PackedCollection outputGradient = gaussian(shape(3, width), new Random(29));
+		double[] weights = values(outputGradient);
+
+		for (boolean flip : new boolean[] { true, false }) {
+			double[] features = timestepFeatures(values(timesteps), width, flip, 0.0, 1.0);
+			double[] expected = new double[3];
+			for (int row = 0; row < 3; row++) {
+				for (int i = 0; i < half; i++) {
+					int sine = row * width + i + (flip ? half : 0);
+					int cosine = row * width + i + (flip ? 0 : half);
+					double frequency = Math.exp(-Math.log(10000) * i / half);
+					expected[row] += frequency
+							* (weights[sine] * features[cosine] - weights[cosine] * features[sine]);
+				}
+			}
+
+			Model model = new Model(shape(3, 1));
+			model.add(timestepLayer(3, width, flip, 0.0, 1.0));
+			try (CompiledModel compiled = model.compile(true, true)) {
+				compiled.forward(timesteps);
+				assertMatches("timestep gradient flip=" + flip, expected,
+						values(compiled.backward(outputGradient)));
+			}
+		}
+	}
+
+	/**
 	 * The {@link #timesteps(int, boolean, double, double) timestep embedding} as a layer over
 	 * {@code [batch, 1]} timesteps, as {@code LatentDiffusionUNet} places it in its timestep input.
 	 *

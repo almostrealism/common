@@ -33,9 +33,9 @@ import org.almostrealism.collect.PackedCollection;
  * embedding  = projection( fourierFeatures(normalized) )                     // a producer graph
  * </pre>
  * <p>The Fourier (positional) features of the normalized scalar are produced by the shared
- * builders: {@link org.almostrealism.ml.DiffusionFeatures#fourierFeatures(int, int, Producer,
- * Producer)} for learned frequencies and {@link DiffusionTransformerFeatures#expoFourierFeatures(
- * Producer, int, double, double)} for a fixed ladder. The projection step is therefore the only
+ * builders: {@link DiffusionTransformerFeatures#fourierFeatures(int, int, Producer,
+ * PackedCollection)} for learned frequencies and {@link DiffusionTransformerFeatures#expoFourierFeatures(
+ * int, double, double)} for a fixed ladder. The projection step is therefore the only
  * conditioner-specific math. The normalization is the only host-side arithmetic and operates purely
  * on the scalar method argument at the pipeline boundary; all tensor computation is expressed as
  * a {@link CollectionProducer} graph that the framework compiles to native code.</p>
@@ -122,7 +122,7 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 
 	/**
 	 * Creates a number conditioner whose Fourier features are the
-	 * {@link #expoFourierFeatures(Producer, int, double, double) deterministic features} over a
+	 * {@link #expoFourierFeatures(int, double, double) deterministic features} over a
 	 * geometric frequency ladder rather than learned frequencies; the checkpoint then carries only
 	 * the projection.
 	 *
@@ -160,8 +160,8 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 
 	/**
 	 * Canonical constructor. When {@code fourierWeights} is non-null the features are the
-	 * {@link #fourierFeatures(int, int, Producer, Producer) projection} onto that learned matrix;
-	 * otherwise they are the {@link #expoFourierFeatures(Producer, int, double, double) deterministic
+	 * {@link #fourierFeatures(int, int, Producer, PackedCollection) projection} onto that learned matrix;
+	 * otherwise they are the {@link #expoFourierFeatures(int, double, double) deterministic
 	 * features} of the diffusion transformer's timestep, over the geometric ladder from {@code minFreq}
 	 * to {@code maxFreq}. The {@code minFreq}/{@code maxFreq} arguments are ignored on the
 	 * learned path (callers pass {@code 0.0, 0.0}), and {@code fourierWeights} is {@code null} only on
@@ -209,8 +209,8 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 		this.maxVal = maxVal;
 		this.outDim = outDim;
 		this.features = fourierWeights == null
-				? value -> expoFourierFeatures(value, fourier, minFreq, maxFreq)
-				: value -> fourierFeatures(BATCH, fourier, value, cp(fourierWeights));
+				? expoFourierFeatures(fourier, minFreq, maxFreq)
+				: value -> fourierFeatures(BATCH, fourier, value, fourierWeights);
 		this.projWeight = projWeight;
 		this.projBias = projBias == null ? null : projBias.flatten();
 	}

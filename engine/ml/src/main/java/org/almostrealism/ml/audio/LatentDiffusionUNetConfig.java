@@ -24,9 +24,10 @@ import java.util.Arrays;
  * latent diffusion models built on mel-spectrogram autoencoders publish it.
  *
  * <p>The network has {@link #getLevels()} resolution levels, each with its own
- * {@link #getChannels(int) channels}. Each level of the encoder half runs {@link #getLayersPerBlock()} residual blocks, each followed by a spatial
- * transformer when the level has cross-attention, and every level but the last halves the map with a
- * strided convolution. A middle block (residual block, spatial transformer, residual block) joins
+ * {@link #getChannels(int) channels}. Each level of the encoder half runs
+ * {@link #getLayersPerBlock()} residual blocks, each followed by a spatial transformer when the level
+ * has cross-attention, and every level but the last halves the map with a strided convolution. A
+ * middle block (residual block, spatial transformer, residual block) joins
  * the halves, and the decoder half mirrors the encoder with one more residual block per level, each
  * taking a skip connection from the encoder half, and an upsampler on every level but the last.</p>
  *
@@ -111,9 +112,9 @@ public final class LatentDiffusionUNetConfig {
 	 * @param flipSinToCos           whether the timestep features put the cosines first
 	 * @param freqShift              the frequency spacing shift of the timestep features
 	 * @param trainTimesteps         the number of timesteps of the training schedule
-	 * @throws IllegalArgumentException if the per-level arrays differ in length, a level's channels
-	 *                                  are not divisible by its heads or by the normalization groups,
-	 *                                  or the latent cannot be halved once per level boundary
+	 * @throws IllegalArgumentException if the per-level arrays are empty or differ in length, a
+	 *                                  level has no heads or there are no normalization groups, a
+	 *                                  level's channels are not divisible by either, or the latent cannot be halved once per level boundary
 	 */
 	public LatentDiffusionUNetConfig(int inChannels, int outChannels, int[] blockOutChannels,
 									 boolean[] crossAttention, int[] attentionHeads, int layersPerBlock,
@@ -127,6 +128,11 @@ public final class LatentDiffusionUNetConfig {
 		}
 
 		for (int i = 0; i < levels; i++) {
+			if (attentionHeads[i] < 1 || normGroups < 1) {
+				throw new IllegalArgumentException("Level " + i + " needs at least one attention head and one"
+						+ " normalization group, not " + attentionHeads[i] + " and " + normGroups);
+			}
+
 			if (blockOutChannels[i] % attentionHeads[i] != 0 || blockOutChannels[i] % normGroups != 0) {
 				throw new IllegalArgumentException("Level " + i + " has " + blockOutChannels[i]
 						+ " channels, not divisible by its " + attentionHeads[i] + " heads and "

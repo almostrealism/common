@@ -22,6 +22,9 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.Block;
+import org.almostrealism.model.BranchBlock;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestProperties;
@@ -30,9 +33,13 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Tests of {@link LatentDiffusionUNet} on small synthetic weights under the published checkpoint
@@ -72,12 +79,12 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 
 	/**
 	 * Agreement required between the single-precision network and the double-precision host reference,
-	 * relative to the largest reference magnitude: the per-block tolerance of {@code UNetBlocksTest}.
-	 * Single-precision rounding through the small network is about one part in a million, so a
-	 * misplaced weight, skip connection or mask, which changes the output at the scale of the
-	 * activations, cannot pass.
+	 * relative to the largest reference magnitude. Single-precision rounding through the small network
+	 * is a few parts in a million, so this leaves a margin of about five over it: a small systematic
+	 * error shows, as well as a misplaced weight, skip connection or mask, which changes the output at
+	 * the scale of the activations.
 	 */
-	private static final double REFERENCE_TOLERANCE = 2e-4;
+	private static final double REFERENCE_TOLERANCE = 2e-5;
 
 	/** The number of tensors of the 1024-feature-context Stable Diffusion U-Net, which Tango shares. */
 	private static final int TANGO_TENSORS = 686;
@@ -159,6 +166,94 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 		Assert.assertThrows(IllegalArgumentException.class, () -> new LatentDiffusionUNet(config, null, null));
 	}
 
+	/**
+	 * A configuration is refused, with a message naming the fault, when its per-level arrays are empty
+	 * or differ in length, when a level's channels do not divide among its heads or the normalization
+	 * groups (or there are none of either), and when the latent cannot be halved at every level
+	 * boundary. The configuration each case departs from by one argument is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void configurationRefusesAnInconsistentArchitecture() {
+		int[] channels = { 8, 16 };
+		int[] heads = { 2, 4 };
+		boolean[] attention = { true, false };
+		Assert.assertEquals(2, config(channels, attention, heads, 4, 6, 2).getLevels());
+
+		assertConfigRefused("Every resolution level", new int[0], new boolean[0], new int[0], 4, 6, 2);
+		assertConfigRefused("Every resolution level", channels, new boolean[] { true }, heads, 4, 6, 2);
+		assertConfigRefused("Every resolution level", channels, attention, new int[] { 2 }, 4, 6, 2);
+		assertConfigRefused("Level 1", channels, attention, new int[] { 2, 3 }, 4, 6, 2);
+		assertConfigRefused("Level 0", channels, attention, heads, 16, 6, 2);
+		assertConfigRefused("at least one", channels, attention, new int[] { 2, 0 }, 4, 6, 2);
+		assertConfigRefused("at least one", channels, attention, heads, 0, 6, 2);
+		assertConfigRefused("cannot be halved 1 times", channels, attention, heads, 4, 5, 2);
+		assertConfigRefused("cannot be halved 1 times", channels, attention, heads, 4, 6, 3);
+	}
+
+	/**
+	 * Creates a configuration with one residual block per level and the given architecture.
+	 *
+	 * @param channels  the channels of each level
+	 * @param attention whether each level has cross-attention
+	 * @param heads     the attention heads of each level
+	 * @param groups    the normalization groups
+	 * @param height    the latent height
+	 * @param width     the latent width
+	 * @return the configuration
+	 */
+	private static LatentDiffusionUNetConfig config(int[] channels, boolean[] attention, int[] heads,
+													int groups, int height, int width) {
+		return new LatentDiffusionUNetConfig(4, 4, channels, attention, heads, 1, groups,
+				1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, height, width, true, 0.0, 1000);
+	}
+
+	/**
+	 * Asserts that {@link #config} refuses an architecture with a message containing the given text.
+	 *
+	 * @param message   the text the failure message must contain
+	 * @param channels  the channels of each level
+	 * @param attention whether each level has cross-attention
+	 * @param heads     the attention heads of each level
+	 * @param groups    the normalization groups
+	 * @param height    the latent height
+	 * @param width     the latent width
+	 */
+	private static void assertConfigRefused(String message, int[] channels, boolean[] attention, int[] heads,
+											int groups, int height, int width) {
+		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+				() -> config(channels, attention, heads, groups, height, width));
+		Assert.assertTrue(error.getMessage(), error.getMessage().contains(message));
+	}
+
+	/** A context mask must hold one value per context token: one more or one fewer is refused. */
+	@Test(timeout = 60000)
+	public void constructionRefusesAMaskOfAnotherLength() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		StateDictionary weights = new StateDictionary(new HashMap<>());
+		for (int length : new int[] { CONTEXT_LENGTH - 1, CONTEXT_LENGTH + 1 }) {
+			PackedCollection mask = new PackedCollection(shape(1, length));
+			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+					() -> new LatentDiffusionUNet(config, weights, mask));
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("context mask"));
+		}
+	}
+
+	/** The U-Net always cross-attends, so a forward call without a context is refused before anything is built. */
+	@Test(timeout = 60000)
+	public void forwardRequiresTheContext() {
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(smallConfig(), new StateDictionary(new HashMap<>()));
+		try {
+			PackedCollection x = new PackedCollection(unet.getLatentShape());
+			PackedCollection t = pack(0.4).reshape(shape(1, 1));
+			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+					() -> unet.forward(x, t, null, null));
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("cross-attention context"));
+			Assert.assertFalse(unet.isCompiled());
+		} finally {
+			unet.destroy();
+		}
+	}
+
 	/** The U-Net has no global conditioning, so a forward call that supplies one is refused, not ignored. */
 	@Test(timeout = 60000)
 	public void forwardRefusesGlobalConditioning() {
@@ -179,27 +274,43 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 
 	/**
 	 * The map halves at every encoder level boundary and doubles at every decoder level boundary,
-	 * and the twelve skip connections have the shapes of the encoder stages that saved them.
+	 * and the twelve skip connections have the shapes of the encoder stages that saved them. Both are
+	 * read from the assembled network: a skip connection is a {@link BranchBlock} of the main path,
+	 * and a level ends after the number of main path blocks its stages add.
 	 */
 	@Test(timeout = 120000)
 	public void shapesThroughEveryResolution() {
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(smallConfig(),
 				new StateDictionary(new LatentDiffusionUNetWeightFixture(smallConfig()).weights(WEIGHT_SEED)));
 		try {
-			unet.getModel();
+			List<Block> path = ((SequentialBlock) unet.getModel().lastBlock()).getBlocks();
+
+			// The first convolution and its skip, the blocks of every level, and the output stage
+			int[] blocksPerLevel = { 8, 8, 8, 4, 3, 7, 10, 10, 9 };
+			Assert.assertEquals("main path blocks", 2 + IntStream.of(blocksPerLevel).sum() + 1, path.size());
+
+			List<TraversalPolicy> levelShapes = new ArrayList<>();
+			int end = 2;
+			for (int blocks : blocksPerLevel) {
+				end += blocks;
+				levelShapes.add(path.get(end - 1).getOutputShape());
+			}
+
+			List<TraversalPolicy> skipShapes = path.stream().filter(BranchBlock.class::isInstance)
+					.map(Block::getOutputShape).collect(Collectors.toList());
 
 			int[][] levels = {
 					{ 8, 8, 4 }, { 16, 4, 2 }, { 16, 2, 1 }, { 16, 2, 1 },
 					{ 16, 2, 1 },
 					{ 16, 4, 2 }, { 16, 8, 4 }, { 16, 16, 8 }, { 8, 16, 8 } };
-			assertShapes("level", levels, unet.getLevelShapes());
+			assertShapes("level", levels, levelShapes);
 
 			int[][] skips = {
 					{ 8, 16, 8 }, { 8, 16, 8 }, { 8, 16, 8 }, { 8, 8, 4 },
 					{ 16, 8, 4 }, { 16, 8, 4 }, { 16, 4, 2 },
 					{ 16, 4, 2 }, { 16, 4, 2 }, { 16, 2, 1 },
 					{ 16, 2, 1 }, { 16, 2, 1 } };
-			assertShapes("skip", skips, unet.getSkipShapes());
+			assertShapes("skip", skips, skipShapes);
 		} finally {
 			unet.destroy();
 		}

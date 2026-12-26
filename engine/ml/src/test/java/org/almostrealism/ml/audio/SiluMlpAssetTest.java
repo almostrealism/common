@@ -173,7 +173,8 @@ public class SiluMlpAssetTest extends TestSuiteBase implements DiffusionTransfor
 		double maxFreq = 50.0;
 
 		Weights w = new Weights(fourierDim, embedDim, embedDim, 41L);
-		PackedCollection freq = expoFourierFrequencies(fourierDim, minFreq, maxFreq).evaluate();
+		PackedCollection freq = sinusoidalFrequencies(integers(0, half), fourierDim, 1.0, minFreq / maxFreq)
+				.multiply(minFreq).reshape(half, 1).evaluate();
 		PackedCollection timestep = PackedCollection.of(0.37, 0.61).reshape(shape(batch, 1));
 
 		Block migrated = timestepEmbedding(batch, embedDim,

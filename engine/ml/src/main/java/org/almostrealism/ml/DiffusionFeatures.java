@@ -205,57 +205,6 @@ public interface DiffusionFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer: the
-	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and then
-	 * their cosines followed by their sines. This is the form for learned frequencies; the features of
-	 * scalars over a fixed geometric ladder are a {@link #sinusoidalPositions(Producer, int, boolean,
-	 * double, double, double) sinusoidal table}, which needs no frequency matrix.
-	 *
-	 * @param batchSize    batch dimension
-	 * @param outFeatures  number of output features; must be even for sin/cos pairs
-	 * @param input        the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param frequencies  the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @return a producer of the Fourier feature projection, {@code [batchSize, outFeatures]}
-	 * @throws IllegalArgumentException if {@code outFeatures} is odd
-	 */
-	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
-											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
-		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), c(frequencies).transpose(1)));
-		return concat(shape(batchSize, outFeatures), cos(f), sin(f));
-	}
-
-	/**
-	 * The geometric frequency ladder every fixed Fourier feature projection uses: {@code outFeatures / 2}
-	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
-	 * {@code [outFeatures / 2, 1]} matrix, the shape of a frequency matrix of {@link #fourierFeatures},
-	 * so the ladder can seed a learned matrix. The features of a fixed ladder are not built by passing
-	 * it to {@link #fourierFeatures}: they are the sinusoidal table the deterministic Fourier features
-	 * of the diffusion transformer build, one kernel for one request. It is
-	 * {@code minFreq} times the {@link #sinusoidalFrequencies(Producer, int, double, double) sinusoidal
-	 * ladder} with a frequency shift of one whose ratio of first to last frequency is
-	 * {@code minFreq / maxFreq}, so a ladder of a single frequency is {@code minFreq}.
-	 *
-	 * @param outFeatures number of output features (even, at least two)
-	 * @param minFreq     first frequency
-	 * @param maxFreq     last frequency
-	 * @return a producer of the frequency matrix
-	 */
-	default CollectionProducer expoFourierFrequencies(int outFeatures, double minFreq, double maxFreq) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
-		int half = outFeatures / 2;
-		return sinusoidalFrequencies(integers(0, half), outFeatures, 1.0, minFreq / maxFreq)
-				.multiply(minFreq).reshape(half, 1);
-	}
-
-	/**
 	 * Creates a timestep embedding MLP with matching input and output dimensions.
 	 *
 	 * @param inputCount Dimension of input timestep features

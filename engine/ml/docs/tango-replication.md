@@ -55,8 +55,8 @@ loads one loads the other. The parity script takes any of them.
 | Convolution 2-D, SiLU, linear | Existing | `ConvolutionLayerFeatures`, `LayerFeatures` |
 | GroupNorm (channel-first, affine) | **New** in stage 1: per-channel parameters of the general `norm` layer + PDSL `group_norm` | `NormalizationLayerFeatures.norm`, `PdslBuiltins` |
 | LayerNorm, GEGLU feed-forward, residual sublayers | Existing; the sub-layers **take** their pre-norm epsilon | `TransformerBlockFeatures` |
-| Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
-| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) over the existing Fourier feature projection and geometric frequency ladder, both moved to `DiffusionFeatures` | `DiffusionFeatures.timesteps/fourierFeatures/expoFourierFrequencies` |
+| Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants. All cross-attention shares the `cross_attention` layers | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
+| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) over the sinusoidal position table, which was generalized to arbitrary positions, order, shift, scale and period | `DiffusionFeatures.timesteps`, `LayerFeatures.sinusoidalPositions` |
 | Timestep MLP | Existing | `DiffusionTransformerFeatures.timestepEmbedding` |
 | Residual block with timestep injection | **New** general layer; the shift is added by the PDSL `add(offsets, axis)` | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock`, `PdslBuiltins` |
 | Spatial transformer with cross-attention | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetSpatialTransformer` |
@@ -89,7 +89,7 @@ Delivered:
 * **Checkpoint key mapping** from the published `diffusers` names
   (`conv_in`, `time_embedding.linear_{1,2}`, `down_blocks.i.{resnets,attentions}.j...`,
   `mid_block...`, `up_blocks...`, `conv_norm_out`, `conv_out`). Every tensor is looked up by
-  its published name and checked against the expected size; a missing, misshapen or
+  its published name and checked against the expected shape; a missing, misshapen or
   unused tensor is rejected by name. A Tango checkpoint stores these under `unet.`; pass
   `stateDictionary.group("unet")` or convert with the parity script, which strips the
   prefix.

@@ -42,7 +42,8 @@ public class ExpoFourierFeaturesTest extends TestSuiteBase implements DiffusionT
 		int half = 4;
 		double minFreq = 0.5;
 		double maxFreq = 10000.0;
-		PackedCollection freqs = evaluate(expoFourierFrequencies(2 * half, minFreq, maxFreq));
+		PackedCollection freqs = evaluate(
+				sinusoidalFrequencies(integers(0, half), 2 * half, 1.0, minFreq / maxFreq).multiply(minFreq));
 		assertEquals(half, freqs.getShape().getTotalSize());
 
 		for (int i = 0; i < half; i++) {
