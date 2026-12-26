@@ -77,24 +77,6 @@ Detects an open pull request for the specified branch on a GitHub repository.
 7. Parses the response and validates the PR URL format
 8. Returns the first matching PR URL
 
-### extractOwnerRepo() (package-private)
-
-```java
-static String extractOwnerRepo(String remoteUrl)
-```
-
-Extracts the `owner/repo` string from a GitHub remote URL. The parsing is `RepositoryUrl#getGitHubSlug()` (in `flowtree/base`), which recognises the SSH, HTTP(S), and `git://` forms and returns a slug only when the URL's host is exactly `github.com` (see [Owner/Repo Extraction](#ownerrepo-extraction)).
-
-**Parameters:**
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `remoteUrl` | `String` | The git remote URL |
-
-**Returns:** The `owner/repo` string, or `null` if the URL's host is not `github.com` or the URL cannot be parsed into a valid owner/repo pair.
-
-**Note:** This method has package-private visibility, making it accessible to tests in the same package (`io.flowtree.jobs`).
-
 ### queryGitHubDirectly() (private)
 
 ```java
@@ -232,7 +214,7 @@ This is not an error condition. The job proceeds normally without a PR URL in th
 
 ## Owner/Repo Extraction
 
-The `extractOwnerRepo()` method converts a git remote URL into the `owner/repo` format required by the GitHub API. The parsing is delegated to `RepositoryUrl#getGitHubSlug()` (in `flowtree/base`), the shared value type also used by `GitHubProxyHandler`; a single call both reduces the URL to its slug and applies the GitHub-host guard described below.
+`detect()` converts the git remote URL into the `owner/repo` format required by the GitHub API with `RepositoryUrl#getGitHubSlug()` (in `flowtree/base`). It is the one parser for this throughout FlowTree: a workstream's own slug is `Workstream#getGitHubSlug()`, which reads its repository URL the same way, and a single call both reduces the URL to its slug and applies the GitHub-host guard described below.
 
 ### Supported URL Forms
 
@@ -251,7 +233,7 @@ Embedded credentials, the optional `.git` suffix, and a trailing slash are all t
 
 ### GitHub-Host Guard
 
-`RepositoryUrl#getGitHubSlug()` returns the slug only when the URL's host is exactly `github.com`; a repository parsed from any other host has a slug but no GitHub slug, so `extractOwnerRepo()` returns `null` for it. An exact host match is required rather than a substring check: a substring check would accept a look-alike host such as `github.com.evil.example`, which would then be queried against the GitHub API. The comparison is case-insensitive (hostnames are), so `https://GITHUB.COM/owner/repo.git` is accepted, and an explicit port is not part of the host, so `https://github.com:443/owner/repo.git` is accepted too. URLs whose host is not `github.com` return `null`, and `detect()` — which relies on this same guard rather than any separate substring precheck — returns `Optional.empty()` without attempting any API calls.
+`RepositoryUrl#getGitHubSlug()` returns the slug only when the URL's host is exactly `github.com`; a repository parsed from any other host has a slug but no GitHub slug, so `getGitHubSlug()` returns `null` for it. An exact host match is required rather than a substring check: a substring check would accept a look-alike host such as `github.com.evil.example`, which would then be queried against the GitHub API. The comparison is case-insensitive (hostnames are), so `https://GITHUB.COM/owner/repo.git` is accepted, and an explicit port is not part of the host, so `https://github.com:443/owner/repo.git` is accepted too. URLs whose host is not `github.com` return `null`, and `detect()` — which relies on this same guard rather than any separate substring precheck — returns `Optional.empty()` without attempting any API calls.
 
 ---
 

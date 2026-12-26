@@ -115,6 +115,81 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *         tensors' byte ranges do not tile the tensor data exactly (see {@link #requireTiled})
 	 */
 	public static Map<String, SafetensorsReference> locate(File file) throws IOException {
+		Header read = readHeader(file);
+		JsonNode header = read.json();
+		long dataStart = read.dataStart();
+		long dataLength = read.dataLength();
+
+		Map<String, SafetensorsReference> tensors = new LinkedHashMap<>();
+		List<Range> ranges = new ArrayList<>();
+		for (Map.Entry<String, JsonNode> entry : header.properties()) {
+			if ("__metadata__".equals(entry.getKey())) continue;
+
+			if (!entry.getValue().isObject()) {
+				throw new IllegalArgumentException(entry.getKey() + " in " + file
+						+ " is not described by a JSON object");
+			}
+
+			SafetensorsReference tensor = locateTensor(file, entry.getKey(),
+					entry.getValue(), dataStart, dataLength, ranges);
+			if (tensor != null) tensors.put(entry.getKey(), tensor);
+		}
+
+		requireTiled(file, ranges, dataLength);
+		return tensors;
+	}
+
+	/**
+	 * Reads the free-form metadata a safetensors file's header carries under {@code __metadata__},
+	 * a map of strings to strings that tools use to store, for example, the configuration a
+	 * checkpoint was trained with.
+	 *
+	 * @param file the safetensors file
+	 * @return the metadata, in the order the header lists it; empty if the header has none
+	 * @throws IOException if the file cannot be read
+	 * @throws IllegalArgumentException if the header is malformed, as for {@link #locate(File)}, or
+	 *                                  the metadata is not an object of strings
+	 */
+	public static Map<String, String> metadata(File file) throws IOException {
+		JsonNode metadata = readHeader(file).json().get("__metadata__");
+		Map<String, String> values = new LinkedHashMap<>();
+		if (metadata == null) return values;
+
+		if (!metadata.isObject()) {
+			throw new IllegalArgumentException("The metadata of " + file + " is not a JSON object");
+		}
+
+		for (Map.Entry<String, JsonNode> entry : metadata.properties()) {
+			if (!entry.getValue().isTextual()) {
+				throw new IllegalArgumentException("The metadata entry " + entry.getKey() + " of " + file
+						+ " is not a string");
+			}
+
+			values.put(entry.getKey(), entry.getValue().asText());
+		}
+
+		return values;
+	}
+
+	/**
+	 * A safetensors file's parsed header and the position and length of its tensor data.
+	 *
+	 * @param json       the header
+	 * @param dataStart  position of the first byte of tensor data
+	 * @param dataLength number of bytes of tensor data
+	 */
+	private record Header(JsonNode json, long dataStart, long dataLength) { }
+
+	/**
+	 * Reads and parses a safetensors file's header.
+	 *
+	 * @param file the safetensors file
+	 * @return the header
+	 * @throws IOException if the file cannot be read
+	 * @throws IllegalArgumentException if the file is too short to hold a header, or the header is
+	 *         too long or is not a JSON object
+	 */
+	private static Header readHeader(File file) throws IOException {
 		JsonNode header;
 		long dataStart;
 		long dataLength;
@@ -156,23 +231,7 @@ public class SafetensorsReference extends CollectionDataReference {
 			dataLength = fileLength - dataStart;
 		}
 
-		Map<String, SafetensorsReference> tensors = new LinkedHashMap<>();
-		List<Range> ranges = new ArrayList<>();
-		for (Map.Entry<String, JsonNode> entry : header.properties()) {
-			if ("__metadata__".equals(entry.getKey())) continue;
-
-			if (!entry.getValue().isObject()) {
-				throw new IllegalArgumentException(entry.getKey() + " in " + file
-						+ " is not described by a JSON object");
-			}
-
-			SafetensorsReference tensor = locateTensor(file, entry.getKey(),
-					entry.getValue(), dataStart, dataLength, ranges);
-			if (tensor != null) tensors.put(entry.getKey(), tensor);
-		}
-
-		requireTiled(file, ranges, dataLength);
-		return tensors;
+		return new Header(header, dataStart, dataLength);
 	}
 
 	/**

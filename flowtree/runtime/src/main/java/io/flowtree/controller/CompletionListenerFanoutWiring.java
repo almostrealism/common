@@ -19,8 +19,6 @@ package io.flowtree.controller;
 import io.flowtree.jobs.RestartGovernor;
 import io.flowtree.Server;
 import io.flowtree.api.FlowTreeApiEndpoint;
-import io.flowtree.jobs.CompletionListenerFanout;
-import io.flowtree.node.JobCustody;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;

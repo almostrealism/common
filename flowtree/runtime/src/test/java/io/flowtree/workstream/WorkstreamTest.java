@@ -20,7 +20,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import org.almostrealism.io.Console;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -323,6 +323,41 @@ public class WorkstreamTest extends TestSuiteBase {
         assertTrue("the primary is deployed", github.deployed.contains("acme/app"));
         assertNull("the primary is keyed on no companion", github.tasks.get("acme/app"));
         assertFalse("the dependent is not deployed", github.deployed.contains("almostrealism/common"));
+    }
+
+    /**
+     * {@link Workstream#openPullRequests} lists the open pull requests of its
+     * branch across the primary and dependent repositories, querying each by
+     * its GitHub slug, and answers {@code null} (never an empty list) when the
+     * workstream has no branch or no GitHub primary repository, without asking
+     * GitHub at all.
+     */
+    @Test(timeout = 10000)
+    public void testOpenPullRequestsSpansRepositoriesAndRefusesUnknowns() {
+        List<String> queries = new ArrayList<>();
+        Workstream ws = workstreamOn("git@github.com:acme/app.git");
+        ws.setDependentRepos(List.of("https://github.com/acme/companion.git"));
+        List<PullRequest> open = ws.openPullRequests((ownerRepo, branch) -> {
+            queries.add(ownerRepo + "@" + branch);
+            String state = "acme/companion".equals(ownerRepo) ? "open" : "closed";
+            return List.of(new PullRequest(JsonNodeFactory.instance.objectNode().put("state", state)));
+        });
+        assertEquals(List.of("acme/app@feature/shared", "acme/companion@feature/shared"), queries);
+        assertEquals(1, open.size());
+        assertTrue(open.get(0).isOpen());
+
+        queries.clear();
+        Workstream noBranch = workstreamOn("git@github.com:acme/app.git");
+        noBranch.setDefaultBranch(null);
+        assertNull(noBranch.openPullRequests((ownerRepo, branch) -> {
+            queries.add(ownerRepo);
+            return List.of();
+        }));
+        assertNull(workstreamOn(null).openPullRequests((ownerRepo, branch) -> {
+            queries.add(ownerRepo);
+            return List.of();
+        }));
+        assertTrue(queries.toString(), queries.isEmpty());
     }
 
     /**

@@ -233,6 +233,12 @@ abstract class ChangedClassReviewRule implements EnforcementRule {
     /**
      * Returns the unified diff of one class against the base branch.
      *
+     * <p>The diff is taken the way the CI merge gate ({@code tools/ci/hpc_review_gate.py}) takes it,
+     * so the two flag the same classes: renames off, no external diff driver or text conversion, no
+     * colour. A class the agent created and never staged is untracked, and {@code git diff} against a
+     * commit says nothing about it; its diff is taken from {@code /dev/null} instead, which shows every
+     * line as added, as the committed file will be when the gate reads it.</p>
+     *
      * @param job  the job whose working tree holds the class
      * @param path the repository-relative path of the class
      * @param base the base branch
@@ -240,7 +246,12 @@ abstract class ChangedClassReviewRule implements EnforcementRule {
      */
     String diff(CodingAgentJob job, String path, String base) {
         try {
-            return job.executeGitWithOutput("diff", "origin/" + base, "--", path);
+            if (job.executeGitWithOutput("ls-files", "--", path).isBlank()) {
+                return job.executeGitWithOutput("diff", "--no-index", "--no-ext-diff", "--no-textconv",
+                        "--no-color", "--", "/dev/null", path);
+            }
+            return job.executeGitWithOutput("diff", "--no-renames", "--no-ext-diff", "--no-textconv",
+                    "--no-color", "origin/" + base, "--", path);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (IOException e) {
@@ -252,13 +263,29 @@ abstract class ChangedClassReviewRule implements EnforcementRule {
     /**
      * Returns the lines a unified diff adds, with the leading {@code +} removed.
      *
+     * <p>Only lines inside a hunk count. A file's header ({@code diff --git}, {@code ---},
+     * {@code +++} ...) precedes its first {@code @@} and is skipped by position, not by prefix: an
+     * added source line that itself begins with {@code ++} ({@code ++i; x.evaluate();}) appears in the
+     * diff as {@code +++i; ...} and is still an added line. Inside a hunk every line starts with a
+     * space, {@code +}, {@code -} or {@code \}, so {@code diff } at the start of a line can only open
+     * the next file's header. This is {@code diff_added_lines} of the CI merge gate
+     * ({@code tools/ci/hpc_review_gate.py}); both read the shared cases in
+     * {@code src/test/resources/io/flowtree/jobs/hpc-gate-parity}, so they must change together.</p>
+     *
      * @param diff a unified diff
      * @return the added lines, in order
      */
     static List<String> addedLines(String diff) {
         List<String> added = new ArrayList<>();
+        boolean inHunk = false;
         for (String line : diff.split("\n")) {
-            if (line.startsWith("+") && !line.startsWith("+++")) added.add(line.substring(1));
+            if (line.startsWith("diff ")) {
+                inHunk = false;
+            } else if (line.startsWith("@@")) {
+                inHunk = true;
+            } else if (inHunk && line.startsWith("+")) {
+                added.add(line.substring(1));
+            }
         }
         return added;
     }

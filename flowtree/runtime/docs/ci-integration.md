@@ -291,8 +291,9 @@ answer, and each companion's head commit. A companion-only push, or a new
 comment on any of those threads, is new activity, so the pass dispatches instead
 of settling against content no pass has seen. Whether a thread is answered is
 read from the reply marker every agent reply ends with
-(`ReviewThread.AGENT_REPLY_MARKER`), never from a login, since agents post
-through the owner's account. A settled repeat while any thread is still waiting
+(`ReviewThread.AGENT_REPLY_MARKER`) on a latest comment whose author has write
+access (`ReviewThread.TRUSTED_ASSOCIATIONS`), never from a login, since agents
+post through the owner's account. A settled repeat while any thread is still waiting
 is not a clean review — the pass that changed nothing left it unanswered — so
 `RemediationStateStore` decides `UNANSWERED_THREADS` and the guard skips it
 without settling, naming the threads, which the pull request reports as

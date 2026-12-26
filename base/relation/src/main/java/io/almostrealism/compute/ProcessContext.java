@@ -16,6 +16,9 @@
 
 package io.almostrealism.compute;
 
+import java.util.OptionalInt;
+import java.util.function.Function;
+
 /**
  * Provides contextual information during {@link Process} optimization and execution.
  *
@@ -98,6 +101,21 @@ public interface ProcessContext {
 	default ProcessReaders getReaders() { return ProcessReaders.unknown(); }
 
 	/**
+	 * Returns the most arguments a kernel compiled for the given process may declare, under the
+	 * compute context the process would be compiled for, or nothing when that context reports no
+	 * limit. A process whose kernel would read more inputs than this can reorganize itself while
+	 * it is optimized, so that kernel boundaries are decided for the context that compiles it
+	 * rather than when the graph is built.
+	 *
+	 * <p>Every context of one optimization pass resolves limits the way the root context of that
+	 * pass does. A context that knows no compile target reports no limit for any process.</p>
+	 *
+	 * @param process the process whose kernel is in question
+	 * @return the argument limit of the context the process compiles for, if it has one
+	 */
+	default OptionalInt getArgumentLimit(Process<?, ?> process) { return OptionalInt.empty(); }
+
+	/**
 	 * Creates a base {@link ProcessContext} with default settings.
 	 *
 	 * <p>The returned context has depth 0 and uses the default optimization
@@ -122,5 +140,20 @@ public interface ProcessContext {
 	 */
 	static ProcessContext base(Process<?, ?> root) {
 		return new ProcessContextBase(0, ProcessReaders.of(root));
+	}
+
+	/**
+	 * Creates a base {@link ProcessContext} for an optimization pass that starts at the given
+	 * root and compiles for a target whose argument limits are given explicitly, rather than
+	 * resolved through the {@link ProcessContextBase#setDefaultArgumentLimits default}.
+	 *
+	 * @param root           the root of the process graph being optimized
+	 * @param argumentLimits the argument limit of the context each process compiles for
+	 * @return a new base context with depth 0, the default optimization strategy, the reader
+	 *         counts of the graph, and the given argument limits
+	 * @see #getArgumentLimit(Process)
+	 */
+	static ProcessContext base(Process<?, ?> root, Function<Process<?, ?>, OptionalInt> argumentLimits) {
+		return new ProcessContextBase(0, ProcessReaders.of(root), argumentLimits);
 	}
 }

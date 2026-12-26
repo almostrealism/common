@@ -18,6 +18,7 @@ package io.flowtree.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.flowtree.api.GitHubWebhookHandler.Delivery;
@@ -25,7 +26,9 @@ import io.flowtree.api.GitHubWebhookHandler.Outcome;
 import io.flowtree.api.MergeArchiveOffer.Disposition;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.GitHubWebhookSignature;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
@@ -47,7 +50,9 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -56,11 +61,13 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Tests the archive offer {@link GitHubWebhookHandler} attaches to a merged
  * pull request's announcement: offered for an idle workstream with its linked
- * backlog tasks listed, deferred while a job is running or pending, and never
+ * backlog tasks listed, deferred while a job is running or pending or while
+ * another pull request on the branch is open or cannot be checked, and never
  * made for a standing, orchestrator or planner workstream.
  *
  * <p>Routing goes through a real {@link NotifierRegistry} over a
@@ -106,6 +113,19 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
      */
     private long trackerByteIntervalMillis;
 
+    /**
+     * The pull requests the GitHub stub lists for each {@code owner/repo}; a
+     * repository mapped to {@code null} is one GitHub could not be asked about,
+     * and a repository absent from the map has none.
+     */
+    private final Map<String, List<PullRequest>> branchPullRequests = new HashMap<>();
+
+    /** The {@code owner/repo@branch} of each pull-request lookup the stub received. */
+    private final List<String> pullRequestQueries = new ArrayList<>();
+
+    /** How long the GitHub stub waits before answering, in milliseconds. */
+    private long pullRequestDelayMillis;
+
     /** The registered workstream. */
     private Workstream workstream;
 
@@ -145,6 +165,47 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         handler = new GitHubWebhookHandler(registry, new RequestBodyReader());
         handler.setSecret(SECRET);
         handler.setTracker(new TrackerService("http://127.0.0.1:" + tracker.getAddress().getPort(), null));
+        handler.setPullRequests(this::listPullRequests);
+    }
+
+    /**
+     * Stands in for GitHub's branch pull-request listing: answers from
+     * {@link #branchPullRequests} after {@link #pullRequestDelayMillis}.
+     *
+     * @param ownerRepo the repository slug
+     * @param branch    the head branch
+     * @return the listed pull requests, or {@code null} when the repository is
+     *         mapped to {@code null}
+     */
+    private List<PullRequest> listPullRequests(String ownerRepo, String branch) {
+        pullRequestQueries.add(ownerRepo + "@" + branch);
+        if (pullRequestDelayMillis > 0) {
+            try {
+                Thread.sleep(pullRequestDelayMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return branchPullRequests.containsKey(ownerRepo) ? branchPullRequests.get(ownerRepo) : List.of();
+    }
+
+    /**
+     * Builds a pull request as GitHub's listing reports it.
+     *
+     * @param number the pull request number
+     * @param state  {@code open}, {@code closed}, or {@code null} to omit the state
+     * @param merged whether it merged
+     * @return the pull request
+     */
+    private static PullRequest pullRequest(int number, String state, boolean merged) {
+        ObjectNode json = MAPPER.createObjectNode();
+        json.put("number", number);
+        if (state != null) json.put("state", state);
+        json.put("html_url", "https://github.com/example-org/example-repo/pull/" + number);
+        if (merged) json.put("merged_at", "2026-01-01T00:00:00Z");
+        else json.putNull("merged_at");
+        return new PullRequest(json);
     }
 
     /**
@@ -698,6 +759,212 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         assertTrue(posted.get(0), posted.get(0).contains("merged into `master` by merger"));
         assertFalse(posted.get(0), posted.get(0).contains("archive"));
         assertEquals(Outcome.DUPLICATE, deliverClosed("d-store-fails", true).outcome());
+    }
+
+    /**
+     * Another pull request still open on the workstream's branch (here one
+     * targeting a different base) defers the offer and names it; the tracker is
+     * not asked for backlog tasks.
+     *
+     * @throws IOException if the response body cannot be read
+     */
+    @Test(timeout = 30000)
+    public void openPullRequestOnBranchDefersOffer() throws IOException {
+        branchPullRequests.put("example-org/example-repo",
+                List.of(pullRequest(43, "open", false), pullRequest(42, "closed", true)));
+
+        Delivery delivery = deliverClosed("d-open-pr", true);
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        MergeArchiveOffer offer = delivery.archiveOffer();
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(1, offer.openPullRequests().size());
+        assertEquals(43, offer.openPullRequests().get(0).number());
+        assertEquals(List.of("example-org/example-repo@" + BRANCH), pullRequestQueries);
+        String message = posted.get(0);
+        assertTrue(message, message.contains("Not offering to archive"));
+        assertTrue(message, message.contains("PR #43"));
+        assertFalse(message, message.contains("/flowtree archive"));
+        assertTrue(trackerQueries.isEmpty());
+        JsonNode prs = responseBody(delivery).path("archiveOffer").path("openPullRequests");
+        assertEquals(1, prs.size());
+        assertEquals(43, prs.get(0).path("number").asInt());
+        assertFalse(workstream.isArchived());
+    }
+
+    /** Merged and closed pull requests on the branch do not stand in the way of the offer. */
+    @Test(timeout = 30000)
+    public void finishedPullRequestsOnBranchStillOffer() {
+        branchPullRequests.put("example-org/example-repo",
+                List.of(pullRequest(42, "closed", true), pullRequest(40, "closed", false)));
+
+        MergeArchiveOffer offer = deliverClosed("d-finished-prs", true).archiveOffer();
+
+        assertEquals(Disposition.OFFERED, offer.disposition());
+        assertTrue(offer.openPullRequests().isEmpty());
+    }
+
+    /**
+     * A pull request open on the branch in a dependent repository the
+     * workstream carries its branch into defers the offer as one in the
+     * primary repository does.
+     */
+    @Test(timeout = 30000)
+    public void openPullRequestInDependentRepositoryDefersOffer() {
+        workstream.setDependentRepos(List.of("git@github.com:example-org/companion.git"));
+        branchPullRequests.put("example-org/companion", List.of(pullRequest(7, "open", false)));
+
+        MergeArchiveOffer offer = deliverClosed("d-dependent-open", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(7, offer.openPullRequests().get(0).number());
+        assertTrue(pullRequestQueries.toString(), pullRequestQueries.contains("example-org/companion@" + BRANCH));
+    }
+
+    /**
+     * When GitHub cannot list the branch's pull requests, in the primary or a
+     * dependent repository, the offer is deferred: an unknown is never read as
+     * "nothing open".
+     */
+    @Test(timeout = 30000)
+    public void failedPullRequestLookupDefersOffer() {
+        branchPullRequests.put("example-org/example-repo", null);
+        MergeArchiveOffer primary = deliverClosed("d-lookup-fails", true).archiveOffer();
+        assertEquals(Disposition.DEFERRED, primary.disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, primary.reason());
+        assertTrue(posted.get(0), posted.get(0).contains("could not be checked"));
+        assertFalse(posted.get(0), posted.get(0).contains("/flowtree archive"));
+        assertTrue(trackerQueries.isEmpty());
+
+        branchPullRequests.clear();
+        workstream.setDependentRepos(List.of("https://github.com/example-org/companion.git"));
+        branchPullRequests.put("example-org/companion", null);
+        assertEquals(Disposition.DEFERRED, deliverClosed("d-dependent-fails", true).archiveOffer().disposition());
+    }
+
+    /**
+     * A dependent repository that is not on GitHub cannot be checked, so the
+     * offer is deferred rather than made as though it had no pull requests.
+     */
+    @Test(timeout = 30000)
+    public void dependentRepositoryOffGitHubDefersOffer() {
+        workstream.setDependentRepos(List.of("https://git.example.org/example-org/companion.git"));
+
+        MergeArchiveOffer offer = deliverClosed("d-dependent-elsewhere", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, offer.reason());
+    }
+
+    /** A listed pull request whose state cannot be read defers the offer. */
+    @Test(timeout = 30000)
+    public void unreadablePullRequestStateDefersOffer() {
+        branchPullRequests.put("example-org/example-repo", List.of(pullRequest(44, null, false)));
+
+        MergeArchiveOffer offer = deliverClosed("d-unreadable-state", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, offer.reason());
+    }
+
+    /**
+     * A listing that fills GitHub's page may have left an open pull request on
+     * a later page, so the offer is deferred rather than read as "nothing open".
+     */
+    @Test(timeout = 30000)
+    public void fullPageOfFinishedPullRequestsDefersOffer() {
+        List<PullRequest> page = new ArrayList<>();
+        for (int n = 1; n <= GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE; n++) {
+            page.add(pullRequest(n, "closed", true));
+        }
+        branchPullRequests.put("example-org/example-repo", page);
+
+        MergeArchiveOffer offer = deliverClosed("d-full-page", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, offer.reason());
+    }
+
+    /** Without a configured pull-request lookup the offer is deferred, never made blind. */
+    @Test(timeout = 30000)
+    public void missingPullRequestLookupDefersOffer() {
+        handler.setPullRequests(null);
+
+        MergeArchiveOffer offer = deliverClosed("d-no-lookup", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, offer.reason());
+    }
+
+    /**
+     * A pull-request lookup that throws is a defect, since the lister reports
+     * an unreachable repository with {@code null}: it is not presented as a
+     * deferred offer, and the merge is still announced, without any offer.
+     */
+    @Test(timeout = 30000)
+    public void throwingPullRequestLookupAnnouncesMergeWithoutOffer() {
+        handler.setPullRequests((ownerRepo, branch) -> {
+            throw new IllegalStateException("listing failed");
+        });
+
+        Delivery delivery = deliverClosed("d-lookup-throws", true);
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        assertNull(delivery.archiveOffer());
+        assertEquals(1, posted.size());
+        assertFalse(posted.get(0), posted.get(0).contains("archive"));
+        assertTrue(trackerQueries.isEmpty());
+        assertFalse(workstream.isArchived());
+    }
+
+    /**
+     * The merged pull request itself never defers the offer, even while
+     * GitHub's listing still reports it open; only another one does.
+     */
+    @Test(timeout = 30000)
+    public void mergedPullRequestStillListedOpenDoesNotDeferOffer() {
+        branchPullRequests.put("example-org/example-repo", List.of(pullRequest(42, "open", false)));
+
+        MergeArchiveOffer offer = deliverClosed("d-lagging-listing", true).archiveOffer();
+
+        assertEquals(Disposition.OFFERED, offer.disposition());
+        assertTrue(offer.openPullRequests().isEmpty());
+    }
+
+    /**
+     * An {@link Error} raised by the pull-request lookup is a defect, not a
+     * failed lookup: it is not read as a deferred offer but reaches the caller.
+     */
+    @Test(timeout = 30000)
+    public void errorInPullRequestLookupIsNotSwallowed() {
+        handler.setPullRequests((ownerRepo, branch) -> {
+            throw new AssertionError("lookup defect");
+        });
+
+        try {
+            deliverClosed("d-lookup-error", true);
+            fail("an Error from the pull-request lookup was swallowed");
+        } catch (AssertionError e) {
+            assertEquals("lookup defect", e.getMessage());
+        }
+    }
+
+    /**
+     * A pull-request lookup that does not answer in time neither holds the
+     * delivery past GitHub's window nor lets the offer through.
+     */
+    @Test(timeout = 30000)
+    public void slowPullRequestLookupDefersOfferWithinDeadline() {
+        pullRequestDelayMillis = 20000;
+
+        long start = System.nanoTime();
+        Delivery delivery = deliverClosed("d-slow-lookup", true);
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        assertEquals(Disposition.DEFERRED, delivery.archiveOffer().disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, delivery.archiveOffer().reason());
+        assertTrue("took " + elapsedMillis + " ms", elapsedMillis < 8000);
     }
 
     /** A store whose pending-job query always fails. */

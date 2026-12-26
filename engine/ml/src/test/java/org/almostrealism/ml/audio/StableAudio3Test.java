@@ -521,6 +521,215 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 	}
 
 	/**
+	 * The sampler the model shares across generations produces the latent a sampler created for
+	 * a single generation would: after a generation at two steps and another after changing to
+	 * three, the second clip equals the decoding of a latent sampled by a fresh ping-pong sampler of
+	 * three steps over the same conditioning, clamped and truncated as the model does. A guided
+	 * generation in between leaves no guidance behind on the shared sampler.
+	 */
+	@Test(timeout = 240000)
+	public void sharedSamplerMatchesAFreshSampler() {
+		SAMEAutoEncoder autoencoder = autoencoders.autoencoder(autoencoders.weights(DECODER_GAIN));
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder).setSteps(2).setVerbose(false);
+		long[] prompt = {5, 7, 9};
+		try {
+			model.generate(3, prompt, 0.15).evaluate().destroy();
+			model.setGuidance(3.0, new long[]{11});
+			model.generate(3, prompt, 0.15).evaluate().destroy();
+			model.setGuidance(1.0, null).setSteps(3);
+
+			try (PackedCollection audio = model.generate(17, prompt, 0.15).evaluate()) {
+				AudioAttentionConditioner.ConditionerOutput condition =
+						model.getConditioner().runConditioners(prompt, 0.15);
+				PackedCollection context = condition.getCrossAttentionInput().clone();
+				PackedCollection global = condition.getGlobalCond().clone();
+				PackedCollection latent = new DiffusionSampler(model.getDiffusionModel(),
+						new PingPongSamplingStrategy(LogSNRShift.fixed(StableAudio3.LOG_SNR_START, StableAudio3.LOG_SNR_END)),
+						3, model.getLatentShape()).setVerbose(false).sample(17, context, global);
+				PackedCollection decoded = evalBlock(autoencoder.decoder(1, model.getLatentLength()), latent);
+				int samples = model.getAudioLength();
+
+				for (int c = 0; c < SAMEAutoEncoderFixture.CHANNELS; c++) {
+					for (int i = 0; i < 15; i++) {
+						double expected = Math.max(-1.0, Math.min(1.0, decoded.toDouble(c * samples + i)));
+						assertEquals("channel " + c + " sample " + i, expected, audio.toDouble(c * 15 + i), 1e-6);
+					}
+				}
+
+				context.destroy();
+				global.destroy();
+				latent.destroy();
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * The keep mask follows the released pipeline: over the audio samples it is zero in the
+	 * generated region and past the duration, and each latent frame takes its first sample. At
+	 * 100Hz with frames of four samples, regenerating {@code [0.05, 0.1)} of a 0.15 second clip
+	 * zeroes samples 5 to 9 and from 15 on, so frames starting at samples 0, 4 and 12 are kept.
+	 */
+	@Test(timeout = 240000)
+	public void keepMaskFollowsTheReleasedConvention() {
+		StableAudio3 model = smallModel().setVerbose(false);
+		try {
+			Assert.assertArrayEquals(new double[] {1, 1, 0, 1, 0, 0, 0, 0},
+					model.keepMask(0.15, 0.05, 0.1).evaluate().toArray(), 0.0);
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * The transformer's local additive input for an inpainting holds the keep mask in its first
+	 * channel and the source latent multiplied by the mask in the others, and it is zero again
+	 * after the inpainting, so that plain generation keeps seeing the zeros it supplies.
+	 */
+	@Test(timeout = 240000)
+	public void inpaintingConditionsTheTransformerOnMaskAndSource() {
+		SAMEAutoEncoder autoencoder = autoencoders.autoencoder(autoencoders.weights(DECODER_GAIN));
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder).setSteps(2).setVerbose(false);
+		try {
+			PackedCollection source = composedLatent(model, autoencoder);
+			double[] mask = model.keepMask(0.15, 0.05, 0.1).evaluate().toArray();
+			double[] condition = model.localCondition(source, model.keepMask(0.15, 0.05, 0.1)).evaluate().toArray();
+			int frames = model.getLatentLength();
+			int latent = SAMEAutoEncoderFixture.LATENT;
+			assertEquals((latent + 1) * frames, condition.length);
+
+			for (int t = 0; t < frames; t++) {
+				assertEquals("mask " + t, mask[t], condition[t], 0.0);
+				for (int c = 0; c < latent; c++) {
+					assertEquals("channel " + c + " frame " + t, source.toDouble(c * frames + t) * mask[t],
+							condition[(c + 1) * frames + t], 1e-6);
+				}
+			}
+
+			model.inpaint(5, new long[]{5, 7, 9}, 0.15, source, 0.05, 0.1).evaluate().destroy();
+			assertEquals(0L, model.getDiffusionModel().getLocalAddCond().count(v -> v != 0.0));
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Inpainting keeps the source in the kept frames and generates the others: the kept frames of
+	 * the sampled latent are exactly the source's and every generated frame differs from it.
+	 * Changing which region is generated changes only the frames either mask generates; the frames
+	 * both masks keep are the source's in both.
+	 */
+	@Test(timeout = 240000)
+	public void inpaintingPreservesTheKeptFrames() {
+		SAMEAutoEncoder autoencoder = autoencoders.autoencoder(autoencoders.weights(DECODER_GAIN));
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder).setSteps(2).setVerbose(false);
+		long[] prompt = {5, 7, 9};
+		try {
+			PackedCollection source = composedLatent(model, autoencoder);
+			double[] first = model.keepMask(0.15, 0.05, 0.1).evaluate().toArray();
+			double[] second = model.keepMask(0.15, 0.1, 0.15).evaluate().toArray();
+
+			try (PackedCollection a = model.sampleLatent(11, prompt, 0.15, 1.0, null, source, model.keepMask(0.15, 0.05, 0.1));
+				 PackedCollection b = model.sampleLatent(11, prompt, 0.15, 1.0, null, source, model.keepMask(0.15, 0.1, 0.15))) {
+				int frames = model.getLatentLength();
+				double changed = 0.0;
+				for (int c = 0; c < SAMEAutoEncoderFixture.LATENT; c++) {
+					for (int t = 0; t < frames; t++) {
+						int i = c * frames + t;
+						assertFrame(first[t], source.toDouble(i), a.toDouble(i), "first mask, channel " + c + " frame " + t);
+						assertFrame(second[t], source.toDouble(i), b.toDouble(i), "second mask, channel " + c + " frame " + t);
+						if (first[t] == 1.0 && second[t] == 1.0) {
+							assertEquals("frame " + t + " is kept by both masks", a.toDouble(i), b.toDouble(i), 0.0);
+						} else {
+							changed += Math.abs(a.toDouble(i) - b.toDouble(i));
+						}
+					}
+				}
+
+				assertTrue("frames that either mask generates must differ between the masks", changed > 1e-4);
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * The keep mask and the masked source reach the model: with the kept frames left to the model,
+	 * as the released pipeline leaves them, an inpainting differs from plain generation with the
+	 * same seed and prompt, and two inpaintings with different masks differ from each other.
+	 */
+	@Test(timeout = 240000)
+	public void theMaskReachesTheModel() {
+		SAMEAutoEncoder autoencoder = autoencoders.autoencoder(autoencoders.weights(DECODER_GAIN));
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder).setSteps(2).setVerbose(false)
+				.setPreserveSource(false);
+		long[] prompt = {5, 7, 9};
+		try {
+			PackedCollection source = composedLatent(model, autoencoder);
+			try (PackedCollection plain = model.sampleLatent(11, prompt, 0.15, 1.0, null, null, null);
+				 PackedCollection a = model.sampleLatent(11, prompt, 0.15, 1.0, null, source, model.keepMask(0.15, 0.05, 0.1));
+				 PackedCollection b = model.sampleLatent(11, prompt, 0.15, 1.0, null, source, model.keepMask(0.15, 0.1, 0.15))) {
+				assertTrue("an inpainting must differ from plain generation", difference(plain, a) > 1e-4);
+				assertTrue("inpaintings with different masks must differ", difference(a, b) > 1e-4);
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Continuation keeps the beginning of the source and generates the rest, and the decoded clip
+	 * has the requested length, finite samples within the clamp.
+	 */
+	@Test(timeout = 240000)
+	public void continuationGeneratesTheRequestedClip() {
+		SAMEAutoEncoder autoencoder = autoencoders.autoencoder(autoencoders.weights(DECODER_GAIN));
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder).setSteps(2).setVerbose(false);
+		try (PackedCollection audio = model.continuation(3, new long[]{5, 7, 9}, 0.15,
+				composedLatent(model, autoencoder), 0.08).evaluate()) {
+			assertEquals(SAMEAutoEncoderFixture.CHANNELS, audio.getShape().length(0));
+			assertEquals(15, audio.getShape().length(1));
+			assertEquals(0L, audio.count(v -> !Double.isFinite(v) || Math.abs(v) > 1.0));
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that a frame of a preserved inpainting is the source's where it is kept and differs
+	 * from it where it is generated.
+	 *
+	 * @param keep   the frame's keep mask value
+	 * @param source the source value
+	 * @param actual the inpainted value
+	 * @param label  the label of the value
+	 */
+	private void assertFrame(double keep, double source, double actual, String label) {
+		if (keep == 1.0) {
+			assertEquals(label + " is kept", source, actual, 1e-6);
+		} else {
+			assertTrue(label + " is generated", Math.abs(source - actual) > 1e-6);
+		}
+	}
+
+	/**
+	 * The sum of the absolute differences of two collections of the same size.
+	 *
+	 * @param a the first collection
+	 * @param b the second collection
+	 * @return the total difference
+	 */
+	private double difference(PackedCollection a, PackedCollection b) {
+		double total = 0.0;
+		for (int i = 0; i < a.getShape().getTotalSize(); i++) {
+			total += Math.abs(a.toDouble(i) - b.toDouble(i));
+		}
+
+		return total;
+	}
+
+	/**
 	 * Encodes two synthetic clips of the model's compiled audio length with the given autoencoder
 	 * and composes their latents by averaging, in the batched latent shape the model accepts.
 	 *

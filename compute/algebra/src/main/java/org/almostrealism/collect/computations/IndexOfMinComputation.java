@@ -16,11 +16,11 @@
 
 package org.almostrealism.collect.computations;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Producer;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.List;
@@ -58,18 +58,33 @@ public class IndexOfMinComputation extends IndexOfExtremumComputation {
 	 *              whose items are the groups
 	 */
 	public IndexOfMinComputation(Producer<PackedCollection> input) {
-		this(CollectionFeatures.getInstance().shape(input), input);
+		this(input, 1);
 	}
 
 	/**
-	 * Constructs a computation of the index of the minimum of each group of an input of
-	 * the given shape.
+	 * Constructs a computation of the positions of the {@code positions} smallest elements of
+	 * each group of the input, smallest first, with equal elements in position order. With one
+	 * position this is the index of the minimum, and the same computation as
+	 * {@link #IndexOfMinComputation(Producer)}.
 	 *
-	 * @param shape the {@link TraversalPolicy} of the input
-	 * @param input the {@link Producer} of the collection to search
+	 * @param input     the {@link Producer} of the collection to search, traversed at the axis
+	 *                  whose items are the groups
+	 * @param positions the number of positions to find for each group
 	 */
-	protected IndexOfMinComputation(TraversalPolicy shape, Producer<PackedCollection> input) {
-		super("indexOfMin", shape, input);
+	public IndexOfMinComputation(Producer<PackedCollection> input, int positions) {
+		this(Shape.requireShape("indexOfMin", input), positions, input);
+	}
+
+	/**
+	 * Constructs a computation of the positions of the {@code positions} smallest elements of
+	 * each group of an input of the given shape.
+	 *
+	 * @param shape     the {@link TraversalPolicy} of the input
+	 * @param positions the number of positions to find for each group
+	 * @param input     the {@link Producer} of the collection to search
+	 */
+	protected IndexOfMinComputation(TraversalPolicy shape, int positions, Producer<PackedCollection> input) {
+		super("indexOfMin", shape, positions, input);
 	}
 
 	/**
@@ -85,13 +100,14 @@ public class IndexOfMinComputation extends IndexOfExtremumComputation {
 	}
 
 	/**
-	 * Generates a new index of the minimum with the input at {@code children.get(1)}.
+	 * Generates a new search for the same number of positions with the input at
+	 * {@code children.get(1)}.
 	 *
 	 * @param children the child {@link Process} instances, where index 1 is the input
 	 * @return a new {@link IndexOfMinComputation} for the child input
 	 */
 	@Override
 	public IndexOfMinComputation generate(List<Process<?, ?>> children) {
-		return new IndexOfMinComputation((Producer<PackedCollection>) children.get(1));
+		return new IndexOfMinComputation((Producer<PackedCollection>) children.get(1), getPositionCount());
 	}
 }

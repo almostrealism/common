@@ -15,6 +15,7 @@
  */
 
 package org.almostrealism.studio.ml;
+import org.almostrealism.ml.audio.AudioDiffusionPipeline;
 import org.almostrealism.ml.audio.DiffusionTransformer;
 import org.almostrealism.ml.audio.DiffusionModel;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
@@ -39,7 +40,9 @@ import org.almostrealism.ml.Tokenizer;
  * </ul>
  * <p>
  * Implementations can use different backends (ONNX, native, etc.) by providing
- * appropriate implementations of these interfaces.
+ * appropriate implementations of these interfaces. A system built over an
+ * {@link AudioDiffusionPipeline}, such as native Stable Audio 3, takes its conditioner and
+ * diffusion model from that pipeline, which owns them.
  *
  * @see Tokenizer
  * @see AudioAttentionConditioner
@@ -91,6 +94,12 @@ public abstract class ConditionalAudioSystem implements Destroyable, CodeFeature
 	private final DiffusionModel ditModel;
 
 	/**
+	 * The pipeline that owns {@link #conditioner} and {@link #ditModel}, or {@code null} when this
+	 * system owns them directly.
+	 */
+	private final AudioDiffusionPipeline pipeline;
+
+	/**
 	 * Creates a ConditionalAudioSystem with the provided components.
 	 *
 	 * @param tokenizer the tokenizer for text processing
@@ -122,6 +131,7 @@ public abstract class ConditionalAudioSystem implements Destroyable, CodeFeature
 		this.tokenizer = tokenizer;
 		this.conditioner = conditioner;
 		this.autoencoder = autoencoder;
+		this.pipeline = null;
 		this.ditModel = new DiffusionTransformer(
 				64,
 				1024,
@@ -155,6 +165,27 @@ public abstract class ConditionalAudioSystem implements Destroyable, CodeFeature
 		this.conditioner = conditioner;
 		this.autoencoder = autoencoder;
 		this.ditModel = ditModel;
+		this.pipeline = null;
+	}
+
+	/**
+	 * Creates a ConditionalAudioSystem over a complete diffusion pipeline, whose conditioner and
+	 * diffusion model become this system's. The latent shape is the pipeline's, not the fixed
+	 * {@link #DIT_X_SHAPE} of the older model. {@link #destroy()} releases the pipeline, which
+	 * releases the conditioner and model it owns, and the autoencoder.
+	 *
+	 * @param tokenizer the tokenizer for text processing
+	 * @param autoencoder the autoencoder that encodes audio into the pipeline's latent space
+	 * @param pipeline the diffusion pipeline
+	 */
+	protected ConditionalAudioSystem(Tokenizer tokenizer,
+									 AutoEncoder autoencoder,
+									 AudioDiffusionPipeline pipeline) {
+		this.tokenizer = tokenizer;
+		this.conditioner = pipeline.getConditioner();
+		this.autoencoder = autoencoder;
+		this.ditModel = pipeline.getDiffusionModel();
+		this.pipeline = pipeline;
 	}
 
 	/**
@@ -179,8 +210,13 @@ public abstract class ConditionalAudioSystem implements Destroyable, CodeFeature
 
 	@Override
 	public void destroy() {
-		if (conditioner != null) conditioner.destroy();
+		if (pipeline != null) {
+			pipeline.destroy();
+		} else {
+			if (conditioner != null) conditioner.destroy();
+			if (ditModel != null) ditModel.destroy();
+		}
+
 		if (autoencoder != null) autoencoder.destroy();
-		if (ditModel != null) ditModel.destroy();
 	}
 }

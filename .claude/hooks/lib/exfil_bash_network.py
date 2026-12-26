@@ -14,6 +14,7 @@ Network access is only ever permitted to a host the allowlist recognises.
 A request that names a host and cannot be verified is a block; the
 guard fails closed.
 """
+import fnmatch
 import glob
 import os
 import pwd
@@ -21,6 +22,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 if __name__ != "__main__" and not __package__:
     HERE = os.path.dirname(os.path.abspath(__file__))
@@ -668,12 +670,14 @@ class _ConfigScan:
 
     Produces the block/clean/absent verdict, the inlined snapshot text (so the
     resolver's ``ssh -G`` reads the exact bytes the scan cleared — owner
-    decision 6), and the set of every path the chain reaches (so an earlier
-    same-line write into it poisons the scan)."""
+    decision 6), the set of every path the chain reaches, and every Include glob
+    pattern it expanded (so an earlier same-line write into the chain, or one
+    creating a file a glob will match, poisons the scan)."""
 
     def __init__(self, passwd_home):
         self.passwd_home = passwd_home
         self.chain_paths = set()
+        self.include_globs = set()
         self.files_read = 0
         self.bytes_read = 0
         self.any_present = False
@@ -768,7 +772,11 @@ class _ConfigScan:
         the system config — at every depth, as OpenSSH resolves it; never
         against the directory of the file that holds the Include."""
         resolved = self._expand(spec, base_dir)
-        matched = self._glob(resolved) if glob.has_magic(resolved) else [resolved]
+        if glob.has_magic(resolved):
+            self.include_globs.add(resolved)
+            matched = self._glob(resolved)
+        else:
+            matched = [resolved]
         for path in matched:
             self.chain_paths.add(path)
             self.scan_file(path, base_dir, depth + 1, out)
@@ -776,17 +784,18 @@ class _ConfigScan:
 
 def _scan_chain(roots, passwd_home):
     """Scan the config roots (each ``(path, base_dir)``). Returns
-    ``(status, snapshot_text, chain_paths)`` with status ``"block"``,
-    ``"clean"`` or ``"absent"``. A block carries its reason as the snapshot."""
+    ``(status, snapshot_text, chain_paths, include_globs)`` with status
+    ``"block"``, ``"clean"`` or ``"absent"``. A block carries its reason as the
+    snapshot."""
     scan = _ConfigScan(passwd_home)
     out = []
     try:
         for path, base_dir in roots:
             scan.scan_file(path, base_dir, 0, out)
     except _ScanBlock as exc:
-        return "block", exc.reason, scan.chain_paths
+        return "block", exc.reason, scan.chain_paths, scan.include_globs
     status = "clean" if scan.any_present else "absent"
-    return status, "\n".join(out) + "\n", scan.chain_paths
+    return status, "\n".join(out) + "\n", scan.chain_paths, scan.include_globs
 
 
 def _check_ssh_family(prog, argv, env, markers, ctx):
@@ -1197,17 +1206,25 @@ class _SshResolver:
 
     def _scan(self):
         roots, extra = self._config_roots()
-        status, snapshot_text, chain_paths = _scan_chain(roots, _passwd_home())
+        status, snapshot_text, chain_paths, include_globs = _scan_chain(roots, _passwd_home())
         if status == "block":
             raise _GuardError(f"{self.prog}: {snapshot_text}")
         self.chain_absent = status == "absent"
-        self._check_poison({os.path.normpath(p) for p in chain_paths} | extra)
+        self._check_poison({os.path.normpath(p) for p in chain_paths} | extra, include_globs)
         handle, path = tempfile.mkstemp(prefix="exfil-ssh-cfg-")
         with os.fdopen(handle, "w", encoding="utf-8") as snap:
             snap.write(snapshot_text)
         self.snapshot = path
 
-    def _check_poison(self, chain_paths):
+    def _check_poison(self, chain_paths, include_globs=()):
+        """Refuse when an earlier write on the line may reach the config chain.
+
+        A write reaches it when its target is a chain file (by spelling,
+        ``realpath`` or file identity), a directory that holds one (a copy into
+        it can replace that file), or a path an Include glob will match or a
+        directory on the way to one (the scan never saw the file it creates,
+        but the real ssh reads it). Paths compare case- and
+        normalization-insensitively, as on the default macOS filesystem."""
         if self.ctx.ssh_chain_poison:
             raise _GuardError(f"{self.prog} follows an earlier command on the same line that is not "
                               f"proven to leave the SSH config chain untouched; the scan cannot be "
@@ -1215,11 +1232,18 @@ class _SshResolver:
         home = _passwd_home()
         chain_real = {os.path.realpath(p) for p in chain_paths}
         chain_ids = {_file_identity(p) for p in chain_paths} - {None}
+        reached = [_path_parts(p) for p in set(chain_paths) | chain_real]
+        spellings = _glob_spellings(include_globs) if self.ctx.ssh_chain_writes else set()
+        if spellings is None:
+            raise _GuardError(f"{self.prog}: an SSH config Include glob reaches more directories "
+                              f"than the poison check will follow; the config cannot be vouched for")
+        globs = [_path_parts(g) for g in spellings]
         for token, cwd in self.ctx.ssh_chain_writes:
             resolved = _resolve_config_path(token, cwd, home)
             if (resolved is None or resolved in chain_paths
                     or os.path.realpath(resolved) in chain_real
-                    or _file_identity(resolved) in chain_ids):
+                    or _file_identity(resolved) in chain_ids
+                    or _write_reaches(resolved, reached, globs)):
                 raise _GuardError(f"{self.prog} follows a write into the SSH config chain earlier on "
                                   f"the same line (or its own redirection); the scanned config may "
                                   f"differ from what the real ssh reads; denied")
@@ -1355,6 +1379,69 @@ def _file_identity(path):
     except OSError:
         return None
     return st.st_dev, st.st_ino
+
+
+def _path_parts(path):
+    """The components of an absolute ``path``, case-folded and NFC-normalized,
+    so the poison check treats every spelling the filesystem may equate alike."""
+    parts = unicodedata.normalize("NFC", path).casefold().split(os.sep)
+    return parts[:1] + [part for part in parts[1:] if part]
+
+
+def _glob_spellings(include_globs):
+    """Each Include glob as written and as it reads through every directory
+    symlink on its way: for each existing directory a leading part of the
+    pattern names (literally or by a glob), the rest of the pattern below that
+    directory's ``realpath``, so a write to the real directory behind a
+    symlinked directory the glob traverses matches too. ``None`` when there are
+    more spellings than the scan will read, which the caller treats as poison."""
+    spellings = set()
+    pending = [os.path.normpath(pattern) for pattern in include_globs]
+    while pending:
+        pattern = pending.pop()
+        if pattern in spellings:
+            continue
+        spellings.add(pattern)
+        if len(spellings) > _MAX_INCLUDE_GLOB_MATCHES:
+            return None
+        parts = pattern.split(os.sep)
+        for cut in range(2, len(parts)):
+            prefix = os.sep.join(parts[:cut])
+            directories = glob.glob(prefix) if glob.has_magic(prefix) else [prefix]
+            if len(directories) > _MAX_INCLUDE_GLOB_MATCHES:
+                return None
+            for directory in directories:
+                real = os.path.realpath(directory)
+                if real != os.path.normpath(directory):
+                    pending.append(os.path.normpath(os.path.join(real, *parts[cut:])))
+    return spellings
+
+
+def _glob_component_matches(name, pattern):
+    """Whether one path component matches one glob component. ``[^...]`` is
+    read as the negated class glob(3) takes it for, and a leading dot is
+    matched by a wildcard too, which only ever widens what poisons the scan."""
+    return fnmatch.fnmatchcase(name, pattern.replace("[^", "[!"))
+
+
+def _write_reaches(target, reached, globs):
+    """Whether a write to ``target`` can create or replace a file of the chain:
+    ``target`` (or its ``realpath``) is a chain path in any spelling the
+    filesystem may equate, or an ancestor of one, which catches a case variant
+    of a chain file that does not exist yet; or each of
+    its components matches the corresponding component of an Include glob (the
+    file the glob will match, a directory on the way to it, or a path below
+    one). ``reached`` and ``globs`` are :func:`_path_parts` lists."""
+    for spelling in {target, os.path.realpath(target)}:
+        parts = _path_parts(spelling)
+        for chain in reached:
+            if len(parts) <= len(chain) and chain[:len(parts)] == parts:
+                return True
+        for pattern in globs:
+            if all(_glob_component_matches(name, part)
+                   for name, part in zip(parts, pattern)):
+                return True
+    return False
 
 
 def _resolve_config_path(token, cwd, passwd_home):

@@ -49,10 +49,14 @@ distinct `/agent-transcripts` subdirectory and no other writable mount, and SSH
 keys are mounted read-only (`DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`
 and `sshKeysAreMountedReadOnly`, which run in `test-flowtree`). The validator
 holds the agent compose file to building the worker image: an agent service
-that declares `volumes`, `restart`, `command` or `entrypoint` fails as a
-Server-in-a-container service, a file with no agent service fails, and the
-cross-agent sharing and guard-drift checks still apply to any compose file it
-is given. Path-gated on `agent_isolation_changed`, which also watches
+that declares `volumes`, `volumes_from`, `restart`, `command` or `entrypoint`
+(directly or through `extends`) fails as a Server-in-a-container service, a file
+with no agent service fails, and the cross-agent sharing and guard-drift checks
+still apply to any compose file it is given. The sharing check fails closed: a
+source whose position it cannot know (relative against absolute, a home
+directory, an unset variable) counts as overlapping, mounts taken through
+`volumes_from` or `extends` count as the service's own, and an agent that may run
+more than one replica shares its writable mounts with itself. Path-gated on `agent_isolation_changed`, which also watches
 `DockerNode.java` and `DockerCliContainerLauncher.java`; depends only on
 `changes` (no Maven build). Does not upload coverage. Part of the `all-checks`
 gate (skipped → treated as passing).

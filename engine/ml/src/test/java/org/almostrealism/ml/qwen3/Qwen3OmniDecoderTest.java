@@ -46,11 +46,11 @@ import java.nio.file.Paths;
  *
  * <p>The decoder has 48 layers of 128 experts. Routing reads each layer's experts through a
  * concatenation producer. Where a kernel can take every expert tensor as an argument, the
- * concatenation is read in place. Where it cannot (Metal), the concatenation computes groups of
- * experts with kernels of their own, which copy the experts' weights on every step. The mapped
- * shards are widened to 32-bit floats on load, and the experts' weights alone (roughly 29 billion
- * values across the 48 layers) are about 116 GB. The test therefore needs a machine with that much
- * memory, and twice that where the groups are computed.</p>
+ * concatenation is read in place. Where it cannot (Metal), each gather of a chosen expert reads
+ * groups of experts with kernels of their own, each of which copies only the one expert row that
+ * group would supply. The mapped shards are widened to 32-bit floats on load, and the experts'
+ * weights alone (roughly 29 billion values across the 48 layers) are about 116 GB. The test
+ * therefore needs a machine with that much memory.</p>
  */
 public class Qwen3OmniDecoderTest extends TestSuiteBase {
 

@@ -69,7 +69,8 @@ import java.util.stream.Stream;
  * Primary testing interface providing comprehensive utilities for unit testing, kernel testing,
  * and hardware performance validation in the Almost Realism framework.
  *
- * <p>This interface extends {@link CodeFeatures}, {@link TensorTestFeatures}, and {@link TestSettings}
+ * <p>This interface extends {@link CodeFeatures}, {@link TensorTestFeatures},
+ * {@link ProgramTestFeatures}, and {@link TestSettings}
  * to provide a unified API for:</p>
  * <ul>
  *   <li><b>Assertions</b> - Standard assertions ({@link #assertTrue}, {@link #assertEquals}, etc.)
@@ -122,7 +123,7 @@ import java.util.stream.Stream;
  * @see ModelTestFeatures for ML-specific testing utilities
  * @see TensorTestFeatures for tensor creation utilities
  */
-public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSettings {
+public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramTestFeatures, TestSettings {
 	/** Child console used for test-scoped logging, isolated from the root console output. */
 	Console console = Console.root.child();
 
@@ -349,12 +350,16 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	 * <p>Unlike {@link #compare(PackedCollection, PackedCollection)}, which averages, this
 	 * does not let one large deviation hide among many small ones.</p>
 	 *
+	 * <p>The reduction spans the whole collection whatever traversal axis {@code actual}
+	 * carries, so a view traversed per element (such as a {@code traverseEach()} range)
+	 * is compared in full rather than only at its first item.</p>
+	 *
 	 * @param expected the value every element is required to hold
 	 * @param actual   the device-computed collection to check
 	 * @return the largest absolute deviation from {@code expected}
 	 */
 	default double largestDeviation(double expected, PackedCollection actual) {
-		return max(cp(actual).subtract(c(expected)).abs()).evaluate().toDouble(0);
+		return max(traverse(0, cp(actual).subtract(c(expected)).abs())).evaluate().toDouble(0);
 	}
 
 	/**
@@ -371,6 +376,10 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	 * new kernel for every row; as arguments, every comparison of the same shapes reuses
 	 * a single compiled reduction.</p>
 	 *
+	 * <p>The reduction spans the whole collection whatever traversal axis either argument
+	 * carries, so views traversed per element are compared in full rather than only at
+	 * their first item.</p>
+	 *
 	 * @param expected the expected collection values
 	 * @param actual   the actual collection values
 	 * @return the largest absolute difference between corresponding elements
@@ -378,7 +387,7 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	default double largestDeviation(PackedCollection expected, PackedCollection actual) {
 		Producer<PackedCollection> act = v(actual.getShape(), 0);
 		Producer<PackedCollection> exp = v(expected.getShape(), 1);
-		return max(subtract(act, exp).abs()).get().evaluate(actual, expected).toDouble(0);
+		return max(traverse(0, subtract(act, exp).abs())).get().evaluate(actual, expected).toDouble(0);
 	}
 
 	/**

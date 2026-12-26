@@ -34,45 +34,39 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 /**
- * Diagnostic comparison of copy-based versus assignment-based layer input/output recording
- * ({@link DefaultCellularLayer#enableMemoryDataCopy}) for the exact model shape that
- * diverges during training when assignment-based recording is enabled (a single
- * {@code dense(2, 1)} layer, as in gradient-descent regression tests). One forward and
- * one backward pass run under each mode with identical weights and input, and the
- * recorded buffers and updated weights are reported side by side.
+ * Diagnostic comparison of assignment-based layer input/output recording in
+ * {@link DefaultCellularLayer} against a compile that records no input, for the exact
+ * model shape that once diverged during training under assignment-based recording (a
+ * single {@code dense(2, 1)} layer, as in gradient-descent regression tests). The model
+ * compiled with backpropagation runs one forward and one backward pass, the model compiled
+ * for inference runs one forward pass, with identical weights and input, and the recorded
+ * buffers, forward results and updated weights are reported side by side.
  */
 public class AssignmentRecordingDiagTest extends TestSuiteBase implements ModelTestFeatures {
 	/** Directory where the diagnostic operation profiles are written. */
 	private static final Path RESULTS_DIR = Paths.get("results");
 
 	/**
-	 * Runs one forward/backward step of a fixed dense(2,1) model under both recording
-	 * modes and reports the recorded input, recorded output, forward result, and
-	 * post-step weights for each.
+	 * Runs a fixed dense(2,1) model compiled for inference and compiled with
+	 * backpropagation, and reports the forward result of each together with the
+	 * recorded input, recorded output and post-step weights of the latter.
 	 */
 	@Test(timeout = 120000)
 	public void compareRecordingModes() throws IOException {
 		Files.createDirectories(RESULTS_DIR);
 
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-
-		try {
-			runStep(true);
-			runStep(false);
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+		runStep(false);
+		runStep(true);
 	}
 
 	/**
-	 * Builds the fixed model, runs one forward and one backward pass under the given
-	 * recording mode, and logs every observable buffer.
+	 * Builds the fixed model, runs one forward pass and, when compiled with backpropagation,
+	 * one backward pass, and logs every observable buffer.
 	 *
-	 * @param copyMode value for {@link DefaultCellularLayer#enableMemoryDataCopy}
+	 * @param backprop whether to compile with backpropagation, which records the layer input
 	 */
-	private void runStep(boolean copyMode) throws IOException {
-		DefaultCellularLayer.enableMemoryDataCopy = copyMode;
-		String mode = copyMode ? "copyRecording" : "assignmentRecording";
+	private void runStep(boolean backprop) throws IOException {
+		String mode = backprop ? "assignmentRecording" : "inference";
 
 		PackedCollection weights = pack(0.5, -0.25).reshape(shape(1, 2));
 
@@ -90,7 +84,7 @@ public class AssignmentRecordingDiagTest extends TestSuiteBase implements ModelT
 		Hardware.getLocalHardware().assignProfile(profile);
 
 		try {
-			CompiledModel compiled = model.compile(true, profile);
+			CompiledModel compiled = model.compile(backprop, profile);
 
 			PackedCollection input = pack(2.0, 3.0);
 
@@ -98,19 +92,21 @@ public class AssignmentRecordingDiagTest extends TestSuiteBase implements ModelT
 			log(mode + " forward=" + out.toDouble(0) +
 					" expected=" + (0.5 * 2.0 - 0.25 * 3.0 + 0.1));
 
-			DefaultCellularLayer dcl = (DefaultCellularLayer) layer;
-			log(mode + " recordedInput=" + dcl.getInput().toDouble(0) +
-					"," + dcl.getInput().toDouble(1) + " expected=2.0,3.0");
-			log(mode + " recordedOutput=" + dcl.getOutput().toDouble(0));
+			if (backprop) {
+				DefaultCellularLayer dcl = (DefaultCellularLayer) layer;
+				log(mode + " recordedInput=" + dcl.getInput().toDouble(0) +
+						"," + dcl.getInput().toDouble(1) + " expected=2.0,3.0");
+				log(mode + " recordedOutput=" + dcl.getOutput().toDouble(0));
 
-			PackedCollection gradient = pack(1.0);
-			compiled.backward(gradient);
+				PackedCollection gradient = pack(1.0);
+				compiled.backward(gradient);
 
-			// With learning rate 0.1 and gradient 1.0, the weight update for w_i is
-			// -0.1 * input_i and the bias update is -0.1.
-			log(mode + " weightsAfter=" + weights.toDouble(0) + "," + weights.toDouble(1) +
-					" expected=" + (0.5 - 0.1 * 2.0) + "," + (-0.25 - 0.1 * 3.0));
-			log(mode + " biasAfter=" + biases.toDouble(0) + " expected=" + (0.1 - 0.1));
+				// With learning rate 0.1 and gradient 1.0, the weight update for w_i is
+				// -0.1 * input_i and the bias update is -0.1.
+				log(mode + " weightsAfter=" + weights.toDouble(0) + "," + weights.toDouble(1) +
+						" expected=" + (0.5 - 0.1 * 2.0) + "," + (-0.25 - 0.1 * 3.0));
+				log(mode + " biasAfter=" + biases.toDouble(0) + " expected=" + (0.1 - 0.1));
+			}
 
 			compiled.destroy();
 		} finally {

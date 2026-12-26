@@ -581,6 +581,23 @@ public interface MatrixFeatures extends AlgebraFeatures {
 	}
 
 	/**
+	 * Adds a scaled low-rank product to a matrix: {@code M + scale * U D}, with the matrix of shape
+	 * {@code [rows, columns]}, {@code U} of shape {@code [rows, rank]} and {@code D} of shape
+	 * {@code [rank, columns]}. This is the update a low-rank adapter makes to a weight, with
+	 * {@code U} its up projection and {@code D} its down projection.
+	 *
+	 * @param matrix the matrix, {@code [rows, columns]}
+	 * @param up     the left factor {@code U}, {@code [rows, rank]}
+	 * @param down   the right factor {@code D}, {@code [rank, columns]}
+	 * @param scale  the scale of the product
+	 * @return a producer of the updated matrix, {@code [rows, columns]}
+	 */
+	default CollectionProducer lowRankUpdate(Producer<PackedCollection> matrix, Producer<PackedCollection> up,
+											 Producer<PackedCollection> down, double scale) {
+		return c(matrix).add(matmul(up, down).multiply(c(scale)));
+	}
+
+	/**
 	 * Performs matrix multiplication (deprecated version).
 	 *
 	 * @param a  the first matrix
