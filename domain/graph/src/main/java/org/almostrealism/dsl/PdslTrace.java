@@ -229,6 +229,17 @@ public class PdslTrace {
 	}
 
 	/**
+	 * Drops the reference every built record holds to its block, keeping the node, shapes and
+	 * children it recorded, for a trace that outlives the blocks it observed (a dry-run build whose
+	 * blocks were destroyed once it completed). Afterwards {@link BlockRecord#getBlock()} returns
+	 * {@code null} for every record, so the trace never hands out a released block, while
+	 * {@link #toPayload()} renders exactly what it rendered before.
+	 */
+	public void detachBlocks() {
+		built.stream().flatMap(BlockRecord::all).forEach(BlockRecord::detach);
+	}
+
+	/**
 	 * Records the compiled stage from a compiled model.
 	 *
 	 * @param stage the compiled stage
@@ -690,8 +701,11 @@ public class PdslTrace {
 	public static final class BlockRecord implements Tree<BlockRecord> {
 		/** The statement node that produced this block. */
 		private final PdslNode.Statement node;
-		/** The representative block, or {@code null} when the statement added none (e.g. a plain {@code let}). */
-		private final Block block;
+		/**
+		 * The representative block, or {@code null} when the statement added none (e.g. a plain
+		 * {@code let}) or the trace was {@link PdslTrace#detachBlocks() detached} from its blocks.
+		 */
+		private Block block;
 		/** The input shape of the first block the statement appended, or {@code null} when there is none. */
 		private final TraversalPolicy inputShape;
 		/** The output shape of the last block the statement appended, or {@code null} when there is none. */
@@ -720,8 +734,14 @@ public class PdslTrace {
 		/** Returns the statement node that produced this block. */
 		public PdslNode.Statement getNode() { return node; }
 
-		/** Returns the representative block, or {@code null}. */
+		/**
+		 * Returns the representative block, or {@code null} when the statement added none or the
+		 * trace was {@link PdslTrace#detachBlocks() detached} from its blocks.
+		 */
 		public Block getBlock() { return block; }
+
+		/** Drops this record's block reference; {@link PdslTrace#detachBlocks()} visits every record. */
+		private void detach() { block = null; }
 
 		/** Returns the statement's input shape (that of its first appended block), or {@code null}. */
 		public TraversalPolicy getInputShape() { return inputShape; }

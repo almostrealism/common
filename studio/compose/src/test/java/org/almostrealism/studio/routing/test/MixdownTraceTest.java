@@ -184,6 +184,25 @@ public class MixdownTraceTest extends TestSuiteBase {
 		Assert.assertEquals(List.of(1, FRAMES), items.get(items.size() - 1).get("outputShape"));
 	}
 
+	/**
+	 * The trace is detached from the blocks the dry run released: no record, at any depth, hands
+	 * out a block, while every record keeps the shapes it recorded.
+	 */
+	@Test(timeout = 600000)
+	public void traceHoldsNoReleasedBlock() {
+		MixdownTrace trace = trace();
+		assertBuilt(trace);
+
+		List<PdslTrace.BlockRecord> records = trace.getTrace().getBuilt().stream()
+				.flatMap(PdslTrace.BlockRecord::all).toList();
+		Assert.assertFalse(records.isEmpty());
+		for (PdslTrace.BlockRecord record : records) {
+			Assert.assertNull("a traced record must not expose a released block", record.getBlock());
+		}
+		Assert.assertTrue("the records must keep their shapes",
+				records.stream().anyMatch(r -> r.getOutputShape() != null));
+	}
+
 	/** The per-channel annotations follow the effects and reverb lists as they are toggled. */
 	@Test(timeout = 600000)
 	public void annotationsFollowEffectsAndReverbLists() {

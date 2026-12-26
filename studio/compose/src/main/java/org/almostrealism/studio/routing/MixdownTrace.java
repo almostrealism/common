@@ -156,8 +156,9 @@ public final class MixdownTrace {
 
 	/**
 	 * Returns the recorded trace, or {@code null} when not available. Its built blocks have been
-	 * released; read the shapes and structure it recorded, never the blocks themselves. A failed
-	 * build is recorded in the trace ({@link PdslTrace#getError()}) rather than thrown.
+	 * released and the trace {@link PdslTrace#detachBlocks() detached} from them, so it carries
+	 * the shapes and structure it recorded and no block. A failed build is recorded in the trace
+	 * ({@link PdslTrace#getError()}) rather than thrown.
 	 */
 	public PdslTrace getTrace() { return trace; }
 

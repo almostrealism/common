@@ -416,6 +416,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			trace.recordError(stage, e);
 		} catch (RuntimeException e) {
 			trace.recordError(stage, e);
+		} finally {
+			// The dry run destroyed what it built, so the trace must not hand those blocks out
+			trace.detachBlocks();
 		}
 
 		return MixdownTrace.of(layerName, trace, routing, channelAttrs(resolved, adapter));
