@@ -279,6 +279,16 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A gain or time constant of {@code n} values whose shape is {@code (n, 1)} is rejected: it holds
+	 * one value per unit, but it does not broadcast into the {@code (n)} rates.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsParameterThatDoesNotBroadcastIntoUnits() {
+		assertRejected(new PackedCollection(shape(N, 1)), new PackedCollection(N), filled(N, TAU), DT, RMAX);
+		assertRejected(filled(N, GAIN), new PackedCollection(N), new PackedCollection(shape(N, 1)), DT, RMAX);
+	}
+
 	/** A bias of 1 or {@code n + 1} values is rejected. */
 	@Test(timeout = 60000)
 	public void rejectsBiasSize() {

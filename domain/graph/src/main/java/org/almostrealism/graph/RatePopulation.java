@@ -188,14 +188,16 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	 *
 	 * @param weights      the coupling matrix, {@code [n, n]}, row = target, column = source
 	 * @param rowScale     a producer of the per-row scale, {@code n} values, or {@code null}
-	 * @param gain         the gain, 1 or {@code n} values
-	 * @param bias         the bias, {@code n} values
-	 * @param timeConstant the rate time constant, 1 or {@code n} values, every one positive
+	 * @param gain         the gain, of shape {@code (1)} or {@code (n)}
+	 * @param bias         the bias, of shape {@code (n)}
+	 * @param timeConstant the rate time constant, of shape {@code (1)} or {@code (n)}, every
+	 *                     element positive
 	 * @param dt           the time step
 	 * @param rMax         the maximum rate, the upper bound of the activation
-	 * @throws IllegalArgumentException if {@code weights} is not square, a collection is null or
-	 *                                  has the wrong size, or {@code dt} or {@code rMax} is not
-	 *                                  positive
+	 * @throws IllegalArgumentException if {@code weights} is not square, a collection is null, the
+	 *                                  gain or time constant does not broadcast into {@code (n)},
+	 *                                  the bias is not of shape {@code (n)}, or {@code dt} or
+	 *                                  {@code rMax} is not positive
 	 */
 	public RatePopulation(PackedCollection weights, Producer<PackedCollection> rowScale,
 						  PackedCollection gain, PackedCollection bias, PackedCollection timeConstant,
@@ -261,8 +263,8 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 				throw new IllegalArgumentException("rowScale must hold one value per unit (" + count + ")");
 			}
 
-			requireUnitOrBroadcast("gain", gain);
-			requireUnitOrBroadcast("timeConstant", timeConstant);
+			Shape.requireBroadcastsInto("gain", gain, shape(count));
+			Shape.requireBroadcastsInto("timeConstant", timeConstant, shape(count));
 			Shape.requireShape("bias", bias, shape(count));
 		} catch (IllegalArgumentException e) {
 			if (ownsParameters) {
@@ -285,21 +287,6 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 		this.next = new PackedCollection(shape(count));
 		this.input = new PackedCollection(shape(count));
 		this.parameters = buildParameters();
-	}
-
-	/**
-	 * Throws unless {@code values} holds one value or one per unit.
-	 *
-	 * @param name   the parameter name, for the message
-	 * @param values the collection to check
-	 * @throws IllegalArgumentException if the size is neither 1 nor the unit count
-	 */
-	private void requireUnitOrBroadcast(String name, PackedCollection values) {
-		long size = values.getShape().getTotalSizeLong();
-		if (size != 1 && size != count) {
-			throw new IllegalArgumentException(name + " holds " + size
-					+ " values; it must hold 1 or one per unit (" + count + ")");
-		}
 	}
 
 	/**
