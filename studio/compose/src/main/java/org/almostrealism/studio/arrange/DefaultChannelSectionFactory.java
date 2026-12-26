@@ -314,9 +314,9 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			dependencies.add(cells);
 
 			OperationList process = new OperationList();
-			process.add(copy("DefaultChannelSection Input", () -> source.get().evaluate(), () -> input, samples));
+			process.add(copy("DefaultChannelSection Input", source, p(input), samples));
 			process.add(cells.export(output));
-			process.add(copy("DefaultChannelSection Output", () -> output, () -> destination.get().evaluate(), samples));
+			process.add(copy("DefaultChannelSection Output", p(output), destination, samples));
 			return process;
 		}
 
