@@ -51,9 +51,9 @@ public class WavFileTest extends TestSuiteBase {
 	private static final long SAMPLE_RATE = 44100L;
 
 	/**
-	 * Tolerance for 16-bit round-trip normalization. The write path scales by
-	 * 32767 while the read path scales by 32768, so a written normalized value
-	 * returns within roughly one part in 32768.
+	 * Tolerance for 16-bit round-trip normalization. A written normalized value is
+	 * rounded to the nearest of the 65536 samples, and +1.0 saturates one step below
+	 * it, so it returns within roughly one part in 32768.
 	 */
 	private static final double TOL_16 = 1.0 / 16000.0;
 
@@ -393,8 +393,8 @@ public class WavFileTest extends TestSuiteBase {
 	 * Verifies the unsigned 8-bit path: the write offset/scale and the read
 	 * offset/scale invert one another at the range endpoints, so the extreme
 	 * values -1.0 and +1.0 survive the round trip. The midpoint does not survive
-	 * exactly — 8-bit quantization truncates the written 127.5 to 127, so 0.0
-	 * maps back to roughly -0.004 — hence only the two endpoints are asserted.
+	 * exactly — 8-bit quantization rounds the written 127.5 to 128, so 0.0
+	 * maps back to roughly 0.004 — hence only the two endpoints are asserted.
 	 */
 	@Test(timeout = 60000)
 	public void roundTrip8BitEndpoints() throws IOException {
