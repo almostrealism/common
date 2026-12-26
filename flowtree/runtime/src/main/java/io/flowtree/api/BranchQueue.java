@@ -23,13 +23,14 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.BranchQueueStore;
+import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.QueuedJob;
 import io.flowtree.controller.QueuedJob.State;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import io.flowtree.slack.NotifierRegistry;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -461,7 +462,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
 
     /**
      * Makes one step on a branch's queue, under the lock. When which jobs are in
-     * flight cannot be read, the branch counts as busy: unknown is not "none",
+     * flight, or how a job the step decides on ended, cannot be read, nothing
+     * changes and the branch counts as busy: unknown is not "none",
      * so the head entry keeps its place and the next tick or completion tries it
      * again, and an owner's release or withdrawal that called this is still
      * answered with its recorded outcome.
@@ -473,6 +475,21 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         BranchQueueStore queue = store;
         JobStatsStore jobStore = jobs.get();
         if (queue == null || jobStore == null) return false;
+        try {
+            return advanceOnce(queue, jobStore, repoUrl, branch);
+        } catch (JobStateUnavailableException e) {
+            warn("Queue on " + branch + " waits: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * {@link #advanceOnce(String, String)} over the queue and job store.
+     *
+     * @throws JobStateUnavailableException when a job the step decides on
+     *         cannot be read
+     */
+    private boolean advanceOnce(BranchQueueStore queue, JobStatsStore jobStore, String repoUrl, String branch) {
         List<QueuedJob> waiting = refreshed(queue, jobStore, repoUrl, branch).stream()
                 .filter(e -> e.state().isWaiting()).toList();
         if (waiting.isEmpty()) return false;
@@ -483,13 +500,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                     + " whether a job was created. Check the workstream's jobs, then release or withdraw it.");
             return false;
         }
-        List<InFlight> inFlight;
-        try {
-            inFlight = inFlight(jobStore, head.workstreamId(), repoUrl, branch);
-        } catch (JobStateUnavailableException e) {
-            warn("Queue on " + branch + " waits: " + e.getMessage());
-            return false;
-        }
+        List<InFlight> inFlight = inFlight(jobStore, head.workstreamId(), repoUrl, branch);
         if (!inFlight.isEmpty()) {
             String newest = inFlight.get(0).jobId();
             if (!newest.equals(head.aheadJobId())) queue.save(head = head.withAhead(newest));
@@ -505,7 +516,11 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             return false;
         }
         if (!canDispatch.getAsBoolean()) return false;
-        String aheadFailure = head.aheadJobId() == null ? null : head.aheadFailure(jobStore.getJob(head.aheadJobId()));
+        String aheadFailure = null;
+        if (head.aheadJobId() != null) {
+            JobRecord ahead = jobStore.getJobRecord(head.aheadJobId());
+            aheadFailure = head.aheadFailure(ahead == null ? null : ahead.event());
+        }
         if (aheadFailure != null && !head.runIfAheadFails()) {
             hold(queue, head, aheadFailure + ". The entry was submitted to hold in that case (" + ON_AHEAD_FAILURE
                     + "=" + HOLD + "); release it to run it anyway, or withdraw it.");
@@ -682,15 +697,19 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
 
     /**
      * Returns the branch's live entries, after finishing every started entry
-     * whose job has ended.
+     * whose job has ended. A started entry is finished only on the job's record
+     * read back: a record that cannot be read leaves every entry as it is.
+     *
+     * @throws JobStateUnavailableException when a started entry's job record
+     *         cannot be read
      */
     private List<QueuedJob> refreshed(BranchQueueStore queue, JobStatsStore jobStore, String repoUrl, String branch) {
         List<QueuedJob> onBranch = new ArrayList<>();
         for (QueuedJob entry : queue.live()) {
             if (!entry.isOnBranch(repoUrl, branch)) continue;
             if (entry.state() == State.STARTED) {
-                JobCompletionEvent job = jobStore.getJob(entry.startedJobId());
-                JobCompletionEvent.Status status = job == null ? null : job.getStatus();
+                JobRecord job = jobStore.getJobRecord(entry.startedJobId());
+                JobCompletionEvent.Status status = job == null ? null : job.event().getStatus();
                 if (status != JobCompletionEvent.Status.SUBMITTED && status != JobCompletionEvent.Status.STARTED) {
                     queue.save(entry.withState(State.DONE, "Job " + entry.startedJobId() + " ended "
                             + (status == null ? "with no record" : status), QueuedJob.CONTROLLER, Instant.now()));

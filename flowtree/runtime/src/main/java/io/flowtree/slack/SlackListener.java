@@ -17,7 +17,7 @@
 package io.flowtree.slack;
 
 import io.flowtree.Server;
-import io.flowtree.jobs.CiPromptScript;
+import io.flowtree.controller.CiPromptScript;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;

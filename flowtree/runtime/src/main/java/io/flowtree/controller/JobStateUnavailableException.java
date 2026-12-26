@@ -16,6 +16,10 @@
 
 package io.flowtree.controller;
 
+import fi.iki.elonen.NanoHTTPD;
+import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.JsonFieldExtractor;
+
 /**
  * Thrown when the controller's job record cannot say which jobs are in flight,
  * or what one of them was recorded to do: the {@link JobStatsStore} is not
@@ -40,5 +44,18 @@ public class JobStateUnavailableException extends IllegalStateException {
      */
     public JobStateUnavailableException(String message, Throwable cause) {
         super(message, cause);
+    }
+
+    /**
+     * Returns the answer an HTTP endpoint gives when it cannot read the job
+     * state it was asked about: 503 carrying {@code {"ok":false,"error":...}}
+     * with this exception's message, so a failed query is never read as an
+     * empty answer.
+     *
+     * @return the 503 response
+     */
+    public Response toResponse() {
+        return NanoHTTPD.newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json",
+                "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(getMessage()) + "\"}");
     }
 }

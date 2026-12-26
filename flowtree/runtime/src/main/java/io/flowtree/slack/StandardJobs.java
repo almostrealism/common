@@ -16,7 +16,7 @@
 
 package io.flowtree.slack;
 
-import io.flowtree.jobs.CiPromptScript;
+import io.flowtree.controller.CiPromptScript;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 

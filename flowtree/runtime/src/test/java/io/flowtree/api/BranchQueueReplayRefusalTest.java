@@ -182,6 +182,30 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
     }
 
     /**
+     * A started entry whose job record cannot be read is not finished: the
+     * failed read is not "the job has no record", so the entry stays
+     * {@code STARTED} with its job until the store answers again.
+     *
+     * @throws IOException if a response cannot be read
+     */
+    @Test(timeout = 60000)
+    public void unreadableJobRecordKeepsTheStartedEntry() throws IOException {
+        String queueId = queueBehindAheadJob();
+        reply.set("{\"ok\":true,\"jobId\":\"replayed-job\"}");
+        queue.advance(REPO, BRANCH);
+        stats.recordJobSubmitted("replayed-job", WORKSTREAM_ID, "replayed", "ci", Map.of(), Instant.now(),
+                BRANCH, REPO);
+        String started = queue.entryJson(queueId);
+        Assert.assertEquals(started, "STARTED", JsonFieldExtractor.extractString(started, "state"));
+
+        stats.close();
+        queue.advance(REPO, BRANCH);
+        String unread = queue.entryJson(queueId);
+        Assert.assertEquals(unread, "STARTED", JsonFieldExtractor.extractString(unread, "state"));
+        Assert.assertEquals(unread, "replayed-job", JsonFieldExtractor.extractString(unread, "startedJobId"));
+    }
+
+    /**
      * Queues an entry behind a job in flight on the branch, then ends that job.
      *
      * @return the entry's queue id

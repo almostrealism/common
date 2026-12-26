@@ -784,7 +784,10 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
 	 *
-	 * <p>The three offset vertices are computed together by a single evaluation.</p>
+	 * <p>The three offset vertices are computed together by a single evaluation.
+	 * Each edge {@code (pi, pj)} of the face and its offset copy {@code (ai, aj)}
+	 * bound a side quad, which is split into {@code (pi, pj, ai)} and
+	 * {@code (pj, aj, ai)}.</p>
 	 *
 	 * @param p1  Index of first point of triangle to extrude.
 	 * @param p2  Index of second point of triangle to extrude.
@@ -805,9 +808,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		this.addTriangle(p1, p2, a);
 		this.addTriangle(p2, b, a);
 		this.addTriangle(p2, p3, b);
-		this.addTriangle(p2, c, b);
+		this.addTriangle(p3, c, b);
 		this.addTriangle(p3, p1, c);
-		this.addTriangle(p3, a, c);
+		this.addTriangle(p1, a, c);
 
 		return this.addTriangle(a, b, c);
 	}

@@ -32,7 +32,7 @@ import java.util.Map;
  * <p>{@link #launch(ContainerRequest)} runs {@code docker run --rm -i --init}; the
  * {@link ProcessContainerLauncher} it extends feeds the encoded job to the container's
  * standard input on a separate thread and streams its combined output. The container runs the image's own entrypoint, which for the
- * agent image runs one {@code CodingAgentJobWorker} and exits, so the image's startup
+ * agent image runs one {@code JobWorker} and exits, so the image's startup
  * checks (the writable-mount guard among them) run for every job. {@code --init} puts
  * an init process at PID 1, so the agent's orphaned helper processes are reaped
  * rather than accumulating as zombies under the worker JVM.</p>

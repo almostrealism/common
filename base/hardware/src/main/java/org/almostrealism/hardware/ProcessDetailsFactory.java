@@ -899,7 +899,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				dispatchBacked[i] = evaluable instanceof StreamingEvaluable &&
 						((StreamingEvaluable<?>) evaluable).isDispatchBacked();
 
-				asyncEvaluables[i] = selectAsyncEvaluable(evaluable, direct, i);
+				asyncEvaluables[i] = selectAsyncEvaluable(evaluable, direct, i, details);
 			}
 		}
 
@@ -948,7 +948,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			kernelArgs[i] = fixedArgument(sized, prepared.args);
 			if (kernelArgs[i] != null) continue;
 
-			asyncEvaluables[i] = selectAsyncEvaluable(sized, direct, i);
+			asyncEvaluables[i] = selectAsyncEvaluable(sized, direct, i, details);
 			dispatchBacked[i] = true;
 		}
 
@@ -1023,9 +1023,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 *                  Consumer) request} overload, rather than given a downstream and
 	 *                  requested via the two-argument overload
 	 * @param index     the argument index this selection is for
+	 * @param details   the details the argument is delivered to, which also receive the failure of
+	 *                  a request made on a thread of its own, where nothing else would
 	 * @return the {@link StreamingEvaluable} to request the argument's evaluation through
 	 */
-	private StreamingEvaluable selectAsyncEvaluable(Evaluable evaluable, boolean[] direct, int index) {
+	private StreamingEvaluable selectAsyncEvaluable(Evaluable evaluable, boolean[] direct, int index,
+													AcceleratedProcessDetails details) {
 		boolean streaming = evaluable instanceof StreamingEvaluable;
 
 		if (!Hardware.getLocalHardware().isAsync()) {
@@ -1034,7 +1037,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			direct[index] = true;
 			return (StreamingEvaluable) evaluable;
 		} else {
-			return evaluable.async();
+			return evaluable.async(r ->
+					new Thread(() -> details.request(index, r), "Async Evaluable").start());
 		}
 	}
 

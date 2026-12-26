@@ -320,7 +320,7 @@ class StatsQueryHandler {
         try {
             active = statsStore.getActiveJobs(workstreamId);
         } catch (JobStateUnavailableException e) {
-            return unavailable(e);
+            return e.toResponse();
         }
         Instant now = Instant.now();
         StringBuilder json = new StringBuilder("[");
@@ -361,7 +361,7 @@ class StatsQueryHandler {
         try {
             pending = statsStore.getPendingJobs(workstreamId);
         } catch (JobStateUnavailableException e) {
-            return unavailable(e);
+            return e.toResponse();
         }
         Instant now = Instant.now();
         StringBuilder json = new StringBuilder("[");
@@ -406,7 +406,7 @@ class StatsQueryHandler {
             active = statsStore == null ? 0 : statsStore.getActiveJobs(null).size();
             pending = statsStore == null ? 0 : statsStore.getPendingJobs(null).size();
         } catch (JobStateUnavailableException e) {
-            return unavailable(e);
+            return e.toResponse();
         }
         String json = "{\"active\":" + active
                 + ",\"pending\":" + pending
@@ -669,15 +669,4 @@ class StatsQueryHandler {
         JsonFieldExtractor.appendDoubleMapJson(json, keyName, costMap);
     }
 
-
-    /**
-     * Builds the 503 response for a job listing the store could not answer.
-     *
-     * @param e why the jobs could not be listed
-     * @return the response
-     */
-    static Response unavailable(JobStateUnavailableException e) {
-        return NanoHTTPD.newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json",
-                "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(e.getMessage()) + "\"}");
-    }
 }

@@ -20,7 +20,7 @@ import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationStateStore;
 import io.flowtree.jobs.BranchPullRequests;
-import io.flowtree.jobs.CiPromptScript;
+import io.flowtree.controller.CiPromptScript;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;

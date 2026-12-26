@@ -254,7 +254,7 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
             activeJobs = notifiers.getActiveJobIds(workstreamId);
         } catch (JobStateUnavailableException e) {
             warn("Refused " + gerund + " workstream " + workstreamId + ": " + e.getMessage());
-            return StatsQueryHandler.unavailable(e);
+            return e.toResponse();
         }
         if (activeJobs.isEmpty()) return null;
         StringBuilder ids = new StringBuilder();

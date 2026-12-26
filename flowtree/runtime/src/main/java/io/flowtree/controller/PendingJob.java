@@ -18,6 +18,9 @@ package io.flowtree.controller;
 
 import io.flowtree.JsonFieldExtractor;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -66,6 +69,24 @@ public record PendingJob(String jobId, String workstreamId, Instant submittedAt,
      * merely delayed.</p>
      */
     public static final Duration DEFAULT_LOST_THRESHOLD = Duration.ofHours(3);
+
+    /**
+     * Reads a pending job from the current row of a {@code job_timing} result set.
+     *
+     * @param rs the result set, positioned on a row
+     * @return the pending job
+     * @throws SQLException when a column cannot be read
+     */
+    static PendingJob fromRow(ResultSet rs) throws SQLException {
+        Timestamp submitted = rs.getTimestamp("submitted_at");
+        return new PendingJob(
+                rs.getString("job_id"),
+                rs.getString("workstream_id"),
+                submitted == null ? null : submitted.toInstant(),
+                rs.getString("submitted_by"),
+                rs.getString("required_labels"),
+                rs.getString("description"));
+    }
 
     /**
      * Returns how long the job has waited since it was submitted.

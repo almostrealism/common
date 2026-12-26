@@ -20,7 +20,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -70,7 +69,7 @@ final class InFlightJobQueries {
             if (workstreamId != null) ps.setString(1, workstreamId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    result.add(activeJob(rs));
+                    result.add(ActiveJob.fromRow(rs));
                 }
             }
         }
@@ -97,47 +96,10 @@ final class InFlightJobQueries {
             if (workstreamId != null) ps.setString(1, workstreamId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    result.add(pendingJob(rs));
+                    result.add(PendingJob.fromRow(rs));
                 }
             }
         }
         return result;
-    }
-
-    /**
-     * Constructs an {@link ActiveJob} from the current row of a {@code job_timing} result set.
-     *
-     * @param rs the result set, positioned on a row
-     * @return the active job
-     * @throws SQLException when a column cannot be read
-     */
-    static ActiveJob activeJob(ResultSet rs) throws SQLException {
-        Timestamp started = rs.getTimestamp("started_at");
-        Timestamp beat = rs.getTimestamp("heartbeat_at");
-        return new ActiveJob(
-                rs.getString("job_id"),
-                rs.getString("workstream_id"),
-                started == null ? null : started.toInstant(),
-                beat == null ? null : beat.toInstant(),
-                rs.getString("description"),
-                rs.getString("node"));
-    }
-
-    /**
-     * Constructs a {@link PendingJob} from the current row of a {@code job_timing} result set.
-     *
-     * @param rs the result set, positioned on a row
-     * @return the pending job
-     * @throws SQLException when a column cannot be read
-     */
-    static PendingJob pendingJob(ResultSet rs) throws SQLException {
-        Timestamp submitted = rs.getTimestamp("submitted_at");
-        return new PendingJob(
-                rs.getString("job_id"),
-                rs.getString("workstream_id"),
-                submitted == null ? null : submitted.toInstant(),
-                rs.getString("submitted_by"),
-                rs.getString("required_labels"),
-                rs.getString("description"));
     }
 }

@@ -19,6 +19,7 @@ package org.almostrealism.hardware.mem;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.scope.ArrayVariable;
 import org.almostrealism.hardware.MemoryData;
 
@@ -102,7 +103,11 @@ public class MemoryDataCacheManager implements Destroyable, ExpressionFeatures {
 	/** Factory that creates array variables for a given backing memory data block. */
 	private final Function<MemoryData, ArrayVariable<?>> variableFactory;
 
-	/** Backing contiguous memory block holding all cached entries. */
+	/**
+	 * Backing contiguous memory block holding all cached entries, allocated by this cache on
+	 * first use and released by {@link #destroy()}.
+	 */
+	@Owned
 	private Bytes data;
 	/** Array variable wrapping the backing memory, used for expression generation. */
 	private ArrayVariable<?> variable;
@@ -179,13 +184,6 @@ public class MemoryDataCacheManager implements Destroyable, ExpressionFeatures {
 		}
 
 		return variable.reference(e(entrySize * entry).add(index));
-	}
-
-	@Override
-	public void destroy() {
-		if (data == null) return;
-
-		data.destroy();
 	}
 
 	/**

@@ -16,9 +16,9 @@
 
 package io.flowtree.slack;
 
-import io.flowtree.jobs.JobAlertNotifier;
+import io.flowtree.controller.JobAlertNotifier;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 
 import java.util.function.Function;
 import java.time.Instant;

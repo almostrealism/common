@@ -1063,9 +1063,9 @@ public class JobStatsStore extends ControllerDatabase {
     private JobRecord rowToJobRecord(ResultSet rs) throws SQLException {
         JobCompletionEvent.Status status = parseStatus(rs.getString("status"));
         PendingJob pending = status == JobCompletionEvent.Status.SUBMITTED
-                ? InFlightJobQueries.pendingJob(rs) : null;
+                ? PendingJob.fromRow(rs) : null;
         ActiveJob active = status == JobCompletionEvent.Status.STARTED
-                ? InFlightJobQueries.activeJob(rs) : null;
+                ? ActiveJob.fromRow(rs) : null;
         Timestamp submitted = rs.getTimestamp("submitted_at");
         Instant submittedAt = submitted == null ? null : submitted.toInstant();
         String phase = rs.getString("phase");

@@ -277,7 +277,7 @@ public final class JobQueryHandler {
         try {
             record = store != null ? store.getJobRecord(jobId) : null;
         } catch (JobStateUnavailableException e) {
-            return StatsQueryHandler.unavailable(e);
+            return e.toResponse();
         }
         JobCompletionEvent event = record != null ? record.event() : notifiers.findJob(jobId);
         if (event == null) {
