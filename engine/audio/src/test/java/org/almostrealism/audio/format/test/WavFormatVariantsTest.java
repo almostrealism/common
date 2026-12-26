@@ -516,6 +516,8 @@ public class WavFormatVariantsTest extends TestSuiteBase {
 	/**
 	 * The largest byte rate the average-bytes-per-second field can declare for 16-bit
 	 * stereo is accepted, and the header holds it unwrapped.
+	 *
+	 * @throws IOException if the file cannot be written
 	 */
 	@Test(timeout = 60000)
 	public void largestByteRateIsWritten() throws IOException {
