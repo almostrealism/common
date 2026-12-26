@@ -571,9 +571,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 *
 	 * <p>When temperature is 0 or random is null, selects greedily with the same device operation as
 	 * {@link #sampleToken(PackedCollection, int, Random)}, or returns {@code -1} when there are no
-	 * entries to consider. Each greedy call builds that operation anew, but the shared instruction
-	 * cache matches it by signature to the kernel the first call compiled, so a caller choosing one
-	 * token per step (such as a GRU decode loop) compiles the selection only once. Otherwise
+	 * entries to consider. Each greedy call builds that operation anew and releases it before
+	 * returning, but the shared instruction cache matches it by signature to the kernel the first
+	 * call compiled, and releasing an operation leaves shared instructions in place, so a caller
+	 * choosing one token per step (such as a GRU decode loop) compiles the selection only once. Otherwise
 	 * applies temperature scaling, optional nucleus filtering, and categorical sampling.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
@@ -588,9 +589,13 @@ public class AutoregressiveModel<T> implements Destroyable {
 		if (temperature <= 0.0 || random == null) {
 			if (vocabSize == 0) return -1;
 
+			Evaluable<PackedCollection> selection = greedySelection(vocabSize);
+
 			try (PackedCollection selected = new PackedCollection(1)) {
 				PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
-				return (int) greedySelection(vocabSize).into(selected).evaluate(considered).toDouble(0);
+				return (int) selection.into(selected).evaluate(considered).toDouble(0);
+			} finally {
+				Destroyable.destroy(selection);
 			}
 		}
 

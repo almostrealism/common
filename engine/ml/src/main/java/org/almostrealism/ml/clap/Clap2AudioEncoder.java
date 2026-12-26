@@ -319,8 +319,8 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 		CollectionProducer column = patch.subtract(row.multiply(c((double) timePatches)));
 
 		CollectionProducer coordinate = greaterThan(c((double) quarter), pair, row, column);
-		CollectionProducer band = exp(mod(pair, c((double) quarter))
-				.multiply(c(-Math.log(Clap2Config.ROPE_THETA) / quarter)));
+		CollectionProducer band = sinusoidalFrequencies(mod(pair, c((double) quarter)), pairs,
+				0.0, Clap2Config.ROPE_THETA);
 		CollectionProducer rotated = greaterThan(position, c(0.5), c(1.0), c(0.0));
 		return coordinate.multiply(band).multiply(rotated).reshape(shape(rows, pairs));
 	}

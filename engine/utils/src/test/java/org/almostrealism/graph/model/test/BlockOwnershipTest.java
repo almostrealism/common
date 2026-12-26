@@ -117,6 +117,25 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
+	 * A destroyed {@link SequentialBlock} refuses to allocate further state, since nothing would
+	 * release it, while state allocated before the destruction stays released.
+	 */
+	@Test(timeout = 60000)
+	public void stateIsRejectedAfterDestroy() {
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		PackedCollection before = block.state(shape(SIZE));
+
+		block.destroy();
+		Assert.assertTrue(before.isDestroyed());
+
+		IllegalStateException error = Assert.assertThrows(IllegalStateException.class,
+				() -> block.state(shape(SIZE)));
+		Assert.assertEquals("Cannot allocate state for a destroyed block", error.getMessage());
+		Assert.assertThrows(IllegalStateException.class,
+				() -> block.state(shape(2), w -> a(cp(w), cp(w).add(2.5))));
+	}
+
+	/**
 	 * State allocated with an initialization is zero-filled when it is allocated and set by the
 	 * block's {@link SequentialBlock#setup() setup}, not before it, and is released with the block
 	 * like any other state.
