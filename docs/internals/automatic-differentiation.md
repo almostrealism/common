@@ -344,7 +344,8 @@ The layer system turns these deltas into a trainable backward pass.
   consumers (**`BranchBlock`**, `ParallelBlock`, a `split`), a **`GradientAccumulationCell`** adds up
   the gradients they report. The **`BackwardPass`** being built sends each sum upstream after the
   last gradient that contributes to it, so the consumers may report in any order, more than once,
-  or not at all. A pass has an explicit start (`BackwardPass.start`); nothing infers it from which
+  or not at all, and clears it before the first, so nothing an interrupted pass left behind is
+  counted. A pass has an explicit start (`BackwardPass.start`); nothing infers it from which
   consumer reports first.
 - **`Model.captureInput(block)`** adds an auxiliary input whose output layers read from memory, as
   every block of a diffusion transformer reads the timestep embedding, and returns a producer of that

@@ -67,7 +67,10 @@ public interface Transmitter<T> {
 	 * Returns the current downstream receptor, if any.
 	 *
 	 * <p>This method allows inspection of the current receptor configuration,
-	 * which is useful for chaining receptors or debugging the computation graph.</p>
+	 * which is useful for chaining receptors or debugging the computation graph. A transmitter
+	 * that keeps the receptor it is given must override this method to return it: a caller that
+	 * chains another receptor after the existing one, or puts the existing one back later, would
+	 * otherwise discard it.</p>
 	 *
 	 * @return the current receptor, or null if none is set
 	 */

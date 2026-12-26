@@ -30,6 +30,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -327,7 +328,8 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 	 * gradient of each requested section of the fused projection, and optionally of the output
 	 * projection and of the input, against fourth-order finite differences of
 	 * {@code L = sum(output * G)}. Each section is perturbed through a view of the fused projection, so
-	 * the sections not requested cost nothing.
+	 * the sections not requested cost nothing. The output projection and the input are checked again
+	 * after a second pass, which finds any gradient the first left in an accumulation buffer.
 	 *
 	 * @param projectionAndInput whether to check the output projection and the input as well
 	 * @param sections           the indices, in {@code [Q1, K1, K2, V, Q2]} order, of the sections of the
@@ -340,14 +342,14 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 		PackedCollection input = gaussian(sequenceShape);
 		PackedCollection outputGradient = gaussian(sequenceShape);
 
-		List<PackedCollection> recorded = new ArrayList<>();
-		Model model = new Model(sequenceShape, gradientRecorder(recorded));
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(sequenceShape, recorder);
 		model.add(w.feature(ProjectionFactory.dense(), cp(padding), w.lambda()));
 		try (CompiledModel compiled = model.compile(true, true)) {
 			compiled.forward(input);
 			double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
-			double[] fusedGradient = gradientOfSize(recorded, SECTIONS * DIM * DIM);
-			double[] outputProjectionGradient = gradientOfSize(recorded, DIM * DIM);
+			double[] fusedGradient = recorder.gradientOfSize(SECTIONS * DIM * DIM);
+			double[] outputProjectionGradient = recorder.gradientOfSize(DIM * DIM);
 
 			DoubleSupplier objective = outputObjective(compiled, outputGradient, input);
 
@@ -355,15 +357,26 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 			int sectionSize = DIM * DIM;
 			for (int s : sections) {
 				PackedCollection section = w.qkv.range(shape(sectionSize), s * sectionSize);
-				assertGradient(names[s] + " section of the fused projection",
+				assertGradientMatches(names[s] + " section of the fused projection",
 						extrapolatedDifferences(section, FINITE_DIFFERENCE_STEP, objective),
-						Arrays.copyOfRange(fusedGradient, s * sectionSize, (s + 1) * sectionSize));
+						Arrays.copyOfRange(fusedGradient, s * sectionSize, (s + 1) * sectionSize),
+						GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
 			}
 
 			if (projectionAndInput) {
-				assertGradient("output projection",
-						extrapolatedDifferences(w.out, FINITE_DIFFERENCE_STEP, objective), outputProjectionGradient);
-				assertGradient("input", extrapolatedDifferences(input, FINITE_DIFFERENCE_STEP, objective), inputGradient);
+				double[] outputProjectionEstimate =
+						extrapolatedDifferences(w.out, FINITE_DIFFERENCE_STEP, objective);
+				double[] inputEstimate = extrapolatedDifferences(input, FINITE_DIFFERENCE_STEP, objective);
+				assertGradientMatches("output projection", outputProjectionEstimate, outputProjectionGradient,
+						GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
+				assertGradientMatches("input", inputEstimate, inputGradient, GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
+
+				compiled.forward(input);
+				double[] secondInputGradient = compiled.backward(outputGradient).doubleStream().toArray();
+				assertGradientMatches("output projection, second pass", outputProjectionEstimate,
+						recorder.gradientOfSize(DIM * DIM), GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
+				assertGradientMatches("input, second pass", inputEstimate, secondInputGradient,
+						GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
 			}
 		}
 	}
@@ -453,7 +466,7 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 				for (int j = 0; j < after.length; j++) {
 					applied[j] = (before[i][j] - after[j]) / LEARNING_RATE;
 				}
-				assertGradient(names[i] + " step", numeric[i], applied);
+				assertGradientMatches(names[i] + " step", numeric[i], applied, GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
 			}
 
 			double[] lambdaAfter = differentialLambda(vectors[0], vectors[1], vectors[2], vectors[3], lambdaInit)
@@ -509,8 +522,8 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 
 			String[] names = { "lambda q1", "lambda k1", "lambda q2", "lambda k2" };
 			for (int i = 0; i < vectors.length; i++) {
-				assertGradient(names[i], extrapolatedDifferences(vectors[i], FINITE_DIFFERENCE_STEP, objective),
-						analytic.get(i));
+				assertGradientMatches(names[i], extrapolatedDifferences(vectors[i], FINITE_DIFFERENCE_STEP, objective),
+						analytic.get(i), GRADIENT_TOLERANCE, MINIMUM_GRADIENT);
 			}
 		}
 	}
@@ -586,40 +599,6 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 		assertClose(layer + ": differentialSequenceAttention vs Java assembly", assembly, feature,
 				ASSEMBLY_TOLERANCE);
 		assertClose(layer + ": differentialSequenceAttention vs host reference", host, feature, HOST_TOLERANCE);
-	}
-
-	/**
-	 * Asserts that an analytic gradient matches its finite-difference estimate to within
-	 * {@link #GRADIENT_TOLERANCE} of the estimate's largest magnitude, and that the gradient is not
-	 * trivially zero.
-	 *
-	 * @param label    what the gradient is of, for the messages
-	 * @param numeric  the finite-difference estimate
-	 * @param analytic the gradient the backward pass delivered
-	 */
-	private void assertGradient(String label, double[] numeric, double[] analytic) {
-		double magnitude = maxDifference(numeric, new double[numeric.length]);
-		double difference = maxDifference(numeric, analytic);
-		log(label + " gradient: max |numeric|=" + magnitude + " maxDifference=" + difference
-				+ " max |analytic|=" + maxDifference(analytic, new double[analytic.length]));
-		assertTrue(label + " gradient is trivially zero", magnitude > MINIMUM_GRADIENT);
-		assertTrue(label + " gradient differs from the finite differences by " + difference,
-				difference <= GRADIENT_TOLERANCE * magnitude);
-	}
-
-	/**
-	 * Returns the one recorded weight gradient with the given number of values.
-	 *
-	 * @param recorded the gradients a backward pass recorded, one per weight
-	 * @param size     the number of values of the weight
-	 * @return the weight's gradient, flattened
-	 */
-	private static double[] gradientOfSize(List<PackedCollection> recorded, int size) {
-		return recorded.stream()
-				.filter(gradient -> gradient.getShape().getTotalSize() == size)
-				.findFirst()
-				.orElseThrow(() -> new AssertionError("No gradient recorded for a weight of " + size + " values"))
-				.doubleStream().toArray();
 	}
 
 	/**

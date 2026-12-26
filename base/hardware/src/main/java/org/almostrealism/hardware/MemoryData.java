@@ -442,8 +442,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * see {@link #detachedView()} for how its lifetime relates to the memory's.
 	 *
 	 * <p>The memory the view is bound to spans the backing memory of this data's root: its
-	 * {@link #getDelegatedLength() delegated length} when the root is itself laid out by an
-	 * ordering, and its length otherwise.</p>
+	 * {@link #getDelegatedLength() delegated length}, which is the length allocated for it.</p>
 	 *
 	 * @param mem the memory to bind the view to, which must be memory this data's root describes
 	 * @return a view of this data's region within {@code mem}

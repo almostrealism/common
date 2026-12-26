@@ -47,8 +47,8 @@ import java.util.function.Supplier;
  * child's backward chain, and every child emits its input-gradient into one
  * {@link GradientAccumulationCell}, which pushes the sum upstream after the last of them. The
  * children's gradients are accumulated as they are produced — rather than captured and summed
- * afterwards — because a child whose backward path ends in a {@link BranchBlock} clears the
- * gradient it just emitted, so a deferred read would see zero.</p>
+ * afterwards — because a child whose backward path ends in a {@link BranchBlock} emits its
+ * gradient only when that branch has been summed, which may be after every other child has.</p>
  *
  * <p>The gradient buffer is allocated only when a gradient is first pushed into the backward cell
  * (that is, when a training graph is built), not when the backward cell is constructed: an

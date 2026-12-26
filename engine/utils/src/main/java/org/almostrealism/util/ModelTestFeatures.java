@@ -17,6 +17,7 @@
 package org.almostrealism.util;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
@@ -136,7 +137,8 @@ public interface ModelTestFeatures extends TestFeatures {
 	default DoubleSupplier outputObjective(CompiledModel compiled, PackedCollection g,
 										   PackedCollection x, PackedCollection... auxiliary) {
 		TraversalPolicy flat = shape(g.getShape().getTotalSize());
-		Evaluable<PackedCollection> dot = dotProduct(cv(flat, 0), cp(g.reshape(flat))).get();
+		Evaluable<? extends PackedCollection> dot =
+				Process.optimized(dotProduct(cv(flat, 0), cp(g.reshape(flat)))).get();
 		return () -> dot.evaluate(compiled.forward(x, auxiliary).reshape(flat)).toDouble(0);
 	}
 

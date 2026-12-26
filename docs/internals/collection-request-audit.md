@@ -28,47 +28,27 @@ instance methods of `CollectionProducer`, `GradientFeatures`, `ActivationFeature
 | variance | `variance(x)`, `mean(sq(subtractMean(x)))` | `variance` is defined as that composition |
 | square root | `sqrt(x)`, `pow(x, c(0.5))` | `sqrt` dispatches to `pow` |
 | negation | `x.minus()`, `x.multiply(-1)` | `multiply(double)` dispatches `-1` to `minus()` |
-| square | `sq(x)`, `x.sq()` | the instance method calls `sq(this)` |
+| square | `sq(x)`, `x.sq()`, `pow(x, c(2.0))`, `x.pow(2)` | the instance method calls `sq(this)`, and `pow` dispatches a constant exponent of `2` to `sq` |
+| softmax | `softmax(x)` of `CollectionFeatures`, the `softmax` and `softmax2d` layers of `ActivationFeatures`, the PDSL `softmax` built-in | each calls `CollectionFeatures.softmax`; asserted by `SoftmaxProgramTests` |
 | position of the maximum | `indexOfMax(x)`, `indicesOfMax(x, 1)` for `x` of any shape traversed as one group | `indicesOfMax` is the `IndexOfMaxComputation` for every `k` |
 
 ## Findings: pairs that build different computations
 
-### Softmax is two programs
-
-`DistributionFeatures.softmax(x)` builds the quotient `exp(x - max) / sum(exp(x - max))`, with
-the maximum taking part in differentiation. The softmax layers of `ActivationFeatures`, the
-`softmaxLastAxis` of `TransformerResamplingFeatures` and the PDSL `softmax` built-in build
-`exp(logSoftmax(x))`, with the maximum held constant by `stopGradient`. The two differ in
-program, in gradient graph and in cost. In addition, the `subtractMax` argument of
-`ActivationFeatures.softmax(shape, subtractMax, ...)` is ignored while `enableLogStability` is
-set, so the method does not do what its signature says.
-
-Evidence: `CollectionRequestAuditTests.softmaxIsTwoPrograms`.
-
-### The square is two computations
-
-`sq(x)` (and `x.sq()`) is a product, `x * x`; `pow(x, c(2.0))` (and `x.pow(2)`) is a power. Both
-are exact requests for the same function. Evaluated on their own, the two are simplified to the
-same kernel source, but their classes and signatures differ, so that source is compiled and cached
-once for each, and each differentiates by the rule of its own class.
-
-Evidence: `CollectionRequestAuditTests.squareIsTwoComputations`.
-
 ### The reciprocal is two computations
 
-`x.reciprocal()` is the power `pow(x, -1)`; `divide(c(1.0), x)` is a quotient. As for the square,
-the kernel source is the same and the classes, signatures and derivative rules are not.
+`x.reciprocal()` is the power `pow(x, -1)`; `divide(c(1.0), x)` is a quotient. Both are exact
+requests for the same function. Evaluated on their own, the two are simplified to the same kernel
+source, but their classes and signatures differ, so that source is compiled and cached once for
+each, and each differentiates by the rule of its own class.
 
 Evidence: `CollectionRequestAuditTests.reciprocalIsTwoComputations`.
 
-### The top-k routing stage computes the maximum score twice
+### The top-k routing stage finds the maximum score twice
 
 `TopKRoutingBlock` gathers the chosen scores with `rows(..., scores, indicesOfMax(scores, k))`,
-whose first slot is the largest score, and also builds `max(scores)` as a separate
-`CollectionMaxComputation` to stabilise its gates. The maximum is one request served by two
-programs in one graph. This is the routing path on which a repeat-based ranking that reads a
-fused matmul is known to give wrong values when rows exceed members; that defect is being
-fixed separately and is not part of this finding.
+whose first slot is the largest score. Its gates are a `softmax` of scores, which subtracts their
+maximum, a separate `CollectionMaxComputation`. The maximum is one request served by two programs
+in one graph.
 
 Evidence: `CollectionRequestAuditTests.maximumIsTwoPrograms` (the general pair `max(x)` against a
 gather at `indexOfMax(x)`).
@@ -88,6 +68,11 @@ and are recorded so that the audit is not repeated for them.
 
 - `min(x)` against `-max(-x)`, and `indexOfMin(x)` against `indexOfMax(-x)`: the minimum and its
   position have their own computations; the negated forms are formulas over two requests.
+- `softmax(x)` against `logSoftmax(x).exp()`: a formula over the log-softmax, which is a request of
+  its own; it takes a second exponential of every element. `CollectionRequestAuditTests.softmaxIsTwoPrograms`
+  records that the two programs differ.
+- `softmax(x)` against `softmaxIgnoreZero(x, ...)`: the second treats an element of exactly zero as
+  absent, so the two are different functions.
 - `sum(x)` against `mean(x).multiply(n)`: a formula that divides and multiplies again, not a
   second method for the sum.
 - `exp(x)` against `pow(c(Math.E), x)`: `Math.E` is a rounded constant, so the power is not an

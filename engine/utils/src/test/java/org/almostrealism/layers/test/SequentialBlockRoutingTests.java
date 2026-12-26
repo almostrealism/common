@@ -48,6 +48,25 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 	private static final int NODES = 3;
 
 	/**
+	 * The setup of a block runs the operations given to {@link SequentialBlock#addSetup} in the order
+	 * they were added, and then the setup of its children, even for a child added before them.
+	 */
+	@Test(timeout = 60000)
+	public void addedSetupRunsBeforeChildren() {
+		List<String> order = new ArrayList<>();
+		SequentialBlock child = new SequentialBlock(shape(INPUT));
+		child.addSetup(() -> () -> order.add("child"));
+
+		SequentialBlock block = new SequentialBlock(shape(INPUT));
+		block.add(child);
+		block.addSetup(() -> () -> order.add("first"));
+		block.addSetup(() -> () -> order.add("second"));
+
+		block.setup().get().run();
+		Assert.assertEquals(List.of("first", "second", "child"), order);
+	}
+
+	/**
 	 * {@code accum} appends one {@link AccumulationBlock} that takes the current output and
 	 * whose forward pass is the sum of every block's output for that output.
 	 */

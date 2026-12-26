@@ -262,6 +262,30 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 	}
 
 	/**
+	 * A gradient left in the buffer by a pass that was interrupted before it sent the sum upstream is
+	 * not part of the next sum.
+	 */
+	@Test(timeout = 60000)
+	public void interruptedPassLeavesNothingBehind() {
+		PackedCollection sum = new PackedCollection(shape(SIZE));
+		GradientAccumulationCell cell = new GradientAccumulationCell("interrupted", shape(SIZE));
+		cell.setReceptor(gradient -> a("sum", p(sum.each()), gradient));
+
+		Runnable operation = BackwardPass.start("pass", List.of(), pass -> {
+			OperationList op = new OperationList("gradients");
+			op.add(cell.push(c(shape(SIZE), 1.0, 2.0, 3.0)));
+			op.add(cell.push(c(shape(SIZE), 10.0, 20.0, 30.0)));
+			return op;
+		}).get();
+
+		for (int run = 0; run < 2; run++) {
+			cell.setCachedValue(pack(100.0, 200.0, 300.0));
+			operation.run();
+			Assert.assertArrayEquals(new double[] { 11.0, 22.0, 33.0 }, sum.toArray(), 1e-6);
+		}
+	}
+
+	/**
 	 * A pass started while another is being built, even one that fails, leaves the other to continue:
 	 * the gradients pushed before and after it are still delivered as one sum. The captured values
 	 * of a pass are known only within it.

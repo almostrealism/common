@@ -69,7 +69,7 @@ import java.util.stream.IntStream;
  */
 public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, CodeFeatures {
 	/** The downstream receptor that receives the current time value on each tick. */
-	private Receptor r;
+	private Receptor<PackedCollection> r;
 
 	/** A {@link Pair} holding the current frame counter and step size, created and released by this cell. */
 	@Owned
@@ -231,6 +231,10 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 		Cell.warnReceptorReplacement(this, this.r);
 		this.r = r;
 	}
+
+	/** {@inheritDoc} */
+	@Override
+	public Receptor<PackedCollection> getReceptor() { return r; }
 
 	/**
 	 * Sets the current frame position directly.

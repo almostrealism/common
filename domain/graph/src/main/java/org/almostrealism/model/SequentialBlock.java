@@ -728,7 +728,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * {@inheritDoc}
 	 *
 	 * <p>Returns a lazily constructed backward cell that delegates pushes to the last child block
-	 * and exposes receptor set operations on the first child block. A child with no backward cell
+	 * and exposes receptor set/get operations on the first child block. A child with no backward cell
 	 * (one that {@link #add(Block)} skipped) ends the gradient path: a gradient pushed into a chain
 	 * whose last child has no backward cell produces no operations, and a receptor set on a chain
 	 * whose first child has none is never reached, so the chain contributes no input gradient. A
@@ -762,6 +762,13 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 					} else if (first.getBackward() != null) {
 						first.getBackward().setReceptor(r);
 					}
+				}
+
+				@Override
+				public Receptor<PackedCollection> getReceptor() {
+					Block first = firstBlock();
+					if (first == null) return SequentialBlock.this.upstream;
+					return first.getBackward() == null ? null : first.getBackward().getReceptor();
 				}
 			};
 		}

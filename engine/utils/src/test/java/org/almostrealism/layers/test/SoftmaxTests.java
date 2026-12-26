@@ -541,6 +541,13 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 		}
 	}
 
+	/** The per-row softmax layer rejects a shape with no leading axis to normalize independently of. */
+	@Test(timeout = 60000)
+	public void softmax2dLayerRejectsRankOneShape() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> softmax2d(shape(3)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> softmax2d().apply(shape(3)));
+	}
+
 	/**
 	 * The input gradient of the flat softmax layer matches central differences of its
 	 * forward output; subtracting the maximum must not change the gradient.

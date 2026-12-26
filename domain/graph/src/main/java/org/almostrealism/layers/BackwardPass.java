@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
@@ -40,8 +41,10 @@ import java.util.function.Supplier;
  * a {@link GradientAccumulationCell} adds up what they report, and the sum may be sent upstream only
  * after the last of them has. Which consumers report, and in what order, is not known until the pass
  * has been built, so no gradient that arrives can be taken as the last one. The pass therefore
- * collects the operations that send each sum upstream (the {@link GradientAccumulationCell#release()
- * release} of the cell) and places them after every operation that contributes to that sum.</p>
+ * collects the operations that send each sum upstream (the release of the cell, which is its
+ * {@link GradientAccumulationCell#tick() tick}) and places them after every operation that contributes
+ * to that sum. Every sum is {@link GradientAccumulationCell#setup() cleared} before the first of the
+ * pass's operations, so a pass does not depend on whether the one before it was completed.</p>
  *
  * <p>The release of a cell reads only the cell's buffer, so it can be built as soon as the cell
  * {@link #open(GradientAccumulationCell) receives} its first gradient. Building it may bring gradients
@@ -77,6 +80,9 @@ public class BackwardPass {
 	/** The cells whose release is being built, compared by identity. */
 	private final Set<GradientAccumulationCell> releasing;
 
+	/** The operations that clear the sums of the opened cells, in the order the cells were opened. */
+	private final List<Supplier<Runnable>> clears;
+
 	/** The releases of the opened cells, in the order in which they must run. */
 	private final Deque<Supplier<Runnable>> releases;
 
@@ -89,6 +95,7 @@ public class BackwardPass {
 		this.captures = captures;
 		this.opened = Collections.newSetFromMap(new IdentityHashMap<>());
 		this.releasing = Collections.newSetFromMap(new IdentityHashMap<>());
+		this.clears = new ArrayList<>();
 		this.releases = new ArrayDeque<>();
 	}
 
@@ -101,8 +108,8 @@ public class BackwardPass {
 	 *                  gradients of all the layers that do
 	 * @param gradients pushes the gradients the pass starts from, given the pass, and returns the
 	 *                  resulting operations
-	 * @return the operations returned by {@code gradients}, followed by the release of every cell that
-	 *         received a gradient
+	 * @return the operations that clear the sum of every cell that received a gradient, followed by those
+	 *         returned by {@code gradients} and the release of each of those cells
 	 */
 	public static Supplier<Runnable> start(String name, Collection<CapturedGradientCell> captures,
 										   Function<BackwardPass, Supplier<Runnable>> gradients) {
@@ -112,7 +119,9 @@ public class BackwardPass {
 
 		try {
 			OperationList op = new OperationList(name);
-			op.add(gradients.apply(pass));
+			Supplier<Runnable> pushed = gradients.apply(pass);
+			pass.clears.forEach(op::add);
+			op.add(pushed);
 			pass.releases.forEach(op::add);
 			return op;
 		} finally {
@@ -166,8 +175,9 @@ public class BackwardPass {
 			return;
 		}
 
+		clears.add(cell.setup());
 		releasing.add(cell);
-		Supplier<Runnable> release = cell.release();
+		Supplier<Runnable> release = cell.tick();
 		releasing.remove(cell);
 		releases.addFirst(release);
 	}

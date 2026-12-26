@@ -260,4 +260,33 @@ public class CachedStateCellOptimizationTest extends TestSuiteBase {
 		Assert.assertEquals("Downstream should have received value",
 				6.0, downstream.getCachedValue().toDouble(0), 1e-10);
 	}
+
+	/**
+	 * Verifies that cells created with a shape hold, sum, forward and reset values of that shape
+	 * element by element, on both the standard and the optimized path, over more than one cycle.
+	 */
+	@Test(timeout = 30000)
+	public void shapedCellsSumEachElement() {
+		CollectionCachedStateCell source = new CollectionCachedStateCell(shape(2, 3));
+		SummationCell accumulator = new SummationCell(shape(2, 3));
+		CollectionCachedStateCell downstream = new CollectionCachedStateCell(shape(2, 3));
+		source.setReceptor(accumulator);
+		accumulator.setReceptor(downstream);
+
+		OperationList ops = new OperationList("shapedCells");
+		ops.add(source.push(c(shape(2, 3), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
+		ops.add(source.tick());
+		ops.add(accumulator.push(c(shape(2, 3), 10.0, 20.0, 30.0, 40.0, 50.0, 60.0)));
+		ops.add(accumulator.tick());
+		Runnable cycle = ops.get();
+
+		double[] zeros = new double[6];
+		for (int i = 0; i < 2; i++) {
+			cycle.run();
+			Assert.assertArrayEquals(new double[] { 11.0, 22.0, 33.0, 44.0, 55.0, 66.0 },
+					downstream.getCachedValue().toArray(), 1e-10);
+			Assert.assertArrayEquals(zeros, source.getCachedValue().toArray(), 1e-10);
+			Assert.assertArrayEquals(zeros, accumulator.getCachedValue().toArray(), 1e-10);
+		}
+	}
 }
