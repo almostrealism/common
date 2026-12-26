@@ -138,10 +138,19 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	/**
 	 * The names of the weights a model built from this dictionary has read through
 	 * {@link #require(String, TraversalPolicy)} or {@link #producer(String)}, or accounted for with
-	 * {@link #markRead(String)}, so
-	 * that {@link #unreadKeys()} can report a checkpoint tensor no part of the model uses.
+	 * {@link #markRead(String)}, so that {@link #unreadKeys()} can report a checkpoint tensor no
+	 * part of the model uses. A {@link #group} shares the set of the dictionary it was drawn from
+	 * and records its reads under their full names, so a read through a group is a read of the
+	 * dictionary the group belongs to.
 	 */
-	private final Set<String> readKeys = ConcurrentHashMap.newKeySet();
+	private final Set<String> readKeys;
+
+	/**
+	 * The prefix that turns a name of this dictionary into its name in {@link #readKeys}: empty for
+	 * a dictionary of its own, and the dotted path of a {@link #group} within the dictionary it was
+	 * drawn from.
+	 */
+	private final String readPrefix;
 
 	/** The metadata of the GGUF file the weights were read from, or {@code null} if none. */
 	private GgufMetadata metadata;
@@ -164,6 +173,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(String weightsDirectory) throws IOException {
 		super(weightsDirectory);
 		this.owning = true;
+		this.readKeys = ConcurrentHashMap.newKeySet();
+		this.readPrefix = "";
 		init();
 	}
 
@@ -176,6 +187,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(AssetGroupInfo assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.readKeys = ConcurrentHashMap.newKeySet();
+		this.readPrefix = "";
 		init();
 	}
 
@@ -188,6 +201,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(List<Asset> assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.readKeys = ConcurrentHashMap.newKeySet();
+		this.readPrefix = "";
 		init();
 	}
 
@@ -198,7 +213,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), new HashMap<>(), null, true);
+		this(weights, new HashMap<>(), new HashMap<>(), null, true, ConcurrentHashMap.newKeySet(), "");
 	}
 
 	/**
@@ -211,16 +226,22 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param quantized       the weights held in a block-quantised form
 	 * @param metadata        the metadata of the GGUF file the weights came from, or {@code null}
 	 * @param owning          whether this dictionary owns the tensors' native memory
+	 * @param readKeys        the set this dictionary records its reads in, shared with the
+	 *                        dictionary a group was drawn from
+	 * @param readPrefix      the prefix of this dictionary's names in {@code readKeys}
 	 */
 	private StateDictionary(Map<String, PackedCollection> weights,
 							Map<String, NumberSystem> sourceEncodings,
 							Map<String, BlockQuantizedTensor> quantized,
-							GgufMetadata metadata, boolean owning) {
+							GgufMetadata metadata, boolean owning,
+							Set<String> readKeys, String readPrefix) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
 		this.quantized = quantized;
 		this.metadata = metadata;
 		this.owning = owning;
+		this.readKeys = readKeys;
+		this.readPrefix = readPrefix;
 	}
 
 	/**
@@ -628,7 +649,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param key the weight's name
 	 */
 	public void markRead(String key) {
-		readKeys.add(key);
+		readKeys.add(readPrefix + key);
 	}
 
 	/**
@@ -638,8 +659,11 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @return an unmodifiable, sorted snapshot of the unread weight names
 	 */
 	public Set<String> unreadKeys() {
-		Set<String> unread = new TreeSet<>(keySet());
-		unread.removeAll(readKeys);
+		Set<String> unread = new TreeSet<>();
+		for (String key : keySet()) {
+			if (!readKeys.contains(readPrefix + key)) unread.add(key);
+		}
+
 		return java.util.Collections.unmodifiableSet(unread);
 	}
 
@@ -665,7 +689,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * {@code layers.0.mlp.up_proj.weight} for {@code model.layers.0.mlp.up_proj.weight}. The
 	 * group shares this dictionary's tensors rather than copying them, and is a non-owning view:
 	 * destroying a group releases nothing and leaves the root dictionary (and any sibling group)
-	 * intact, while destroying the root releases the weights every group drew from.
+	 * intact, while destroying the root releases the weights every group drew from. A weight read
+	 * through the group is {@link #markRead(String) recorded as read} in this dictionary as well,
+	 * so {@link #unreadKeys()} of either reports only what neither has read.
 	 *
 	 * @param name a name, or dotted path of names, within this dictionary
 	 * @return the weights under {@code name}; empty if there are none
@@ -687,7 +713,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		quantized.forEach((key, tensor) -> {
 			if (key.startsWith(prefix)) memberQuantized.put(key.substring(prefix.length()), tensor);
 		});
-		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false);
+		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false,
+				readKeys, readPrefix + prefix);
 	}
 
 	/**
@@ -733,7 +760,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false);
+		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false,
+				ConcurrentHashMap.newKeySet(), "");
 	}
 
 	/**

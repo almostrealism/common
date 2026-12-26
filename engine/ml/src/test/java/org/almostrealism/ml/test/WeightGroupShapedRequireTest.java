@@ -159,6 +159,35 @@ public class WeightGroupShapedRequireTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A weight read through a {@link StateDictionary#group(String) group}, or a group of a group, is
+	 * a read of the dictionary the group was drawn from, and a weight read through the dictionary is
+	 * a read in each of its groups.
+	 */
+	@Test(timeout = 60000)
+	public void groupReadsAreReadsOfTheDictionary() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("model.conv.weight", integers(0, 12).reshape(shape(4, 3)).evaluate());
+		weights.put("model.conv.bias", integers(0, 4).evaluate());
+		weights.put("model.extra.weight", integers(0, 2).evaluate());
+
+		try (StateDictionary dictionary = new StateDictionary(weights)) {
+			StateDictionary model = dictionary.group("model");
+			StateDictionary conv = model.group("conv");
+
+			conv.require("weight", shape(4, 3));
+			Assert.assertEquals(Set.of("bias"), conv.unreadKeys());
+			Assert.assertEquals(Set.of("conv.bias", "extra.weight"), model.unreadKeys());
+			Assert.assertEquals(Set.of("model.conv.bias", "model.extra.weight"), dictionary.unreadKeys());
+
+			dictionary.require("model.conv.bias", shape(4));
+			Assert.assertTrue(conv.unreadKeys().isEmpty());
+
+			model.markRead("extra.weight");
+			dictionary.requireAllRead("the test model");
+		}
+	}
+
 	/** A weight the dictionary does not hold is refused even when a shape is expected. */
 	@Test(timeout = 60000)
 	public void missingWeightIsRefused() {
