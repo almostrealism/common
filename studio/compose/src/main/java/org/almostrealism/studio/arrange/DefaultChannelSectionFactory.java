@@ -25,6 +25,7 @@ import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.filter.EnvelopeFeatures;
 import org.almostrealism.studio.optimize.FixedFilterChromosome;
 import org.almostrealism.studio.optimize.OptimizeFactorFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.TimeCell;
 import org.almostrealism.graph.temporal.WaveCell;
@@ -36,7 +37,6 @@ import org.almostrealism.io.Console;
 import org.almostrealism.time.Frequency;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.function.DoubleSupplier;
 import java.util.function.IntPredicate;
@@ -168,11 +168,10 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			return g;
 		}).collect(Collectors.toList()));
 
-		PackedCollection repeat = PackedCollection.of(
-				Arrays.stream(repeatChoices).map(this::factorForRepeat).toArray());
+		CollectionProducer repeat = factorForRepeat(c(repeatChoices));
 
 		this.simpleDuration = chromosome(IntStream.range(0, channels)
-				.mapToObj(i -> chromosome.addChoiceGene(repeat,1))
+				.mapToObj(i -> chromosome.addChoiceGene(repeat, 1))
 				.collect(Collectors.toList()));
 
 		this.simpleDurationSpeedUp = chromosome(IntStream.range(0, channels).mapToObj(i -> {

@@ -54,7 +54,6 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.DoubleSupplier;
 import java.util.function.DoubleUnaryOperator;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -129,7 +128,6 @@ import java.util.stream.Stream;
  * data.randFill();                     // Fill with uniform random [0,1)
  * data.randnFill();                    // Fill with normal distribution
  * data.identityFill();                 // Fill as identity matrix (2D only)
- * data.fill(pos -> pos[0] * pos[1]);   // Fill with function
  * data.replace(x -> x * 2.0);          // Transform in-place
  * }</pre>
  *
@@ -776,33 +774,6 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Fills all elements of this collection using the given supplier. With a memory ordering,
-	 * only the elements the ordering stores are written, as {@link #replace} writes them.
-	 *
-	 * @param values the supplier invoked once per element written
-	 * @return this collection
-	 */
-	public PackedCollection fill(DoubleSupplier values) {
-		setStoredMem(i -> values.getAsDouble());
-		return this;
-	}
-
-	/**
-	 * Fills this collection using the given function, which receives the multi-dimensional
-	 * position array for each element. With a memory ordering, only the elements the ordering
-	 * stores are written, as {@link #replace} writes them.
-	 *
-	 * @param f the function mapping a position array to a double value
-	 * @return this collection
-	 */
-	public PackedCollection fill(Function<int[], Double> f) {
-		double[] data = new double[getMemLength()];
-		getShape().stream().forEach(pos -> data[getShape().index(pos)] = f.apply(pos));
-		setStoredMem(i -> data[i]);
-		return this;
-	}
-
-	/**
 	 * Replaces every element of this collection by applying the given operator to the existing value.
 	 * With a memory ordering, the elements it leaves absent have no memory to write and stay absent;
 	 * only the stored elements are replaced, each where it is read.
@@ -823,15 +794,13 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection identityFill() {
-		return fill(pos -> {
-			for (int i = 0; i < pos.length; i++) {
-				if (pos[i] != pos[0]) {
-					return 0.0;
-				}
-			}
-
-			return 1.0;
-		});
+		TraversalPolicy shape = getShape();
+		double[] data = new double[getMemLength()];
+		shape.stream()
+				.filter(pos -> IntStream.of(pos).allMatch(p -> p == pos[0]))
+				.forEach(pos -> data[shape.index(pos)] = 1.0);
+		setStoredMem(i -> data[i]);
+		return this;
 	}
 
 	/**

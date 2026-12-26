@@ -24,7 +24,13 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.MappedByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 
 /**
  * Tests for the serialization surface of
@@ -87,18 +93,32 @@ public class MemoryDataSerializationTest extends TestSuiteBase {
 
 	/**
 	 * A direct buffer works as a read source — the flexibility the
-	 * {@link ByteBuffer} form exists to provide.
+	 * {@link ByteBuffer} form exists to provide. The buffer is a memory
+	 * mapping of a file the values were persisted to, the form in which
+	 * serialized data most often arrives directly.
+	 *
+	 * @throws IOException if the temporary file cannot be written or mapped
 	 */
 	@Test(timeout = 60000)
-	public void readFromDirectBuffer() {
+	public void readFromDirectBuffer() throws IOException {
 		PackedCollection source = testValues();
 
-		ByteBuffer direct = ByteBuffer.allocateDirect(8 * SIZE);
-		direct.put(source.persist());
-		direct.position(0);
-
+		Path file = Files.createTempFile("memory-data", ".bin");
 		PackedCollection restored = new PackedCollection(shape(SIZE));
-		restored.read(direct);
+
+		try {
+			try (OutputStream out = Files.newOutputStream(file)) {
+				source.persist(out);
+			}
+
+			try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+				MappedByteBuffer direct = channel.map(FileChannel.MapMode.READ_ONLY, 0, 8L * SIZE);
+				Assert.assertTrue(direct.isDirect());
+				restored.read(direct);
+			}
+		} finally {
+			Files.deleteIfExists(file);
+		}
 
 		for (int i = 0; i < SIZE; i++) {
 			Assert.assertEquals("element " + i,

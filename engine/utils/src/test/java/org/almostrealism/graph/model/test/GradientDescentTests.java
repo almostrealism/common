@@ -39,20 +39,23 @@ import java.util.stream.IntStream;
 public class GradientDescentTests extends TestSuiteBase implements ModelTestFeatures {
 
 	/** Coefficients for the linear function. */
-	private final double[] coeff = { 0.24, -0.1, 0.36 };
+	private final PackedCollection coeff = pack(0.24, -0.1, 0.36);
+
+	/** Weights of the two-input function {@code 2*x + y}. */
+	private final PackedCollection weights2 = pack(2.0, 1.0);
 
 	/** Function that multiplies input by 1.5. */
 	private final UnaryOperator<PackedCollection> func1 =
-			in -> PackedCollection.of(1.5 * in.valueAt(0));
+			in -> cp(in).multiply(1.5).evaluate();
 	/** Function that computes 2*x + y. */
 	private final UnaryOperator<PackedCollection> func2 =
-			in -> PackedCollection.of(in.valueAt(0) * 2 + in.valueAt(1));
+			in -> cp(in).multiply(cp(weights2)).sum().evaluate();
 	/** Function that computes weighted sum of three inputs. */
 	private final UnaryOperator<PackedCollection> func3 =
-			in -> PackedCollection.of(coeff[0] * in.valueAt(0) + coeff[1] * in.valueAt(1) + coeff[2] * in.valueAt(2));
+			in -> cp(in).multiply(cp(coeff)).sum().evaluate();
 	/** Function that applies coefficients to three inputs. */
 	private final UnaryOperator<PackedCollection> func3x3 =
-			in -> PackedCollection.of(coeff[0] * in.valueAt(0), coeff[1] * in.valueAt(1), coeff[2] * in.valueAt(2));
+			in -> cp(in).multiply(cp(coeff)).evaluate();
 
 	/**
 	 * Tests linear regression with single input and output.

@@ -364,15 +364,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		 * @return the derived standard {@code to_qkv} weight
 		 */
 		private PackedCollection standardQkv(int qSection, int kSection, int vSection) {
+			int sectionSize = DIM * DIM;
 			PackedCollection qkv = new PackedCollection(shape(3 * DIM, DIM));
-			qkv.fill(pos -> {
-				int row = pos[0];
-				int col = pos[1];
-				int section = row / DIM;
-				int within = row % DIM;
-				int srcSection = section == 0 ? qSection : section == 1 ? kSection : vSection;
-				return toQkv5.valueAt(srcSection * DIM + within, col);
-			});
+			qkv.setFrom(0, toQkv5, qSection * sectionSize, sectionSize);
+			qkv.setFrom(sectionSize, toQkv5, kSection * sectionSize, sectionSize);
+			qkv.setFrom(2 * sectionSize, toQkv5, vSection * sectionSize, sectionSize);
 			return qkv;
 		}
 	}

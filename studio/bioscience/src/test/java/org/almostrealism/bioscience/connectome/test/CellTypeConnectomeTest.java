@@ -134,9 +134,7 @@ public class CellTypeConnectomeTest extends TestSuiteBase {
 			assertTrue(weights.getMemLength() > (1 << 24));
 
 			for (int k : new int[] { 0, t / 2, t - 1 }) {
-				try (PackedCollection e = new PackedCollection(shape(t))) {
-					e.clear();
-					e.setMem(k, 1.0);
+				try (PackedCollection e = oneHot(t, k).evaluate()) {
 					PackedCollection column = matmul(cp(weights), cp(e)).evaluate();
 					assertEquals(t, column.getMemLength());
 

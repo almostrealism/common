@@ -19,6 +19,7 @@ package org.almostrealism.studio.optimize.test;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.heredity.ChoiceGene;
 import org.almostrealism.studio.optimize.OptimizeFactorFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -87,11 +88,41 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 	/** {@code factorForRepeat} must encode beats as a base-2 logarithm scaled into the unit range. */
 	@Test(timeout = 60000)
 	public void repeatFactorEncodesLogBeats() {
-		Assert.assertEquals(0.5, factorForRepeat(1.0), EPS);
-		Assert.assertEquals(2.0 / 16 + 0.5, factorForRepeat(4.0), EPS);
+		Assert.assertEquals(0.5, eval(factorForRepeat(c(1.0))), EPS);
+		Assert.assertEquals(2.0 / 16 + 0.5, eval(factorForRepeat(c(4.0))), EPS);
 
-		double f = factorForRepeat(8.0);
+		double f = eval(factorForRepeat(c(8.0)));
 		Assert.assertEquals(8.0, Math.pow(2.0, 16 * (f - 0.5)), 1.0e-6);
+	}
+
+	/**
+	 * Encoding a set of repeat choices at once must encode each element independently:
+	 * these are the factors a channel's repeat-duration choice gene offers.
+	 */
+	@Test(timeout = 60000)
+	public void repeatFactorEncodesEachChoice() {
+		PackedCollection factors = factorForRepeat(c(8.0, 16.0, 32.0)).evaluate();
+		Assert.assertEquals(3, factors.getMemLength());
+		Assert.assertEquals(3.0 / 16 + 0.5, factors.toDouble(0), EPS);
+		Assert.assertEquals(4.0 / 16 + 0.5, factors.toDouble(1), EPS);
+		Assert.assertEquals(5.0 / 16 + 0.5, factors.toDouble(2), EPS);
+	}
+
+	/**
+	 * A repeat-duration {@link ChoiceGene} offered the computed repeat factors must select the
+	 * encoded factor of the chosen element: the lowest, middle and highest gene values pick
+	 * the encodings of the first, second and third repeat choice.
+	 */
+	@Test(timeout = 60000)
+	public void repeatChoiceGeneSelectsEncodedFactor() {
+		double[] genes = {0.0, 0.5, 1.0};
+		double[] expected = {3.0 / 16 + 0.5, 4.0 / 16 + 0.5, 5.0 / 16 + 0.5};
+
+		for (int i = 0; i < genes.length; i++) {
+			ChoiceGene gene = new ChoiceGene(g(genes[i]), factorForRepeat(c(8.0, 16.0, 32.0)));
+			PackedCollection selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate();
+			Assert.assertEquals(expected[i], selected.toDouble(0), EPS);
+		}
 	}
 
 	/** Delay seconds must encode with multiplier 60 and exponent 3. */
@@ -162,13 +193,13 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 
 	/**
 	 * {@code durationAdjustment} starts at the initial speed factor and halves it at each
-	 * elapsed interval past the offset. Here {@code factorForRepeat(1.0)} encodes an
+	 * elapsed interval past the offset. Here {@code factorForRepeat(c(1.0))} encodes an
 	 * initial factor of one, the interval is four samples and the offset is ten samples;
 	 * the factor stays at one until the offset, then halves at each four-sample interval.
 	 */
 	@Test(timeout = 120000)
 	public void durationAdjustmentHalvesEachInterval() {
-		Producer<PackedCollection> rp = c(factorForRepeat(1.0));
+		Producer<PackedCollection> rp = factorForRepeat(c(1.0));
 		Producer<PackedCollection> interval = c(4.0);
 		Producer<PackedCollection> offset = c(10.0);
 
@@ -176,6 +207,21 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 		Assert.assertEquals(1.0, eval(durationAdjustment(rp, interval, offset, c(10.0))), EPS);
 		Assert.assertEquals(0.5, eval(durationAdjustment(rp, interval, offset, c(14.0))), EPS);
 		Assert.assertEquals(0.25, eval(durationAdjustment(rp, interval, offset, c(18.0))), EPS);
+	}
+
+	/**
+	 * {@code durationAdjustment} must decode what {@code factorForRepeat} encodes: before the
+	 * speed-up offset the multiplier is the encoded number of beats, for rates other than one.
+	 */
+	@Test(timeout = 120000)
+	public void durationAdjustmentDecodesRepeatFactor() {
+		Producer<PackedCollection> interval = c(4.0);
+		Producer<PackedCollection> offset = c(10.0);
+
+		Assert.assertEquals(8.0, eval(durationAdjustment(factorForRepeat(c(8.0)),
+				interval, offset, c(0.0))), 1.0e-4);
+		Assert.assertEquals(0.25, eval(durationAdjustment(factorForRepeat(c(0.25)),
+				interval, offset, c(0.0))), 1.0e-6);
 	}
 
 	/**

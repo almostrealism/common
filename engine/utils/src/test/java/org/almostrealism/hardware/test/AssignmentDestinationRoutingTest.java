@@ -24,8 +24,11 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.PackedCollectionRepeat;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.AcceleratedComputationOperation;
+import org.almostrealism.hardware.AcceleratedOperation;
+import org.almostrealism.hardware.DestinationEvaluable;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.jvm.JVMMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -310,5 +313,30 @@ public class AssignmentDestinationRoutingTest extends TestSuiteBase {
 	 */
 	private static CollectionProducerComputation.IsolatedProcess isolated(CollectionProducer computation) {
 		return new CollectionProducerComputation.IsolatedProcess(computation);
+	}
+
+	/**
+	 * Assigns a constant into a destination held in JVM heap memory and verifies that every
+	 * element receives the constant, and that the assignment writes the heap array directly
+	 * rather than dispatching a kernel: the destination is host memory, so a kernel would only
+	 * add compilation and staging of the destination through native memory.
+	 */
+	@Test(timeout = 60000)
+	public void constantFillsHeapDestination() {
+		int n = 5;
+
+		try (PackedCollection dst = new PackedCollection(n)) {
+			dst.reallocate(new JVMMemoryProvider());
+			dst.fill(-1.0);
+
+			Runnable op = a(p(dst), constant(shape(n), 3.0)).get();
+			Assert.assertFalse("expected a direct write of the heap destination, got " +
+					op.getClass().getName(), op instanceof DestinationEvaluable || op instanceof AcceleratedOperation);
+			op.run();
+
+			for (int i = 0; i < n; i++) {
+				Assert.assertEquals(3.0, dst.toDouble(i), 0.0);
+			}
+		}
 	}
 }

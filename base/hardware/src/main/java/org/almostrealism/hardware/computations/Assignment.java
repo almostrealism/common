@@ -505,6 +505,14 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * is read with {@link Provider#valueOf(Supplier, Class)} without evaluating anything; a provider
 	 * whose value is not a {@link MemoryBank} is compiled with the assignment.</p>
 	 *
+	 * <p>A constant assigned into a destination whose memory is {@link JVMMemory} is written with
+	 * {@link JVMMemory#fill(MemoryData, int, double)}. This is a host write, and it is intended:
+	 * the destination is JVM heap memory, so the data is on the host by definition and there is
+	 * no copy between the host and an accelerator to avoid. Compiling the assignment instead adds
+	 * kernel compilation and, on every run, staging of the heap destination through native
+	 * memory; {@code AssignmentHeapDestinationTimingTest} measures the difference. Every other
+	 * destination is written by a kernel or a device copy.</p>
+	 *
 	 * @return a runnable that writes the destination directly, or null to compile the assignment
 	 */
 	private Runnable getDirect() {
@@ -548,7 +556,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 
 		OptionalDouble s = Algebraic.getConstant(in);
 
-		// A constant written into regular JVMMemory is a direct fill
+		// A constant written into regular JVMMemory is a direct fill: the destination is host memory
 		if (s.isPresent()) {
 			MemoryData d = ((Provider<MemoryData>) out.get()).get();
 

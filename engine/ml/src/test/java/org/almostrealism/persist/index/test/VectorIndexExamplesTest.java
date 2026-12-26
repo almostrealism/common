@@ -35,10 +35,7 @@ import java.util.List;
 import java.util.Random;
 
 import static org.almostrealism.persist.index.test.DiskStoreTestSupport.deleteRecursively;
-import static org.almostrealism.persist.index.test.DiskStoreTestSupport.gaussianValues;
-import static org.almostrealism.persist.index.test.DiskStoreTestSupport.gaussianVector;
 import static org.almostrealism.persist.index.test.DiskStoreTestSupport.makeRecord;
-import static org.almostrealism.persist.index.test.DiskStoreTestSupport.vec;
 
 /**
  * Drift guard for the vector-index internals page ({@code docs/internals/vector-index.md}).
@@ -100,15 +97,12 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 			index.insert("distractor-" + i, gaussianVector(DIMENSION, random));
 		}
 
-		double[] query = gaussianValues(DIMENSION, random);
-		double[] planted = new double[DIMENSION];
-		for (int i = 0; i < DIMENSION; i++) {
-			planted[i] = query[i] + 0.05 * random.nextGaussian();
-		}
-		index.insert("planted", vec(planted));
+		PackedCollection query = gaussianVector(DIMENSION, random);
+		PackedCollection planted = cp(query).add(randn(shape(DIMENSION), random).multiply(0.05)).evaluate();
+		index.insert("planted", planted);
 
 		List<HnswIndex.IdScore> results =
-				index.search(vec(query), 5);
+				index.search(query, 5);
 
 		Assert.assertEquals(DISTRACTORS + 1, index.size());
 		Assert.assertEquals(5, results.size());
@@ -133,10 +127,10 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 		SimilarityMetric metric = SimilarityMetric.COSINE;
 
 		PackedCollection candidates = new PackedCollection(3, 2);
-		candidates.setFrom(0, metric.normalize(vec(3.0, 4.0)), 0, 2);
-		candidates.setFrom(2, metric.normalize(vec(0.0, 2.0)), 0, 2);
-		candidates.setFrom(4, metric.normalize(vec(-1.0, 0.0)), 0, 2);
-		PackedCollection query = metric.normalize(vec(1.0, 0.0));
+		candidates.setFrom(0, metric.normalize(pack(3.0, 4.0)), 0, 2);
+		candidates.setFrom(2, metric.normalize(pack(0.0, 2.0)), 0, 2);
+		candidates.setFrom(4, metric.normalize(pack(-1.0, 0.0)), 0, 2);
+		PackedCollection query = metric.normalize(pack(1.0, 0.0));
 
 		PackedCollection scores = metric.similarities(cp(candidates), cp(query)).evaluate();
 
@@ -238,8 +232,8 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 		try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			Assert.assertTrue(store.setIndexModel("model-a"));
-			store.put("x", makeRecord("x", "first", 1), vec(1.0, 0.0, 0.0));
-			store.put("y", makeRecord("y", "second", 2), vec(0.0, 1.0, 0.0));
+			store.put("x", makeRecord("x", "first", 1), pack(1.0, 0.0, 0.0));
+			store.put("y", makeRecord("y", "second", 2), pack(0.0, 1.0, 0.0));
 
 			Assert.assertFalse("Declaring the recorded model is a no-op",
 					store.setIndexModel("model-a"));
@@ -248,13 +242,13 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 			Assert.assertTrue("A different model discards the index",
 					store.setIndexModel("model-b"));
 			Assert.assertEquals(0, store.indexedEmbeddingCount());
-			Assert.assertTrue(store.search(vec(1.0, 0.0, 0.0), 10).isEmpty());
+			Assert.assertTrue(store.search(pack(1.0, 0.0, 0.0), 10).isEmpty());
 			Assert.assertEquals("first", store.get("x").getContent());
 
-			store.insertEmbedding("x", vec(0.0, 0.0, 0.0, 1.0));
+			store.insertEmbedding("x", pack(0.0, 0.0, 0.0, 1.0));
 
 			List<SearchResult<TestRecordProto.TestRecord>> results =
-					store.search(vec(0.0, 0.0, 0.0, 1.0), 10);
+					store.search(pack(0.0, 0.0, 0.0, 1.0), 10);
 			Assert.assertEquals(1, results.size());
 			Assert.assertEquals("x", results.get(0).getId());
 			Assert.assertFalse("A record not re-embedded stays excluded",
@@ -396,6 +390,18 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 			Assert.assertEquals("content-0", reopened.get("rec-0").getContent());
 			Assert.assertEquals("content-2", reopened.get("rec-2").getContent());
 		}
+	}
+
+	/**
+	 * Draws a vector from a standard Gaussian, consuming {@code dimension} values of
+	 * {@code random} in order.
+	 *
+	 * @param dimension vector dimensionality
+	 * @param random    random source
+	 * @return a new vector
+	 */
+	private PackedCollection gaussianVector(int dimension, Random random) {
+		return randn(shape(dimension), random).evaluate();
 	}
 
 	/**

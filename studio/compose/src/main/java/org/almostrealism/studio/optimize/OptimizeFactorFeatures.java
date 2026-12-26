@@ -57,6 +57,16 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	int POLYCYCLIC_CHROMOSOME_SIZE = 6;
 
 	/**
+	 * Number of doublings of the repeat rate spanned by the unit range of a repeat factor:
+	 * {@link #factorForRepeat(Producer)} divides {@code log2(beats)} by it and
+	 * {@link #durationAdjustment(Producer, Producer, Producer, Producer)} multiplies by it.
+	 */
+	double REPEAT_FACTOR_OCTAVES = 16.0;
+
+	/** Repeat factor value that encodes a repeat rate of one beat. */
+	double REPEAT_FACTOR_CENTER = 0.5;
+
+	/**
 	 * Initializes adjustment envelope genes for the given number of channels on the
 	 * supplied chromosome. Each gene encodes a time-polynomial envelope with delay,
 	 * wavelength, exponent, scale, and offset parameters.
@@ -182,14 +192,16 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	}
 
 	/**
-	 * Returns the unit-range gene factor value that encodes the given number of beats as a
-	 * repeat rate.
+	 * Returns the unit-range gene factor values that encode each of the given numbers of beats
+	 * as a repeat rate, {@code log2(beats) / REPEAT_FACTOR_OCTAVES + REPEAT_FACTOR_CENTER}.
 	 *
-	 * @param beats the repeat rate in beats
-	 * @return the encoded factor value in the unit range
+	 * @param beats the repeat rates in beats
+	 * @return a producer of the encoded factor values, one per element of {@code beats}
+	 * @see #durationAdjustment(Producer, Producer, Producer, Producer) which decodes this factor
+	 *      as {@code 2^(REPEAT_FACTOR_OCTAVES * (rp - REPEAT_FACTOR_CENTER))}
 	 */
-	default double factorForRepeat(double beats) {
-		return ((Math.log(beats) / Math.log(2)) / 16) + 0.5;
+	default CollectionProducer factorForRepeat(Producer<PackedCollection> beats) {
+		return log(beats).divide(Math.log(2) * REPEAT_FACTOR_OCTAVES).add(REPEAT_FACTOR_CENTER);
 	}
 
 	/**
@@ -452,12 +464,14 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	 * @param speedUpOffset   the offset in samples before speed-up begins
 	 * @param time            the current playback time in samples
 	 * @return a producer yielding the duration adjustment multiplier at each sample
+	 * @see #factorForRepeat(Producer) which encodes the {@code rp} this method decodes
 	 */
 	default CollectionProducer durationAdjustment(Producer<PackedCollection> rp,
 												  Producer<PackedCollection> speedUpDuration,
 												  Producer<PackedCollection> speedUpOffset,
 												  Producer<PackedCollection> time) {
-		CollectionProducer initial = pow(c(2.0), c(16).multiply(c(-0.5).add(rp)));
+		CollectionProducer initial = pow(c(2.0),
+				c(REPEAT_FACTOR_OCTAVES).multiply(c(-REPEAT_FACTOR_CENTER).add(rp)));
 
 		Producer<PackedCollection> speedUp = max(c(0.0), subtract(time, speedUpOffset));
 		speedUp = floor(divide(speedUp, speedUpDuration));
