@@ -488,7 +488,7 @@ Limits:
 | #1503 | Align unknown queue-wait boundary with the overlap rule | `QueueWaitStats`, `WindowStatsAggregator` (controller statistics) | None |
 | #1488 | Close guard holes: volume spellings, Include globs, forged reply marker | `github/ReviewThread`, `jobs/BranchPullRequests`, test fakes | None |
 | #1484 | Defer merge archive offer while a branch PR is open; share predicates | `workstream/WorkstreamLifecycle` (new), `api/MergeArchiveOffer`, `GitHubWebhookHandler`, `RepositoryBinding`, `jobs/PullRequestDetector` | None |
-| #1478 | Refuse a second job on a branch atomically in the controller | `BranchSubmissionGate`, `InFlightJobQueries`, `JobStateUnavailableException`, `PermissionBypassPolicy` (controller) | None |
+| #1478 | Refuse a second job on a branch atomically in the controller | `BranchSubmissionGate`, `JobStateUnavailableException`, `PermissionBypassPolicy` (controller) | None |
 | **#1466** | **Dispatch waiting jobs first-come to free workers, safely** | 35 FlowTree files; see below | **Yes** |
 | #1457 | Route every companion-branch submission through its owning workstream | `CompanionDispatch`, `WorkstreamRegistrationHandler`, `NotifierRegistry` (controller) | None |
 | #1456 | Give API handlers request collaborators; shrink FlowTreeApiEndpoint | API handler refactor, `submission/PhaseSwitchOverrides` | None |

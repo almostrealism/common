@@ -19,6 +19,7 @@ package org.almostrealism.audio.synth;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.audio.line.OutputLine;
@@ -102,28 +103,36 @@ public class LFO implements ModulationSource, Lifecycle, Destroyable, CodeFeatur
 	private final int sampleRate;
 
 	/** The phase, in [0, 1), on the device. */
-	private final PackedCollection phase;
+	@Owned
+	private PackedCollection phase;
 
 	/** The held random value of {@link Shape#SAMPLE_HOLD}, on the device. */
-	private final PackedCollection hold;
+	@Owned
+	private PackedCollection hold;
 
 	/** The phase as it was at the start of the tick, read while the phase is rewritten. */
-	private final PackedCollection previousPhase;
+	@Owned
+	private PackedCollection previousPhase;
 
 	/** The held value as it was at the start of the tick, read while it is rewritten. */
-	private final PackedCollection previousHold;
+	@Owned
+	private PackedCollection previousHold;
 
 	/** The per-sample phase increment, {@code frequency / sampleRate}, written at control boundaries. */
-	private final PackedCollection increment;
+	@Owned
+	private PackedCollection increment;
 
 	/** The {@link Shape#ordinal() ordinal} of the shape, written at control boundaries. */
-	private final PackedCollection shapeIndex;
+	@Owned
+	private PackedCollection shapeIndex;
 
 	/** Single-element PackedCollection holding the current LFO output for GPU-accessible consumers. */
-	private final PackedCollection output;
+	@Owned
+	private PackedCollection output;
 
 	/** The device-side uniform random source of the held values. */
-	private final CounterRandom noise;
+	@Owned
+	private CounterRandom noise;
 
 	/** The compiled draw of a new held value that {@link #reset()} runs, or null before the first reset. */
 	private Runnable redraw;
@@ -358,15 +367,15 @@ public class LFO implements ModulationSource, Lifecycle, Destroyable, CodeFeatur
 	 * random source, and the compiled redraw operation. An owner that drops an LFO &mdash; for
 	 * example when modulation is disabled &mdash; calls this so the native buffers are not
 	 * leaked; every release is attempted even if an earlier one fails. The compiled redraw
-	 * operation is released before the collections it reads. The LFO is not usable
-	 * after it is destroyed.
+	 * operation is released before the {@link Owned} collections it reads, which the default
+	 * {@code destroy()} releases with the random source. The LFO is not usable after it is
+	 * destroyed.
 	 */
 	@Override
 	public void destroy() {
-		Try.runAll(List.of(
+		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(redraw),
-				phase::destroy, hold::destroy, previousPhase::destroy, previousHold::destroy,
-				increment::destroy, shapeIndex::destroy, output::destroy, noise::destroy));
+				() -> Destroyable.super.destroy()));
 		redraw = null;
 	}
 
