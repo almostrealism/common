@@ -206,7 +206,8 @@ public class NodeConfig {
 		this.kind = kind;
 		this.labels = new LinkedHashMap<>(labels);
 		this.attributes = new LinkedHashMap<>(attributes);
-		this.engine = ContainerEngine.forKey(attributes.get(ENGINE));
+		this.engine = KeyedConstant.forKey("container engine", ContainerEngine.class,
+				attributes.getOrDefault(ENGINE, ContainerEngine.DOCKER.key()));
 		requireValidAttributes();
 	}
 
@@ -604,7 +605,7 @@ public class NodeConfig {
 			String attribute = key.substring(key.lastIndexOf('.') + 1);
 			if (attribute.equals(KIND)) {
 				kinds.put(parseIndex(key.substring(NODE_PREFIX.length(), end), key),
-						NodeKind.forKey(p.getProperty(key)));
+						KeyedConstant.forKey("node kind", NodeKind.class, p.getProperty(key)));
 			} else if (ATTRIBUTES.contains(attribute)) {
 				attributesByIndex.computeIfAbsent(
 						parseIndex(key.substring(NODE_PREFIX.length(), end), key),

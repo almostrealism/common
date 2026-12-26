@@ -417,6 +417,38 @@ public class PodmanNodeTest extends TestSuiteBase {
 		Assert.assertEquals(0, session.awaitExit());
 	}
 
+	/**
+	 * The installer's check names exactly one node list: none, or more than one, is a usage
+	 * error rather than a check that silently passes, and a missing file is reported.
+	 */
+	@Test(timeout = 10000)
+	public void theInstallCheckNamesOneNodeList() {
+		IllegalArgumentException none = Assert.assertThrows(IllegalArgumentException.class,
+				() -> ContainerEngine.main(new String[0]));
+		Assert.assertTrue(none.getMessage(), none.getMessage().contains("Usage"));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> ContainerEngine.main(new String[] { "a.properties", "b.properties" }));
+		Assert.assertThrows(IOException.class, () -> ContainerEngine.main(new String[] {
+				folder.getRoot().toPath().resolve("absent.properties").toString() }));
+	}
+
+	/**
+	 * The installer's check passes a node list whose container Nodes run on docker, without
+	 * touching a daemon, and fails one the Server would refuse to read.
+	 */
+	@Test(timeout = 10000)
+	public void theInstallCheckReadsTheNodeListAsTheServerDoes() throws IOException {
+		Path valid = write("valid.properties", "nodes.0.kind=native\n"
+				+ "nodes.1.kind=docker\nnodes.1.image=localhost/agent:test\n");
+		ContainerEngine.main(new String[] { valid.toString() });
+
+		Path unknown = write("unknown.properties",
+				"nodes.0.kind=docker\nnodes.0.image=localhost/agent:test\nnodes.0.engine=containerd\n");
+		IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+				() -> ContainerEngine.main(new String[] { unknown.toString() }));
+		Assert.assertTrue(e.getMessage(), e.getMessage().contains("Unknown container engine"));
+	}
+
 	/** Returns a launcher that drives the stand-in. */
 	private PodmanCliContainerLauncher launcher(NodeConfig config) {
 		return new PodmanCliContainerLauncher(config, podman.toString(), environment);

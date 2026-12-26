@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
 import java.util.Properties;
 
 /**
@@ -41,7 +40,7 @@ import java.util.Properties;
  * @see DockerCliContainerLauncher
  * @see PodmanCliContainerLauncher
  */
-public enum ContainerEngine {
+public enum ContainerEngine implements KeyedConstant {
 	/** The {@code docker} CLI and its daemon; the default. */
 	DOCKER("docker") {
 		@Override
@@ -79,6 +78,7 @@ public enum ContainerEngine {
 	 *
 	 * @return  The configuration key; never {@code null}.
 	 */
+	@Override
 	public String key() {
 		return key;
 	}
@@ -94,24 +94,6 @@ public enum ContainerEngine {
 	 * @see NodeConfig#containerLauncher()
 	 */
 	abstract ContainerLauncher launcher(NodeConfig config);
-
-	/**
-	 * Resolves a {@code nodes.<i>.engine} configuration value to its constant.
-	 *
-	 * @param key  The configuration value, matched case-insensitively, or {@code null}
-	 *             when the entry names no engine.
-	 * @return  The matching engine; {@link #DOCKER} for {@code null}.
-	 * @throws IllegalArgumentException  If no engine uses the given value.
-	 */
-	static ContainerEngine forKey(String key) {
-		if (key == null) return DOCKER;
-
-		String normalized = key.trim().toLowerCase(Locale.ROOT);
-		for (ContainerEngine engine : values()) {
-			if (engine.key.equals(normalized)) return engine;
-		}
-		throw new IllegalArgumentException("Unknown container engine: " + key);
-	}
 
 	/**
 	 * Checks that every container Node of a node list can run its containers on this host
