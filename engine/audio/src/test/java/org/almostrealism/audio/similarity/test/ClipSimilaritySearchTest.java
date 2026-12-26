@@ -612,6 +612,35 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The library's own copy of a clip is not listed as similar to it, under the clip's name or
+	 * another one, in the root's column or in a deeper one, just as a library sound's copies are
+	 * not. The next closest sound is listed first instead.
+	 */
+	@Test(timeout = 120000)
+	public void copiesOfTheClipAreNotListed() throws IOException {
+		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE));
+
+		String renamed = addSample(samples.resolve("Renamed.wav"), tone(233.0));
+		String low = addSample(samples.resolve("Low.wav"), tone(220.0));
+		String high = addSample(samples.resolve("High.wav"), tone(3520.0));
+		File query = write(tempDir.resolve("outside/Query.wav"), tone(233.0));
+		Assert.assertEquals("the library holds a copy of the clip",
+				FileWaveDataProvider.computeIdentifier(new File(renamed)),
+				FileWaveDataProvider.computeIdentifier(query));
+
+		WaveDetailsNode root = WaveDetailsNode.forClip(library,
+				new FileWaveDataProvider(query.getPath()), query.getPath(), 1);
+		described(root.getDetails());
+		Assert.assertEquals("the copy is not its own closest match", List.of(low),
+				root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList());
+
+		WaveDetailsNode child = root.getChildren().iterator().next();
+		child.prepareChildren();
+		Assert.assertEquals("the copy is not listed in the next column either", List.of(high),
+				child.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList());
+	}
+
+	/**
 	 * Makes a library whose only record cannot be read the test's library.
 	 *
 	 * @throws IOException if the library folder cannot be created

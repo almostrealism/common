@@ -165,6 +165,26 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	private boolean ownsDetails;
 
 	/**
+	 * Content identifier of the sound this node represents: its details' identifier, or, for a
+	 * clip whose details have none ({@link #forClip}), that of the clip's file. {@code null}
+	 * if neither is known. A copy of the sound with this content is not listed as similar to it.
+	 */
+	private String contentIdentifier;
+
+	/**
+	 * Returns how many of the nearest items by mean-pooled embedding a node
+	 * scores when computing its children: at least
+	 * {@link SimilaritySearch#RANKED_CANDIDATES}, and
+	 * {@value #CANDIDATES_PER_CHILD} per child it may list.
+	 *
+	 * @param childLimit maximum number of children the node may list
+	 * @return the number of nearest items scored
+	 */
+	public static int candidateCount(int childLimit) {
+		return Math.max(SimilaritySearch.RANKED_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
+	}
+
+	/**
 	 * Creates a node for the audio file at the given path.
 	 * <p>
 	 * The {@link WaveDetails} are retrieved from the library synchronously.
@@ -224,13 +244,16 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 		this.resourcePath = resourcePath;
 		this.childLimit = childLimit;
 		this.excludedIdentifiers = excludedIdentifiers;
+		this.contentIdentifier = details == null ? null : details.getIdentifier();
 	}
 
 	/**
 	 * Describes a clip that need not belong to the library
 	 * ({@link AudioLibrary#describeClip(WaveDataProvider)}) and returns a root for it
 	 * whose first level, the library's items that sound most like the clip, is already
-	 * computed. Nothing is added to the library.
+	 * computed. Nothing is added to the library. When the clip has a file, the library's
+	 * own copies of that file, under any name, are left out of the tree as a library
+	 * item's copies are.
 	 * <p>
 	 * The described details hold native feature memory that only the returned root
 	 * refers to, so the root owns them: {@link #destroy() destroying} the root once it
@@ -250,8 +273,14 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 		WaveDetails query = library.describeClip(provider);
 		if (query == null) return null;
 
+		// The details have no identifier, so that no score is stored against them; the file's
+		// own identifier is what tells the library's copies of the clip from other sounds
+		String identifier = resourcePath == null ? null :
+				FileWaveDataProvider.computeIdentifier(new File(resourcePath));
+
 		WaveDetailsNode root = new WaveDetailsNode(library, query, resourcePath,
-				childLimit, Collections.emptySet());
+				childLimit, identifier == null ? Collections.emptySet() : Set.of(identifier));
+		root.contentIdentifier = identifier;
 		root.ownsDetails = true;
 
 		try {
@@ -342,12 +371,12 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	protected void refreshChildren() {
 		Set<String> excluded = excludedIdentifiers == null ? Collections.emptySet() : excludedIdentifiers;
 		Map<String, Double> similarities = library.getNearestSimilarities(details,
-				Math.max(SimilaritySearch.RANKED_CANDIDATES, CANDIDATES_PER_CHILD * childLimit), excluded);
+				candidateCount(childLimit), excluded);
 
 		PathResolver paths = new PathResolver();
 		Set<String> listedPaths = new HashSet<>();
 		List<ListedSound> listedSounds = new ArrayList<>();
-		if (resourcePath != null) listedSounds.add(ListedSound.of(details.getIdentifier(), resourcePath, 1.0));
+		if (resourcePath != null) listedSounds.add(ListedSound.of(contentIdentifier, resourcePath, 1.0));
 
 		List<WaveDetailsNode> nodes = new ArrayList<>();
 		for (WaveDetailsStore.NeighborResult entry : SimilaritySearch.mostSimilarFirst(similarities)) {
@@ -392,7 +421,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 		// ancestors and their siblings), this node, and all of its children, so
 		// that a deeper column never repeats a sound already shown to its left
 		Set<String> childExclusions = new HashSet<>(excluded);
-		childExclusions.add(details.getIdentifier());
+		childExclusions.add(contentIdentifier);
 		nodes.stream()
 				.map(WaveDetailsNode::getDetails)
 				.map(WaveDetails::getIdentifier)
