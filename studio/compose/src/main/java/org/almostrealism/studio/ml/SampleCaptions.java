@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.format.AudioFileType;
+import org.almostrealism.io.CompleteFileWrite;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
@@ -28,10 +29,8 @@ import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -124,23 +123,15 @@ public class SampleCaptions implements ConsoleFeatures {
 
 	/**
 	 * Writes the captions to the file, replacing it only once the new contents are complete. The
-	 * complete contents are written to a sibling temporary file first and then renamed over the
-	 * file, atomically where the file system supports it; on one that does not (some network or
-	 * mounted file systems), the temporary file is moved with an ordinary replacing move, which
-	 * still never leaves a partially written caption file behind.
+	 * write is a {@link CompleteFileWrite#replacing(Path) complete replacing write}, so a run that
+	 * is cut short never leaves a partially written caption file behind.
 	 *
 	 * @throws IOException if the file cannot be written
 	 */
 	public void save() throws IOException {
-		Path target = file.getAbsoluteFile().toPath();
-		Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
-		Files.writeString(temporary, JSON.writerWithDefaultPrettyPrinter().writeValueAsString(captions),
-				StandardCharsets.UTF_8);
-		try {
-			Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-		} catch (AtomicMoveNotSupportedException e) {
-			Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
-		}
+		CompleteFileWrite.replacing(file.getAbsoluteFile().toPath()).write(partial ->
+				Files.writeString(partial, JSON.writerWithDefaultPrettyPrinter().writeValueAsString(captions),
+						StandardCharsets.UTF_8));
 	}
 
 	/**
