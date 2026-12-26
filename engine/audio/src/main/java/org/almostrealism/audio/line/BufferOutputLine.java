@@ -163,10 +163,21 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	 * time this method is called; the samples are read from the buffer when the producer is
 	 * evaluated.
 	 *
+	 * <p>A collection holds at least one element, so there is no producer for a capture of
+	 * no frames: before anything has been written, or after {@link #reset()} or
+	 * {@link #destroy()}, this method throws. The measurement producers, such as
+	 * {@link #peak()}, are defined for an empty capture and measure zero.</p>
+	 *
 	 * @return a producer with one element per captured frame
+	 * @throws IllegalStateException if no frames have been captured
 	 */
 	public CollectionProducer getCapturedAudio() {
-		return cp(buffer).subset(shape(capturedFrames()), 0);
+		int frames = capturedFrames();
+		if (frames == 0) {
+			throw new IllegalStateException("No audio has been captured");
+		}
+
+		return cp(buffer).subset(shape(frames), 0);
 	}
 
 	/**

@@ -203,6 +203,25 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	}
 
 	/**
+	 * There is no producer for a capture of no frames: getCapturedAudio refuses a line that
+	 * has captured nothing, before any write and again after a reset, and serves the capture
+	 * once frames are written.
+	 */
+	@Test(timeout = 30000)
+	public void capturedAudioRequiresACapture() {
+		BufferOutputLine buffer = new BufferOutputLine(8);
+		assertThrows(IllegalStateException.class, buffer::getCapturedAudio);
+
+		buffer.write(pack(0.5, -0.25));
+		PackedCollection captured = buffer.getCapturedAudio().evaluate();
+		assertEquals(2, captured.getMemLength());
+		assertEquals(-0.25, captured.toDouble(1), 1e-6);
+
+		buffer.reset();
+		assertThrows(IllegalStateException.class, buffer::getCapturedAudio);
+	}
+
+	/**
 	 * Tests detection of audio: silent audio has no non-zero frames, non-silent audio has some.
 	 */
 	@Test(timeout = 30000)
