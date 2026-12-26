@@ -487,6 +487,46 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * An archived workstream whose last job still runs holds the branch of a
+     * repository the job checks out as a dependent, as it does that of the
+     * job's primary checkout.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void archivedPeerOfADependentCheckoutHoldsTheQueue() throws IOException {
+        notifier.getWorkstreams().get(WORKSTREAM_ID).setDependentRepos(List.of(DEPENDENT_REPO));
+        Workstream peer = workstream("ws-branch-queue-archived", DEPENDENT_REPO);
+        notifier.registerWorkstream(peer);
+        stats.recordJobSubmitted("archived-job", peer.getWorkstreamId(), "last work", "ci", Map.of(), Instant.now());
+        peer.setArchived(true);
+
+        String queued = queueId(submit("queued", queue()));
+        Assert.assertTrue("nothing starts beside the archived workstream's job", server.queued.isEmpty());
+        Assert.assertEquals("archived-job", field(entry(queued), "behindJobId"));
+    }
+
+    /**
+     * A job whose row could not be written is known only to its notifier; it
+     * holds the queue all the same, and the queued job starts once it ends.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void jobWithoutARowHoldsTheQueue() throws IOException {
+        notifier.setStatsStore(stats);
+        notifier.onJobSubmitted(WORKSTREAM_ID, JobCompletionEvent.started("rowless-job", "unrecorded work"));
+        Assert.assertNull("the store has no record of the job", stats.getJob("rowless-job"));
+
+        String queued = queueId(submit("queued", queue()));
+        Assert.assertTrue("nothing starts beside the unrecorded job", server.queued.isEmpty());
+        Assert.assertEquals("rowless-job", field(entry(queued), "behindJobId"));
+
+        finish("rowless-job", JobCompletionEvent.Status.SUCCESS);
+        Assert.assertEquals(List.of("queued"), prompts());
+    }
+
+    /**
      * A companion submission that was queued starts, when its turn comes, with
      * the checkouts it would have had at once: the companion repository as the
      * primary checkout and the owner's own repository as a dependent one.

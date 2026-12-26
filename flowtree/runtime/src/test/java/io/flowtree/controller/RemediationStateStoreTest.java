@@ -1000,4 +1000,36 @@ public class RemediationStateStoreTest extends TestSuiteBase {
             reopened.close();
         }
     }
+
+    /**
+     * A migration interrupted after the old primary key was dropped, and before
+     * the new one was added, is finished by the next opening: the row is kept
+     * and a companion's can be recorded beside it.
+     */
+    @Test(timeout = 30000)
+    public void interruptedMigrationIsFinishedByTheNextOpening() throws Exception {
+        File dir = Files.createTempDirectory("rem-resume").toFile();
+        dir.deleteOnExit();
+        String url = "jdbc:hsqldb:file:" + new File(dir, "remediation").getAbsolutePath() + ";shutdown=true";
+        try (Connection old = DriverManager.getConnection(url, "SA", ""); Statement stmt = old.createStatement()) {
+            stmt.execute("CREATE TABLE pr_remediation (workstream_id VARCHAR(255) NOT NULL, "
+                    + "repo_url VARCHAR(1000), branch VARCHAR(255), "
+                    + "consecutive_no_progress INTEGER DEFAULT 0 NOT NULL, last_produced_commit VARCHAR(64), "
+                    + "notified BOOLEAN DEFAULT FALSE NOT NULL, updated_at TIMESTAMP)");
+            stmt.execute("INSERT INTO pr_remediation (workstream_id, repo_url, consecutive_no_progress) "
+                    + "VALUES ('ws', '', 3)");
+        }
+
+        RemediationTarget companion = new RemediationTarget("ws", "https://github.com/acme/gadgets.git");
+        RemediationStateStore store = newStore(dir);
+        try {
+            assertTrue("the interrupted database opens", store.isOpen());
+            assertEquals(3, store.get(PR).getPassCount());
+            assertEquals(RemediationStateStore.Decision.DISPATCH, store.evaluateSubmission(companion, 5, "d1"));
+            assertEquals(1, store.get(companion).getPassCount());
+            assertEquals("the workstream's own record is untouched", 3, store.get(PR).getPassCount());
+        } finally {
+            store.close();
+        }
+    }
 }

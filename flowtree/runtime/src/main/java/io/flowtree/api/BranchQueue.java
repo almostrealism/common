@@ -37,9 +37,12 @@ import java.io.File;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -65,11 +68,11 @@ import java.util.function.Supplier;
  * {@link io.flowtree.slack.NotifierRegistry#findAllCommittingToBranch}), which
  * includes every agent CI dispatched to the branch, since CI dispatches through
  * the same submit path, and every other workstream committing to the branch of
- * another of the job's checkouts ({@link NotifierRegistry#findPeersOnBranch}). Each
- * workstream's jobs are those the job store records running or pending, since
- * every path that dispatches a job records it there; a controller with no job
- * store has only its notifiers, and counts the jobs they report in flight
- * ({@link NotifierRegistry#getInFlightJobIds}). A submission that sets
+ * another of the job's checkouts ({@link Workstream#checkouts}). Each
+ * workstream's jobs are those the job store records running or pending, and any
+ * other its notifier reports in flight ({@link NotifierRegistry#getInFlightJobIds}):
+ * a job whose row could not be written, or every job of a controller with no job
+ * store. A submission that sets
  * {@value #CONCURRENT_ON_BRANCH} is the explicit choice to run beside in-flight
  * work and is never queued.</p>
  *
@@ -81,7 +84,10 @@ import java.util.function.Supplier;
  * started beside it. A job that waited past the lost threshold counts too, since
  * it can still start. Asking to queue, choosing concurrency, a queue release and a
  * blocked job's continuation are decided as on any other branch. This holds with
- * or without the controller's queue database, since it records nothing.</p>
+ * or without the controller's queue database, since it records nothing. Only
+ * submissions are held: a Slack message's job and a completion listener's wake-up
+ * are dispatched without passing through {@link #admit}, so either may start
+ * beside work in flight, and is then counted as in flight itself.</p>
  *
  * <p><b>A branch the queue manages.</b> While a branch has entries waiting, or a
  * job the queue started is still in flight, a submission that asked for neither
@@ -337,10 +343,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                         + " this controller has no data directory or no job store, so nothing can be queued");
             }
             if (continuing.get()) return null;
-            return occupied(resolution, repoUrl, branch, jobStore == null
-                    ? committers(workstreamId, repoUrl, branch).stream()
-                            .flatMap(id -> notifiers.getInFlightJobIds(id).stream()).toList()
-                    : inFlight(jobStore, workstreamId, repoUrl, branch).stream().map(InFlight::jobId).toList());
+            return occupied(resolution, repoUrl, branch, inFlight(jobStore, workstreamId, repoUrl, branch));
         }
 
         List<QueuedJob> onBranch = refreshed(queue, jobStore, repoUrl, branch);
@@ -353,7 +356,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             return null;
         }
         if (!asked && !managed) {
-            return occupied(resolution, repoUrl, branch, inFlight.stream().map(InFlight::jobId).toList());
+            return occupied(resolution, repoUrl, branch, inFlight);
         }
 
         String ahead = waiting.isEmpty() ? inFlight.get(0).jobId() : null;
@@ -714,13 +717,14 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * @param resolution the resolution of the submission's workstream
      * @param repoUrl    the repository the job checks out
      * @param branch     the branch
-     * @param jobIds     the jobs in flight on the branch
+     * @param inFlight   the jobs in flight on the branch
      * @return the skipped response, or {@code null}
      */
     private Response occupied(WorkstreamRegistrationHandler.Registration resolution, String repoUrl,
-                              String branch, List<String> jobIds) {
-        if (jobIds.isEmpty() || (!resolution.matchedAsDependentRepo()
+                              String branch, List<InFlight> inFlight) {
+        if (inFlight.isEmpty() || (!resolution.matchedAsDependentRepo()
                 && notifiers.findPeersOnBranch(resolution.workstream(), branch, repoUrl).isEmpty())) return null;
+        List<String> jobIds = inFlight.stream().map(InFlight::jobId).toList();
         SkippedSubmission skip = resolution.skipped("Work is in flight on branch " + branch + " (jobs "
                 + String.join(", ", jobIds) + "); a second agent is not dispatched beside it")
                 .with("inFlight", true).with("inFlightJobIds", jobIds);
@@ -730,35 +734,33 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
 
     /**
      * Returns every workstream committing to the branch: the resolved
-     * workstream, every workstream committing to the branch of {@code repoUrl},
-     * and its peers through the job's other checkouts
-     * ({@link NotifierRegistry#findPeersOnBranch}).
+     * workstream, and every workstream, archived ones included, committing to
+     * the branch of any repository the job checks out, since an archived
+     * workstream's last job may still be running.
      *
      * @param workstreamId the resolved workstream, or {@code null}
-     * @param repoUrl      the repository
+     * @param repoUrl      the job's primary checkout
      * @param branch       the branch
      * @return the workstream IDs
      */
     private Set<String> committers(String workstreamId, String repoUrl, String branch) {
         Set<String> workstreams = new LinkedHashSet<>();
         if (workstreamId != null) workstreams.add(workstreamId);
-        for (Workstream committer : notifiers.findAllCommittingToBranch(branch, repoUrl)) {
-            workstreams.add(committer.getWorkstreamId());
-        }
         Workstream resolved = workstreamId == null ? null : notifiers.allWorkstreams().get(workstreamId);
-        if (resolved != null) {
-            for (Workstream peer : notifiers.findPeersOnBranch(resolved, branch, repoUrl)) {
-                workstreams.add(peer.getWorkstreamId());
+        for (String repo : resolved == null ? Collections.singletonList(repoUrl) : resolved.checkouts(repoUrl)) {
+            for (Workstream committer : notifiers.findAllCommittingToBranch(branch, repo)) {
+                workstreams.add(committer.getWorkstreamId());
             }
         }
         return workstreams;
     }
 
     /**
-     * Returns every running or pending job the job store records for the
-     * {@link #committers workstreams committing to the branch}, newest first.
+     * Returns every running or pending job of the {@link #committers workstreams
+     * committing to the branch}, newest first: those the job store records, then
+     * those only a notifier knows of, whose start is unknown.
      *
-     * @param jobStore     the job store
+     * @param jobStore     the job store, or {@code null} when there is none
      * @param workstreamId the resolved workstream, or {@code null}
      * @param repoUrl      the repository
      * @param branch       the branch
@@ -766,17 +768,23 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      */
     private List<InFlight> inFlight(JobStatsStore jobStore, String workstreamId, String repoUrl, String branch) {
         Instant now = Instant.now();
-        List<InFlight> inFlight = new ArrayList<>();
+        Map<String, InFlight> inFlight = new LinkedHashMap<>();
         for (String id : committers(workstreamId, repoUrl, branch)) {
-            for (ActiveJob job : jobStore.getActiveJobs(id)) {
-                inFlight.add(new InFlight(job.jobId(), job.startedAt(), false));
+            if (jobStore != null) {
+                for (ActiveJob job : jobStore.getActiveJobs(id)) {
+                    inFlight.put(job.jobId(), new InFlight(job.jobId(), job.startedAt(), false));
+                }
+                for (PendingJob job : jobStore.getPendingJobs(id)) {
+                    inFlight.put(job.jobId(), new InFlight(job.jobId(), job.submittedAt(), job.isLost(lostThreshold, now)));
+                }
             }
-            for (PendingJob job : jobStore.getPendingJobs(id)) {
-                inFlight.add(new InFlight(job.jobId(), job.submittedAt(), job.isLost(lostThreshold, now)));
+            for (String jobId : notifiers.getInFlightJobIds(id)) {
+                inFlight.putIfAbsent(jobId, new InFlight(jobId, null, false));
             }
         }
-        inFlight.sort(Comparator.comparing(InFlight::since, Comparator.nullsFirst(Comparator.naturalOrder())).reversed());
-        return inFlight;
+        List<InFlight> newestFirst = new ArrayList<>(inFlight.values());
+        newestFirst.sort(Comparator.comparing(InFlight::since, Comparator.nullsFirst(Comparator.naturalOrder())).reversed());
+        return newestFirst;
     }
 
     /** Holds an entry and tells its workstream why. */
@@ -839,7 +847,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * A job running or waiting on the branch.
      *
      * @param jobId the job
-     * @param since when it started, or when it was accepted if pending
+     * @param since when it started, or when it was accepted if pending; {@code null} when no row records it
      * @param lost  whether it is pending past the lost threshold
      */
     private record InFlight(String jobId, Instant since, boolean lost) { }
