@@ -112,7 +112,7 @@ public class StableAudio3ConditionerParityTest extends SAMEResamplingTestBase {
 		try {
 			conditionerWeights = new StateDictionary(conditionerDir.getPath());
 			encoderWeights = new StateDictionary(encoderDir.getPath());
-			conditioner = StableAudio3.smallConditioner(conditionerWeights, encoderWeights);
+			conditioner = StableAudio3.releasedConditioner(conditionerWeights, encoderWeights);
 
 			log("conditioning on " + PROMPT + " at " + SECONDS_TOTAL + "s");
 			AudioAttentionConditioner.ConditionerOutput output =

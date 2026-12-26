@@ -21,6 +21,7 @@ import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.audio.SAMEAutoEncoder;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -122,8 +123,7 @@ public abstract class SAMEResamplingTestBase extends TestSuiteBase implements Tr
 	 * @return the encoder configuration
 	 */
 	protected ResamplingConfig sameEncoderConfig() {
-		return new ResamplingConfig(512, 768, 12, 64, 16, 32, 6,
-				true, true, true, 3.0, 1, ResamplingConfig.AttentionWindow.CHUNKED);
+		return SAMEAutoEncoder.smallEncoderConfig();
 	}
 
 	/**
@@ -133,8 +133,7 @@ public abstract class SAMEResamplingTestBase extends TestSuiteBase implements Tr
 	 * @return the decoder configuration
 	 */
 	protected ResamplingConfig sameDecoderConfig() {
-		return new ResamplingConfig(768, 512, 12, 64, 16, 32, 6,
-				false, true, true, 3.0, 3, ResamplingConfig.AttentionWindow.CHUNKED);
+		return SAMEAutoEncoder.smallDecoderConfig();
 	}
 
 	/**

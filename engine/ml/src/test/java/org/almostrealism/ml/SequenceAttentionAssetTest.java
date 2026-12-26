@@ -828,7 +828,7 @@ public class SequenceAttentionAssetTest extends TestSuiteBase implements Attenti
 			}
 			if (causal) {
 				attend.add(layer("causalMask", scoreShape, scoreShape,
-						logits -> add(c(logits), causalLogitMask(scoreShape))));
+						logits -> add(c(logits), windowLogitMask(scoreShape, scoreShape.length(2) - 1, 0))));
 			}
 			SequentialBlock normalized = new SequentialBlock(scoreShape);
 			normalized.add(softmax(scoreShape, true));

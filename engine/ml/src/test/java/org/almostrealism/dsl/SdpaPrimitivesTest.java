@@ -31,8 +31,8 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 
 /**
- * Standalone tests of the {@code scaled_dot_product}, {@code key_mask} and
- * {@code sequence_causal_mask} PDSL primitives, each exercised by its own small fixture layer and
+ * Standalone tests of the {@code scaled_dot_product}, {@code key_mask}, {@code sequence_causal_mask}
+ * and {@code sequence_window_mask} PDSL primitives, each exercised by its own small fixture layer and
  * compared against a pure-Java reference. Operands the caller binds are exercised by
  * {@code /pdsl/test_sdpa_primitives.pdsl}; operands a full-sequence attention layer derives from
  * its own input (a branch as the operand of {@code scaled_dot_product}, and the causal mask of the
@@ -479,6 +479,81 @@ public class SdpaPrimitivesTest extends TestSuiteBase implements AttentionFeatur
 			Assert.fail("sequence_causal_mask should reject a score shape without four axes");
 		} catch (PdslParseException expected) {
 			// expected
+		}
+	}
+
+	/**
+	 * {@code sequence_window_mask(left, right)} adds {@code -MASKED_LOGIT_PENALTY} to every score whose
+	 * key lies outside {@code i - left <= j <= i + right} and leaves the others unchanged, on a
+	 * rectangular score tensor with asymmetric windows, so swapped sides or axes would be detected.
+	 */
+	@Test(timeout = 120000)
+	public void sequenceWindowMaskPenalizesKeysOutsideTheWindow() {
+		assertWindowScores(0, 1);
+		assertWindowScores(1, 0);
+	}
+
+	/**
+	 * A window that reaches every key from every query leaves the scores unchanged: the stage passes
+	 * them through.
+	 */
+	@Test(timeout = 120000)
+	public void sequenceWindowMaskSpanningEveryKeyPassesScoresThrough() {
+		assertWindowScores(QUERIES - 1, KEYS - 1);
+	}
+
+	/**
+	 * {@code sequence_window_mask} takes both sides of the window and masks only a
+	 * {@code [batch, heads, queries, keys]} score tensor: a single argument, and a score shape without
+	 * four axes, are each rejected.
+	 */
+	@Test(timeout = 60000)
+	public void sequenceWindowMaskRejectsMissingSideAndScoresWithoutFourAxes() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parseResource(SEQUENCE_FIXTURE);
+		Map<String, Object> args = new HashMap<>();
+		args.put("left", 1);
+
+		try {
+			loader.buildLayer(program, "window_with_one_side", shape(BATCH, HEADS, QUERIES, KEYS), args);
+			Assert.fail("sequence_window_mask should reject a single argument");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("expects 2 arguments"));
+		}
+
+		args.put("right", 1);
+		try {
+			loader.buildLayer(program, "window_scores", shape(HEADS, QUERIES, KEYS), args);
+			Assert.fail("sequence_window_mask should reject a score shape without four axes");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(),
+					expected.getMessage().contains("[batch, heads, queries, keys]"));
+		}
+	}
+
+	/**
+	 * Runs {@code sequence_window_mask(left, right)} over random scores and compares every element with
+	 * the definition of the window.
+	 *
+	 * @param left  how many keys before the query's position are attended
+	 * @param right how many keys after the query's position are attended
+	 */
+	private void assertWindowScores(int left, int right) {
+		PackedCollection input = new PackedCollection(shape(BATCH, HEADS, QUERIES, KEYS)).randnFill();
+		double[] in = input.doubleStream().toArray();
+		Map<String, Object> args = new HashMap<>();
+		args.put("left", left);
+		args.put("right", right);
+
+		double[] actual = run(SEQUENCE_FIXTURE, "window_scores", shape(BATCH, HEADS, QUERIES, KEYS), args, input);
+		assertEquals(in.length, actual.length);
+		for (int idx = 0; idx < in.length; idx++) {
+			int query = (idx / KEYS) % QUERIES;
+			int key = idx % KEYS;
+			boolean inside = key >= query - left && key <= query + right;
+			double expected = inside ? in[idx] : in[idx] - MASKED_LOGIT_PENALTY;
+			assertEquals("window (" + left + ", " + right + ") element " + idx, expected, actual[idx],
+					Math.max(1e-6, Math.abs(expected) * 1e-5));
 		}
 	}
 

@@ -46,6 +46,15 @@ Usage::
         --weights /path/to/SAME-S/model.safetensors \
         --seed 1234 --samples 24576
 
+    # SAME-L, from its standalone release or from the medium model that embeds it
+    # (the SAME-L model_config.json is needed either way):
+    python dump_same_references.py --variant large \
+        --sa3-src /path/to/stable-audio-3 \
+        --config  /path/to/SAME-L/model_config.json \
+        --weights /path/to/stable-audio-3-medium/model.safetensors \
+        --weights-prefix pretransform.model. \
+        --seed 1234 --samples 24576
+
 ``--out`` defaults to the git-ignored build-output directory
 ``engine/ml/target/test-classes/same-s-references`` (one of the locations the
 Java ``SAMEResamplingParityTest`` searches). These dumps are regenerable
@@ -78,12 +87,22 @@ DEFAULT_OUT = os.path.normpath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..", "target", "test-classes", "same-s-references"))
 
+# SAME-L (the autoencoder of Stable Audio 3 Medium) is dumped beside SAME-S, so both fixtures can
+# be present at once; StableAudio3MediumParityTest reads this directory.
+LARGE_OUT = os.path.join(os.path.dirname(DEFAULT_OUT), "same-l-references")
 
-def build_same_autoencoder(sa3_src, config_path, weights_path):
+# The released repository each variant names in meta.json.
+VARIANT_MODEL = {"small": "stabilityai/SAME-S", "large": "stabilityai/SAME-L"}
+
+
+def build_same_autoencoder(sa3_src, config_path, weights_path, weights_prefix="", strict=False):
     """Construct the real SAME autoencoder and load the gated weights.
 
     Imports the SAME model classes directly (not via the package factory) so the
-    heavy text-conditioner dependencies are not required.
+    heavy text-conditioner dependencies are not required. ``weights_prefix``
+    selects the autoencoder's tensors from a checkpoint that embeds it (the
+    medium model holds SAME-L under ``pretransform.model.``) and strips the
+    prefix; ``strict`` turns a missing or unexpected tensor into an error.
     """
     sys.path.insert(0, sa3_src)
     from stable_audio_3.models.autoencoders import (
@@ -112,7 +131,12 @@ def build_same_autoencoder(sa3_src, config_path, weights_path):
     )
 
     state = load_file(weights_path)
+    if weights_prefix:
+        state = {k[len(weights_prefix):]: v for k, v in state.items() if k.startswith(weights_prefix)}
     missing, unexpected = autoencoder.load_state_dict(state, strict=False)
+    if strict and (missing or unexpected):
+        raise SystemExit("state_dict load missing=%s unexpected=%s"
+                         % (sorted(missing)[:10], sorted(unexpected)[:10]))
     if missing or unexpected:
         print("WARNING: state_dict load missing=%d unexpected=%d"
               % (len(missing), len(unexpected)))
@@ -342,11 +366,19 @@ def main():
     parser = argparse.ArgumentParser(
         description="Dump real SAME per-stage reference activations for Block C2 parity tests")
     parser.add_argument("--sa3-src", required=True, help="Path to the stable-audio-3 source clone")
-    parser.add_argument("--config", required=True, help="Path to SAME-S model_config.json")
-    parser.add_argument("--weights", required=True, help="Path to SAME-S model.safetensors")
-    parser.add_argument("--out", default=DEFAULT_OUT,
+    parser.add_argument("--variant", choices=sorted(VARIANT_MODEL), default="small",
+                        help="SAME-S (small) or SAME-L (large); large selects the default --out "
+                             "and fails on any tensor the model and the weights disagree on")
+    parser.add_argument("--config", required=True,
+                        help="Path to the SAME-S or SAME-L model_config.json")
+    parser.add_argument("--weights", required=True, help="Path to the SAME-S or SAME-L model.safetensors")
+    parser.add_argument("--weights-prefix", default="",
+                        help="Key prefix of the autoencoder inside a checkpoint that embeds it, "
+                             "e.g. pretransform.model. for the medium model's SAME-L")
+    parser.add_argument("--out", default=None,
                         help="Output directory for the reference dumps. Defaults to the git-ignored "
-                             "build-output path %(default)s. Do NOT point this at a tracked source "
+                             "build-output path target/test-classes/same-s-references (same-l-references "
+                             "for --variant large). Do NOT point this at a tracked source "
                              "path such as src/test/resources/same-s-references — those dumps are "
                              "regenerable artifacts and must never be committed.")
     parser.add_argument("--seed", type=int, default=1234, help="Torch seed for the fixed input")
@@ -356,8 +388,12 @@ def main():
                         help="Also print the decoder second-half midstack->post-stack amplification "
                              "(documents the inherent ill-conditioning the parity test relies on)")
     args = parser.parse_args()
+    if args.out is None:
+        args.out = LARGE_OUT if args.variant == "large" else DEFAULT_OUT
 
-    autoencoder = build_same_autoencoder(args.sa3_src, args.config, args.weights)
+    autoencoder = build_same_autoencoder(args.sa3_src, args.config, args.weights,
+                                         weights_prefix=args.weights_prefix,
+                                         strict=args.variant == "large")
 
     torch.manual_seed(args.seed)
     audio = torch.randn(1, 2, args.samples)
@@ -375,7 +411,7 @@ def main():
         json.dump(shapes, f, indent=2, sort_keys=True)
 
     meta = {
-        "model": "stabilityai/SAME-S",
+        "model": VARIANT_MODEL[args.variant],
         "config": os.path.basename(args.config),
         "seed": args.seed,
         "samples": args.samples,

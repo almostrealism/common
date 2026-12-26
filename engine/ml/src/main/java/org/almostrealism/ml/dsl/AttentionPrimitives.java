@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.dsl;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -31,6 +32,7 @@ import org.almostrealism.model.Block;
 
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.ToIntFunction;
 
 import static org.almostrealism.dsl.PdslPrimitiveContext.toDouble;
 import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
@@ -41,9 +43,9 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  *
  * <p>The language core in {@code ar-graph} holds only domain-agnostic built-ins. These primitives
  * build the stages of attention ({@code attention_scores}, {@code causal_mask},
- * {@code weighted_values}, {@code sequence_causal_mask}, {@code key_mask}) and of rotary position
- * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
- * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
+ * {@code weighted_values}, {@code sequence_causal_mask}, {@code sequence_window_mask},
+ * {@code key_mask}, {@code attention_blocks}, {@code join_attention_blocks}) and of rotary position
+ * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation}, {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
  * {@link AttentionFeatures} and {@link RotationFeatures} method of the same purpose. This class is
  * a {@link PdslExtension} named in {@code META-INF/services}, so every {@link PdslInterpreter}
  * registers these primitives whenever this module is on the classpath.</p>
@@ -62,7 +64,10 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 		interpreter.registerPrimitive("causal_mask", this::causalMask);
 		interpreter.registerPrimitive("weighted_values", this::weightedValues);
 		interpreter.registerPrimitive("sequence_causal_mask", this::sequenceCausalMask);
+		interpreter.registerPrimitive("sequence_window_mask", this::sequenceWindowMask);
 		interpreter.registerPrimitive("key_mask", this::keyMask);
+		interpreter.registerPrimitive("attention_blocks", this::attentionBlocks);
+		interpreter.registerPrimitive("join_attention_blocks", this::joinAttentionBlocks);
 		interpreter.registerPrimitive("rope_rotation", this::ropeRotation);
 		interpreter.registerPrimitive("sequence_rope", this::sequenceRope);
 		interpreter.registerPrimitive("mra_rope_rotation", this::mraRopeRotation);
@@ -148,20 +153,67 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * @param ctx  the call context
 	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]}
 	 *         score shape
-	 * @see org.almostrealism.ml.SequenceAttentionFeatures#causalLogitMask
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#windowLogitMask
 	 */
 	private Function<TraversalPolicy, Block> sequenceCausalMask(List<Object> args, PdslPrimitiveContext ctx) {
 		if (!args.isEmpty()) {
 			throw new PdslParseException(
 					"sequence_causal_mask() expects no arguments, got " + args.size());
 		}
+		return sequenceMask("sequence_causal_mask", "causalMask",
+				scoresShape -> scoresShape.length(2) - 1, 0);
+	}
+
+	/**
+	 * {@code sequence_window_mask(left, right)}: the sliding-window mask of parallel (full-sequence)
+	 * attention. On a {@code [batch, heads, queries, keys]} score tensor, every key outside the
+	 * query's window (key {@code j < i - left} or {@code j > i + right} for query {@code i}) receives
+	 * a large negative bias so its softmax weight underflows to zero, and every key inside it is left
+	 * unchanged, so each position attends only to its neighbours. Over
+	 * a whole sequence the scores it masks grow with the square of the length; folded with
+	 * {@code attention_blocks} into queries of {@code block} positions and keys that start {@code halo}
+	 * blocks earlier, the same window is {@code (left - halo * block, right + halo * block)}. A window that excludes no key (one spanning every chunk of
+	 * chunked attention, for example) masks nothing, and the stage passes the scores through.
+	 *
+	 * @param args two arguments: the number of positions before and after the query that are attended
+	 * @param ctx  the call context
+	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]}
+	 *         score shape
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#windowLogitMask
+	 */
+	private Function<TraversalPolicy, Block> sequenceWindowMask(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("sequence_window_mask", args, 2, "left, right");
+		int left = toInt(args.get(0));
+		return sequenceMask("sequence_window_mask", "windowMask", scoresShape -> left, toInt(args.get(1)));
+	}
+
+	/**
+	 * The band mask both {@code sequence_causal_mask()} and {@code sequence_window_mask(left, right)}
+	 * add to the scores of parallel attention, built by {@link #windowLogitMask}: a causal mask is the
+	 * window whose {@code left} spans the queries and whose {@code right} is zero, so both stages are
+	 * one construction and compile to one kernel. A window that excludes no key leaves the scores as
+	 * they are, and the stage passes them through.
+	 *
+	 * @param primitive the name of the calling primitive, for the error message
+	 * @param layerName the name of the mask layer
+	 * @param left      the positions attended before each query, for a score shape
+	 * @param right     the positions attended after each query
+	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]} score shape
+	 * @throws PdslParseException if the score shape does not have four axes
+	 */
+	private Function<TraversalPolicy, Block> sequenceMask(String primitive, String layerName,
+														  ToIntFunction<TraversalPolicy> left, int right) {
 		return scoresShape -> {
 			if (scoresShape.getDimensions() != 4) {
-				throw new PdslParseException("sequence_causal_mask() expects a [batch, heads, queries, keys]"
+				throw new PdslParseException(primitive + "() expects a [batch, heads, queries, keys]"
 						+ " score shape, got " + scoresShape);
 			}
-			return layer("causalMask", scoresShape, scoresShape,
-					logits -> add(c(logits), causalLogitMask(scoresShape)));
+			CollectionProducer mask = windowLogitMask(scoresShape, left.applyAsInt(scoresShape), right);
+			if (Algebraic.isZero(mask)) {
+				return passThrough(scoresShape);
+			}
+
+			return layer(layerName, scoresShape, scoresShape, logits -> add(c(logits), mask));
 		};
 	}
 
@@ -197,6 +249,84 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 			return layer("keyMask", scoresShape, scoresShape,
 					logits -> add(c(logits), broadcast(scoresShape, 3, bias)));
 		};
+	}
+
+	/**
+	 * {@code attention_blocks(block, halo)}: folds the positions of a
+	 * {@code [batch, heads, positions, features]} input into blocks of {@code block} positions, each an
+	 * entry of the batch axis that also holds the {@code halo} blocks on either side of it:
+	 * {@code [batch * blocks, heads, (1 + 2 * halo) * block, features]}. Rows beyond the ends of the
+	 * sequence are zero. One block without a halo is the input itself, and the stage passes it through.
+	 *
+	 * @param args two integer arguments: the block length and the halo, in blocks
+	 * @param ctx  the call context
+	 * @return a factory that creates the layer for a {@code [batch, heads, positions, features]} input
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#attentionBlocks
+	 */
+	private Function<TraversalPolicy, Block> attentionBlocks(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("attention_blocks", args, 2, "block, halo");
+		int block = toInt(args.get(0));
+		int halo = toInt(args.get(1));
+		if (block <= 0 || halo < 0) {
+			throw new PdslParseException("attention_blocks() expects a positive block and a non-negative halo, got ("
+					+ block + ", " + halo + ")");
+		}
+
+		return inputShape -> {
+			TraversalPolicy plain = attentionRows("attention_blocks", inputShape);
+			if (block == plain.length(2) && halo == 0) return passThrough(inputShape);
+
+			int blocks = (plain.length(2) + block - 1) / block;
+			return layer("attentionBlocks", plain,
+					shape(plain.length(0) * blocks, plain.length(1), (1 + 2 * halo) * block, plain.length(3)),
+					rows -> attentionBlocks(c(rows).reshape(plain), block, halo));
+		};
+	}
+
+	/**
+	 * {@code join_attention_blocks(batch, positions)}: the inverse of {@code attention_blocks(block, 0)}.
+	 * The {@code [batch * blocks, heads, block, features]} input becomes the
+	 * {@code [batch, heads, positions, features]} sequence it was folded from; a single block is that
+	 * sequence already, and the stage passes it through.
+	 *
+	 * @param args two integer arguments: the batch dimension and the length of the sequence
+	 * @param ctx  the call context
+	 * @return a factory that creates the layer for a {@code [batch * blocks, heads, block, features]} input
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#joinAttentionBlocks
+	 */
+	private Function<TraversalPolicy, Block> joinAttentionBlocks(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("join_attention_blocks", args, 2, "batch, positions");
+		int batch = toInt(args.get(0));
+		int positions = toInt(args.get(1));
+		return inputShape -> {
+			TraversalPolicy plain = attentionRows("join_attention_blocks", inputShape);
+			if (batch <= 0 || plain.length(0) % batch != 0
+					|| plain.length(0) / batch != (positions + plain.length(2) - 1) / plain.length(2)) {
+				throw new PdslParseException("join_attention_blocks() input " + inputShape + " is not a batch of "
+						+ batch + " sequences of " + positions + " positions");
+			}
+			if (batch == plain.length(0) && positions == plain.length(2)) return passThrough(inputShape);
+
+			return layer("joinAttentionBlocks", plain,
+					shape(batch, plain.length(1), positions, plain.length(3)),
+					rows -> joinAttentionBlocks(c(rows).reshape(plain), batch, positions));
+		};
+	}
+
+	/**
+	 * Requires the shape of per-head attention rows, {@code [batch, heads, positions, features]}.
+	 *
+	 * @param primitive  the name of the calling primitive, for the error message
+	 * @param inputShape the shape the previous stage reports
+	 * @return the same extents, whatever traversal {@code inputShape} has
+	 * @throws PdslParseException if the shape does not have four axes
+	 */
+	private TraversalPolicy attentionRows(String primitive, TraversalPolicy inputShape) {
+		if (inputShape.getDimensions() != 4) {
+			throw new PdslParseException(primitive + "() expects a [batch, heads, positions, features] input, got "
+					+ inputShape);
+		}
+		return shape(inputShape.extent());
 	}
 
 	/**

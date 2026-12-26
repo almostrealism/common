@@ -495,7 +495,7 @@ public class CausalLanguageModelBatchTest extends TestSuiteBase
 	@Test(timeout = 60000)
 	public void causalMaskIsTheSameForEveryWindow() {
 		int heads = 2;
-		double[] mask = causalLogitMask(shape(BATCH, heads, SEQ_LEN, SEQ_LEN)).evaluate()
+		double[] mask = windowLogitMask(shape(BATCH, heads, SEQ_LEN, SEQ_LEN), SEQ_LEN - 1, 0).evaluate()
 				.toArray(0, BATCH * heads * SEQ_LEN * SEQ_LEN);
 		for (int i = 0; i < mask.length; i++) {
 			int query = i / SEQ_LEN % SEQ_LEN;

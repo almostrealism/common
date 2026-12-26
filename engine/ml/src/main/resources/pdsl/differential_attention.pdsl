@@ -68,6 +68,12 @@
  *   RMSNorm          attention_map_qk_rmsnorm       differential_attention_qk_rmsnorm
  *   DynamicTanh      attention_map_qk_dyt           in /pdsl/resampling_transformer.pdsl
  *
+ * Every differential attention layer takes the indices of the five sections of the fused projection,
+ * since checkpoints lay them out in different orders (see differential_attention). The
+ * cross-attention form, differential_cross_attention, attends over an external context with two
+ * query sections and a context projected to K1 K2 V; its two maps are the cross-attention maps of
+ * SequenceAttentionFeatures.crossAttentionMap, the one definition standard cross-attention uses too.
+ *
  * Both query sections share the query normalization weights and both key sections share the key
  * normalization weights. LayerNorm and RMSNorm use an epsilon of 1e-6; DynamicTanh computes no
  * statistic and takes none. The DynamicTanh map has no differential attention layer in this file: its
@@ -172,51 +178,85 @@ layer attention_map_qk_rmsnorm(batch: int, seq_len: int, heads: int, head_dim: i
 }
 
 /**
- * One attention map with a DynamicTanh of every query and key row before the rotation:
- * [batch, seq_len, sections, dim] -> [batch, heads, seq_len, head_dim]. As attention_map, with one
- * stage added on each of the query and key paths:
+ * One attention map with a DynamicTanh of every query and key row before the rotation, restricted to
+ * a window: [batch, seq_len, sections, dim] -> [batch, heads, seq_len, head_dim]. As attention_map,
+ * with one stage added on each of the query and key paths and the score half sdpa_scores_windowed:
  *
  *   dynamic_tanh(alpha, weight, bias)         every element of each head_dim row squashed to
  *                                             weight ⊙ tanh(alpha · x) + bias, with no row statistic;
  *                                             after head_rows, before sequence_rope
+ *   sdpa_scores_windowed                      each position attends only to the keys at most
+ *                                             `window` positions before or after it; a window of
+ *                                             seq_len - 1 or more spans the sequence and masks nothing
+ *
+ * The scores are computed block by block, so that they grow with the length of the sequence and not
+ * with its square. The queries are folded into blocks of `block` positions, each an entry of the batch
+ * axis, and the keys and values into the same blocks with `halo` blocks more on either side:
+ *
+ *   attention_blocks(block, halo)             [batch, heads, seq_len, head_dim] to
+ *                                             [batch * blocks, heads, (1 + 2 * halo) * block, head_dim]
+ *   join_attention_blocks(batch, seq_len)     the blocks of the output back to the sequence
+ *
+ * The keys of a block start halo * block positions before its queries, by which the window is offset.
+ * The halo has to reach as far as the window, halo * block >= window, unless the block is the whole
+ * sequence: with block = seq_len and halo = 0 the folding stages pass their input through and this is
+ * attention over the whole sequence. key_mask holds the validity of the keys of each block,
+ * [batch * blocks, (1 + 2 * halo) * block], zero for those beyond the ends of the sequence.
+ *
+ * The rotation is by the position in the whole sequence, as the reference rotates before its
+ * windowed attention.
  */
 layer attention_map_qk_dyt(batch: int, seq_len: int, heads: int, head_dim: int,
                            query: int, key: int, value: int,
                            q_norm_alpha: weight, q_norm_weight: weight, q_norm_bias: weight,
                            k_norm_alpha: weight, k_norm_weight: weight, k_norm_bias: weight,
-                           inv_freq: weight, padding_mask: weight, key_mask: weight) {
+                           inv_freq: weight, padding_mask: weight, key_mask: weight,
+                           window: int, block: int, halo: int) {
     branch keys {
         head_rows(batch, seq_len, heads, head_dim, key)
         dynamic_tanh(k_norm_alpha, k_norm_weight, k_norm_bias)
         sequence_rope(inv_freq)
+        attention_blocks(block, halo)
     }
     branch values {
         head_rows(batch, seq_len, heads, head_dim, value)
         scale(padding_mask, 2)
+        attention_blocks(block, halo)
     }
 
     head_rows(batch, seq_len, heads, head_dim, query)
     dynamic_tanh(q_norm_alpha, q_norm_weight, q_norm_bias)
     sequence_rope(inv_freq)
-    sdpa_scores(keys, key_mask, head_dim)
+    attention_blocks(block, 0)
+    sdpa_scores_windowed(keys, key_mask, head_dim, window - halo * block, window + halo * block)
     sdpa_context(values)
+    join_attention_blocks(batch, seq_len)
 }
 
 /**
- * Differential self-attention without query/key normalization: [batch, seq_len, dim] -> same.
+ * Differential self-attention without query/key normalization, with the sections of the fused
+ * projection at the given indices: [batch, seq_len, dim] -> same.
  *
  *   qkv_projection                 the five sections side by side            [batch, seq_len, 5 * dim]
  *   reshape                        one dim-wide section each                 [batch, seq_len, 5, dim]
  *   accum_blocks:
- *     attention_map(0, 1, 3)       Q1 over K1 and the values                 [batch, heads, seq_len, head_dim]
- *     attention_map(4, 2, 3)       Q2 over K2 and the values                 [batch, heads, seq_len, head_dim]
+ *     attention_map(q1, k1, v)     Q1 over K1 and the values                 [batch, heads, seq_len, head_dim]
+ *     attention_map(q2, k2, v)     Q2 over K2 and the values                 [batch, heads, seq_len, head_dim]
  *       scale(lambda, 1, ...)      each head's map times its λ (axis 1 is the head; its vectors its weights)
  *       scale(-1)                  negated
  *   merge_heads                    the first map minus λ times the second,   [batch, seq_len, dim]
  *                                  the heads of each position joined
  *   out_projection                 the output projection                     [batch, seq_len, dim]
+ *
+ * Checkpoints lay the five sections out in different orders, so q1, k1, value, q2 and k2 are the
+ * indices of the sections. The differential transformer's own layout is Q1 K1 K2 V Q2 (sections
+ * 0, 1, 3, 4, 2); the Stable Audio 3 and SAME checkpoints, whose reference projects
+ * to_qkv(x).chunk(5) as q, k, v, q_diff, k_diff, use Q1 K1 V Q2 K2 (sections 0, 1, 2, 3, 4). A
+ * layout is a property of the checkpoint, so it is bound as arguments rather than by permuting the
+ * checkpoint's rows: an adapter trained against the released projection then still lines up with it.
  */
 layer differential_attention(batch: int, seq_len: int, heads: int, head_dim: int,
+                             q1: int, k1: int, value: int, q2: int, k2: int,
                              qkv_projection: projection, out_projection: projection,
                              inv_freq: weight, padding_mask: weight, key_mask: weight,
                              lambda: producer([batch, heads]),
@@ -226,9 +266,9 @@ layer differential_attention(batch: int, seq_len: int, heads: int, head_dim: int
     reshape([batch, seq_len, 5, heads * head_dim])
 
     accum_blocks(
-        { attention_map(batch, seq_len, heads, head_dim, 0, 1, 3, inv_freq, padding_mask, key_mask) },
+        { attention_map(batch, seq_len, heads, head_dim, q1, k1, value, inv_freq, padding_mask, key_mask) },
         {
-            attention_map(batch, seq_len, heads, head_dim, 4, 2, 3, inv_freq, padding_mask, key_mask)
+            attention_map(batch, seq_len, heads, head_dim, q2, k2, value, inv_freq, padding_mask, key_mask)
             scale(lambda, 1, lambda_q1, lambda_k1, lambda_q2, lambda_k2)
             scale(-1)
         }
@@ -239,11 +279,12 @@ layer differential_attention(batch: int, seq_len: int, heads: int, head_dim: int
 }
 
 /**
- * Differential self-attention with a LayerNorm of every query and key row (the normalization of the
- * Stable Audio diffusion transformer's attention): [batch, seq_len, dim] -> same. As
+ * Differential self-attention with a LayerNorm of every query and key row and the sections of the
+ * fused projection at the given indices: [batch, seq_len, dim] -> same. As
  * differential_attention, with both maps built by attention_map_qk_layernorm.
  */
 layer differential_attention_qk_layernorm(batch: int, seq_len: int, heads: int, head_dim: int,
+                                          q1: int, k1: int, value: int, q2: int, k2: int,
                                           qkv_projection: projection, out_projection: projection,
                                           q_norm_weight: weight, q_norm_bias: weight,
                                           k_norm_weight: weight, k_norm_bias: weight,
@@ -256,12 +297,12 @@ layer differential_attention_qk_layernorm(batch: int, seq_len: int, heads: int, 
 
     accum_blocks(
         {
-            attention_map_qk_layernorm(batch, seq_len, heads, head_dim, 0, 1, 3,
+            attention_map_qk_layernorm(batch, seq_len, heads, head_dim, q1, k1, value,
                                        q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
                                        inv_freq, padding_mask, key_mask)
         },
         {
-            attention_map_qk_layernorm(batch, seq_len, heads, head_dim, 4, 2, 3,
+            attention_map_qk_layernorm(batch, seq_len, heads, head_dim, q2, k2, value,
                                        q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
                                        inv_freq, padding_mask, key_mask)
             scale(lambda, 1, lambda_q1, lambda_k1, lambda_q2, lambda_k2)
@@ -274,10 +315,14 @@ layer differential_attention_qk_layernorm(batch: int, seq_len: int, heads: int, 
 }
 
 /**
- * Differential self-attention with an RMSNorm of every query and key row: [batch, seq_len, dim] -> same.
- * As differential_attention, with both maps built by attention_map_qk_rmsnorm.
+ * Differential self-attention with an RMSNorm of every query and key row and the sections of the
+ * fused projection at the given indices: [batch, seq_len, dim] -> same. As
+ * differential_attention, with both maps built by attention_map_qk_rmsnorm. With sections
+ * 0, 1, 2, 3, 4 and a lambda of one it is the self-attention of the Stable Audio 3 Medium diffusion
+ * transformer.
  */
 layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, head_dim: int,
+                                        q1: int, k1: int, value: int, q2: int, k2: int,
                                         qkv_projection: projection, out_projection: projection,
                                         q_norm_weight: weight, q_norm_bias: weight,
                                         k_norm_weight: weight, k_norm_bias: weight,
@@ -290,12 +335,12 @@ layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, he
 
     accum_blocks(
         {
-            attention_map_qk_rmsnorm(batch, seq_len, heads, head_dim, 0, 1, 3,
+            attention_map_qk_rmsnorm(batch, seq_len, heads, head_dim, q1, k1, value,
                                      q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
                                      inv_freq, padding_mask, key_mask)
         },
         {
-            attention_map_qk_rmsnorm(batch, seq_len, heads, head_dim, 4, 2, 3,
+            attention_map_qk_rmsnorm(batch, seq_len, heads, head_dim, q2, k2, value,
                                      q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
                                      inv_freq, padding_mask, key_mask)
             scale(lambda, 1, lambda_q1, lambda_k1, lambda_q2, lambda_k2)
@@ -304,5 +349,52 @@ layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, he
     )
 
     merge_heads(batch, seq_len, heads, head_dim)
+    out_projection
+}
+
+/**
+ * Differential cross-attention: the sequence attends over an external context through two maps whose
+ * difference, the second weighted by λ per head, forms the output. [batch, query_len, dim] -> same.
+ *
+ *   q_projection                   Q1 and Q2 side by side                    [batch, query_len, 2 * dim]
+ *   reshape                        one dim-wide section each                 [batch, query_len, 2, dim]
+ *   accum_blocks:
+ *     slice(0), reshape, map1        Q1 over K1 and the values               [batch, heads, query_len, head_dim]
+ *     slice(1), reshape, map2        Q2 over K2 and the values               [batch, heads, query_len, head_dim]
+ *       scale(lambda, 1)             each head's map times its λ
+ *       scale(-1)                    negated
+ *   merge_heads                    the first map minus λ times the second    [batch, query_len, dim]
+ *   out_projection                 the output projection                     [batch, query_len, dim]
+ *
+ * map1 and map2 are cross-attention maps, [batch, query_len, dim] -> [batch, heads, query_len, head_dim],
+ * that the caller builds with SequenceAttentionFeatures.crossAttentionMap: the same map standard
+ * cross-attention runs once (the query rows split into heads and normalized, then the score and
+ * context halves of /pdsl/sdpa.pdsl over the context's keys and values), so a map is defined once
+ * whichever attention runs it. Each map reads its own key section of the context (K1, K2) and the one
+ * value section V, whose fused projection (to_kv, sections K1 K2 V in the reference's
+ * to_kv(context).chunk(3) order) runs on the caller's side, on a branch of the context input.
+ */
+layer differential_cross_attention(batch: int, query_len: int, heads: int, head_dim: int,
+                                   q_projection: projection, out_projection: projection,
+                                   map1: block, map2: block, lambda: producer([batch, heads])) {
+    q_projection
+    reshape([batch, query_len, 2, heads * head_dim])
+
+    accum_blocks(
+        {
+            slice([batch, query_len, 1, heads * head_dim], 0, 0, 0, 0)
+            reshape([batch, query_len, heads * head_dim])
+            map1
+        },
+        {
+            slice([batch, query_len, 1, heads * head_dim], 0, 0, 1, 0)
+            reshape([batch, query_len, heads * head_dim])
+            map2
+            scale(lambda, 1)
+            scale(-1)
+        }
+    )
+
+    merge_heads(batch, query_len, heads, head_dim)
     out_projection
 }

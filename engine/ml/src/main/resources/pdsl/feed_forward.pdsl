@@ -53,6 +53,20 @@ layer swiglu(w1: weight, w2: weight, w3: weight) {
 }
 
 /**
+ * The periodic gate sin(pi x): a gate activation for glu_feed_forward whose output oscillates with
+ * its input instead of saturating. The decoder of the SAME-L audio autoencoder gates the feed-forward
+ * of its last transformer layers with it (the reference's sinusoidal feed-forward, value *
+ * sin(gate * pi)), so the network can produce periodic structure directly.
+ *
+ *   scale(pi)    the gate half times pi
+ *   sin()        its sine
+ */
+layer sine_gate() {
+    scale(3.141592653589793)
+    sin()
+}
+
+/**
  * Gated-linear-unit feed-forward body — the fused-projection sibling of swiglu_ffn, shared by
  * the diffusion-transformer and T5Gemma feed-forward sub-layers.
  *

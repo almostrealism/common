@@ -338,7 +338,8 @@ The layer system turns these deltas into a trainable backward pass.
   above).
 - Gradient routing: **`LayerRoutingFeatures`** wires the branches of structural layers
   (accumulation, concatenation, residual) so both share the gradient flow, and **`BranchBlock`**
-  accumulates each child's gradient into a shared buffer before pushing the total upstream.
+  sums the gradients of its children and of the main path, in whatever order they arrive, and pushes
+  the total upstream once per backward pass.
 - **`CompiledModel.backward(gradient)`** stages the loss gradient and runs the compiled backward
   operation — the composed chain of layer backward cells and parameter updates — optionally
   returning the input gradient.

@@ -944,13 +944,13 @@ adapter type and `alpha` in the file's `lora_config` metadata) for the types `lo
 `dora-cols`, `bora` and their `-xs` variants. Each module becomes a `LowRankAdapter`
 (`org.almostrealism.layers`), whose delta is added with `MatrixFeatures.lowRankUpdate`, as
 `LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns the base `StateDictionary`
-overlaid with the adapted weights; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
+overlaid with the adapted weights; use `DiffusionTransformerConfig.KEY_ROOT` for the `dit`
 weights and `StableAudio3.CONDITIONER_ADAPTER_PREFIX` for the conditioner weights. The `-xs` types
 store only their core, so their `U`/`V` bases must be supplied separately.
 
 ```java
 AdapterCheckpoint adapters = AdapterCheckpoint.load(adapterDirectory, null);
-StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+StateDictionary adapted = adapters.applyTo(transformerWeights, DiffusionTransformerConfig.KEY_ROOT);
 // build StableAudio3 from `adapted`; keep `adapters` alive while the model is in use
 ```
 
@@ -977,6 +977,70 @@ Other Stable Audio 3 building blocks:
   runs of consecutive samples into the channel axis before encoding and unfolds them after decoding.
   The fold and unfold are the `patch_encode` and `patch_decode` layers of the PDSL asset
   `pdsl/audio/patch_transform.pdsl`.
+
+### Stable Audio 3 Medium
+
+`StableAudio3.medium(...)` builds the released medium model from the same classes as the small
+one, configured differently. The sizes come from the published reference ports of the release
+(`dit_mlx_medium.py`, `same_l_encoder.py`, `same_l_decoder.py`) and its model card:
+
+| Part | Small | Medium |
+|---|---|---|
+| Transformer (`StableAudio3.smallTransformer` / `mediumTransformer`) | width 1024, 20 blocks, 16 heads | width 1536, 24 blocks, 24 heads of 64 |
+| Attention | standard | `AttentionVariant.PAIRED_DIFFERENTIAL`, self and cross |
+| Autoencoder (`SAMEAutoEncoder.small` / `large`) | SAME-S: width 768, 6 layers, chunked attention with midpoint shift | SAME-L: width 1536, 12 layers, sliding window of one latent frame, sine-gated decoder layers 5 to 11 |
+| Conditioner | `releasedConditioner` | the same |
+
+What the medium model adds is general, not medium-specific:
+
+- `AttentionVariant.PAIRED_DIFFERENTIAL` — the published differential attention: the
+  self-attention projection is `[q, k, v, q_diff, k_diff]` and its output is
+  `softmax(q kᵀ) v − softmax(q_diff k_diffᵀ) v` with a weight of one; the cross-attention query
+  projection is `[q, q_diff]`, its context projection `[k, k_diff, v]`, and its output is the same
+  difference. Both differential variants build the `differential_attention*` layers of
+  `pdsl/differential_attention.pdsl`, which take the indices of the five sections, so the two
+  layouts differ only in the indices bound, which each variant carries
+  (`AttentionVariant.getDifferentialSections()`); the cross-attention is `differential_cross_attention`,
+  which combines two maps built by `SequenceAttentionFeatures.crossAttentionMap` over a context laid
+  out by `crossAttentionOperands`, the same map and context stage standard cross-attention uses. The older `DIFFERENTIAL` variant (learned weight, standard cross-attention)
+  is unchanged.
+- `ResamplingConfig.sliding(...)` — a resampling block whose attention sees `window · (stride + 1)`
+  positions on either side, and whose last `sinusoidalBlocks − 1`
+  layers gate their feed-forward with `sin(πx)` (`sine_gate` in `pdsl/feed_forward.pdsl`). Chunked
+  and sliding-window blocks build the same `resampling_transformer_layer`: a chunked block binds a
+  window spanning its chunk, which masks nothing, and the causal mask is the window with no keys
+  after the query (`SequenceAttentionFeatures.windowLogitMask`). A sequence longer than three windows
+  is scored in blocks: `attention_blocks(block, halo)` folds the queries into blocks as long as the
+  window and the keys and values into the same blocks with one neighbour on either side, the window mask
+  (`sequence_window_mask` / `sdpa_scores_windowed`) applies within each, and `join_attention_blocks`
+  restores the sequence, so the scores grow with the length of the sequence and not with its square.
+- `DiffusionTransformerConfig.weightShapes()` and `SAMEAutoEncoder.weightShapes()` — every tensor
+  the model reads, under the checkpoint's own name. `StableAudio3MediumCheckpointTest` checks them
+  against the published names and shapes; `extract_sa3_weights.py --variant medium` checks a real
+  checkpoint against the same manifest before writing it.
+
+`StableAudio3MediumMeasurementTest` (depth 10, `AR_LONG_TESTS=enabled`,
+`AR_HARDWARE_MEMORY_SCALE=8`) builds each stage at the released sizes on synthetic weights for a
+five-second clip and logs build-and-compile time, kernel count and peak memory. On an Apple
+Silicon Metal host it compiled every stage in under 2.5 seconds with 49 to 78 kernels. The medium
+transformer step peaked at 7.1 GB of tracked device memory (2.8 GB for the small one), mostly its
+5.8 GB of weights. The SAME-L decode peaked at 21.7 GB (0.9 GB for SAME-S);
+that figure was taken when its sliding window was a dense mask over the whole sequence, and has not
+been measured again since the window is computed in blocks.
+
+**The memory of a SAME-L decode grows with the length of the clip.** Each query is scored against the
+51 keys of its block and the two next to it, so a single score tensor is `24 · 17 · 51 · frames` values
+(4096 samples per frame), about 340 MB at `MEDIUM_MAX_SAMPLES`; a dense mask would take about 460 GB.
+`ResamplingTransformerAssetTest.windowedLayerRunsOverAMinuteOfAudio` runs a layer of narrow heads at the
+length of a minute. A full decode of a clip that long has not been measured.
+
+Unsettled, and stated as such where used: the longest clip (the release's model table says 380
+seconds, its model overview about 4.75 minutes; `MEDIUM_MAX_SAMPLES` uses 380 seconds), the
+published SAME-L parameter count (1.7B in the model overview; the published decoder port states
+426M, which this structure reproduces exactly), and the conditioner (taken to be the small model's;
+not checked against the gated medium checkpoint). `StableAudio3MediumParityTest` needs reference
+fixtures produced as described in `scripts/README.md`; it has not yet been run against the
+released weights.
 
 ## Integration with Other Modules
 

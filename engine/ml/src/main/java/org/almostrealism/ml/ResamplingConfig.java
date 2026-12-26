@@ -36,7 +36,9 @@ import java.util.Map;
  * a sequence can reuse it by supplying a different configuration. The Phase-1 implementation builds
  * the SAME family of blocks (differential attention with {@link org.almostrealism.layers.NormalizationLayerFeatures#dynamicTanh
  * DynamicTanh} normalization and a GLU feed-forward) over {@link AttentionWindow#CHUNKED chunked}
- * attention; {@link AttentionWindow#SLIDING sliding-window} attention is a forward-looking seam.</p>
+ * attention (SAME-S) or {@link AttentionWindow#SLIDING sliding-window} attention (SAME-L), and
+ * optionally gates the feed-forward of its last layers with {@code sin(pi x)} instead of SiLU (see
+ * {@link #isSinusoidal(int)}).</p>
  *
  * <p>The derived segment/chunk sizes follow the resampling block definition exactly:</p>
  * <ul>
@@ -57,13 +59,15 @@ public class ResamplingConfig {
 		/**
 		 * Attention is computed over contiguous, equally-sized chunks of the segmented sequence
 		 * (optionally with a midpoint shift on the second half of the layer stack). This is the
-		 * strategy used by SAME-S and the only one implemented in Phase 1.
+		 * strategy used by SAME-S.
 		 */
 		CHUNKED,
 
 		/**
-		 * Sliding-window attention (used by SAME-L). Reserved as a forward-looking configuration
-		 * value; not yet implemented.
+		 * Sliding-window attention (used by SAME-L): the whole segmented sequence is one attention
+		 * batch element, and each position attends to the positions at most
+		 * {@link ResamplingConfig#getAttentionWindow(int)} before or after it. The chunk size is one segment,
+		 * which only aligns the input.
 		 */
 		SLIDING
 	}
@@ -94,6 +98,10 @@ public class ResamplingConfig {
 	private final int mappingKernel;
 	/** Attention windowing strategy. */
 	private final AttentionWindow window;
+	/** Sliding-window extent on each side, in segments; zero unless {@link AttentionWindow#SLIDING}. */
+	private final int slidingWindow;
+	/** The reference's {@code sinusoidal_blocks}, which selects the layers {@link #isSinusoidal(int)} reports. */
+	private final int sinusoidalBlocks;
 
 	/**
 	 * Creates a resampling block configuration.
@@ -116,6 +124,77 @@ public class ResamplingConfig {
 							int stride, int chunkSize, int depth,
 							boolean encoder, boolean variableStride, boolean chunkMidpointShift,
 							double ffMult, int mappingKernel, AttentionWindow window) {
+		this(inChannels, outChannels, heads, dimHead, stride, chunkSize, depth, encoder, variableStride,
+				chunkMidpointShift, ffMult, mappingKernel, window, 0, 0);
+	}
+
+	/**
+	 * Creates a sliding-window resampling block configuration: every position of the segmented
+	 * sequence attends to the positions of the {@code slidingWindow} segments on either side of its
+	 * own, and the feed-forward of the layers {@link #isSinusoidal(int)} selects from
+	 * {@code sinusoidalBlocks} is gated by {@code sin(pi x)}. Attention is not folded into chunks, so no
+	 * midpoint shift applies, and the chunk size is one segment, {@code stride}: the unit the input is
+	 * aligned to ({@link #getPaddedInputLength(int)}).
+	 *
+	 * @param inChannels       number of channels of the block input
+	 * @param outChannels      number of channels of the block output
+	 * @param heads            number of attention heads
+	 * @param dimHead          per-head dimension
+	 * @param stride           sequence-length change factor
+	 * @param depth            number of transformer layers in the block
+	 * @param encoder          {@code true} for a downsampling encoder block
+	 * @param variableStride   whether the learned token count is fixed at the output segment size
+	 * @param ffMult           GLU feed-forward expansion factor
+	 * @param mappingKernel    kernel size of the channel-mapping convolution
+	 * @param slidingWindow    the window on each side, in segments (the reference's
+	 *                         {@code sliding_window} in latents)
+	 * @param sinusoidalBlocks the reference's {@code sinusoidal_blocks}: layer {@code i} is sinusoidal
+	 *                         when {@code depth - i < sinusoidalBlocks}
+	 * @return the configuration
+	 */
+	public static ResamplingConfig sliding(int inChannels, int outChannels, int heads, int dimHead,
+										   int stride, int depth, boolean encoder, boolean variableStride,
+										   double ffMult, int mappingKernel,
+										   int slidingWindow, int sinusoidalBlocks) {
+		return new ResamplingConfig(inChannels, outChannels, heads, dimHead, stride, stride, depth,
+				encoder, variableStride, false, ffMult, mappingKernel, AttentionWindow.SLIDING,
+				slidingWindow, sinusoidalBlocks);
+	}
+
+	/**
+	 * Creates a fully specified configuration; the public constructor and {@link #sliding} route here.
+	 *
+	 * @param inChannels         number of channels of the block input
+	 * @param outChannels        number of channels of the block output
+	 * @param heads              number of attention heads
+	 * @param dimHead            per-head dimension
+	 * @param stride             sequence-length change factor
+	 * @param chunkSize          attention chunk size in input positions (chunked attention only)
+	 * @param depth              number of transformer layers
+	 * @param encoder            {@code true} for a downsampling encoder block
+	 * @param variableStride     whether the learned token count is fixed at the output segment size
+	 * @param chunkMidpointShift whether the second half of the stack runs on shifted chunks
+	 * @param ffMult             GLU feed-forward expansion factor
+	 * @param mappingKernel      kernel size of the channel-mapping convolution
+	 * @param window             attention windowing strategy
+	 * @param slidingWindow      sliding window on each side in segments; positive exactly when
+	 *                           {@code window} is {@link AttentionWindow#SLIDING}
+	 * @param sinusoidalBlocks   the reference's {@code sinusoidal_blocks} (see {@link #isSinusoidal(int)})
+	 */
+	private ResamplingConfig(int inChannels, int outChannels, int heads, int dimHead,
+							 int stride, int chunkSize, int depth,
+							 boolean encoder, boolean variableStride, boolean chunkMidpointShift,
+							 double ffMult, int mappingKernel, AttentionWindow window,
+							 int slidingWindow, int sinusoidalBlocks) {
+		if ((window == AttentionWindow.SLIDING) != (slidingWindow > 0)) {
+			throw new IllegalArgumentException("A sliding window of " + slidingWindow
+					+ " segments does not match the " + window + " attention window");
+		}
+
+		if (sinusoidalBlocks < 0 || sinusoidalBlocks > depth) {
+			throw new IllegalArgumentException("sinusoidalBlocks must be between 0 and the depth " + depth);
+		}
+
 		if (stride <= 0 || chunkSize <= 0 || depth <= 0) {
 			throw new IllegalArgumentException("stride, chunkSize and depth must be positive");
 		}
@@ -141,6 +220,8 @@ public class ResamplingConfig {
 		this.ffMult = ffMult;
 		this.mappingKernel = mappingKernel;
 		this.window = window;
+		this.slidingWindow = slidingWindow;
+		this.sinusoidalBlocks = sinusoidalBlocks;
 	}
 
 	/** Returns the number of channels of the block input. */
@@ -181,6 +262,44 @@ public class ResamplingConfig {
 
 	/** Returns the attention windowing strategy. */
 	public AttentionWindow getWindow() { return window; }
+
+	/**
+	 * The length of the sequence each attention batch element covers, for a segmented sequence of the
+	 * given length: the {@link #getEffectiveChunkSize() effective chunk} for chunked attention, and the
+	 * whole segmented sequence for sliding-window attention, which does not fold it into chunks.
+	 *
+	 * @param segmentedLength the length of each batch entry's segmented sequence
+	 * @return the attention sequence length
+	 */
+	public int getAttentionLength(int segmentedLength) {
+		return window == AttentionWindow.SLIDING ? segmentedLength : getEffectiveChunkSize();
+	}
+
+	/**
+	 * How many positions before and after its own each position attends to, within an attention batch
+	 * element of the given length. For sliding-window attention this is the configured window, whatever
+	 * the length: the window in segments times the segment length {@code stride + 1}, as the
+	 * reference's {@code _get_sliding_window_size} computes it. For chunked attention it is a window
+	 * spanning the element ({@code attentionLength - 1}), which masks nothing.
+	 *
+	 * @param attentionLength the attention sequence length ({@link #getAttentionLength(int)})
+	 * @return the window on each side, in positions
+	 */
+	public int getAttentionWindow(int attentionLength) {
+		return window == AttentionWindow.SLIDING ? slidingWindow * getSubChunkSize() : attentionLength - 1;
+	}
+
+	/**
+	 * Whether a transformer layer gates its feed-forward with {@code sin(pi x)}, as the reference's
+	 * {@code (transformer_depth - i) < sinusoidal_blocks} selects it: the last
+	 * {@code sinusoidalBlocks - 1} layers (layers 5 to 11 of a depth of 12 with eight).
+	 *
+	 * @param layer the layer index
+	 * @return whether the layer's feed-forward is sinusoidal
+	 */
+	public boolean isSinusoidal(int layer) {
+		return depth - layer < sinusoidalBlocks;
+	}
 
 	/**
 	 * The transformer width: {@code heads * dimHead}. For an encoder this equals {@code outChannels}
@@ -237,7 +356,8 @@ public class ResamplingConfig {
 
 	/**
 	 * The attention chunk size measured in segmented space (one chunk spans
-	 * {@code chunkSize / stride} segments).
+	 * {@code chunkSize / stride} segments). This is the attention length of chunked attention; the
+	 * attention length of any configuration is {@link #getAttentionLength(int)}.
 	 *
 	 * @return {@code chunkSize + chunkSize / stride}
 	 */
@@ -303,7 +423,8 @@ public class ResamplingConfig {
 	/**
 	 * The input sequence length after zero-padding to the block's alignment requirement. The encoder
 	 * pads to a multiple of {@code chunkSize}; the decoder pads (in transposed/segment-input space) to
-	 * a multiple of {@code chunkSize / stride}.
+	 * a multiple of {@code chunkSize / stride}. A {@link #sliding} configuration's chunk is one segment,
+	 * so its encoder pads to whole segments and its decoder needs no padding.
 	 *
 	 * @param seqLen the unpadded input sequence length
 	 * @return the padded sequence length
