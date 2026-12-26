@@ -591,10 +591,10 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * for {@link #releaseDestinationLeases()}: call only once the completion from
 	 * {@link #getSemaphore()} has fired.
 	 *
-	 * <p>Both phases are always attempted: destination-lease callbacks are arbitrary
+	 * <p>Every phase is always attempted: destination-lease callbacks are arbitrary
 	 * {@link Runnable}s and may throw, but a failure returning a lease must not leave the
-	 * temporary replacement buffers unreleased (nor vice versa). The first failure from either
-	 * phase is rethrown once both have run, with any later ones attached to it as suppressed.</p>
+	 * temporary replacement buffers unreleased (nor vice versa). The first failure from any
+	 * phase is rethrown once all have run, with any later ones attached to it as suppressed.</p>
 	 */
 	public void releaseResources() {
 		Try.runAll(List.<Runnable>of(this::releaseDestinationLeases, this::endConstantReads,
@@ -963,6 +963,10 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * instead of running them, exactly as {@link #failListeners(Throwable)} settles the
 	 * listeners it takes. A failure to release the cached constants this instance reads is
 	 * attached to {@code failure} as suppressed, so that the handlers always run.
+	 *
+	 * <p>Only that reading is ended here, because only the kernel that will never run reads the
+	 * constants. The temporary and leased destinations are not released: the evaluations of the
+	 * other arguments may already have been requested, and may still be writing into them.</p>
 	 *
 	 * @param pending the taken listeners that will never run
 	 * @param failure the failure that prevents them from running

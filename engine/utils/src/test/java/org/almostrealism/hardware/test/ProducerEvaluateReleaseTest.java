@@ -25,6 +25,8 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
+import org.almostrealism.color.computations.AdaptProducerRGB;
+import org.almostrealism.hardware.computations.DelegatedProducer;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -150,7 +152,10 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 				new AdaptProducer<>(() -> args -> (PackedCollection) args[0], input),
 				new DynamicCollectionProducer(shape, first, false, true, input),
 				new DynamicCollectionProducer(shape, first, true, true, input),
-				c(shape, new DynamicCollectionProducer(shape, first, false, true, input), c(0.0)));
+				c(shape, new DynamicCollectionProducer(shape, first, false, true, input), c(0.0)),
+				cp(pack(0.0)).add(new DynamicCollectionProducer(shape, first, false, true, input)),
+				new AdaptProducerRGB(() -> args -> (PackedCollection) args[0], input),
+				new DelegatedProducer<>(input, false));
 
 		for (int i = 0; i < combinations.size(); i++) {
 			releases.set(0);
@@ -158,6 +163,40 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 			assertEquals(3.0, result.toDouble(0), 1e-5);
 			Assert.assertEquals("combination " + i + " must release its input once", 1, releases.get());
 		}
+	}
+
+	/**
+	 * A failed evaluation still releases what the evaluable cached, and is the failure the
+	 * caller sees even when the release fails too, which it carries as suppressed.
+	 */
+	@Test(timeout = 10000)
+	public void failedEvaluationIsNotHiddenByTheRelease() {
+		IllegalStateException failure = new IllegalStateException("evaluation failed");
+		IllegalArgumentException releaseFailure = new IllegalArgumentException("release failed");
+		AtomicInteger releases = new AtomicInteger();
+
+		Producer<PackedCollection> producer = () -> new ReleaseTrackingEvaluable(releases, releaseFailure) {
+			@Override
+			public PackedCollection evaluate(Object... args) { throw failure; }
+		};
+
+		IllegalStateException thrown =
+				Assert.assertThrows(IllegalStateException.class, () -> producer.evaluate());
+		Assert.assertSame(failure, thrown);
+		Assert.assertArrayEquals(new Throwable[] { releaseFailure }, thrown.getSuppressed());
+		Assert.assertEquals(1, releases.get());
+	}
+
+	/** A release that fails after a successful evaluation is reported, having been tried once. */
+	@Test(timeout = 10000)
+	public void failedReleaseAfterEvaluationIsReported() {
+		IllegalArgumentException releaseFailure = new IllegalArgumentException("release failed");
+		AtomicInteger releases = new AtomicInteger();
+		Producer<PackedCollection> producer = () -> new ReleaseTrackingEvaluable(releases, releaseFailure);
+
+		Assert.assertSame(releaseFailure,
+				Assert.assertThrows(IllegalArgumentException.class, () -> producer.evaluate()));
+		Assert.assertEquals(1, releases.get());
 	}
 
 	/**
@@ -216,12 +255,12 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	}
 
 	/**
-	 * A constant evaluated while a {@link Heap} stage is active is destroyed when the stage
-	 * exits, outside the operation's own accounting. A held evaluable used again after the stage
-	 * evaluates the constant again instead of binding the destroyed value.
+	 * An operation first evaluated while a {@link Heap} stage is active, so that its constant is
+	 * evaluated within the stage, produces correct values when it is used again after the stage
+	 * has exited, both through a held evaluable and through a top-level evaluation.
 	 */
 	@Test(timeout = 120000)
-	public void constantDestroyedByHeapStageIsEvaluatedAgain() {
+	public void constantEvaluatedInHeapStageRemainsUsable() {
 		CollectionProducer producer = constantExpression(shape(ROWS, COLUMNS));
 		Evaluable<? extends PackedCollection> held = Process.optimized(producer).get();
 		Heap heap = new Heap(ROWS * COLUMNS * 4, ROWS * COLUMNS * 4);
@@ -230,6 +269,40 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 			heap.use(() -> Heap.stage(() -> assertExpectedAndDestroy(held.evaluate())));
 			assertExpectedAndDestroy(held.evaluate());
 			assertExpectedAndDestroy(producer.evaluate());
+		} finally {
+			heap.destroy();
+		}
+	}
+
+	/**
+	 * The operation that evaluated a constant is the only owner of its value: a {@link Heap}
+	 * stage that was active during the evaluation does not destroy it, so it remains allocated
+	 * after the stage exits exactly as it does without a stage, until the operation releases it.
+	 */
+	@Test(timeout = 120000)
+	public void constantIsNotOwnedByHeapStage() {
+		CollectionProducer producer = constantExpression(shape(ROWS, COLUMNS));
+		Evaluable<? extends PackedCollection> held = Process.optimized(producer).get();
+		Heap heap = new Heap(ROWS * COLUMNS * 4, ROWS * COLUMNS * 4);
+
+		try {
+			Runnable staged = () -> heap.use(() -> Heap.stage(() -> assertExpectedAndDestroy(held.evaluate())));
+			staged.run();
+			Memoizing.release(held);
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+
+			assertExpectedAndDestroy(held.evaluate());
+			long cached = allocatedSince(baseline);
+			assertTrue("the operation must cache its constant", cached > 0);
+			Memoizing.release(held);
+			assertEquals(0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
+
+			staged.run();
+			assertEquals("the stage must not destroy the constant",
+					cached, settledAllocatedSince(baseline, cached, SETTLE_MILLIS));
+			Memoizing.release(held);
+			assertEquals("the constant must be destroyed by the release",
+					0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
 		} finally {
 			heap.destroy();
 		}
@@ -304,5 +377,34 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	 */
 	private static double expected(int index) {
 		return Math.cos(index * ANGLE_STEP) * 0.01;
+	}
+
+	/** Evaluates to {@code null}, and counts each release before failing it. */
+	private static class ReleaseTrackingEvaluable implements Evaluable<PackedCollection>, Memoizing {
+		/** The number of releases requested. */
+		private final AtomicInteger releases;
+
+		/** The failure every release reports. */
+		private final RuntimeException releaseFailure;
+
+		/**
+		 * Creates the evaluable.
+		 *
+		 * @param releases       counts the releases requested
+		 * @param releaseFailure the failure every release reports
+		 */
+		private ReleaseTrackingEvaluable(AtomicInteger releases, RuntimeException releaseFailure) {
+			this.releases = releases;
+			this.releaseFailure = releaseFailure;
+		}
+
+		@Override
+		public PackedCollection evaluate(Object... args) { return null; }
+
+		@Override
+		public void releaseCachedValues() {
+			releases.incrementAndGet();
+			throw releaseFailure;
+		}
 	}
 }

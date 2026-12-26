@@ -508,7 +508,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			if (enableConstantCache && kernelSize > 0 && kernelArgEvaluables[i].isConstant()) {
 				kernelArgs[i] = carried ? existing.getConstant(i) : null;
 				if (kernelArgs[i] == null || kernelArgs[i].isDestroyed()) {
-					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
+					kernelArgs[i] = evaluateConstant(kernelArgEvaluables[i], args);
 					constants.add(kernelArgs[i]);
 				}
 			}
@@ -526,6 +526,29 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		PreparedArguments result = new PreparedArguments(output, args, kernelSize, kernelArgs, kernelArgEvaluables);
 		prepared = result;
 		return result;
+	}
+
+	/**
+	 * Evaluates the value of a constant argument, which this factory then owns. The value is
+	 * evaluated into a destination created here when the evaluable provides one
+	 * ({@link Evaluable#createDestinationFor(Object...)}): an evaluation that allocates its own
+	 * output registers it with the active {@link Heap} stage, whose exit would destroy a value
+	 * that later invocations, possibly on other threads, still bind.
+	 *
+	 * @param evaluable the evaluable of the constant argument
+	 * @param args      the positional arguments of the invocation being prepared
+	 * @return the value
+	 */
+	private static MemoryData evaluateConstant(Evaluable<?> evaluable, Object args[]) {
+		MemoryData destination = (MemoryData) evaluable.createDestinationFor(args);
+		if (destination == null) return (MemoryData) evaluable.evaluate(args);
+
+		try {
+			return (MemoryData) evaluable.into(destination).evaluate(args);
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, destination::destroy);
+			throw e;
+		}
 	}
 
 	/**
@@ -1271,11 +1294,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * Releases the values of constant arguments this factory evaluated and cached, so that the
 	 * next invocation evaluates them again. The prepared snapshot is replaced by one that keeps
 	 * the {@link Evaluable} of every argument, so nothing is resolved or compiled again; only
-	 * the constant values are. The evaluables of those constant arguments that are
-	 * {@link io.almostrealism.lifecycle.Memoizing} are asked to
+	 * the constant values are. The argument evaluables that are
+	 * {@link io.almostrealism.lifecycle.Memoizing}, constant or not, are asked to
 	 * {@link io.almostrealism.lifecycle.Memoizing#releaseCachedValues() release} what they
-	 * cached in turn, since they were
-	 * evaluated only to produce the values released here. The output and the other arguments of
+	 * cached in turn, since this factory is what evaluated them. The output and the other arguments of
 	 * an invocation are not owned by this factory and are left alone.
 	 *
 	 * <p>Called after a single evaluation of the owning operation (see
@@ -1286,7 +1308,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	public void releaseConstants() {
 		PreparedArguments current = prepared;
 		replacePrepared(current == null ? null : current.withoutConstants());
-		if (current != null) current.releaseConstantEvaluables();
+		if (current != null) current.releaseEvaluables();
 	}
 
 	/**

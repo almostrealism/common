@@ -17,7 +17,6 @@
 package org.almostrealism.hardware;
 
 import io.almostrealism.lifecycle.Destroyable;
-import org.almostrealism.hardware.mem.Heap;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -31,8 +30,9 @@ import java.util.stream.Stream;
  * {@link ProcessDetailsFactory#enableConstantCache constant cache}, and so owns, together with
  * the invocations of the operation that are reading them.
  *
- * <p>Each value was allocated by an evaluation the factory requested without a destination,
- * and is read by the kernel of every invocation that binds it. A value is <em>live</em> while
+ * <p>Each value was evaluated by the factory, into a destination the factory created for it
+ * when its evaluable provides one, so nothing else destroys it, and is read by the kernel of
+ * every invocation that binds it. A value is <em>live</em> while
  * the factory's prepared snapshot can still carry it over to a later invocation. When the
  * factory supersedes its snapshot ({@link #release()}), the live values are <em>retired</em>:
  * no later invocation binds them, but one that already did may still be running, possibly as
@@ -98,9 +98,8 @@ public class CachedConstants {
 	/**
 	 * Returns whether every one of {@code values} is still available to bind: held by this,
 	 * live or retired, and not {@link MemoryData#isDestroyed() destroyed}. A value fails this
-	 * once this has destroyed it, or once something else has, such as the exit of a
-	 * {@link Heap} stage that was active while it was evaluated; the snapshot it came from is
-	 * then stale and must be prepared again.
+	 * once this has destroyed it, or once a holder of the instance has; the snapshot it came
+	 * from is then stale and must be prepared again.
 	 *
 	 * @param values the constant values an invocation is about to bind
 	 * @return true if all of them can be bound

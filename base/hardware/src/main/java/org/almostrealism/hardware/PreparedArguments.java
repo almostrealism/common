@@ -18,7 +18,6 @@ package org.almostrealism.hardware;
 
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
-import org.almostrealism.hardware.mem.Heap;
 
 import java.util.Arrays;
 import java.util.List;
@@ -140,10 +139,9 @@ class PreparedArguments {
 	 * it on every invocation whose output changes.
 	 *
 	 * <p>The value is returned even when it has been {@link MemoryData#isDestroyed()
-	 * destroyed} since it was evaluated, for example by the exit of a {@link Heap} stage
-	 * that was active during the evaluation: {@link ProcessDetailsFactory#prepare} evaluates such a value again
-	 * instead of carrying it over, and an invocation does not bind it (see
-	 * {@link CachedConstants#holdsAll}).</p>
+	 * destroyed} since it was evaluated, by a release on another thread:
+	 * {@link ProcessDetailsFactory#prepare} evaluates such a value again instead of carrying
+	 * it over, and an invocation does not bind it (see {@link CachedConstants#holdsAll}).</p>
 	 *
 	 * @param index the argument slot
 	 * @return the constant value, or null if this snapshot resolved the slot without
@@ -165,13 +163,12 @@ class PreparedArguments {
 	}
 
 	/**
-	 * Asks the evaluable of every slot this snapshot resolved by evaluating a constant
-	 * (see {@link #getConstant(int)}) to {@link Memoizing#releaseCachedValues() release}
-	 * what it cached while producing that value, if it is {@link Memoizing}.
+	 * Asks the evaluable of every slot to {@link Memoizing#releaseCachedValues() release} what
+	 * it cached while producing the slot's value, if it is {@link Memoizing}. This includes the
+	 * slots evaluated anew for each invocation: such an argument is not constant itself, but
+	 * the operation that computes it may have cached constant arguments of its own.
 	 */
-	protected void releaseConstantEvaluables() {
-		for (int i = 0; i < kernelArgEvaluables.length; i++) {
-			if (getConstant(i) != null) Memoizing.release(kernelArgEvaluables[i]);
-		}
+	protected void releaseEvaluables() {
+		for (Evaluable evaluable : kernelArgEvaluables) Memoizing.release(evaluable);
 	}
 }

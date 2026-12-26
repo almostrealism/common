@@ -17,6 +17,7 @@
 package io.almostrealism.relation;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Memoizing;
 
@@ -133,6 +134,9 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * this method uses; an evaluation of it in progress on another thread keeps the values it
 	 * is reading until it finishes, and its next evaluation computes them again.</p>
 	 *
+	 * <p>The cached values are also released when the evaluation fails. That failure is always
+	 * the one thrown; a failure of the release is attached to it as suppressed.</p>
+	 *
 	 * @param args arguments to pass to the evaluation
 	 * @return the computed result
 	 *
@@ -142,11 +146,17 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	default T evaluate(Object... args) {
 		Evaluable<? extends T> evaluable = Process.optimized(this).get();
 
+		T result;
+
 		try {
-			return evaluable.evaluate(args);
-		} finally {
-			Memoizing.release(evaluable);
+			result = evaluable.evaluate(args);
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, () -> Memoizing.release(evaluable));
+			throw e;
 		}
+
+		Memoizing.release(evaluable);
+		return result;
 	}
 
 	/**
