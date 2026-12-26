@@ -836,6 +836,44 @@ public interface CollectionCreationFeatures extends CollectionTraversalFeatures 
 	}
 
 	/**
+	 * Creates a producer of {@code shape} whose every element is its own position along
+	 * {@code axis}: for {@code shape(rows, columns)}, axis 0 gives each element its row and
+	 * axis 1 its column.
+	 *
+	 * <p>The positions come from repeating {@link #integers(int, int)} across the other axes, so
+	 * the kernel derives them by integer index arithmetic. Recovering them from a flat index with
+	 * {@code floor(index / length)} instead is not exact in floating point (on a backend whose
+	 * division is approximate, or whenever the divisor is applied as a reciprocal), and assigns the
+	 * first element of a row to the row before it.</p>
+	 *
+	 * @param shape the shape of the result
+	 * @param axis  the axis whose position each element holds
+	 * @return a {@link CollectionProducer} of {@code shape}, traversed element by element
+	 * @throws IllegalArgumentException if {@code axis} is not an axis of {@code shape}
+	 */
+	default CollectionProducer indices(TraversalPolicy shape, int axis) {
+		if (axis < 0 || axis >= shape.getDimensions()) {
+			throw new IllegalArgumentException("Axis " + axis + " is not an axis of " + shape);
+		}
+
+		int length = shape.length(axis);
+		long outer = shape.getTotalSizeLong() / shape.sizeLong(axis);
+		long inner = shape.sizeLong(axis) / length;
+
+		CollectionProducer positions = integers(0, length);
+		if (inner > 1) {
+			positions = positions.reshape(shape(length, 1)).traverse(1).repeat(Math.toIntExact(inner));
+		}
+
+		positions = positions.reshape(shape(shape.sizeLong(axis)).traverseEach());
+		if (outer > 1) {
+			positions = positions.traverse(0).repeat(Math.toIntExact(outer));
+		}
+
+		return positions.reshape(shape.traverseEach());
+	}
+
+	/**
 	 * Creates a producer that generates a linearly spaced sequence of {@code steps} values
 	 * from {@code start} to {@code end} (inclusive). The spacing between consecutive values
 	 * is {@code (end - start) / (steps - 1)}.

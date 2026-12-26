@@ -232,6 +232,24 @@ public class OptimizeFactorFeaturesTest extends TestSuiteBase implements Optimiz
 	}
 
 	/**
+	 * {@code polycyclic} refuses a sample rate that is zero or negative, whose reciprocal
+	 * would otherwise become an infinite (or sign-flipped) kernel constant.
+	 */
+	@Test(timeout = 30000)
+	public void polycyclicRejectsNonPositiveSampleRate() {
+		Producer<PackedCollection> p = c(3.0);
+
+		for (int sampleRate : new int[] { 0, -44100 }) {
+			try {
+				polycyclic(p, c(0.5), p, c(0.5), p, c(2.0), c(0.0), sampleRate);
+				Assert.fail("expected sample rate " + sampleRate + " to be refused");
+			} catch (IllegalArgumentException e) {
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(sampleRate)));
+			}
+		}
+	}
+
+	/**
 	 * {@code riseFall} travels the full configured range over its duration and, with a
 	 * linear exponent, reaches the midpoint halfway through.
 	 */

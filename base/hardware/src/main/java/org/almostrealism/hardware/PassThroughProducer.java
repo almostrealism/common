@@ -348,6 +348,21 @@ public class PassThroughProducer<T extends MemoryData> extends ProducerComputati
 	public boolean isMatchRoot() { return true; }
 
 	/**
+	 * Returns this placeholder: it is already an argument of every kernel that reads it, so
+	 * there is no computation to move into a kernel of its own. The inherited isolation wraps
+	 * a process in an anonymous {@link Process} that is neither a {@link io.almostrealism.relation.Producer}
+	 * nor a {@link io.almostrealism.collect.Shape}, and a parent regenerated over that wrapper
+	 * (a reshape of the placeholder, or a projection of that reshape) can no longer find the
+	 * shape it reads.
+	 *
+	 * @return this placeholder
+	 */
+	@Override
+	public Process<Process<?, ?>, Evaluable<? extends T>> isolate() {
+		return this;
+	}
+
+	/**
 	 * Returns the memory length in bytes.
 	 *
 	 * @return The size from the traversal shape

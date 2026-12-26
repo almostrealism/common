@@ -761,6 +761,34 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A negative dimension is rejected even when it follows a tolerated zero, whose running product
+	 * of zero would otherwise hide it, for every combination of {@code tolerateZero} and
+	 * {@code tolerateLarge}. A dimension above {@link CollectionExtent#MAX_SIZE} after a tolerated
+	 * zero is rejected unless large sizes are tolerated.
+	 */
+	@Test(timeout = 10000)
+	public void constructorRejectsNegativeDimensionAfterToleratedZero() {
+		assertRejected("has a negative dimension -3 at axis 1", () -> new TraversalPolicy(true, 0, -3));
+		assertRejected("has a negative dimension -2 at axis 2", () -> new TraversalPolicy(true, 0, 4, -2));
+		assertRejected("has a negative dimension -1 at axis 1", () -> new TraversalPolicy(true, 0L, -1L));
+
+		for (boolean tolerateZero : new boolean[] { false, true }) {
+			for (boolean tolerateLarge : new boolean[] { false, true }) {
+				assertRejected(tolerateZero ? "has a negative dimension -5 at axis 1" : "has size zero",
+						() -> new TraversalPolicy(null, tolerateZero, tolerateLarge, false, 0, -5));
+				assertRejected("has a negative", () -> new TraversalPolicy(null, tolerateZero, tolerateLarge, false, 3, -5));
+				assertRejected("has a negative", () -> new TraversalPolicy(null, tolerateZero, tolerateLarge, false, -5, 0));
+			}
+		}
+
+		long oversized = CollectionExtent.MAX_SIZE + 1;
+		assertRejected("has a dimension " + oversized + " at axis 1, above the maximum of " + CollectionExtent.MAX_SIZE,
+				() -> new TraversalPolicy(true, 0, oversized));
+		Assert.assertEquals(0, new TraversalPolicy(null, true, true, false, 0, oversized).getTotalSizeLong());
+		Assert.assertEquals(0, new TraversalPolicy(true, 0, 7, 0).getTotalSizeLong());
+	}
+
+	/**
 	 * A one-dimensional shape above {@link CollectionExtent#MAX_SIZE} is rejected unless large
 	 * sizes are tolerated.
 	 */

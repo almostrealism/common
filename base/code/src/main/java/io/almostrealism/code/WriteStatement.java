@@ -86,6 +86,17 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	public Expression<T> getValue() { return value; }
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The expressions of a write are its destination and its value.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return (destination != null && destination.containsNonFiniteLiteral())
+				|| (value != null && value.containsNonFiniteLiteral());
+	}
+
+	/**
 	 * Returns a statement of the same kind as this one, writing {@code value} to
 	 * {@code destination}, with every other property of this statement unchanged.
 	 *

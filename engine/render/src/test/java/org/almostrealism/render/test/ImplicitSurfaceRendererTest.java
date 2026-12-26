@@ -112,6 +112,46 @@ public class ImplicitSurfaceRendererTest extends TestSuiteBase implements RGBFea
 	}
 
 	/**
+	 * The screen positions of an image {@code 41} pixels wide, a width whose single-precision
+	 * reciprocal is not exact, put the first pixel of every row in that row rather than the one
+	 * above it.
+	 */
+	@Test(timeout = 60000)
+	public void pixelPositionsOfNonPowerOfTwoWidth() {
+		int width = 41;
+		int height = 3;
+		PackedCollection positions = new ExposedPixelPositions(unitSphere(), sphereCamera(), width, height)
+				.positions().evaluate();
+
+		for (int k = 0; k < width * height; k++) {
+			assertEquals("column of pixel " + k, k % width, positions.toDouble(2 * k), 0.0);
+			assertEquals("row of pixel " + k, height - 1 - k / width, positions.toDouble(2 * k + 1), 0.0);
+		}
+	}
+
+	/** A renderer that exposes its {@link ImplicitSurfaceRenderer#pixelPositions() pixel positions}. */
+	private static class ExposedPixelPositions extends ImplicitSurfaceRenderer {
+		/**
+		 * Creates a renderer of the given image size.
+		 *
+		 * @param surface the surface
+		 * @param camera  the camera
+		 * @param width   the width of the image
+		 * @param height  the height of the image
+		 */
+		ExposedPixelPositions(ImplicitSurface surface, Camera camera, int width, int height) {
+			super(surface, camera, width, height);
+		}
+
+		/**
+		 * Returns the screen position of every pixel.
+		 *
+		 * @return the {@code (n, 2)} screen positions
+		 */
+		CollectionProducer positions() { return pixelPositions(); }
+	}
+
+	/**
 	 * Asserts that a pixel of the image shows the environment in the direction of its ray: the
 	 * horizon color blended towards the zenith color by the clamped upward component.
 	 *

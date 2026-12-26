@@ -86,6 +86,25 @@ public class JavaComputeContextTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Powers of a constant base that is a power of two, which carry a decomposition of the
+	 * exponent for the languages that render source, have the value of the power here too:
+	 * 2 to the [-3, 0, 5] is [0.125, 1, 32], 4 to the [0.5, -1] is [2, 0.25], and 2 to the
+	 * infinities is infinity and 0.
+	 */
+	@Test(timeout = 60000)
+	public void powersOfTwo() {
+		assertValues(new double[] { 0.125, 1, 32 },
+				java(() -> pow(c(2.0), cp(pack(-3, 0, 5))).evaluate().toArray()));
+		assertValues(new double[] { 2, 0.25 },
+				java(() -> pow(c(4.0), cp(pack(0.5, -1))).evaluate().toArray()));
+
+		double[] unbounded = java(() -> pow(c(2.0),
+				cp(pack(Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY))).evaluate().toArray());
+		Assert.assertEquals(Double.POSITIVE_INFINITY, unbounded[0], 0.0);
+		Assert.assertEquals(0.0, unbounded[1], 0.0);
+	}
+
+	/**
 	 * Standard math functions at points where their values are exact: sqrt of [0, 1, 4] is
 	 * [0, 1, 2]; [0, 1, 4] squared is [0, 1, 16]; exp(0) = 1 and log(1) = 0; sin(0) = 0 and
 	 * cos(0) = 1; tan(pi / 4) = 1; tanh(ln 2) = (4 - 1) / (4 + 1) = 0.6, since
@@ -311,7 +330,7 @@ public class JavaComputeContextTest extends TestSuiteBase {
 
 			Scope<Void> caller = new Scope<>("caller");
 			caller.getRequiredScopes().add(callee);
-			caller.getMethods().add(callee.call(e(3)));
+			caller.getStatements().add(callee.call(e(3)));
 
 			PackedCollection destination = new PackedCollection(1);
 			run(caller, Map.of("out", destination, "x", pack(4.0)));
@@ -377,7 +396,7 @@ public class JavaComputeContextTest extends TestSuiteBase {
 
 			Scope<Void> caller = new Scope<>("callsEarlyReturn");
 			caller.getRequiredScopes().add(callee);
-			caller.getMethods().add(callee.call());
+			caller.getStatements().add(callee.call());
 			caller.getStatements().add(new ExpressionAssignment<>(out.reference(e(2)), e(3.0)));
 
 			PackedCollection destination = new PackedCollection(3);
@@ -445,7 +464,7 @@ public class JavaComputeContextTest extends TestSuiteBase {
 
 		Scope<Void> caller = new Scope<>("caller");
 		caller.getRequiredScopes().add(callee);
-		caller.getMethods().add(callee.call());
+		caller.getStatements().add(callee.call());
 
 		UnsupportedConstructException e = rejected(caller);
 		Assert.assertEquals("call to scaled", e.getConstruct());

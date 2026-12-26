@@ -16,6 +16,7 @@
 
 package io.almostrealism.scope;
 
+import io.almostrealism.code.Computation;
 import io.almostrealism.code.ProducerArgumentReference;
 import io.almostrealism.compute.PhysicalScope;
 import io.almostrealism.expression.Expression;
@@ -23,6 +24,7 @@ import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Delegated;
+import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.io.ConsoleFeatures;
@@ -255,6 +257,31 @@ public class Variable<T, V extends Variable<T, ?>>
 	protected Supplier<Evaluable<? extends T>> getProducerDelegate() {
 		Supplier<Evaluable<? extends T>> p = getProducer();
 		return p instanceof Delegated ? (Supplier<Evaluable<? extends T>>) ((Delegated<?>) p).getDelegate() : p;
+	}
+
+	/**
+	 * Returns the {@link Computation} from which the {@link Scope} that produces this variable's
+	 * value can be generated: the {@link #getProducer() producer} when it is such a computation, or
+	 * else its {@link Delegated#getDelegate() delegate} when the producer is {@link Delegated} and
+	 * the delegate is one. A {@link DynamicProducer} does not qualify, because it is generally
+	 * powered by a function and cannot generate a scope, and neither does a
+	 * {@link ProducerArgumentReference}, which refers directly to data passed in at evaluation.
+	 *
+	 * @return the computation generating this variable's value, or {@code null} if there is none
+	 */
+	public Computation<?> getGeneratingComputation() {
+		Supplier<Evaluable<? extends T>> p = getProducer();
+		if (p instanceof ProducerArgumentReference) return null;
+		if (p instanceof Computation && !(p instanceof DynamicProducer)) return (Computation<?>) p;
+		if (!(p instanceof Delegated)) return null;
+
+		Object delegate = ((Delegated<?>) p).getDelegate();
+		if (delegate instanceof Computation && !(delegate instanceof DynamicProducer)
+				&& !(delegate instanceof ProducerArgumentReference)) {
+			return (Computation<?>) delegate;
+		}
+
+		return null;
 	}
 
 	/**

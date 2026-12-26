@@ -64,8 +64,9 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	public static boolean enableConstantExtractionValidation = false;
 
 	/**
-	 * When {@code true}, operands are sorted to enable structural sharing and
-	 * consistent code generation ordering.
+	 * When {@code true}, operands are put in the {@link NAryExpression#operandOrder() canonical
+	 * operand order}, as the terms of a {@link Sum} are, so that a product of the same operands
+	 * always generates the same code, with the same rounding, whatever order they were written in.
 	 */
 	public static boolean enableSort = true;
 
@@ -490,10 +491,9 @@ public class Product<T extends Number> extends NAryExpression<T> {
 				operands.add(c);
 			}
 		} else {
-			operands = Stream.of(values)
+			operands = orderOperands(Stream.of(values)
 					.filter(e -> e.intValue().orElse(-1) != 1)
-					.sorted(depthOrder())
-					.collect(Collectors.toList());
+					.collect(Collectors.toList()));
 		}
 
 		if (operands.isEmpty()) return new IntegerConstant(1);
@@ -510,7 +510,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 		if (merged != null) return merged;
 
 		if (enableSort)
-			operands = operands.stream().sorted(depthOrder()).collect(Collectors.toList());
+			operands = orderOperands(operands);
 
 		if (operands.size() == 2 && operands.get(0) instanceof ArithmeticGenerator && operands.get(1).longValue().isPresent()) {
 			return ((ArithmeticGenerator<?>) operands.get(0)).multiply(operands.get(1));

@@ -20,6 +20,7 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
 import io.almostrealism.code.CollectionUtils;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.ProducerWithRank;
@@ -119,20 +120,30 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 		int totalHeight = h * ssh;
 
 		PackedCollection pixelLocations = Pair.bank(totalWidth * totalHeight);
-
-		// Pixel grid computed on the device: pair p holds (p % totalWidth) / ssw
-		// and floor(p / totalWidth) / ssh
-		CollectionProducer index = integers(0, 2 * totalWidth * totalHeight);
-		CollectionProducer position = floor(index.divide(c(2.0)));
-		CollectionProducer x = mod(position, c((double) totalWidth)).divide(c((double) ssw));
-		CollectionProducer y = floor(position.divide(c((double) totalWidth))).divide(c((double) ssh));
-		a(cp(pixelLocations), greaterThan(mod(index, c(2.0)), c(0.5), y, x)
+		a(cp(pixelLocations), pixelLocations(totalWidth, totalHeight)
 				.reshape(pixelLocations.getShape())).get().run();
 
 		setKernelInput(pixelLocations);
 
 		stream().filter(p -> p instanceof DimensionAware)
 				.forEach(p -> ((DimensionAware) p).setDimensions(width, height, ssw, ssh));
+	}
+
+	/**
+	 * Returns the location of every supersampled pixel, computed on the device: pair {@code p},
+	 * in row-major order over the supersampled grid, holds {@code (column / ssw, row / ssh)}.
+	 * The row and column come from {@link #indices(TraversalPolicy, int) integer index
+	 * arithmetic}, so the first pixel of every row lies in that row whatever the width.
+	 *
+	 * @param totalWidth  the supersampled width, the image width times {@code ssw}
+	 * @param totalHeight the supersampled height, the image height times {@code ssh}
+	 * @return the {@code (totalHeight, totalWidth, 2)} pixel locations
+	 */
+	protected CollectionProducer pixelLocations(int totalWidth, int totalHeight) {
+		TraversalPolicy grid = shape(totalHeight, totalWidth, 2);
+		CollectionProducer x = indices(grid, 1).divide(c((double) ssw));
+		CollectionProducer y = indices(grid, 0).divide(c((double) ssh));
+		return greaterThan(indices(grid, 2), c(0.5), y, x);
 	}
 
 	/**

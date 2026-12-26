@@ -18,6 +18,8 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.Accessibility;
 import io.almostrealism.code.Precision;
+import io.almostrealism.expression.LaneSum;
+import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.LaneIndex;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.Scope;
@@ -86,6 +88,17 @@ public class KernelLaneTest extends TestSuiteBase {
 		CLanguageOperations c = new CLanguageOperations(Precision.FP64, true, false);
 		assertRefused(UnsupportedOperationException.class, () -> c.laneSum("x"));
 		assertRefused(UnsupportedOperationException.class, c::laneIndex);
+	}
+
+	/**
+	 * An expression that contains a lane construct has a signature, although no kernel language is
+	 * involved in taking it, and the signature names the construct and what it sums.
+	 */
+	@Test(timeout = 30000)
+	public void laneConstructsHaveSignatures() {
+		Assert.assertEquals("lane", new LaneIndex(32).signature());
+		Assert.assertEquals("laneSum(x)",
+				new LaneSum(new StaticReference<>(Double.class, "x")).signature());
 	}
 
 	/**

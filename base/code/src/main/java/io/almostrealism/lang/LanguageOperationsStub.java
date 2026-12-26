@@ -63,6 +63,12 @@ public class LanguageOperationsStub implements LanguageOperations {
 		return "pow(" + a + ", " + b + ")";
 	}
 
+	/** {@inheritDoc} Returns {@code ldexp(exp2(fraction), (int) (whole))}. */
+	@Override
+	public String powerOfTwo(String fraction, String whole) {
+		return "ldexp(exp2(" + fraction + "), (int) (" + whole + "))";
+	}
+
 	@Override
 	public String min(String a, String b) {
 		return "min(" + a + ", " + b + ")";
@@ -81,6 +87,24 @@ public class LanguageOperationsStub implements LanguageOperations {
 	@Override
 	public String kernelIndex(int index) {
 		return "kernel" + index;
+	}
+
+	/**
+	 * {@inheritDoc} Returns {@code lane}.
+	 *
+	 * <p>This language renders {@link io.almostrealism.expression.Expression#signature()
+	 * signatures}, which are taken of every expression, including those of kernels that assign
+	 * several lanes to a work item, so it names the lane rather than refusing it.</p>
+	 */
+	@Override
+	public String laneIndex() {
+		return "lane";
+	}
+
+	/** {@inheritDoc} Returns {@code laneSum(value)}, for the same reason as {@link #laneIndex()}. */
+	@Override
+	public String laneSum(String value) {
+		return "laneSum(" + value + ")";
 	}
 
 	@Override

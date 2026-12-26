@@ -290,8 +290,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	/**
 	 * Returns the terms of a sum in the order it adds them.
 	 *
-	 * <p>Integer addition is associative, so the terms of an integer sum are put in
-	 * {@link Expression#depthOrder() depth order}, which gives sums of the same terms one form.
+	 * <p>Integer addition is associative, so the terms of an integer sum are put in the
+	 * {@link NAryExpression#operandOrder() canonical operand order}, which gives sums of the same
+	 * terms one form.
 	 * Floating-point addition is not: each partial sum is rounded, so a different order is a
 	 * different value. Two sums of the same values whose terms are indexed through differently
 	 * shaped expressions (the same element of a fused product read once directly and once
@@ -308,7 +309,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 */
 	private static List<Expression<?>> additionOrder(List<Expression<?>> terms, boolean fp) {
 		if (fp) return terms;
-		return terms.stream().sorted(depthOrder()).collect(Collectors.toList());
+		return orderOperands(terms);
 	}
 
 	@Override

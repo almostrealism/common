@@ -120,7 +120,7 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 	 *
 	 * <p>A folded value that is not finite ({@code exp(1000)}, {@code acos(2)}, {@code log(0)}) is
 	 * kept as it is: a non-finite {@link DoubleConstant} renders as the IEEE-754 division that
-	 * yields it (see {@link io.almostrealism.code.NumberSystem#rawStringForDouble(double)}), so the
+	 * yields it (see {@link io.almostrealism.code.Precision#stringForDouble(double)}), so the
 	 * kernel reads the same value the device's own function call would have produced.</p>
 	 *
 	 * <p>A built node is {@link Expression#process() processed}, as {@link Sum}, {@link Product}

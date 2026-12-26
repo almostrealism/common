@@ -21,6 +21,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Tensor;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.IndexProjectionProducerComputation;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -63,6 +64,33 @@ public class PackedCollectionRepeatTests extends TestSuiteBase {
 		// Evaluating a computation materialises a dense output, so the zero-copy repeat
 		// ordering is stripped rather than carried through to the evaluated collection.
 		Assert.assertFalse(out.getShape().getOrder() instanceof RepeatTraversalOrdering);
+	}
+
+	/**
+	 * A repeat read at a floating-point index reads the element at the integer part of that index.
+	 * Each row is repeated {@code 3} times, so a slice holds {@code 3 * 41} or {@code 3 * 49}
+	 * elements, lengths whose reciprocals are not exact, and the first element of every slice must
+	 * come from its own row rather than the one before it.
+	 */
+	@Test(timeout = 60000)
+	public void repeatReadAtFloatingPointIndex() {
+		int rows = 50;
+		int copies = 3;
+
+		for (int columns : new int[] { 41, 49 }) {
+			PackedCollection v = integers(0, rows * columns).evaluate().reshape(shape(rows, columns));
+			int total = rows * copies * columns;
+
+			double[] values = new IndexProjectionProducerComputation("fpIndex", shape(total).traverseEach(),
+					idx -> idx.toDouble().add(e(0.25)), cp(v).traverse(1).repeat(copies))
+					.evaluate().toArray(0, total);
+
+			for (int i = 0; i < total; i++) {
+				int row = i / (copies * columns);
+				Assert.assertEquals("columns=" + columns + " element " + i,
+						row * columns + i % columns, values[i], 0.0);
+			}
+		}
 	}
 
 	/**

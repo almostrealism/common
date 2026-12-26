@@ -72,6 +72,28 @@ public class Conv1dLayerTests extends TestSuiteBase implements LayerFeatures {
 	}
 
 	/**
+	 * An alpha that is not finite, or whose reciprocal is not finite (zero or a subnormal
+	 * value), is refused when the layer is built, because the layer would otherwise scale by
+	 * an infinite constant; a negative alpha has a finite reciprocal and is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void snakeRejectsAlphaWithoutFiniteReciprocal() {
+		double[] invalid = { 0.0, -0.0, Double.NaN, Double.POSITIVE_INFINITY,
+				Double.NEGATIVE_INFINITY, Double.MIN_VALUE };
+
+		for (double alpha : invalid) {
+			try {
+				snake(shape(4), alpha);
+				Assert.fail("expected alpha " + alpha + " to be refused");
+			} catch (IllegalArgumentException e) {
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(alpha)));
+			}
+		}
+
+		Assert.assertNotNull(snake(shape(4), -0.5));
+	}
+
+	/**
 	 * Tests Snake activation with alpha=0.5.
 	 */
 	@Test(timeout = 60000)

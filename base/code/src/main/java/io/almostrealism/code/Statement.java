@@ -151,6 +151,21 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	default boolean isAtomicUpdate() { return false; }
 
 	/**
+	 * Returns whether any expression of this statement
+	 * {@link Expression#containsNonFiniteLiteral() contains a non-finite literal}, so that a
+	 * compute context can learn whether a program must be compiled without the assumption of
+	 * finite math by asking its statements rather than by inspecting their kind.
+	 *
+	 * <p>This default answers {@code true}: a statement that does not account for its
+	 * expressions may hold such a literal, and compiling it with finite math would silently
+	 * replace that literal with an arbitrary value.</p>
+	 *
+	 * @return {@code true} if this statement may contain a non-finite literal
+	 * @see io.almostrealism.scope.Scope#containsNonFiniteLiteral()
+	 */
+	default boolean containsNonFiniteLiteral() { return true; }
+
+	/**
 	 * Returns whether this statement calls a function whose body is not part of it, so that a
 	 * {@link io.almostrealism.scope.Scope} can learn whether it runs code besides its own content
 	 * by asking its statements rather than by inspecting their kind.

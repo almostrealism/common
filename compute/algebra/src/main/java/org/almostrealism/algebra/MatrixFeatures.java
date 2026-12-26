@@ -111,7 +111,8 @@ public interface MatrixFeatures extends AlgebraFeatures {
 	 *
 	 * <p>It is one matrix multiplication by a lower-triangular matrix of ones: row {@code i} of that
 	 * matrix selects input rows {@code 0} through {@code i}, so the product's row {@code i} is their
-	 * column-wise sum. The triangular matrix is built from index arithmetic (a prefix mask), so the
+	 * column-wise sum. The triangular matrix compares the {@link #indices row and column positions}
+	 * of its elements, which the kernel derives by exact integer index arithmetic, so the
 	 * whole scan is one compiled kernel with no host loop. The cost is {@code rows^2 * cols} and the
 	 * triangular matrix is {@code rows^2}; for the hundreds of frames of a few seconds of audio this
 	 * is inexpensive, but it grows quadratically with the row count, so very long inputs should be
@@ -129,15 +130,9 @@ public interface MatrixFeatures extends AlgebraFeatures {
 
 		int rows = shape.length(0);
 
-		CollectionProducer position = integers(0, rows * rows);
-		CollectionProducer row = floor(position.divide(c((double) rows)));
-		CollectionProducer column = position.subtract(row.multiply(c((double) rows)));
-
-		// floor((i - j)/rows) + 1 is 1 when column j precedes or matches row i (i - j in [0, rows))
-		// and 0 when it follows it (i - j in (-rows, 0)), the lower-triangular ones matrix
-		CollectionProducer lower = floor(row.subtract(column).divide(c((double) rows))).add(c(1.0))
-				.reshape(shape(rows, rows));
-
+		TraversalPolicy square = shape(rows, rows);
+		CollectionProducer lower = greaterThan(indices(square, 1), indices(square, 0), c(0.0), c(1.0))
+				.reshape(square);
 		return matmul(lower, c(input));
 	}
 

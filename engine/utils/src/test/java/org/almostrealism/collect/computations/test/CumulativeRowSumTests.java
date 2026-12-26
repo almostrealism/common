@@ -71,4 +71,47 @@ public class CumulativeRowSumTests extends TestSuiteBase implements MatrixFeatur
 			}
 		}
 	}
+
+	/**
+	 * Scans columns of ones at row counts whose reciprocal is not exact: with {@code 41} or
+	 * {@code 47} rows a single-precision {@code i * (1 / rows)} puts the first element of row 1 in
+	 * row 0, and with {@code 49} rows so does a double-precision one. Every running total is a
+	 * small integer, so the comparison is exact.
+	 */
+	@Test(timeout = 120000)
+	public void nonPowerOfTwoRowCounts() {
+		for (int rows : new int[] { 41, 47, 49 }) {
+			assertCountsRows(rows, 3);
+		}
+	}
+
+	/**
+	 * Scans a column of ones whose triangular mask has {@code 4097^2} elements, more than the
+	 * {@code 2^24} integers single precision represents exactly, so a mask built from a
+	 * floating-point flat index places some elements in the wrong row on a single-precision device.
+	 */
+	@Test(timeout = 600000)
+	public void rowCountPastSinglePrecisionIntegers() {
+		if (skipLongTests) return;
+		assertCountsRows(4097, 1);
+	}
+
+	/**
+	 * Asserts that the cumulative row sum of a {@code [rows, cols]} matrix of ones holds
+	 * {@code t + 1} in every column of row {@code t}.
+	 *
+	 * @param rows the number of rows
+	 * @param cols the number of columns
+	 */
+	private void assertCountsRows(int rows, int cols) {
+		PackedCollection result = cumulativeRowSum(c(1.0).repeat(rows * cols).reshape(shape(rows, cols)))
+				.evaluate();
+
+		for (int t = 0; t < rows; t++) {
+			for (int k = 0; k < cols; k++) {
+				Assert.assertEquals("rows=" + rows + " row " + t + " column " + k,
+						t + 1.0, result.valueAt(t, k), 0.0);
+			}
+		}
+	}
 }

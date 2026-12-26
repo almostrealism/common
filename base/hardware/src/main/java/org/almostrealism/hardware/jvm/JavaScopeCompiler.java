@@ -43,7 +43,7 @@ import java.util.function.ToLongFunction;
 /**
  * Builds the executable form of a {@link Scope} and of every scope it calls, by walking the
  * scope tree in the order in which {@link Scope#write} emits it for the generating backends:
- * kernel index aliases, method calls, statements, variables, then child scopes. The rendered
+ * kernel index aliases, statements (method calls and assignments among them), then child scopes. The rendered
  * source of the other backends is never produced or read; {@link Cases} and {@link Repeated}
  * are executed from their conditions, children and loop index.
  *
@@ -179,16 +179,8 @@ final class JavaScopeCompiler {
 			}
 		}
 
-		for (Method<?> method : scope.getMethods()) {
-			steps.add(call(method, expressions));
-		}
-
 		for (Statement<?> statement : scope.getStatements()) {
 			steps.add(statement(statement, expressions));
-		}
-
-		for (ExpressionAssignment<?> variable : scope.getVariables()) {
-			steps.add(statement(variable, expressions));
 		}
 
 		if (scope instanceof Repeated) {

@@ -79,7 +79,10 @@ public class Logarithm extends UnaryMathFunction {
 	 * exactly as {@link Exp#of(Expression)} and {@link Absolute#of(Expression)} fold their
 	 * constant operands. That includes the non-finite results — {@code log(0)} is
 	 * {@code -Infinity}, {@code log(negative)} is {@code NaN} — which a {@link DoubleConstant}
-	 * renders as the IEEE-754 value itself.</p>
+	 * renders as the IEEE-754 division that yields it (see
+	 * {@link io.almostrealism.code.Precision#stringForDouble(double)}); a program
+	 * containing one is compiled without the assumption of finite math (see
+	 * {@link Expression#containsNonFiniteLiteral()}).</p>
 	 *
 	 * <p>Non-FP operands are widened with {@link Expression#toDouble()} so the emitted
 	 * {@code log()} call always has a floating-point argument — Metal's {@code log()}

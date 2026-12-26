@@ -26,6 +26,7 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
+import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerComputation;
@@ -170,11 +171,23 @@ public class IndexProjectionProducerComputation
 	public static boolean enableInputIsolate = false;
 
 	/**
+	 * The name of the symbolic output index a projection is applied to when it is
+	 * {@link #projectionSignature() described}.
+	 */
+	protected static final String PROJECTION_INDEX = "projectionIndex";
+
+	/**
 	 * The index projection function that transforms output indices to input indices.
 	 * This function defines how elements from the input collection are mapped to 
 	 * positions in the output collection.
 	 */
 	private final UnaryOperator<Expression<?>> indexProjection;
+
+	/**
+	 * The {@link #projectionSignature() description of the projection}, computed the first
+	 * time the {@link #signature() signature} is requested.
+	 */
+	private String projectionSignature;
 
 	/**
 	 * Creates a new index projection computation with the specified parameters.
@@ -261,6 +274,45 @@ public class IndexProjectionProducerComputation
 	 */
 	protected Expression<?> projectIndex(Expression<?> index) {
 		return indexProjection.apply(index);
+	}
+
+	/**
+	 * Returns the signature of this computation, which includes a
+	 * {@link #projectionSignature() description of the projection}. The name, shape and
+	 * inputs alone do not identify an index projection: two projections of the same input
+	 * that map indices differently (a reversal and the identity, or two permutations with
+	 * the same output shape) would otherwise share one compiled kernel, and the second
+	 * would silently produce the values of the first.
+	 *
+	 * @return the signature, or {@code null} when the inputs or the projection cannot be
+	 *         described, in which case the kernel is never shared
+	 */
+	@Override
+	public String signature() {
+		String signature = super.signature();
+		if (signature == null) return null;
+
+		if (projectionSignature == null) {
+			projectionSignature = projectionSignature();
+		}
+
+		return projectionSignature == null ? null :
+				signature + "{projection=" + projectionSignature + "}";
+	}
+
+	/**
+	 * Describes the index mapping of this projection, for its {@link #signature()}. Two
+	 * projections of the same input that map indices differently must never return the
+	 * same description. The default renders the {@link #projectIndex(Expression) projected
+	 * index} of a symbolic output index, which is exactly the mapping the kernel uses; a
+	 * subclass whose projection reads kernel arguments, and so cannot be applied before
+	 * they exist, describes its parameters instead.
+	 *
+	 * @return a description of the projection, or {@code null} if it cannot be described
+	 */
+	protected String projectionSignature() {
+		Expression<?> projected = projectIndex(new DefaultIndex(PROJECTION_INDEX));
+		return projected == null ? null : projected.signature();
 	}
 
 	/**

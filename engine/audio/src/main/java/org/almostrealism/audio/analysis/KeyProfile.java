@@ -137,9 +137,8 @@ public enum KeyProfile implements CollectionFeatures {
 	 */
 	private CollectionProducer rotations(CollectionProducer base) {
 		int n = PITCH_CLASSES;
-		CollectionProducer flat = integers(0, n * n);
-		CollectionProducer tonic = floor(flat.divide(c((double) n)));
-		CollectionProducer pitchClass = mod(flat, c((double) n));
+		CollectionProducer tonic = indices(shape(n, n), 0).reshape(shape(n * n));
+		CollectionProducer pitchClass = indices(shape(n, n), 1).reshape(shape(n * n));
 		CollectionProducer index = mod(pitchClass.subtract(tonic).add(c((double) n)), c((double) n));
 
 		CollectionProducer rotated = c(shape(n * n), base.reshape(shape(n)), index).reshape(shape(n, n));

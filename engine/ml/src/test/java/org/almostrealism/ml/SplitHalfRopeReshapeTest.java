@@ -123,6 +123,41 @@ public class SplitHalfRopeReshapeTest extends TestSuiteBase implements Attention
 	}
 
 	/**
+	 * Heads of {@code 82} elements, a size whose single-precision reciprocal is not exact at the
+	 * first head boundary, are split into halves of {@code 41} and rejoined with every element in
+	 * its own head and half.
+	 */
+	@Test(timeout = 60000)
+	public void nonPowerOfTwoHeadSizeSplitsAndRejoins() {
+		int headSize = 82;
+		int freqDim = headSize / 2;
+		int flatDim = HEADS * headSize;
+		PackedCollection input = indexValued(shape(1, flatDim));
+
+		Model split = new Model(shape(1, flatDim));
+		split.add(reshapeToSplitHalfRope(flatDim, HEADS, headSize));
+		PackedCollection halves = split.compile().forward(input);
+
+		for (int h = 0; h < HEADS; h++) {
+			for (int f = 0; f < freqDim; f++) {
+				for (int s = 0; s < 2; s++) {
+					Assert.assertEquals("output[" + h + ", " + f + ", " + s + "]",
+							h * headSize + s * freqDim + f, halves.toDouble((h * freqDim + f) * 2 + s), 0.0);
+				}
+			}
+		}
+
+		Model roundTrip = new Model(shape(1, flatDim));
+		roundTrip.add(reshapeToSplitHalfRope(flatDim, HEADS, headSize));
+		roundTrip.add(reshapeFromSplitHalfRope(HEADS, headSize));
+		PackedCollection output = roundTrip.compile().forward(input);
+
+		for (int i = 0; i < flatDim; i++) {
+			Assert.assertEquals("output[" + i + "]", i, output.toDouble(i), 0.0);
+		}
+	}
+
+	/**
 	 * An odd {@code headSize} would make {@code headSize / 2} truncate, so the split-half
 	 * output would hold fewer elements than the input and silently drop data. Both reshapes
 	 * must reject it instead.

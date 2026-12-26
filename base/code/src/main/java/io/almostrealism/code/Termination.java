@@ -70,6 +70,14 @@ public class Termination implements Statement<Termination> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Always {@code false}: terminating execution evaluates no expression.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() { return false; }
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Nothing: terminating execution is made of no expression.</p>
 	 */
 	@Override

@@ -206,14 +206,13 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		TraversalPolicy inputShape = shape(1, flatDim);
 		TraversalPolicy outputShape = shape(heads, freqDim, 2);
 
-		CollectionProducer index = integers(0, heads * freqDim * 2);
-		CollectionProducer head = floor(index.divide(freqDim * 2));
-		CollectionProducer withinHead = index.mod(freqDim * 2);
-		CollectionProducer freq = floor(withinHead.divide(2.0));
-		CollectionProducer half = withinHead.mod(2.0);
+		CollectionProducer head = indices(outputShape, 0);
+		CollectionProducer freq = indices(outputShape, 1);
+		CollectionProducer half = indices(outputShape, 2);
 
 		return gather("reshapeToSplitHalfRope", inputShape, outputShape,
-				head.multiply(headSize).add(half.multiply(freqDim)).add(freq));
+				head.multiply(headSize).add(half.multiply(freqDim)).add(freq)
+						.reshape(shape(heads * freqDim * 2)));
 	}
 
 	/**
@@ -239,14 +238,14 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		TraversalPolicy inputShape = shape(heads, freqDim, 2);
 		TraversalPolicy outputShape = shape(heads, headSize);
 
-		CollectionProducer index = integers(0, heads * headSize);
-		CollectionProducer head = floor(index.divide(headSize));
-		CollectionProducer withinHead = index.mod(headSize);
-		CollectionProducer half = floor(withinHead.divide(freqDim));
-		CollectionProducer freq = withinHead.mod(freqDim);
+		TraversalPolicy halves = shape(heads, 2, freqDim);
+		CollectionProducer head = indices(halves, 0);
+		CollectionProducer half = indices(halves, 1);
+		CollectionProducer freq = indices(halves, 2);
 
 		return gather("reshapeFromSplitHalfRope", inputShape, outputShape,
-				head.multiply(freqDim * 2).add(freq.multiply(2.0)).add(half));
+				head.multiply(freqDim * 2).add(freq.multiply(2.0)).add(half)
+						.reshape(shape(heads * headSize)));
 	}
 
 	/**

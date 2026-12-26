@@ -266,7 +266,12 @@ public class PackedCollectionRepeat
 	 * <li>Maps the offset back to the corresponding input position</li>
 	 * <li>Handles modular arithmetic for repetition boundaries</li>
 	 * </ol>
-	 * 
+	 *
+	 * <p>The slice and the offset are both computed from the index as an integer, by integer
+	 * division and remainder. A floating-point index is truncated first rather than divided in
+	 * floating point and floored, which is not exact when the device applies the division as a
+	 * rounded reciprocal or the index exceeds the integers the precision represents.</p>
+	 *
 	 * @param index the output index to be projected to the input space
 	 * @return the corresponding input index expression
 	 * 
@@ -281,10 +286,8 @@ public class PackedCollectionRepeat
 			// Identify the output slice
 			if (sliceShape.getTotalSizeLong() == 1) {
 				slice = index;
-			} else if (!index.isFP()) {
-				slice = index.divide(e(sliceShape.getTotalSizeLong()));
 			} else {
-				slice = index.divide(e((double) sliceShape.getTotalSizeLong())).floor();
+				slice = index.toInt().divide(e(sliceShape.getTotalSizeLong()));
 			}
 
 			// Find the index in the output slice

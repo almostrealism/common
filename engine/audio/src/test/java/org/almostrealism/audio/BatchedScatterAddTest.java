@@ -98,4 +98,33 @@ public class BatchedScatterAddTest extends TestSuiteBase implements TemporalFeat
 			Assert.assertEquals("frame " + i, expected[i], out.toDouble(i), 1e-6);
 		}
 	}
+
+	/**
+	 * Placement with a window of {@code 41} frames, a width whose single-precision reciprocal is
+	 * not exact: every note must reach the frames of its own row of the intermediate rather than
+	 * the first frame of a row being attributed to the note before it.
+	 */
+	@Test(timeout = 120000)
+	public void testScatterPlacementNonPowerOfTwoWindow() {
+		int noteCount = 3;
+		int rowLength = 20;
+		int windowWidth = 41;
+		int[] offsets = { 0, 15, 30 };
+
+		PackedCollection rows = new PackedCollection(shape(noteCount, rowLength)).randFill();
+		double[] expected = new double[windowWidth];
+		for (int note = 0; note < noteCount; note++) {
+			for (int j = 0; j < rowLength; j++) {
+				if (offsets[note] + j < windowWidth) expected[offsets[note] + j] += rows.toDouble(note * rowLength + j);
+			}
+		}
+
+		PackedCollection out = renderer(noteCount, rowLength)
+				.buildScatterAdd(rows, pack(0, 15, 30), noteCount, rowLength, windowWidth)
+				.get().evaluate();
+
+		for (int i = 0; i < windowWidth; i++) {
+			Assert.assertEquals("frame " + i, expected[i], out.toDouble(i), 1e-6);
+		}
+	}
 }

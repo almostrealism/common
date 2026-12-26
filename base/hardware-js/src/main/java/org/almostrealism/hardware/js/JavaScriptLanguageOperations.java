@@ -54,6 +54,18 @@ public class JavaScriptLanguageOperations extends DefaultLanguageOperations {
 	@Override
 	public String pow(String a, String b) { return "Math.pow(" + a + ", " + b + ")"; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>JavaScript has no {@code ldexp} or {@code exp2}; its {@code Math.pow} works in double
+	 * precision and returns the exact power for a base of two and an integer exponent, so the
+	 * product of the two powers is exact whenever the fraction is zero.</p>
+	 */
+	@Override
+	public String powerOfTwo(String fraction, String whole) {
+		return "(" + pow("2.0", fraction) + " * " + pow("2.0", whole) + ")";
+	}
+
 	/** JavaScript exposes the minimum as {@code Math.min}. */
 	@Override
 	public String min(String a, String b) { return "Math.min(" + a + ", " + b + ")"; }

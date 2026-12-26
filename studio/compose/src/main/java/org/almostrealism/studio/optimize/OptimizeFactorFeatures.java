@@ -376,6 +376,7 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	 *
 	 * @param frame the raw frame counter (not divided by sampleRate)
 	 * @param sampleRate the audio sample rate in Hz
+	 * @throws IllegalArgumentException if {@code sampleRate} is not positive
 	 */
 	default CollectionProducer polycyclic(Producer<PackedCollection> speedUpWavelength,
 										  Producer<PackedCollection> speedUpAmp,
@@ -384,6 +385,10 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 										  Producer<PackedCollection> polySpeedUpWaveLength,
 										  Producer<PackedCollection> polySpeedUpExp,
 										  Producer<PackedCollection> frame, int sampleRate) {
+		if (sampleRate <= 0) {
+			throw new IllegalArgumentException("Sample rate must be positive, was " + sampleRate);
+		}
+
 		CollectionProducer speedUpRate = c(TWO_PI / sampleRate).divide(speedUpWavelength);
 		CollectionProducer slowDownRate = c(TWO_PI / sampleRate).divide(slowDownWavelength);
 		CollectionProducer polyRate = c(1.0 / sampleRate).divide(polySpeedUpWaveLength);

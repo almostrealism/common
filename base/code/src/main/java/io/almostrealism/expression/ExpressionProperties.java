@@ -17,6 +17,7 @@
 
 package io.almostrealism.expression;
 
+import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexValues;
@@ -107,6 +108,51 @@ public interface ExpressionProperties<T> {
 	 * @return {@code true} if this is a kernel index; default implementation returns {@code false}
 	 */
 	public default boolean isKernelIndex() { return false; }
+
+	/**
+	 * Checks if this expression or any descendant is the {@link #isKernelIndex() kernel index}.
+	 *
+	 * @return {@code true} if the kernel index appears anywhere in this expression tree
+	 */
+	public default boolean containsKernelIndex() {
+		return isKernelIndex() || self().getChildren().stream().anyMatch(Expression::containsKernelIndex);
+	}
+
+	/**
+	 * Returns whether this node is a literal whose value is infinite or not a number. Such a
+	 * literal needs a language that keeps non-finite values: a compiler that assumes finite
+	 * math (such as Metal with fast math) folds it to an arbitrary value.
+	 *
+	 * @return {@code true} if this node is a non-finite literal; {@code false} by default
+	 * @see Expression#containsNonFiniteLiteral()
+	 */
+	public default boolean isNonFiniteLiteral() { return false; }
+
+	/**
+	 * Returns {@code true} if this expression reads a declared {@link Variable} directly,
+	 * so its value is only known at runtime and can be the destination of an assignment.
+	 *
+	 * @return {@code true} if this is a variable reference; {@code false} by default
+	 */
+	public default boolean isVariableReference() { return false; }
+
+	/**
+	 * Returns {@code true} if this expression references {@code variable} as a whole, at no position.
+	 *
+	 * @param variable the variable to compare against
+	 * @return {@code true} if this is a whole reference to {@code variable}; {@code false} by default
+	 */
+	public default boolean isReferenceTo(Variable<?, ?> variable) { return false; }
+
+	/**
+	 * Returns {@code true} if any subset of the children of this expression may be combined,
+	 * through {@link Expression#generate(List)} of that subset, into one child that takes their
+	 * place without changing the value of this expression. Only an associative and commutative
+	 * operation whose children share one arithmetic, such as {@link Sum}, can promise this.
+	 *
+	 * @return {@code true} if the operands may be grouped; {@code false} by default
+	 */
+	public default boolean isOperandGroupable() { return false; }
 
 	/**
 	 * Checks if this expression consists of exactly one index reference.

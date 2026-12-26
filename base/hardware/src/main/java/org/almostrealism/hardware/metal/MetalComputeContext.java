@@ -107,6 +107,13 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * finite true value into NaN. {@code tanh} and {@code atan2} are the functions here whose true
 	 * value is finite everywhere yet whose fast-math implementation can produce NaN, which is why
 	 * they alone are made precise.</p>
+	 *
+	 * <p>Fast math also makes {@code pow} inexact where an exact result is expected: it returned
+	 * {@code 0.49999994} for {@code pow(2, -1)}, and even the precise {@code pow} is specified only
+	 * to within several units in the last place. A power whose base is a constant power of two is
+	 * therefore never rendered through {@code pow}; it is an {@code ldexp} by the integer part of
+	 * its exponent, which is exact, of an {@code exp2} of the fractional part (see
+	 * {@link io.almostrealism.expression.PowerOfTwo}).</p>
 	 */
 	private static String includes = "#include <metal_stdlib>\n" +
 									"using metal::min;\n" +
@@ -117,6 +124,8 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									"using metal::abs;\n" +
 									"using metal::pow;\n" +
 									"using metal::exp;\n" +
+									"using metal::exp2;\n" +
+									"using metal::ldexp;\n" +
 									"using metal::log;\n" +
 									"using metal::sin;\n" +
 									"using metal::cos;\n" +
@@ -125,6 +134,26 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									// Only atan2 and tanh; see the field javadoc for why the others stay fast-math.
 									"using metal::precise::atan2;\n" +
 									"using metal::precise::tanh;\n";
+
+	/**
+	 * Selects safe floating-point math for the rest of the source, overriding the fast math
+	 * kernels are otherwise compiled with (see {@code MTL.cpp}).
+	 *
+	 * <p>Fast math lets the compiler assume every value is finite, so it folds an infinite or
+	 * not-a-number literal into an arbitrary value (every element read {@code 0.0}), whatever
+	 * spelling the literal has. A program that {@link Scope#containsNonFiniteLiteral() contains
+	 * one} is therefore compiled with this pragma, so the literal keeps its IEEE-754 value.
+	 * Every other kernel keeps fast math.</p>
+	 *
+	 * <p>The Metal compiler of the current macOS release honors this pragma:
+	 * {@code NonFiniteKernelConstantTest} passes on the Metal backend with it, and its infinity
+	 * and not-a-number cases read {@code 0.0} without it, so that test is the check that a
+	 * compiler still honors it. The oldest compiler that does is not established. One that does
+	 * not recognize the pragma may ignore it with only a warning, so disabling fast math through
+	 * the compile options of the library-creation call in {@code MTL.cpp} would not depend on
+	 * pragma support.</p>
+	 */
+	private static final String SAFE_MATH_PRAGMA = "#pragma METAL fp math_mode(safe)\n";
 
 	/** The primary Metal device used for kernel compilation and execution. */
 	private MTLDevice mainDevice;
@@ -229,6 +258,7 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 		StringBuilder buf = new StringBuilder();
 
 		try {
+			if (scope.containsNonFiniteLiteral()) buf.append(SAFE_MATH_PRAGMA);
 			buf.append(includes);
 			buf.append("\n");
 

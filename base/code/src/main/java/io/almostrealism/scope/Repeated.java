@@ -1081,6 +1081,18 @@ public class Repeated<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The loop condition and interval are part of the program as well.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return super.containsNonFiniteLiteral()
+				|| (condition != null && condition.containsNonFiniteLiteral())
+				|| (interval != null && interval.containsNonFiniteLiteral());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Always {@code false}: the children of a loop are its body, which runs once per
 	 * iteration after the statements that precede the loop.</p>
 	 */
