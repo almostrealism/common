@@ -81,6 +81,35 @@ public class NoiseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that lattice points with negative coordinates also have the value zero.
+	 * u = -0.1 scales to the lattice coordinate -1.0, so the only contributing corner is
+	 * (-1, -2, -3) itself, whose gradient is dotted with a zero offset.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtNegativeLatticePointIsZero() {
+		Noise noise = new Noise();
+
+		Assert.assertEquals(0.0, noise.getIntensity(-0.1, -0.2, -0.3), TOL);
+		Assert.assertEquals(0.0, noise.getIntensity(0.1, -0.5, 0.0), TOL);
+	}
+
+	/**
+	 * Verifies the permutation hash maps negative inputs into {@code [0, n)} as well,
+	 * and that it is periodic with the table size: -1 hashes like n - 1.
+	 */
+	@Test(timeout = 30000)
+	public void permutationWrapsNegativeInputs() {
+		ProbeNoise noise = new ProbeNoise();
+
+		for (int t = -100; t < 0; t++) {
+			int idx = noise.permute(t);
+			Assert.assertTrue("idx=" + idx, idx >= 0 && idx < 32);
+		}
+
+		Assert.assertEquals(noise.permute(31), noise.permute(-1));
+	}
+
+	/**
 	 * Verifies noise samples at non-lattice points are finite real numbers.
 	 */
 	@Test(timeout = 30000)

@@ -276,6 +276,76 @@ public class AcceleratedProcessDetailsFailureTest {
 				failed.get());
 	}
 
+	/**
+	 * A request that fails before it delivers its argument settles the readiness latch with the
+	 * failure, whether the listener was registered before the failure or after it.
+	 */
+	@Test(timeout = 30000)
+	public void failedArgumentRequestReachesAwaitReady() {
+		for (boolean listenerFirst : new boolean[] { true, false }) {
+			AcceleratedProcessDetails details = new AcceleratedProcessDetails(
+					new Object[1], 0, new MemoryReplacementManager(null, null, null), SEPARATE_THREAD);
+			details.setReadyLatch(new DefaultLatchSemaphore((OperationMetadata) null, 1));
+
+			IllegalStateException failure = new IllegalStateException("argument evaluation failed");
+			AtomicBoolean ran = new AtomicBoolean();
+			AtomicReference<Throwable> failed = new AtomicReference<>();
+
+			if (listenerFirst) details.whenReady(() -> ran.set(true));
+			details.request(0, () -> { throw failure; });
+			if (!listenerFirst) details.whenReady(() -> ran.set(true));
+			details.whenReadyFailed(failed::set);
+
+			Assert.assertSame(failure, awaitFailure(details).getCause());
+			Assert.assertSame(failure, failed.get());
+			Assert.assertFalse("the listener must not run without its argument", ran.get());
+		}
+	}
+
+	/** A failure raised after the argument was delivered is rethrown and settles nothing. */
+	@Test(timeout = 30000)
+	public void requestFailureAfterDeliveryIsRethrown() {
+		AcceleratedProcessDetails details = new AcceleratedProcessDetails(
+				new Object[2], 0, new MemoryReplacementManager(null, null, null), SEPARATE_THREAD);
+		IllegalStateException failure = new IllegalStateException("failed after delivery");
+		AtomicReference<Throwable> failed = new AtomicReference<>();
+		details.whenReadyFailed(failed::set);
+
+		IllegalStateException thrown = Assert.assertThrows(IllegalStateException.class, () ->
+				details.request(0, () -> {
+					details.result(0, new Object());
+					throw failure;
+				}));
+
+		Assert.assertSame(failure, thrown);
+		Assert.assertNull(failed.get());
+	}
+
+	/**
+	 * Once one request has failed and settled the readiness latch, a later failing request for
+	 * another argument is rethrown, and the failure that is reported stays the first one.
+	 */
+	@Test(timeout = 30000)
+	public void secondFailedRequestIsRethrown() {
+		AcceleratedProcessDetails details = new AcceleratedProcessDetails(
+				new Object[2], 0, new MemoryReplacementManager(null, null, null), SEPARATE_THREAD);
+		details.setReadyLatch(new DefaultLatchSemaphore((OperationMetadata) null, 1));
+
+		IllegalStateException first = new IllegalStateException("first argument failed");
+		IllegalStateException second = new IllegalStateException("second argument failed");
+		AtomicReference<Throwable> failed = new AtomicReference<>();
+		details.whenReady(() -> { });
+		details.whenReadyFailed(failed::set);
+
+		details.request(0, () -> { throw first; });
+		IllegalStateException thrown = Assert.assertThrows(IllegalStateException.class, () ->
+				details.request(1, () -> { throw second; }));
+
+		Assert.assertSame(second, thrown);
+		Assert.assertSame(first, failed.get());
+		Assert.assertSame(first, awaitFailure(details).getCause());
+	}
+
 	/** A successful dispatch never invokes a registered failure handler. */
 	@Test(timeout = 30000)
 	public void whenReadyFailedDoesNotRunOnSuccess() {

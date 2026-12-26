@@ -531,8 +531,6 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 				op.add(a(name, traverse(axis, out), traverse(axis, reshaped)));
 			}
 		} else {
-			if (!DefaultCellularLayer.enableMemoryDataCopy)
-				warn("Copy requested for " + name + " even though memory copy recording is disabled");
 			op.add(Ops.o().copy(name, in, out, shape.getTotalSize()));
 		}
 

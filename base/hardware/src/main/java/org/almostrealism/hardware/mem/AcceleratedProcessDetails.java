@@ -932,6 +932,38 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
+	 * Runs a request for the argument at the given index on a thread where nothing else would
+	 * receive its failure. If the request fails before the argument is delivered, the argument never
+	 * will be, so the {@link #whenReady(Runnable)} listeners are discarded and the failure is settled
+	 * in their place (see {@link #failListeners(List, Throwable)}): {@link #awaitReady()} reports it
+	 * instead of waiting forever.
+	 *
+	 * <p>A failure raised after the argument was delivered, or after another failure has been
+	 * settled, does not decide whether the arguments become ready, and is rethrown.</p>
+	 *
+	 * @param index   the index of the requested argument (0-based)
+	 * @param request the request, which delivers the argument through
+	 *                {@link #result(int, Object, Semaphore)}
+	 */
+	public void request(int index, Runnable request) {
+		try {
+			request.run();
+		} catch (RuntimeException | Error e) {
+			List<Runnable> pending;
+
+			synchronized (this) {
+				if (originalArguments[index] != null || processingFailure != null) throw e;
+
+				// Recorded with the listeners taken, so one registered later finds the failure
+				processingFailure = e;
+				pending = takeListeners();
+			}
+
+			failListeners(pending, e);
+		}
+	}
+
+	/**
 	 * Registers a handler to run if the arguments can never become ready and the
 	 * {@link #whenReady(Runnable)} listeners are therefore discarded rather than run (see
 	 * {@link #failListeners(Throwable)}). Unlike a {@code whenReady} listener, which runs only
@@ -1125,14 +1157,25 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * Otherwise, the listener is queued and will execute when the last argument
 	 * is provided via {@link #result(int, Object)}.</p>
 	 *
+	 * <p>If a failure has already settled that the arguments can never become ready, the listener is
+	 * discarded, as those registered before the failure were, and {@link #awaitReady()} reports the
+	 * failure.</p>
+	 *
 	 * @param r the listener to execute when all arguments are ready
 	 */
 	public void whenReady(Runnable r) {
+		Throwable failure;
+
 		synchronized (this) {
-			this.listeners.add(r);
+			failure = processingFailure;
+			if (failure == null) this.listeners.add(r);
 		}
 
-		checkReady(false);
+		if (failure == null) {
+			checkReady(false);
+		} else {
+			failListeners(List.of(r), failure);
+		}
 	}
 
 	/**

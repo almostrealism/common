@@ -81,12 +81,15 @@ public class PdslLoader {
 	private static final Map<String, PdslNode.Program> RESOURCE_CACHE = new ConcurrentHashMap<>();
 
 	/**
-	 * Programs of classpath resources that import others, merged with every definition they import,
-	 * keyed by the canonical path of the importing resource. A merge is a pure function of the
-	 * cached programs it reads, so {@link #parseResource(String)} merges each such resource at most
-	 * once per JVM and a model building one layer of an asset per block shares one merged program,
-	 * as it shares the cached program of an asset that imports nothing. A traced load neither reads
-	 * nor populates this cache, for the reason it bypasses {@link #RESOURCE_CACHE}.
+	 * Programs merged by {@link #mergeResources} from one or more root resources and everything they
+	 * import, keyed by the canonical paths of the roots in the order given. A merge is a pure
+	 * function of the cached programs it reads, so each set of roots is merged at most once per JVM,
+	 * whether it is requested through {@link #parseResource(String)} or
+	 * {@link #parseResources(String...)}, and a model building one layer of an asset per block
+	 * shares one merged program. Unlike {@link #RESOURCE_CACHE}, which holds each resource's own
+	 * program with its imports unresolved (the form a merge reads), this holds resolved programs.
+	 * A traced load neither reads nor populates this cache, for the reason it bypasses
+	 * {@link #RESOURCE_CACHE}.
 	 */
 	private static final Map<String, PdslNode.Program> MERGED_CACHE = new ConcurrentHashMap<>();
 
@@ -357,11 +360,7 @@ public class PdslLoader {
 		if (parsed.getImports().isEmpty()) {
 			return parsed;
 		}
-		if (trace != null) {
-			return mergeResources(classpathResource);
-		}
-		return MERGED_CACHE.computeIfAbsent(normalizeResource(classpathResource),
-				this::mergeResources);
+		return mergeResources(classpathResource);
 	}
 
 	/**
@@ -459,13 +458,34 @@ public class PdslLoader {
 	 * merged once (so a diamond of imports pulls a shared dependency in a single time); a
 	 * resource reached while it is still being resolved is an import cycle; and a name defined
 	 * by two distinct resources for the same kind of definition is a collision. Definitions are
-	 * gathered depth-first, imports before importer, in the order the roots are given.
+	 * gathered depth-first, imports before importer, in the order the roots are given. The merged
+	 * program is memoized in {@link #MERGED_CACHE}, except during a traced load.
 	 *
 	 * @param roots absolute classpath paths of the resources to resolve
 	 * @return the merged program built from copies of the cached definitions
 	 * @throws PdslParseException if an import cycle or a duplicate definition name is detected
 	 */
 	private PdslNode.Program mergeResources(String... roots) {
+		if (trace != null) {
+			return merge(roots);
+		}
+
+		List<String> key = new ArrayList<>();
+		for (String root : roots) {
+			key.add(normalizeResource(root));
+		}
+		return MERGED_CACHE.computeIfAbsent(String.join("\n", key), k -> merge(roots));
+	}
+
+	/**
+	 * Resolves {@code roots} and their transitive imports into a new program, as described for
+	 * {@link #mergeResources}, without consulting {@link #MERGED_CACHE}.
+	 *
+	 * @param roots absolute classpath paths of the resources to resolve
+	 * @return the merged program built from copies of the cached definitions
+	 * @throws PdslParseException if an import cycle or a duplicate definition name is detected
+	 */
+	private PdslNode.Program merge(String... roots) {
 		List<PdslNode.Definition> definitions = new ArrayList<>();
 		Map<String, String> definedBy = new HashMap<>();
 		Set<String> merged = new HashSet<>();
