@@ -465,7 +465,30 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	}
 
 	/**
-	 * After the first measurements compile the level kernels, measuring again, for any
+	 * Over a full second of loud audio, the RMS stays within the error its documentation
+	 * states for single precision, one part in ten thousand of the double precision value.
+	 * This is the length at which the running total of the device sum loses accuracy, which
+	 * the shorter capture of {@link #levelsMatchADoublePrecisionHostSum()} does not reach.
+	 */
+	@Test(timeout = 60000)
+	public void rmsOfALongCaptureStaysWithinTheDocumentedError() {
+		int frames = OutputLine.sampleRate;
+		PackedCollection tone = generateTestSine(441.0, 0.9, 1.0, frames);
+
+		double sumSquares = 0.0;
+		for (double sample : tone.toArray(0, frames)) {
+			sumSquares += sample * sample;
+		}
+
+		BufferOutputLine buffer = new BufferOutputLine(frames, frames);
+		buffer.write(tone);
+
+		double expected = Math.sqrt(sumSquares / frames);
+		assertEquals(1.0, buffer.rms().evaluate().toDouble(0) / expected, 1e-4);
+	}
+
+	/**
+	 * After the first measurements compile the level kernels,measuring again, for any
 	 * number of captured frames, compiles no kernel: the line keeps no compiled operation,
 	 * and each freshly built measurement producer has the same shape, so the framework's
 	 * instruction cache serves it. A repeated measurement of unchanged audio returns the
@@ -580,7 +603,9 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	public void notANumberIsNotSilence() {
 		BufferOutputLine buffer = new BufferOutputLine(16);
 		buffer.write(pack(0.0, Double.NaN, 0.0));
+		assertEquals(1.0, buffer.nonZeroFrames().evaluate().toDouble(0), 0.0);
 		assertThrows(AssertionError.class, () -> assertSilent(buffer));
+		assertHasAudio(buffer);
 
 		buffer.destroy();
 		assertTrue(Double.isNaN(buffer.getSample(1)));
@@ -589,6 +614,61 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		buffer.write(pack(0.5));
 		assertEquals(0.5, buffer.peak().evaluate().toDouble(0), 1e-6);
 		assertEquals(0.5, buffer.rms().evaluate().toDouble(0), 1e-6);
+	}
+
+	/**
+	 * The count of non-zero frames covers positive and negative samples within the capture
+	 * only, and separates a silent capture from one with audio.
+	 */
+	@Test(timeout = 30000)
+	public void nonZeroFramesCountsCapturedAudio() {
+		BufferOutputLine buffer = new BufferOutputLine(16);
+		assertEquals(0.0, buffer.nonZeroFrames().evaluate().toDouble(0), 0.0);
+
+		buffer.write(pack(0.0, 0.0));
+		buffer.getBuffer().setMem(9, 0.5);
+		assertEquals(0.0, buffer.nonZeroFrames().evaluate().toDouble(0), 0.0);
+		assertSilent(buffer);
+		assertThrows(AssertionError.class, () -> assertHasAudio(buffer));
+
+		buffer.write(pack(0.5, 0.0, -0.25));
+		assertEquals(2.0, buffer.nonZeroFrames().evaluate().toDouble(0), 0.0);
+		assertHasAudio(buffer);
+		assertThrows(AssertionError.class, () -> assertSilent(buffer));
+	}
+
+	/**
+	 * The compiled kernels do not belong to one line: once every measurement of one line has
+	 * been compiled, another line of the same capacity compiles nothing to measure its own,
+	 * different, audio.
+	 */
+	@Test(timeout = 60000)
+	public void anotherLineOfTheSameCapacityCompilesNothing() {
+		BufferOutputLine first = new BufferOutputLine(1024, 1024);
+		first.write(generateTestSine(8.0, 0.5, 1.0, 1024));
+		assertEquals(0.5, first.peak().evaluate().toDouble(0), 1e-6);
+		first.rms().evaluate();
+		first.zeroCrossings().evaluate();
+		first.frequency().evaluate();
+		first.nonZeroFrames().evaluate();
+
+		BufferOutputLine second = new BufferOutputLine(1024, 1024);
+		second.write(pack(0.5, -0.5, 0.5, -0.5));
+
+		long compilesBefore = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
+		double peak = second.peak().evaluate().toDouble(0);
+		double rms = second.rms().evaluate().toDouble(0);
+		double crossings = second.zeroCrossings().evaluate().toDouble(0);
+		double frequency = second.frequency().evaluate().toDouble(0);
+		double nonZero = second.nonZeroFrames().evaluate().toDouble(0);
+		long compiles = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount - compilesBefore;
+
+		assertEquals(0.5, peak, 1e-6);
+		assertEquals(0.5, rms, 1e-6);
+		assertEquals(3.0, crossings, 0.0);
+		assertEquals(384.0, frequency, 1e-6);
+		assertEquals(4.0, nonZero, 0.0);
+		assertEquals("kernels compiled to measure a second line", 0, compiles);
 	}
 
 	/**

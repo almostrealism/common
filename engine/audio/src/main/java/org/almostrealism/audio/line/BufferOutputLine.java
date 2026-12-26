@@ -40,9 +40,9 @@ import org.almostrealism.collect.PackedCollection;
  * based on elapsed time to support realistic testing with {@link BufferedOutputScheduler}.
  * </p>
  * <p>
- * Measurements of the captured audio are producers ({@link #peak()}, {@link #rms()},
- * {@link #zeroCrossings()}, {@link #frequency()}): a caller composes them into its own
- * graph or realizes them at the top of its call stack, such as a test assertion. Each
+ * Measurements of the captured audio are producers ({@link #nonZeroFrames()}, {@link #peak()},
+ * {@link #rms()}, {@link #zeroCrossings()}, {@link #frequency()}): a caller composes them into
+ * its own graph or realizes them at the top of its call stack, such as a test assertion. Each
  * contains a reduction over the whole buffer, so it should be evaluated through the
  * optimizing path ({@link io.almostrealism.relation.Producer#evaluate(Object...)}), where
  * the optimizer can isolate that reduction. Realizing it with {@code get()} instead inlines
@@ -257,6 +257,17 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 		int length = shape(values).getTotalSize();
 		return greaterThan(cp(capturedFrameCount), integers(first, first + length), values, c(0.0))
 				.reshape(shape(length));
+	}
+
+	/**
+	 * Returns a producer for the number of captured frames whose sample is not zero, which is
+	 * zero exactly when the captured audio is silent. A sample that is not a number is not
+	 * equal to zero, so it is counted.
+	 *
+	 * @return a producer shaped {@code [1]}
+	 */
+	public CollectionProducer nonZeroFrames() {
+		return captured(0, equals(cp(buffer), c(0.0), c(0.0), c(1.0))).sum();
 	}
 
 	/**

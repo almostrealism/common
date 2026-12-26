@@ -148,28 +148,25 @@ public interface AudioTestFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Asserts that the buffer contains non-zero audio samples, that is, that its
-	 * {@link BufferOutputLine#peak()} is positive.
+	 * Asserts that the buffer contains non-zero audio samples, that is, that it has at least
+	 * one of the {@link BufferOutputLine#nonZeroFrames()}.
 	 *
 	 * @param output The buffer output line to check
 	 */
 	default void assertHasAudio(BufferOutputLine output) {
-		if (output.peak().evaluate().toDouble(0) <= 0.0) {
+		if (output.nonZeroFrames().evaluate().toDouble(0) == 0.0) {
 			throw new AssertionError("Expected audio output but buffer is silent");
 		}
 	}
 
 	/**
-	 * Asserts that the buffer is silent (all zeros). Both the peak and the RMS must be zero:
-	 * a maximum can pass over a sample that is not a number, while the sum behind the RMS
-	 * carries it, and the peak shows samples too small for their squares to be represented.
+	 * Asserts that the buffer is silent (all zeros), that is, that it has none of the
+	 * {@link BufferOutputLine#nonZeroFrames()}.
 	 *
 	 * @param output The buffer output line to check
 	 */
 	default void assertSilent(BufferOutputLine output) {
-		double peak = output.peak().evaluate().toDouble(0);
-		double rms = output.rms().evaluate().toDouble(0);
-		if (peak != 0.0 || rms != 0.0) {
+		if (output.nonZeroFrames().evaluate().toDouble(0) != 0.0) {
 			throw new AssertionError("Expected silence but buffer has audio");
 		}
 	}
