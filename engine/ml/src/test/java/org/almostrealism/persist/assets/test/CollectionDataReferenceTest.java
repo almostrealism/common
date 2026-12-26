@@ -436,6 +436,23 @@ public class CollectionDataReferenceTest {
 		Assert.assertEquals(Precision.FP64, NumberSystem.I64.storagePrecision());
 	}
 
+	/** Unsigned bytes fit half precision, and only whole numbers from 0 to 255 are stored as them. */
+	@Test(timeout = 30000)
+	public void unsignedBytesRangeFromZeroTo255() {
+		Assert.assertEquals(Precision.FP16, NumberSystem.U8.storagePrecision());
+		Assert.assertEquals(0, NumberSystem.U8.toExactLong(0.0, 0, Double.BYTES));
+		Assert.assertEquals(255, NumberSystem.U8.toExactLong(255.0, 0, Double.BYTES));
+
+		for (double value : new double[] { -1.0, 256.0, 0.5 }) {
+			try {
+				NumberSystem.U8.toExactLong(value, 3, Double.BYTES);
+				Assert.fail(value + " should not be storable as an unsigned byte");
+			} catch (IllegalArgumentException e) {
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains("index 3"));
+			}
+		}
+	}
+
 	/**
 	 * {@code Integer.MAX_VALUE} is stored exactly by eight-byte collection memory and so encodes as
 	 * {@code I32}; narrower memory rounds it to 2<sup>31</sup>, and the rejection then says the value

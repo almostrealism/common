@@ -161,6 +161,44 @@ public class ProjectionReducedDeltaTests extends TestSuiteBase implements Gradie
 	}
 
 	/**
+	 * A pad is the transpose of a subset: its OUT delta is the part of the weight lying over the
+	 * input and its IN delta is the padded tangent, here chained through {@code 3x}, and neither
+	 * forms a Jacobian. The input lies away from both ends of the rows and of the columns.
+	 */
+	@Test(timeout = 60000)
+	public void padHasReducedDeltasForBothAxes() {
+		int top = 2;
+		int left = 1;
+		int outRows = ROWS + 3;
+		int outCols = COLS + 3;
+		PackedCollection input = new PackedCollection(shape(ROWS, COLS)).randnFill();
+		PackedCollection gradient = new PackedCollection(shape(outRows, outCols)).randnFill();
+		PackedCollection tangent = new PackedCollection(shape(ROWS, COLS)).randnFill();
+		CollectionProducer target = cp(input);
+		CollectionProducer padded = pad(shape(outRows, outCols), target.multiply(3.0), top, left);
+
+		CollectionProducer out = padded.delta(target, ReduceAxis.OUT, cp(gradient));
+		CollectionProducer in = padded.delta(target, ReduceAxis.IN, cp(tangent));
+		assertReduced(out, outRows * outCols);
+		assertReduced(in, outRows * outCols);
+
+		double[] g = gradient.toArray();
+		double[] t = tangent.toArray();
+		double[] expectedOut = new double[ROWS * COLS];
+		double[] expectedIn = new double[outRows * outCols];
+		for (int r = 0; r < ROWS; r++) {
+			for (int c = 0; c < COLS; c++) {
+				int outIndex = (r + top) * outCols + c + left;
+				expectedOut[r * COLS + c] = 3 * g[outIndex];
+				expectedIn[outIndex] = 3 * t[r * COLS + c];
+			}
+		}
+
+		assertMatches(expectedOut, evaluate(out));
+		assertMatches(expectedIn, evaluate(in));
+	}
+
+	/**
 	 * A dynamic projection whose index input depends on the target, the selection of each
 	 * row's maximum, differentiates only the gathered values: its IN delta is the tangent
 	 * at each row's maximum, with no Jacobian formed, and its OUT delta places the weight

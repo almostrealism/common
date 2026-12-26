@@ -21,6 +21,8 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.function.Function;
+
 /**
  * A learned embedding of a single continuous scalar, reusable wherever a model conditions on a
  * continuous control (duration in seconds, tempo, loudness, classifier-free-guidance scale, etc.).
@@ -32,11 +34,10 @@ import org.almostrealism.collect.PackedCollection;
  * embedding  = projection( fourierFeatures(normalized) )                     // a producer graph
  * </pre>
  * <p>The Fourier (positional) features of the normalized scalar are produced by the shared
- * {@link DiffusionTransformerFeatures#fourierFeatures(int, int, io.almostrealism.relation.Producer,
- * PackedCollection)} builder, so the projection step is the only conditioner-specific math. The
- * normalization is the only host-side arithmetic and operates purely on the scalar method argument at
- * the pipeline boundary; all tensor computation is expressed as a {@link CollectionProducer} graph
- * that the framework compiles to native code.</p>
+ * {@link DiffusionTransformerFeatures} builders, learned or deterministic, so the projection step is
+ * the only conditioner-specific math. The normalization is the only host-side arithmetic and operates
+ * purely on the scalar method argument at the pipeline boundary; all tensor computation is expressed
+ * as a {@link CollectionProducer} graph that the framework compiles to native code.</p>
  *
  * <h2>Dual routing</h2>
  * <p>The single embedding is intended to feed two consumers: a cross-attention conditioning token and
@@ -75,11 +76,11 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	/** Output embedding dimensionality. */
 	private final int outDim;
 
-	/** Number of Fourier feature components. */
-	private final int fourierDim;
-
-	/** The Fourier frequency matrix, shape {@code [fourierDim/2, 1]}: learned weights or a fixed ladder. */
-	private final Producer<PackedCollection> frequencies;
+	/**
+	 * The Fourier features of a normalized scalar, {@code [1, components]}: a projection through the
+	 * learned frequencies, or the sinusoids of a fixed ladder.
+	 */
+	private final Function<Producer<PackedCollection>, CollectionProducer> fourierFeatures;
 
 	/** Projection weight of shape {@code [outDim, fourierDim]} mapping the Fourier features to the embedding. */
 	private final PackedCollection projWeight;
@@ -120,7 +121,7 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 
 	/**
 	 * Creates a number conditioner whose Fourier features use the deterministic geometric
-	 * frequency ladder of {@link DiffusionTransformerFeatures#expoFourierFrequencies} rather than
+	 * frequency ladder of {@link DiffusionTransformerFeatures#expoFourierFeatures} rather than
 	 * learned frequencies; the checkpoint then carries only the projection.
 	 *
 	 * @param minVal     lower bound of the input range
@@ -156,13 +157,12 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	}
 
 	/**
-	 * Canonical constructor. The Fourier frequency matrix is built here, in instance context, so the
-	 * class's own {@link DiffusionTransformerFeatures} mixin methods apply: when {@code fourierWeights}
-	 * is non-null the learned matrix is wrapped with {@link #cp(PackedCollection)}; otherwise the
-	 * deterministic geometric ladder {@link #expoFourierFrequencies(int, double, double)} is built from
-	 * {@code minFreq}/{@code maxFreq}. The {@code minFreq}/{@code maxFreq} arguments are ignored on the
-	 * learned path (callers pass {@code 0.0, 0.0}), and {@code fourierWeights} is {@code null} only on
-	 * the expo path.
+	 * Canonical constructor. The Fourier features are chosen here: when {@code fourierWeights} is
+	 * non-null they are the learned projection {@link #fourierFeatures(int, int, Producer,
+	 * PackedCollection)}; otherwise they are the deterministic {@link #expoFourierFeatures(int,
+	 * Producer, double, double)} over the ladder from {@code minFreq} to {@code maxFreq}. Those two
+	 * arguments are ignored on the learned path (callers pass {@code 0.0, 0.0}), and
+	 * {@code fourierWeights} is {@code null} only on the expo path.
 	 *
 	 * @param minVal         lower bound of the input range
 	 * @param maxVal         upper bound of the input range; must be greater than {@code minVal}
@@ -201,10 +201,9 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 		this.minVal = minVal;
 		this.maxVal = maxVal;
 		this.outDim = outDim;
-		this.fourierDim = fourier;
-		this.frequencies = fourierWeights == null
-				? expoFourierFrequencies(fourier, minFreq, maxFreq)
-				: cp(fourierWeights);
+		this.fourierFeatures = fourierWeights == null
+				? normalized -> expoFourierFeatures(fourier, normalized, minFreq, maxFreq)
+				: normalized -> fourierFeatures(BATCH, fourier, normalized, fourierWeights);
 		this.projWeight = projWeight;
 		this.projBias = projBias == null ? null : projBias.flatten();
 	}
@@ -240,10 +239,10 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	/**
 	 * Produces the learned embedding of the given scalar as a {@code [1, outDim]} producer.
 	 * <p>
-	 * The scalar is normalized onto {@code [0, 1]}, expanded into Fourier features via the shared
-	 * {@link DiffusionTransformerFeatures#fourierFeatures(int, int, io.almostrealism.relation.Producer,
-	 * PackedCollection)} builder, and projected to the embedding dimension. The result is a producer
-	 * (not an evaluated collection), so it composes directly into a larger computation graph.
+	 * The scalar is normalized onto {@code [0, 1]}, expanded into Fourier features by the shared
+	 * builders of {@link DiffusionTransformerFeatures}, and projected to the embedding dimension. The
+	 * result is a producer (not an evaluated collection), so it composes directly into a larger
+	 * computation graph.
 	 * </p>
 	 *
 	 * @param value the raw input scalar; clamped to {@code [minVal, maxVal]}
@@ -263,7 +262,7 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	 * @return a producer of the {@code [1, outDim]} embedding
 	 */
 	public CollectionProducer embed(Producer<PackedCollection> normalized) {
-		CollectionProducer fourier = fourierFeatures(BATCH, fourierDim, normalized, frequencies);
+		CollectionProducer fourier = fourierFeatures.apply(normalized);
 
 		CollectionProducer embedding = matmul(fourier, cp(projWeight).transpose(1));
 

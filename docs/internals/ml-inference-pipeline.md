@@ -967,6 +967,10 @@ Unlike autoregressive attention which processes one token at a time with KV cach
   `engine/ml/src/main/resources/pdsl/sdpa.pdsl` (with a causal mask when requested); the
   tensor-valued `scaledDotProductAttention` is a thin loader that binds the key and value tensors
   and chains that asset's score and `sdpa_context` layers
+- Accepts, in `scaledDotProductAttention`, an additive logit mask that says which key each query may
+  read, next to the key mask. `windowedScaledDotProductAttention` is the banded form for long
+  sequences: `sdpa_windowed` cuts the sequence into blocks and scores each against the keys within
+  reach, so memory grows with length times window
 - Applies full-sequence RoPE via `applyRotaryPositionEmbedding` instead of
   single-position `ropeRotation`
 - No KV cache — the full K and V tensors are computed for each forward pass

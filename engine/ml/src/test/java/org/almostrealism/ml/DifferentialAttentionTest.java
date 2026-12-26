@@ -238,6 +238,27 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 	}
 
 	/**
+	 * Differential attention accepts only a batch of one. Standard sequence attention now accepts
+	 * larger batches, so the guard lives on the differential path alone; this pins that a batch of
+	 * two is still refused there instead of being built with the single-batch layout.
+	 */
+	@Test(timeout = 120000)
+	public void differentialRejectsBatchesLargerThanOne() {
+		Weights w = new Weights();
+
+		try {
+			differentialSequenceAttention(2, SEQ_LEN, DIM, HEADS,
+					w.toQkv5, w.toOut,
+					w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
+					w.invFreq, lambda(0.0), ProjectionFactory.dense(),
+					NormalizationType.LAYER, null);
+			Assert.fail("differential attention should reject a batch of two");
+		} catch (UnsupportedOperationException expected) {
+			assertTrue(expected.getMessage().contains("Batches of more than 1"));
+		}
+	}
+
+	/**
 	 * Verifies the differential lambda re-parameterization
 	 * {@code lambda = exp(lambdaQ1 . lambdaK1) - exp(lambdaQ2 . lambdaK2) + lambdaInit} against a
 	 * hand-computed reference, independent of the attention computation.

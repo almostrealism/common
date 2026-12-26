@@ -27,6 +27,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Random;
 
 /**
@@ -197,7 +198,8 @@ public class SiluMlpAssetTest extends TestSuiteBase implements DiffusionTransfor
 	/**
 	 * {@link org.almostrealism.ml.DiffusionFeatures#timestepEmbeddings} builds through the asset and
 	 * produces a finite embedding of the expected width. Its weights are randomly initialised, so no
-	 * value can be pinned; this exercises the caller-#2 conversion end to end.
+	 * value can be pinned; this exercises the caller-#2 conversion end to end. The biases are zero, so
+	 * a nonzero embedding also shows that the block's setup drew both weights.
 	 */
 	@Test(timeout = 300000)
 	public void timestepEmbeddingsBuildsThroughAsset() {
@@ -213,6 +215,8 @@ public class SiluMlpAssetTest extends TestSuiteBase implements DiffusionTransfor
 		for (int i = 0; i < out.length; i++) {
 			Assert.assertTrue("finite element " + i, Double.isFinite(out[i]));
 		}
+		Assert.assertTrue("the weights were initialized during setup",
+				Arrays.stream(out).anyMatch(value -> value != 0.0));
 	}
 
 	/**

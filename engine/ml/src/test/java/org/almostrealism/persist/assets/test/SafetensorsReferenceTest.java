@@ -42,6 +42,9 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 			+ "\"model.scale\":{\"dtype\":\"F32\",\"shape\":[],\"data_offsets\":[24,28]}"
 			+ "}";
 
+	/** Unsigned byte values on both sides of the point where a signed byte would turn negative. */
+	private static final double[] U8_VALUES = { 0, 1, 127, 128, 200, 255 };
+
 	/**
 	 * Writes the test checkpoint into a new directory, together with a {@code config.json} that
 	 * must not be read as weights.
@@ -122,13 +125,13 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An element type the reader cannot decode is named in the failure. {@code U8} is one of the
-	 * narrow integer types the reader does not accept; {@code I32} and {@code I64} are now readable,
-	 * so they are not rejected.
+	 * An element type the reader cannot decode is named in the failure. {@code I16} is one of
+	 * the integer types the reader does not accept; {@code U8}, {@code I32} and {@code I64} are
+	 * readable, so they are not rejected.
 	 */
 	@Test(timeout = 60000)
 	public void rejectsUnsupportedElementType() throws IOException {
-		assertRejected("{\"ids\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1]}}", 1, "U8");
+		assertRejected("{\"ids\":{\"dtype\":\"I16\",\"shape\":[1],\"data_offsets\":[0,2]}}", 2, "I16");
 	}
 
 	/** A byte range past the end of the file is rejected when the header is read, not when the tensor is. */
@@ -499,6 +502,60 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 				mapped.getRootDelegate().getMem().getProvider().getName());
 		Assert.assertArrayEquals(new double[] { -7, 0, Integer.MIN_VALUE, Integer.MAX_VALUE },
 				mapped.toArray(), 0.0);
+	}
+
+	/**
+	 * A {@code U8} tensor reads back as the values of its bytes, 0 to 255: the upper half of the
+	 * range is not read as negative numbers. The values are the same whether they are read from the
+	 * file or copied into allocated memory.
+	 */
+	@Test(timeout = 60000)
+	public void readsU8AsUnsigned() throws IOException {
+		File file = writeU8();
+		SafetensorsReference reference = SafetensorsReference.locate(file).get("bytes");
+		Assert.assertEquals(NumberSystem.U8, reference.getEncoding());
+		Assert.assertEquals(6, reference.getCount());
+
+		for (boolean materialize : new boolean[] { false, true }) {
+			PackedCollection bytes = CollectionEncoder.decode(reference, file, materialize);
+			Assert.assertEquals(2, bytes.getShape().length(0));
+			Assert.assertEquals(3, bytes.getShape().length(1));
+			Assert.assertArrayEquals(U8_VALUES, bytes.toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * A {@code U8} tensor loaded with a checkpoint and saved in the project's own format is stored
+	 * as integers and reads back unchanged.
+	 */
+	@Test(timeout = 60000)
+	public void u8SurvivesSaving() throws IOException {
+		Path directory = Files.createTempDirectory("safetensors");
+		Files.copy(writeU8().toPath(), directory.resolve("model.safetensors"));
+		StateDictionary weights = new StateDictionary(directory.toString());
+		Assert.assertArrayEquals(U8_VALUES, weights.get("bytes").toArray(), 0.0);
+
+		Path saved = Files.createTempDirectory("protobuf");
+		weights.save(saved.resolve("weights.pb"));
+		Assert.assertArrayEquals(U8_VALUES,
+				new StateDictionary(saved.toString()).get("bytes").toArray(), 0.0);
+	}
+
+	/** A {@code U8} tensor whose range is longer than one byte per value is rejected. */
+	@Test(timeout = 60000)
+	public void rejectsU8RangeNotMatchingShape() throws IOException {
+		assertRejected("{\"b\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8, "occupy 2");
+	}
+
+	/**
+	 * Writes a file holding {@link #U8_VALUES} as a {@code [2, 3]} tensor of unsigned bytes.
+	 *
+	 * @return the file
+	 */
+	private File writeU8() throws IOException {
+		byte[] data = new byte[U8_VALUES.length];
+		for (int i = 0; i < data.length; i++) data[i] = (byte) U8_VALUES[i];
+		return writeFile("{\"bytes\":{\"dtype\":\"U8\",\"shape\":[2,3],\"data_offsets\":[0,6]}}", data);
 	}
 
 	/**

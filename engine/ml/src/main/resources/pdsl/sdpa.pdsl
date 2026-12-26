@@ -17,19 +17,20 @@
  * The attention is split into its two halves — a score half (up to the softmax) and the context
  * half `sdpa_context` (the weighted sum) — so that a caller wanting the attention weights (a
  * cross-attention visualization, say) can observe them between the halves without a capture stage
- * inside the graph. The score half has four forms, one per combination of its two optional stages,
- * and the caller selects one:
+ * inside the graph. The score half has six forms, one per combination of the soft-cap and the
+ * restriction on which keys each query attends, and the caller selects one:
  *
- *                     bidirectional             causal
- *   plain logits      sdpa_scores               sdpa_scores_causal
- *   soft-capped       sdpa_scores_softcapped    sdpa_scores_softcapped_causal
+ *                     bidirectional             causal                           additive logit mask
+ *   plain logits      sdpa_scores               sdpa_scores_causal               sdpa_scores_masked
+ *   soft-capped       sdpa_scores_softcapped    sdpa_scores_softcapped_causal    sdpa_scores_softcapped_masked
  *
- * Shapes (batch is 1): the query input is [batch, heads, queries, dim_head]; the keys k and values v
+ * Shapes: the query input is [batch, heads, queries, dim_head]; the keys k and values v
  * are [batch, heads, keys, dim_head]; the scores are [batch, heads, queries, keys]; the context
  * output is [batch, heads, queries, dim_head].
  *
- * The keys and values. k and v are either tensors the caller binds, or branches of the calling
- * layer — the keys and values a self-attention layer computes from its own input (see
+ * The queries, keys and values. The queries are the input, so the stage ahead of the layer computes
+ * them. k and v are either tensors or producers the caller binds, read as constants, or branches of
+ * the calling layer — the keys and values a self-attention layer computes from its own input (see
  * /pdsl/sequence_attention.pdsl). A branch is the second operand of its product: the product reads
  * the branch's output, and a backward pass carries the product's gradient back into the branch.
  *
@@ -37,28 +38,30 @@
  * attended and zero for one that may not; an all-ones mask adds zero and leaves every score
  * unchanged. The causal forms also remove every key after the query's own position, so each
  * position attends only to itself and the positions before it, as a decoder language model
- * requires.
+ * requires. The masked forms add logit_mask, [batch, heads, queries, keys] or trailing axes of it
+ * such as [queries, keys], to the logits: zero lets a query attend a key, a large negative value
+ * removes the key from that query's softmax, and any other value is a bias. It can differ for every
+ * query, so it expresses any restriction (a window around each position, causal chunks).
  */
 
 /**
- * The score half: the attention weights of every query over every key.
+ * The masked logits every score half begins with: the scaled product of every query with every key,
+ * with the keys no query may attend removed.
  *
  *   scaled_dot_product(k, true)     Q Kᵀ, contracting dim_head     [batch, heads, queries, keys]
  *   scale(1 / sqrt(dim_head))       divide the logits by sqrt(d_k) [batch, heads, queries, keys]
  *   key_mask(key_mask)              -bias on invalid key columns    [batch, heads, queries, keys]
- *   softmax()                       normalize over the key axis     [batch, heads, queries, keys]
  */
-layer sdpa_scores(k: weight, key_mask: weight, dim_head: int) {
+layer sdpa_logits(k: weight, key_mask: weight, dim_head: int) {
     scaled_dot_product(k, true)
     scale(1 / sqrt(dim_head))
     key_mask(key_mask)
-    softmax()
 }
 
 /**
- * The score half with logit soft-capping (T5Gemma): the scaled logits are squashed to
- * softcap * tanh(logit / softcap) before masking, bounding them smoothly. As `sdpa_scores`, with
- * the three-stage soft-cap inserted between the scale and the mask.
+ * The masked logits with soft-capping (T5Gemma): the scaled logits are squashed to
+ * softcap * tanh(logit / softcap) before masking, bounding them smoothly. As `sdpa_logits`, with
+ * the three-stage soft-cap inserted between the scale and the mask, so it does not bound a mask.
  *
  *   scaled_dot_product(k, true)     Q Kᵀ                            [batch, heads, queries, keys]
  *   scale(1 / sqrt(dim_head))       / sqrt(d_k)                     [batch, heads, queries, keys]
@@ -66,15 +69,32 @@ layer sdpa_scores(k: weight, key_mask: weight, dim_head: int) {
  *   tanh_act()
  *   scale(softcap)
  *   key_mask(key_mask)              -bias on invalid key columns    [batch, heads, queries, keys]
- *   softmax()                       normalize over the key axis     [batch, heads, queries, keys]
  */
-layer sdpa_scores_softcapped(k: weight, key_mask: weight, dim_head: int, softcap: float) {
+layer sdpa_logits_softcapped(k: weight, key_mask: weight, dim_head: int, softcap: float) {
     scaled_dot_product(k, true)
     scale(1 / sqrt(dim_head))
     scale(1 / softcap)
     tanh_act()
     scale(softcap)
     key_mask(key_mask)
+}
+
+/**
+ * The score half: the attention weights of every query over every key.
+ *
+ *   sdpa_logits(k, key_mask)        the masked logits               [batch, heads, queries, keys]
+ *   softmax()                       normalize over the key axis     [batch, heads, queries, keys]
+ */
+layer sdpa_scores(k: weight, key_mask: weight, dim_head: int) {
+    sdpa_logits(k, key_mask, dim_head)
+    softmax()
+}
+
+/**
+ * The score half with logit soft-capping: as `sdpa_scores`, over the soft-capped logits.
+ */
+layer sdpa_scores_softcapped(k: weight, key_mask: weight, dim_head: int, softcap: float) {
+    sdpa_logits_softcapped(k, key_mask, dim_head, softcap)
     softmax()
 }
 
@@ -82,16 +102,12 @@ layer sdpa_scores_softcapped(k: weight, key_mask: weight, dim_head: int, softcap
  * The causal score half: as `sdpa_scores`, with every key after the query's own position masked
  * out of the softmax, so query i attends only to keys 0 to i.
  *
- *   scaled_dot_product(k, true)     Q Kᵀ                            [batch, heads, queries, keys]
- *   scale(1 / sqrt(dim_head))       / sqrt(d_k)                     [batch, heads, queries, keys]
- *   key_mask(key_mask)              -bias on invalid key columns    [batch, heads, queries, keys]
+ *   sdpa_logits(k, key_mask)        the masked logits               [batch, heads, queries, keys]
  *   sequence_causal_mask()          -bias on every key j > i        [batch, heads, queries, keys]
  *   softmax()                       normalize over the key axis     [batch, heads, queries, keys]
  */
 layer sdpa_scores_causal(k: weight, key_mask: weight, dim_head: int) {
-    scaled_dot_product(k, true)
-    scale(1 / sqrt(dim_head))
-    key_mask(key_mask)
+    sdpa_logits(k, key_mask, dim_head)
     sequence_causal_mask()
     softmax()
 }
@@ -99,24 +115,36 @@ layer sdpa_scores_causal(k: weight, key_mask: weight, dim_head: int) {
 /**
  * The causal score half with logit soft-capping: as `sdpa_scores_softcapped`, with every key after
  * the query's own position masked out of the softmax.
- *
- *   scaled_dot_product(k, true)     Q Kᵀ                            [batch, heads, queries, keys]
- *   scale(1 / sqrt(dim_head))       / sqrt(d_k)                     [batch, heads, queries, keys]
- *   scale(1 / softcap)              soft-cap: softcap * tanh(x / softcap)
- *   tanh_act()
- *   scale(softcap)
- *   key_mask(key_mask)              -bias on invalid key columns    [batch, heads, queries, keys]
- *   sequence_causal_mask()          -bias on every key j > i        [batch, heads, queries, keys]
- *   softmax()                       normalize over the key axis     [batch, heads, queries, keys]
  */
 layer sdpa_scores_softcapped_causal(k: weight, key_mask: weight, dim_head: int, softcap: float) {
-    scaled_dot_product(k, true)
-    scale(1 / sqrt(dim_head))
-    scale(1 / softcap)
-    tanh_act()
-    scale(softcap)
-    key_mask(key_mask)
+    sdpa_logits_softcapped(k, key_mask, dim_head, softcap)
     sequence_causal_mask()
+    softmax()
+}
+
+/**
+ * The score half with an additive logit mask: as `sdpa_scores`, with logit_mask added to the logits
+ * before the softmax. sequence_causal_mask() is this same addition of the causal mask, so the
+ * causal forms build what this one builds from that mask.
+ *
+ *   sdpa_logits(k, key_mask)        the masked logits               [batch, heads, queries, keys]
+ *   add(logit_mask)                 + the mask of each query-key pair
+ *   softmax()                       normalize over the key axis     [batch, heads, queries, keys]
+ */
+layer sdpa_scores_masked(k: weight, key_mask: weight, logit_mask: weight, dim_head: int) {
+    sdpa_logits(k, key_mask, dim_head)
+    add(logit_mask)
+    softmax()
+}
+
+/**
+ * The score half with an additive logit mask and logit soft-capping: as `sdpa_scores_softcapped`,
+ * with logit_mask added to the soft-capped logits, so the soft-cap does not bound the mask.
+ */
+layer sdpa_scores_softcapped_masked(k: weight, key_mask: weight, logit_mask: weight, dim_head: int,
+                                    softcap: float) {
+    sdpa_logits_softcapped(k, key_mask, dim_head, softcap)
+    add(logit_mask)
     softmax()
 }
 
@@ -127,4 +155,48 @@ layer sdpa_scores_softcapped_causal(k: weight, key_mask: weight, dim_head: int, 
  */
 layer sdpa_context(v: weight) {
     scaled_dot_product(v, false)
+}
+
+/**
+ * Banded attention: each query attends only to the keys within a window around its own position, and
+ * memory grows with the sequence length times the window rather than with the length squared.
+ *
+ * The queries are cut into `blocks` consecutive blocks of block_len positions, which become batch
+ * entries, and each block is scored against the one run of context_len keys that covers the windows of
+ * all of its queries. The scores are therefore blocks * block_len * context_len values per head, and
+ * nothing of size seq_len * seq_len is ever formed. Within a block, window_mask removes the keys that
+ * its run holds for the other queries of the block, and key_mask those that lie beyond either end of
+ * the sequence, so the result is that of `sdpa_scores_masked` with a dense band mask.
+ *
+ * k and v are the runs, [batch * blocks, heads, context_len, dim_head]: the `sequence_windows` stage
+ * cuts them from the keys and values of the whole sequence, inside the branch that computes them when
+ * they are branches. key_mask is [batch * blocks, context_len] and window_mask [block_len, context_len].
+ *
+ *   sequence_windows                                 [batch * blocks, heads, block_len, dim_head]
+ *   sdpa_scores_masked(k, key_mask, window_mask)     [batch * blocks, heads, block_len, context_len]
+ *   sdpa_context(v)                                  [batch * blocks, heads, block_len, dim_head]
+ *   merge_sequence_windows                           [batch, heads, seq_len, dim_head]
+ */
+layer sdpa_windowed(k: weight, v: weight, key_mask: weight, window_mask: weight, batch: int,
+                    heads: int, seq_len: int, dim_head: int, blocks: int, block_len: int) {
+    sequence_windows(blocks, block_len, block_len, 0)
+    sdpa_scores_masked(k, key_mask, window_mask, dim_head)
+    sdpa_context(v)
+    merge_sequence_windows(batch, heads, seq_len, dim_head, blocks, block_len)
+}
+
+/**
+ * The blocks of a sequence joined again along its positions, without the positions that filled the
+ * last block: [batch * blocks, heads, block_len, dim_head] -> [batch, heads, seq_len, dim_head].
+ *
+ *   reshape, permute    blocks beside positions     [batch, heads, blocks, block_len, dim_head]
+ *   reshape             blocks joined               [batch, heads, blocks * block_len, dim_head]
+ *   slice               the sequence's positions    [batch, heads, seq_len, dim_head]
+ */
+layer merge_sequence_windows(batch: int, heads: int, seq_len: int, dim_head: int,
+                             blocks: int, block_len: int) {
+    reshape([batch, blocks, heads, block_len, dim_head])
+    permute(0, 2, 1, 3, 4)
+    reshape([batch, heads, blocks * block_len, dim_head])
+    slice([batch, heads, seq_len, dim_head], 0, 0, 0, 0)
 }

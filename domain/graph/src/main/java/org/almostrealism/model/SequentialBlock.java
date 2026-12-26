@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * A {@link Block} that chains multiple child {@link Block} instances in sequence, wiring
@@ -75,6 +76,9 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/** The input shape of the first block in the chain (or the block itself if empty). */
 	private final TraversalPolicy inputShape;
 
+	/** The operation run during {@link #setup()} ahead of the child blocks, or {@code null}. */
+	private final Supplier<Runnable> initialization;
+
 	/** The ordered list of child blocks. */
 	private List<Block> blocks;
 
@@ -106,7 +110,21 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * @param inputShape the shape of data arriving at the first block's forward cell
 	 */
 	public SequentialBlock(TraversalPolicy inputShape) {
+		this(inputShape, null);
+	}
+
+	/**
+	 * Creates an empty sequential block with the given input shape and an operation of its own to
+	 * run during setup, ahead of the setup of the child blocks. A block whose children were given
+	 * their weights uses it to initialize those weights when the model is set up, as a layer that
+	 * creates its own weights does.
+	 *
+	 * @param inputShape     the shape of data arriving at the first block's forward cell
+	 * @param initialization the operation to run during {@link #setup()}, or {@code null} for none
+	 */
+	public SequentialBlock(TraversalPolicy inputShape, Supplier<Runnable> initialization) {
 		this.inputShape = inputShape;
+		this.initialization = initialization;
 		this.blocks = new ArrayList<>();
 
 		this.push = in -> {
@@ -589,10 +607,16 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Runs this block's own initialization, when it was given one, and then the setup of each
+	 * child block in order.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return blocks.stream().map(Block::setup).collect(OperationList.collector());
+		return Stream.concat(Stream.ofNullable(initialization), blocks.stream().map(Block::setup))
+				.collect(OperationList.collector());
 	}
 
 	/** {@inheritDoc} */

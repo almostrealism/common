@@ -7,6 +7,7 @@
  * reshuffle put side by side:
  *
  *   unet_upsample     nearest-neighbour 2x upsampling, then a 3x3 convolution (zero padding 1)
+ *   unet_upsample_to  the same, ending at a given resolution that may be one short of double
  *   unet_downsample   pixel unshuffle (each 2x2 block of pixels folded into the channels), then a
  *                     1x1 convolution
  *
@@ -65,15 +66,35 @@ layer pixel_unshuffle(batch: int, channels: int, height: int, width: int) {
 }
 
 /**
- * Upsampling stage: double the resolution, then mix each pixel's copies with its neighbours.
+ * Upsampling stage: double the resolution, then mix each pixel's copies with its neighbours. It is
+ * `unet_upsample_to` ending at exactly double.
  * [batch, channels, height, width] -> [batch, out_channels, 2 * height, 2 * width].
- *
- *   nearest_upsample   every pixel to a 2x2 block          [batch, channels, 2 * height, 2 * width]
- *   conv2d             3x3, stride 1, zero padding 1       [batch, out_channels, 2 * height, 2 * width]
  */
 layer unet_upsample(batch: int, channels: int, height: int, width: int,
                     conv_weight: weight, conv_bias: weight) {
+    unet_upsample_to(batch, channels, height, width, 2 * height, 2 * width, conv_weight, conv_bias)
+}
+
+/**
+ * Upsampling stage that ends at a given resolution instead of always doubling, for a decoder that
+ * joins its map with the encoder's map of that resolution. A strided downsampling convolution
+ * rounds an odd height or width up, so doubling its result gives one row or column more than the
+ * encoder had. out_height is 2 * height or 2 * height - 1, and out_width likewise.
+ * [batch, channels, height, width] -> [batch, out_channels, out_height, out_width].
+ *
+ * For these sizes, resizing by nearest neighbour (output row i copies input row
+ * floor(i * height / out_height)) copies input row floor(i / 2), as doubling does. Leaving out the
+ * last row or column of the doubled map is therefore exactly that resize.
+ *
+ *   nearest_upsample   every pixel to a 2x2 block       [batch, channels, 2 * height, 2 * width]
+ *   slice              the rows and columns wanted      [batch, channels, out_height, out_width]
+ *   conv2d             3x3, stride 1, zero padding 1    [batch, out_channels, out_height, out_width]
+ */
+layer unet_upsample_to(batch: int, channels: int, height: int, width: int,
+                       out_height: int, out_width: int,
+                       conv_weight: weight, conv_bias: weight) {
     nearest_upsample(batch, channels, height, width)
+    slice([batch, channels, out_height, out_width], 0, 0, 0, 0)
     conv2d(conv_weight, conv_bias, 1, 1)
 }
 
