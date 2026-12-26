@@ -98,6 +98,27 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The uniform noise of a categorical draw is taken from the {@link Random} when its producer is
+	 * created, so creating it without evaluating advances the random state exactly as creating and
+	 * evaluating it does. {@link DiffusionSampler} skips earlier steps' noise this way.
+	 */
+	@Test(timeout = 60000)
+	public void creatingNoiseProducerAdvancesRandom() {
+		int[] shape = { BATCH, SEQ_LEN };
+
+		Random created = new Random(SEED);
+		strategy.sampleNoise(shape, created);
+
+		Random evaluated = new Random(SEED);
+		strategy.sampleNoise(shape, evaluated).evaluate().destroy();
+
+		long untouched = new Random(SEED).nextLong();
+		long afterCreate = created.nextLong();
+		Assert.assertEquals(evaluated.nextLong(), afterCreate);
+		Assert.assertNotEquals("Creating the noise producer must advance the random state", untouched, afterCreate);
+	}
+
+	/**
 	 * The SUBS parameterization: at a masked position, the log-softmax of the logits with the mask
 	 * entry removed; at an unmasked position, zero for its own token and the removed-logit value for
 	 * every other entry.

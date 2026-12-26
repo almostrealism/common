@@ -230,6 +230,29 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Creating the strategy's noise producer, without evaluating it, advances the {@link Random} by
+	 * exactly as much as creating and evaluating it does, and evaluating it later draws nothing more.
+	 * {@link DiffusionSampler#sampleFrom} relies on this to skip earlier steps' noise without running
+	 * a kernel for each of them.
+	 */
+	@Test(timeout = 60000)
+	public void creatingNoiseProducerAdvancesRandom() {
+		SamplingStrategy strategy = new PingPongSamplingStrategy(new LogSNRShift());
+		int[] shape = shape(BATCH, CHANNELS, SEQ_LEN).extent();
+
+		Random created = new Random(11);
+		strategy.sampleNoise(shape, created);
+
+		Random evaluated = new Random(11);
+		strategy.sampleNoise(shape, evaluated).evaluate().destroy();
+
+		long untouched = new Random(11).nextLong();
+		long afterCreate = created.nextLong();
+		assertEquals(evaluated.nextLong(), afterCreate);
+		assertTrue("Creating the noise producer must advance the random state", afterCreate != untouched);
+	}
+
+	/**
 	 * Counts the steps in {@code [from, to)} whose target noise level is above zero, which are the
 	 * steps that draw noise.
 	 *
