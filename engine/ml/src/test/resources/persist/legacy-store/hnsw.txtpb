@@ -1,0 +1,115 @@
+dimension: 4
+m: 16
+ef_construction: 200
+max_level: 1
+entry_point_id: "b"
+nodes {
+  id: "a"
+  vector {
+    traversal_policy {
+      dims: 4
+    }
+    data_32: 1.0
+    data_32: 0.0
+    data_32: 0.0
+    data_32: 0.0
+  }
+  layers {
+    neighbor_ids: "b"
+    neighbor_ids: "c"
+    neighbor_ids: "b"
+    neighbor_ids: "d"
+    neighbor_ids: "e"
+    neighbor_scores: 0.0
+    neighbor_scores: 0.0
+    neighbor_scores: 0.0
+    neighbor_scores: 0.0
+    neighbor_scores: 0.70710677
+  }
+}
+nodes {
+  id: "b"
+  vector {
+    traversal_policy {
+      dims: 4
+    }
+    data_32: 0.0
+    data_32: 0.70710677
+    data_32: 0.70710677
+    data_32: 0.0
+  }
+  level: 1
+  layers {
+    neighbor_ids: "c"
+    neighbor_ids: "a"
+    neighbor_ids: "d"
+    neighbor_ids: "e"
+    neighbor_scores: 0.70710677
+    neighbor_scores: 0.0
+    neighbor_scores: 0.0
+    neighbor_scores: 0.49999997
+  }
+  layers {
+  }
+}
+nodes {
+  id: "c"
+  vector {
+    traversal_policy {
+      dims: 4
+    }
+    data_32: 0.0
+    data_32: 0.0
+    data_32: 1.0
+    data_32: 0.0
+  }
+  deleted: true
+  layers {
+    neighbor_ids: "a"
+    neighbor_ids: "b"
+    neighbor_ids: "b"
+    neighbor_scores: 0.0
+    neighbor_scores: 0.0
+    neighbor_scores: 0.70710677
+  }
+}
+nodes {
+  id: "d"
+  vector {
+    traversal_policy {
+      dims: 4
+    }
+    data_32: 0.0
+    data_32: 0.0
+    data_32: 0.0
+    data_32: 1.0
+  }
+  layers {
+    neighbor_ids: "a"
+    neighbor_ids: "b"
+    neighbor_ids: "e"
+    neighbor_scores: 0.0
+    neighbor_scores: 0.0
+    neighbor_scores: 0.0
+  }
+}
+nodes {
+  id: "e"
+  vector {
+    traversal_policy {
+      dims: 4
+    }
+    data_32: 0.70710677
+    data_32: 0.70710677
+    data_32: 0.0
+    data_32: 0.0
+  }
+  layers {
+    neighbor_ids: "a"
+    neighbor_ids: "b"
+    neighbor_ids: "d"
+    neighbor_scores: 0.70710677
+    neighbor_scores: 0.49999997
+    neighbor_scores: 0.0
+  }
+}

@@ -107,8 +107,8 @@ public class ShellCommandJob extends GitManagedJob {
 
 	/**
 	 * When {@code true}, this job's own workstream is notified with a wake-up
-	 * job when this command completes. See
-	 * {@link CompletionListenerFanout#fanoutSelf(String, JobCompletionEvent)}.
+	 * job when this command completes. The flag travels on the job's
+	 * {@link JobCompletionEvent}; its receiver delivers the wake-up.
 	 */
 	private boolean selfNotify;
 

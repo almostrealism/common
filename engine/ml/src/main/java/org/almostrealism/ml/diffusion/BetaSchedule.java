@@ -42,17 +42,18 @@ public enum BetaSchedule implements CodeFeatures {
 	/** Betas evenly spaced between the start and end values. */
 	LINEAR {
 		@Override
-		protected CollectionProducer betas(int steps, double betaStart, double betaEnd) {
-			return linear(betaStart, betaEnd, steps);
+		public CollectionProducer alphas(int steps, double betaStart, double betaEnd) {
+			return c(1.0).subtract(linear(requireBeta(betaStart), requireBeta(betaEnd), steps));
 		}
 	},
 
 	/** Square roots of the betas evenly spaced between the square roots of the start and end values. */
 	SCALED_LINEAR {
 		@Override
-		protected CollectionProducer betas(int steps, double betaStart, double betaEnd) {
-			CollectionProducer roots = linear(Math.sqrt(betaStart), Math.sqrt(betaEnd), steps);
-			return roots.multiply(roots);
+		public CollectionProducer alphas(int steps, double betaStart, double betaEnd) {
+			CollectionProducer roots = linear(Math.sqrt(requireBeta(betaStart)),
+					Math.sqrt(requireBeta(betaEnd)), steps);
+			return c(1.0).subtract(roots.multiply(roots));
 		}
 	},
 
@@ -75,22 +76,7 @@ public enum BetaSchedule implements CodeFeatures {
 			CollectionProducer alphaBar = alphasCumprod(steps, betaStart, betaEnd);
 			return alphaBar.divide(shift(alphaBar, 0, -1, GridBoundary.fixed(1.0)));
 		}
-
-		@Override
-		protected CollectionProducer betas(int steps, double betaStart, double betaEnd) {
-			return c(1.0).subtract(alphas(steps, betaStart, betaEnd));
-		}
 	};
-
-	/**
-	 * The {@code beta} of every training timestep.
-	 *
-	 * @param steps the number of training timesteps
-	 * @param betaStart the beta of the first timestep
-	 * @param betaEnd the beta of the last timestep
-	 * @return a producer of the {@code steps} betas
-	 */
-	protected abstract CollectionProducer betas(int steps, double betaStart, double betaEnd);
 
 	/**
 	 * The per-step {@code alpha} of every training timestep; for a beta schedule
@@ -102,13 +88,21 @@ public enum BetaSchedule implements CodeFeatures {
 	 * @return a producer of the {@code steps} alphas
 	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code [0, 1)}
 	 */
-	public CollectionProducer alphas(int steps, double betaStart, double betaEnd) {
-		if (!(betaStart >= 0.0 && betaStart < 1.0 && betaEnd >= 0.0 && betaEnd < 1.0)) {
-			throw new IllegalArgumentException("Beta schedule endpoints must lie in [0, 1), was "
-					+ betaStart + " to " + betaEnd);
+	public abstract CollectionProducer alphas(int steps, double betaStart, double betaEnd);
+
+	/**
+	 * Checks an endpoint of a beta schedule.
+	 *
+	 * @param beta the start or end beta
+	 * @return the beta
+	 * @throws IllegalArgumentException if the beta is outside {@code [0, 1)}
+	 */
+	protected double requireBeta(double beta) {
+		if (!(beta >= 0.0 && beta < 1.0)) {
+			throw new IllegalArgumentException("Beta schedule endpoints must lie in [0, 1), was " + beta);
 		}
 
-		return c(1.0).subtract(betas(steps, betaStart, betaEnd));
+		return beta;
 	}
 
 	/**

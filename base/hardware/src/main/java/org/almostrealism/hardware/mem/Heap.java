@@ -20,6 +20,7 @@ import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.OperationAdapter;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.io.Console;
 
@@ -638,8 +639,11 @@ public class Heap {
 		 * <p>All allocations returned by {@link #allocate(int)} are zero-copy views
 		 * into this block. Allocated either via {@code new Bytes(size)} (when the
 		 * heap's memory provider is {@code null}) or via
-		 * {@code Bytes.of(memory.allocate(size), size)} (when a provider is specified).</p>
+		 * {@code Bytes.of(memory.allocate(size), size)} (when a provider is specified).
+		 * Created by this stage and released by {@link #destroy()}, before
+		 * {@link #dependencies}.</p>
 		 */
+		@Owned
 		private Bytes data;
 
 		/**
@@ -655,9 +659,10 @@ public class Heap {
 		 * Dependencies tracked within this stage's scope.
 		 *
 		 * <p>Holds lists of dependent operations, compiled operations, and created
-		 * memory. Destroyed when this stage is destroyed. Set to {@code null} after
-		 * destruction.</p>
+		 * memory. Created by this stage and destroyed when this stage is destroyed,
+		 * after {@link #data}. Set to {@code null} after destruction.</p>
 		 */
+		@Owned(order = 1)
 		HeapDependencies dependencies;
 
 		/**
@@ -785,8 +790,11 @@ public class Heap {
 		 *     <li>Destroys all compiled operations (calls {@link OperationAdapter#destroy()})</li>
 		 *     <li>Destroys all created memory (calls {@link MemoryData#destroy()})</li>
 		 *   </ul>
-		 *   <li>Sets dependencies to {@code null}</li>
+		 *   <li>Sets the backing block and dependencies to {@code null}</li>
 		 * </ol>
+		 *
+		 * <p>The last three steps are the release of the {@link Owned} fields by
+		 * {@link Destroyable#destroy()}, so a second destroy releases nothing further.</p>
 		 *
 		 * <p>After this method returns, all {@link Bytes} previously returned by
 		 * {@link #allocate(int)} are invalid and must not be accessed.</p>
@@ -804,12 +812,7 @@ public class Heap {
 
 			entries.clear();
 			end = 0;
-			data.destroy();
-
-			if (dependencies != null) {
-				dependencies.destroy();
-				dependencies = null;
-			}
+			Destroyable.super.destroy();
 		}
 	}
 
@@ -840,9 +843,14 @@ public class Heap {
 	 *
 	 * <h3>Destruction Order</h3>
 	 *
-	 * <p>{@link #destroy()} processes the three lists in order: dependent operations first,
-	 * then compiled dependencies, then created memory. Each list is set to {@code null}
-	 * after processing to prevent double-destruction.</p>
+	 * <p>Registering a resource with the active stage hands that stage sole responsibility for
+	 * releasing it, so the three lists are {@link Owned} and the built-in
+	 * {@link Destroyable#destroy()} releases their elements: dependent operations first
+	 * (because they may reference compiled operations or created memory), then compiled
+	 * dependencies (kernel teardown may need its argument memory), then created memory. Each
+	 * list is set to {@code null} before its elements are released, so a second destroy
+	 * releases nothing further, and a failure releasing one element does not prevent the
+	 * release of the others.</p>
 	 *
 	 * <h3>Implications for Kernel Reuse</h3>
 	 *
@@ -865,6 +873,7 @@ public class Heap {
 		 * is called when this {@link HeapDependencies} is destroyed. Non-destroyable
 		 * suppliers are simply dereferenced.</p>
 		 */
+		@Owned
 		private List<Supplier> dependentOperations;
 
 		/**
@@ -880,6 +889,7 @@ public class Heap {
 		 * to the same {@code ScopeInstructionsManager} if the signature has not been
 		 * evicted.</p>
 		 */
+		@Owned(order = 1)
 		private List<OperationAdapter> compiledDependencies;
 
 		/**
@@ -889,6 +899,7 @@ public class Heap {
 		 * temporary buffers for kernel arguments that need sized destinations.
 		 * Each memory's {@link MemoryData#destroy()} method is called during cleanup.</p>
 		 */
+		@Owned(order = 2)
 		private List<MemoryData> createdMemory;
 
 		/**
@@ -898,42 +909,6 @@ public class Heap {
 			dependentOperations = new ArrayList<>();
 			compiledDependencies = new ArrayList<>();
 			createdMemory = new ArrayList<>();
-		}
-
-		/**
-		 * Destroys all tracked resources in order: operations, compiled, memory.
-		 *
-		 * <p>For each category:</p>
-		 * <ol>
-		 *   <li>Iterates the list and calls the appropriate destroy method</li>
-		 *   <li>Sets the list reference to {@code null} to prevent double-destruction
-		 *       and release references for garbage collection</li>
-		 * </ol>
-		 *
-		 * <p>The destroy order is significant: dependent operations are destroyed first
-		 * because they may reference compiled operations or created memory. Compiled
-		 * operations are destroyed before created memory because kernel teardown may
-		 * need to access argument memory during cleanup.</p>
-		 */
-		@Override
-		public void destroy() {
-			if (dependentOperations != null) {
-				dependentOperations.forEach(o -> {
-					if (o instanceof Destroyable)
-						((Destroyable) o).destroy();
-				});
-				dependentOperations = null;
-			}
-
-			if (compiledDependencies != null) {
-				compiledDependencies.forEach(OperationAdapter::destroy);
-				compiledDependencies = null;
-			}
-
-			if (createdMemory != null) {
-				createdMemory.forEach(MemoryData::destroy);
-				createdMemory = null;
-			}
 		}
 	}
 

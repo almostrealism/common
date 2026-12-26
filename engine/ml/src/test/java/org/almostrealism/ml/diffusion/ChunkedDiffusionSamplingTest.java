@@ -259,8 +259,8 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 
 	/**
 	 * Chunk times must be a {@code (steps + 1, chunks)} collection whose chunk count divides the
-	 * sequence length, and classifier-free guidance, which takes one time for the whole latent,
-	 * cannot be combined with more than one chunk.
+	 * sequence length, and projected guidance, whether full or blended with plain guidance, takes
+	 * one time for the whole latent, so it cannot be combined with more than one chunk.
 	 */
 	@Test(timeout = 120000)
 	public void invalidChunkSamplingIsRejected() {
@@ -276,8 +276,56 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 
 		PackedCollection staggered = PackedCollection.of(1.0, 1.0, 0.0, 0.5)
 				.reshape(new TraversalPolicy(2, 2));
-		sampler.setGuidance(new ClassifierFreeGuidance(2.0, 0.0), null, null);
-		Assert.assertThrows(IllegalStateException.class, () -> sampler.sampleChunked(1L, staggered, null, null));
+		for (double apgScale : new double[] { 1.0, 0.5 }) {
+			sampler.setGuidance(new ClassifierFreeGuidance(2.0, apgScale), null, null);
+			Assert.assertThrows(IllegalStateException.class, () -> sampler.sampleChunked(1L, staggered, null, null));
+		}
+	}
+
+	/**
+	 * Plain classifier-free guidance does not depend on the noise level, so it applies to chunks at
+	 * different times. The conditional and unconditional predictions of the test model are
+	 * {@code RATE * x} and {@code 3 * RATE * x}, so at a scale of two the guided velocity is
+	 * {@code RATE * x + (2 - 1) * (RATE - 3 * RATE) * x = -RATE * x}, and an Euler step of chunk
+	 * {@code c} multiplies it by {@code 1 - RATE * (tPrev[c] - t[c])}.
+	 */
+	@Test(timeout = 120000)
+	public void plainGuidanceAppliesToStaggeredChunks() {
+		PackedCollection output = new PackedCollection(LATENT);
+		DiffusionModel model = (x, t, crossAttnCond, globalCond) ->
+				cp(x).multiply(crossAttnCond == null ? RATE : 3 * RATE).into(output).evaluate();
+		FlowMatchingEulerSamplingStrategy strategy = new FlowMatchingEulerSamplingStrategy();
+		DiffusionSampler sampler = new DiffusionSampler(model, strategy, 1000, LATENT)
+				.setVerbose(false)
+				.setGuidance(new ClassifierFreeGuidance(2.0, 0.0), new PackedCollection(1), null);
+
+		PackedCollection staggered = PackedCollection.of(1.0, 1.0, 0.0, 0.5)
+				.reshape(new TraversalPolicy(2, 2));
+		PackedCollection result = sampler.sampleChunked(29L, staggered, null, null);
+		PackedCollection noise = strategy.sampleInitialNoise(LATENT.extent(), new Random(29L));
+
+		int sequence = LATENT.length(2);
+		for (int i = 0; i < LATENT.getTotalSize(); i++) {
+			double change = (i % sequence) < sequence / 2 ? -1.0 : -0.5;
+			assertEquals("element " + i, noise.toDouble(i) * (1.0 - RATE * change), result.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
+	 * DDIM's times are fractions of its scheduler's training timesteps, so the timesteps it samples
+	 * do not depend on the step count the sampler was given.
+	 */
+	@Test(timeout = 120000)
+	public void ddimFollowsItsSchedulerStepCount() {
+		DDIMSamplingStrategy strategy = new DDIMSamplingStrategy(new DiffusionNoiseScheduler(1000, new Random(1)));
+		Assert.assertArrayEquals(new double[] { 0.999, 0.666, 0.333, 0.0, -0.001 },
+				strategy.getTimesteps(50, 4), 1e-12);
+
+		PackedCollection expected = new DiffusionSampler(new LinearVelocityModel(LATENT), strategy, 1000, LATENT)
+				.setNumInferenceSteps(4).setVerbose(false).sample(31L, null, null);
+		PackedCollection actual = new DiffusionSampler(new LinearVelocityModel(LATENT), strategy, 50, LATENT)
+				.setNumInferenceSteps(4).setVerbose(false).sample(31L, null, null);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), 0.0);
 	}
 
 	/**

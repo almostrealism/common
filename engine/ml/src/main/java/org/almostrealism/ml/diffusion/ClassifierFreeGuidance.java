@@ -107,11 +107,21 @@ public class ClassifierFreeGuidance implements CodeFeatures {
 	public boolean isActive() { return scale != 1.0; }
 
 	/**
+	 * Whether the guided output is defined only when every element of a batch entry is at the same
+	 * noise level. The projection treats a batch entry as one vector at one noise level, so it
+	 * needs this; plain guidance does not depend on the noise level at all.
+	 *
+	 * @return true if this guidance is active and takes any part of the projected difference
+	 */
+	public boolean requiresUniformNoiseLevel() { return isActive() && apgScale > 0.0; }
+
+	/**
 	 * Builds the guided model output from the conditional and unconditional predictions.
 	 *
 	 * @param x             the noisy latent the predictions were made for
 	 * @param sigma         the noise level of {@code x}: one value, or one per element of {@code x}
-	 *                      that is the same for every element of a batch entry
+	 *                      that is the same for every element of a batch entry when this guidance
+	 *                      {@link #requiresUniformNoiseLevel() requires it}
 	 * @param conditional   the model output under the intended conditioning
 	 * @param unconditional the model output under the negative conditioning
 	 * @return a producer for the guided model output, in the same space as the inputs

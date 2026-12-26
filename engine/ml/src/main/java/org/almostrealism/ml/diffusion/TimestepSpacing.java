@@ -38,16 +38,9 @@ public enum TimestepSpacing {
 	 * pure noise.
 	 */
 	LINSPACE {
-		/** Accepts more inference steps than training timesteps, repeating timesteps. */
+		/** Any number of inference steps can be spread over the range, repeating timesteps. */
 		@Override
-		public int[] timesteps(int trainingSteps, int inferenceSteps) {
-			if (inferenceSteps < 1) {
-				throw new IllegalArgumentException(
-						"numInferenceSteps must be at least 1 (was " + inferenceSteps + ")");
-			}
-
-			return spaced(trainingSteps, inferenceSteps);
-		}
+		protected int maximumSteps(int trainingSteps) { return Integer.MAX_VALUE; }
 
 		@Override
 		protected int timestep(int index, int trainingSteps, int inferenceSteps) {
@@ -84,28 +77,27 @@ public enum TimestepSpacing {
 	 *         leading and trailing spacings) more than {@code trainingSteps}
 	 */
 	public int[] timesteps(int trainingSteps, int inferenceSteps) {
-		if (inferenceSteps < 1 || inferenceSteps > trainingSteps) {
-			throw new IllegalArgumentException("numInferenceSteps must be between 1 and " + trainingSteps
+		int maximum = maximumSteps(trainingSteps);
+		if (inferenceSteps < 1 || inferenceSteps > maximum) {
+			throw new IllegalArgumentException("numInferenceSteps must be between 1 and " + maximum
 					+ " (was " + inferenceSteps + ")");
 		}
 
-		return spaced(trainingSteps, inferenceSteps);
-	}
-
-	/**
-	 * The {@link #timestep(int, int, int) timestep} of every inference step, without validation.
-	 *
-	 * @param trainingSteps the number of training timesteps
-	 * @param inferenceSteps the number of inference steps
-	 * @return the timestep indices, in descending order
-	 */
-	protected int[] spaced(int trainingSteps, int inferenceSteps) {
 		int[] timesteps = new int[inferenceSteps];
 		for (int i = 0; i < inferenceSteps; i++) {
 			timesteps[i] = timestep(i, trainingSteps, inferenceSteps);
 		}
 		return timesteps;
 	}
+
+	/**
+	 * The most inference steps this spacing can pick from the training timesteps: by default one
+	 * for each of them.
+	 *
+	 * @param trainingSteps the number of training timesteps
+	 * @return the largest number of inference steps accepted
+	 */
+	protected int maximumSteps(int trainingSteps) { return trainingSteps; }
 
 	/**
 	 * The training timestep of the inference step at {@code index}, counting from the first

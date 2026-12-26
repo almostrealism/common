@@ -8,6 +8,17 @@ different execution paths depending on the complexity of the destination.
 
 ## Execution Paths
 
+`Assignment.get()` compiles the assignment by default. Only when the destination is a
+provider does it consult `getDirect()`, which returns a direct-write runnable for the
+exceptional cases below, or `null` to keep the compiled kernel.
+
+```java
+public Runnable get() {
+    Runnable direct = Computable.provider(getInputs().get(0)) ? getDirect() : null;
+    return direct == null ? super.get() : direct;
+}
+```
+
 ### Short-Circuit Path (Fast Path)
 
 Used when:
@@ -23,15 +34,14 @@ destination's memory directly instead of compiling a scope:
    `AcceleratedOperation` source is wrapped in a `DestinationEvaluable` so
    execution writes straight to the destination memory
 
-**Key code** (the provider branch of `Assignment.get()`):
+**Key code** (`Assignment.getDirect()`, consulted only for a provider destination):
 ```java
-if (Computable.provider(out)) {
-    MemoryBank destination = (MemoryBank) out.get().evaluate();
-    // ... constant-fill and provider-to-provider copy handled first ...
-    if (ev instanceof AcceleratedOperation<?>) {
-        return new DestinationEvaluable(ev, destination);
-    }
+MemoryBank destination = (MemoryBank) out.get().evaluate();
+// ... constant-fill and provider-to-provider copy handled first ...
+if (ev instanceof AcceleratedOperation<?>) {
+    return new DestinationEvaluable(ev, destination);
 }
+return null; // compile the assignment
 ```
 
 ### Scope-Based Path (General Path)
@@ -47,9 +57,9 @@ The scope-based path:
 2. Uses `TraversableExpression.getValueAt(index).assign(value)` for assignments
 3. Compiles the scope into native code
 
-**Key code** (the scope-based branch of `Assignment.get()`):
+**Key code** (the default of `Assignment.get()`):
 ```java
-return super.get();
+return direct == null ? super.get() : direct;
 ```
 
 ## The Dynamic Indexing Problem
@@ -82,21 +92,9 @@ If the short-circuit path is used:
 
 ### The Fix
 
-`Assignment.get()` only takes a direct-write path when the destination is a
-simple provider; anything else falls through to the scope-based path:
-
-```java
-// If the destination is a computation (e.g., a dynamically indexed
-// collection), evaluating it creates a temporary collection rather than
-// referencing the underlying memory. Only a provider destination can be
-// written directly, so anything else uses the scope-based path.
-if (Computable.provider(out)) {
-    // ... direct-write optimizations (constant fill, provider-to-provider
-    //     copy, DestinationEvaluable for an accelerated source) ...
-}
-
-return super.get();
-```
+`Assignment.get()` only consults `getDirect()` when the destination is a simple
+provider; anything else, such as a dynamically indexed view whose evaluation would
+produce a temporary, is compiled with the scope-based path.
 
 ## Related Classes
 

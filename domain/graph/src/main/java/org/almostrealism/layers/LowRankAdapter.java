@@ -336,7 +336,7 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 
 		CollectionProducer adapted = rowScaled(directed(weight));
 		if (columnMagnitude != null) {
-			adapted = scaledRows(adapted.transpose().reshape(shape(in, out)), columnMagnitude).transpose();
+			adapted = scaledRows(columns(adapted), columnMagnitude).transpose();
 		}
 
 		return adapted.reshape(shape);
@@ -395,9 +395,17 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 * @return a producer of the {@code in} column divisors
 	 */
 	public CollectionProducer columnDivisors(CollectionProducer weight) {
-		int in = getInputSize();
-		return divisors(rowScaled(directed(weight)).transpose().reshape(shape(in, getOutputSize())))
-				.reshape(shape(in));
+		return divisors(columns(rowScaled(directed(weight)))).reshape(shape(getInputSize()));
+	}
+
+	/**
+	 * Returns the columns of a matrix of the adapted weight's size as the rows of a matrix.
+	 *
+	 * @param matrix the {@code [out, in]} matrix
+	 * @return the {@code [in, out]} transpose
+	 */
+	private CollectionProducer columns(CollectionProducer matrix) {
+		return matrix.transpose().reshape(shape(getInputSize(), getOutputSize()));
 	}
 
 	/**

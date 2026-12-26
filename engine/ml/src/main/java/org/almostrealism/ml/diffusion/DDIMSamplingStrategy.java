@@ -93,15 +93,27 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 		this.stepsOffset = stepsOffset;
 	}
 
+	/**
+	 * The inference timesteps, each as a fraction of the scheduler's training timesteps, followed by
+	 * the final-step indicator, which stands for the index before the first timestep.
+	 *
+	 * <p>A normalized time stands for a training timestep of the scheduler, whose alphas
+	 * {@link #step} looks up by it, so the scheduler's own step count is what normalizes it here
+	 * and what recovers the index there.</p>
+	 *
+	 * @param numSteps the sampler's step count, which this strategy does not use
+	 * @param numInferenceSteps the number of inference steps
+	 * @return the {@code numInferenceSteps + 1} normalized times
+	 */
 	@Override
 	public double[] getTimesteps(int numSteps, int numInferenceSteps) {
-		// Return timesteps as normalized values [0, 1]
+		double trainingSteps = scheduler.getNumSteps();
 		int[] intTimesteps = scheduler.getDDIMTimesteps(numInferenceSteps, spacing, stepsOffset);
 		double[] timesteps = new double[intTimesteps.length + 1];
 		for (int i = 0; i < intTimesteps.length; i++) {
-			timesteps[i] = (double) intTimesteps[i] / numSteps;
+			timesteps[i] = intTimesteps[i] / trainingSteps;
 		}
-		timesteps[intTimesteps.length] = -1.0 / numSteps; // Final step indicator
+		timesteps[intTimesteps.length] = -1.0 / trainingSteps;
 		return timesteps;
 	}
 
@@ -131,6 +143,16 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 	@Override
 	public boolean usesNoise() {
 		return eta > 0;
+	}
+
+	/**
+	 * A stochastic DDIM step is given noise whatever time it arrives at: time zero is the first
+	 * training timestep, which still carries noise, and the step to the final-step indicator scales
+	 * the noise it is given by zero.
+	 */
+	@Override
+	public boolean usesNoise(double tPrev) {
+		return usesNoise();
 	}
 
 	@Override

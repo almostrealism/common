@@ -90,7 +90,8 @@ public interface SamplingStrategy {
 	 * @param modelOutput Model's prediction (noise or velocity depending on parameterization)
 	 * @param t The current time, one value or one per element of {@code x}
 	 * @param tPrev The next time (lower noise level), in the shape of {@code t}
-	 * @param noise Pre-sampled noise for stochastic sampling (may be null for deterministic)
+	 * @param noise Pre-sampled noise for stochastic sampling, or null for a step that consumes none
+	 *              (see {@link #usesNoise(double)})
 	 * @return Producer for the updated sample
 	 */
 	CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
@@ -107,6 +108,19 @@ public interface SamplingStrategy {
 	}
 
 	/**
+	 * Whether a step of the whole latent to the time {@code tPrev} consumes noise. By default a
+	 * strategy that uses noise does so only on the way to a time above zero, the noise-free end of
+	 * the schedule, and the step that arrives there is given none. A strategy for which zero is not
+	 * the noise-free end overrides this.
+	 *
+	 * @param tPrev the time the step arrives at
+	 * @return true if {@link #step} must be given noise for that step
+	 */
+	default boolean usesNoise(double tPrev) {
+		return usesNoise() && tPrev > 0;
+	}
+
+	/**
 	 * Samples initial noise for starting the diffusion process.
 	 *
 	 * <p>Note: Random number generation is inherently CPU-bound, so this
@@ -117,6 +131,23 @@ public interface SamplingStrategy {
 	 * @return Initial noisy sample
 	 */
 	default PackedCollection sampleInitialNoise(int[] shape, Random random) {
+		return new PackedCollection(shape).randnFill(random);
+	}
+
+	/**
+	 * Samples the noise one sampling step consumes, which {@link #step} and {@link #addNoise} receive
+	 * as their {@code noise} argument. The default is standard Gaussian noise of the latent's shape,
+	 * which is what a continuous diffusion process adds; a strategy whose step draws its randomness in
+	 * another form (such as the uniform values a categorical draw consumes) samples that instead.
+	 *
+	 * <p>Note: Random number generation is inherently CPU-bound, so this
+	 * returns {@link PackedCollection} directly.</p>
+	 *
+	 * @param shape Shape of the latent tensor
+	 * @param random Random number generator
+	 * @return the noise of one step
+	 */
+	default PackedCollection sampleNoise(int[] shape, Random random) {
 		return new PackedCollection(shape).randnFill(random);
 	}
 

@@ -142,7 +142,6 @@ public class LoRALinear extends AdapterLinear {
 		super(null, rank, inputShape, baseWeights, baseBias);
 		int outputSize = getOutputSize();
 		int inputSize = getInputSize();
-		TraversalPolicy outputShape = inputShape.replaceDimension(inputShape.getDimensions() - 1, outputSize);
 
 		this.rank = rank;
 		this.alpha = alpha;
@@ -183,7 +182,7 @@ public class LoRALinear extends AdapterLinear {
 			// Combine base + scaled LoRA
 			CollectionProducer result = baseResult.add(loraResult.multiply(c(scale)));
 
-			return result.reshape(outputShape);
+			return result.reshape(getOutputShape());
 		};
 
 		// Create the delegate using the layer() helper for proper initialization

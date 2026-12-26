@@ -24,7 +24,7 @@ only when it has a reply after its root and its latest comment ends with that
 marker and was written by an account with write access (its
 ``authorAssociation`` is one of :data:`TRUSTED_ASSOCIATIONS`), so a commenter
 who types the public marker cannot answer a thread (:func:`is_answered`). The same rule is implemented by
-``tools/ci/review_thread_state.py`` and ``io.flowtree.github.ReviewThread``;
+``tools/ci/review_thread_state.py`` and ``io.flowtree.jobs.ReviewThread``;
 all three are driven by ``tools/ci/testdata/review-thread-cases.json``.
 
 GitHub requests go through ``server`` so the test suite's patches on
