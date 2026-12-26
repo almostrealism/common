@@ -225,11 +225,29 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 	 * <p>Every position: like what it writes ({@link #containsAssignment(ArrayVariable, long, long)}),
 	 * what the called function reads cannot be read off the call, whose arguments are only part of
 	 * it. A scope that calls only its required scopes accounts for their reads through
-	 * {@link Scope#isCallingOnlyRequiredScopes()} on its methods, not through the call itself.</p>
+	 * {@link Scope#isRequiredCall(Statement)}, not through the call itself.</p>
 	 */
 	@Override
 	public void appendReadPositions(ReadPositions reads) {
 		reads.addEverything();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Always {@code true}: a method runs the body of the function it names.</p>
+	 */
+	@Override
+	public boolean isCall() { return true; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The call itself, whose arguments are its children.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		roots.add(this);
 	}
 
 	/** {@inheritDoc} */
@@ -276,6 +294,7 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 	 * @param scope a scope that may be generated as a separate function
 	 * @return true if this method is a plain call of {@code scope}
 	 */
+	@Override
 	public boolean isCallOf(Scope<?> scope) {
 		if (getMember() != null || arrayVariableReplacements != null || !Objects.equals(getName(), scope.getName())) {
 			return false;
