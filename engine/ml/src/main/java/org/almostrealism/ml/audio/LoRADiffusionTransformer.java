@@ -87,7 +87,7 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	private final List<LoRALinear> loraLayers;
 
 	/**
-	 * Every weight of the base model {@link #createWeight(String, TraversalPolicy) created} so
+	 * Every weight of the base model {@link #weight(String, TraversalPolicy) read} so
 	 * far, which the model {@link #buildModel() freezes}; {@code null} until the first is created.
 	 */
 	private List<PackedCollection> baseWeights;
@@ -182,15 +182,15 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	 * Retrieves a weight of the base model, as {@link DiffusionTransformer} does, and records it
 	 * as a base weight, which {@link #buildModel()} freezes. Every weight of the base model,
 	 * whether a projection an adapter wraps, an untargeted projection, a normalization or an
-	 * embedding, is created here, so training updates only the adapter matrices.
+	 * embedding, is read here, so training updates only the adapter matrices.
 	 *
 	 * @param key           Weight key in the state dictionary
 	 * @param expectedShape Expected tensor shape
 	 * @return The weight tensor
 	 */
 	@Override
-	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
-		PackedCollection weight = super.createWeight(key, expectedShape);
+	protected PackedCollection weight(String key, TraversalPolicy expectedShape) {
+		PackedCollection weight = super.weight(key, expectedShape);
 		if (baseWeights == null) baseWeights = new ArrayList<>();
 		baseWeights.add(weight);
 		return weight;

@@ -19,10 +19,15 @@ package org.almostrealism.ml.audio;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.dsl.GroupNormPrimitiveTest;
+import org.almostrealism.ml.UNetBlocksTest;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Function;
 
 /**
  * The checkpoint layout of a {@code UNet2DConditionModel} for a {@link LatentDiffusionUNetConfig}: every
@@ -36,6 +41,11 @@ import java.util.Random;
  * channels otherwise; a residual block has a 1x1 skip-path convolution exactly when its input and
  * output channels differ. The tests compare {@link LatentDiffusionUNet} against this layout, so a
  * naming or shape mistake in either shows up.</p>
+ *
+ * <p>{@link #reference} evaluates the network the layout describes on the host in double precision,
+ * from the module's description and the host formulas of its blocks in {@link UNetBlocksTest}, so
+ * the order in which {@link LatentDiffusionUNet} wires its blocks, skip connections and resamplers is
+ * checked against an independent computation.</p>
  */
 public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
 
@@ -92,6 +102,180 @@ public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
 			weights.put(key, cp(value).multiply(scale).add(offset).into(value.traverseEach()).evaluate());
 		});
 		return weights;
+	}
+
+	/**
+	 * Evaluates the network this layout describes on the host in double precision, following the
+	 * description of the module rather than {@link LatentDiffusionUNet}: the sinusoidal features of the
+	 * timestep embedded as the step index {@code t * trainTimesteps} and projected by the two-layer
+	 * time embedding; the input convolution; per encoder level the residual blocks (each followed by
+	 * a spatial transformer on a level with cross-attention) and, on every level but the last, the
+	 * stride-2 downsampler, each saving its output; the middle block; per decoder level, deepest
+	 * first, one more residual block than the encoder level, each reading the main path followed
+	 * along the channels by the most recently saved output, and the nearest-neighbour upsampler on
+	 * every level but the full-resolution one; and the closing normalization, SiLU and convolution.
+	 *
+	 * @param weights the weights under their published names
+	 * @param x       the latent, {@code [1, inChannels, height, width]}
+	 * @param t       the timestep as a fraction of the training schedule
+	 * @param context the context, {@code [1, contextLength, crossAttentionDim]}
+	 * @param mask    one validity value per context token
+	 * @return the prediction, {@code [1, outChannels, height, width]}
+	 */
+	public double[] reference(Map<String, PackedCollection> weights, double[] x, double t,
+							  double[] context, double[] mask) {
+		Function<String, double[]> w = UNetBlocksTest.named(weights, "");
+		int first = config.getChannels(0);
+		double[] features = UNetBlocksTest.timestepFeatures(new double[] { t }, first, config.isFlipSinToCos(),
+				config.getFreqShift(), config.getTrainTimesteps());
+		double[] embedding = UNetBlocksTest.linear(UNetBlocksTest.silu(UNetBlocksTest.linear(features, 1,
+						w.apply("time_embedding.linear_1.weight"), w.apply("time_embedding.linear_1.bias"))), 1,
+				w.apply("time_embedding.linear_2.weight"), w.apply("time_embedding.linear_2.bias"));
+		ReferencePass pass = new ReferencePass(w, UNetBlocksTest.silu(embedding), context, mask);
+
+		pass.height = config.getLatentHeight();
+		pass.width = config.getLatentWidth();
+		pass.channels = first;
+		pass.h = UNetBlocksTest.conv2d(x, 1, config.getInChannels(), pass.height, pass.width,
+				w.apply("conv_in.weight"), w.apply("conv_in.bias"), first, 3, 1, 1);
+		pass.skips.push(pass.h);
+
+		int levels = config.getLevels();
+		for (int level = 0; level < levels; level++) {
+			String prefix = "down_blocks." + level;
+			for (int j = 0; j < config.getLayersPerBlock(); j++) {
+				pass.block(prefix, j, level, config.getChannels(level));
+				pass.skips.push(pass.h);
+			}
+
+			if (level < levels - 1) {
+				int height = (pass.height - 1) / 2 + 1;
+				int width = (pass.width - 1) / 2 + 1;
+				pass.h = UNetBlocksTest.conv2d(pass.h, 1, pass.channels, pass.height, pass.width,
+						w.apply(prefix + ".downsamplers.0.conv.weight"), w.apply(prefix + ".downsamplers.0.conv.bias"),
+						pass.channels, 3, 2, 1);
+				pass.height = height;
+				pass.width = width;
+				pass.skips.push(pass.h);
+			}
+		}
+
+		pass.resnet("mid_block.resnets.0", config.getChannels(levels - 1));
+		pass.transformer("mid_block.attentions.0", config.getAttentionHeads(levels - 1));
+		pass.resnet("mid_block.resnets.1", config.getChannels(levels - 1));
+
+		for (int i = 0; i < levels; i++) {
+			int level = levels - 1 - i;
+			String prefix = "up_blocks." + i;
+			for (int j = 0; j <= config.getLayersPerBlock(); j++) {
+				double[] skip = pass.skips.pop();
+				double[] joined = new double[pass.h.length + skip.length];
+				System.arraycopy(pass.h, 0, joined, 0, pass.h.length);
+				System.arraycopy(skip, 0, joined, pass.h.length, skip.length);
+				pass.h = joined;
+				pass.channels = joined.length / (pass.height * pass.width);
+				pass.block(prefix, j, level, config.getChannels(level));
+			}
+
+			if (level > 0) {
+				double[] upsampled = UNetBlocksTest.upsampleNearest(pass.h, pass.channels, pass.height, pass.width);
+				pass.height *= 2;
+				pass.width *= 2;
+				pass.h = UNetBlocksTest.conv2d(upsampled, 1, pass.channels, pass.height, pass.width,
+						w.apply(prefix + ".upsamplers.0.conv.weight"), w.apply(prefix + ".upsamplers.0.conv.bias"),
+						pass.channels, 3, 1, 1);
+			}
+		}
+
+		if (!pass.skips.isEmpty()) {
+			throw new IllegalStateException(pass.skips.size() + " saved outputs were not joined");
+		}
+
+		double[] normalized = UNetBlocksTest.silu(GroupNormPrimitiveTest.hostGroupNorm(
+				new TraversalPolicy(1, pass.channels, pass.height, pass.width), config.getNormGroups(),
+				config.getNormEpsilon(), pass.h, w.apply("conv_norm_out.weight"), w.apply("conv_norm_out.bias")));
+		return UNetBlocksTest.conv2d(normalized, 1, pass.channels, pass.height, pass.width,
+				w.apply("conv_out.weight"), w.apply("conv_out.bias"), config.getOutChannels(), 3, 1, 1);
+	}
+
+	/** The state of one host evaluation of {@link #reference}: the main path and the saved outputs. */
+	private final class ReferencePass {
+		/** The weights by their published names. */
+		private final Function<String, double[]> weights;
+		/** The activated time embedding, {@code silu(embedding)}, every residual block projects. */
+		private final double[] activatedEmbedding;
+		/** The context. */
+		private final double[] context;
+		/** The validity of every context token. */
+		private final double[] mask;
+		/** The saved outputs of the encoder half, most recent first. */
+		private final Deque<double[]> skips = new ArrayDeque<>();
+		/** The main path, {@code [1, channels, height, width]}. */
+		private double[] h;
+		/** The channels of the main path. */
+		private int channels;
+		/** The height of the main path. */
+		private int height;
+		/** The width of the main path. */
+		private int width;
+
+		/**
+		 * Starts an evaluation.
+		 *
+		 * @param weights            the weights by their published names
+		 * @param activatedEmbedding the activated time embedding
+		 * @param context            the context
+		 * @param mask               the validity of every context token
+		 */
+		private ReferencePass(Function<String, double[]> weights, double[] activatedEmbedding,
+							  double[] context, double[] mask) {
+			this.weights = weights;
+			this.activatedEmbedding = activatedEmbedding;
+			this.context = context;
+			this.mask = mask;
+		}
+
+		/**
+		 * Runs residual block {@code j} of a level and, on a level with cross-attention, its spatial
+		 * transformer.
+		 *
+		 * @param prefix      the prefix of the level's blocks
+		 * @param j           the block within the level
+		 * @param level       the resolution level
+		 * @param outChannels the level's channels
+		 */
+		private void block(String prefix, int j, int level, int outChannels) {
+			resnet(prefix + ".resnets." + j, outChannels);
+			if (config.hasCrossAttention(level)) {
+				transformer(prefix + ".attentions." + j, config.getAttentionHeads(level));
+			}
+		}
+
+		/**
+		 * Runs a residual block on the main path, with the shift it projects from the time embedding.
+		 *
+		 * @param prefix      the block's prefix
+		 * @param outChannels its output channels
+		 */
+		private void resnet(String prefix, int outChannels) {
+			double[] shift = UNetBlocksTest.linear(activatedEmbedding, 1,
+					weights.apply(prefix + ".time_emb_proj.weight"), weights.apply(prefix + ".time_emb_proj.bias"));
+			h = UNetBlocksTest.resnetBlock(h, new TraversalPolicy(1, channels, height, width), config.getNormGroups(),
+					config.getNormEpsilon(), shift, key -> weights.apply(prefix + "." + key));
+			channels = outChannels;
+		}
+
+		/**
+		 * Runs a spatial transformer on the main path.
+		 *
+		 * @param prefix the transformer's prefix
+		 * @param heads  its attention heads
+		 */
+		private void transformer(String prefix, int heads) {
+			h = UNetBlocksTest.spatialTransformer(h, new TraversalPolicy(1, channels, height, width),
+					config.getNormGroups(), config.getTransformerNormEpsilon(), config.getLayerNormEpsilon(),
+					context, config.getContextLength(), mask, heads, key -> weights.apply(prefix + "." + key));
+		}
 	}
 
 	/** Enumerates the whole layout. */

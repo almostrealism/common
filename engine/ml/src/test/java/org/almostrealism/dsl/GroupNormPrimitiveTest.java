@@ -158,7 +158,7 @@ public class GroupNormPrimitiveTest extends TestSuiteBase implements ModelTestFe
 		model.add(normalizeGroups(shape, groups, weights, biases));
 		try (CompiledModel compiled = model.compile(false)) {
 			double[] actual = compiled.forward(input).doubleStream().toArray();
-			double[] expected = hostGroupNorm(shape, groups, input.doubleStream().toArray(),
+			double[] expected = hostGroupNorm(shape, groups, EPSILON, input.doubleStream().toArray(),
 					weights == null ? null : weights.doubleStream().toArray(),
 					biases == null ? null : biases.doubleStream().toArray());
 
@@ -174,12 +174,13 @@ public class GroupNormPrimitiveTest extends TestSuiteBase implements ModelTestFe
 	 *
 	 * @param shape   the input shape {@code [batch, channels, ...]}
 	 * @param groups  the number of groups
+	 * @param epsilon the value added to each group's variance
 	 * @param x       the input values
 	 * @param weights the per-channel scale, or {@code null}
 	 * @param biases  the per-channel shift, or {@code null}
 	 * @return the normalized values
 	 */
-	public static double[] hostGroupNorm(TraversalPolicy shape, int groups, double[] x,
+	public static double[] hostGroupNorm(TraversalPolicy shape, int groups, double epsilon, double[] x,
 								  double[] weights, double[] biases) {
 		int batch = shape.length(0);
 		int channels = shape.length(1);
@@ -197,7 +198,7 @@ public class GroupNormPrimitiveTest extends TestSuiteBase implements ModelTestFe
 				variance /= groupSize;
 				for (int i = 0; i < groupSize; i++) {
 					int channel = (start + i) / positions % channels;
-					double value = (x[start + i] - mean) / Math.sqrt(variance + EPSILON);
+					double value = (x[start + i] - mean) / Math.sqrt(variance + epsilon);
 					if (weights != null) value *= weights[channel];
 					if (biases != null) value += biases[channel];
 					out[start + i] = value;

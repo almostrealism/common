@@ -32,7 +32,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.function.BiFunction;
 import java.util.function.DoubleSupplier;
@@ -76,7 +78,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 
 		for (boolean flip : new boolean[] { true, false }) {
 			double[] actual = run(timestepLayer(3, 8, flip, 0.0, 1.0), timesteps);
-			assertMatches("timesteps flip=" + flip, expectedTimestepFeatures(timesteps, 8, flip, 0.0, 1.0), actual);
+			assertMatches("timesteps flip=" + flip, timestepFeatures(values(timesteps), 8, flip, 0.0, 1.0), actual);
 		}
 	}
 
@@ -88,7 +90,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	public void timestepFeaturesApplyTheScaleAndFrequencyShift() {
 		PackedCollection timesteps = pack(0.0, 0.25, 0.999).reshape(shape(3, 1));
 		double[] actual = run(timestepLayer(3, 8, true, 1.0, 1000.0), timesteps);
-		double[] expected = expectedTimestepFeatures(timesteps, 8, true, 1.0, 1000.0);
+		double[] expected = timestepFeatures(values(timesteps), 8, true, 1.0, 1000.0);
 		assertMatches("timesteps scale=1000 shift=1", expected, actual);
 
 		double[] unscaled = run(timestepLayer(3, 8, true, 1.0, 1.0), timesteps);
@@ -122,13 +124,13 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param scale     the factor applied to the timestep
 	 * @return the expected features, {@code [batch, width]} flattened
 	 */
-	private static double[] expectedTimestepFeatures(PackedCollection timesteps, int width, boolean flip,
-													 double shift, double scale) {
-		int batch = timesteps.getShape().getTotalSize();
+	public static double[] timestepFeatures(double[] timesteps, int width, boolean flip,
+											double shift, double scale) {
+		int batch = timesteps.length;
 		int half = width / 2;
 		double[] expected = new double[batch * width];
 		for (int b = 0; b < batch; b++) {
-			double t = timesteps.toDouble(b);
+			double t = timesteps[b];
 			for (int i = 0; i < half; i++) {
 				double argument = scale * t * Math.exp(-Math.log(10000) * i / (half - shift));
 				expected[b * width + i] = flip ? Math.cos(argument) : Math.sin(argument);
@@ -338,16 +340,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		assertMatches("downsample", conv2d(values(input), 1, 2, 4, 6, values(weight), values(bias), 3, 3, 2, 1),
 				run(convolution2d(shape, weight, bias, 2, 1), input));
 
-		double[] x = values(input);
-		double[] repeated = new double[x.length * 4];
-		for (int c = 0; c < 2; c++) {
-			for (int h = 0; h < 8; h++) {
-				for (int w = 0; w < 12; w++) {
-					repeated[(c * 8 + h) * 12 + w] = x[(c * 4 + h / 2) * 6 + w / 2];
-				}
-			}
-		}
-		assertMatches("upsample", conv2d(repeated, 1, 2, 8, 12, values(weight), values(bias), 3, 3, 1, 1),
+		assertMatches("upsample", conv2d(upsampleNearest(values(input), 2, 4, 6), 1, 2, 8, 12, values(weight), values(bias), 3, 3, 1, 1),
 				run(upsample(shape, weight, bias), input));
 	}
 
@@ -370,7 +363,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		AttentionWeights w = new AttentionWeights(random, dim, contextDim);
 
 		assertMatches("cross attention",
-				attention(values(input), seqLen, values(context), contextLen, values(mask), heads, w),
+				attention(values(input), seqLen, values(context), contextLen, values(mask), heads, w.named()),
 				run(contextInput -> projectedCrossAttention(1, seqLen, contextLen, heads,
 						w.q, null, w.k, null, w.v, null, w.out, w.outBias, contextInput, cp(mask)),
 						shape(1, seqLen, dim), input, context));
@@ -414,27 +407,19 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		model.add(unetSpatialTransformer(shape, 2, GROUP_NORM_EPSILON, normWeight, normBias,
 				projIn, projInBias, block, projOut, projOutBias));
 
-		double[] x = values(input);
-		double[] normalized = GroupNormPrimitiveTest.hostGroupNorm(shape, 2, x, values(normWeight), values(normBias));
-		double[] sequence = new double[positions * channels];
-		for (int c = 0; c < channels; c++) {
-			for (int p = 0; p < positions; p++) {
-				sequence[p * channels + c] = normalized[c * positions + p];
-			}
-		}
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("norm.weight", normWeight);
+		weights.put("norm.bias", normBias);
+		weights.put("proj_in.weight", projIn);
+		weights.put("proj_in.bias", projInBias);
+		weights.put("proj_out.weight", projOut);
+		weights.put("proj_out.bias", projOutBias);
+		t.putInto(weights, "transformer_blocks.0.");
 
 		double[] ones = new double[contextLen];
 		Arrays.fill(ones, 1.0);
-		double[] h = linear(sequence, positions, values(projIn), values(projInBias));
-		h = transformerBlock(h, positions, values(context), contextLen, ones, heads, LAYER_NORM_EPSILON, t);
-		h = linear(h, positions, values(projOut), values(projOutBias));
-
-		double[] expected = new double[x.length];
-		for (int c = 0; c < channels; c++) {
-			for (int p = 0; p < positions; p++) {
-				expected[c * positions + p] = x[c * positions + p] + h[p * channels + c];
-			}
-		}
+		double[] expected = spatialTransformer(values(input), shape, 2, GROUP_NORM_EPSILON, LAYER_NORM_EPSILON,
+				values(context), contextLen, ones, heads, named(weights, ""));
 
 		try (CompiledModel compiled = model.compile(false)) {
 			double[] actual = compiled.forward(input, context).toArray();
@@ -470,9 +455,9 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		double[] ones = new double[contextLen];
 		Arrays.fill(ones, 1.0);
 		double[] expected = transformerBlock(values(input), seqLen, values(context), contextLen, ones,
-				heads, epsilon, t);
+				heads, epsilon, t.named());
 		double[] defaultEpsilon = transformerBlock(values(input), seqLen, values(context), contextLen, ones,
-				heads, LAYER_NORM_EPSILON, t);
+				heads, LAYER_NORM_EPSILON, t.named());
 		Assert.assertTrue("the epsilon must matter for this input", maxDifference(expected, defaultEpsilon) > 1e-2);
 
 		assertMatches("transformer block epsilon=" + epsilon, expected,
@@ -566,7 +551,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		for (int b = 0; b < 2; b++) {
 			assertMatches("cross attention entry " + b,
 					attention(entry(values(input), b), seqLen, entry(values(context), b), contextLen,
-							entry(values(mask), b), heads, w),
+							entry(values(mask), b), heads, w.named()),
 					entry(actual, b));
 		}
 	}
@@ -641,24 +626,23 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection shortcutWeight = shortcut ? gaussian(shape(outChannels, inChannels, 1, 1), random) : null;
 		PackedCollection shortcutBias = shortcut ? gaussian(shape(outChannels), random) : null;
 
-		double[] x = values(input);
-		double[] h = silu(GroupNormPrimitiveTest.hostGroupNorm(shape, groups, x,
-				values(norm1Weight), values(norm1Bias)));
-		h = conv2d(h, 1, inChannels, size, size, values(conv1Weight), values(conv1Bias), outChannels, 3, 1, 1);
-		for (int i = 0; i < h.length; i++) {
-			h[i] += timeShift.toDouble(i / (size * size));
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("norm1.weight", norm1Weight);
+		weights.put("norm1.bias", norm1Bias);
+		weights.put("conv1.weight", conv1Weight);
+		weights.put("conv1.bias", conv1Bias);
+		weights.put("norm2.weight", norm2Weight);
+		weights.put("norm2.bias", norm2Bias);
+		weights.put("conv2.weight", conv2Weight);
+		weights.put("conv2.bias", conv2Bias);
+		if (shortcut) {
+			weights.put("conv_shortcut.weight", shortcutWeight);
+			weights.put("conv_shortcut.bias", shortcutBias);
 		}
 
 		TraversalPolicy outShape = shape(1, outChannels, size, size);
-		h = silu(GroupNormPrimitiveTest.hostGroupNorm(outShape, groups, h, values(norm2Weight), values(norm2Bias)));
-		h = conv2d(h, 1, outChannels, size, size, values(conv2Weight), values(conv2Bias), outChannels, 3, 1, 1);
-
-		double[] skip = shortcut
-				? conv2d(x, 1, inChannels, size, size, values(shortcutWeight), values(shortcutBias), outChannels, 1, 1, 0)
-				: x;
-		for (int i = 0; i < h.length; i++) {
-			h[i] += skip[i];
-		}
+		double[] h = resnetBlock(values(input), shape, groups, GROUP_NORM_EPSILON, values(timeShift),
+				named(weights, ""));
 
 		assertMatches("resnet block " + inChannels + "->" + outChannels, h, run(shift -> {
 			Block block = unetResnetBlock(shape, groups, GROUP_NORM_EPSILON, norm1Weight, norm1Bias,
@@ -667,6 +651,127 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			Assert.assertArrayEquals(outShape.extent(), block.getOutputShape().extent());
 			return block;
 		}, shape, input, timeShift));
+	}
+
+	/**
+	 * The residual block on the host: {@code skip(x) + conv2(silu(norm2(conv1(silu(norm1(x))) + shift)))},
+	 * whose skip path is a 1x1 convolution when the weights hold one and the identity otherwise.
+	 *
+	 * @param x       the map, {@code [1, inChannels, height, width]}
+	 * @param shape   the map shape
+	 * @param groups  the number of normalization groups
+	 * @param epsilon the epsilon of both group normalizations
+	 * @param shift   the per-channel timestep shift, {@code [outChannels]}
+	 * @param w       the weights under their module names ({@code norm1.weight}, {@code conv1.weight},
+	 *                {@code conv_shortcut.weight}, ...); an absent name yields {@code null}
+	 * @return the block's output, {@code [1, outChannels, height, width]}
+	 */
+	public static double[] resnetBlock(double[] x, TraversalPolicy shape, int groups, double epsilon,
+									   double[] shift, Function<String, double[]> w) {
+		int inChannels = shape.length(1);
+		int height = shape.length(2);
+		int width = shape.length(3);
+		int outChannels = shift.length;
+		int positions = height * width;
+
+		double[] h = silu(GroupNormPrimitiveTest.hostGroupNorm(shape, groups, epsilon, x,
+				w.apply("norm1.weight"), w.apply("norm1.bias")));
+		h = conv2d(h, 1, inChannels, height, width, w.apply("conv1.weight"), w.apply("conv1.bias"), outChannels, 3, 1, 1);
+		for (int i = 0; i < h.length; i++) {
+			h[i] += shift[i / positions];
+		}
+
+		TraversalPolicy outShape = new TraversalPolicy(1, outChannels, height, width);
+		h = silu(GroupNormPrimitiveTest.hostGroupNorm(outShape, groups, epsilon, h,
+				w.apply("norm2.weight"), w.apply("norm2.bias")));
+		h = conv2d(h, 1, outChannels, height, width, w.apply("conv2.weight"), w.apply("conv2.bias"), outChannels, 3, 1, 1);
+
+		double[] shortcut = w.apply("conv_shortcut.weight");
+		double[] skip = shortcut == null ? x
+				: conv2d(x, 1, inChannels, height, width, shortcut, w.apply("conv_shortcut.bias"), outChannels, 1, 1, 0);
+		return add(h, skip);
+	}
+
+	/**
+	 * The spatial transformer on the host: the group-normalized map's positions become a sequence,
+	 * which a linear input projection, the {@link #transformerBlock transformer block} and a linear
+	 * output projection transform, and the result is laid back out as a map and added to the map.
+	 *
+	 * @param x            the map, {@code [1, channels, height, width]}
+	 * @param shape        the map shape
+	 * @param groups       the number of normalization groups
+	 * @param groupEpsilon the epsilon of the group normalization
+	 * @param layerEpsilon the epsilon of the LayerNorms of the transformer block
+	 * @param context      the context, {@code [contextLen, contextDim]}
+	 * @param contextLen   the number of context tokens
+	 * @param mask         one validity value per context token
+	 * @param heads        the number of attention heads
+	 * @param w            the weights under their module names ({@code norm.weight}, {@code proj_in.weight},
+	 *                     {@code transformer_blocks.0.attn1.to_q.weight}, ...)
+	 * @return the transformer's output, of the map's shape
+	 */
+	public static double[] spatialTransformer(double[] x, TraversalPolicy shape, int groups, double groupEpsilon,
+											  double layerEpsilon, double[] context, int contextLen, double[] mask,
+											  int heads, Function<String, double[]> w) {
+		int channels = shape.length(1);
+		int positions = shape.length(2) * shape.length(3);
+		double[] normalized = GroupNormPrimitiveTest.hostGroupNorm(shape, groups, groupEpsilon, x,
+				w.apply("norm.weight"), w.apply("norm.bias"));
+		double[] sequence = new double[positions * channels];
+		for (int c = 0; c < channels; c++) {
+			for (int p = 0; p < positions; p++) {
+				sequence[p * channels + c] = normalized[c * positions + p];
+			}
+		}
+
+		double[] h = linear(sequence, positions, w.apply("proj_in.weight"), w.apply("proj_in.bias"));
+		h = transformerBlock(h, positions, context, contextLen, mask, heads, layerEpsilon,
+				key -> w.apply("transformer_blocks.0." + key));
+		h = linear(h, positions, w.apply("proj_out.weight"), w.apply("proj_out.bias"));
+
+		double[] out = new double[x.length];
+		for (int c = 0; c < channels; c++) {
+			for (int p = 0; p < positions; p++) {
+				out[c * positions + p] = x[c * positions + p] + h[p * channels + c];
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Nearest-neighbour 2x upsampling of a {@code [1, channels, height, width]} map on the host: every
+	 * position repeated over a 2x2 block.
+	 *
+	 * @param x        the map
+	 * @param channels the channels
+	 * @param height   the map height
+	 * @param width    the map width
+	 * @return the upsampled map, {@code [1, channels, 2 * height, 2 * width]}
+	 */
+	public static double[] upsampleNearest(double[] x, int channels, int height, int width) {
+		double[] out = new double[x.length * 4];
+		for (int c = 0; c < channels; c++) {
+			for (int h = 0; h < 2 * height; h++) {
+				for (int w = 0; w < 2 * width; w++) {
+					out[(c * 2 * height + h) * 2 * width + w] = x[(c * height + h / 2) * width + w / 2];
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Looks up the values of the weights under {@code prefix} by their names below it.
+	 *
+	 * @param weights the weights by their full names
+	 * @param prefix  the prefix the names are read under
+	 * @return the lookup, which yields {@code null} for a name the weights do not hold
+	 */
+	public static Function<String, double[]> named(Map<String, PackedCollection> weights, String prefix) {
+		return key -> {
+			PackedCollection weight = weights.get(prefix + key);
+			return weight == null ? null : weight.toArray();
+		};
 	}
 
 	/**
@@ -680,21 +785,22 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param mask       one validity value per context token
 	 * @param heads      the number of heads
 	 * @param epsilon    the epsilon of the three LayerNorms
-	 * @param t          the weights
+	 * @param w          the weights under their module names ({@code norm1.weight}, {@code attn1.to_q.weight},
+	 *                   {@code ff.net.0.proj.weight}, ...)
 	 * @return the transformed sequence
 	 */
-	private static double[] transformerBlock(double[] x, int seqLen, double[] context, int contextLen,
-											 double[] mask, int heads, double epsilon, TransformerWeights t) {
+	public static double[] transformerBlock(double[] x, int seqLen, double[] context, int contextLen,
+											double[] mask, int heads, double epsilon, Function<String, double[]> w) {
 		double[] selfMask = new double[seqLen];
 		Arrays.fill(selfMask, 1.0);
 
-		double[] n = layerNorm(x, seqLen, values(t.norm1Weight), values(t.norm1Bias), epsilon);
-		double[] h = add(x, attention(n, seqLen, n, seqLen, selfMask, heads, t.self));
-		n = layerNorm(h, seqLen, values(t.norm2Weight), values(t.norm2Bias), epsilon);
-		h = add(h, attention(n, seqLen, context, contextLen, mask, heads, t.cross));
-		n = layerNorm(h, seqLen, values(t.norm3Weight), values(t.norm3Bias), epsilon);
+		double[] n = layerNorm(x, seqLen, w.apply("norm1.weight"), w.apply("norm1.bias"), epsilon);
+		double[] h = add(x, attention(n, seqLen, n, seqLen, selfMask, heads, key -> w.apply("attn1." + key)));
+		n = layerNorm(h, seqLen, w.apply("norm2.weight"), w.apply("norm2.bias"), epsilon);
+		h = add(h, attention(n, seqLen, context, contextLen, mask, heads, key -> w.apply("attn2." + key)));
+		n = layerNorm(h, seqLen, w.apply("norm3.weight"), w.apply("norm3.bias"), epsilon);
 
-		double[] projected = linear(n, seqLen, values(t.ffIn), values(t.ffInBias));
+		double[] projected = linear(n, seqLen, w.apply("ff.net.0.proj.weight"), w.apply("ff.net.0.proj.bias"));
 		int inner = projected.length / seqLen / 2;
 		double[] gated = new double[seqLen * inner];
 		for (int s = 0; s < seqLen; s++) {
@@ -704,7 +810,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				gated[s * inner + i] = projected[s * 2 * inner + i] * gelu;
 			}
 		}
-		return add(h, linear(gated, seqLen, values(t.ffOut), values(t.ffOutBias)));
+		return add(h, linear(gated, seqLen, w.apply("ff.net.2.weight"), w.apply("ff.net.2.bias")));
 	}
 
 	/**
@@ -717,14 +823,15 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param contextLen the key length
 	 * @param mask       one validity value per key; a zero excludes the key
 	 * @param heads      the number of heads
-	 * @param w          the projections
+	 * @param w          the projections under their module names ({@code to_q.weight}, {@code to_k.weight},
+	 *                   {@code to_v.weight}, {@code to_out.0.weight} and {@code to_out.0.bias})
 	 * @return the attention output, {@code [seqLen, dim]}
 	 */
-	private static double[] attention(double[] x, int seqLen, double[] context, int contextLen,
-									  double[] mask, int heads, AttentionWeights w) {
-		double[] q = linear(x, seqLen, values(w.q), null);
-		double[] k = linear(context, contextLen, values(w.k), null);
-		double[] v = linear(context, contextLen, values(w.v), null);
+	public static double[] attention(double[] x, int seqLen, double[] context, int contextLen,
+									 double[] mask, int heads, Function<String, double[]> w) {
+		double[] q = linear(x, seqLen, w.apply("to_q.weight"), null);
+		double[] k = linear(context, contextLen, w.apply("to_k.weight"), null);
+		double[] v = linear(context, contextLen, w.apply("to_v.weight"), null);
 		int inner = q.length / seqLen;
 		int headDim = inner / heads;
 
@@ -759,7 +866,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			}
 		}
 
-		return linear(merged, seqLen, values(w.out), values(w.outBias));
+		return linear(merged, seqLen, w.apply("to_out.0.weight"), w.apply("to_out.0.bias"));
 	}
 
 	/**
@@ -779,7 +886,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param padding     the zero padding on every side
 	 * @return the output map
 	 */
-	private static double[] conv2d(double[] x, int batch, int inChannels, int height, int width,
+	public static double[] conv2d(double[] x, int batch, int inChannels, int height, int width,
 								   double[] weight, double[] bias, int outChannels,
 								   int kernel, int stride, int padding) {
 		int outHeight = (height + 2 * padding - kernel) / stride + 1;
@@ -818,7 +925,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param bias   the bias, {@code [out]}, or {@code null}
 	 * @return the mapped rows, {@code [rows, out]}
 	 */
-	private static double[] linear(double[] x, int rows, double[] weight, double[] bias) {
+	public static double[] linear(double[] x, int rows, double[] weight, double[] bias) {
 		int in = x.length / rows;
 		int outFeatures = weight.length / in;
 		double[] out = new double[rows * outFeatures];
@@ -868,7 +975,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param x the values
 	 * @return the activated values
 	 */
-	private static double[] silu(double[] x) {
+	public static double[] silu(double[] x) {
 		double[] out = new double[x.length];
 		for (int i = 0; i < x.length; i++) out[i] = x[i] / (1 + Math.exp(-x[i]));
 		return out;
@@ -881,7 +988,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	 * @param b the second values
 	 * @return the sums
 	 */
-	private static double[] add(double[] a, double[] b) {
+	public static double[] add(double[] a, double[] b) {
 		double[] out = new double[a.length];
 		for (int i = 0; i < a.length; i++) out[i] = a[i] + b[i];
 		return out;
@@ -1002,6 +1109,31 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			out = gaussian(new TraversalPolicy(dim, dim), random);
 			outBias = gaussian(new TraversalPolicy(dim), random);
 		}
+
+		/**
+		 * Records the projections under their module names below {@code prefix}.
+		 *
+		 * @param weights the weights by name
+		 * @param prefix  the prefix of the attention
+		 */
+		private void putInto(Map<String, PackedCollection> weights, String prefix) {
+			weights.put(prefix + "to_q.weight", q);
+			weights.put(prefix + "to_k.weight", k);
+			weights.put(prefix + "to_v.weight", v);
+			weights.put(prefix + "to_out.0.weight", out);
+			weights.put(prefix + "to_out.0.bias", outBias);
+		}
+
+		/**
+		 * The projections by their module names.
+		 *
+		 * @return the lookup
+		 */
+		private Function<String, double[]> named() {
+			Map<String, PackedCollection> weights = new HashMap<>();
+			putInto(weights, "");
+			return UNetBlocksTest.named(weights, "");
+		}
 	}
 
 	/** The weights of one cross-attention transformer block. */
@@ -1053,6 +1185,38 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			ffInBias = gaussian(new TraversalPolicy(2 * inner), random);
 			ffOut = gaussian(new TraversalPolicy(dim, inner), random);
 			ffOutBias = gaussian(new TraversalPolicy(dim), random);
+		}
+
+		/**
+		 * Records the weights under their module names below {@code prefix}.
+		 *
+		 * @param weights the weights by name
+		 * @param prefix  the prefix of the block
+		 */
+		private void putInto(Map<String, PackedCollection> weights, String prefix) {
+			weights.put(prefix + "norm1.weight", norm1Weight);
+			weights.put(prefix + "norm1.bias", norm1Bias);
+			self.putInto(weights, prefix + "attn1.");
+			weights.put(prefix + "norm2.weight", norm2Weight);
+			weights.put(prefix + "norm2.bias", norm2Bias);
+			cross.putInto(weights, prefix + "attn2.");
+			weights.put(prefix + "norm3.weight", norm3Weight);
+			weights.put(prefix + "norm3.bias", norm3Bias);
+			weights.put(prefix + "ff.net.0.proj.weight", ffIn);
+			weights.put(prefix + "ff.net.0.proj.bias", ffInBias);
+			weights.put(prefix + "ff.net.2.weight", ffOut);
+			weights.put(prefix + "ff.net.2.bias", ffOutBias);
+		}
+
+		/**
+		 * The weights by their module names.
+		 *
+		 * @return the lookup
+		 */
+		private Function<String, double[]> named() {
+			Map<String, PackedCollection> weights = new HashMap<>();
+			putInto(weights, "");
+			return UNetBlocksTest.named(weights, "");
 		}
 	}
 }

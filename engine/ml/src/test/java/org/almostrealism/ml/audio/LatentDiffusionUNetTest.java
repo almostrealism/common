@@ -47,6 +47,8 @@ import java.util.Random;
  *       shape</li>
  *   <li>the same inputs give the same output, and changing the context, the timestep or a valid
  *       context token changes it while changing a masked token does not</li>
+ *   <li>the output matches a double-precision host evaluation of the module's description, and a
+ *       global conditioning, which the U-Net does not have, is refused</li>
  *   <li>one sampling step of {@link DiffusionSampler} with {@link DDIMSamplingStrategy} runs the network
  *       and depends on the conditioning</li>
  * </ul>
@@ -67,6 +69,15 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	 * about 2.5: far above single-precision rounding, and far below the 0.4 to 1.8 the changes cause.
 	 */
 	private static final double SENSITIVITY = 1e-2;
+
+	/**
+	 * Agreement required between the single-precision network and the double-precision host reference,
+	 * relative to the largest reference magnitude: the per-block tolerance of {@code UNetBlocksTest}.
+	 * Single-precision rounding through the small network is about one part in a million, so a
+	 * misplaced weight, skip connection or mask, which changes the output at the scale of the
+	 * activations, cannot pass.
+	 */
+	private static final double REFERENCE_TOLERANCE = 2e-4;
 
 	/** The number of tensors of the 1024-feature-context Stable Diffusion U-Net, which Tango shares. */
 	private static final int TANGO_TENSORS = 686;
@@ -147,6 +158,24 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		Assert.assertThrows(IllegalArgumentException.class, () -> new LatentDiffusionUNet(config, null, null));
 	}
 
+	/** The U-Net has no global conditioning, so a forward call that supplies one is refused, not ignored. */
+	@Test(timeout = 60000)
+	public void forwardRefusesGlobalConditioning() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED)));
+		try {
+			PackedCollection x = new PackedCollection(unet.getLatentShape());
+			PackedCollection t = pack(0.4).reshape(shape(1, 1));
+			PackedCollection context = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM));
+			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+					() -> unet.forward(x, t, context, new PackedCollection(shape(1, 4))));
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("global conditioning"));
+		} finally {
+			unet.destroy();
+		}
+	}
+
 	/**
 	 * The map halves at every encoder level boundary and doubles at every decoder level boundary,
 	 * and the twelve skip connections have the shapes of the encoder stages that saved them.
@@ -214,6 +243,41 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 			double[] masked = run(unet, x, t, maskedTokenChanged);
 			log("maxOutput=" + maxAbs(reference) + " maskedTokenDifference=" + maxDifference(reference, masked));
 			Assert.assertArrayEquals("a masked token must not reach the output", reference, masked, 0.0);
+		} finally {
+			unet.destroy();
+		}
+	}
+
+	/**
+	 * The assembled network reproduces the double-precision host evaluation of the module's description
+	 * ({@link LatentDiffusionUNetWeightFixture#reference}), with a masked context token, so the order in
+	 * which the network wires its blocks, skip connections, resamplers and weights is checked against
+	 * an independent computation rather than against itself.
+	 */
+	@Test(timeout = 900000)
+	public void forwardMatchesTheHostReference() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		LatentDiffusionUNetWeightFixture fixture = new LatentDiffusionUNetWeightFixture(config);
+		Map<String, PackedCollection> weights = fixture.weights(WEIGHT_SEED);
+		PackedCollection mask = pack(1.0, 1.0, 0.0).reshape(shape(1, CONTEXT_LENGTH));
+
+		Random random = new Random(19);
+		PackedCollection x = new PackedCollection(shape(1, config.getInChannels(),
+				config.getLatentHeight(), config.getLatentWidth())).randnFill(random);
+		PackedCollection context = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(random);
+		double timestep = 0.4;
+		double[] expected = fixture.reference(weights, x.toArray(), timestep, context.toArray(), mask.toArray());
+
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(weights), mask);
+		try {
+			double[] actual = run(unet, x, pack(timestep).reshape(shape(1, 1)), context);
+			Assert.assertEquals(expected.length, actual.length);
+			double scale = maxAbs(expected);
+			double difference = maxDifference(expected, actual);
+			log("referenceMaxOutput=" + scale + " referenceMaxDifference=" + difference);
+			Assert.assertTrue("output must not vanish", scale > SENSITIVITY);
+			Assert.assertTrue("the network must match the host reference (largest difference " + difference
+					+ " against a largest output of " + scale + ")", difference <= REFERENCE_TOLERANCE * scale);
 		} finally {
 			unet.destroy();
 		}

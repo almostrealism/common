@@ -177,11 +177,26 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 */
 	public List<TraversalPolicy> getLevelShapes() { return Collections.unmodifiableList(levelShapes); }
 
+	/**
+	 * Runs the network on a noisy latent, its timestep and the cross-attention context. The U-Net has
+	 * no global conditioning, so a global conditioning tensor is refused rather than ignored.
+	 *
+	 * @param x             the noisy latent {@code [1, inChannels, height, width]}
+	 * @param t             the timestep {@code [1, 1]}, as a fraction of the training schedule
+	 * @param crossAttnCond the context {@code [1, contextLength, crossAttentionDim]}
+	 * @param globalCond    must be {@code null}
+	 * @return the network's prediction, of the latent's shape
+	 * @throws IllegalArgumentException if the context is missing or a global conditioning is given
+	 */
 	@Override
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
 									PackedCollection crossAttnCond, PackedCollection globalCond) {
 		if (crossAttnCond == null) {
 			throw new IllegalArgumentException("The U-Net requires the cross-attention context");
+		}
+
+		if (globalCond != null) {
+			throw new IllegalArgumentException("The U-Net has no global conditioning");
 		}
 
 		return getCompiledModel().forward(x, t, crossAttnCond);

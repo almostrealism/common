@@ -380,7 +380,7 @@ public class AdaLNConditioningTest extends TestSuiteBase implements TransformerB
 	/**
 	 * In {@link ConditioningMode#ADALN} mode, a non-null {@link StateDictionary} that is missing the
 	 * per-layer {@code to_scale_shift_gate} key must fail with a mode-specific, descriptive error
-	 * (rather than the generic {@code createWeight} "not found" message) that names the missing weight,
+	 * (rather than the generic {@code weight} "not found" message) that names the missing weight,
 	 * states the weights are required for ADALN, and points to {@link ConditioningMode#PREPEND} for older
 	 * checkpoints that lack them.
 	 */
@@ -503,7 +503,7 @@ public class AdaLNConditioningTest extends TestSuiteBase implements TransformerB
 	 * Builds the complete set of weights a {@link DiffusionTransformer} consumes for the synthetic
 	 * configuration above (no cross-attention, with global conditioning), optionally including the
 	 * per-layer {@code to_scale_shift_gate} adaLN parameter. The shapes exactly match the
-	 * {@code createWeight} calls in {@code DiffusionTransformer} so that {@code validateWeights()} sees no
+	 * {@code weight} calls in {@code DiffusionTransformer} so that {@code validateWeights()} sees no
 	 * extraneous keys (other than the optional adaLN weights, which exercise the expected-unused handling).
 	 *
 	 * @param includeScaleShiftGate whether to include the per-layer {@code to_scale_shift_gate}
