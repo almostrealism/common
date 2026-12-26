@@ -18,6 +18,7 @@ package org.almostrealism.persist.index;
 
 import io.almostrealism.code.Precision;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
@@ -71,6 +72,11 @@ import java.util.logging.Logger;
  * <p>The graph is persisted to a binary file using protobuf
  * {@link CollectionEncoder} for vector serialization and reloaded on
  * startup so it survives JVM restarts.</p>
+ *
+ * <p>The vector store, the score destination and the query staging buffer are allocated
+ * by the index and declared {@link Owned}; {@link #destroy()} releases them. The store
+ * and the score destination are replaced when the index grows, and the replaced ones are
+ * released at that point.</p>
  *
  * @see SimilarityMetric
  */
@@ -127,13 +133,16 @@ public class HnswIndex implements CodeFeatures, Destroyable {
 	private int maxLevel;
 
 	/** Contiguous {@code [capacity, dimension]} storage for all node vectors. */
+	@Owned
 	private PackedCollection vectors;
 
 	/** Fixed destination for the whole-store score dispatch, one score per row. */
+	@Owned
 	private PackedCollection scoresOut;
 
 	/** Staging buffer holding the normalized query vector during a search. */
-	private final PackedCollection queryBuffer;
+	@Owned
+	private PackedCollection queryBuffer;
 
 	/** Number of rows currently allocated for storage in {@link #vectors}. */
 	private int capacity;
@@ -601,17 +610,6 @@ public class HnswIndex implements CodeFeatures, Destroyable {
 		double r = random.nextDouble();
 		int level = (int) (-Math.log(r) * levelMultiplier);
 		return Math.max(0, level);
-	}
-
-	/**
-	 * Releases the native memory backing the vector store, the score
-	 * destination, and the query staging buffer.
-	 */
-	@Override
-	public void destroy() {
-		vectors.destroy();
-		scoresOut.destroy();
-		queryBuffer.destroy();
 	}
 
 	/**
