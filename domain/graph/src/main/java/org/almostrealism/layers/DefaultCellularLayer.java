@@ -73,6 +73,14 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	/** The learnable parameters for this layer. */
 	private List<PackedCollection> weights;
 
+	/**
+	 * The collections allocated for this layer, which it releases when it is destroyed: those of
+	 * its {@link #weights}, and any other state the layer alone writes and reads, such as the
+	 * record of an auxiliary input. It borrows every other weight from whoever supplied it, and
+	 * that weight outlives the layer.
+	 */
+	private List<PackedCollection> owned;
+
 	/** The entry cell that optionally records input and forwards it. */
 	private Cell<PackedCollection> entry;
 
@@ -181,7 +189,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	}
 
 	/**
-	 * Full constructor that sets all fields directly.
+	 * Creates a layer that borrows its weights, leaving them alive when it is destroyed.
 	 *
 	 * @param name        a human-readable label used in logging and diagnostics
 	 * @param outputShape the shape produced by the forward cell
@@ -196,7 +204,32 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 								Cell<PackedCollection> backward,
 								List<PackedCollection> weights,
 								Supplier<Runnable> setup) {
+		this(name, outputShape, forward, backward, weights, Collections.emptyList(), setup);
+	}
+
+	/**
+	 * Full constructor that sets all fields directly.
+	 *
+	 * @param name        a human-readable label used in logging and diagnostics
+	 * @param outputShape the shape produced by the forward cell
+	 * @param forward     the forward-pass transformation cell
+	 * @param backward    the backward-pass gradient cell
+	 * @param weights     the learnable parameter collections for this layer
+	 * @param owned       the collections that were allocated for this layer, among its weights or
+	 *                    other state it alone uses, which it releases when it is destroyed; the
+	 *                    other weights belong to whoever supplied them, such as a
+	 *                    {@code StateDictionary}, and outlive the layer
+	 * @param setup       the setup operation to run before the first forward pass
+	 */
+	public DefaultCellularLayer(String name,
+								TraversalPolicy outputShape,
+								Cell<PackedCollection> forward,
+								Cell<PackedCollection> backward,
+								List<PackedCollection> weights,
+								List<PackedCollection> owned,
+								Supplier<Runnable> setup) {
 		setName(name);
+		this.owned = owned;
 		this.outputShape = outputShape;
 		this.setup = setup;
 		this.forward = forward;
@@ -541,7 +574,8 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * {@inheritDoc}
 	 *
 	 * <p>Releases all resources held by this layer, including the forward and backward cells,
-	 * the input/output tracking buffers, the setup operation, and all weight collections.
+	 * the input/output tracking buffers, the setup operation, and the weights that were
+	 * allocated for it; weights it borrows are left to whoever supplied them.
 	 * An output that shares memory belongs to the {@link MemorySharingRegime} that shares it,
 	 * and is released with it rather than here.
 	 * After this call the layer is no longer usable.</p>
@@ -554,10 +588,9 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		if (!isOutputShared()) Destroyable.destroy(output);
 		Destroyable.destroy(setup);
 
-		if (weights != null) {
-			weights.forEach(PackedCollection::destroy);
-			weights = null;
-		}
+		owned.forEach(PackedCollection::destroy);
+		owned = Collections.emptyList();
+		weights = null;
 
 		forward = null;
 		backward = null;

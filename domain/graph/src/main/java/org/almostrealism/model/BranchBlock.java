@@ -116,10 +116,17 @@ public class BranchBlock implements Block, Learning, Tracking {
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Runs the setup of every {@link #append(Block) appended} child. A child is part of this
+	 * branch point, so nothing else in the model runs its setup.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return new OperationList("BranchBlock Setup");
+		OperationList setup = new OperationList("BranchBlock Setup");
+		children.forEach(child -> setup.add(child.setup()));
+		return setup;
 	}
 
 	/**
@@ -271,10 +278,17 @@ public class BranchBlock implements Block, Learning, Tracking {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Releases the backward cell and the gradient accumulation buffer.</p>
+	 * <p>Releases the {@link #append(Block) appended} children, the backward cell and the
+	 * gradient accumulation buffer. A child is part of this branch point: nothing else in the
+	 * model holds it as a step, so the branch is the only place its memory can be released from.
+	 * A block that must outlive this branch is appended inside a block that
+	 * {@link SequentialBlock#borrow(Block) borrows} it.</p>
 	 */
 	@Override
 	public void destroy() {
+		children.forEach(Block::destroy);
+		children.clear();
+
 		Destroyable.destroy(backwards);
 		Destroyable.destroy(gradient);
 	}

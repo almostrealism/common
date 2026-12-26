@@ -104,6 +104,12 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/** The compiled upper layers, with their backward pass, or null until first needed. */
 	private CompiledModel upperCompiled;
 
+	/**
+	 * The Adam update installed on the upper layers, or null until they are first compiled. It owns
+	 * the state it keeps for every adapter matrix, and is released after {@link #upperCompiled}.
+	 */
+	private AdamOptimizer adapterUpdate;
+
 	/** The training loop over the compiled upper layers, or null until first needed. */
 	private ModelOptimizer optimizer;
 
@@ -237,8 +243,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *                                  positions, or the captioner refuses one of its clips
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
-		InstructionCache cache = new InstructionCache();
-		try {
+		return Destroyable.initialize(new InstructionCache(), cache -> {
 			for (InstructionExample example : examples) {
 				try {
 					append(cache, example);
@@ -246,12 +251,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 					example.destroy();
 				}
 			}
-
-			return cache;
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, cache::destroy);
-			throw e;
-		}
+		});
 	}
 
 	/**
@@ -281,25 +281,22 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		lengths.fill(prompt, length, verdictToken);
 		labelling().run();
 
+		List<TraversalPolicy> shapes = List.of(
+				lower.getInputShape(), labelTargets.getShape(), labelVerdicts.getShape());
 		List<PackedCollection> encodings = captioner.encode(example.getClips());
-		PackedCollection embedded = null;
-		PackedCollection hidden = new PackedCollection(lower.getInputShape());
-		PackedCollection targets = new PackedCollection(labelTargets.getShape());
-		PackedCollection verdict = new PackedCollection(labelVerdicts.getShape());
-		try {
-			embedded = captioner.embed(tokens, encodings, seqLen);
-			hidden.setFrom(0, lowerCompiled().forward(embedded));
-			targets.setFrom(0, labelTargets);
-			verdict.setFrom(0, labelVerdicts);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, () -> Destroyable.destroy(List.of(hidden, targets, verdict)));
-			throw e;
+		try (PackedCollection embedded = captioner.embed(tokens, encodings, seqLen)) {
+			Destroyable.initialize(shapes.size(), i -> new PackedCollection(shapes.get(i)), cached -> {
+				PackedCollection hidden = cached.get(0);
+				PackedCollection targets = cached.get(1);
+				PackedCollection verdict = cached.get(2);
+				hidden.setFrom(0, lowerCompiled().forward(embedded));
+				targets.setFrom(0, labelTargets);
+				verdict.setFrom(0, labelVerdicts);
+				cache.add(hidden, targets, verdict, tokens[promptLength]);
+			});
 		} finally {
 			Destroyable.destroy(encodings);
-			Destroyable.destroy(embedded);
 		}
-
-		cache.add(hidden, targets, verdict, tokens[promptLength]);
 	}
 
 	/**
@@ -421,7 +418,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 */
 	private CompiledModel upperCompiled() {
 		if (upperCompiled == null) {
-			upper.setParameterUpdate(new AdamOptimizer(learningRate, 0.9, 0.999));
+			if (adapterUpdate == null) adapterUpdate = new AdamOptimizer(learningRate, 0.9, 0.999);
+			upper.setParameterUpdate(adapterUpdate);
 			upperCompiled = upper.compile(true);
 		}
 
@@ -513,17 +511,21 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Releases what this tuning compiled and allocated: the compiled layers, the scoring operation
-	 * and its totals, and the adapters' matrices. The captioner and its checkpoint are left alone.
+	 * Releases what this tuning compiled and allocated: the training loop, the compiled layers, the
+	 * state of the adapters' Adam updates, the scoring operation and its totals, and the two
+	 * models, with the adapters' matrices. The captioner and its checkpoint are left alone.
 	 */
 	@Override
 	public void destroy() {
 		Try.runAll(List.<Runnable>of(
+				() -> Destroyable.destroy(optimizer),
 				() -> Destroyable.destroy(lowerCompiled),
 				() -> Destroyable.destroy(upperCompiled),
+				() -> Destroyable.destroy(adapterUpdate),
 				() -> Destroyable.destroy(scoring),
 				() -> Destroyable.destroy(labelling),
 				() -> Destroyable.destroy(List.of(totals, tokenIds, lengths, nextTokens, labelTargets, labelVerdicts)),
-				upper::destroyAdapters));
+				lower::destroy,
+				upper::destroy));
 	}
 }

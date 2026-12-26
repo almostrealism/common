@@ -37,6 +37,10 @@ public interface PdslMultiChannelDispatcher {
 	/**
 	 * Combine N per-channel sub-blocks into a single multi-channel dispatch block.
 	 *
+	 * <p>The returned block owns the sub-blocks and destroys them when it is destroyed, since
+	 * the interpreter keeps no other reference to them. If this method throws, the interpreter
+	 * destroys them instead.</p>
+	 *
 	 * @param channelBlocks one block per channel, in channel order
 	 * @param channels      total channel count (equals {@code channelBlocks.size()})
 	 * @param signalSize    per-channel sample count

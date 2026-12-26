@@ -149,7 +149,7 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * <ul>
 	 *   <li>Combines setup operations from both cells</li>
 	 *   <li>Pushes input through this cell (which forwards to next)</li>
-	 *   <li>Delegates receptor setting to the next cell</li>
+	 *   <li>Sets and reports the receptor of the next cell</li>
 	 * </ul>
 	 *
 	 * @param next the cell to receive this cell's output
@@ -176,6 +176,9 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 			public void setReceptor(Receptor<T> r) {
 				next.setReceptor(r);
 			}
+
+			@Override
+			public Receptor<T> getReceptor() { return next.getReceptor(); }
 		};
 	}
 

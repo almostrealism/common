@@ -203,13 +203,13 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * @param bias0     first linear bias, shape {@code [embedDim]}
 	 * @param weight2   second linear weight, shape {@code [embedDim, embedDim]}
 	 * @param bias2     second linear bias, shape {@code [embedDim]}
-	 * @return the embedding block
+	 * @return the embedding block, which owns {@code features}
 	 */
 	default Block timestepEmbedding(int batchSize, int embedDim, Block features,
 									PackedCollection weight0, PackedCollection bias0,
 									PackedCollection weight2, PackedCollection bias2) {
 		Map<String, Object> args = new HashMap<>();
-		args.put("features", features);
+		args.put("features", PdslLoader.owned(features));
 		args.put("w_in", weight0);
 		args.put("b_in", bias0);
 		args.put("w_out", weight2);

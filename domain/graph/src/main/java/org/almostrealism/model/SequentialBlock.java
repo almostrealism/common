@@ -35,10 +35,13 @@ import org.almostrealism.layers.Tracking;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * A {@link Block} that chains multiple child {@link Block} instances in sequence, wiring
@@ -77,6 +80,24 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 	/** The ordered list of child blocks. */
 	private List<Block> blocks;
+
+	/**
+	 * The child blocks this block does not own, identified by reference: they were supplied by
+	 * a caller through {@link #borrow(Block)}, and {@link #destroy()} leaves them alive.
+	 */
+	private final Set<Block> borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
+
+	/**
+	 * State this block allocated through {@link #state(TraversalPolicy)}: collections its layers
+	 * read and write but do not own, released by {@link #destroy()}.
+	 */
+	private final List<PackedCollection> state = new ArrayList<>();
+
+	/**
+	 * The operations that initialize {@link #state(TraversalPolicy, Function) state} this block
+	 * allocated, run by {@link #setup()} ahead of the setup of its children.
+	 */
+	private final List<Supplier<Runnable>> stateSetup = new ArrayList<>();
 
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> entry;
@@ -237,6 +258,55 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 			forward.setReceptor(push);
 		}
 		return block;
+	}
+
+	/**
+	 * Appends a block this block does not own, wiring it exactly as {@link #add(Block)} does.
+	 * The block belongs to whoever supplied it, which remains responsible for releasing it:
+	 * {@link #destroy()} destroys every other child but leaves a borrowed one alive.
+	 *
+	 * @param <T>   the concrete block type
+	 * @param block the block to append
+	 * @return {@code block}, for fluent chaining
+	 * @throws IllegalArgumentException if the block's input shape does not match the current output shape
+	 */
+	public <T extends Block> T borrow(T block) {
+		add(block);
+		borrowed.add(block);
+		return block;
+	}
+
+	/**
+	 * Allocates a zero-filled collection of {@code shape} that this block owns and
+	 * {@link #destroy() releases} with its children. It is for state the layers of this block
+	 * read and write but that none of them owns, such as a key/value cache a builder hands to a
+	 * layer as an argument.
+	 *
+	 * @param shape the shape of the state
+	 * @return the zero-filled collection, valid until this block is destroyed
+	 */
+	public PackedCollection state(TraversalPolicy shape) {
+		PackedCollection storage = new PackedCollection(shape);
+		state.add(storage);
+		storage.clear();
+		return storage;
+	}
+
+	/**
+	 * Allocates a collection of {@code shape} that this block owns, as {@link #state(TraversalPolicy)}
+	 * does, whose values are set by an initialization that runs as part of this block's
+	 * {@link #setup()}, such as the random initialization of a weight the block's layers borrow.
+	 *
+	 * @param shape          the shape of the state
+	 * @param initialization the setup operation that initializes the allocated collection
+	 * @return the collection, zero-filled until {@link #setup()} runs and valid until this block
+	 *         is destroyed
+	 */
+	public PackedCollection state(TraversalPolicy shape,
+								  Function<PackedCollection, Supplier<Runnable>> initialization) {
+		PackedCollection storage = state(shape);
+		stateSetup.add(initialization.apply(storage));
+		return storage;
 	}
 
 	/**
@@ -589,10 +659,16 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Initializes the {@link #state(TraversalPolicy, Function) state} this block allocated, then
+	 * runs the setup of every child.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return blocks.stream().map(Block::setup).collect(OperationList.collector());
+		return Stream.concat(stateSetup.stream(), blocks.stream().map(Block::setup))
+				.collect(OperationList.collector());
 	}
 
 	/** {@inheritDoc} */
@@ -684,6 +760,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 				@Override
 				public Receptor<PackedCollection> getReceptor() {
+					if (blocks == null) return null;
+
 					Block last = lastBlock();
 					if (last != null) {
 						return last.getForward().getReceptor();
@@ -701,7 +779,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * {@inheritDoc}
 	 *
 	 * <p>Returns a lazily constructed backward cell that delegates pushes to the last child block
-	 * and exposes receptor set operations on the first child block. A child with no backward cell
+	 * and exposes the receptor of the first child block. A child with no backward cell
 	 * (one that {@link #add(Block)} skipped) ends the gradient path: a gradient pushed into a chain
 	 * whose last child has no backward cell produces no operations, and a receptor set on a chain
 	 * whose first child has none is never reached, so the chain contributes no input gradient.</p>
@@ -734,6 +812,18 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 						first.getBackward().setReceptor(r);
 					}
 				}
+
+				@Override
+				public Receptor<PackedCollection> getReceptor() {
+					if (blocks == null) return null;
+
+					Block first = firstBlock();
+					if (first == null) {
+						return SequentialBlock.this.upstream;
+					}
+
+					return first.getBackward() == null ? null : first.getBackward().getReceptor();
+				}
 			};
 		}
 
@@ -743,13 +833,25 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Destroys all child blocks and nulls the internal list.</p>
+	 * <p>Destroys every child block except the {@link #borrow(Block) borrowed} ones, which
+	 * belong to whoever supplied them, nulls the internal list, and releases the
+	 * {@link #state(TraversalPolicy) state} this block allocated. The receptors attached to this
+	 * block's own cells are dropped, so the cells of a destroyed block report none; pushing to
+	 * those cells, or connecting them to another receptor, fails.</p>
 	 */
 	@Override
 	public void destroy() {
 		if (blocks != null) {
-			blocks.forEach(Block::destroy);
+			blocks.stream().filter(block -> !borrowed.contains(block)).forEach(Block::destroy);
 			blocks = null;
+			borrowed.clear();
 		}
+
+		downstream = null;
+		upstream = null;
+
+		state.forEach(PackedCollection::destroy);
+		state.clear();
+		stateSetup.clear();
 	}
 }

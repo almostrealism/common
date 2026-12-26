@@ -17,6 +17,7 @@
 package org.almostrealism.ml.sovits;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -153,6 +154,7 @@ public class SoVitsModelTest extends TestSuiteBase {
 		SoVitsConfig config = smallConfig();
 		StateDictionary weights = new StateDictionary(syntheticWeights(config, WEIGHT_SEED));
 		SoVitsModel model = new SoVitsModel(config, weights, 1, FRAMES);
+		Process.optimized(model.setup()).get().run();
 		PackedCollection[] in = inputs(config, 7, 1, NOISE_SEED);
 		int hidden = config.getHiddenChannels();
 		int latent = config.getLatentChannels();
@@ -197,6 +199,7 @@ public class SoVitsModelTest extends TestSuiteBase {
 		SoVitsConfig config = smallConfig();
 		StateDictionary weights = new StateDictionary(syntheticWeights(config, WEIGHT_SEED));
 		SoVitsModel model = new SoVitsModel(config, weights, 1, FRAMES);
+		Process.optimized(model.setup()).get().run();
 		PackedCollection[] in = inputs(config, 7, 1, NOISE_SEED);
 
 		CollectionProducer g = model.speakerEmbedding(cp(in[3]));

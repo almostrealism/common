@@ -16,22 +16,15 @@
 
 package org.almostrealism.studio.midi.test;
 
-import io.almostrealism.collect.TraversalPolicy;
-import org.almostrealism.collect.CollectionProducer;
-import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.OutputFeatures;
-import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
-import org.almostrealism.dsl.PdslLoader;
-import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.music.midi.MidiFileReader;
 import org.almostrealism.studio.midi.SkyTntConfig;
 import org.almostrealism.studio.midi.SkyTntMidi;
 import org.almostrealism.music.midi.MidiNoteEvent;
 import org.almostrealism.studio.midi.SkyTntTokenizerV2;
-import org.almostrealism.model.CompiledModel;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -209,39 +202,9 @@ public class SkyTntGenerationDemo extends TestSuiteBase implements ConsoleFeatur
                 NET_LAYERS, HEADS, FFN, SEQ_LEN,
                 NET_TOKEN_LAYERS, HEADS_TOKEN, FFN_TOKEN);
 
-        Random rng = new Random(42);
-        StateDictionary stateDict = SkyTntMidiTest.createSyntheticWeights(config, rng);
-
-        PdslLoader loader = new PdslLoader();
-        PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
-
-        int netHeadSize = DIM / HEADS;
-        int tokenHeadSize = DIM / HEADS_TOKEN;
-
-        PackedCollection netPos = new PackedCollection(1);
-        PackedCollection tokenPos = new PackedCollection(1);
-        CollectionProducer netFreqCis = RotationFeatures.computeRopeFreqs(
-                config.ropeTheta, netHeadSize, SEQ_LEN);
-        CollectionProducer tokenFreqCis = RotationFeatures.computeRopeFreqs(
-                config.ropeTheta, tokenHeadSize, SEQ_LEN);
-        PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
-
-        CompiledModel netModel = SkyTntMidi.buildTransformerModel(
-                "net", stateDict, program,
-                config.netLayers, config.netHeads, netFreqCis, netPos, false, EPSILON, null);
-
-        CompiledModel netTokenModel = SkyTntMidi.buildTransformerModel(
-                "net_token", stateDict, program,
-                config.netTokenLayers, config.netTokenHeads,
-                tokenFreqCis, tokenPos, true, EPSILON, lmHeadWeight);
-
-        // Allocate fresh hardware-backed collections for the embedding tables.
-        // StateDictionary-backed collections may lack hardware memory for
-        // direct setMem copy operations at inference time.
-        PackedCollection netEmbed = new PackedCollection(new TraversalPolicy(VOCAB, DIM));
-        PackedCollection tokenEmbed = new PackedCollection(new TraversalPolicy(VOCAB, DIM));
-
-        return new SkyTntMidi(config, netEmbed, tokenEmbed, netModel, netTokenModel, new Random(99));
+        StateDictionary stateDict = SkyTntMidiTest.zeroEmbeddings(
+                SkyTntMidiTest.createSyntheticWeights(config, new Random(42)));
+        return new SkyTntMidi(config, stateDict, new Random(99));
     }
 
     // -----------------------------------------------------------------------

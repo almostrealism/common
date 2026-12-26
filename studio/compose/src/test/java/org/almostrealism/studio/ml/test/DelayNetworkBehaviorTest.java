@@ -19,6 +19,7 @@ package org.almostrealism.studio.ml.test;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.ForwardOnlyBlock;
@@ -605,6 +606,61 @@ public class DelayNetworkBehaviorTest extends TestSuiteBase
 						expected, out.toDouble(ch * signalSize + i), EPS);
 			}
 		}
+	}
+
+	/**
+	 * The block {@link MultiChannelDspFeatures#perChannelBlock} returns owns the channel blocks:
+	 * destroying it releases the weight of every channel, including one behind a
+	 * {@link ForwardOnlyBlock}.
+	 */
+	@Test(timeout = 120000)
+	public void perChannelBlockReleasesChannelBlocks() {
+		int signalSize = 4;
+		TraversalPolicy singleShape = new TraversalPolicy(1, signalSize);
+		List<PackedCollection> weights = new ArrayList<>();
+		List<Block> blocks = new ArrayList<>();
+		for (int ch = 0; ch < 3; ch++) {
+			CellularLayer layer = dense(signalSize, signalSize, false, false).apply(singleShape);
+			weights.add(layer.getWeights().get(0));
+			blocks.add(ch == 0 ? layer : new ForwardOnlyBlock(layer));
+		}
+
+		Block block = perChannelBlock(blocks, blocks.size(), signalSize);
+		for (PackedCollection weight : weights) {
+			Assert.assertFalse(weight.isDestroyed());
+		}
+
+		block.destroy();
+		for (int ch = 0; ch < weights.size(); ch++) {
+			Assert.assertTrue("channel " + ch + " was not released", weights.get(ch).isDestroyed());
+		}
+	}
+
+	/**
+	 * The setup of the block {@link MultiChannelDspFeatures#perChannelBlock} returns runs the setup
+	 * of every channel block, so state each channel initializes in its own setup is initialized.
+	 */
+	@Test(timeout = 120000)
+	public void perChannelBlockRunsChannelSetup() {
+		int signalSize = 4;
+		List<PackedCollection> states = new ArrayList<>();
+		List<Block> blocks = new ArrayList<>();
+		for (int ch = 0; ch < 3; ch++) {
+			double value = ch + 1.5;
+			SequentialBlock body = new SequentialBlock(shape(1, signalSize));
+			states.add(body.state(shape(signalSize), s -> a(cp(s), cp(s).add(value))));
+			blocks.add(body);
+		}
+
+		Block block = perChannelBlock(blocks, blocks.size(), signalSize);
+		block.setup().get().run();
+		for (int ch = 0; ch < states.size(); ch++) {
+			for (double value : states.get(ch).toArray()) {
+				Assert.assertEquals("channel " + ch, ch + 1.5, value, 0.0);
+			}
+		}
+
+		block.destroy();
 	}
 
 	// =====================================================================

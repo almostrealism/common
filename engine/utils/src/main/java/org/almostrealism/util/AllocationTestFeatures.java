@@ -21,6 +21,8 @@ import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.junit.Assert;
 
 import java.util.ArrayList;
@@ -29,7 +31,11 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongPredicate;
+import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Test support for measuring how much native memory the configured backends hold, so that a
@@ -95,8 +101,123 @@ public interface AllocationTestFeatures {
 	 * @return the last reading
 	 */
 	default long settledAllocatedMemory(long limit, long timeoutMillis) {
+		return settled(this::allocatedMemory, limit, timeoutMillis);
+	}
+
+	/**
+	 * The blocks every accounting memory provider currently holds, identified by reference: a
+	 * baseline for {@link #allocatedSince(Set)}. Unlike a reading of {@link #allocatedMemory()},
+	 * it is not disturbed by memory that earlier work releases while the measured work runs.
+	 *
+	 * @return the blocks allocated now
+	 */
+	default Set<NativeRef<?>> allocatedBlocks() {
+		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
+		accountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
+		return blocks;
+	}
+
+	/**
+	 * The blocks allocated since {@code baseline} was taken and not yet released, whichever of
+	 * the baseline's own blocks have been released in the meantime.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @return the allocated blocks that are not in {@code baseline}
+	 */
+	default Set<NativeRef<?>> blocksSince(Set<NativeRef<?>> baseline) {
+		Set<NativeRef<?>> blocks = allocatedBlocks();
+		blocks.removeIf(baseline::contains);
+		return blocks;
+	}
+
+	/**
+	 * The {@link #blocksSince(Set) blocks allocated since} {@code baseline} whose size is accepted.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param size     accepts the sizes to include, in bytes
+	 * @return the allocated blocks of those sizes that are not in {@code baseline}
+	 */
+	default Set<NativeRef<?>> blocksSince(Set<NativeRef<?>> baseline, LongPredicate size) {
+		Set<NativeRef<?>> blocks = blocksSince(baseline);
+		blocks.removeIf(block -> !size.test(block.getSize()));
+		return blocks;
+	}
+
+	/**
+	 * The bytes held by the {@link #blocksSince(Set) blocks allocated since} {@code baseline} was
+	 * taken: the memory the work done since then still holds.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @return the bytes held by the blocks that are not in {@code baseline}
+	 */
+	default long allocatedSince(Set<NativeRef<?>> baseline) {
+		return blocksSince(baseline).stream().mapToLong(NativeRef::getSize).sum();
+	}
+
+	/**
+	 * Reads {@link #allocatedSince(Set)} until it is at most {@code limit} or
+	 * {@code timeoutMillis} have passed, for the reason {@link #settledAllocatedMemory} waits.
+	 * Garbage collection may run during the wait and release memory of its own accord, so a block
+	 * held when the wait begins that the collector reclaims during it
+	 * ({@link ReleaseOrigin#COLLECTED}) was leaked rather than released, and its bytes are still
+	 * counted: the wait for asynchronous releases cannot hide a leak.
+	 *
+	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param limit         the reading that ends the wait early
+	 * @param timeoutMillis the longest time to keep reading, in milliseconds
+	 * @return the last reading
+	 */
+	default long settledAllocatedSince(Set<NativeRef<?>> baseline, long limit, long timeoutMillis) {
+		return settled(unreleasedSince(baseline, size -> true, NativeRef::getSize), limit, timeoutMillis);
+	}
+
+	/**
+	 * Counts the {@link #blocksSince(Set, LongPredicate) blocks allocated since} {@code baseline}
+	 * whose size is accepted, until there are at most {@code limit} of them or {@code timeoutMillis} have
+	 * passed, for the reason {@link #settledAllocatedMemory} waits. The sizes accepted are those an
+	 * owner must release, so a block the garbage collector reclaims during the wait is still
+	 * counted, as {@link #settledAllocatedSince} counts its bytes.
+	 *
+	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param size          accepts the sizes to count, in bytes
+	 * @param limit         the count that ends the wait early
+	 * @param timeoutMillis the longest time to keep counting, in milliseconds
+	 * @return the last count
+	 */
+	default long settledBlocksSince(Set<NativeRef<?>> baseline, LongPredicate size,
+									long limit, long timeoutMillis) {
+		return settled(unreleasedSince(baseline, size, block -> 1), limit, timeoutMillis);
+	}
+
+	/**
+	 * A reading, for {@link #settled}, of the blocks allocated since {@code baseline} that no owner
+	 * has released: those still allocated, and those held when this method is called that the
+	 * garbage collector has reclaimed since.
+	 *
+	 * @param baseline the blocks allocated before the work, from {@link #allocatedBlocks()}
+	 * @param size     accepts the sizes to include, in bytes
+	 * @param measure  what each block adds to the reading
+	 * @return the reading
+	 */
+	private LongSupplier unreleasedSince(Set<NativeRef<?>> baseline, LongPredicate size,
+										 ToLongFunction<NativeRef<?>> measure) {
+		Set<NativeRef<?>> held = blocksSince(baseline, size);
+		return () -> Stream.concat(blocksSince(baseline, size).stream(),
+						held.stream().filter(block -> block.getFreedBy() == ReleaseOrigin.COLLECTED))
+				.mapToLong(measure).sum();
+	}
+
+	/**
+	 * Takes {@code reading} until it is at most {@code limit} or {@code timeoutMillis} have passed.
+	 *
+	 * @param reading       the reading to take
+	 * @param limit         the reading that ends the wait early
+	 * @param timeoutMillis the longest time to keep reading, in milliseconds
+	 * @return the last reading
+	 */
+	private static long settled(LongSupplier reading, long limit, long timeoutMillis) {
 		long deadline = System.currentTimeMillis() + timeoutMillis;
-		long allocated = allocatedMemory();
+		long allocated = reading.getAsLong();
 
 		while (allocated > limit && System.currentTimeMillis() < deadline) {
 			try {
@@ -106,7 +227,7 @@ public interface AllocationTestFeatures {
 				break;
 			}
 
-			allocated = allocatedMemory();
+			allocated = reading.getAsLong();
 		}
 
 		return allocated;

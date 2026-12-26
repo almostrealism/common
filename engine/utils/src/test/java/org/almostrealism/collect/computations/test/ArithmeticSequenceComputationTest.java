@@ -17,14 +17,22 @@
 package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.ArithmeticSequenceComputation;
+import org.almostrealism.collect.computations.PackedCollectionRepeat;
 import org.almostrealism.collect.computations.TraversableExpressionComputation;
+import org.almostrealism.hardware.DestinationEvaluable;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.Set;
 
 /**
  * Tests for {@link ArithmeticSequenceComputation} covering value correctness,
@@ -34,7 +42,7 @@ import org.junit.Test;
  *
  * @author Michael Murray
  */
-public class ArithmeticSequenceComputationTest extends TestSuiteBase {
+public class ArithmeticSequenceComputationTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	// -----------------------------------------------------------------------
 	// Value correctness — evaluated via the kernel pipeline
@@ -448,5 +456,172 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 				new ArithmeticSequenceComputation(shape((int) size), 0.0);
 		Assert.assertTrue(sequence.isConstant());
 		Assert.assertFalse(sequence.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * A large repeat of a sequence, directly or through a reshape, is as cheap to inline as the
+	 * sequence and is not isolated for its size, while a repeat of a constant that is itself worth
+	 * storing (the sine of a sequence) still is.
+	 */
+	@Test(timeout = 30000)
+	public void largeRepeatOfSequenceIsNotIsolationTarget() {
+		int repeat = Math.toIntExact(TraversableExpressionComputation.isolationConstantSizeThreshold);
+		CollectionProducer sequence = integers(0, 8).traverse(0);
+		PackedCollectionRepeat direct = new PackedCollectionRepeat(repeat, sequence);
+		PackedCollectionRepeat reshaped = new PackedCollectionRepeat(repeat, sequence.reshape(shape(2, 4)).traverse(0));
+		PackedCollectionRepeat table = new PackedCollectionRepeat(repeat, sin(integers(0, 8)).traverse(0));
+
+		Assert.assertTrue(direct.isConstant());
+		Assert.assertFalse(direct.isIsolationTarget(ProcessContext.base()));
+		Assert.assertTrue(reshaped.isConstant());
+		Assert.assertFalse(reshaped.isIsolationTarget(ProcessContext.base()));
+		Assert.assertTrue(table.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * A reshape answers as the producer it reshapes: a reshape of a table worth storing (the sine
+	 * of a sequence) stays materializable, so a large repeat of it is still isolated, while a
+	 * reshape of a bare sequence is not materializable.
+	 */
+	@Test(timeout = 30000)
+	public void reshapeOfMaterializableTableIsStillIsolated() {
+		int repeat = Math.toIntExact(TraversableExpressionComputation.isolationConstantSizeThreshold);
+		CollectionProducer table = sin(integers(0, 8)).reshape(shape(2, 4));
+		CollectionProducer sequence = integers(0, 8).reshape(shape(2, 4));
+
+		Assert.assertTrue(table.isMaterializableConstant());
+		Assert.assertFalse(sequence.isMaterializableConstant());
+
+		PackedCollectionRepeat repeated = new PackedCollectionRepeat(repeat, table.traverse(0));
+		Assert.assertTrue(repeated.isConstant());
+		Assert.assertTrue(repeated.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * A comparison answers as its inputs: a large grid comparing the positions of a sequence with
+	 * each other is as cheap to inline as the positions and is not isolated for its size, while a
+	 * comparison that reads a table worth storing (the sine of a sequence) still is.
+	 */
+	@Test(timeout = 30000)
+	public void comparisonOfPositionsIsNotIsolationTarget() {
+		int size = 256;
+		CollectionProducer other = repeat(size, integers(0, size).traverse(0)).reshape(shape(size, size));
+		CollectionProducer own = repeat(size, integers(0, size).traverse(1)).reshape(shape(size, size));
+		CollectionProducer earlier = lessThan(other, own, c(1.0), c(0.0));
+		CollectionProducer sines = lessThan(sin(other), own, c(1.0), c(0.0));
+
+		Assert.assertTrue(size * size > TraversableExpressionComputation.isolationConstantSizeThreshold);
+		Assert.assertTrue(earlier.isConstant());
+		Assert.assertFalse(earlier.isMaterializableConstant());
+		Assert.assertFalse(((Process<?, ?>) earlier).isIsolationTarget(ProcessContext.base()));
+		Assert.assertTrue(sines.isMaterializableConstant());
+		Assert.assertTrue(((Process<?, ?>) sines).isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * The evaluable of a sequence provides a destination of its own shape and accepts it, so an
+	 * operation that evaluates the sequence as one of its arguments owns the result; evaluating
+	 * into that destination through a {@link DestinationEvaluable} writes the whole sequence.
+	 */
+	@Test(timeout = 30000)
+	public void evaluatesIntoTheDestinationItProvides() {
+		Evaluable<PackedCollection> sequence = new ArithmeticSequenceComputation(shape(6), true, 3.0, 2.0).get();
+		PackedCollection destination = (PackedCollection) sequence.createDestinationFor();
+
+		try {
+			Assert.assertEquals(6, destination.getMemLength());
+			Assert.assertTrue(sequence.acceptsDestination(destination));
+
+			PackedCollection result = new DestinationEvaluable<>(sequence, destination).evaluate();
+			Assert.assertSame(destination, result);
+			for (int i = 0; i < 6; i++) {
+				assertEquals(3.0 + 2.0 * i, result.toDouble(i));
+			}
+		} finally {
+			destination.destroy();
+		}
+	}
+
+	/**
+	 * The host evaluable sizes a destination exactly as the computation itself does, for a
+	 * fixed and for a dynamic count, so the two evaluables of one sequence cannot disagree on
+	 * a destination; and it refuses a destination whose length differs from one sequence.
+	 */
+	@Test(timeout = 30000)
+	public void sizesDestinationsAsTheComputationDoes() {
+		for (boolean fixedCount : new boolean[] { true, false }) {
+			ArithmeticSequenceComputation computation =
+					new ArithmeticSequenceComputation(shape(6), fixedCount, 3.0, 2.0);
+			Evaluable<PackedCollection> sequence = computation.get();
+
+			for (int len : new int[] { 6, 24 }) {
+				try (PackedCollection expected = computation.createDestination(len);
+					 PackedCollection actual = (PackedCollection) sequence.createDestination(len)) {
+					Assert.assertEquals("fixedCount=" + fixedCount + ", len=" + len,
+							expected.getShape(), actual.getShape());
+				}
+			}
+
+			try (PackedCollection own = (PackedCollection) sequence.createDestinationFor();
+				 PackedCollection batch = computation.createDestination(24);
+				 PackedCollection shorter = new PackedCollection(5)) {
+				Assert.assertEquals(computation.getShape(), own.getShape());
+				Assert.assertTrue(sequence.acceptsDestination(own));
+				Assert.assertEquals(!fixedCount, batch.getMemLength() != 6);
+				Assert.assertEquals(fixedCount, sequence.acceptsDestination(batch));
+				Assert.assertFalse(sequence.acceptsDestination(shorter));
+				Assert.assertFalse(sequence.acceptsDestination(null));
+			}
+		}
+	}
+
+	/**
+	 * The host evaluable and the compiled evaluable of one sequence accept the same destinations:
+	 * the one holding exactly one sequence, and none that is shorter, down to a single element,
+	 * or longer. Neither answers by failing.
+	 */
+	@Test(timeout = 60000)
+	public void bothEvaluablesAcceptTheSameDestinations() {
+		boolean original = ArithmeticSequenceComputation.enableKernel;
+
+		try {
+			for (boolean kernel : new boolean[] { false, true }) {
+				ArithmeticSequenceComputation.enableKernel = kernel;
+
+				for (boolean fixedCount : new boolean[] { true, false }) {
+					Evaluable<PackedCollection> sequence =
+							new ArithmeticSequenceComputation(shape(6), fixedCount, 3.0, 2.0).get();
+
+					for (int len : new int[] { 1, 5, 6, 7, 12 }) {
+						try (PackedCollection destination = new PackedCollection(len)) {
+							Assert.assertEquals("kernel=" + kernel + ", fixedCount=" + fixedCount + ", len=" + len,
+									len == 6, sequence.acceptsDestination(destination));
+						}
+					}
+				}
+			}
+		} finally {
+			ArithmeticSequenceComputation.enableKernel = original;
+		}
+	}
+
+	/**
+	 * When the destination is too short for the sequence, evaluating into it fails, and the
+	 * collection the values were generated in is still released rather than left to nobody.
+	 */
+	@Test(timeout = 30000)
+	public void releasesTheGeneratedValuesWhenTheCopyFails() {
+		Evaluable<PackedCollection> sequence = new ArithmeticSequenceComputation(shape(6), true, 3.0, 2.0).get();
+
+		try (PackedCollection shorter = new PackedCollection(5)) {
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+
+			try {
+				sequence.into(shorter).evaluate();
+				Assert.fail("A destination shorter than the sequence must be refused");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertEquals(0, allocatedSince(baseline));
+			}
+		}
 	}
 }

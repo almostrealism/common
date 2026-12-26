@@ -41,11 +41,13 @@ import org.almostrealism.io.SystemUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -671,7 +673,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * arguments, runs the kernel size it runs with no output ({@link #createOutput}): when
 	 * {@link #inferKernelSize} accepts the output and arrives at that size. An output that does
 	 * not match the batch the arguments carry, or arguments whose supplied size cannot be
-	 * batched, are rejected by that inference, and the answer is then {@code false}.
+	 * batched, are rejected by that inference, and the answer is then {@code false}. So is the
+	 * answer for an output with fewer elements than the kernel size, which the inference lets
+	 * through when its count is one although the kernel would write past its end.
 	 *
 	 * @param output the output, as the invocation would receive it
 	 * @param args   the positional arguments of the invocation
@@ -681,7 +685,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (!(output instanceof MemoryBank)) return false;
 
 		try {
-			return inferKernelSize((MemoryBank) output, args) == ownKernelSize(args);
+			long kernelSize = inferKernelSize((MemoryBank) output, args);
+			return kernelSize == ownKernelSize(args) && kernelSize <= ((MemoryBank) output).getMemLength();
 		} catch (IllegalArgumentException e) {
 			return false;
 		}
@@ -1293,22 +1298,36 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Destroys the destination buffers held by this factory's reuse slots. Called when
-	 * the owning operation is destroyed; a buffer still leased to an in-flight
-	 * invocation is left for garbage collection rather than destroyed underneath it.
+	 * Destroys the destination buffers held by this factory's reuse slots and the constant
+	 * argument values of the prepared snapshot. Called when the owning operation is destroyed; a
+	 * buffer still leased to an in-flight invocation is left for garbage collection rather than
+	 * destroyed underneath it.
+	 *
+	 * <p>Each constant was allocated by an evaluation this factory requested without a
+	 * destination, so this factory owns it. The constants of a snapshot that was discarded
+	 * earlier, by {@link #reset()} or {@link #setEvaluator}, are not kept for this: an invocation
+	 * in flight at the time may still read them, so they too are left for garbage collection.</p>
 	 */
 	public void destroy() {
 		DestinationSlot[] slots;
+		PreparedArguments snapshot;
 
 		synchronized (this) {
 			slots = destinationSlots;
 			destinationSlots = null;
+			snapshot = prepared;
+			prepared = null;
 		}
 
 		if (slots != null) {
 			for (DestinationSlot slot : slots) {
 				slot.destroy();
 			}
+		}
+
+		if (snapshot != null) {
+			IntStream.range(0, arguments.size()).mapToObj(snapshot::getConstant)
+					.filter(Objects::nonNull).forEach(MemoryData::destroy);
 		}
 	}
 

@@ -22,6 +22,7 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
@@ -258,7 +259,7 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	 * @return Always {@code false}
 	 */
 	@Override
-	protected boolean isMaterializableConstant() { return false; }
+	public boolean isMaterializableConstant() { return false; }
 
 	/**
 	 * Returns a signature that includes the {@code initial} and {@code rate} constants,
@@ -301,7 +302,12 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	 *
 	 * <p>The host evaluable supports {@link Evaluable#into(Object)}: it writes the generated values
 	 * into an existing destination with a {@link MemoryData} copy rather than compiling a kernel, so
-	 * {@code sequence.into(dest).evaluate()} works without native compilation.</p>
+	 * {@code sequence.into(dest).evaluate()} works without native compilation. The collection the
+	 * values are generated in is released once they are copied. The host evaluable creates its
+	 * destinations with this computation's own {@link #createDestination(int)}, so a destination
+	 * is sized identically whichever of the two evaluables provides it; an operation evaluating
+	 * the sequence as one of its arguments can then own the result and release it with the
+	 * invocation rather than leaving it to nobody.</p>
 	 *
 	 * @return an {@link Evaluable} producing the arithmetic sequence
 	 */
@@ -318,10 +324,32 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 			}
 
 			@Override
+			public Multiple<PackedCollection> createDestination(int size) {
+				return ArithmeticSequenceComputation.this.createDestination(size);
+			}
+
+			@Override
+			public Multiple<PackedCollection> createDestinationFor(Object... args) {
+				return ArithmeticSequenceComputation.this.createDestination(getShape().getCount());
+			}
+
+			@Override
+			public boolean acceptsDestination(Object destination, Object... args) {
+				return destination instanceof MemoryData &&
+						((MemoryData) destination).getMemLength() == getShape().getTotalSize();
+			}
+
+			@Override
 			public Evaluable<PackedCollection> into(Object destination) {
 				return args -> {
 					PackedCollection sequence = pack(values());
-					((MemoryData) destination).setFrom(0, sequence, 0, sequence.getMemLength());
+
+					try {
+						((MemoryData) destination).setFrom(0, sequence, 0, sequence.getMemLength());
+					} finally {
+						sequence.destroy();
+					}
+
 					return (PackedCollection) destination;
 				};
 			}

@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Public API for loading Producer DSL (.pdsl) files and constructing
@@ -203,6 +204,21 @@ public class PdslLoader {
 	public PdslNode.Program parse(Path path) throws IOException {
 		String source = new String(Files.readAllBytes(path));
 		return parse(source);
+	}
+
+	/**
+	 * Returns the argument that gives {@code block} to the program that places it as a stage. A
+	 * block passed as an argument directly still belongs to the caller, and outlives the block or
+	 * model the build returns. An assembler that creates a block only for the program to place
+	 * passes this instead: like the result of any other factory argument, the block then belongs
+	 * to what the build returns, and is destroyed with it. A block the build never places, because
+	 * it fails first, remains the caller's.
+	 *
+	 * @param block the block to give away
+	 * @return the value to supply for a {@code block} or {@code projection} parameter
+	 */
+	public static Function<TraversalPolicy, Block> owned(Block block) {
+		return inputShape -> block;
 	}
 
 	/**

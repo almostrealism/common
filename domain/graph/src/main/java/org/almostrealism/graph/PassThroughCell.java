@@ -66,4 +66,8 @@ public class PassThroughCell<T> implements Cell<T> {
 		Cell.warnReceptorReplacement(CollectionFeatures.console.features(PassThroughCell.class), this.r);
 		this.r = r;
 	}
+
+	/** {@inheritDoc} */
+	@Override
+	public Receptor<T> getReceptor() { return r; }
 }

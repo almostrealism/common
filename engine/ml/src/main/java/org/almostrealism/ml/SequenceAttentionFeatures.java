@@ -306,10 +306,10 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		args.put("seq_len", seqLen);
 		args.put("heads", heads);
 		args.put("head_dim", dim / heads);
-		args.put("qkv_projection", projectionFactory.create(inputShape, toQkvWeight,
-				AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
-		args.put("out_projection", projectionFactory.create(inputShape, toOutWeight,
-				AdapterConfig.TargetLayer.SELF_ATTENTION_OUT));
+		args.put("qkv_projection", PdslLoader.owned(projectionFactory.create(inputShape, toQkvWeight,
+				AdapterConfig.TargetLayer.SELF_ATTENTION_QKV)));
+		args.put("out_projection", PdslLoader.owned(projectionFactory.create(inputShape, toOutWeight,
+				AdapterConfig.TargetLayer.SELF_ATTENTION_OUT)));
 		args.put("q_norm_weight", qNormWeight);
 		args.put("q_norm_bias", qNormBias);
 		args.put("k_norm_weight", kNormWeight);

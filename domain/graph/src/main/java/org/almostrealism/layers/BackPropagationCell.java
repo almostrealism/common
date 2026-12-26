@@ -156,4 +156,8 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 		Cell.warnReceptorReplacement(this, this.next);
 		this.next = next;
 	}
+
+	/** {@inheritDoc} */
+	@Override
+	public Receptor<PackedCollection> getReceptor() { return next; }
 }

@@ -1,0 +1,363 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.graph.model.test;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.ReleaseOrigin;
+import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.model.Block;
+import org.almostrealism.model.ForwardOnlyBlock;
+import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.AllocationTestFeatures;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Which collections {@link SequentialBlock#destroy()} and {@link Model#destroy()} release:
+ * the weights that the layers it owns allocated and the state it allocated, but never the weights
+ * of a child it {@link SequentialBlock#borrow(org.almostrealism.model.Block) borrows}, nor weights
+ * a layer was given.
+ */
+public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestFeatures {
+	/** The width of every layer. */
+	private static final int SIZE = 4;
+
+	/**
+	 * A borrowed child survives the destruction of the block it was appended to, while a child
+	 * added with {@link SequentialBlock#add} is destroyed with the block. Destroying the borrowed
+	 * child afterwards releases its weights, so the survival comes from the borrow and not from a
+	 * layer that never releases anything.
+	 */
+	@Test(timeout = 60000)
+	public void destroyLeavesBorrowedChildAlive() {
+		CellularLayer ownedLayer = layer();
+		CellularLayer borrowedLayer = layer();
+		PackedCollection ownedWeight = ownedLayer.getWeights().get(0);
+		PackedCollection borrowedWeight = borrowedLayer.getWeights().get(0);
+
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		block.add(ownedLayer);
+		Assert.assertSame(borrowedLayer, block.borrow(borrowedLayer));
+		Assert.assertEquals(2, block.getBlocks().size());
+
+		block.destroy();
+		Assert.assertTrue("an owned child's weight was not released", ownedWeight.isDestroyed());
+		Assert.assertFalse("a borrowed child's weight was released", borrowedWeight.isDestroyed());
+
+		borrowedLayer.destroy();
+		Assert.assertTrue("the borrowed layer did not own its weight", borrowedWeight.isDestroyed());
+	}
+
+	/**
+	 * A block that borrows the same child twice still leaves it alive, and a borrowed child
+	 * placed first does not protect an owned child appended after it.
+	 */
+	@Test(timeout = 60000)
+	public void borrowIsByReference() {
+		CellularLayer ownedLayer = layer();
+		CellularLayer borrowedLayer = layer();
+		PackedCollection ownedWeight = ownedLayer.getWeights().get(0);
+		PackedCollection borrowedWeight = borrowedLayer.getWeights().get(0);
+
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		block.borrow(borrowedLayer);
+		block.borrow(borrowedLayer);
+		block.add(ownedLayer);
+
+		block.destroy();
+		Assert.assertFalse(borrowedWeight.isDestroyed());
+		Assert.assertTrue(ownedWeight.isDestroyed());
+
+		borrowedLayer.destroy();
+	}
+
+	/**
+	 * {@link SequentialBlock#state} allocates a distinct zero-filled collection of the requested
+	 * shape for every call, and {@link SequentialBlock#destroy()} releases each of them, including
+	 * when the block has no children.
+	 */
+	@Test(timeout = 60000)
+	public void stateIsZeroFilledAndReleasedWithTheBlock() {
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		PackedCollection first = block.state(shape(3, SIZE));
+		PackedCollection second = block.state(shape(2));
+
+		Assert.assertNotSame(first, second);
+		Assert.assertEquals(shape(3, SIZE), first.getShape());
+		Assert.assertEquals(2, second.getShape().getTotalSize());
+		for (double value : first.toArray()) Assert.assertEquals(0.0, value, 0.0);
+		for (double value : second.toArray()) Assert.assertEquals(0.0, value, 0.0);
+
+		block.destroy();
+		Assert.assertTrue(first.isDestroyed());
+		Assert.assertTrue(second.isDestroyed());
+
+		block.destroy();
+	}
+
+	/**
+	 * State allocated with an initialization is zero-filled when it is allocated and set by the
+	 * block's {@link SequentialBlock#setup() setup}, not before it, and is released with the block
+	 * like any other state.
+	 */
+	@Test(timeout = 60000)
+	public void stateIsInitializedBySetup() {
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		PackedCollection weight = block.state(shape(3, SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		block.add(layer());
+
+		for (double value : weight.toArray()) Assert.assertEquals(0.0, value, 0.0);
+
+		block.setup().get().run();
+		for (double value : weight.toArray()) Assert.assertEquals(2.5, value, 0.0);
+
+		block.destroy();
+		Assert.assertTrue(weight.isDestroyed());
+	}
+
+	/**
+	 * {@link Model#state} allocates state the model owns: it is released by
+	 * {@link Model#destroy()} together with the model's layers.
+	 */
+	@Test(timeout = 60000)
+	public void modelStateIsReleasedWithTheModel() {
+		CellularLayer layer = layer();
+		PackedCollection weight = layer.getWeights().get(0);
+		Model model = new Model(shape(SIZE));
+		model.add(layer);
+		PackedCollection cache = model.state(shape(8, SIZE));
+
+		Assert.assertEquals(8 * SIZE, cache.getShape().getTotalSize());
+		Assert.assertFalse(cache.isDestroyed());
+
+		model.destroy();
+		Assert.assertTrue("model state was not released", cache.isDestroyed());
+		Assert.assertTrue("model layer weight was not released", weight.isDestroyed());
+	}
+
+	/**
+	 * A {@link ForwardOnlyBlock} owns the block it wraps: destroying the block it was appended to
+	 * releases the wrapped layer's weight, and a repeated destroy is harmless.
+	 */
+	@Test(timeout = 60000)
+	public void forwardOnlyBlockReleasesWrappedBlock() {
+		CellularLayer layer = layer();
+		PackedCollection weight = layer.getWeights().get(0);
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		ForwardOnlyBlock wrapper = block.add(new ForwardOnlyBlock(layer));
+		Assert.assertFalse(weight.isDestroyed());
+
+		block.destroy();
+		Assert.assertTrue("the wrapped layer's weight was not released", weight.isDestroyed());
+
+		wrapper.destroy();
+	}
+
+	/**
+	 * A {@link ForwardOnlyBlock} runs the setup of the block it wraps, which nothing else would
+	 * run, so state that is initialized by setup is initialized behind the adapter too.
+	 */
+	@Test(timeout = 60000)
+	public void forwardOnlyBlockRunsWrappedSetup() {
+		SequentialBlock wrapped = new SequentialBlock(shape(SIZE));
+		PackedCollection weight = wrapped.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		block.add(new ForwardOnlyBlock(wrapped));
+
+		block.setup().get().run();
+		for (double value : weight.toArray()) Assert.assertEquals(2.5, value, 0.0);
+
+		block.destroy();
+	}
+
+	/**
+	 * A branch runs the setup of the block it branches to exactly once, whether its output is left
+	 * for something else to read or accumulated into the main path by a composed layer.
+	 */
+	@Test(timeout = 60000)
+	public void branchRunsSetupOnce() {
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		PackedCollection branched = block.branch()
+				.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+
+		SequentialBlock accumulated = new SequentialBlock(shape(SIZE));
+		PackedCollection residual = accumulated.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		accumulated.add(layer());
+		block.accum(accumulated);
+
+		block.setup().get().run();
+		for (double value : branched.toArray()) Assert.assertEquals(2.5, value, 0.0);
+		for (double value : residual.toArray()) Assert.assertEquals(2.5, value, 0.0);
+
+		block.destroy();
+	}
+
+	/**
+	 * A layer built over weights it was given borrows them, whichever factory builds it: they stay
+	 * alive when it is destroyed, directly or as the body of a residual branch.
+	 */
+	@Test(timeout = 60000)
+	public void suppliedWeightsOutliveTheLayer() {
+		PackedCollection matrix = filled(SIZE, SIZE);
+		PackedCollection scale = filled(SIZE);
+		PackedCollection bias = filled(SIZE);
+		PackedCollection filters = filled(2, 1, 3, 3);
+		List<PackedCollection> supplied = List.of(matrix, scale, bias, filters);
+
+		List<Block> layers = new ArrayList<>();
+		layers.add(dense(matrix).apply(shape(SIZE)));
+		layers.add(dense(matrix, bias).apply(shape(SIZE)));
+		layers.add(norm(scale, bias).apply(shape(SIZE)));
+		layers.add(rmsnorm(shape(SIZE), scale));
+		layers.add(convolution2d(shape(1, 1, SIZE, SIZE), filters, null, 1, 0));
+		layers.add(residual(norm(scale, bias).apply(shape(SIZE))));
+
+		for (int i = 0; i < layers.size(); i++) {
+			layers.get(i).destroy();
+			for (PackedCollection weight : supplied) {
+				Assert.assertFalse("layer " + i + " released a supplied weight", weight.isDestroyed());
+			}
+		}
+
+		supplied.forEach(PackedCollection::destroy);
+	}
+
+	/** A layer whose factory allocated its weights releases each of them, bias included. */
+	@Test(timeout = 60000)
+	public void allocatedWeightsAreReleasedWithTheLayer() {
+		List<CellularLayer> layers = List.of(
+				dense(SIZE, SIZE, true, false).apply(shape(SIZE)),
+				norm(1).apply(shape(SIZE)));
+
+		for (CellularLayer layer : layers) {
+			List<PackedCollection> weights = List.copyOf(layer.getWeights());
+			Assert.assertEquals(2, weights.size());
+
+			layer.destroy();
+			for (PackedCollection weight : weights) {
+				Assert.assertTrue("an allocated weight was not released", weight.isDestroyed());
+			}
+		}
+	}
+
+	/**
+	 * A layer composed with an auxiliary branch owns the record of the branch's output it
+	 * allocates, so destroying the layer and then the branch, which belongs to whoever placed it,
+	 * leaves no allocation behind.
+	 */
+	@Test(timeout = 60000)
+	public void composedLayerReleasesAuxiliaryRecord() {
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		CellularLayer branch = layer();
+		CellularLayer composed = compose("aux product", shape(SIZE), branch,
+				(in, other) -> multiply(in, other));
+
+		Assert.assertFalse(blocksSince(baseline).isEmpty());
+
+		composed.destroy();
+		branch.destroy();
+		Assert.assertEquals(Set.of(), blocksSince(baseline));
+	}
+
+	/**
+	 * A weight-normalized convolution computes its filters during setup and owns them, so
+	 * destroying it leaves no allocation behind and does not touch the parameters it was given.
+	 */
+	@Test(timeout = 60000)
+	public void weightNormalizedConvolutionReleasesItsFilters() {
+		PackedCollection g = filled(SIZE, 1, 1);
+		PackedCollection v = filled(SIZE, SIZE, 3);
+		PackedCollection bias = filled(SIZE);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		List<Block> convolutions = List.of(
+				wnConv1d(1, SIZE, SIZE, 8, 3, 1, 1, g, v, bias),
+				wnConvTranspose1d(1, SIZE, SIZE, 8, 3, 1, 1, g, v, bias));
+		Assert.assertFalse(blocksSince(baseline).isEmpty());
+
+		convolutions.forEach(Block::destroy);
+		Assert.assertEquals(Set.of(), blocksSince(baseline));
+
+		for (PackedCollection supplied : List.of(g, v, bias)) {
+			Assert.assertFalse(supplied.isDestroyed());
+			supplied.destroy();
+		}
+	}
+
+	/**
+	 * A block that nobody destroys and the garbage collector reclaims while a settled reading waits
+	 * is still part of that reading, so waiting cannot turn a leak into a release.
+	 */
+	@Test(timeout = 60000)
+	public void settledReadingCountsCollectedBlocks() throws InterruptedException {
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		List<PackedCollection> leaked = new ArrayList<>();
+		leaked.add(new PackedCollection(shape(1024)).fill(1.0));
+		NativeRef<?> block = blocksSince(baseline).iterator().next();
+		long size = allocatedSince(baseline);
+
+		// Starts leaking only once the reading below has begun to wait
+		Thread collector = new Thread(() -> {
+			try {
+				Thread.sleep(500);
+				leaked.clear();
+
+				while (block.getFreedBy() == null) {
+					System.gc();
+					Thread.sleep(50);
+				}
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		collector.start();
+
+		long settled = settledAllocatedSince(baseline, 0, 5000);
+		collector.interrupt();
+		collector.join();
+
+		Assert.assertEquals("the block was not collected", ReleaseOrigin.COLLECTED, block.getFreedBy());
+		Assert.assertEquals(size, settled);
+	}
+
+	/**
+	 * A dense layer that allocated, and so owns, its one weight matrix.
+	 *
+	 * @return a layer from {@code [SIZE]} to {@code [SIZE]} without a bias
+	 */
+	private CellularLayer layer() {
+		return dense(SIZE, SIZE, false, false).apply(shape(SIZE));
+	}
+
+	/**
+	 * A collection for a caller to supply to a layer.
+	 *
+	 * @param dims the dimensions of the collection
+	 * @return a collection of the given shape, with every value the same
+	 */
+	private PackedCollection filled(int... dims) {
+		return new PackedCollection(shape(dims)).fill(0.5);
+	}
+}

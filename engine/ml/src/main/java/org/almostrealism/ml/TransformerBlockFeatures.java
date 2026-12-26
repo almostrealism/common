@@ -149,7 +149,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 * @param gate           the adaLN output gate {@code sigmoid(1 - gate)}, shape {@code [batch, dim]},
 	 *                       or {@code null} for no modulation
 	 * @param attention      the self-attention sub-block, mapping {@code blockShape} to {@code blockShape}
-	 * @return the residual self-attention sub-layer block
+	 * @return the residual self-attention sub-layer block, which owns {@code attention}
 	 * @throws IllegalArgumentException if the {@code modScale}, {@code modShift} and {@code gate}
 	 *                                  producers are not either all supplied or all {@code null}
 	 */
@@ -169,7 +169,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		args.put("pre_norm_weight", preNormWeight);
 		args.put("pre_norm_bias", preNormBias);
 		args.put("epsilon", normType.defaultEpsilon());
-		args.put("attention", attention);
+		args.put("attention", PdslLoader.owned(attention));
 		if (modulated) {
 			args.put("batch", blockShape.length(0));
 			args.put("dim", blockShape.length(2));
@@ -211,7 +211,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *                      {@code null} for no modulation
 	 * @param feedForward   the norm-free gated-linear feed-forward body, mapping {@code blockShape} to
 	 *                      {@code blockShape} (see {@link FeedForwardFeatures#gluFeedForward})
-	 * @return the residual feed-forward sub-layer block
+	 * @return the residual feed-forward sub-layer block, which owns {@code feedForward}
 	 * @throws IllegalArgumentException if the {@code modScale}, {@code modShift} and {@code gate}
 	 *                                  producers are not either all supplied or all {@code null}
 	 */
@@ -231,7 +231,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		args.put("pre_norm_weight", ffnNormWeight);
 		args.put("pre_norm_bias", ffnNormBias);
 		args.put("epsilon", normType.defaultEpsilon());
-		args.put("feed_forward", feedForward);
+		args.put("feed_forward", PdslLoader.owned(feedForward));
 		if (modulated) {
 			args.put("batch", blockShape.length(0));
 			args.put("dim", blockShape.length(2));
@@ -265,7 +265,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 * @param crossAttPreNormBias   the pre-normalization shift weights, or {@code null} for none
 	 * @param crossAttention        the cross-attention sub-block, mapping {@code blockShape} to
 	 *                              {@code blockShape} (see {@link SequenceAttentionFeatures#sequenceCrossAttention})
-	 * @return the residual cross-attention sub-layer block
+	 * @return the residual cross-attention sub-layer block, which owns {@code crossAttention}
 	 */
 	default Block crossAttentionResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
 												 PackedCollection crossAttPreNormWeight,
@@ -275,7 +275,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		args.put("pre_norm_weight", crossAttPreNormWeight);
 		args.put("pre_norm_bias", crossAttPreNormBias);
 		args.put("epsilon", normType.defaultEpsilon());
-		args.put("cross_attention", crossAttention);
+		args.put("cross_attention", PdslLoader.owned(crossAttention));
 
 		String layer = CROSS_ATTENTION_SUBLAYER_LAYER
 				+ (normType == NormalizationType.RMS ? "_rmsnorm" : "_layernorm");
@@ -306,22 +306,22 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *                               {@code null} when the block has no local conditioning
 	 * @param feedForwardSublayer    the residual feed-forward sub-layer, mapping {@code blockShape} to
 	 *                               {@code blockShape}
-	 * @return the assembled transformer block
+	 * @return the assembled transformer block, which owns the sub-layers given to it
 	 */
 	default Block transformerBlockStack(TraversalPolicy blockShape,
 										Block selfAttentionSublayer, Block crossAttentionSublayer,
 										Block localConditioning, Block feedForwardSublayer) {
 		Map<String, Object> args = new HashMap<>();
-		args.put("self_attention_sublayer", selfAttentionSublayer);
-		args.put("feed_forward_sublayer", feedForwardSublayer);
+		args.put("self_attention_sublayer", PdslLoader.owned(selfAttentionSublayer));
+		args.put("feed_forward_sublayer", PdslLoader.owned(feedForwardSublayer));
 
 		String layer = TRANSFORMER_BLOCK_LAYER;
 		if (crossAttentionSublayer != null) {
-			args.put("cross_attention_sublayer", crossAttentionSublayer);
+			args.put("cross_attention_sublayer", PdslLoader.owned(crossAttentionSublayer));
 			layer += "_cross";
 		}
 		if (localConditioning != null) {
-			args.put("local_conditioning", localConditioning);
+			args.put("local_conditioning", PdslLoader.owned(localConditioning));
 			layer += "_local";
 		}
 
@@ -933,14 +933,14 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		args.put("kv_heads", kvHeads);
 		args.put("head_size", headSize);
 		args.put("rms_att_weight", rmsAttWeight);
-		args.put("q_projection", projectionFactory.create(stream,
-				layer.require("self_attn.q_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
-		args.put("k_projection", projectionFactory.create(stream,
-				layer.require("self_attn.k_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
-		args.put("v_projection", projectionFactory.create(stream,
-				layer.require("self_attn.v_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
-		args.put("out_projection", projectionFactory.create(attention,
-				layer.require("self_attn.o_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_OUT));
+		args.put("q_projection", PdslLoader.owned(projectionFactory.create(stream,
+				layer.require("self_attn.q_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV)));
+		args.put("k_projection", PdslLoader.owned(projectionFactory.create(stream,
+				layer.require("self_attn.k_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV)));
+		args.put("v_projection", PdslLoader.owned(projectionFactory.create(stream,
+				layer.require("self_attn.v_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV)));
+		args.put("out_projection", PdslLoader.owned(projectionFactory.create(attention,
+				layer.require("self_attn.o_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_OUT)));
 		args.put("qk_norm_q", layer.require("self_attn.q_norm.weight"));
 		args.put("qk_norm_k", layer.require("self_attn.k_norm.weight"));
 		args.put("inv_freq", computeInvFreq(headSize, ropeTheta));

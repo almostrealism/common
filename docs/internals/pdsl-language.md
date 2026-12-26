@@ -262,6 +262,12 @@ A program is a set of named definitions. Each kind has its own namespace: a `lay
 | `layer name(params) [-> shape] { body }` | A `SequentialBlock` holding the body's stages. | `buildLayer(program, name, inputShape, args[, requirements])`, or a call `name(args)` from another layer or model. |
 | `model name(params) { body }` | A `Model` whose blocks are the body's stages. | `buildModel(program, name, inputShape, args)`, or `buildModel(program, name, inputShape, weights, extraArgs, requirements)`, which binds the `WeightGroup` (a `StateDictionary`, for example) to every parameter typed `checkpoint`. |
 
+**Ownership of arguments.** What the caller passes in still belongs to the caller: destroying the
+built block or model leaves its weight arguments and its block arguments alive. A block created only
+for the program to place is passed as `PdslLoader.owned(block)`, which gives it to the block or model
+the build returns, to be destroyed with it. The result of any other factory argument
+(`Function<TraversalPolicy, Block>`) belongs to the build in the same way.
+
 **The shape annotation.** `layer f(...) -> [s] { }` declares the *input* shape `f` is built for
 **when another layer or model calls it**: the call builds `f` for `[s]`, evaluated with the
 call's arguments and the program's `data`/`state` entries in scope. Without the annotation, a call
