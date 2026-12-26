@@ -143,7 +143,7 @@ public interface ProjectionFeatures extends PairFeatures, RayFeatures {
 		Producer<PackedCollection> t = lessThan(y(pqr), x(pqr)).and(lessThan(y(pqr), z(pqr)),
 								vector(x(pqr), c(1.0), z(pqr)),
 								vector(x(pqr), y(pqr), c(1.0)));
-		return lessThan(x(pqr), y(pqr)).and(lessThan(y(pqr), z(pqr)),
+		return lessThan(x(pqr), y(pqr)).and(lessThan(x(pqr), z(pqr)),
 					vector(c(1.0), y(pqr), z(pqr)), t);
 	}
 

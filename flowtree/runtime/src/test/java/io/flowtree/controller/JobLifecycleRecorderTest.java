@@ -53,7 +53,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
 
-            recorder.recordSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt);
+            recorder.recordSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt, null, null);
             Assert.assertEquals("submit writes a pending row", 1, store.getPendingJobs("ws-1").size());
 
             recorder.recordStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
@@ -80,7 +80,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
             recorder.recordSubmitted("job-1", "ws-1", "job", null, null,
-                    Instant.parse("2026-08-22T12:00:00Z"));
+                    Instant.parse("2026-08-22T12:00:00Z"), null, null);
             recorder.recordTerminal("ws-1",
                     JobCompletionEvent.failed("job-1", "job", "stalled", null));
             Assert.assertEquals(JobCompletionEvent.Status.FAILED, store.getJob("job-1").getStatus());
@@ -102,7 +102,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            recorder.recordSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            recorder.recordSubmitted("job-1", "ws-1", "job", null, null, submittedAt, null, null);
             recorder.recordStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
 
             JobCompletionEvent cancel = JobCompletionEvent.cancelled("job-1", "job", "pull request #7 merged");
@@ -134,7 +134,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
             recorder.recordSubmitted("job-1", "ws-1", "job", null, null,
-                    Instant.parse("2026-08-22T12:00:00Z"));
+                    Instant.parse("2026-08-22T12:00:00Z"), null, null);
             Assert.assertTrue("a running job's completion is recorded",
                     recorder.recordTerminal("ws-1", JobCompletionEvent.success("job-1", "job")));
             Assert.assertEquals(JobCompletionEvent.Status.SUCCESS, store.getJob("job-1").getStatus());
@@ -172,7 +172,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void nullStoreIsSilent() {
         JobLifecycleRecorder recorder = new JobLifecycleRecorder(null);
-        recorder.recordSubmitted("job-1", "ws-1", "job", null, null, Instant.now());
+        recorder.recordSubmitted("job-1", "ws-1", "job", null, null, Instant.now(), null, null);
         recorder.recordStarted("job-1", "ws-1", "job", null, Instant.now());
         recorder.recordTerminal("ws-1", JobCompletionEvent.success("job-1", "job"));
         Assert.assertTrue("every lifecycle call must no-op without throwing", true);

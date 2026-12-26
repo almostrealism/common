@@ -17,7 +17,7 @@
 package io.flowtree.tracker;
 
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 

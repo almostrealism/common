@@ -19,7 +19,7 @@ package io.flowtree.api;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.BlockReport;
-import io.flowtree.jobs.PostCompletionCommandValidator;
+import io.flowtree.controller.PostCompletionCommandValidator;
 import io.flowtree.workstream.Workstream;
 import org.junit.Test;
 

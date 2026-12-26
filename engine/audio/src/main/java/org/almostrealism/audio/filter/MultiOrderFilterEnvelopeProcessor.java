@@ -17,6 +17,7 @@
 package org.almostrealism.audio.filter;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
@@ -89,7 +90,8 @@ public class MultiOrderFilterEnvelopeProcessor extends AbstractEnvelopeProcessor
 	private static final int HISTOGRAM_BIN_WIDTH = (HISTOGRAM_MAX_FRAMES - HISTOGRAM_MIN_FRAMES) / HISTOGRAM_BINS;
 
 	/** Pre-allocated buffer for the time-varying cutoff frequency values computed by the envelope. */
-	private final PackedCollection cutoff;
+	@Owned
+	private PackedCollection cutoff;
 
 	/** Compiled evaluable that converts envelope parameters into a time-varying cutoff frequency array. */
 	private Evaluable<PackedCollection> cutoffEnvelope;
@@ -311,14 +313,15 @@ public class MultiOrderFilterEnvelopeProcessor extends AbstractEnvelopeProcessor
 	 * Releases all allocated resources including PackedCollection buffers.
 	 * <p>
 	 * This method should be called when the processor is no longer needed to free
-	 * GPU/CPU memory. After calling destroy, this processor instance should not be used.
+	 * GPU/CPU memory. The compiled evaluables are dropped, and the default
+	 * {@code destroy()} releases the {@link Owned} cutoff buffer and ADSR parameter
+	 * collections. After calling destroy, this processor instance should not be used.
 	 * </p>
 	 */
 	@Override
 	public void destroy() {
-		cutoff.destroy();
-		destroyParameters();
 		cutoffEnvelope = null;
 		multiOrderFilter = null;
+		Destroyable.super.destroy();
 	}
 }

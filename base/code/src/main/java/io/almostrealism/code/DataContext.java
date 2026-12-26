@@ -50,6 +50,33 @@ public interface DataContext<MEM> extends Named {
 	void init();
 
 	/**
+	 * Returns whether this data context satisfies the given {@link ComputeRequirement}, which
+	 * is how a context is chosen for work that states a requirement.
+	 *
+	 * <p>The kinds of hardware are answered here for every context: {@link ComputeRequirement#CPU}
+	 * and {@link ComputeRequirement#GPU} by whether the {@link #getComputeContext() compute
+	 * context} runs on the CPU, and {@link ComputeRequirement#PROFILING} by whether it profiles.
+	 * A requirement that names a backend ({@link ComputeRequirement#CL},
+	 * {@link ComputeRequirement#JNI}, ...) is satisfied only by that backend's context, which
+	 * overrides this method to claim it; this default claims none.</p>
+	 *
+	 * @param requirement the requirement to test
+	 * @return whether work with this requirement may run in this context
+	 */
+	default boolean supports(ComputeRequirement requirement) {
+		switch (requirement) {
+			case CPU:
+				return getComputeContext().isCPU();
+			case GPU:
+				return !getComputeContext().isCPU();
+			case PROFILING:
+				return getComputeContext().isProfiling();
+			default:
+				return false;
+		}
+	}
+
+	/**
 	 * Returns the primary compute context, which is the first in the list.
 	 *
 	 * @return the primary compute context

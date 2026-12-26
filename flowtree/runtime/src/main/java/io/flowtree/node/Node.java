@@ -119,8 +119,14 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 */
 	protected boolean weightPeers = false;
 
+	/**
+	 * Minimum sleep interval between activity-thread iterations, in milliseconds, that
+	 * every Node starts with; {@link #setSleep(int)} raises any shorter request to it.
+	 */
+	public static final int MIN_SLEEP_MILLIS = 5000;
+
 	/** Minimum sleep interval between activity-thread iterations, in milliseconds. */
-	protected double minSleep = 5000;
+	protected double minSleep = MIN_SLEEP_MILLIS;
 
 	/**
 	 * Coefficient that caps the maximum sleep interval as a multiple of

@@ -422,8 +422,11 @@ jobs:
           # edit (e.g. narrowing a COPY glob) must re-run these tests — a prior
           # packaging drift broke ar-manager startup with "No module named
           # 'config'" and slipped through because no .py file changed with it.
+          # HpcRiskGate.java is the rules source tools/ci/hpc_review_gate.py
+          # ports; its parity suite must run when the Java rules change.
           PY_FILES=$(git diff --name-only "$BASE" HEAD -- \
             '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' \
+            'flowtree/runtime/src/main/java/io/flowtree/jobs/HpcRiskGate.java' \
             | filter_ignored)
           if [ -n "$PY_FILES" ]; then
             echo "python_changed=true" >> "$GITHUB_OUTPUT"
@@ -1144,6 +1147,9 @@ jobs:
             "tools/ci/agent-protection/test-verify-exfiltration-guard.sh"
             "tools/ci/agent-protection/exfil_guard_registration.py"
             "tools/ci/agent-protection/test_exfil_guard_registration.py"
+            "tools/ci/hpc_review_gate.py"
+            "tools/ci/test_hpc_review_gate.py"
+            ".github/workflows/pr-target-hpc-review-gate.yaml"
             ".claude/hooks/block-exfiltration.sh"
             ".claude/hooks/lib/exfiltration_guard_check.py"
             ".claude/hooks/lib/exfil_bash_lex.py"
@@ -2480,6 +2486,7 @@ jobs:
           python3 -m unittest discover -v -s tools/ci -p "test_flowtree_modules.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_require_tests_ran.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_agent_e2e_sources.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/ci -p "test_hpc_review_gate.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The shared infrastructure-failure classifier (tools/ci/infra-failure.sh)
       # is a shell script, so its INFRA_SIGNATURES regex is exercised against

@@ -114,6 +114,42 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 		assertEquals("ci/explicit", factory.getTargetBranch());
 	}
 
+	/** An empty target branch names no branch, so both factories use the workstream default. */
+	@Test(timeout = 10000)
+	public void emptyTargetBranchFallsBackToDefault() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("feature/default", workstream.newJobFactory("prompt", "").getTargetBranch());
+		assertEquals("feature/default", workstream.newShellJobFactory("echo hi", "").getTargetBranch());
+	}
+
+	/** A named branch wins; a null or empty one falls back to the default, which may itself be unset. */
+	@Test(timeout = 10000)
+	public void branchForPrefersNamedBranch() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("ci/explicit", workstream.branchFor("ci/explicit"));
+		assertEquals("feature/default", workstream.branchFor(null));
+		assertEquals("feature/default", workstream.branchFor(""));
+
+		Workstream bare = new Workstream("ws", "C", "#c");
+		assertEquals("ci/explicit", bare.branchFor("ci/explicit"));
+		assertNull(bare.branchFor(null));
+		assertNull(bare.branchFor(""));
+	}
+
+	/** A named repository wins; a null or empty one falls back to the workstream's, which may itself be unset. */
+	@Test(timeout = 10000)
+	public void repoForPrefersNamedRepository() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("https://github.com/owner/dep.git", workstream.repoFor("https://github.com/owner/dep.git"));
+		assertEquals("https://github.com/owner/repo.git", workstream.repoFor(null));
+		assertEquals("https://github.com/owner/repo.git", workstream.repoFor(""));
+
+		Workstream bare = new Workstream("ws", "C", "#c");
+		assertEquals("https://github.com/owner/dep.git", bare.repoFor("https://github.com/owner/dep.git"));
+		assertNull(bare.repoFor(null));
+		assertNull(bare.repoFor(""));
+	}
+
 	/** Submission labels replace the workstream defaults; absent ones fall back to them. */
 	@Test(timeout = 10000)
 	public void requiredLabelsFallBackToWorkstreamDefaults() {

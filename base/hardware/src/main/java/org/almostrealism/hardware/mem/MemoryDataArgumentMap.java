@@ -27,6 +27,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.concurrent.OnceSubmittable;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Delegated;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -152,7 +153,12 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	/** Total number of elements accumulated in the aggregate argument so far. */
 	private int aggregateLength;
 
-	/** Lazily created aggregate buffer holding all aggregated argument data. */
+	/**
+	 * Lazily created aggregate buffer holding all aggregated argument data. This map creates it
+	 * through {@link #aggregateGenerator} and releases it in {@link #destroy()}, after the views
+	 * of it.
+	 */
+	@Owned
 	private MemoryData aggregateData;
 	/** Producer that provides the aggregate buffer to the kernel. */
 	private Producer<MemoryData> aggregateSupplier;
@@ -740,20 +746,20 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 		};
 	}
 
+	/**
+	 * Releases the argument variables and root delegate suppliers of this map, and then, through
+	 * the overridden {@code destroy()}, the {@link Owned} aggregate buffer they view.
+	 */
 	@Override
 	public void destroy() {
-		super.destroy();
 		// The copies hold no resources of their own: they are views of the
-		// roots and of the aggregate, which is destroyed below
+		// roots and of the aggregate, which is released last
 		sliceCopies = null;
 		rootDelegateSuppliers.forEach(RootDelegateProviderSupplier::destroy);
 		mems.forEach((k, v) -> v.destroy());
 		mems.clear();
 		replacements.clear();
-		if (aggregateData != null) {
-			aggregateData.destroy();
-			aggregateData = null;
-		}
+		super.destroy();
 	}
 
 	/**
