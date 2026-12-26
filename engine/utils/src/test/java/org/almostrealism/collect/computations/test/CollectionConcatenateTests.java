@@ -395,6 +395,17 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 		}
 	}
 
+	/** A single input is its own concatenation, while several inputs that each fill the output are refused. */
+	@Test(timeout = 30000)
+	public void singleInputIsItsOwnConcatenation() {
+		CollectionProducer row = c(1.0, 2.0, 3.0).reshape(shape(1, 3));
+
+		Assert.assertSame(row, concat(0, row));
+		Assert.assertSame(row, concat(shape(1, 3), row));
+		Assert.assertEquals(1, shape(concat(shape(1, 3).traverse(1), row)).getTraversalAxis());
+		Assert.assertThrows(UnsupportedOperationException.class, () -> concat(shape(1, 3), row, row));
+	}
+
 	/**
 	 * A row chosen at run time from the concatenation of {@link #INPUTS} large inputs, the way a
 	 * routed mixture member gathers one expert, holds that input's values.

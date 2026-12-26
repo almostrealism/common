@@ -453,6 +453,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@link #repeatItems(TraversalPolicy, Producer)}), so a shared value can be concatenated
 	 * with a batch of values.</p>
 	 *
+	 * <p>A single input that already has the dimensions of {@code shape} is its own
+	 * concatenation, so it is returned (traversed along the axis of {@code shape}) as
+	 * {@link #pad(TraversalPolicy, TraversalPolicy, Producer)} returns an input that needs no
+	 * padding.</p>
+	 *
 	 * @param shape the shape of the concatenated output
 	 * @param inputs the producers to concatenate
 	 * @return a producer computing the concatenation
@@ -489,7 +494,8 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		if (axis < 0) {
-			throw new UnsupportedOperationException();
+			if (producers.length != 1) throw new UnsupportedOperationException();
+			return pad(shape, producers[0], new int[shape.getDimensions()]);
 		}
 
 		int total = 0;

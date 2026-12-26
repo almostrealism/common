@@ -19,6 +19,7 @@ package org.almostrealism.collect.computations.test;
 import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.profile.OperationSource;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -30,6 +31,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Tests for padding and concatenation operations on collections.
@@ -384,6 +386,26 @@ public class CollectionPadTests extends TestSuiteBase {
 		Assert.assertSame(input, pad(shape(2, 3), new TraversalPolicy(true, 0, 0), input));
 		assertSameProgram(pad(shape(2, 3).traverse(1), input, 0, 0).multiply(2.0),
 				pad(shape(2, 3).traverse(1), new TraversalPolicy(true, 0, 0), input).multiply(2.0));
+	}
+
+	/**
+	 * A {@link PackedCollectionPad} built directly with nothing to pad compiles to the kernel of
+	 * its input read as it is, so the shortcut of {@code pad} does not conceal a costly expression.
+	 * The numbers of the identifiers are left out of the comparison, because the two computations
+	 * list their output and input arguments in a different order.
+	 */
+	@Test(timeout = 30000)
+	public void identityPadComputationReadsInputDirectly() {
+		CollectionProducer input = cp(pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3))).traverseEach();
+		CollectionProducer identity = new PackedCollectionPad(shape(2, 3).traverseEach(),
+				new TraversalPolicy(true, 0, 0), input);
+
+		List<List<String>> sources = Stream.of(input, identity)
+				.map(producer -> compiledPrograms(producer.multiply(2.0)).stream()
+						.map(OperationSource::canonicalSource)
+						.map(source -> source.replaceAll("\\bid\\d+", "id")).toList())
+				.toList();
+		Assert.assertEquals(sources.get(0), sources.get(1));
 	}
 
 	/**

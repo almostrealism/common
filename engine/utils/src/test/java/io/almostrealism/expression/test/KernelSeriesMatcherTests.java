@@ -276,8 +276,9 @@ public class KernelSeriesMatcherTests extends TestSuiteBase implements Expressio
 
 	/**
 	 * The default series provider converts a progression that is only recognisable
-	 * from its values (a mixed-radix identity whose upper place is split over two terms,
-	 * which no structural rule reduces) and leaves an irregular expression untouched.
+	 * from its values (the two halves of an index, one rounded down and one rounded up,
+	 * which no structural rule reduces) and leaves an irregular expression untouched. A
+	 * mixed-radix identity needs no series: creating its sum reduces it.
 	 */
 	@Test(timeout = 60000)
 	public void defaultProviderUsesMatcher() {
@@ -285,7 +286,10 @@ public class KernelSeriesMatcherTests extends TestSuiteBase implements Expressio
 		DefaultKernelStructureContext ctx = new DefaultKernelStructureContext(len);
 
 		Expression<?> row = kernel().imod(784).divide(28);
-		Expression<?> regular = row.multiply(27).add(kernel().imod(28)).add(row);
+		Assert.assertEquals(kernel().imod(784), row.multiply(28).add(kernel().imod(28)));
+		Assert.assertEquals(kernel().imod(784), row.multiply(27).add(kernel().imod(28)).add(row));
+
+		Expression<?> regular = kernel().divide(2).add(kernel().add(1).divide(2));
 		Assert.assertNull(regular.arithmeticSequence(kernel(), len));
 
 		Expression<?> converted = ctx.getSeriesProvider().getSeries(regular);

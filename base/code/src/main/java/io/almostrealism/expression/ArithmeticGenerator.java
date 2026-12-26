@@ -205,17 +205,18 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 *   <li>If the operand is zero, returns this generator unchanged</li>
 	 *   <li>If the operand is another {@code ArithmeticGenerator} with the same index,
 	 *       granularity, and modulus, the scales are combined</li>
-	 *   <li>Special cases are handled for compatible generator combinations</li>
 	 *   <li>If this generator and the operand hold adjacent places of the index, they are joined
 	 *       ({@link Sum#joinPlaces(List)})</li>
+	 *   <li>If the operand is a {@link Sum}, this generator becomes one more of its terms,
+	 *       through the {@link Sum#of(Expression...) factory}</li>
 	 * </ul>
 	 * <p>
-	 * When optimization is not possible, falls back to the raw {@link Sum} constructor rather
-	 * than the {@link Sum#of(Expression...) factory}: this method is the fallback
+	 * For any other operand this falls back to the raw {@link Sum} constructor rather
+	 * than the factory: this method is the fallback
 	 * {@link Sum#create(Expression...) Sum.create} itself delegates to when one term of a
-	 * two-term sum is an {@code ArithmeticGenerator}, so calling the factory here would re-enter
-	 * this method without bound. The raw constructor is the terminal base case of that
-	 * delegation.
+	 * two-term sum is an {@code ArithmeticGenerator} and the other is not a sum, so calling the
+	 * factory here would re-enter this method without bound. The raw constructor is the terminal
+	 * base case of that delegation.
 	 * </p>
 	 *
 	 * @param operand the expression to add to this generator
@@ -229,14 +230,12 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 		} else if (operand instanceof ArithmeticGenerator) {
 			ArithmeticGenerator<?> ag = (ArithmeticGenerator<?>) operand;
 
-			if (Objects.equals(getIndex(), ag.getIndex())) {
-				if (getGranularity() == ag.getGranularity() && getMod() == ag.getMod()) {
-					return ArithmeticGenerator.create(getIndex(), getScale() + ag.getScale(), getGranularity(), getMod());
-				} else if (getMod() % ag.getMod() == 0 && ag.getMod() == getScale() &&
-						getScale() == getGranularity() && ag.getScale() == ag.getGranularity()) {
-					return ArithmeticGenerator.create(getIndex(), ag.getScale(), ag.getGranularity(), getMod());
-				}
+			if (Objects.equals(getIndex(), ag.getIndex()) &&
+					getGranularity() == ag.getGranularity() && getMod() == ag.getMod()) {
+				return ArithmeticGenerator.create(getIndex(), getScale() + ag.getScale(), getGranularity(), getMod());
 			}
+		} else if (operand instanceof Sum) {
+			return Sum.of(this, operand);
 		}
 
 		List<Expression<?>> joined = Sum.joinPlaces(List.of(this, operand));

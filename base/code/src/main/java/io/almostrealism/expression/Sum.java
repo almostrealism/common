@@ -528,6 +528,11 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * follows the rewrites that recognize a two-term form, so those still see the terms as
 	 * they were given.</p>
 	 *
+	 * <p>Adjacent places of one integer are joined (see {@link #joinPlaces(List)}) among the
+	 * terms as given, among the merged terms, and again once like terms are combined, so the
+	 * result does not depend on how the terms were grouped or how a place was divided over
+	 * them.</p>
+	 *
 	 * @param values the operand expressions to add together
 	 * @param <T>    the numeric result type
 	 * @return the simplified expression or a new {@link Sum}
@@ -548,10 +553,12 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			}
 		}
 
-		if (values.length == 2 && values[0] instanceof ArithmeticGenerator) {
-			return (Expression) values[0].add(values[1]);
-		} else if (values.length == 2 && values[1] instanceof ArithmeticGenerator) {
-			return (Expression) values[1].add(values[0]);
+		if (values.length == 2 && Stream.of(values).noneMatch(Sum.class::isInstance)) {
+			if (values[0] instanceof ArithmeticGenerator) {
+				return (Expression) values[0].add(values[1]);
+			} else if (values[1] instanceof ArithmeticGenerator) {
+				return (Expression) values[1].add(values[0]);
+			}
 		}
 
 		Expression<T> repeated = checkRepeated(values);
@@ -649,6 +656,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			List<Expression<?>> combinedOperands = new ArrayList<>();
 
 			int operandIndex = 0;
+			int uncombined = operands.size();
 
 			i: for (int i = 0; i < maxCoefficientExtractionWidth && operandIndex < operands.size(); i++) {
 				Expression<?> t = operands.get(operandIndex);
@@ -670,6 +678,10 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 					.filter(e -> e.doubleValue().orElse(1.0) != 0.0)
 					.forEach(operands::add);
 			operands.addAll(remaining);
+
+			// A coefficient gathered from several terms may complete a place
+			joined = operands.size() < uncombined ? joinPlaces(operands) : null;
+			if (joined != null) return create(joined.toArray(new Expression[0]));
 		}
 
 		if (operands.isEmpty()) return (Expression) new IntegerConstant(0);
@@ -784,9 +796,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 
 	/**
 	 * Joins the first two terms of a sum that hold adjacent {@link Places places} of one
-	 * non-negative integer, wherever they are among the terms and in either order:
-	 * {@code (x / n) * n + x % n} is {@code x}, and {@code ((x % m) / n) * n + x % n} is
-	 * {@code x % m} when {@code n} divides {@code m}. An index that is separated into a position
+	 * integer, wherever they are among the terms and in either order:
+	 * {@code (x / n) * n + x % n} is {@code x} when {@code x} is not negative, and
+	 * {@code ((x % m) / n) * n + x % n} is {@code x % m} when {@code n} divides {@code m}. An index that is separated into a position
 	 * and assembled again takes this form, as one term per axis; creating the sum of the result
 	 * joins the remaining places in turn.
 	 *
@@ -886,7 +898,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
-	 * The part of a non-negative integer {@code x} that a mixed-radix numeral writes in the places
+	 * The part of an integer {@code x} that a mixed-radix numeral writes in the places
 	 * from {@code low} up to {@code high}: {@code ((x % high) / low) * low}, where {@code low}
 	 * divides {@code high}, or {@code (x / low) * low} when there is no upper place.
 	 */
@@ -903,7 +915,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		/**
 		 * Constructs the places of an integer from {@code low} up to {@code high}.
 		 *
-		 * @param value the non-negative integer
+		 * @param value the integer
 		 * @param low   the value of the lowest place
 		 * @param high  the value of the place above the highest, or 0 if there is none
 		 */
@@ -929,7 +941,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				int constant = e.getChildren().get(0).longValue().isPresent() ? 0 : 1;
 				low = e.getChildren().get(constant).longValue().orElse(0);
 				value = e.getChildren().get(1 - constant);
-				if (low < 2 || !(value instanceof Quotient) || value.getChildren().size() != 2 ||
+				if (low < 1 || !(value instanceof Quotient) || value.getChildren().size() != 2 ||
 						value.getChildren().get(1).longValue().orElse(0) != low) {
 					return null;
 				}
@@ -949,16 +961,19 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		/**
-		 * Joins these places with the ones directly below them. The sign of the integer is only
-		 * analysed once the places are known to be adjacent, so a sum that has no such form costs
-		 * no bounds analysis.
+		 * Joins these places with the ones directly below them. Places without an upper one are
+		 * joined only when the integer cannot be negative, since its quotient truncates while its
+		 * remainder may not; below an upper place both are taken of the same remainder. The sign
+		 * is only analysed once the places are known to be adjacent, so a sum that has no such
+		 * form costs no bounds analysis.
 		 *
 		 * @param below the lower places
 		 * @return all of the places, or {@code null} if the others are not directly below these
-		 *         or the integer may be negative
+		 *         or the integer may be negative and has no upper place
 		 */
 		private Places join(Places below) {
-			if (below.high != low || !value.equals(below.value) || value.isPossiblyNegative()) {
+			if (below.high != low || !value.equals(below.value) ||
+					(high == 0 && value.isPossiblyNegative())) {
 				return null;
 			}
 

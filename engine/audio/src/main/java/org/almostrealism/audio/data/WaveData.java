@@ -44,12 +44,11 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * Primary container for audio sample data with FFT analysis capabilities.
@@ -737,17 +736,13 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	public CollectionProducer conform(int channels, int frames) {
 		int sourceChannels = getChannelCount();
 		int copy = Math.min(frames, getFrameCount());
-		TraversalPolicy shape = new TraversalPolicy(channels, frames);
 
-		List<Producer<?>> rows = new ArrayList<>();
-		for (int c = 0; c < channels; c++) {
-			int sourceChannel = Math.min(c, sourceChannels - 1);
-			PackedCollection channelData =
-					getChannelData(sourceChannel).range(new TraversalPolicy(copy), 0);
-			rows.add(pad(shape, cp(channelData).reshape(1, copy), c, 0));
-		}
+		Producer<PackedCollection>[] rows = IntStream.range(0, channels)
+				.mapToObj(c -> getChannelData(Math.min(c, sourceChannels - 1)).range(shape(copy), 0))
+				.map(row -> cp(row).reshape(1, copy))
+				.toArray(Producer[]::new);
 
-		return add(rows);
+		return pad(shape(channels, frames), concat(0, rows), 0, 0);
 	}
 
 	/**

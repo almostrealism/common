@@ -1390,9 +1390,54 @@ public class ExpressionSimplificationTests extends TestSuiteBase implements Expr
 	}
 
 	/**
+	 * Tests that the places of an index are joined however the terms of the sum are grouped and
+	 * ordered, and when a place is divided over several terms, so that one request is one
+	 * expression.
+	 */
+	@Test(timeout = 30000)
+	public void placesAreJoinedForEveryGrouping() {
+		KernelIndex k = kernel();
+		Expression<?> upper = k.divide(6).multiply(6);
+		Expression<?> middle = k.imod(6).divide(3).multiply(3);
+		Expression<?> lower = k.imod(3);
+		Expression<?> other = k.divide(2);
+		Expression<?> expected = Sum.of(k, other);
+
+		Assert.assertEquals(expected, Sum.of(upper, middle, lower, other));
+		Assert.assertEquals(expected, Sum.of(Sum.of(upper, other), Sum.of(middle, lower)));
+		Assert.assertEquals(expected, Sum.of(middle, Sum.of(upper, Sum.of(other, lower))));
+		Assert.assertEquals(expected, Sum.of(Sum.of(upper, Sum.of(other, lower)), middle));
+		Assert.assertEquals(expected, middle.add(other).add(upper).add(lower));
+		Assert.assertEquals(expected, lower.add(other).add(middle).add(upper));
+
+		Expression<?> row = k.imod(6).divide(3);
+		Assert.assertEquals(k.imod(6), Sum.of(row.multiply(2), lower, row));
+		Assert.assertEquals(k.imod(6), row.multiply(2).add(lower).add(row));
+	}
+
+	/**
+	 * Tests that the places of a value that may be negative are joined below an upper place,
+	 * where both are taken of the same non-negative remainder.
+	 */
+	@Test(timeout = 30000)
+	public void placesOfNegativeValueAreJoinedBelowUpperPlace() {
+		KernelIndex k = kernel();
+		Expression<?> negative = k.add(-5);
+		Expression<?> row = negative.imod(6).divide(3).multiply(3);
+		Expression<?> sum = Sum.of(row, negative.imod(3));
+		Assert.assertEquals(negative.imod(6), sum);
+
+		for (int i = 0; i < 24; i++) {
+			IndexValues values = new IndexValues().put(k, i);
+			Assert.assertEquals(row.value(values).longValue() + negative.imod(3).value(values).longValue(),
+					sum.value(values).longValue());
+		}
+	}
+
+	/**
 	 * Tests that a quotient and a remainder of one value are added as they are when they do not
-	 * hold adjacent places of it, or when it may be negative, where the quotient truncates and
-	 * the remainder does not.
+	 * hold adjacent places of it, or when it may be negative and has no upper place, where the
+	 * quotient truncates and the remainder does not.
 	 */
 	@Test(timeout = 30000)
 	public void separatePlacesAreNotJoined() {

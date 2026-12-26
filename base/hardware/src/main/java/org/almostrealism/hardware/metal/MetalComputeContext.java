@@ -116,7 +116,8 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * which form a kernel gets then depends on incidental details of its source, such as the order in
 	 * which its index variables are declared. {@code #pragma clang fp reassociate(off)} keeps the
 	 * arithmetic in the order the expression tree wrote it, while the other fast-math relaxations
-	 * stay in effect.</p>
+	 * stay in effect. It applies to every kernel, and its effect on the speed of reductions and matrix
+	 * products, which the compiler may no longer reorder, has not been measured.</p>
 	 */
 	private static String includes = "#include <metal_stdlib>\n" +
 									"using metal::min;\n" +
@@ -135,7 +136,7 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									// Only atan2 and tanh; see the field javadoc for why the others stay fast-math.
 									"using metal::precise::atan2;\n" +
 									"using metal::precise::tanh;\n" +
-									// TODO(review): measure kernel timing with reassociation off (reductions, matmul) on Metal.
+									// Keeps the expression tree's order of operations; see the field javadoc.
 									"#pragma clang fp reassociate(off)\n";
 
 	/** The primary Metal device used for kernel compilation and execution. */
