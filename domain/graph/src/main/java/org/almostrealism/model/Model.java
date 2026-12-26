@@ -397,6 +397,22 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	public Cell<PackedCollection> backward() { return blocks.getBackward(); }
 
 	/**
+	 * Completes a backward pass whose output gradient has been pushed into {@link #backward()}:
+	 * {@link Block#completeBackward() completes} the main chain and then every auxiliary input, in
+	 * the reverse of the order the forward pass runs them. An auxiliary input that is read only
+	 * through branches (an embedding every residual block projects its own shift from, say) passes
+	 * the sum of their gradients on to its weights here.
+	 *
+	 * @return the operations that push the gradients still held by branch points
+	 */
+	public Supplier<Runnable> completeBackward() {
+		OperationList complete = new OperationList("Model Backward Completion");
+		complete.add(blocks.completeBackward());
+		inputs.forEach(b -> complete.add(b.completeBackward()));
+		return complete;
+	}
+
+	/**
 	 * Records that this model has been compiled, warning when it is compiled more than once.
 	 *
 	 * <p>Compiling the same {@link Model} instance a second time is unsafe. A prior

@@ -473,6 +473,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			if (backprop) {
 				OperationList backward = new OperationList("CompiledModel Backward", model.getComputeRequirements());
 				backward.add(model.backward().push(outputGradient));
+				backward.add(model.completeBackward());
 				q = backward.flatten().optimize();
 			} else {
 				q = null;

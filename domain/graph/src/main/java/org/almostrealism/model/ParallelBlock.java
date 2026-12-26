@@ -86,6 +86,12 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	 */
 	private PackedCollection gradient;
 
+	/**
+	 * Whether the backward pass being built has accumulated a child's input-gradient that this
+	 * block has not yet pushed upstream.
+	 */
+	private boolean pending;
+
 	/** The lazily constructed forward cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> forward;
 
@@ -118,6 +124,11 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 		}
 
 		this.children = new ArrayList<>(children);
+		for (Block child : children) {
+			if (child.getBackward() != null) {
+				child.getBackward().setReceptor(this::accumulate);
+			}
+		}
 	}
 
 	/**
@@ -191,6 +202,7 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	public Cell<PackedCollection> getForward() {
 		if (forward == null) {
 			forward = Cell.of((input, next) -> {
+				pending = false;
 				List<Cell.CaptureReceptor<PackedCollection>> outputs = new ArrayList<>();
 				for (Block child : children) {
 					Cell.CaptureReceptor<PackedCollection> receptor = new Cell.CaptureReceptor<>();
@@ -217,10 +229,8 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	 * {@inheritDoc}
 	 *
 	 * <p>Pushes the {@link #distribute(Producer, int) distributed} output gradient into every
-	 * child's backward chain and accumulates each child's emitted input-gradient into the shared
-	 * buffer, then pushes the accumulated sum upstream and clears the buffer for the next step.
-	 * Accumulation happens as each child emits, because a child ending in a {@link BranchBlock}
-	 * clears the gradient it emitted immediately afterward.</p>
+	 * child's backward chain and then {@link #completeBackward() completes} this block, which
+	 * pushes the sum of the input-gradients the children emitted upstream.</p>
 	 *
 	 * <p>A child with no backward cell ({@link Block#getBackward()} returns {@code null}, as a
 	 * forward-only {@link DefaultBlock} does) is skipped exactly as {@link SequentialBlock#add(Block)}
@@ -240,20 +250,7 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 				}
 			}
 
-			Receptor<PackedCollection> aggregator = input ->
-					a(name() + " aggregate", p(gradient.each()), add(p(gradient.each()), input));
-
 			backward = Cell.of((gradientValue, next) -> {
-				if (gradient == null) {
-					gradient = new PackedCollection(inputShape);
-				}
-
-				for (Block child : children) {
-					if (child.getBackward() != null) {
-						child.getBackward().setReceptor(aggregator);
-					}
-				}
-
 				OperationList ops = new OperationList(name() + "-backward");
 				for (int i = 0; i < children.size(); i++) {
 					Cell<PackedCollection> childBackward = children.get(i).getBackward();
@@ -262,15 +259,52 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 					}
 				}
 
-				if (next != null) {
-					ops.add(next.push(p(gradient)));
-				}
-				ops.add(a(name() + "-backward clear", p(gradient.each()), c(0.0)));
+				ops.add(completeBackward());
 				return ops;
 			});
 		}
 
 		return backward;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Completes every child, so that a gradient still held by a branch point inside one is
+	 * emitted, then pushes the sum of the input-gradients the children emitted upstream and clears
+	 * the buffer. This reaches the children even when nothing reads this block's own output, so
+	 * that no gradient is ever pushed into its {@link #getBackward() backward cell}.</p>
+	 */
+	@Override
+	public Supplier<Runnable> completeBackward() {
+		OperationList ops = new OperationList(name() + "-backward complete");
+		children.forEach(child -> ops.add(child.completeBackward()));
+
+		if (pending) {
+			pending = false;
+			Receptor<PackedCollection> upstream = getBackward().getReceptor();
+			if (upstream != null) ops.add(upstream.push(p(gradient)));
+			ops.add(a(name() + "-backward clear", p(gradient.each()), c(0.0)));
+		}
+
+		return ops;
+	}
+
+	/**
+	 * Adds an input-gradient emitted by a child to the shared buffer, and records that the buffer
+	 * holds one to push upstream. Accumulation happens as each child emits, because a child
+	 * ending in a {@link BranchBlock} clears the gradient it emitted immediately afterward.
+	 *
+	 * @param input the input-gradient of a child
+	 * @return the operation that accumulates it
+	 */
+	private Supplier<Runnable> accumulate(Producer<PackedCollection> input) {
+		if (gradient == null) {
+			gradient = new PackedCollection(inputShape);
+		}
+
+		pending = true;
+		return a(name() + " aggregate", p(gradient.each()), add(p(gradient.each()), input));
 	}
 
 	/**

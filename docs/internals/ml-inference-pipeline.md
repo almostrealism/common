@@ -901,7 +901,7 @@ In `DiffusionTransformer`, cross-attention uses fused KV projection for the cont
 
 ```java
 // DiffusionTransformer
-crossKv = createWeight("...cross_attn.to_kv.weight", 2 * dim, dim);
+crossKv = weight("...cross_attn.to_kv.weight", 2 * dim, dim);
 ```
 
 The fused KV weight projects the context to `2 * dim`, which is then split into

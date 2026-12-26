@@ -743,6 +743,23 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Completes the child blocks from the last to the first, the order in which a gradient
+	 * passes through them, so that a gradient one child releases has reached the children before
+	 * it by the time they are completed.</p>
+	 */
+	@Override
+	public Supplier<Runnable> completeBackward() {
+		OperationList op = new OperationList("SequentialBlock Complete");
+		for (int i = blocks.size() - 1; i >= 0; i--) {
+			op.add(blocks.get(i).completeBackward());
+		}
+
+		return op;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Destroys all child blocks and nulls the internal list.</p>
 	 */
 	@Override

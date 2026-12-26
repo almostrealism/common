@@ -59,6 +59,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -134,6 +135,23 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	private final List<BlockQuantizedTensor> replacedQuantized = new ArrayList<>();
 
+	/**
+	 * The names of the weights a model built from this dictionary has read through
+	 * {@link #require(String)}, {@link #require(String, TraversalPolicy)} or {@link #producer(String)},
+	 * or accounted for with {@link #markRead(String)}, so that {@link #unreadKeys()} can report a
+	 * checkpoint tensor no part of the model uses. A {@link #group} shares the set of the dictionary it was drawn from
+	 * and records its reads under their full names, so a read through a group is a read of the
+	 * dictionary the group belongs to.
+	 */
+	private final Set<String> readKeys;
+
+	/**
+	 * The prefix that turns a name of this dictionary into its name in {@link #readKeys}: empty for
+	 * a dictionary of its own, and the dotted path of a {@link #group} within the dictionary it was
+	 * drawn from.
+	 */
+	private final String readPrefix;
+
 	/** The metadata of the GGUF file the weights were read from, or {@code null} if none. */
 	private GgufMetadata metadata;
 
@@ -155,6 +173,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(String weightsDirectory) throws IOException {
 		super(weightsDirectory);
 		this.owning = true;
+		this.readKeys = ConcurrentHashMap.newKeySet();
+		this.readPrefix = "";
 		init();
 	}
 
@@ -167,6 +187,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(AssetGroupInfo assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.readKeys = ConcurrentHashMap.newKeySet();
+		this.readPrefix = "";
 		init();
 	}
 
@@ -179,6 +201,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public StateDictionary(List<Asset> assets) throws IOException {
 		super(assets);
 		this.owning = true;
+		this.readKeys = ConcurrentHashMap.newKeySet();
+		this.readPrefix = "";
 		init();
 	}
 
@@ -189,7 +213,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), new HashMap<>(), null, true);
+		this(weights, new HashMap<>(), new HashMap<>(), null, true, ConcurrentHashMap.newKeySet(), "");
 	}
 
 	/**
@@ -202,16 +226,22 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param quantized       the weights held in a block-quantised form
 	 * @param metadata        the metadata of the GGUF file the weights came from, or {@code null}
 	 * @param owning          whether this dictionary owns the tensors' native memory
+	 * @param readKeys        the set this dictionary records its reads in, shared with the
+	 *                        dictionary a group was drawn from
+	 * @param readPrefix      the prefix of this dictionary's names in {@code readKeys}
 	 */
 	private StateDictionary(Map<String, PackedCollection> weights,
 							Map<String, NumberSystem> sourceEncodings,
 							Map<String, BlockQuantizedTensor> quantized,
-							GgufMetadata metadata, boolean owning) {
+							GgufMetadata metadata, boolean owning,
+							Set<String> readKeys, String readPrefix) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
 		this.quantized = quantized;
 		this.metadata = metadata;
 		this.owning = owning;
+		this.readKeys = readKeys;
+		this.readPrefix = readPrefix;
 	}
 
 	/**
@@ -520,7 +550,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Returns the values of a weight as a {@link CollectionProducer}. A weight held in a
 	 * block-quantised form is returned as its {@link BlockQuantizedTensor#dequantize()
 	 * dequantisation}, so a kernel reading it dequantises it on the device; any other weight is
-	 * read from its collection.
+	 * read from its collection. Either way the weight is recorded as read, so that
+	 * {@link #unreadKeys()} no longer reports it.
 	 *
 	 * @param key Weight key
 	 * @return a producer of the weight's values
@@ -529,14 +560,18 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	@Override
 	public CollectionProducer producer(String key) {
 		BlockQuantizedTensor tensor = quantized.get(key);
-		return tensor == null ? cp(require(key)) : tensor.dequantize();
+		if (tensor == null) return cp(require(key));
+
+		markRead(key);
+		return tensor.dequantize();
 	}
 
 	/**
 	 * Get a weight by key, failing when the dictionary has none by that name. The failure names
 	 * the keys that share the longest leading part with the requested one, so a misspelled or
 	 * misplaced name (a wrong layer index, {@code q_proj} for {@code k_proj}) points at what the
-	 * dictionary actually holds.
+	 * dictionary actually holds. The weight is recorded as read, so that {@link #unreadKeys()} no
+	 * longer reports it; {@link #get(String)}, which may find nothing, records no read.
 	 *
 	 * @param key Weight key
 	 * @return PackedCollection containing the weight data
@@ -544,6 +579,19 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection require(String key) {
+		PackedCollection weight = find(key);
+		markRead(key);
+		return weight;
+	}
+
+	/**
+	 * Finds a weight as {@link #require(String)} does, without recording that it was read.
+	 *
+	 * @param key the weight's name
+	 * @return the weight
+	 * @throws IllegalArgumentException if there is no weight named {@code key}
+	 */
+	private PackedCollection find(String key) {
 		requireUnquantized(key);
 		PackedCollection weight = weights.get(key);
 		if (weight != null) return weight;
@@ -592,12 +640,74 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
+	 * Returns the weight with the given name viewed in the shape a reader expects of it, as
+	 * {@link WeightGroup#require(String, TraversalPolicy)} does, and records that it was read, so
+	 * that {@link #unreadKeys()} no longer reports it. A weight refused for its shape is not read.
+	 *
+	 * @param key      the weight's name
+	 * @param expected the shape the reader expects
+	 * @return the weight, viewed in {@code expected}
+	 * @throws IllegalArgumentException if there is no weight named {@code key}, or it has another shape
+	 */
+	@Override
+	public PackedCollection require(String key, TraversalPolicy expected) {
+		PackedCollection weight = WeightGroup.view(key, find(key), expected);
+		markRead(key);
+		return weight;
+	}
+
+	/**
+	 * Records that a model built from this dictionary accounts for the named weight without reading
+	 * it: one the checkpoint carries for a feature the model's configuration leaves out. A weight the
+	 * model reads is recorded by {@link #require(String)}, {@link #require(String, TraversalPolicy)}
+	 * or {@link #producer(String)}.
+	 *
+	 * @param key the weight's name
+	 */
+	public void markRead(String key) {
+		readKeys.add(readPrefix + key);
+	}
+
+	/**
+	 * Returns the names of the weights no reader has read or {@link #markRead(String) accounted for}:
+	 * after a model is built from this dictionary, the checkpoint tensors the model does not use.
+	 *
+	 * @return an unmodifiable, sorted snapshot of the unread weight names
+	 */
+	public Set<String> unreadKeys() {
+		Set<String> unread = new TreeSet<>();
+		for (String key : keySet()) {
+			if (!readKeys.contains(readPrefix + key)) unread.add(key);
+		}
+
+		return java.util.Collections.unmodifiableSet(unread);
+	}
+
+	/**
+	 * Fails when a weight of this dictionary is {@link #unreadKeys() unread}: the check a model built
+	 * from the dictionary makes once it has read its weights, so that a checkpoint tensor no part of
+	 * the model uses (a misnamed key, or a feature the model leaves out without accounting for it)
+	 * is refused rather than silently ignored.
+	 *
+	 * @param reader a description of the model that read the weights, for the failure message
+	 * @throws IllegalStateException naming every weight the model did not read
+	 */
+	public void requireAllRead(String reader) {
+		Set<String> unread = unreadKeys();
+		if (!unread.isEmpty()) {
+			throw new IllegalStateException(unread.size() + " weights were not read by " + reader + ": " + unread);
+		}
+	}
+
+	/**
 	 * Returns the weights under one name of this dictionary's dotted hierarchy, as a dictionary
 	 * of its own whose keys omit that name: in a checkpoint, {@code group("model")} holds
 	 * {@code layers.0.mlp.up_proj.weight} for {@code model.layers.0.mlp.up_proj.weight}. The
 	 * group shares this dictionary's tensors rather than copying them, and is a non-owning view:
 	 * destroying a group releases nothing and leaves the root dictionary (and any sibling group)
-	 * intact, while destroying the root releases the weights every group drew from.
+	 * intact, while destroying the root releases the weights every group drew from. A weight read
+	 * through the group is {@link #markRead(String) recorded as read} in this dictionary as well,
+	 * so {@link #unreadKeys()} of either reports only what neither has read.
 	 *
 	 * @param name a name, or dotted path of names, within this dictionary
 	 * @return the weights under {@code name}; empty if there are none
@@ -619,7 +729,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		quantized.forEach((key, tensor) -> {
 			if (key.startsWith(prefix)) memberQuantized.put(key.substring(prefix.length()), tensor);
 		});
-		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false);
+		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false,
+				readKeys, readPrefix + prefix);
 	}
 
 	/**
@@ -665,11 +776,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false);
+		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false,
+				ConcurrentHashMap.newKeySet(), "");
 	}
 
 	/**
-	 * Returns the shape of a weight, whichever form it is held in.
+	 * Returns the shape of a weight, whichever form it is held in. Asking for a shape is not a read
+	 * of the weight, so {@link #unreadKeys()} still reports it.
 	 *
 	 * @param key Weight key
 	 * @return the weight's shape
@@ -677,7 +790,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public TraversalPolicy shapeOf(String key) {
 		BlockQuantizedTensor tensor = quantized.get(key);
-		return tensor == null ? require(key).getShape() : tensor.getShape();
+		return tensor == null ? find(key).getShape() : tensor.getShape();
 	}
 
 	/**

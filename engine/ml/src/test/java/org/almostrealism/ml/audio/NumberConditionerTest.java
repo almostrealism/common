@@ -21,6 +21,8 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -197,6 +199,39 @@ public class NumberConditionerTest extends TestSuiteBase {
 		assertEquals(OUT_DIM, actual.length);
 		for (int i = 0; i < OUT_DIM; i++) {
 			assertSimilar("expo embedding element " + i, expected[i], actual[i], 1e-3, magnitude);
+		}
+	}
+
+	/**
+	 * The fixed-ladder features of a conditioner are those of the diffusion transformer's timestep
+	 * layer. With an identity projection and no bias the embedding is the features themselves, so it
+	 * must equal the output of {@link DiffusionTransformerFeatures#expoFourierFeatures(int, int,
+	 * double, double)} on the normalized value. Both take the sine and cosine of the same rounded
+	 * phase, so they agree far more closely than either agrees with a double-precision reference.
+	 */
+	@Test(timeout = 120000)
+	public void expoFeaturesAreThoseOfTheTimestepLayer() {
+		int dim = 16;
+		PackedCollection identity = identity(shape(dim, dim)).evaluate();
+		NumberConditioner conditioner = NumberConditioner.expo(MIN_VAL, MAX_VAL, dim, dim,
+				MIN_FREQ, MAX_FREQ, identity, null);
+
+		Model model = new Model(shape(1, 1));
+		model.sequential().add(conditioner.expoFourierFeatures(1, dim, MIN_FREQ, MAX_FREQ));
+		CompiledModel compiled = model.compile(false);
+
+		try {
+			for (double value : new double[] { 0.0, 30.0, 383.0 }) {
+				double[] embedding = evaluate(conditioner.embed(value)).toArray();
+				PackedCollection normalized = evaluate(conditioner.normalizeRange(c(shape(1, 1), value)));
+				double[] features = compiled.forward(normalized).toArray();
+				assertEquals(dim, embedding.length);
+				for (int i = 0; i < dim; i++) {
+					assertEquals(features[i], embedding[i], 1e-5);
+				}
+			}
+		} finally {
+			compiled.destroy();
 		}
 	}
 

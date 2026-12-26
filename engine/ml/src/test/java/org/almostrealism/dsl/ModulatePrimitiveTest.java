@@ -21,6 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -197,6 +198,115 @@ public class ModulatePrimitiveTest extends TestSuiteBase {
 			assertModulatedChannels("second pass", input, laterFactors, laterOffsets,
 					compiled.forward(input).doubleStream().toArray());
 		}
+	}
+
+	/**
+	 * {@code add(offsets, 1)}, the shift-only form of {@code modulate}, adds the offset of each batch
+	 * entry and channel to every position of that channel of a {@code [batch, channels, h, w]} map:
+	 * {@code out[b, c, y, x] = in[b, c, y, x] + offsets[b, c]}, the timestep shift of a diffusion
+	 * U-Net's residual block. Its backward pass hands the output gradient to the input unchanged.
+	 */
+	@Test(timeout = 120000)
+	public void channelShiftAddsEachChannelsOffsetAtEveryPosition() {
+		int batch = 2;
+		int channels = 3;
+		int positions = 4;
+		TraversalPolicy inputShape = shape(batch, channels, 2, 2);
+		PackedCollection offsets = wave(shape(batch, channels), 0.7, 0.53);
+		PackedCollection input = wave(inputShape, 1.1, 0.29);
+		PackedCollection outputGradient = wave(inputShape, 0.6, 0.43);
+		double[] in = input.doubleStream().toArray();
+		double[] o = offsets.doubleStream().toArray();
+		double[] g = outputGradient.doubleStream().toArray();
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("offsets", offsets);
+		PdslLoader loader = new PdslLoader();
+		Model model = new Model(inputShape);
+		model.add(loader.buildLayer(loader.parseResource(FIXTURE), "channel_shift", inputShape, args));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			double[] actual = compiled.forward(input).doubleStream().toArray();
+			Assert.assertEquals(in.length, actual.length);
+			for (int i = 0; i < in.length; i++) {
+				Assert.assertEquals("element " + i, in[i] + o[i / positions], actual[i], TOLERANCE);
+			}
+
+			double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
+			Assert.assertArrayEquals("input gradient", g, inputGradient, TOLERANCE);
+		}
+	}
+
+	/**
+	 * Offsets given as a branch are an operand of the graph: with the offsets computed by a dense
+	 * layer on another model input, the backward pass delivers to that layer's bias the output
+	 * gradient of each channel summed over the channel's positions, which is zero when the offsets
+	 * enter the sum as a constant.
+	 */
+	@Test(timeout = 120000)
+	public void channelShiftTrainsTheBranchOfItsOffsets() {
+		int channels = 3;
+		int positions = 4;
+		TraversalPolicy inputShape = shape(1, channels, 2, 2);
+		PackedCollection weights = wave(shape(channels, 5), 0.7, 0.53);
+		PackedCollection bias = wave(shape(channels), 0.4, 0.71);
+		PackedCollection input = wave(inputShape, 1.1, 0.29);
+		PackedCollection conditioning = wave(shape(1, 5), 0.9, 0.37);
+		PackedCollection outputGradient = wave(inputShape, 0.6, 0.43);
+		double[] in = input.doubleStream().toArray();
+		double[] w = weights.doubleStream().toArray();
+		double[] b = bias.doubleStream().toArray();
+		double[] v = conditioning.doubleStream().toArray();
+		double[] g = outputGradient.doubleStream().toArray();
+
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(inputShape, recorder);
+		Block offsets = dense(weights, bias).apply(shape(1, 5));
+		model.addInput(offsets);
+		model.add(buildShift("branch_channel_shift", inputShape, offsets));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			double[] actual = compiled.forward(input, conditioning).doubleStream().toArray();
+			double[] expectedGradient = new double[channels];
+			for (int i = 0; i < in.length; i++) {
+				int channel = i / positions;
+				double offset = b[channel];
+				for (int j = 0; j < v.length; j++) offset += w[channel * v.length + j] * v[j];
+				Assert.assertEquals("element " + i, in[i] + offset, actual[i], TOLERANCE);
+				expectedGradient[channel] += g[i];
+			}
+
+			compiled.backward(outputGradient);
+			Assert.assertArrayEquals("bias gradient", expectedGradient, recorder.gradientOfSize(channels), 1e-5);
+		}
+	}
+
+	/**
+	 * A branch of offsets must produce {@code [batch, length(axis)]} like a tensor of offsets, and it
+	 * feeds one stage: a second stage reading the same branch would displace the first one's input.
+	 */
+	@Test(timeout = 60000)
+	public void channelShiftRejectsAMisshapenOrReusedBranch() {
+		TraversalPolicy inputShape = shape(1, 3, 2, 2);
+		Assert.assertThrows(PdslParseException.class,
+				() -> buildShift("branch_channel_shift", inputShape, passThrough(shape(1, 4))));
+		Assert.assertThrows(PdslParseException.class,
+				() -> buildShift("branch_channel_shift", inputShape, passThrough(shape(3, 1))));
+		Assert.assertThrows(PdslParseException.class,
+				() -> buildShift("repeated_channel_shift", inputShape, passThrough(shape(1, 3))));
+	}
+
+	/**
+	 * Builds a fixture layer that shifts its channels by the output of a branch.
+	 *
+	 * @param name       the fixture layer
+	 * @param inputShape the layer's input shape
+	 * @param offsets    the block producing the offsets
+	 * @return the layer
+	 */
+	private Block buildShift(String name, TraversalPolicy inputShape, Block offsets) {
+		Map<String, Object> args = new HashMap<>();
+		args.put("offsets", offsets);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(FIXTURE), name, inputShape, args);
 	}
 
 	/**
