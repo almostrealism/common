@@ -17,17 +17,12 @@
 package io.flowtree.slack;
 
 import io.flowtree.JsonFieldExtractor;
-import io.flowtree.controller.ActiveJob;
-import io.flowtree.controller.JobStatsStore;
-import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.CiPromptScript;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -43,11 +38,10 @@ import java.util.Map;
  * to it exactly as to a CI submission. The per-PR remediation cap does not:
  * the command is a person's act, so the controller never refuses it at the cap
  * and instead resets the count, as a person's commit does, so auto-dispatch
- * resumes after it. Before
- * submitting, it also refuses while the workstream already has a job in flight
- * (running or still waiting for a worker), since two jobs on one branch
- * produce overlapping commits. Every refusal is answered in the channel with
- * its reason.</p>
+ * resumes after it. The submission path's branch gate also refuses it while a
+ * job on the same branch is in flight (running or still waiting for a worker),
+ * since two jobs on one branch produce overlapping commits. Every refusal is
+ * answered in the channel with its reason.</p>
  *
  * @author Michael Murray
  * @see StandardJobs
@@ -220,14 +214,10 @@ public final class StandardJob implements ConsoleFeatures {
      * Submits this job for a workstream and returns the reply for the channel:
      * the job and a link to its thread, or why it was not submitted.
      *
-     * <p>The in-flight check and the submission are one critical section only
-     * when no other call for the same workstream runs concurrently;
-     * {@link StandardJobs#submit} guarantees that by reserving the workstream
-     * for the duration of the call, while calls for different workstreams may
-     * run in parallel. That excludes other standard-job requests only:
-     * {@code /api/submit} itself does not refuse a job because another is in
-     * flight, so a submission from another source (CI, ar-manager) that lands
-     * between the check and the submit is not excluded by this check. A
+     * <p>Whether another job is in flight on the branch is decided by the
+     * submission path's own branch gate ({@code io.flowtree.api.BranchSubmissionGate}),
+     * which refuses atomically whatever the source; its refusal, naming the
+     * blocking jobs, is relayed like any other skip. A
      * remediation pass is refused when its branch has no resolvable open pull
      * request, since it could not be recorded against its head commit;
      * a workstream with no repository URL (one set up from a local working
@@ -236,25 +226,17 @@ public final class StandardJob implements ConsoleFeatures {
      * @param workstream   the invoking channel's workstream
      * @param instructions extra instructions to append to the prompt, or {@code null}
      * @param path         the controller's submission path, or {@code null} when not wired
-     * @param stats        the job statistics used to find in-flight jobs, or {@code null}
      * @param notifier     the workstream's notifier, used to link the job thread
      * @return the reply
      */
     public String submit(Workstream workstream, String instructions, SubmissionPath path,
-                         JobStatsStore stats, SlackNotifier notifier) {
+                         SlackNotifier notifier) {
         String command = "`/flowtree " + name + "`";
         if (workstream.getDefaultBranch() == null || workstream.getDefaultBranch().isEmpty()) {
             return ":warning: " + command + " needs a workstream with a branch; this one has none.";
         }
         if (path == null) {
             return ":x: " + command + " is not available: no job submission path is configured.";
-        }
-
-        List<String> inFlight = inFlightJobs(workstream, stats);
-        if (!inFlight.isEmpty()) {
-            return ":hourglass_flowing_sand: " + command + " was not submitted: this workstream already has "
-                    + "a job in flight (" + String.join(", ", inFlight) + "). Only one job runs on a "
-                    + "workstream at a time; run the command again once it finishes.";
         }
 
         String head = null;
@@ -288,8 +270,9 @@ public final class StandardJob implements ConsoleFeatures {
         }
         String jobId = JsonFieldExtractor.extractString(response, "jobId");
         if (JsonFieldExtractor.extractBoolean(response, "skipped")) {
-            return ":no_entry: " + command + " was not submitted: "
-                    + JsonFieldExtractor.extractString(response, "reason") + ".";
+            String reason = JsonFieldExtractor.extractString(response, "reason");
+            return ":no_entry: " + command + " was not submitted: " + reason
+                    + (reason != null && reason.endsWith(".") ? "" : ".");
         }
         if (!JsonFieldExtractor.extractBoolean(response, "ok") || jobId == null || jobId.isEmpty()) {
             String error = JsonFieldExtractor.extractString(response, "error");
@@ -304,25 +287,5 @@ public final class StandardJob implements ConsoleFeatures {
                 : notifier.getJobThreadPermalink(workstream.getChannelId(), jobId);
         if (link != null) reply.append(" — <").append(link).append("|job thread>");
         return reply.toString();
-    }
-
-    /**
-     * Returns the workstream's running and pending jobs, each as its id and
-     * description, which is what the one-job-in-flight refusal names.
-     *
-     * @param workstream the workstream
-     * @param stats      the job statistics, or {@code null} when none are kept
-     * @return the in-flight jobs, empty when there are none
-     */
-    private static List<String> inFlightJobs(Workstream workstream, JobStatsStore stats) {
-        List<String> jobs = new ArrayList<>();
-        if (stats == null) return jobs;
-        for (ActiveJob job : stats.getActiveJobs(workstream.getWorkstreamId())) {
-            jobs.add("`" + job.jobId() + "` running");
-        }
-        for (PendingJob job : stats.getPendingJobs(workstream.getWorkstreamId())) {
-            jobs.add("`" + job.jobId() + "` waiting for a worker");
-        }
-        return jobs;
     }
 }
