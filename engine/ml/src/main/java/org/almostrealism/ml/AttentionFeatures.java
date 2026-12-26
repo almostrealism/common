@@ -29,6 +29,7 @@ import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
@@ -1492,8 +1493,8 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)} draws an
 	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels), and a
 	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
-	 * hardware epsilon. The weights are initialized by the returned block's {@link Block#setup() setup},
-	 * as {@link #dense(int, int)} and {@link #convolution2d(TraversalPolicy, int, int, int, boolean,
+	 * hardware epsilon. The returned block is a {@link SequentialBlock} holding that layer, whose
+	 * initialization draws the weights during its {@link Block#setup() setup}, as {@link #dense(int, int)} and {@link #convolution2d(TraversalPolicy, int, int, int, boolean,
 	 * ComputeRequirement...)} initialize their own, so building the block runs no operation.</p>
 	 *
 	 * <p>The layers of the returned block own these weights, so destroying the block destroys them.
@@ -1540,14 +1541,17 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			args.put("norm_bias", normBias);
 			args.put("epsilon", Hardware.getLocalHardware().epsilon());
 
+			OperationList initialization = new OperationList("linear_attention initialization");
+			initialization.add(randnInit(toQkv, 1.0 / dim));
+			initialization.add(randnInit(toOut, 1.0 / hidden));
+			initialization.add(randnInit(toOutBias, 1.0 / hidden));
+			initialization.add(a(p(normWeight.each()), c(1.0)));
+			initialization.add(a(p(normBias.each()), c(0.0)));
+
 			PdslLoader loader = new PdslLoader();
-			SequentialBlock attention = loader.buildLayer(
-					loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention", inputShape, args);
-			attention.addSetup(randnInit(toQkv, 1.0 / dim));
-			attention.addSetup(randnInit(toOut, 1.0 / hidden));
-			attention.addSetup(randnInit(toOutBias, 1.0 / hidden));
-			attention.addSetup(a(p(normWeight.each()), c(1.0)));
-			attention.addSetup(a(p(normBias.each()), c(0.0)));
+			SequentialBlock attention = new SequentialBlock(inputShape, initialization);
+			attention.add(loader.buildLayer(
+					loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention", inputShape, args));
 			return attention;
 		} catch (RuntimeException e) {
 			List.of(toQkv, toOut, toOutBias, normWeight, normBias).forEach(PackedCollection::destroy);

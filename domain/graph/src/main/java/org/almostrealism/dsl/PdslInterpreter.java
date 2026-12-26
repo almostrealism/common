@@ -281,8 +281,8 @@ public class PdslInterpreter {
 	 * @param requirements compute requirements applied to every constructed layer, if any
 	 * @return the constructed Block
 	 */
-	public SequentialBlock buildLayer(String name, TraversalPolicy inputShape,
-									  Map<String, Object> args, ComputeRequirement... requirements) {
+	public Block buildLayer(String name, TraversalPolicy inputShape,
+							Map<String, Object> args, ComputeRequirement... requirements) {
 		PdslNode.LayerDef def = layerDefs.get(name);
 		if (def == null) {
 			throw new PdslParseException("Layer '" + name + "' not found");

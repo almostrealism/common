@@ -17,6 +17,7 @@
 package org.almostrealism.layers.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerRoutingFeatures;
 import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
@@ -48,19 +49,20 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 	private static final int NODES = 3;
 
 	/**
-	 * The setup of a block runs the operations given to {@link SequentialBlock#addSetup} in the order
-	 * they were added, and then the setup of its children, even for a child added before them.
+	 * The setup of a block runs the initialization it was constructed with, in the order its
+	 * operations were added, and then the setup of its children.
 	 */
 	@Test(timeout = 60000)
-	public void addedSetupRunsBeforeChildren() {
+	public void initializationRunsBeforeChildren() {
 		List<String> order = new ArrayList<>();
-		SequentialBlock child = new SequentialBlock(shape(INPUT));
-		child.addSetup(() -> () -> order.add("child"));
+		SequentialBlock child = new SequentialBlock(shape(INPUT), () -> () -> order.add("child"));
 
-		SequentialBlock block = new SequentialBlock(shape(INPUT));
+		OperationList initialization = new OperationList();
+		initialization.add(() -> () -> order.add("first"));
+		initialization.add(() -> () -> order.add("second"));
+
+		SequentialBlock block = new SequentialBlock(shape(INPUT), initialization);
 		block.add(child);
-		block.addSetup(() -> () -> order.add("first"));
-		block.addSetup(() -> () -> order.add("second"));
 
 		block.setup().get().run();
 		Assert.assertEquals(List.of("first", "second", "child"), order);
