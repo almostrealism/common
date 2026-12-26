@@ -89,6 +89,14 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	private PackedCollection resets;
 
 	/**
+	 * The loop duration observed by the previous {@link #tick()}, so that a tick can detect
+	 * that the value behind the loop duration producer has changed and rephase the looping
+	 * counter. Zero until the first tick. Created and released by this cell.
+	 */
+	@Owned
+	private PackedCollection previousLoopDuration;
+
+	/**
 	 * Creates a new TimeCell with default settings and a single reset slot.
 	 */
 	public TimeCell() {
@@ -103,6 +111,7 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	public TimeCell(int maxResets) {
 		this.time = new Pair();
 		this.resets = new PackedCollection(maxResets);
+		this.previousLoopDuration = new PackedCollection(1);
 		initResets();
 	}
 
@@ -193,6 +202,14 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	 * left value wraps around using modulo arithmetic. Scheduled resets are
 	 * also checked and applied if the current frame matches a reset point.</p>
 	 *
+	 * <p>When the value behind the loop duration producer has changed from one
+	 * positive value to a different positive value since the previous tick, the
+	 * looping counter is rephased instead: it is re-derived from the total
+	 * counter as {@code (right + 1) mod loopDuration}, so that the cell stays
+	 * aligned to the global frame grid rather than carrying a wrap state
+	 * computed against the previous loop duration. The comparison and the
+	 * rephase are part of the tick itself; nothing is read back to the host.</p>
+	 *
 	 * @return a supplier that provides the tick operation
 	 */
 	@Override
@@ -204,15 +221,23 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 					add(cp(time), c(1.0).repeat(2))));
 		} else {
 			Producer<PackedCollection> ld = c(loopDuration, 0);
-			Producer<PackedCollection> left = cp(time.range(shape(1)));
-			left = add(left, c(1.0));
-			left = greaterThanConditional(ld, c(0.0), mod(left, ld), left, false);
+			Producer<PackedCollection> previous = cp(previousLoopDuration);
 
 			Producer<PackedCollection> right = cp(time.range(shape(1), 1));
 			right = add(right, c(1.0));
 
+			Producer<PackedCollection> left = cp(time.range(shape(1)));
+			left = add(left, c(1.0));
+
+			Producer<PackedCollection> wrapped = mod(left, ld);
+			Producer<PackedCollection> rephased = mod(right, ld);
+			Producer<PackedCollection> next = greaterThanConditional(previous, c(0.0),
+					equals(previous, ld, wrapped, rephased), wrapped, false);
+			left = greaterThanConditional(ld, c(0.0), next, left, false);
+
 			tick.add(a(cp(time.range(shape(1))), left));
 			tick.add(a(cp(time.range(shape(1), 1)), right));
+			tick.add(a(cp(previousLoopDuration), ld));
 		}
 
 		tick.add(new TimeCellReset(p(time), resets));
@@ -243,27 +268,6 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	public void setFrame(double frame) {
 		double f = Math.floor(frame);
 		time.fill(f);
-	}
-
-	/**
-	 * Re-derives the looping frame counter from the total frame counter
-	 * using the supplied loop duration in frames. This is intended to be
-	 * called after the loop duration changes mid-playback, so that the
-	 * channel rephases to the global frame grid rather than carrying a
-	 * wrap state computed against the previous loop duration.
-	 *
-	 * <p>The total counter (the non-wrapping right value) is left
-	 * untouched; only the looping left counter is rewritten to
-	 * {@code right mod loopDurationFrames}. Has no effect when
-	 * {@code loopDurationFrames} is non-positive.</p>
-	 *
-	 * @param loopDurationFrames the new loop duration in frames
-	 */
-	public void rephaseLeft(double loopDurationFrames) {
-		if (loopDurationFrames <= 0) return;
-		double right = time.toDouble(1);
-		double newLeft = right - Math.floor(right / loopDurationFrames) * loopDurationFrames;
-		time.setMem(0, newLeft);
 	}
 
 	/**
