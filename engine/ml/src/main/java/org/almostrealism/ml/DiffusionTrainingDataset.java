@@ -62,7 +62,7 @@ import java.util.Random;
  * @see org.almostrealism.optimize.ModelOptimizer
  * @author Michael Murray
  */
-public class DiffusionTrainingDataset implements Dataset<PackedCollection> {
+public class DiffusionTrainingDataset implements Dataset<PackedCollection>, CollectionFeatures {
 
 	/** The clean (noise-free) input samples that will be corrupted for training. */
 	private final List<PackedCollection> samples;
@@ -104,8 +104,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection> {
 		this.shuffleRandom = new Random();
 
 		int numSteps = scheduler.getNumSteps();
-		this.normalizedTimesteps = CollectionFeatures.getInstance()
-				.integers(0, numSteps).divide(numSteps).evaluate();
+		this.normalizedTimesteps = integers(0, numSteps).divide(numSteps).evaluate();
 	}
 
 	/**
@@ -175,7 +174,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection> {
 	/**
 	 * Iterator that generates diffusion training samples on-the-fly.
 	 */
-	private class DiffusionIterator implements Iterator<ValueTarget<PackedCollection>>, CollectionFeatures {
+	private class DiffusionIterator implements Iterator<ValueTarget<PackedCollection>> {
 		/** Index into the samples list for the current iteration position. */
 		private int sampleIndex = 0;
 

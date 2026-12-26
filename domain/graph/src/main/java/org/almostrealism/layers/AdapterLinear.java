@@ -35,6 +35,12 @@ import java.util.function.Supplier;
  * {@link #getWeights() weights}, and build the {@link #getDelegate() delegate} that computes with
  * them; the cells, setup and parameter updates of this layer are those of the delegate.</p>
  *
+ * <p>Each subclass builds its delegate, and so owns it: it declares the delegate field
+ * {@link io.almostrealism.lifecycle.Owned Owned}, and the default
+ * {@link io.almostrealism.lifecycle.Destroyable#destroy() destroy()} releases the delegate's
+ * operations together with the factors it holds as its weights. The base weight and bias are
+ * the caller's and are left untouched.</p>
+ *
  * @see LoRALinear
  * @see LoRAVariantLinear
  * @see AdapterProjectionFactory
@@ -163,16 +169,5 @@ public abstract class AdapterLinear implements CellularLayer, Named, LayerFeatur
 	@Override
 	public String describe() {
 		return name + " " + inputShape + "->" + outputShape;
-	}
-
-	/**
-	 * Releases the resources this layer owns: the delegate's forward, backward and setup
-	 * operations, and the trainable factors, which the delegate holds as its weights. The base
-	 * weight and bias are the caller's and are left untouched. After this call the layer is no
-	 * longer usable.
-	 */
-	@Override
-	public void destroy() {
-		getDelegate().destroy();
 	}
 }

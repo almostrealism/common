@@ -32,6 +32,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import io.flowtree.api.FlowTreeApiEndpoint;
 import io.flowtree.controller.FlowTreeController;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.Console;
 
@@ -323,10 +324,12 @@ public final class NotifierRegistry {
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of active job IDs
+     * @throws JobStateUnavailableException when no notifier holds the
+     *         workstream's jobs, or its store cannot list them: which jobs are
+     *         running is then unknown, and unknown is not "none"
      */
     public List<String> getActiveJobIds(String workstreamId) {
-        SlackNotifier owner = notifierFor(workstreamId);
-        return owner != null ? owner.getActiveJobIds(workstreamId) : new ArrayList<>();
+        return owningNotifier(workstreamId).getActiveJobIds(workstreamId);
     }
 
     /**
@@ -336,10 +339,29 @@ public final class NotifierRegistry {
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of running or pending job IDs
+     * @throws JobStateUnavailableException when no notifier holds the
+     *         workstream's jobs, or its store cannot list them: which jobs are
+     *         in flight is then unknown, and unknown is not "none"
      */
     public List<String> getInFlightJobIds(String workstreamId) {
+        return owningNotifier(workstreamId).getInFlightJobIds(workstreamId);
+    }
+
+    /**
+     * Returns the notifier that holds a workstream's jobs, for a question about
+     * them that must not mistake "no notifier" for "no jobs".
+     *
+     * @param workstreamId the workstream identifier
+     * @return the owning notifier
+     * @throws JobStateUnavailableException when no notifier holds the workstream
+     */
+    private SlackNotifier owningNotifier(String workstreamId) {
         SlackNotifier owner = notifierFor(workstreamId);
-        return owner != null ? owner.getInFlightJobIds(workstreamId) : new ArrayList<>();
+        if (owner == null) {
+            throw new JobStateUnavailableException("no notifier holds the jobs of workstream "
+                    + workstreamId, null);
+        }
+        return owner;
     }
 
     /**
@@ -587,38 +609,6 @@ public final class NotifierRegistry {
             }
         } else if (primary != null) {
             matches.addAll(primary.findWorkstreamsByBranchAndDependentRepo(branch, repoUrl));
-        }
-        return matches;
-    }
-
-    /**
-     * Returns every workstream, archived ones included, across every workspace
-     * whose jobs commit to {@code branch} of {@code repoUrl}: those whose default
-     * branch is {@code branch} and that track {@code repoUrl} as their primary
-     * repository or list it among their dependent repositories.
-     *
-     * <p>A job checks out every repository of its workstream on the same branch,
-     * so a workstream whose primary repository is elsewhere but which lists
-     * {@code repoUrl} as a dependent commits to that repository's branch just as
-     * a workstream tracking it does. A workstream whose default branch is its own
-     * base branch (a trunk workstream) is left out: it never carries a feature
-     * branch of a dependent repository, and every repository has such a trunk.
-     * Callers decide what an archived match means.</p>
-     *
-     * @param branch  the branch name to match
-     * @param repoUrl the repository to match as primary or dependent
-     * @return the matching workstreams (never {@code null})
-     */
-    public List<Workstream> findAllCommittingToBranch(String branch, String repoUrl) {
-        List<Workstream> matches = new ArrayList<>();
-        if (branch == null || branch.isEmpty() || repoUrl == null || repoUrl.isEmpty()) {
-            return matches;
-        }
-        for (Workstream ws : allWorkstreams().values()) {
-            if (!branch.equals(ws.getDefaultBranch())) continue;
-            String base = ws.getBaseBranch() == null ? "master" : ws.getBaseBranch();
-            if (branch.equals(base)) continue;
-            if (ws.matchesRepo(repoUrl) || ws.dependsOnRepo(repoUrl)) matches.add(ws);
         }
         return matches;
     }

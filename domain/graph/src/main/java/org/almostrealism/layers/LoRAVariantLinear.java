@@ -18,6 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -73,8 +74,9 @@ public class LoRAVariantLinear extends AdapterLinear {
 	/** The adapter over the factors this layer owns and trains. */
 	private final LowRankAdapter adapter;
 
-	/** The layer that backs the forward and backward cells. */
-	private final CellularLayer delegate;
+	/** The layer that backs the forward and backward cells, built and so owned by this layer. */
+	@Owned
+	private CellularLayer delegate;
 
 	/** The fixed LoRA-XS bases this layer created, and so releases; empty for the other forms. */
 	private final List<PackedCollection> ownedBases;
