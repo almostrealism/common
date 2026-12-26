@@ -677,6 +677,22 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	}
 
 	/**
+	 * A sample that is not a number has no sign, so it takes part in no zero crossing, on
+	 * either side and next to either sign: corrupt audio does not measure as a tone.
+	 */
+	@Test(timeout = 30000)
+	public void notANumberIsNotACrossing() {
+		BufferOutputLine corrupt = new BufferOutputLine(16);
+		corrupt.write(pack(Double.NaN, -0.5, Double.NaN, -0.5, Double.NaN, 0.5, Double.NaN, 0.5));
+		assertEquals(0.0, corrupt.zeroCrossings().evaluate().toDouble(0), 0.0);
+		assertEquals(0.0, corrupt.frequency().evaluate().toDouble(0), 0.0);
+
+		BufferOutputLine partial = new BufferOutputLine(16);
+		partial.write(pack(0.5, -0.5, Double.NaN, 0.0, -0.5));
+		assertEquals(2.0, partial.zeroCrossings().evaluate().toDouble(0), 0.0);
+	}
+
+	/**
 	 * The count of non-zero frames covers positive and negative samples within the capture
 	 * only, and separates a silent capture from one with audio.
 	 */

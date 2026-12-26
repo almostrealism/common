@@ -263,6 +263,12 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	 * Returns a producer for the peak absolute amplitude of the captured audio, which is
 	 * zero when nothing has been captured.
 	 *
+	 * <p>The value for audio holding samples that are not numbers is whatever
+	 * {@link #max(io.almostrealism.relation.Producer)} makes of them, which it does not
+	 * define: a finite peak is not evidence that every sample is finite. Where the maximum
+	 * skips such samples, a full buffer of nothing else measures the most negative finite
+	 * value that seeds the maximum, not zero.</p>
+	 *
 	 * @return a producer shaped {@code [1]}
 	 */
 	public CollectionProducer peak() {
@@ -288,7 +294,8 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 
 	/**
 	 * Returns a producer for the number of zero crossings in the captured audio: the
-	 * consecutive captured frames of which one is negative and the other is not.
+	 * consecutive captured frames of which one is negative and the other is zero or positive.
+	 * A sample that is not a number is neither, so it takes part in no crossing.
 	 *
 	 * @return a producer shaped {@code [1]}
 	 */
@@ -296,9 +303,11 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 		int pairs = getBufferSize() - 1;
 		if (pairs < 1) return c(0.0);
 
-		CollectionProducer previous = greaterThanOrEqual(cp(buffer).subset(shape(pairs), 0), c(0.0));
-		CollectionProducer next = greaterThanOrEqual(cp(buffer).subset(shape(pairs), 1), c(0.0));
-		return captured(1, previous.subtract(next).abs()).sum();
+		CollectionProducer previous = cp(buffer).subset(shape(pairs), 0);
+		CollectionProducer next = cp(buffer).subset(shape(pairs), 1);
+		CollectionProducer falling = greaterThanOrEqual(previous, c(0.0)).multiply(lessThan(next, c(0.0)));
+		CollectionProducer rising = lessThan(previous, c(0.0)).multiply(greaterThanOrEqual(next, c(0.0)));
+		return captured(1, falling.add(rising)).sum();
 	}
 
 	/**
