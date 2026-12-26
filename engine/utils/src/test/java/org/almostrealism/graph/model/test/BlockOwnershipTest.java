@@ -116,6 +116,26 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
+	 * State allocated with an initialization is zero-filled when it is allocated and set by the
+	 * block's {@link SequentialBlock#setup() setup}, not before it, and is released with the block
+	 * like any other state.
+	 */
+	@Test(timeout = 60000)
+	public void stateIsInitializedBySetup() {
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		PackedCollection weight = block.state(shape(3, SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		block.add(layer());
+
+		for (double value : weight.toArray()) Assert.assertEquals(0.0, value, 0.0);
+
+		block.setup().get().run();
+		for (double value : weight.toArray()) Assert.assertEquals(2.5, value, 0.0);
+
+		block.destroy();
+		Assert.assertTrue(weight.isDestroyed());
+	}
+
+	/**
 	 * {@link Model#state} allocates state the model owns: it is released by
 	 * {@link Model#destroy()} together with the model's layers.
 	 */

@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * A {@link Block} that chains multiple child {@link Block} instances in sequence, wiring
@@ -91,6 +92,12 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * read and write but do not own, released by {@link #destroy()}.
 	 */
 	private final List<PackedCollection> state = new ArrayList<>();
+
+	/**
+	 * The operations that initialize {@link #state(TraversalPolicy, Function) state} this block
+	 * allocated, run by {@link #setup()} ahead of the setup of its children.
+	 */
+	private final List<Supplier<Runnable>> stateSetup = new ArrayList<>();
 
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> entry;
@@ -282,6 +289,23 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		PackedCollection storage = new PackedCollection(shape);
 		state.add(storage);
 		storage.clear();
+		return storage;
+	}
+
+	/**
+	 * Allocates a collection of {@code shape} that this block owns, as {@link #state(TraversalPolicy)}
+	 * does, whose values are set by an initialization that runs as part of this block's
+	 * {@link #setup()}, such as the random initialization of a weight the block's layers borrow.
+	 *
+	 * @param shape          the shape of the state
+	 * @param initialization the setup operation that initializes the allocated collection
+	 * @return the collection, zero-filled until {@link #setup()} runs and valid until this block
+	 *         is destroyed
+	 */
+	public PackedCollection state(TraversalPolicy shape,
+								  Function<PackedCollection, Supplier<Runnable>> initialization) {
+		PackedCollection storage = state(shape);
+		stateSetup.add(initialization.apply(storage));
 		return storage;
 	}
 
@@ -635,10 +659,16 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Initializes the {@link #state(TraversalPolicy, Function) state} this block allocated, then
+	 * runs the setup of every child.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return blocks.stream().map(Block::setup).collect(OperationList.collector());
+		return Stream.concat(stateSetup.stream(), blocks.stream().map(Block::setup))
+				.collect(OperationList.collector());
 	}
 
 	/** {@inheritDoc} */
@@ -822,5 +852,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 		state.forEach(PackedCollection::destroy);
 		state.clear();
+		stateSetup.clear();
 	}
 }

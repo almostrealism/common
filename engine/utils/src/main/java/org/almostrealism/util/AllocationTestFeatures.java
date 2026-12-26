@@ -22,6 +22,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.junit.Assert;
 
 import java.util.ArrayList;
@@ -170,8 +171,10 @@ public interface AllocationTestFeatures {
 	/**
 	 * Counts the {@link #blocksSince(Set, LongPredicate) blocks allocated since} {@code baseline}
 	 * whose size is accepted, until there are at most {@code limit} of them or {@code timeoutMillis} have
-	 * passed, for the reason {@link #settledAllocatedMemory} waits. The caution
-	 * {@link #settledAllocatedSince} gives about garbage collection applies here too.
+	 * passed, for the reason {@link #settledAllocatedMemory} waits. The sizes accepted are those an
+	 * owner must release, so a block counted when the wait begins that the garbage collector
+	 * reclaims during it ({@link ReleaseOrigin#COLLECTED}) was leaked rather than released, and is
+	 * still counted: the wait for asynchronous releases cannot hide a leak.
 	 *
 	 * @param baseline      the blocks allocated before the work, from {@link #allocatedBlocks()}
 	 * @param size          accepts the sizes to count, in bytes
@@ -181,7 +184,10 @@ public interface AllocationTestFeatures {
 	 */
 	default long settledBlocksSince(Set<NativeRef<?>> baseline, LongPredicate size,
 									long limit, long timeoutMillis) {
-		return settled(() -> blocksSince(baseline, size).size(), limit, timeoutMillis);
+		Set<NativeRef<?>> counted = blocksSince(baseline, size);
+		return settled(() -> blocksSince(baseline, size).size() + counted.stream()
+				.filter(block -> block.getFreedBy() == ReleaseOrigin.COLLECTED).count(),
+				limit, timeoutMillis);
 	}
 
 	/**

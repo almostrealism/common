@@ -1491,7 +1491,8 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 * {@code [3 * heads * dimHead, dim, 1, 1]} and the output projection
 	 * {@code [dim, heads * dimHead, 1, 1]} with its bias {@code [dim]}, drawn as
 	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)} draws an
-	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels), and a
+	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels, drawn
+	 * by the block's {@link SequentialBlock#setup() setup}), and a
 	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
 	 * hardware epsilon.</p>
 	 *
@@ -1521,15 +1522,12 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		int hidden = heads * dimHead;
 
 		return Destroyable.initialize(new SequentialBlock(inputShape), attention -> {
-			PackedCollection toQkv = attention.state(shape(3 * hidden, dim, 1, 1));
-			PackedCollection toOut = attention.state(shape(dim, hidden, 1, 1));
-			PackedCollection toOutBias = attention.state(shape(dim));
+			PackedCollection toQkv = attention.state(shape(3 * hidden, dim, 1, 1), w -> randnInit(w, 1.0 / dim));
+			PackedCollection toOut = attention.state(shape(dim, hidden, 1, 1), w -> randnInit(w, 1.0 / hidden));
+			PackedCollection toOutBias = attention.state(shape(dim), b -> randnInit(b, 1.0 / hidden));
 			PackedCollection normWeight = attention.state(shape(dim, rows, cols));
 			PackedCollection normBias = attention.state(shape(dim, rows, cols));
 
-			randnInit(toQkv, 1.0 / dim).get().run();
-			randnInit(toOut, 1.0 / hidden).get().run();
-			randnInit(toOutBias, 1.0 / hidden).get().run();
 			normWeight.fill(1.0);
 
 			Map<String, Object> args = new HashMap<>();

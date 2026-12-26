@@ -178,7 +178,7 @@ public abstract class MemoryReference<T extends Memory> extends PhantomReference
 	 *
 	 * @return the origin of the winning claim, or {@code null}
 	 */
-	synchronized ReleaseOrigin getFreedBy() { return freedBy; }
+	public synchronized ReleaseOrigin getFreedBy() { return freedBy; }
 
 	/**
 	 * Reverses a previous successful claim of {@link #tryClaimFreed()} when the
