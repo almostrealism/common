@@ -38,9 +38,9 @@ import org.almostrealism.hardware.cuda.CudaDataContext;
 import org.almostrealism.hardware.cl.CLMemoryProvider.Location;
 import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.almostrealism.hardware.ctx.ContextListener;
-import org.almostrealism.hardware.external.ExternalComputeContext;
 import org.almostrealism.hardware.instructions.ComputationScopeCompiler;
 import org.almostrealism.hardware.jni.NativeDataContext;
+import org.almostrealism.hardware.jvm.JavaDataContext;
 import org.almostrealism.hardware.mem.KernelMemoryGuard;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.hardware.metal.MetalDataContext;
@@ -710,6 +710,8 @@ public final class Hardware implements ConsoleFeatures {
 			return new MetalDataContext("MTL", this.maxReservation, getOffHeapSize(type));
 		} else if (type == ComputeRequirement.CUDA) {
 			return new CudaDataContext("CUDA", this.maxReservation, getOffHeapSize(type));
+		} else if (type == ComputeRequirement.JAVA) {
+			return new JavaDataContext("JAVA", precision, this.maxReservation);
 		}
 
 		return new NativeDataContext("JNI", precision, this.maxReservation, false, nativeDirectBuffers);
@@ -1115,16 +1117,32 @@ public final class Hardware implements ConsoleFeatures {
 	 * @throws RuntimeException if the callable throws an exception
 	 */
 	public <T> T dataContext(Callable<T> exec) {
-		DataContext<MemoryData> next, current = explicitDataCtx.get();
-
 		DataContext<MemoryData> dc = getDataContext();
 
 		ComputeRequirement type = Stream.of(ComputeRequirement.CL, ComputeRequirement.MTL,
-						ComputeRequirement.CUDA, ComputeRequirement.JNI)
-				.filter(r -> supported(dc, r)).findFirst().orElse(null);
+						ComputeRequirement.CUDA, ComputeRequirement.JNI, ComputeRequirement.JAVA)
+				.filter(dc::supports).findFirst().orElse(null);
 		if (type == null) return null;
 
-		next = createContext(type, dc.getPrecision());
+		return dataContext(exec, type);
+	}
+
+	/**
+	 * Executes a {@link Callable} in an isolated {@link DataContext} of the given backend, which
+	 * need not be one of the backends selected by {@code AR_HARDWARE_DRIVER}. The context has the
+	 * precision of the current one, and is destroyed when the callable returns, as with
+	 * {@link #dataContext(Callable)}.
+	 *
+	 * @param exec    The callable to execute in the isolated context
+	 * @param backend The backend: {@link ComputeRequirement#CL}, {@link ComputeRequirement#MTL},
+	 *                {@link ComputeRequirement#CUDA}, {@link ComputeRequirement#JAVA}, or any
+	 *                other value for the native backend
+	 * @param <T> The return type
+	 * @return The result of the callable
+	 */
+	public <T> T dataContext(Callable<T> exec, ComputeRequirement backend) {
+		DataContext<MemoryData> next, current = explicitDataCtx.get();
+		next = createContext(backend, getDataContext().getPrecision());
 
 		String dcName = next.toString();
 		if (dcName.contains(".")) {
@@ -1365,7 +1383,7 @@ public final class Hardware implements ConsoleFeatures {
 		if (contexts.size() == 1) {
 			boolean supported = true;
 			for (ComputeRequirement r : requirements) {
-				if (!supported(contexts.get(0), r)) supported = false;
+				if (!contexts.get(0).supports(r)) supported = false;
 			}
 
 			if (!supported) {
@@ -1545,7 +1563,7 @@ public final class Hardware implements ConsoleFeatures {
 
 		d: for (DataContext<MemoryData> c : contexts) {
 			for (ComputeRequirement r : requirements) {
-				if (!supported(c, r)) {
+				if (!c.supports(r)) {
 					continue d;
 				}
 			}
@@ -1554,39 +1572,5 @@ public final class Hardware implements ConsoleFeatures {
 		}
 
 		return filtered;
-	}
-
-	/**
-	 * Checks whether a single {@link DataContext} satisfies a given {@link ComputeRequirement}.
-	 *
-	 * @param context The data context to test
-	 * @param requirement The requirement to check against
-	 * @return True if the context satisfies the requirement
-	 */
-	private static boolean supported(DataContext<MemoryData> context, ComputeRequirement requirement) {
-		switch (requirement) {
-			case CPU:
-				return context.getComputeContext().isCPU();
-			case GPU:
-				return !context.getComputeContext().isCPU();
-			case FPGA:
-				return false;
-			case C:
-				return context instanceof NativeDataContext;
-			case CL:
-				return context instanceof CLDataContext;
-			case MTL:
-				return context instanceof MetalDataContext;
-			case CUDA:
-				return context instanceof CudaDataContext;
-			case JNI:
-				return context instanceof NativeDataContext;
-			case EXTERNAL:
-				return context.getComputeContext() instanceof ExternalComputeContext;
-			case PROFILING:
-				return context.getComputeContext().isProfiling();
-			default:
-				return false;
-		}
 	}
 }

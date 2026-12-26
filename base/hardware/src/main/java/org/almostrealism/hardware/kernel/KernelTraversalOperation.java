@@ -179,7 +179,7 @@ public class KernelTraversalOperation<T extends MemoryData> extends ProducerComp
 		ArrayVariable<Double> output = getOutputVariable();
 
 		for (int i = 0; i < getMemLength(); i++) {
-			scope.getVariables().add(output.reference(e(i)).assign(expressions.get(i)));
+			scope.getStatements().add(output.reference(e(i)).assign(expressions.get(i)));
 		}
 
 		return scope;

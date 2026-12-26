@@ -354,16 +354,16 @@ public class Interpolate extends CollectionProducerComputationBase {
 		Expression t1 = new StaticReference(Double.class, getVariableName(8));
 		Expression t2 = new StaticReference(Double.class, getVariableName(9));
 
-		scope.getVariables().add(new ExpressionAssignment(true, idx, e(-1)));
-		scope.getVariables().add(new ExpressionAssignment(true, left, e(-1)));
-		scope.getVariables().add(new ExpressionAssignment(true, right, e(-1)));
-		scope.getVariables().add(new ExpressionAssignment(true, leftO, e(-1)));
-		scope.getVariables().add(new ExpressionAssignment(true, rightO, e(-1)));
-		scope.getVariables().add(new ExpressionAssignment(true, bi, e(-1.0)));
-		scope.getVariables().add(new ExpressionAssignment(true, v1, e(0.0)));
-		scope.getVariables().add(new ExpressionAssignment(true, v2, e(0.0)));
-		scope.getVariables().add(new ExpressionAssignment(true, t1, e(0.0)));
-		scope.getVariables().add(new ExpressionAssignment(true, t2, e(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, idx, e(-1)));
+		scope.getStatements().add(new ExpressionAssignment(true, left, e(-1)));
+		scope.getStatements().add(new ExpressionAssignment(true, right, e(-1)));
+		scope.getStatements().add(new ExpressionAssignment(true, leftO, e(-1)));
+		scope.getStatements().add(new ExpressionAssignment(true, rightO, e(-1)));
+		scope.getStatements().add(new ExpressionAssignment(true, bi, e(-1.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, v1, e(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, v2, e(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, t1, e(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, t2, e(0.0)));
 
 		Expression res = getArgument(0).reference(kernel(context));
 		Expression<Double> rate = getRate();

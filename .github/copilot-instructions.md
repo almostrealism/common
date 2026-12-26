@@ -192,7 +192,7 @@ Avoid creating separate weight container classes unless weight transformations o
 
 1. Check for existing implementations - don't reinvent the wheel
 2. Identify generalization opportunities - can existing code be extended?
-3. Check design documents in `ringsdesktop/docs/planning/` if implementing a planned feature
+3. Check the design documents for the feature, if any, before implementing a planned feature
 4. State your reuse plan before writing code
 
 ### Before Completing

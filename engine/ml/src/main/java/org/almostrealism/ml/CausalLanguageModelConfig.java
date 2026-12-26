@@ -21,7 +21,6 @@ import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
@@ -202,17 +201,7 @@ public class CausalLanguageModelConfig extends TransformerConfig implements Rota
 			throw new IllegalArgumentException("weights must not be null");
 		}
 
-		getWeightShapes().forEach((key, expected) -> {
-			PackedCollection weight = weights.get(key);
-			if (weight == null) {
-				throw new IllegalArgumentException("Missing weight " + key);
-			}
-
-			if (!Arrays.equals(expected.extent(), weight.getShape().extent())) {
-				throw new IllegalArgumentException("Weight " + key + " has shape " + weight.getShape() +
-						", not " + expected);
-			}
-		});
+		weights.requireShapes(getWeightShapes());
 	}
 
 	/**
