@@ -801,11 +801,9 @@ public class JobStatsStore extends ControllerDatabase {
      *         query fails; a failed query is never reported as "no jobs"
      */
     public synchronized List<ActiveJob> getActiveJobs(String workstreamId) {
-        try {
-            return inFlightQueries("active").active(workstreamId);
-        } catch (SQLException e) {
-            throw new JobStateUnavailableException("the active-job query failed: " + e.getMessage(), e);
-        }
+        return listInFlight("active", "SELECT job_id, workstream_id, started_at, heartbeat_at, description, node "
+                + "FROM job_timing WHERE status = 'STARTED' AND completed_at IS NULL", "started_at",
+                workstreamId, ActiveJob::fromRow);
     }
 
     /**
@@ -859,26 +857,63 @@ public class JobStatsStore extends ControllerDatabase {
      *         query fails; a failed query is never reported as "no jobs"
      */
     public synchronized List<PendingJob> getPendingJobs(String workstreamId) {
-        try {
-            return inFlightQueries("pending").pending(workstreamId);
-        } catch (SQLException e) {
-            throw new JobStateUnavailableException("the pending-job query failed: " + e.getMessage(), e);
-        }
+        return listInFlight("pending", "SELECT job_id, workstream_id, submitted_at, submitted_by, "
+                + "required_labels, description "
+                + "FROM job_timing WHERE status = 'SUBMITTED' AND completed_at IS NULL", "submitted_at",
+                workstreamId, PendingJob::fromRow);
     }
 
     /**
-     * Returns the in-flight job queries over the open connection.
+     * Lists the jobs still in flight that {@code select} finds, newest first.
+     * What is in flight decides whether another job may start and whether a
+     * workstream may be archived, so a store that cannot be asked throws
+     * rather than answering empty.
      *
-     * @param which which jobs are being listed, for the failure message
-     * @return the queries
-     * @throws JobStateUnavailableException when the store is not open
+     * @param which        which jobs are being listed, for the failure message
+     * @param select       the query, without its workstream filter or ordering
+     * @param newestColumn the timestamp column ordered on, newest first
+     * @param workstreamId restrict to one workstream, or {@code null} for all
+     * @param row          reads one job from the current row
+     * @param <T>          the kind of job listed
+     * @return the jobs, empty only when none is in flight
+     * @throws JobStateUnavailableException when the store is not open or the query fails
      */
-    private InFlightJobQueries inFlightQueries(String which) {
+    private <T> List<T> listInFlight(String which, String select, String newestColumn,
+                                     String workstreamId, RowReader<T> row) {
         if (!isOpen()) {
             throw new JobStateUnavailableException("the job store is not open, so its " + which
                     + " jobs cannot be listed", null);
         }
-        return new InFlightJobQueries(connection());
+        String sql = select + (workstreamId == null ? "" : " AND workstream_id = ?")
+                + " ORDER BY " + newestColumn + " DESC";
+        List<T> result = new ArrayList<>();
+        try (PreparedStatement ps = connection().prepareStatement(sql)) {
+            if (workstreamId != null) ps.setString(1, workstreamId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) result.add(row.read(rs));
+            }
+        } catch (SQLException e) {
+            throw new JobStateUnavailableException("the " + which + "-job query failed: " + e.getMessage(), e);
+        }
+        return result;
+    }
+
+    /**
+     * Reads one value from the current row of a result set.
+     *
+     * @param <T> the value read
+     */
+    @FunctionalInterface
+    private interface RowReader<T> {
+
+        /**
+         * Reads the value from the current row.
+         *
+         * @param rs the result set, positioned on a row
+         * @return the value
+         * @throws SQLException when a column cannot be read
+         */
+        T read(ResultSet rs) throws SQLException;
     }
 
     /**

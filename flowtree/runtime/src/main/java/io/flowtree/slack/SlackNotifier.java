@@ -48,6 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.FlowTreeController;
+import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.workstream.Workstream;
 
@@ -1150,8 +1151,8 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         statsStore.getActiveJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
         for (JobCompletionEvent event : jobHistory.events(workstreamId)) {
             if (!inFlight.contains(event.getStatus()) || ids.contains(event.getJobId())) continue;
-            JobCompletionEvent persisted = statsStore.getJob(event.getJobId());
-            if (persisted == null || inFlight.contains(persisted.getStatus())) ids.add(event.getJobId());
+            JobRecord persisted = statsStore.getJobRecord(event.getJobId());
+            if (persisted == null || inFlight.contains(persisted.event().getStatus())) ids.add(event.getJobId());
         }
         return new ArrayList<>(ids);
     }

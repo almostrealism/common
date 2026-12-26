@@ -1096,7 +1096,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (testLimitsRejection != null) return testLimitsRejection;
         // Start now, wait behind the branch's in-flight work, or be refused beside it; see BranchQueue.
         Response queued = branchQueue.admit(body, !shellJob,
-                BranchSubmissionGate.Target.of(workstream, bodyRepoUrl, targetBranch));
+                BranchSubmissionGate.Target.of(workstreamId, workstream, bodyRepoUrl, targetBranch));
         if (queued != null) return queued;
         if (server == null) {
             return badRequest.respond("No FlowTree server configured");

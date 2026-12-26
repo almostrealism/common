@@ -93,7 +93,7 @@ public class BranchQueueReplayRefusalTest extends TestSuiteBase {
         ws.setRepoUrl(REPO);
         notifier.registerWorkstream(ws);
         NotifierRegistry registry = new NotifierRegistry(notifier, Map.of());
-        target = BranchSubmissionGate.Target.of(ws, REPO, BRANCH);
+        target = BranchSubmissionGate.Target.of(ws.getWorkstreamId(), ws, REPO, BRANCH);
         queue = new BranchQueue(() -> stats, registry, body -> {
             replayed.add(body);
             Runnable racer = beforeAdmit.get();

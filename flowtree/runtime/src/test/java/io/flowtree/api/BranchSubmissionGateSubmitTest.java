@@ -18,6 +18,7 @@ package io.flowtree.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
@@ -490,6 +491,33 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A job that ended between the listing of in-flight jobs and the read of
+     * its record does not block: the record read under the queue lock is the
+     * newer answer, so a stale listing never refuses the next job.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void jobEndedSinceTheListingDoesNotBlock() throws IOException {
+        store.close();
+        StaleListingStore stale = new StaleListingStore(
+                new File(Files.createTempDirectory("branch-gate-stale").toFile(), "stats").getAbsolutePath());
+        store = stale;
+        store.initialize();
+        endpoint.setStatsStore(store);
+        notifier.setStatsStore(store);
+        store.recordJobStarted("job-ended", WORKSTREAM_ID, "work", Instant.now().minusSeconds(60));
+        store.recordJobCompleted(WORKSTREAM_ID, JobCompletionEvent.success("job-ended", "work"));
+
+        stale.staleJobId = "job-ended";
+        assertEquals(List.of("job-ended"), notifier.getInFlightJobIds(WORKSTREAM_ID));
+        JsonNode accepted = submit(body(WORKSTREAM_ID));
+        assertTrue(accepted.toString(), accepted.hasNonNull("jobId"));
+        assertFalse(accepted.toString(), accepted.has("refusal"));
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
      * When the job store cannot answer, whether a job is in flight is
      * unknown, so the submission is refused rather than read as "no jobs", and
      * the refusal says the state is unknown rather than reporting a collision.
@@ -568,6 +596,31 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
             if (failRecords) throw new JobStateUnavailableException("the record of job " + jobId
                     + " could not be read", null);
             return super.getJobRecord(jobId);
+        }
+    }
+
+    /** A job store whose running-job listing still names a job after it has ended. */
+    private static final class StaleListingStore extends JobStatsStore {
+        /** The job the listing names as running whatever its record says, or {@code null}. */
+        private volatile String staleJobId;
+
+        /**
+         * Creates the store.
+         *
+         * @param dbPath the database path
+         */
+        StaleListingStore(String dbPath) {
+            super(dbPath);
+        }
+
+        /** Lists the running jobs, and the stale job while {@link #staleJobId} is set. */
+        @Override
+        public synchronized List<ActiveJob> getActiveJobs(String workstreamId) {
+            List<ActiveJob> listed = new ArrayList<>(super.getActiveJobs(workstreamId));
+            if (staleJobId != null) {
+                listed.add(new ActiveJob(staleJobId, workstreamId, Instant.now(), null, "work", null));
+            }
+            return listed;
         }
     }
 }

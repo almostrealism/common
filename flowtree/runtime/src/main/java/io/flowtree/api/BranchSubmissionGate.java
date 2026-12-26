@@ -28,7 +28,10 @@ import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -139,22 +142,6 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     }
 
     /**
-     * Returns the target of a job of {@code workstreamId} recorded by name only,
-     * as a {@link BranchQueue} entry is: {@link Target#of} its workstream when
-     * that is registered, otherwise the repository and branch as recorded.
-     *
-     * @param workstreamId the workstream the job runs on
-     * @param repoUrl      the repository the job names
-     * @param branch       the branch the job names
-     * @return the target
-     */
-    Target target(String workstreamId, String repoUrl, String branch) {
-        Workstream workstream = notifiers.workstreamFor(workstreamId);
-        return workstream != null ? Target.of(workstream, repoUrl, branch)
-                : new Target(workstreamId, null, repoUrl, branch);
-    }
-
-    /**
      * Returns the jobs in flight, on any registered workstream or on the
      * target's own workstream, whose target {@link Target#overlaps} the
      * {@code target}. This one answer is what {@link BranchQueue} orders a
@@ -163,7 +150,8 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      *
      * @param target the job being decided on; its workstream may not be
      *               registered yet, and is {@code null} when it is unknown
-     * @return the overlapping jobs, each with its workstream and record
+     * @return the overlapping jobs, each with its workstream and record, newest
+     *         first ({@link BlockingJob#since}), a job with no known start last
      * @throws JobStateUnavailableException when a workstream's jobs, or a
      *         job's record, cannot be read: which jobs are in flight is then unknown
      */
@@ -190,6 +178,8 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
                 }
             }
         }
+        blocking.sort(Comparator.comparing(BlockingJob::since,
+                Comparator.nullsFirst(Comparator.naturalOrder())).reversed());
         return blocking;
     }
 
@@ -205,10 +195,12 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      */
     private Target targetOf(String jobId, JobRecord recorded, Workstream workstream) {
         if (recorded != null) {
-            return Target.of(workstream, recorded.repoUrl(), recorded.event().getTargetBranch());
+            return Target.of(workstream.getWorkstreamId(), workstream, recorded.repoUrl(),
+                    recorded.event().getTargetBranch());
         }
         JobCompletionEvent event = notifiers.findRecentJob(jobId);
-        return Target.of(workstream, null, event == null ? null : event.getTargetBranch());
+        return Target.of(workstream.getWorkstreamId(), workstream, null,
+                event == null ? null : event.getTargetBranch());
     }
 
     /**
@@ -228,18 +220,32 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     record Target(String workstreamId, Workstream workstream, String repoUrl, String branch) {
 
         /**
-         * Describes a job on {@code workstream}, defaulting what the job does
-         * not name to the workstream's own repository and branch.
+         * Describes a job on a workstream. What the job does not name (a
+         * {@code null} or empty value) defaults to the workstream's own
+         * repository and branch, or is unknown ({@code null}) when the
+         * workstream is not registered.
          *
-         * @param workstream the workstream the job runs on
-         * @param repoUrl    the repository the job names, or {@code null} or empty
-         * @param branch     the branch the job names, or {@code null} or empty
+         * @param workstreamId the workstream the job runs on
+         * @param workstream   that workstream, or {@code null} when it is not registered
+         * @param repoUrl      the repository the job names, or {@code null} or empty
+         * @param branch       the branch the job names, or {@code null} or empty
          * @return the target
          */
-        static Target of(Workstream workstream, String repoUrl, String branch) {
-            return new Target(workstream.getWorkstreamId(), workstream,
-                    repoUrl != null && !repoUrl.isEmpty() ? repoUrl : workstream.getRepoUrl(),
-                    branch != null && !branch.isEmpty() ? branch : workstream.getDefaultBranch());
+        static Target of(String workstreamId, Workstream workstream, String repoUrl, String branch) {
+            return new Target(workstreamId, workstream,
+                    named(repoUrl, workstream == null ? null : workstream.getRepoUrl()),
+                    named(branch, workstream == null ? null : workstream.getDefaultBranch()));
+        }
+
+        /**
+         * Returns what a job names, or {@code fallback} when it names nothing.
+         *
+         * @param value    the value the job names, or {@code null} or empty
+         * @param fallback the workstream's own value, or {@code null}
+         * @return the value, or the fallback
+         */
+        private static String named(String value, String fallback) {
+            return value != null && !value.isEmpty() ? value : fallback;
         }
 
         /**
@@ -283,7 +289,8 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
     }
 
     /**
-     * A job in flight that blocks a submission.
+     * A job in flight on a branch: one that blocks a submission beside it, and
+     * that a {@link BranchQueue} entry waits behind.
      *
      * @param jobId        the job
      * @param workstreamId the workstream it runs on
@@ -292,6 +299,31 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      *                     only in memory
      */
     public record BlockingJob(String jobId, String workstreamId, JobRecord record) {
+
+        /**
+         * Returns when the job started, or when it was accepted if it is
+         * pending; {@code null} for a job held only in memory.
+         *
+         * @return the instant, or {@code null} when not known
+         */
+        Instant since() {
+            if (record == null) return null;
+            if (record.active() != null) return record.active().startedAt();
+            return record.pending() == null ? null : record.pending().submittedAt();
+        }
+
+        /**
+         * Returns whether the job is pending past the lost threshold: accepted
+         * and never picked up. A running job, or one held only in memory, is not lost.
+         *
+         * @param threshold the wait after which a pending job counts as lost
+         * @param now       the reference instant
+         * @return {@code true} when the job is lost
+         */
+        boolean isLost(Duration threshold, Instant now) {
+            return record != null && record.active() == null && record.pending() != null
+                    && record.pending().isLost(threshold, now);
+        }
     }
 
     /**
