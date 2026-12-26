@@ -18,7 +18,6 @@ package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -37,7 +36,7 @@ import java.util.Random;
  * sliding window and over the whole sequence, the router's choice and gates, and an expert's
  * clamped SwiGLU over its interleaved gate and up projections.
  */
-public class GptOssBlockTest extends TestSuiteBase implements RotationFeatures {
+public class GptOssBlockTest extends TestSuiteBase {
 	/** The number of positions each attention test runs. */
 	private static final int STEPS = 6;
 
@@ -288,16 +287,13 @@ public class GptOssBlockTest extends TestSuiteBase implements RotationFeatures {
 						  Random random) {
 		GptOssConfig config = synthetic.getConfig();
 		PackedCollection position = new PackedCollection(1);
-		PackedCollection rope = computeYarnRopeFreqs(config.seqLen, config.headSize, config.ropeTheta,
-				config.ropeFactor, config.ropeOriginalContext, config.ropeBetaFast,
-				config.ropeBetaSlow).evaluate();
 
 		try (StateDictionary published = synthetic.toStateDictionary()) {
 			GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
 			CompiledModel compiled = null;
 			try {
 				WeightGroup block = checkpoint.group("model.layers." + LAYER);
-				Model model = synthetic.blockModel(block, rows, rope, position);
+				Model model = synthetic.blockModel(block, rows, position);
 				compiled = model.compile(false);
 
 				for (int step = 0; step < STEPS; step++) {

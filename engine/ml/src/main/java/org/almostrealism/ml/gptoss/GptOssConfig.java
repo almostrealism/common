@@ -18,8 +18,8 @@ package org.almostrealism.ml.gptoss;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.ml.TransformerConfig;
-import org.almostrealism.ml.qwen3.CheckpointJson;
 
 import java.util.List;
 import java.util.Map;

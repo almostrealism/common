@@ -17,9 +17,9 @@
 package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.collect.TraversalPolicy;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.WeightGroup;
@@ -36,7 +36,7 @@ import java.util.Random;
  * published safetensors hold them; tests may {@link #put} replacements for any tensor before
  * {@link #toStateDictionary()}.
  */
-public class GptOssSyntheticCheckpoint implements CollectionFeatures {
+public class GptOssSyntheticCheckpoint implements RotationFeatures {
 	/** The configuration whose shapes the tensors have. */
 	private final GptOssConfig config;
 
@@ -159,20 +159,22 @@ public class GptOssSyntheticCheckpoint implements CollectionFeatures {
 	 * Returns a model of one decoder layer, {@code gpt_oss_block} of {@code /pdsl/gpt_oss.pdsl}
 	 * (the definition the full decoder repeats for every layer), over a layer of a checkpoint of
 	 * this configuration. The layer's setup is part of the model's, so compiling the model
-	 * decodes its experts.
+	 * decodes its experts. The rotary table is given to the layer as the producer that
+	 * {@code rope_freqs} returns in the full decoder, so the layer compiles as it does there.
 	 *
 	 * @param block    the layer's weights, a group of the decoded checkpoint
 	 * @param rows     the number of key/value cache rows
-	 * @param rope     the rotary table every layer shares
 	 * @param position the single-element collection holding the current position
 	 * @return the uncompiled model, {@code [1, dim]} to {@code [1, dim]}
 	 */
-	public Model blockModel(WeightGroup block, int rows, PackedCollection rope, PackedCollection position) {
+	public Model blockModel(WeightGroup block, int rows, PackedCollection position) {
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());
 		args.put("block", block);
 		args.put("rows", rows);
-		args.put("rope", rope);
+		args.put("rope", computeYarnRopeFreqs(config.seqLen, config.headSize, config.ropeTheta,
+				config.ropeFactor, config.ropeOriginalContext, config.ropeBetaFast,
+				config.ropeBetaSlow));
 		args.put("position", p(position));
 
 		PdslLoader loader = new PdslLoader();

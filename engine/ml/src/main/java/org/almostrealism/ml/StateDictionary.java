@@ -1029,7 +1029,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Destroy all loaded weight data this dictionary owns. A {@link #group} is a non-owning view,
 	 * so destroying one clears its own view of the shared tensors without releasing them — the
 	 * root dictionary and any sibling group keep working — while destroying an owning dictionary
-	 * releases the tensors every group drew from.
+	 * releases the tensors every group drew from. The operations that filled computed weights are
+	 * dropped too, so {@link #setup()} afterwards has nothing to write.
 	 *
 	 * @see PackedCollection#destroy()
 	 */
@@ -1048,5 +1049,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 		replacedQuantized.forEach(BlockQuantizedTensor::destroy);
 		replacedQuantized.clear();
+		computations.clear();
 	}
 }

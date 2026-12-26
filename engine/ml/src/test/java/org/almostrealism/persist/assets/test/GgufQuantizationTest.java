@@ -159,6 +159,70 @@ public class GgufQuantizationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link BlockQuantizedTensor#mxfp4} reads the safetensors arrangement: scales and packed codes
+	 * in separate tensors, with the codes of a byte adjacent (low four bits first) rather than half
+	 * a block apart. Its shape is the scales' with the last axis widened to 32 values per block.
+	 */
+	@Test(timeout = 120000)
+	public void mxfp4FromSeparateBlocksAndScales() {
+		double[] fp4 = { 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+				-0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+		int[] e = { 127, 129, 120, 126 };
+		PackedCollection blocks = integers(0, 64).multiply(37.0).mod(256.0).evaluate().reshape(shape(2, 2, 16));
+		PackedCollection scales = pack(127.0, 129.0, 120.0, 126.0).reshape(shape(2, 2));
+		BlockQuantizedTensor tensor = BlockQuantizedTensor.mxfp4(blocks, scales);
+		Assert.assertEquals(shape(2, 64), tensor.getShape());
+
+		double[] x = tensor.dequantize().evaluate().toArray();
+		Assert.assertEquals(128, x.length);
+		for (int i = 0; i < x.length; i++) {
+			int packed = (37 * (i / 2)) % 256;
+			int code = i % 2 == 0 ? packed & 0xF : packed >> 4;
+			Assert.assertEquals("element " + i, fp4[code] * Math.pow(2.0, e[i / 32] - 127), x[i], 0.0);
+		}
+		tensor.destroy();
+	}
+
+	/**
+	 * Every scale byte whose factor is a normal single-precision number, 1 to 254, scales exactly:
+	 * a block of codes 2 (the value one) decodes to {@code 2^(e - 127)} with no tolerance.
+	 */
+	@Test(timeout = 120000)
+	public void mxfp4ScalesAreExactPowersOfTwo() {
+		PackedCollection blocks = new PackedCollection(shape(254, 16));
+		blocks.fill(0x22);
+		PackedCollection scales = integers(1, 255).evaluate();
+		BlockQuantizedTensor tensor = BlockQuantizedTensor.mxfp4(blocks, scales);
+
+		double[] x = tensor.dequantize().evaluate().toArray();
+		Assert.assertEquals(254 * 32, x.length);
+		for (int i = 0; i < x.length; i++) {
+			int e = 1 + i / 32;
+			Assert.assertEquals("scale byte " + e, Math.scalb(1.0, e - 127), x[i], 0.0);
+		}
+		tensor.destroy();
+	}
+
+	/**
+	 * Blocks that are not the scales' shape with 16 bytes appended are rejected, even with the right
+	 * number of bytes, and so is a tensor given a storage for only some of its planes.
+	 */
+	@Test(timeout = 60000)
+	public void mismatchedPlanesAreRejected() {
+		try (PackedCollection blocks = new PackedCollection(shape(4, 16));
+			 PackedCollection scales = new PackedCollection(shape(2, 2))) {
+			IllegalArgumentException misshapen = Assert.assertThrows(IllegalArgumentException.class,
+					() -> BlockQuantizedTensor.mxfp4(blocks, scales));
+			Assert.assertTrue(misshapen.getMessage(), misshapen.getMessage().contains("MXFP4 blocks"));
+
+			IllegalArgumentException unstated = Assert.assertThrows(IllegalArgumentException.class,
+					() -> new BlockQuantizedTensor(GgmlType.MXFP4, shape(2, 64), List.of(scales, blocks),
+							List.of(BlockQuantizedTensor.PlaneStorage.DECODED)));
+			Assert.assertTrue(unstated.getMessage(), unstated.getMessage().contains("2 planes but 1 storages"));
+		}
+	}
+
+	/**
 	 * Q4_1: one block of 32 4-bit codes with a half-precision scale and minimum;
 	 * {@code x = d q + m}.
 	 */

@@ -18,7 +18,7 @@ package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.RotationFeatures;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -30,20 +30,19 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-
 /**
  * Records the cost of one gpt-oss decoder layer at the sizes of gpt-oss-20b, on synthetic weights
  * with the published names and shapes: the time to compile the layer, which includes decoding its
  * MXFP4 experts (the layer's setup), the number of compiled kernels, the time of a token's forward
- * pass, and the peak growth of the device memory the framework tracks. The experts' codes are zero, which changes
- * none of these costs; the other weights are random.
+ * pass, and the peak growth of the device memory the framework tracks. The experts' codes are zero,
+ * which changes none of these costs; the other weights are random.
  *
  * <p>The profile is saved to {@code results/gpt_oss_block.xml} for the profile analyzer. The
  * checkpoint's two layers take about 10 GB of device memory, so the measurement is a long,
  * high-memory test: run it with {@code AR_LONG_TESTS} enabled and
  * {@code AR_HARDWARE_MEMORY_SCALE=7}.</p>
  */
-public class GptOssBlockProfileTest extends TestSuiteBase implements RotationFeatures {
+public class GptOssBlockProfileTest extends TestSuiteBase {
 	/** Positions the full-attention caches hold in this measurement. */
 	private static final int SEQ_LEN = 4096;
 
@@ -71,9 +70,6 @@ public class GptOssBlockProfileTest extends TestSuiteBase implements RotationFea
 		GptOssConfig config = targetConfig();
 		GptOssSyntheticCheckpoint synthetic = new GptOssSyntheticCheckpoint(config, 41, false);
 		PackedCollection position = new PackedCollection(1);
-		PackedCollection rope = computeYarnRopeFreqs(config.seqLen, config.headSize, config.ropeTheta,
-				config.ropeFactor, config.ropeOriginalContext, config.ropeBetaFast,
-				config.ropeBetaSlow).evaluate();
 		OperationProfileNode profile = new OperationProfileNode("gpt_oss_block");
 
 		try (StateDictionary published = synthetic.toStateDictionary();
@@ -83,8 +79,9 @@ public class GptOssBlockProfileTest extends TestSuiteBase implements RotationFea
 			CompiledModel compiled = null;
 			try {
 				WeightGroup block = checkpoint.group("model.layers.1");
-				Model model = synthetic.blockModel(block, config.seqLen, rope, position);
+				Model model = synthetic.blockModel(block, config.seqLen, position);
 
+				Hardware.getLocalHardware().assignProfile(profile);
 				long start = System.nanoTime();
 				compiled = model.compile(false, profile);
 				long compileMillis = (System.nanoTime() - start) / 1000000;
@@ -111,24 +108,13 @@ public class GptOssBlockProfileTest extends TestSuiteBase implements RotationFea
 				profile.save("results/gpt_oss_block.xml");
 				log("compileMillis=" + compileMillis
 						+ " firstForwardMillis=" + firstMillis + " stepMillis=" + stepMillis
-						+ " profiledLeafOperations=" + leaves(profile)
+						+ " kernels=" + profile.getOperationSources().size()
 						+ " peakTrackedGrowthMB=" + (peak / MemoryPeakSampler.MB));
 			} finally {
+				Hardware.getLocalHardware().clearProfile();
 				if (compiled != null) compiled.destroy();
 				checkpoint.destroy();
 			}
 		}
-	}
-
-	/**
-	 * Counts the operations of a profile that contain no other operations: the kernels and host
-	 * operations the compiled model runs.
-	 *
-	 * @param node the profile, or a node of it
-	 * @return the number of leaf operations under it
-	 */
-	private static int leaves(OperationProfileNode node) {
-		if (node.getChildren().isEmpty()) return 1;
-		return node.getChildren().stream().mapToInt(GptOssBlockProfileTest::leaves).sum();
 	}
 }

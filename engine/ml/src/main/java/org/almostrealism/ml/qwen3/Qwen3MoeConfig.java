@@ -18,6 +18,7 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.model.WeightGroup;
 
 import java.util.Map;

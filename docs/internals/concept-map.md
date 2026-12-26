@@ -972,7 +972,7 @@ so that a later round does not examine them again without a reason.
   are new types whose only supertypes are mixins or nothing. Each is a new concept with no
   existing contract to align onto: respectively a fixed low-dimensional layout of embeddings, the
   per-program operator cache that backends extend, a (memory, offset) value pair, a callback
-  for recording where samples came from, and a package-private file reader.
+  for recording where samples came from, and a reader of a checkpoint's JSON files.
 
 ---
 

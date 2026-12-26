@@ -68,7 +68,7 @@ import java.util.function.Consumer;
  * @see StateDictionary
  * @see Qwen3Config
  * @see Qwen3Tokenizer
- * @see AttentionFeatures
+ * @see CheckpointDecoder
  * @author Michael Murray
  */
 public class Qwen3 extends CheckpointDecoder<Qwen3Config> {

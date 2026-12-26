@@ -24,7 +24,6 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 /**
  * The element types a tensor in a GGUF file can be stored as: the {@code ggml_type} codes of
@@ -149,15 +148,19 @@ public enum GgmlType implements CollectionFeatures {
 	/**
 	 * MX 4-bit floating point (the Open Compute Project Microscaling format): blocks of 32 values
 	 * sharing one power-of-two scale. A block is an exponent byte {@code e} (E8M0, biased by
-	 * {@value #MXFP4_SCALE_BIAS}) and 16 bytes of 4-bit E2M1 codes, the first 16 in the low
+	 * 127) and 16 bytes of 4-bit E2M1 codes, the first 16 in the low
 	 * nibbles and the last 16 in the high nibbles; {@code x = fp4(q) 2^(e - 127)}, where
 	 * {@code fp4} is the E2M1 value of a code.
 	 *
 	 * <p>The E2M1 value is computed on the device from the code: the low three bits {@code m}
 	 * give the magnitude, {@code m / 2} for {@code m <= 4}, {@code m - 2} for {@code m} of 5 and
-	 * 6, and 6 for {@code m = 7}, each exact; the high bit is the sign. The scale factor is
-	 * gathered on the device from a table of the format's 256 powers of two, which the exponent
-	 * bytes index.</p>
+	 * 6, and 6 for {@code m = 7}, each exact; the high bit is the sign.</p>
+	 *
+	 * <p>The scale factor is also computed on the device, as a product of one power of two for each
+	 * bit of the exponent byte: bit 0 gives 1 or 2, and bit {@code b} from 1 to 7 gives
+	 * {@code 2^-(2^(b-1))} when clear and {@code 2^(2^(b-1))} when set. The exponents of the clear
+	 * and set bits sum to {@code e - 127}, and since every factor is a power of two each product is
+	 * exact, which a device {@code pow} is not in single precision.</p>
 	 */
 	MXFP4(39, "MXFP4", 32, 17, List.of(
 			new Plane("e", 1, (data, block, i) -> data.get(block) & 0xFF),
@@ -169,25 +172,35 @@ public enum GgmlType implements CollectionFeatures {
 			CollectionProducer magnitude = lessThan(m, c(4.0), m.multiply(0.5),
 					lessThan(m, c(6.0), m.subtract(2.0), c(6.0), true), true);
 			return lessThan(code, c(8.0), magnitude, magnitude.minus())
-					.multiply(c(shape(planes.get(0)), c(MXFP4_SCALES), planes.get(0)));
+					.multiply(scale(planes.get(0), 0, 8));
+		}
+
+		/**
+		 * Returns the product of the factors of some consecutive bits of each exponent byte; over
+		 * all eight bits it is the scale factor {@code 2^(e - 127)}. The product is a balanced
+		 * tree, which keeps the graph shallow and every partial product a normal number.
+		 *
+		 * @param e    the exponent bytes
+		 * @param bit  the lowest of the bits
+		 * @param bits the number of bits, a power of two
+		 * @return the products, of the exponents' shape
+		 */
+		private CollectionProducer scale(CollectionProducer e, int bit, int bits) {
+			if (bits > 1) {
+				return scale(e, bit, bits / 2).multiply(scale(e, bit + bits / 2, bits / 2));
+			}
+
+			double weight = 1 << bit;
+			double set = bit == 0 ? 2.0 : Math.scalb(1.0, 1 << (bit - 1));
+			double clear = bit == 0 ? 1.0 : 1.0 / set;
+			return lessThan(e.mod(2.0 * weight), c(weight), c(clear), c(set));
 		}
 	},
 	/** 4-bit floating point blocks of 64 with E4M3 scales; layout known, values not yet decoded. */
 	NVFP4(40, "NVFP4", 64, 36, List.of());
 
 	/** The number of bytes holding the codes of one {@link #MXFP4} block, two codes to a byte. */
-	public static final int MXFP4_BLOCK_BYTES = 16;
-
-	/** The exponent bias of an MXFP4 scale byte. */
-	public static final int MXFP4_SCALE_BIAS = 127;
-
-	/**
-	 * The factor of each {@link #MXFP4} scale byte, {@code 2^(e - 127)} by {@code e}. A table
-	 * rather than a device {@code pow}, which is not exact in single precision, keeps every value
-	 * the exact power-of-two multiple of its code that the format defines.
-	 */
-	private static final double[] MXFP4_SCALES = IntStream.range(0, 256)
-			.mapToDouble(e -> Math.scalb(1.0, e - MXFP4_SCALE_BIAS)).toArray();
+	public static final int MXFP4_BLOCK_BYTES = MXFP4.getBlockSize() / 2;
 
 	/** The {@code ggml_type} code that identifies the type in a tensor descriptor. */
 	private final int code;

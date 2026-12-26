@@ -189,6 +189,29 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Destroying a view drops the operations that fill its computed weights, so its setup has
+	 * nothing left to write, while a group taken from it earlier keeps its own.
+	 */
+	@Test(timeout = 60000)
+	public void destroyedViewHasNoSetup() {
+		PackedCollection decoded = new PackedCollection(4);
+		try (StateDictionary base = base()) {
+			Supplier<Runnable> fill = a("fill", p(decoded), cp(base.get("b")).add(1.0));
+			StateDictionary view = base.restructured(Set.of(),
+					Map.of("experts.w", decoded), Map.of("experts.w", fill));
+			OperationList before = (OperationList) view.setup();
+			StateDictionary group = view.group("experts");
+
+			view.destroy();
+			Assert.assertEquals(1, before.size());
+			Assert.assertTrue(((OperationList) view.setup()).isEmpty());
+			Assert.assertEquals(1, ((OperationList) group.setup()).size());
+		} finally {
+			decoded.destroy();
+		}
+	}
+
+	/**
 	 * A restructured view of a GGUF dictionary removes a block-quantised weight like any other,
 	 * keeps the quantised weights it does not remove (with the file's metadata), and refuses to add
 	 * a name a kept quantised weight already holds. The original keeps its quantised weight.

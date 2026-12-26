@@ -212,7 +212,9 @@ stream, 64/8 heads of 64, 32 experts of 2880, 4096 cache rows) on synthetic weig
 Measured on an Apple M5 Ultra with the Metal backend, `AR_HARDWARE_MEMORY_SCALE=7`, when the test
 decoded both layers by hand before compiling. The test now compiles the layer over its group of the
 checkpoint, whose setup decodes that layer's experts only, so its logged compile time includes that
-decoding. The memory
+decoding. It also gives the layer the rotary table as the producer the full decoder uses, not as a
+table evaluated beforehand, and logs the number of compiled kernels rather than of profile leaves,
+so a new run is not directly comparable with these figures. The memory
 figure starts after the published tensors were allocated, so it is the decoded experts of the whole
 two-layer checkpoint (a checkpoint needs an even number of layers; 32-bit experts are about
 3.2 GB per layer), the layer's 4096-row caches and the compiled layer's buffers. The published

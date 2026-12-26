@@ -19,7 +19,7 @@ package org.almostrealism.ml.gptoss;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
-import org.almostrealism.ml.qwen3.CheckpointJson;
+import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;

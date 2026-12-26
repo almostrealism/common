@@ -228,6 +228,7 @@ public class Qwen3Config extends TransformerConfig {
 	 *                               count or size is not positive
 	 */
 	public Qwen3Config validate() {
+		// TODO(review): TransformerConfig now rejects all of these but a zero layerCount at construction
 		if (headCount % kvHeadCount != 0) {
 			throw new IllegalStateException(
 				String.format("headCount (%d) must be divisible by kvHeadCount (%d)",
