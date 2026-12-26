@@ -151,7 +151,7 @@ public class ColimaNodeTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void defaultsToColimaContext() {
 		Assert.assertEquals("a Colima Node with no configured context targets colima",
-				ColimaNode.DEFAULT_CONTEXT, ColimaNode.context(colimaConfig()));
+				ColimaNode.DEFAULT_CONTEXT, NodeKind.COLIMA.dockerContext(colimaConfig()));
 	}
 
 	/**
@@ -165,7 +165,7 @@ public class ColimaNodeTest extends TestSuiteBase {
 				"flowtree/agent:test", null, null, "");
 
 		Assert.assertEquals("an empty context resolves to colima", ColimaNode.DEFAULT_CONTEXT,
-				ColimaNode.context(config));
+				NodeKind.COLIMA.dockerContext(config));
 	}
 
 	/** A configured context overrides Colima's default, for a non-standard profile name. */
@@ -175,7 +175,7 @@ public class ColimaNodeTest extends TestSuiteBase {
 				"flowtree/agent:test", null, null, "colima-gpu");
 
 		Assert.assertEquals("the configured context is used verbatim", "colima-gpu",
-				ColimaNode.context(config));
+				NodeKind.COLIMA.dockerContext(config));
 	}
 
 	/**

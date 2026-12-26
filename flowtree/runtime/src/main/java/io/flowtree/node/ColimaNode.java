@@ -29,7 +29,8 @@ package io.flowtree.node;
  *
  * <p>Context selection is explicit and deterministic. The Node drives the
  * {@link NodeConfig#context() configured} context, or {@link #DEFAULT_CONTEXT Colima's
- * own default context} when none is configured, and that context is passed on every
+ * own default context} when none is configured, as {@link NodeKind#COLIMA} resolves it,
+ * and that context is passed on every
  * {@code docker --context <name>} invocation (see {@link DockerCliContainerLauncher}).
  * Because a Colima Node always names its context — never relying on the ambient
  * {@code DOCKER_CONTEXT} or the current-context setting — a host that runs Colima
@@ -80,19 +81,5 @@ public class ColimaNode extends DockerNode {
 	ColimaNode(NodeGroup parent, int maxJobs, int maxPeers, NodeConfig config,
 			ContainerLauncher launcher) {
 		super(parent, maxJobs, maxPeers, config, launcher);
-	}
-
-	/**
-	 * Resolves the {@code docker} context a Colima Node drives: the
-	 * {@link NodeConfig#context() configured} context when one is set, otherwise
-	 * {@link #DEFAULT_CONTEXT}. The result is never {@code null} or empty, so the Node
-	 * always names its context rather than leaving it to the ambient one.
-	 *
-	 * @param config  the Node's configuration.
-	 * @return  the context to target; never {@code null} or empty.
-	 */
-	static String context(NodeConfig config) {
-		String configured = config.context();
-		return configured == null || configured.isEmpty() ? DEFAULT_CONTEXT : configured;
 	}
 }

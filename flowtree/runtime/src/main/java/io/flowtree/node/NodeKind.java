@@ -81,7 +81,9 @@ public enum NodeKind implements KeyedConstant {
 	 * also runs Docker Desktop reaches the right daemon. Like {@link #DOCKER} its
 	 * platform is a property of the configured {@code nodes.<i>.image}, not of the
 	 * host, so {@link #describesHost()} is {@code false} and the host's automatic
-	 * labels are not copied onto it.
+	 * labels are not copied onto it. Its {@link #dockerContext(NodeConfig) context} is the
+	 * configured one or, when none is set, {@link ColimaNode#DEFAULT_CONTEXT}, so a Colima
+	 * Node always names its context rather than leaving it to the ambient one.
 	 */
 	COLIMA("colima") {
 		@Override
@@ -91,7 +93,8 @@ public enum NodeKind implements KeyedConstant {
 
 		@Override
 		String dockerContext(NodeConfig config) {
-			return ColimaNode.context(config);
+			String configured = config.context();
+			return configured == null || configured.isEmpty() ? ColimaNode.DEFAULT_CONTEXT : configured;
 		}
 
 		@Override

@@ -263,7 +263,7 @@ node_entries() {
 # <image> <engine>", where <context> is the docker context the Node drives ("-"
 # for the ambient one), <image> its worker image ("-" when none is configured)
 # and <engine> the engine it names, left out for docker. A colima Node with no context drives Colima's own `colima` context, exactly as
-# ColimaNode resolves it. Prints nothing when there is no node list.
+# NodeKind.COLIMA resolves it. Prints nothing when there is no node list.
 container_nodes() {
     local index kind context image account engine
     node_entries | while read -r index kind context image account engine _; do
