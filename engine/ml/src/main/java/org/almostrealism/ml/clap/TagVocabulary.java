@@ -19,7 +19,9 @@ package org.almostrealism.ml.clap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -169,6 +171,29 @@ public final class TagVocabulary {
 			if (tags.get(i).getLabel().equals(label)) return i;
 		}
 		return -1;
+	}
+
+	/**
+	 * Labels one score per tag: pairs each score with the label of the tag at the same
+	 * position, in the order of the tags.
+	 *
+	 * @param scores one score per tag, in the order of {@link #getTags()}
+	 * @return the scores keyed by tag label, in tag order, unmodifiable
+	 * @throws IllegalArgumentException if {@code scores} is {@code null} or its length is
+	 *                                  not the number of tags
+	 */
+	public Map<String, Double> label(double[] scores) {
+		if (scores == null || scores.length != tags.size()) {
+			throw new IllegalArgumentException("Got " +
+					(scores == null ? "no" : String.valueOf(scores.length)) +
+					" scores for a vocabulary of " + tags.size() + " tags");
+		}
+
+		Map<String, Double> labelled = new LinkedHashMap<>();
+		for (int i = 0; i < tags.size(); i++) {
+			labelled.put(tags.get(i).getLabel(), scores[i]);
+		}
+		return Collections.unmodifiableMap(labelled);
 	}
 
 	@Override
