@@ -155,7 +155,7 @@ public interface MemoryProvider<T extends Memory> extends Named {
 	 * @param length the number of elements to copy
 	 */
 	default void setMem(T mem, int offset, float[] source, int srcOffset, int length) {
-		setMem(mem, offset, IntStream.range(0, source.length).mapToDouble(i -> source[i]).toArray(), srcOffset, length);
+		setMem(mem, offset, IntStream.range(0, length).mapToDouble(i -> source[srcOffset + i]).toArray(), 0, length);
 	}
 
 	/**
@@ -190,7 +190,7 @@ public interface MemoryProvider<T extends Memory> extends Named {
 		double d[] = new double[length];
 		getMem(mem, sOffset, d, 0, length);
 		for (int i = 0; i < length; i++) {
-			out[i] = (float) d[i];
+			out[oOffset + i] = (float) d[i];
 		}
 	}
 
