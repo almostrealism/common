@@ -221,7 +221,7 @@ public class PackedCollectionPad extends TraversableExpressionComputation {
 	 */
 	@Override
 	public CollectionProducerComputation generate(List<Process<?, ?>> children) {
-		return pad(getShape(), position, (Producer<?>) children.get(1));
+		return new PackedCollectionPad(getShape(), position, (Producer<?>) children.get(1));
 	}
 
 	/**

@@ -20,6 +20,7 @@ import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
+import io.almostrealism.expression.Mask;
 import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
@@ -168,6 +169,29 @@ public class TraversableExpressionGatherTest extends TestSuiteBase implements Ex
 		Assert.assertFalse(diagonal.hasOverlappingValues(row, column, target));
 		Assert.assertTrue(band.hasOverlappingValues(row, column, target));
 		Assert.assertNull(band.uniqueNonZeroOffset(row, column, target));
+	}
+
+	/**
+	 * A mask whose guard depends on unknown data is still known to be zero wherever its masked
+	 * value is, so the overlap probe counts only the columns whose masked value is non-zero.
+	 */
+	@Test(timeout = 30000)
+	public void unknownGuardOverlapsOnlyWhereTheMaskedValueDoes() {
+		DefaultIndex row = new DefaultIndex("guardedRow", 8);
+		DefaultIndex column = new DefaultIndex("guardedColumn", 8);
+		Expression<?> target = row.multiply(8).add(column);
+		Expression<Boolean> guard = new InstanceReference<>(
+				new Variable<>("guardData", Double.class)).greaterThan(e(0.5));
+
+		TraversableExpression<Double> lastColumn = index -> (Expression)
+				conditional(guard, index.imod(8).divide(7), e(0));
+		TraversableExpression<Double> allButFirst = index -> (Expression)
+				conditional(guard, index.imod(8), e(0));
+
+		Assert.assertTrue(lastColumn.getValueAt(target) instanceof Mask);
+		Assert.assertFalse(lastColumn.hasOverlappingValues(row, column, target));
+		Assert.assertTrue(allButFirst.hasOverlappingValues(row, column, target));
+		Assert.assertNull(allButFirst.uniqueNonZeroOffset(row, column, target));
 	}
 
 	/**

@@ -763,11 +763,11 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @param axes Array of axis indices to pad (0-based)
 	 * @param depth Amount of padding to add on each side of the specified axes
 	 * @param collection The input collection to pad
-	 * @return A CollectionProducerComputation that produces the padded collection
+	 * @return A CollectionProducer that produces the padded collection
 	 *
 	 * @see #pad(Producer, int...)
 	 */
-	default CollectionProducerComputation pad(int[] axes, int depth, Producer<?> collection) {
+	default CollectionProducer pad(int[] axes, int depth, Producer<?> collection) {
 		TraversalPolicy shape = shape(collection);
 
 		int[] depths = new int[shape.getDimensions()];
@@ -793,12 +793,12 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @param collection The input collection to pad
 	 * @param depths Padding depth for each dimension. depths[i] specifies how much padding
 	 *               to add before and after the data in dimension i
-	 * @return A CollectionProducerComputation that produces the padded collection
+	 * @return A CollectionProducer that produces the padded collection
 	 * 
 	 * @see PackedCollectionPad
 	 * @see #pad(TraversalPolicy, TraversalPolicy, Producer)
 	 */
-	default CollectionProducerComputation pad(Producer<?> collection, int... depths) {
+	default CollectionProducer pad(Producer<?> collection, int... depths) {
 		TraversalPolicy shape = shape(collection);
 
 		int[] dims = new int[shape.getDimensions()];
@@ -838,20 +838,12 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 */
 	default CollectionProducer pad(TraversalPolicy shape, Producer<?> collection, int... pos) {
 		int traversalAxis = shape.getTraversalAxis();
+		TraversalPolicy position = new TraversalPolicy(true, pos);
 
-		TraversalPolicy inputShape = shape(collection);
-		if (inputShape.equalsIgnoreAxis(shape) && IntStream.of(pos).allMatch(p -> p == 0)) {
-			if (collection instanceof CollectionProducer && inputShape.getTraversalAxis() == traversalAxis) {
-				return (CollectionProducer) collection;
-			}
-
-			return traverse(traversalAxis, (Producer<PackedCollection>) collection);
-		}
-
-		if (traversalAxis == shape.getDimensions()) {
-			return pad(shape, new TraversalPolicy(true, pos), collection);
+		if (traversalAxis == shape.getDimensions() || isIdentityPad(shape, position, collection)) {
+			return pad(shape, position, collection);
 		} else {
-			return pad(shape.traverseEach(), new TraversalPolicy(true, pos), collection)
+			return pad(shape.traverseEach(), position, collection)
 					.traverse(traversalAxis);
 		}
 	}
@@ -863,8 +855,11 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * 
 	 * <p>This method directly instantiates a {@link PackedCollectionPad} computation that implements
 	 * the padding logic. If the input collection is known to be zero (via {@link Algebraic#isZero()}),
-	 * this method optimizes by returning a zeros collection instead.</p>
-	 * 
+	 * this method optimizes by returning a zeros collection instead. If the output shape has the
+	 * input's dimensions and every offset is zero there is nothing to pad, and the input itself is
+	 * returned. Every other {@code pad} method builds its result here, so both hold for all of
+	 * them.</p>
+	 *
 	 * <p><strong>Usage in Neural Networks:</strong></p>
 	 * <p>Padding is commonly used in convolutional neural networks to:</p>
 	 * <ul>
@@ -876,18 +871,41 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @param shape The complete output shape specification
 	 * @param position The positioning policy specifying where input data is placed
 	 * @param collection The input collection producer
-	 * @return A CollectionProducerComputation that implements the padding operation,
-	 *         or a zeros collection if the input is zero
-	 * 
+	 * @return A CollectionProducer that implements the padding operation, a zeros collection if
+	 *         the input is zero, or the input (traversed along the axis of {@code shape}) if no
+	 *         padding is needed
+	 *
 	 * @see PackedCollectionPad
 	 * @see TraversalPolicy
 	 * @see Algebraic#isZero() 
 	 */
-	default CollectionProducerComputation pad(TraversalPolicy shape, TraversalPolicy position, Producer<?> collection) {
+	default CollectionProducer pad(TraversalPolicy shape, TraversalPolicy position, Producer<?> collection) {
 		if (Algebraic.isZero(collection)) {
 			return zeros(shape);
+		} else if (isIdentityPad(shape, position, collection)) {
+			if (collection instanceof CollectionProducer &&
+					shape(collection).getTraversalAxis() == shape.getTraversalAxis()) {
+				return (CollectionProducer) collection;
+			}
+
+			return traverse(shape.getTraversalAxis(), (Producer<PackedCollection>) collection);
 		}
 
 		return new PackedCollectionPad(shape, position, collection);
+	}
+
+	/**
+	 * Returns whether a pad leaves its input as it is: the output has the input's dimensions, and
+	 * there is one offset for each of them, all zero.
+	 *
+	 * @param shape      the output shape
+	 * @param position   the offset of the input within the output along each dimension
+	 * @param collection the input
+	 * @return {@code true} if the padded collection is the input
+	 */
+	private boolean isIdentityPad(TraversalPolicy shape, TraversalPolicy position, Producer<?> collection) {
+		return position.getDimensions() == shape.getDimensions() &&
+				IntStream.range(0, position.getDimensions()).allMatch(i -> position.length(i) == 0) &&
+				shape(collection).equalsIgnoreAxis(shape);
 	}
 }

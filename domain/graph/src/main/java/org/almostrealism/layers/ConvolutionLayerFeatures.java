@@ -32,11 +32,8 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 
 import java.util.List;
-import java.util.function.BinaryOperator;
 import java.util.function.Function;
-import java.util.function.IntFunction;
 import java.util.function.Supplier;
-import java.util.function.UnaryOperator;
 
 /**
  * Factory interface for convolution and pooling layers.
@@ -484,76 +481,66 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 					+ "channel, not biases " + biases.getShape() + " for filters " + filterShape);
 		}
 
+		int last = axes - 1;
 		int[] terms = new int[axes];
-		int[] planes = new int[axes + 1];
-		int[] window = new int[axes + 1];
-		int[] windowPadding = new int[axes + 1];
+		int[] outer = new int[axes];
+		int[] window = new int[axes + 2];
+		int[] windowPadding = new int[axes + 2];
 		int[] taps = new int[axes + 2];
-		planes[0] = batch * inChannels;
-		window[0] = planes[0];
+		outer[0] = inChannels;
+		window[0] = batch;
+		window[1] = inChannels;
 		taps[0] = inChannels;
 		taps[1] = outChannels;
 		for (int a = 0; a < axes; a++) {
-			int kernel = filterShape.length(a + 2);
 			int lastPosition = outputShape.length(a + 2) + cropBefore[a] - 1;
-			terms[a] = (kernel + strides[a] - 1) / strides[a];
-			planes[a + 1] = inputShape.length(a + 2);
-			window[a + 1] = Math.max(planes[a + 1], lastPosition / strides[a] + 1) + terms[a] - 1;
-			windowPadding[a + 1] = terms[a] - 1;
+			terms[a] = (filterShape.length(a + 2) + strides[a] - 1) / strides[a];
+			if (a < last) outer[a + 1] = terms[a];
+			window[a + 2] = Math.max(inputShape.length(a + 2), lastPosition / strides[a] + 1) + terms[a] - 1;
+			windowPadding[a + 2] = terms[a] - 1;
 			taps[a + 2] = terms[a] * strides[a];
 		}
 
-		int last = axes - 1;
-		int volume = outputShape.getTotalSize() / (batch * outChannels);
-		int[] outputStride = new int[axes];
-		int[] termStride = new int[axes];
-		outputStride[last] = 1;
-		int outerTerms = 1;
-		for (int a = last - 1; a >= 0; a--) {
-			outputStride[a] = outputStride[a + 1] * outputShape.length(a + 3);
-			termStride[a] = outerTerms;
-			outerTerms *= terms[a];
-		}
-
-		int channelTerms = outerTerms;
-		IntFunction<UnaryOperator<Expression<?>>> position = a -> outputIdx ->
-				outputIdx.divide(outputStride[a]).imod(outputShape.length(a + 2)).add(cropBefore[a]);
-		IntFunction<BinaryOperator<Expression<?>>> term = a -> (outerIdx, innerIdx) ->
-				a == last ? innerIdx : outerIdx.divide(termStride[a]).imod(terms[a]);
+		TraversalPolicy outerShape = shape(outer);
+		TraversalPolicy windowShape = shape(window);
+		TraversalPolicy tapShape = shape(taps);
 
 		LoopedWeightedSumComputation.InputIndexer inputIndexer = (outputIdx, outerIdx, innerIdx) -> {
-			Expression<?> index = outputIdx.divide(volume * outChannels).multiply(inChannels)
-					.add(outerIdx.divide(channelTerms));
+			Expression<?>[] output = outputShape.position(outputIdx);
+			Expression<?>[] term = outerShape.position(outerIdx);
+			Expression<?>[] position = new Expression[axes + 2];
+			position[0] = output[0];
+			position[1] = term[0];
 			for (int a = 0; a < axes; a++) {
-				index = index.multiply(window[a + 1])
-						.add(position.apply(a).apply(outputIdx).divide(strides[a]))
-						.add(term.apply(a).apply(outerIdx, innerIdx));
+				position[a + 2] = output[a + 2].add(cropBefore[a]).divide(strides[a])
+						.add(a == last ? innerIdx : term[a + 1]);
 			}
 
-			return index;
+			return windowShape.index(position);
 		};
 
 		LoopedWeightedSumComputation.WeightIndexer weightIndexer = (outputIdx, outerIdx, innerIdx) -> {
-			Expression<?> index = outerIdx.divide(channelTerms).multiply(outChannels)
-					.add(outputIdx.divide(volume).imod(outChannels));
+			Expression<?>[] output = outputShape.position(outputIdx);
+			Expression<?>[] term = outerShape.position(outerIdx);
+			Expression<?>[] position = new Expression[axes + 2];
+			position[0] = term[0];
+			position[1] = output[1];
 			for (int a = 0; a < axes; a++) {
-				Expression<?> flipped = term.apply(a).apply(outerIdx, innerIdx).multiply(-1).add(terms[a] - 1);
-				index = index.multiply(taps[a + 2])
-						.add(flipped.multiply(strides[a]))
-						.add(position.apply(a).apply(outputIdx).imod(strides[a]));
+				Expression<?> flipped = (a == last ? innerIdx : term[a + 1]).multiply(-1).add(terms[a] - 1);
+				position[a + 2] = flipped.multiply(strides[a])
+						.add(output[a + 2].add(cropBefore[a]).imod(strides[a]));
 			}
 
-			return index;
+			return tapShape.index(position);
 		};
 
-		TraversalPolicy windowShape = shape(window);
-		TraversalPolicy tapShape = shape(taps);
+		int volume = outputShape.getTotalSize() / (batch * outChannels);
 		return input -> {
-			CollectionProducer windows = pad(windowShape, c(input).reshape(planes), windowPadding);
+			CollectionProducer windows = pad(windowShape, c(input).reshape(inputShape), windowPadding);
 			CollectionProducer weights = pad(tapShape, cp(filters), new int[axes + 2]);
 
 			CollectionProducer result = c(new LoopedWeightedSumComputation("convTransposeLooped",
-					outputShape.traverseEach(), inChannels * channelTerms, terms[last],
+					outputShape.traverseEach(), outerShape.getTotalSize(), terms[last],
 					windowShape, tapShape, inputIndexer, weightIndexer, windows, weights));
 
 			if (biases != null) {
@@ -621,7 +608,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param minimum the smallest value allowed
 	 * @throws IllegalArgumentException if there is not one value per axis or one is below the minimum
 	 */
-	private void requireAxes(String name, int[] values, int axes, int minimum) {
+	private static void requireAxes(String name, int[] values, int axes, int minimum) {
 		if (values == null || values.length != axes) {
 			throw new IllegalArgumentException(name + " requires one value for each of the " + axes
 					+ " volume axes");

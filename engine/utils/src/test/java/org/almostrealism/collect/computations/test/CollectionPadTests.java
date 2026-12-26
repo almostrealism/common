@@ -365,6 +365,30 @@ public class CollectionPadTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Every {@code pad} method answers a request that needs no padding with the input itself, so
+	 * the choice of method does not change the generated program.
+	 */
+	@Test(timeout = 30000)
+	public void padIdentityIsTheInputForEveryMethod() {
+		CollectionProducer input = cp(pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3)));
+
+		Assert.assertSame(input, input.pad(0, 0));
+		Assert.assertSame(input, pad(input, 0, 0));
+		Assert.assertSame(input, pad(new int[] { 1 }, 0, input));
+		Assert.assertSame(input, pad(shape(2, 3), new TraversalPolicy(true, 0, 0), input));
+		assertSameProgram(pad(shape(2, 3).traverse(1), input, 0, 0).multiply(2.0),
+				pad(shape(2, 3).traverse(1), new TraversalPolicy(true, 0, 0), input).multiply(2.0));
+	}
+
+	/** An offset missing for a dimension is refused, even when the target shape is that of the input. */
+	@Test(timeout = 30000)
+	public void padRequiresAnOffsetForEveryDimension() {
+		CollectionProducer input = cp(pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3)));
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> pad(shape(2, 3), input, 0));
+	}
+
+	/**
 	 * Zero offsets with a larger target shape still pad: the input fills the leading
 	 * positions and the remainder is zero.
 	 */

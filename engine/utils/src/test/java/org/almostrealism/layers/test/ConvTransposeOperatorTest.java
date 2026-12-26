@@ -49,8 +49,14 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 	/** Tolerance for floating-point comparisons. */
 	private static final double TOLERANCE = 1e-4;
 
-	/** The most characters the largest generated kernel of the realistic case may have. */
+	/** The most characters the largest generated kernel of the realistic volume may have. */
 	private static final int SOURCE_LIMIT = 40_000;
+
+	/**
+	 * The most characters the largest generated kernel of the realistic sequence may have, well below
+	 * the 26,000 of a sum over every filter element of an input spread out with zeros.
+	 */
+	private static final int SEQUENCE_SOURCE_LIMIT = 8_000;
 
 	/** Receives one product of the transposed convolution. */
 	@FunctionalInterface
@@ -288,6 +294,15 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 		}
 	}
 
+	/** The gradients when the height and width kernels, but not the depth kernel, are not multiples of the stride. */
+	@Test(timeout = 240000)
+	public void unevenKernelGradients() {
+		try (Case uneven = new Case(shape(1, 2, 2, 2, 3), shape(2, 2, 2, 3, 3),
+				new int[] { 2, 2, 2 }, new int[] { 0, 1, 0 }, new int[] { 0, 0, 1 })) {
+			uneven.assertGradients("uneven");
+		}
+	}
+
 	/**
 	 * Upsampling 64 channels of 4 frames of 16x16 by 2 on every axis with a 3x4x4 kernel, the size of
 	 * a video decoder stage, generates a kernel within {@link #SOURCE_LIMIT}.
@@ -297,7 +312,7 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 	public void realisticKernelSize() {
 		try (Case stage = new Case(shape(1, 64, 4, 16, 16), shape(64, 64, 3, 4, 4),
 				new int[] { 2, 2, 2 }, new int[] { 0, 1, 1 }, new int[] { 1, 1, 1 })) {
-			assertKernelSize("convTranspose 64x4x16x16", () -> {
+			assertKernelSize("convTranspose 64x4x16x16", SOURCE_LIMIT, () -> {
 				Model model = new Model(stage.inputShape);
 				model.add(stage.layer());
 				return model;
@@ -305,31 +320,37 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 		}
 	}
 
-	/** Records what the one-axis layer costs at the size of an audio decoder stage. */
+	/**
+	 * Upsampling 64 channels of 256 samples by 8 with a kernel of 16, the size of an audio decoder
+	 * stage, through the one-axis layer: its output is that of the equivalent volume of one frame of
+	 * one row, and its kernel is within {@link #SEQUENCE_SOURCE_LIMIT}.
+	 */
 	@Test(timeout = 240000)
 	@TestDepth(2)
 	public void realisticSequenceKernelSize() {
-		try (PackedCollection input = rand(shape(1, 64, 256), new Random(5)).evaluate();
-			 PackedCollection filters = rand(shape(64, 32, 16), new Random(6)).evaluate()) {
-			assertKernelSize("convTranspose1d 64x256", () -> {
+		try (Case stage = new Case(shape(1, 64, 1, 1, 256), shape(64, 32, 1, 1, 16),
+				new int[] { 1, 1, 8 }, new int[] { 0, 0, 4 }, new int[] { 0, 0, 4 })) {
+			assertKernelSize("convTranspose1d 64x256", SEQUENCE_SOURCE_LIMIT, () -> {
 				Model model = new Model(shape(1, 64, 256));
-				model.add(convTranspose1d(1, 64, 32, 256, 16, 8, 4, filters, null));
+				model.add(convTranspose1d(1, 64, 32, 256, 16, 8, 4, stage.filters, stage.biases));
 				return model;
-			}, input, output -> log("sequence hash=" + Arrays.hashCode(output.toArray())));
+			}, stage.input.reshape(shape(1, 64, 256)),
+					output -> assertClose("sequence", stage.expected(), output.toArray()));
 		}
 	}
 
 	/**
 	 * Measures a cold build and inference pass of a model, checks its output, and asserts that its
-	 * largest kernel is within {@link #SOURCE_LIMIT}. The compiled model is destroyed only after its
+	 * largest kernel has fewer characters than the limit. The compiled model is destroyed only after its
 	 * output has been checked.
 	 *
 	 * @param label the name of the workload
+	 * @param limit the most characters the largest kernel may have
 	 * @param build builds the model
 	 * @param input the input of the pass
 	 * @param check checks the output of the pass
 	 */
-	private void assertKernelSize(String label, Supplier<Model> build, PackedCollection input,
+	private void assertKernelSize(String label, int limit, Supplier<Model> build, PackedCollection input,
 								  Consumer<PackedCollection> check) {
 		List<CompiledModel> compiled = new ArrayList<>();
 		try {
@@ -341,7 +362,7 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 			log(measurement.summary());
 			check.accept(measurement.getOutput());
 			assertTrue("maxSourceChars=" + measurement.getMaxSourceChars(),
-					measurement.getMaxSourceChars() < SOURCE_LIMIT);
+					measurement.getMaxSourceChars() < limit);
 		} finally {
 			Destroyable.destroy(compiled);
 		}
