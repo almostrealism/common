@@ -264,9 +264,7 @@ public class Repeated<T> extends Scope<T> {
 	@Override
 	public void write(CodePrintWriter w) {
 		w.renderMetadata(getMetadata());
-		for (Method m : getMethods()) { w.println(m); }
 		for (Statement s : getStatements()) { w.println(s); }
-		for (ExpressionAssignment<?> v : getVariables()) { w.println(v); }
 
 		w.println("for (int " + getIndex().getName() + " = 0; " + getCondition().getExpression(w.getLanguage()) + ";) {");
 		for (Scope v : getChildren()) { v.write(w); }
@@ -507,14 +505,10 @@ public class Repeated<T> extends Scope<T> {
 		copyConfigurationTo(result);
 		result.getParameters().addAll(getParameters());
 		result.getRequiredScopes().addAll(getRequiredScopes());
-		result.getMethods().addAll(getMethods());
 		result.getStatements().addAll(getStatements());
-		result.getStatements().addAll(getVariables());
 		result.getMetrics().addAll(getMetrics());
 		loop.getRequiredScopes().clear();
-		loop.getMethods().clear();
 		loop.getStatements().clear();
-		loop.getVariables().clear();
 		loop.getMetrics().clear();
 
 		// Seed the accumulators before the loop and store them back after it closes.
@@ -583,10 +577,10 @@ public class Repeated<T> extends Scope<T> {
 	 * sub-expressions, creates new declarations for them, replaces the sub-expressions
 	 * with references to the declarations, and returns the declarations for hoisting.</p>
 	 *
-	 * <p>Both declaration and non-declaration assignments are processed, as well as
-	 * scope variables. Declaration assignments use a lower extraction depth threshold
-	 * ({@code minDepth = 1}) while non-declaration assignments use a higher threshold
-	 * ({@code minDepth = 3}) to avoid extracting trivially cheap sub-expressions.</p>
+	 * <p>Both declaration and non-declaration assignments are processed. Declaration
+	 * assignments use a lower extraction depth threshold ({@code minDepth = 1}) while
+	 * non-declaration assignments use a higher threshold ({@code minDepth = 3}) to avoid
+	 * extracting trivially cheap sub-expressions.</p>
 	 *
 	 * @param variantNames the set of loop-variant variable names
 	 * @param writtenArrays the arrays the loop body may write, and those it declares
@@ -645,22 +639,6 @@ public class Repeated<T> extends Scope<T> {
 		if (statementsChanged) {
 			scope.getStatements().clear();
 			scope.getStatements().addAll(updatedStatements);
-		}
-
-		// Also process the deprecated variables list which may contain assignments
-		List<ExpressionAssignment<?>> updatedVariables = new ArrayList<>();
-		boolean variablesChanged = false;
-
-		for (ExpressionAssignment<?> var : scope.getVariables()) {
-			ExpressionAssignment<?> result = extractSubExpressionsFromAssignment(
-					var, variantNames, writtenArrays, loopIndices, extracted, extractIdx, declarations);
-			updatedVariables.add(result);
-			if (result != var) variablesChanged = true;
-		}
-
-		if (variablesChanged) {
-			scope.getVariables().clear();
-			scope.getVariables().addAll(updatedVariables);
 		}
 
 		for (Scope<?> child : scope.getChildren()) {
@@ -1098,6 +1076,17 @@ public class Repeated<T> extends Scope<T> {
 	@Override
 	public List<ExpressionAssignment<?>> collectAssignments() {
 		return null;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Always {@code false}: the children of a loop are its body, which runs once per
+	 * iteration after the statements that precede the loop.</p>
+	 */
+	@Override
+	public boolean isSequence() {
+		return false;
 	}
 
 	/**
