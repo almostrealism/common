@@ -86,9 +86,9 @@ public class SAMEAutoEncoderTestFixture implements CodeFeatures {
 				false, true, true, 2.0, 3, ResamplingConfig.AttentionWindow.CHUNKED);
 
 		Map<String, PackedCollection> w = new HashMap<>();
-		encoder.weightShapes("encoder.layers.0").forEach((key, dims) -> w.put(key, randn(random, dims)));
+		encoder.weightShapes("encoder.layers.0").forEach((key, dims) -> w.put(key, randn(random, dims.extent())));
 		decoder.weightShapes("decoder.layers.3").forEach((key, dims) -> {
-			PackedCollection weight = randn(random, dims);
+			PackedCollection weight = randn(random, dims.extent());
 			w.put(key, residualGain != 1.0 && writesResidual(key)
 					? cp(weight).multiply(residualGain).evaluate() : weight);
 		});

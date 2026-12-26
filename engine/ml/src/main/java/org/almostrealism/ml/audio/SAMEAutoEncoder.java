@@ -239,14 +239,14 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 *
 	 * @return weight key to shape, insertion-ordered
 	 */
-	public Map<String, int[]> weightShapes() {
-		Map<String, int[]> shapes = new LinkedHashMap<>(encoderConfig.weightShapes(ENCODER_RESAMPLING));
-		int[] encoderProjection = encoderProjectionShape();
+	public Map<String, TraversalPolicy> weightShapes() {
+		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>(encoderConfig.weightShapes(ENCODER_RESAMPLING));
+		TraversalPolicy encoderProjection = encoderProjectionShape();
 		shapes.put(ENCODER_PROJECTION + ".weight", encoderProjection);
-		shapes.put(ENCODER_PROJECTION + ".bias", new int[] {encoderProjection[0]});
-		int[] decoderProjection = decoderProjectionShape();
+		shapes.put(ENCODER_PROJECTION + ".bias", new TraversalPolicy(encoderProjection.length(0)));
+		TraversalPolicy decoderProjection = decoderProjectionShape();
 		shapes.put(DECODER_PROJECTION + ".weight", decoderProjection);
-		shapes.put(DECODER_PROJECTION + ".bias", new int[] {decoderProjection[0]});
+		shapes.put(DECODER_PROJECTION + ".bias", new TraversalPolicy(decoderProjection.length(0)));
 		shapes.putAll(decoderConfig.weightShapes(DECODER_RESAMPLING));
 		return shapes;
 	}
@@ -257,8 +257,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 *
 	 * @return the weight shape
 	 */
-	private int[] encoderProjectionShape() {
-		return new int[] {latentDim, encoderConfig.getOutChannels()};
+	private TraversalPolicy encoderProjectionShape() {
+		return new TraversalPolicy(latentDim, encoderConfig.getOutChannels());
 	}
 
 	/**
@@ -267,8 +267,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 *
 	 * @return the weight shape
 	 */
-	private int[] decoderProjectionShape() {
-		return new int[] {decoderConfig.getInChannels(), latentDim};
+	private TraversalPolicy decoderProjectionShape() {
+		return new TraversalPolicy(decoderConfig.getInChannels(), latentDim);
 	}
 
 	/**
@@ -429,10 +429,10 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * @throws IllegalArgumentException if {@code key.weight} is missing or its shape is not
 	 *                                  {@code expected}
 	 */
-	private WeightGroup latentProjection(String key, int[] expected) {
+	private WeightGroup latentProjection(String key, TraversalPolicy expected) {
 		PackedCollection weight = weights.get(key + ".weight");
-		if (weight == null || !Arrays.equals(weight.getShape().extent(), expected)) {
-			throw new IllegalArgumentException(key + ".weight must have shape " + Arrays.toString(expected));
+		if (weight == null || !Arrays.equals(weight.getShape().extent(), expected.extent())) {
+			throw new IllegalArgumentException(key + ".weight must have shape " + expected);
 		}
 
 		return weights.group(key);

@@ -112,9 +112,9 @@ public class SAMEAutoEncoderFixture implements CodeFeatures {
 	public StateDictionary weights(double outputGain) {
 		Map<String, PackedCollection> w = new HashMap<>();
 		config(true).weightShapes("encoder.layers.0").forEach((key, dims) ->
-				w.put(key, randn(key, shape(dims))));
+				w.put(key, randn(key, dims)));
 		config(false).weightShapes("decoder.layers.3").forEach((key, dims) -> {
-			PackedCollection weight = randn(key, shape(dims));
+			PackedCollection weight = randn(key, dims);
 			w.put(key, writesResidual(key) ? cp(weight).multiply(outputGain).evaluate() : weight);
 		});
 

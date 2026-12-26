@@ -35,6 +35,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 import java.util.function.DoubleSupplier;
 
@@ -353,6 +354,50 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	public void crossAttentionBuildsWithoutScoreCapture() {
 		Block block = buildCross(1, null, PackedCollection.of(1.0, 1.0), null);
 		assertEquals(BATCH * 2 * 4, block.getOutputShape().getTotalSize());
+	}
+
+	/**
+	 * A context projection of whole {@code dim}-wide sections, with key sections followed by a value
+	 * section, gives one operand per section, each of shape {@code [batch, heads, contextSeqLen, dimHead]}.
+	 */
+	@Test(timeout = 60000)
+	public void crossAttentionOperandsSplitEverySection() {
+		List<Block> operands = buildOperands(gaussian(12, 4), 2);
+		assertEquals(3, operands.size());
+		for (Block operand : operands) {
+			Assert.assertEquals(shape(BATCH, 2, 3, 2), operand.getOutputShape());
+		}
+	}
+
+	/** A context projection whose rows are not a whole number of {@code dim}-wide sections is rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void crossAttentionOperandsRejectPartialSection() {
+		buildOperands(gaussian(10, 4), 1);
+	}
+
+	/** A context projection with no value section after its key sections is rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void crossAttentionOperandsRejectMissingValues() {
+		buildOperands(gaussian(8, 4), 2);
+	}
+
+	/** A context projection read with no key section is rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void crossAttentionOperandsRejectNoKeys() {
+		buildOperands(gaussian(8, 4), 0);
+	}
+
+	/**
+	 * Builds the cross-attention operands of a context of three positions of width four, read by two
+	 * heads, with an RMS key norm.
+	 *
+	 * @param toKvWeight the fused context projection
+	 * @param keys       how many leading sections are keys
+	 * @return the operand blocks
+	 */
+	private List<Block> buildOperands(PackedCollection toKvWeight, int keys) {
+		return crossAttentionOperands(BATCH, 3, 4, 2, toKvWeight, keys, PackedCollection.of(1.0, 1.0), null,
+				new Model(shape(BATCH, 3, 4)).sequential(), ProjectionFactory.dense(), NormalizationType.RMS);
 	}
 
 	/**

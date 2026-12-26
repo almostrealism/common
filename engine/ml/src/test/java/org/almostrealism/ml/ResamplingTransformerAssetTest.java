@@ -632,7 +632,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		Random random = new Random(seed);
 		Map<String, PackedCollection> weights = new HashMap<>();
 		blockWeightShapes(config, PREFIX).forEach((name, dims) ->
-				weights.put(name, randn(shape(dims), 0.0, scale, random).evaluate()));
+				weights.put(name, randn(dims, 0.0, scale, random).evaluate()));
 		return new StateDictionary(weights);
 	}
 

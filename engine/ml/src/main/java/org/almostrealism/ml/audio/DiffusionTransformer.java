@@ -1090,13 +1090,13 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 *                               transformer reads a parameter its configuration does not declare
 	 */
 	protected PackedCollection createWeight(String key) {
-		int[] dims = config.weightShapes().get(key);
-		if (dims == null) {
+		TraversalPolicy shape = config.weightShapes().get(key);
+		if (shape == null) {
 			throw new IllegalStateException(key + " is read by the transformer but is not in the weight "
 					+ "manifest of its configuration");
 		}
 
-		return createWeight(key, shape(dims));
+		return createWeight(key, shape);
 	}
 
 	/**

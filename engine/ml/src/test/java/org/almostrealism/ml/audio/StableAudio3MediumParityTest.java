@@ -38,9 +38,9 @@ import java.util.Arrays;
  * references are bundled; {@code engine/ml/scripts/README.md} describes producing them on a host with
  * access to the gated release:</p>
  * <ul>
- *   <li>{@code AR_SA3_MEDIUM_DIT_WEIGHTS}: {@code extract_sa3_weights.py --target dit --variant medium}</li>
+ *   <li>{@code AR_SA3_MEDIUM_DIT_WEIGHTS}: {@code extract_sa3_weights.py --target dit}</li>
  *   <li>{@code AR_SA3_MEDIUM_DIT_REFERENCES}: {@code dump_sa3_dit_reference.py --variant medium}</li>
- *   <li>{@code AR_SAME_L_WEIGHTS}: {@code extract_sa3_weights.py --target ae --variant medium}</li>
+ *   <li>{@code AR_SAME_L_WEIGHTS}: {@code extract_sa3_weights.py --target ae}</li>
  *   <li>{@code AR_SAME_L_REFERENCES}: {@code dump_same_references.py --variant large}</li>
  * </ul>
  */

@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.ml.AdaptiveLayerNormFeatures;
 import org.almostrealism.ml.AttentionVariant;
@@ -180,7 +181,7 @@ public final class DiffusionTransformerConfig {
 	 * The weight manifest ({@link #weightShapes()}), built the first time it is requested. The
 	 * configuration is immutable, so the manifest is built once rather than for every weight read.
 	 */
-	private Map<String, int[]> weightShapes;
+	private Map<String, TraversalPolicy> weightShapes;
 
 	/**
 	 * Creates a configuration with the default features: prepended conditioning, no memory tokens,
@@ -527,7 +528,7 @@ public final class DiffusionTransformerConfig {
 	 *
 	 * @return weight key to shape, for every parameter the transformer consumes; unmodifiable
 	 */
-	public Map<String, int[]> weightShapes() {
+	public Map<String, TraversalPolicy> weightShapes() {
 		if (weightShapes == null) {
 			weightShapes = Collections.unmodifiableMap(buildWeightShapes());
 		}
@@ -540,16 +541,16 @@ public final class DiffusionTransformerConfig {
 	 *
 	 * @return weight key to shape, insertion-ordered
 	 */
-	private Map<String, int[]> buildWeightShapes() {
+	private Map<String, TraversalPolicy> buildWeightShapes() {
 		int dim = embedDim;
 		int dimHead = embedDim / numHeads;
 		boolean crossAttention = condTokenDim > 0 && condSeqLen > 0;
 		int modulation = AdaptiveLayerNormFeatures.MODULATION_COMPONENTS * dim;
 
-		Map<String, int[]> shapes = new LinkedHashMap<>();
+		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
 		putMlp(shapes, TIMESTEP_EMBED_KEYS, DiffusionTransformer.TIMESTEP_FEATURE_DIM, dim, dim);
 		if (timestepEncoding == TimestepEncoding.LEARNED) {
-			shapes.put(TIMESTEP_FEATURES_KEY, new int[] {DiffusionTransformer.TIMESTEP_FEATURE_DIM / 2, 1});
+			shapes.put(TIMESTEP_FEATURES_KEY, new TraversalPolicy(DiffusionTransformer.TIMESTEP_FEATURE_DIM / 2, 1));
 		}
 		if (crossAttention) {
 			putMlp(shapes, COND_EMBED_KEYS, condTokenDim, dim, dim);
@@ -557,12 +558,12 @@ public final class DiffusionTransformerConfig {
 		if (globalCondDim > 0) {
 			putMlp(shapes, GLOBAL_EMBED_KEYS, globalCondDim, dim, dim);
 		}
-		shapes.put(PREPROCESS_CONV_KEY, new int[] {ioChannels, ioChannels, 1});
-		shapes.put(PROJECT_IN_KEY, new int[] {dim, ioChannels * patchSize});
+		shapes.put(PREPROCESS_CONV_KEY, new TraversalPolicy(ioChannels, ioChannels, 1));
+		shapes.put(PROJECT_IN_KEY, new TraversalPolicy(dim, ioChannels * patchSize));
 		if (numMemoryTokens > 0) {
-			shapes.put(MEMORY_TOKENS_KEY, new int[] {numMemoryTokens, dim});
+			shapes.put(MEMORY_TOKENS_KEY, new TraversalPolicy(numMemoryTokens, dim));
 		}
-		shapes.put(ROTARY_INV_FREQ_KEY, new int[] {dimHead / 4});
+		shapes.put(ROTARY_INV_FREQ_KEY, new TraversalPolicy(dimHead / 4));
 		if (conditioningMode == ConditioningMode.ADALN) {
 			putMlp(shapes, GLOBAL_COND_EMBEDDER_KEYS, dim, dim, modulation);
 		}
@@ -570,27 +571,27 @@ public final class DiffusionTransformerConfig {
 		for (int i = 0; i < depth; i++) {
 			putNorm(shapes, layerKey(i, PRE_NORM));
 			shapes.put(layerKey(i, SELF_ATTN + TO_QKV),
-					new int[] {attentionVariant.getSelfAttentionSections() * dim, dim});
-			shapes.put(layerKey(i, SELF_ATTN + TO_OUT), new int[] {dim, dim});
+					new TraversalPolicy(attentionVariant.getSelfAttentionSections() * dim, dim));
+			shapes.put(layerKey(i, SELF_ATTN + TO_OUT), new TraversalPolicy(dim, dim));
 			putQueryKeyNorms(shapes, layerKey(i, SELF_ATTN));
 			if (crossAttention) {
 				putCrossAttention(shapes, i);
 			}
 			putNorm(shapes, layerKey(i, FF_NORM));
-			shapes.put(layerKey(i, FF_KEYS.get(0)), new int[] {8 * dim, dim});
-			shapes.put(layerKey(i, FF_KEYS.get(1)), new int[] {8 * dim});
-			shapes.put(layerKey(i, FF_KEYS.get(2)), new int[] {dim, 4 * dim});
-			shapes.put(layerKey(i, FF_KEYS.get(3)), new int[] {dim});
+			shapes.put(layerKey(i, FF_KEYS.get(0)), new TraversalPolicy(8 * dim, dim));
+			shapes.put(layerKey(i, FF_KEYS.get(1)), new TraversalPolicy(8 * dim));
+			shapes.put(layerKey(i, FF_KEYS.get(2)), new TraversalPolicy(dim, 4 * dim));
+			shapes.put(layerKey(i, FF_KEYS.get(3)), new TraversalPolicy(dim));
 			if (conditioningMode == ConditioningMode.ADALN) {
-				shapes.put(layerKey(i, SCALE_SHIFT_GATE), new int[] {modulation});
+				shapes.put(layerKey(i, SCALE_SHIFT_GATE), new TraversalPolicy(modulation));
 			}
 			if (localAddCondDim > 0) {
 				putMlp(shapes, layerKeys(i, LOCAL_EMBED_KEYS), localAddCondDim, dim, dim);
 			}
 		}
 
-		shapes.put(PROJECT_OUT_KEY, new int[] {ioChannels * patchSize, dim});
-		shapes.put(POSTPROCESS_CONV_KEY, new int[] {ioChannels, ioChannels, 1});
+		shapes.put(PROJECT_OUT_KEY, new TraversalPolicy(ioChannels * patchSize, dim));
+		shapes.put(POSTPROCESS_CONV_KEY, new TraversalPolicy(ioChannels, ioChannels, 1));
 		return shapes;
 	}
 
@@ -671,12 +672,12 @@ public final class DiffusionTransformerConfig {
 	 * @param hidden hidden features
 	 * @param out    output features
 	 */
-	private static void putMlp(Map<String, int[]> shapes, List<String> keys, int in, int hidden, int out) {
+	private static void putMlp(Map<String, TraversalPolicy> shapes, List<String> keys, int in, int hidden, int out) {
 		boolean biases = keys.size() == 4;
-		shapes.put(keys.get(0), new int[] {hidden, in});
-		if (biases) shapes.put(keys.get(1), new int[] {hidden});
-		shapes.put(keys.get(biases ? 2 : 1), new int[] {out, hidden});
-		if (biases) shapes.put(keys.get(3), new int[] {out});
+		shapes.put(keys.get(0), new TraversalPolicy(hidden, in));
+		if (biases) shapes.put(keys.get(1), new TraversalPolicy(hidden));
+		shapes.put(keys.get(biases ? 2 : 1), new TraversalPolicy(out, hidden));
+		if (biases) shapes.put(keys.get(3), new TraversalPolicy(out));
 	}
 
 	/**
@@ -701,11 +702,11 @@ public final class DiffusionTransformerConfig {
 	 * @param shapes the map to add to
 	 * @param prefix the key prefix of the normalization module
 	 */
-	private void putNorm(Map<String, int[]> shapes, String prefix) {
-		shapes.put(normScaleKey(prefix), new int[] {embedDim});
+	private void putNorm(Map<String, TraversalPolicy> shapes, String prefix) {
+		shapes.put(normScaleKey(prefix), new TraversalPolicy(embedDim));
 		String shift = normShiftKey(prefix);
 		if (shift != null) {
-			shapes.put(shift, new int[] {embedDim});
+			shapes.put(shift, new TraversalPolicy(embedDim));
 		}
 	}
 
@@ -719,7 +720,7 @@ public final class DiffusionTransformerConfig {
 	 * @return the block's cross-attention keys, in manifest order
 	 */
 	Set<String> crossAttentionKeys(int layer) {
-		Map<String, int[]> shapes = new LinkedHashMap<>();
+		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
 		putCrossAttention(shapes, layer);
 		return Collections.unmodifiableSet(shapes.keySet());
 	}
@@ -732,14 +733,14 @@ public final class DiffusionTransformerConfig {
 	 * @param shapes the map to add to
 	 * @param layer  the block index
 	 */
-	private void putCrossAttention(Map<String, int[]> shapes, int layer) {
+	private void putCrossAttention(Map<String, TraversalPolicy> shapes, int layer) {
 		int dim = embedDim;
 		putNorm(shapes, layerKey(layer, CROSS_ATTEND_NORM));
 		shapes.put(layerKey(layer, CROSS_ATTN + TO_Q),
-				new int[] {attentionVariant.getCrossQuerySections() * dim, dim});
+				new TraversalPolicy(attentionVariant.getCrossQuerySections() * dim, dim));
 		shapes.put(layerKey(layer, CROSS_ATTN + TO_KV),
-				new int[] {attentionVariant.getCrossContextSections() * dim, dim});
-		shapes.put(layerKey(layer, CROSS_ATTN + TO_OUT), new int[] {dim, dim});
+				new TraversalPolicy(attentionVariant.getCrossContextSections() * dim, dim));
+		shapes.put(layerKey(layer, CROSS_ATTN + TO_OUT), new TraversalPolicy(dim, dim));
 		putQueryKeyNorms(shapes, layerKey(layer, CROSS_ATTN));
 	}
 
@@ -751,13 +752,13 @@ public final class DiffusionTransformerConfig {
 	 * @param shapes the map to add to
 	 * @param prefix the key prefix of the attention module, ending in a dot
 	 */
-	private void putQueryKeyNorms(Map<String, int[]> shapes, String prefix) {
+	private void putQueryKeyNorms(Map<String, TraversalPolicy> shapes, String prefix) {
 		int dimHead = embedDim / numHeads;
 		for (String norm : List.of(Q_NORM, K_NORM)) {
-			shapes.put(queryKeyNormScaleKey(prefix + norm), new int[] {dimHead});
+			shapes.put(queryKeyNormScaleKey(prefix + norm), new TraversalPolicy(dimHead));
 			String shift = queryKeyNormShiftKey(prefix + norm);
 			if (shift != null) {
-				shapes.put(shift, new int[] {dimHead});
+				shapes.put(shift, new TraversalPolicy(dimHead));
 			}
 		}
 	}

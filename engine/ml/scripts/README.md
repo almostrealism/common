@@ -71,9 +71,9 @@ python extract_sa3_weights.py same.safetensors out_dir --target ae --ae-mode sta
 # Conditioner tensors (padding embedding + duration projection):
 python extract_sa3_weights.py model.safetensors out_dir --target conditioner
 # The medium model (stabilityai/stable-audio-3-medium, embedding SAME-L) has the same key
-# names; --variant medium also checks every published DiT / SAME-L shape before writing:
-python extract_sa3_weights.py model.safetensors out_dir --target dit --variant medium
-python extract_sa3_weights.py model.safetensors out_dir --target ae --variant medium
+# names, so the same targets extract it. The shapes are checked by the Java model when it loads the
+# extracted weights, against its own weight manifest (DiffusionTransformerConfig.weightShapes() and
+# SAMEAutoEncoder.weightShapes()), which StableAudio3MediumCheckpointTest compares with the release.
 ```
 
 ### Tests
@@ -81,9 +81,6 @@ python extract_sa3_weights.py model.safetensors out_dir --target ae --variant me
 ```bash
 # Core + SA3 config tests (synthetic only; no torch, no weights):
 python -m pytest test_safetensors_extractor.py -v
-# The medium manifest: parameter counts against the published figures, shape checking,
-# and the remap to the names the Java model reads (synthetic only; needs numpy):
-python -m pytest test_sa3_medium_shapes.py -v
 # Best-effort validation of the SA3 remap config against the REAL released key
 # set (fetches only the safetensors header, never the weights). Skips cleanly
 # when no Hugging Face token / network is available:
@@ -226,11 +223,11 @@ python -c "from huggingface_hub import hf_hub_download as d; \
   d('stabilityai/stable-audio-3-medium','model_config.json'); \
   d('stabilityai/stable-audio-3-medium','model.safetensors')"
 
-# Weights (shape-checked against the published layout):
+# Weights (the Java model checks their shapes against its weight manifest when it loads them):
 python engine/ml/scripts/extract_sa3_weights.py <hf-cache>/model.safetensors /data/sa3-medium-dit \
-  --target dit --variant medium
+  --target dit
 python engine/ml/scripts/extract_sa3_weights.py <hf-cache>/model.safetensors /data/same-l \
-  --target ae --variant medium
+  --target ae
 
 # Transformer reference: one forward pass on a seeded latent of 64 frames
 # (writes engine/ml/target/test-classes/sa3-medium-dit-references):

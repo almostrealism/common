@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.SequentialBlock;
 import org.junit.Test;
@@ -266,8 +267,8 @@ public class SAMEResamplingParityTest extends SAMEResamplingTestBase {
 	 */
 	protected StateDictionary loadBlockWeights(File dir, ResamplingConfig config, String prefix) throws IOException {
 		Map<String, PackedCollection> w = new HashMap<>();
-		for (Map.Entry<String, int[]> entry : blockWeightShapes(config, prefix).entrySet()) {
-			w.put(entry.getKey(), loadShaped(dir, entry.getKey(), entry.getValue()));
+		for (Map.Entry<String, TraversalPolicy> entry : blockWeightShapes(config, prefix).entrySet()) {
+			w.put(entry.getKey(), loadShaped(dir, entry.getKey(), entry.getValue().extent()));
 		}
 		return new StateDictionary(w);
 	}

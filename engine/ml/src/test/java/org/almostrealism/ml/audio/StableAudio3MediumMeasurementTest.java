@@ -17,6 +17,7 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.ResamplingConfig;
 import org.almostrealism.ml.StateDictionary;
@@ -111,13 +112,13 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 	private void measureDecode(String stage, ResamplingConfig encoder, ResamplingConfig decoder,
 							   Function<StateDictionary, SAMEAutoEncoder> factory, MemoryPeakSampler sampler,
 							   List<String> rows, List<String> failures) {
-		Map<String, int[]> shapes = new SAMEAutoEncoder(new StateDictionary(new HashMap<>()),
+		Map<String, TraversalPolicy> shapes = new SAMEAutoEncoder(new StateDictionary(new HashMap<>()),
 				new PatchedPretransform(2, 256), encoder, decoder, LATENT_DIM,
 				new SoftNormBottleneck(LATENT_DIM, new PackedCollection(shape(1, LATENT_DIM, 1)),
 						new PackedCollection(shape(1, LATENT_DIM, 1)))).weightShapes();
-		shapes.put("bottleneck.scaling_factor", new int[] {1, LATENT_DIM, 1});
-		shapes.put("bottleneck.bias", new int[] {1, LATENT_DIM, 1});
-		shapes.put("bottleneck.running_std", new int[] {1});
+		shapes.put("bottleneck.scaling_factor", new TraversalPolicy(1, LATENT_DIM, 1));
+		shapes.put("bottleneck.bias", new TraversalPolicy(1, LATENT_DIM, 1));
+		shapes.put("bottleneck.running_std", new TraversalPolicy(1));
 
 		measure(stage, shapes, sampler, rows, failures, weights -> {
 			Block block = factory.apply(weights).decoder(1, LATENT_LEN);
@@ -173,13 +174,13 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 	 * @param failures the failures to add the stage's failure to
 	 * @param build    builds and compiles the stage from its weights, returning its run and its release
 	 */
-	private void measure(String stage, Map<String, int[]> shapes, MemoryPeakSampler sampler,
+	private void measure(String stage, Map<String, TraversalPolicy> shapes, MemoryPeakSampler sampler,
 						 List<String> rows, List<String> failures, Function<StateDictionary, Runnable[]> build) {
 		long baseline = sampler.settle().tracked();
 		sampler.resetPeaks();
 		Random random = new Random(3);
 		Map<String, PackedCollection> values = new HashMap<>();
-		shapes.forEach((key, dims) -> values.put(key, new PackedCollection(shape(dims)).randnFill(random)));
+		shapes.forEach((key, dims) -> values.put(key, new PackedCollection(dims).randnFill(random)));
 		StateDictionary weights = new StateDictionary(values);
 
 		Runnable[] stageRun = new Runnable[2];

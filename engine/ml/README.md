@@ -1016,8 +1016,8 @@ What the medium model adds is general, not medium-specific:
   restores the sequence, so the scores grow with the length of the sequence and not with its square.
 - `DiffusionTransformerConfig.weightShapes()` and `SAMEAutoEncoder.weightShapes()` — every tensor
   the model reads, under the checkpoint's own name. `StableAudio3MediumCheckpointTest` checks them
-  against the published names and shapes; `extract_sa3_weights.py --variant medium` checks a real
-  checkpoint against the same manifest before writing it.
+  against the published names and shapes, and the model checks the extracted weights against the
+  same manifest as it loads them.
 
 `StableAudio3MediumMeasurementTest` (depth 10, `AR_LONG_TESTS=enabled`,
 `AR_HARDWARE_MEMORY_SCALE=8`) builds each stage at the released sizes on synthetic weights for a

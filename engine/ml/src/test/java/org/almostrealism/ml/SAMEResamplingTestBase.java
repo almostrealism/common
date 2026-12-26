@@ -145,7 +145,7 @@ public abstract class SAMEResamplingTestBase extends TestSuiteBase implements Tr
 	 * @param prefix the weight key prefix (e.g. {@code "encoder.layers.0"})
 	 * @return an insertion-ordered map of weight key to shape
 	 */
-	protected Map<String, int[]> blockWeightShapes(ResamplingConfig config, String prefix) {
+	protected Map<String, TraversalPolicy> blockWeightShapes(ResamplingConfig config, String prefix) {
 		return config.weightShapes(prefix);
 	}
 
@@ -160,7 +160,7 @@ public abstract class SAMEResamplingTestBase extends TestSuiteBase implements Tr
 	protected StateDictionary syntheticWeights(ResamplingConfig config, String prefix) {
 		Map<String, PackedCollection> w = new HashMap<>();
 		blockWeightShapes(config, prefix).forEach((key, dims) ->
-				w.put(key, new PackedCollection(shape(dims)).randnFill()));
+				w.put(key, new PackedCollection(dims).randnFill()));
 		return new StateDictionary(w);
 	}
 

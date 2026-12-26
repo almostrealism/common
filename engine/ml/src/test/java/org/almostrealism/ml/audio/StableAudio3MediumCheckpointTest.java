@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.ml.AttentionVariant;
@@ -63,8 +64,8 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void transformerReadsThePublishedTensors() {
-		Map<String, int[]> expected = publishedTransformer();
-		Map<String, int[]> actual = StableAudio3.mediumTransformer(COND_DIM, COND_SEQ_LEN).weightShapes();
+		Map<String, TraversalPolicy> expected = publishedTransformer();
+		Map<String, TraversalPolicy> actual = StableAudio3.mediumTransformer(COND_DIM, COND_SEQ_LEN).weightShapes();
 		assertSameManifest(expected, actual);
 
 		long parameters = parameterCount(actual, "inv_freq");
@@ -79,10 +80,10 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void autoencoderReadsThePublishedTensors() {
-		Map<String, int[]> actual = largeAutoencoder().weightShapes();
+		Map<String, TraversalPolicy> actual = largeAutoencoder().weightShapes();
 		assertSameManifest(publishedAutoencoder(), actual);
 
-		Map<String, int[]> decoder = new LinkedHashMap<>();
+		Map<String, TraversalPolicy> decoder = new LinkedHashMap<>();
 		actual.forEach((key, shape) -> {
 			if (key.startsWith("decoder.")) decoder.put(key, shape);
 		});
@@ -112,7 +113,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		assertEquals(5, paired.getAttentionVariant().getSelfAttentionSections());
 		assertEquals(2, paired.getAttentionVariant().getCrossQuerySections());
 		assertEquals(3, paired.getAttentionVariant().getCrossContextSections());
-		Assert.assertArrayEquals(new int[] {5 * 1024, 1024},
+		Assert.assertEquals(new TraversalPolicy(5 * 1024, 1024),
 				paired.weightShapes().get("model.model.transformer.layers.0.self_attn.to_qkv.weight"));
 	}
 
@@ -141,8 +142,8 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 			}
 		}
 
-		Map<String, int[]> manifest = StableAudio3.mediumTransformer(COND_DIM, COND_SEQ_LEN).weightShapes();
-		Assert.assertThrows(UnsupportedOperationException.class, () -> manifest.put("extra", new int[] {1}));
+		Map<String, TraversalPolicy> manifest = StableAudio3.mediumTransformer(COND_DIM, COND_SEQ_LEN).weightShapes();
+		Assert.assertThrows(UnsupportedOperationException.class, () -> manifest.put("extra", new TraversalPolicy(1)));
 	}
 
 	/**
@@ -310,7 +311,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	@Test(timeout = 240000)
 	public void transformerConsumesEveryManifestKey() {
 		DiffusionTransformerConfig config = smallMediumStructure();
-		Map<String, int[]> manifest = config.weightShapes();
+		Map<String, TraversalPolicy> manifest = config.weightShapes();
 
 		DiffusionTransformer transformer = new DiffusionTransformer(config, new StateDictionary(weights(manifest)));
 		try {
@@ -386,11 +387,11 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 * @param manifest weight key to shape
 	 * @return weight key to a collection of that shape
 	 */
-	private Map<String, PackedCollection> weights(Map<String, int[]> manifest) {
+	private Map<String, PackedCollection> weights(Map<String, TraversalPolicy> manifest) {
 		Random random = new Random(17);
 		Map<String, PackedCollection> weights = new HashMap<>();
 		manifest.forEach((key, dims) -> {
-			PackedCollection w = new PackedCollection(shape(dims)).randnFill(random);
+			PackedCollection w = new PackedCollection(dims).randnFill(random);
 			weights.put(key, cp(w).multiply(0.1).into(w.traverseEach()).evaluate());
 		});
 		return weights;
@@ -402,7 +403,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 * @param expected the published manifest
 	 * @param actual   the manifest the model reads
 	 */
-	private void assertSameManifest(Map<String, int[]> expected, Map<String, int[]> actual) {
+	private void assertSameManifest(Map<String, TraversalPolicy> expected, Map<String, TraversalPolicy> actual) {
 		TreeSet<String> missing = new TreeSet<>(expected.keySet());
 		missing.removeAll(actual.keySet());
 		TreeSet<String> unexpected = new TreeSet<>(actual.keySet());
@@ -410,8 +411,8 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		assertTrue("published tensors the model does not read: " + missing, missing.isEmpty());
 		assertTrue("tensors the model reads that are not published: " + unexpected, unexpected.isEmpty());
 
-		expected.forEach((key, shape) -> assertTrue(key + ": published " + Arrays.toString(shape) +
-				", read " + Arrays.toString(actual.get(key)), Arrays.equals(shape, actual.get(key))));
+		expected.forEach((key, shape) -> assertTrue(key + ": published " + shape +
+				", read " + actual.get(key), shape.equals(actual.get(key))));
 	}
 
 	/**
@@ -421,10 +422,10 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 * @param excluded text of keys not to count
 	 * @return the parameter count
 	 */
-	private static long parameterCount(Map<String, int[]> manifest, String excluded) {
+	private static long parameterCount(Map<String, TraversalPolicy> manifest, String excluded) {
 		return manifest.entrySet().stream()
 				.filter(e -> !e.getKey().contains(excluded))
-				.mapToLong(e -> Arrays.stream(e.getValue()).asLongStream().reduce(1L, (a, b) -> a * b))
+				.mapToLong(e -> e.getValue().getTotalSizeLong())
 				.sum();
 	}
 
@@ -433,52 +434,52 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 *
 	 * @return published key to shape
 	 */
-	private static Map<String, int[]> publishedTransformer() {
+	private static Map<String, TraversalPolicy> publishedTransformer() {
 		String root = "model.model.";
 		String t = root + "transformer.";
-		Map<String, int[]> m = new LinkedHashMap<>();
-		m.put(root + "to_timestep_embed.0.weight", new int[] {1536, 256});
-		m.put(root + "to_timestep_embed.0.bias", new int[] {1536});
-		m.put(root + "to_timestep_embed.2.weight", new int[] {1536, 1536});
-		m.put(root + "to_timestep_embed.2.bias", new int[] {1536});
-		m.put(root + "to_cond_embed.0.weight", new int[] {1536, 768});
-		m.put(root + "to_cond_embed.2.weight", new int[] {1536, 1536});
-		m.put(root + "to_global_embed.0.weight", new int[] {1536, 768});
-		m.put(root + "to_global_embed.2.weight", new int[] {1536, 1536});
-		m.put(root + "preprocess_conv.weight", new int[] {256, 256, 1});
-		m.put(root + "postprocess_conv.weight", new int[] {256, 256, 1});
-		m.put(t + "project_in.weight", new int[] {1536, 256});
-		m.put(t + "project_out.weight", new int[] {256, 1536});
-		m.put(t + "memory_tokens", new int[] {64, 1536});
-		m.put(t + "rotary_pos_emb.inv_freq", new int[] {16});
-		m.put(t + "global_cond_embedder.0.weight", new int[] {1536, 1536});
-		m.put(t + "global_cond_embedder.0.bias", new int[] {1536});
-		m.put(t + "global_cond_embedder.2.weight", new int[] {9216, 1536});
-		m.put(t + "global_cond_embedder.2.bias", new int[] {9216});
+		Map<String, TraversalPolicy> m = new LinkedHashMap<>();
+		m.put(root + "to_timestep_embed.0.weight", new TraversalPolicy(1536, 256));
+		m.put(root + "to_timestep_embed.0.bias", new TraversalPolicy(1536));
+		m.put(root + "to_timestep_embed.2.weight", new TraversalPolicy(1536, 1536));
+		m.put(root + "to_timestep_embed.2.bias", new TraversalPolicy(1536));
+		m.put(root + "to_cond_embed.0.weight", new TraversalPolicy(1536, 768));
+		m.put(root + "to_cond_embed.2.weight", new TraversalPolicy(1536, 1536));
+		m.put(root + "to_global_embed.0.weight", new TraversalPolicy(1536, 768));
+		m.put(root + "to_global_embed.2.weight", new TraversalPolicy(1536, 1536));
+		m.put(root + "preprocess_conv.weight", new TraversalPolicy(256, 256, 1));
+		m.put(root + "postprocess_conv.weight", new TraversalPolicy(256, 256, 1));
+		m.put(t + "project_in.weight", new TraversalPolicy(1536, 256));
+		m.put(t + "project_out.weight", new TraversalPolicy(256, 1536));
+		m.put(t + "memory_tokens", new TraversalPolicy(64, 1536));
+		m.put(t + "rotary_pos_emb.inv_freq", new TraversalPolicy(16));
+		m.put(t + "global_cond_embedder.0.weight", new TraversalPolicy(1536, 1536));
+		m.put(t + "global_cond_embedder.0.bias", new TraversalPolicy(1536));
+		m.put(t + "global_cond_embedder.2.weight", new TraversalPolicy(9216, 1536));
+		m.put(t + "global_cond_embedder.2.bias", new TraversalPolicy(9216));
 
 		for (int i = 0; i < 24; i++) {
 			String l = t + "layers." + i + ".";
-			m.put(l + "pre_norm.gamma", new int[] {1536});
-			m.put(l + "self_attn.to_qkv.weight", new int[] {7680, 1536});
-			m.put(l + "self_attn.to_out.weight", new int[] {1536, 1536});
-			m.put(l + "self_attn.q_norm.gamma", new int[] {64});
-			m.put(l + "self_attn.k_norm.gamma", new int[] {64});
-			m.put(l + "cross_attend_norm.gamma", new int[] {1536});
-			m.put(l + "cross_attn.to_q.weight", new int[] {3072, 1536});
-			m.put(l + "cross_attn.to_kv.weight", new int[] {4608, 1536});
-			m.put(l + "cross_attn.to_out.weight", new int[] {1536, 1536});
-			m.put(l + "cross_attn.q_norm.gamma", new int[] {64});
-			m.put(l + "cross_attn.k_norm.gamma", new int[] {64});
-			m.put(l + "ff_norm.gamma", new int[] {1536});
-			m.put(l + "ff.ff.0.proj.weight", new int[] {12288, 1536});
-			m.put(l + "ff.ff.0.proj.bias", new int[] {12288});
-			m.put(l + "ff.ff.2.weight", new int[] {1536, 6144});
-			m.put(l + "ff.ff.2.bias", new int[] {1536});
-			m.put(l + "to_scale_shift_gate", new int[] {9216});
-			m.put(l + "to_local_embed.0.weight", new int[] {1536, 257});
-			m.put(l + "to_local_embed.0.bias", new int[] {1536});
-			m.put(l + "to_local_embed.2.weight", new int[] {1536, 1536});
-			m.put(l + "to_local_embed.2.bias", new int[] {1536});
+			m.put(l + "pre_norm.gamma", new TraversalPolicy(1536));
+			m.put(l + "self_attn.to_qkv.weight", new TraversalPolicy(7680, 1536));
+			m.put(l + "self_attn.to_out.weight", new TraversalPolicy(1536, 1536));
+			m.put(l + "self_attn.q_norm.gamma", new TraversalPolicy(64));
+			m.put(l + "self_attn.k_norm.gamma", new TraversalPolicy(64));
+			m.put(l + "cross_attend_norm.gamma", new TraversalPolicy(1536));
+			m.put(l + "cross_attn.to_q.weight", new TraversalPolicy(3072, 1536));
+			m.put(l + "cross_attn.to_kv.weight", new TraversalPolicy(4608, 1536));
+			m.put(l + "cross_attn.to_out.weight", new TraversalPolicy(1536, 1536));
+			m.put(l + "cross_attn.q_norm.gamma", new TraversalPolicy(64));
+			m.put(l + "cross_attn.k_norm.gamma", new TraversalPolicy(64));
+			m.put(l + "ff_norm.gamma", new TraversalPolicy(1536));
+			m.put(l + "ff.ff.0.proj.weight", new TraversalPolicy(12288, 1536));
+			m.put(l + "ff.ff.0.proj.bias", new TraversalPolicy(12288));
+			m.put(l + "ff.ff.2.weight", new TraversalPolicy(1536, 6144));
+			m.put(l + "ff.ff.2.bias", new TraversalPolicy(1536));
+			m.put(l + "to_scale_shift_gate", new TraversalPolicy(9216));
+			m.put(l + "to_local_embed.0.weight", new TraversalPolicy(1536, 257));
+			m.put(l + "to_local_embed.0.bias", new TraversalPolicy(1536));
+			m.put(l + "to_local_embed.2.weight", new TraversalPolicy(1536, 1536));
+			m.put(l + "to_local_embed.2.bias", new TraversalPolicy(1536));
 		}
 
 		return m;
@@ -490,38 +491,38 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 *
 	 * @return published key to shape
 	 */
-	private static Map<String, int[]> publishedAutoencoder() {
-		Map<String, int[]> m = new LinkedHashMap<>();
-		m.put("encoder.layers.2.weight", new int[] {256, 1536});
-		m.put("encoder.layers.2.bias", new int[] {256});
-		m.put("decoder.layers.1.weight", new int[] {1536, 256});
-		m.put("decoder.layers.1.bias", new int[] {1536});
-		m.put("encoder.layers.0.mapping.weight", new int[] {1536, 512, 1});
-		m.put("encoder.layers.0.mapping.bias", new int[] {1536});
-		m.put("decoder.layers.3.mapping.weight", new int[] {512, 1536, 1});
-		m.put("decoder.layers.3.mapping.bias", new int[] {512});
+	private static Map<String, TraversalPolicy> publishedAutoencoder() {
+		Map<String, TraversalPolicy> m = new LinkedHashMap<>();
+		m.put("encoder.layers.2.weight", new TraversalPolicy(256, 1536));
+		m.put("encoder.layers.2.bias", new TraversalPolicy(256));
+		m.put("decoder.layers.1.weight", new TraversalPolicy(1536, 256));
+		m.put("decoder.layers.1.bias", new TraversalPolicy(1536));
+		m.put("encoder.layers.0.mapping.weight", new TraversalPolicy(1536, 512, 1));
+		m.put("encoder.layers.0.mapping.bias", new TraversalPolicy(1536));
+		m.put("decoder.layers.3.mapping.weight", new TraversalPolicy(512, 1536, 1));
+		m.put("decoder.layers.3.mapping.bias", new TraversalPolicy(512));
 
 		for (String block : new String[] {"encoder.layers.0", "decoder.layers.3"}) {
-			m.put(block + ".new_tokens", new int[] {1, 1, 1536});
+			m.put(block + ".new_tokens", new TraversalPolicy(1, 1, 1536));
 			for (int i = 0; i < 12; i++) {
 				String l = block + ".transformers." + i + ".";
 				for (String norm : new String[] {"pre_norm", "ff_norm"}) {
-					m.put(l + norm + ".alpha", new int[] {1});
-					m.put(l + norm + ".gamma", new int[] {1536});
-					m.put(l + norm + ".beta", new int[] {1536});
+					m.put(l + norm + ".alpha", new TraversalPolicy(1));
+					m.put(l + norm + ".gamma", new TraversalPolicy(1536));
+					m.put(l + norm + ".beta", new TraversalPolicy(1536));
 				}
 				for (String norm : new String[] {"self_attn.q_norm", "self_attn.k_norm"}) {
-					m.put(l + norm + ".alpha", new int[] {1});
-					m.put(l + norm + ".gamma", new int[] {64});
-					m.put(l + norm + ".beta", new int[] {64});
+					m.put(l + norm + ".alpha", new TraversalPolicy(1));
+					m.put(l + norm + ".gamma", new TraversalPolicy(64));
+					m.put(l + norm + ".beta", new TraversalPolicy(64));
 				}
-				m.put(l + "self_attn.to_qkv.weight", new int[] {7680, 1536});
-				m.put(l + "self_attn.to_out.weight", new int[] {1536, 1536});
-				m.put(l + "rope.inv_freq", new int[] {16});
-				m.put(l + "ff.ff.0.proj.weight", new int[] {9216, 1536});
-				m.put(l + "ff.ff.0.proj.bias", new int[] {9216});
-				m.put(l + "ff.ff.2.weight", new int[] {1536, 4608});
-				m.put(l + "ff.ff.2.bias", new int[] {1536});
+				m.put(l + "self_attn.to_qkv.weight", new TraversalPolicy(7680, 1536));
+				m.put(l + "self_attn.to_out.weight", new TraversalPolicy(1536, 1536));
+				m.put(l + "rope.inv_freq", new TraversalPolicy(16));
+				m.put(l + "ff.ff.0.proj.weight", new TraversalPolicy(9216, 1536));
+				m.put(l + "ff.ff.0.proj.bias", new TraversalPolicy(9216));
+				m.put(l + "ff.ff.2.weight", new TraversalPolicy(1536, 4608));
+				m.put(l + "ff.ff.2.bias", new TraversalPolicy(1536));
 			}
 		}
 
