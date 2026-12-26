@@ -576,6 +576,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 		if (temperature <= 0.0 || random == null) {
 			if (vocabSize == 0) return -1;
 
+			// TODO(review): compiles indexOfMax on every call; GRUDecoder greedy decode calls this per token
 			try (PackedCollection selected = new PackedCollection(1)) {
 				PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
 				return (int) greedySelection(vocabSize).into(selected).evaluate(considered).toDouble(0);
