@@ -16,11 +16,11 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.audio.format.PcmEncoding;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.UUID;
 
@@ -138,12 +138,11 @@ final class WavFormat {
 			throw new IOException("Reached end of file while reading the WAV format chunk");
 		}
 
-		ByteBuffer chunk = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-		int code = Short.toUnsignedInt(chunk.getShort(0));
-		int containerBits = Short.toUnsignedInt(chunk.getShort(14));
-		channels = Short.toUnsignedInt(chunk.getShort(2));
-		sampleRate = Integer.toUnsignedLong(chunk.getInt(4));
-		blockAlign = Short.toUnsignedInt(chunk.getShort(12));
+		int code = (int) WavFile.getLE(bytes, 0, 2);
+		int containerBits = (int) WavFile.getLE(bytes, 14, 2);
+		channels = (int) WavFile.getLE(bytes, 2, 2);
+		sampleRate = WavFile.getLE(bytes, 4, 4);
+		blockAlign = (int) WavFile.getLE(bytes, 12, 2);
 
 		int format = code;
 		int valid = containerBits;
@@ -155,23 +154,23 @@ final class WavFormat {
 						+ " bytes is shorter than the " + EXTENSIBLE_SIZE + " bytes its extension requires");
 			}
 
-			int extensionSize = Short.toUnsignedInt(chunk.getShort(16));
+			int extensionSize = (int) WavFile.getLE(bytes, 16, 2);
 			if (extensionSize < EXTENSION_SIZE) {
 				throw new IOException("The extensible format chunk declares a " + extensionSize
 						+ "-byte extension, shorter than the " + EXTENSION_SIZE + " bytes required");
 			}
 
-			int declaredValid = Short.toUnsignedInt(chunk.getShort(18));
+			int declaredValid = (int) WavFile.getLE(bytes, 18, 2);
 			valid = declaredValid == 0 ? containerBits : declaredValid;
-			mask = Integer.toUnsignedLong(chunk.getInt(20));
-			format = Short.toUnsignedInt(chunk.getShort(24));
+			mask = WavFile.getLE(bytes, 20, 4);
+			format = (int) WavFile.getLE(bytes, 24, 2);
 
 			boolean standard = Arrays.equals(bytes, 26, EXTENSIBLE_SIZE, GUID_SUFFIX, 0, GUID_SUFFIX.length);
 			if (!standard || (format != PCM && format != IEEE_FLOAT)) {
-				long high = (Integer.toUnsignedLong(chunk.getInt(24)) << 32)
-						| ((long) Short.toUnsignedInt(chunk.getShort(28)) << 16)
-						| Short.toUnsignedInt(chunk.getShort(30));
-				UUID subFormat = new UUID(high, ByteBuffer.wrap(bytes).getLong(32));
+				long high = (WavFile.getLE(bytes, 24, 4) << 32)
+						| (WavFile.getLE(bytes, 28, 2) << 16)
+						| WavFile.getLE(bytes, 30, 2);
+				UUID subFormat = new UUID(high, Long.reverseBytes(WavFile.getLE(bytes, 32, 8)));
 				throw new IOException("The extensible sub-format " + subFormat
 						+ " is neither integer PCM nor IEEE float");
 			}
@@ -238,62 +237,50 @@ final class WavFormat {
 			throw new IOException("Only plain integer PCM in the fewest whole bytes can be written");
 		}
 
-		ByteBuffer body = ByteBuffer.allocate(BASE_SIZE).order(ByteOrder.LITTLE_ENDIAN);
-		body.putShort((short) PCM);
-		body.putShort((short) channels);
-		body.putInt((int) sampleRate);
-		body.putInt((int) getBytesPerSecond());
-		body.putShort((short) blockAlign);
-		body.putShort((short) validBits);
-		stream.write(body.array());
+		byte[] body = new byte[BASE_SIZE];
+		WavFile.putLE(PCM, body, 0, 2);
+		WavFile.putLE(channels, body, 2, 2);
+		WavFile.putLE(sampleRate, body, 4, 4);
+		WavFile.putLE(getBytesPerSecond(), body, 8, 4);
+		WavFile.putLE(blockAlign, body, 12, 2);
+		WavFile.putLE(validBits, body, 14, 2);
+		stream.write(body);
 	}
 
 	/**
 	 * Converts the stored bits of one sample to its normalised value.
 	 *
-	 * <p>A PCM sample narrower than its byte container (12 bits in two bytes, 20 in
-	 * three) is stored left-justified with zero low bits, so signed samples are
-	 * normalised by the container's range {@code 2^(8 * bytesPerSample - 1)}, not by
-	 * {@code 2^(validBits - 1)}; this is the scaling every other PCM reader in the
-	 * library applies. The power of two is applied in floating point because an
-	 * integer shift overflows at 64 bits and would sign-invert every sample.
-	 * Unsigned samples of 8 bits or fewer are normalised about the midpoint of their
-	 * valid-bit range, scaled up by the zero low bits left-justification leaves, so a
-	 * 4-bit sample of 15 (stored as {@code 0xF0}) reads as full scale.</p>
-	 *
-	 * <p>IEEE-float samples are already normalised and are decoded without scaling, so
-	 * a float sample of {@code k / 2^15} has the same value as a 16-bit integer sample
-	 * of {@code k}.</p>
+	 * <p>Signed integer and IEEE-float samples are converted by the
+	 * {@link PcmEncoding} that describes them, the conversion every other PCM reader
+	 * in the library applies: a signed sample narrower than its byte container (12
+	 * bits in two bytes, 20 in three) is stored left-justified with zero low bits, so
+	 * it is normalised by the container's range {@code 2^(8 * bytesPerSample - 1)},
+	 * and a float sample is already normalised. Unsigned samples of 8 bits or fewer,
+	 * which only WAV stores, are normalised about the midpoint of their valid-bit
+	 * range, scaled up by the zero low bits left-justification leaves, so a 4-bit
+	 * sample of 15 (stored as {@code 0xF0}) reads as full scale.</p>
 	 *
 	 * @param bits the sample as stored, sign-extended when {@link #isSigned()}
 	 * @return the normalised sample
 	 */
 	double toNormalised(long bits) {
-		if (floatingPoint) {
-			return bytesPerSample == Double.BYTES
-					? Double.longBitsToDouble(bits) : Float.intBitsToFloat((int) bits);
-		}
-
-		if (isSigned()) return Math.scalb((double) bits, 1 - 8 * bytesPerSample);
-		return -1 + bits / Math.scalb(0.5 * getMaximum(), getPaddingBits());
+		if (floatingPoint) return PcmEncoding.FLOAT_LITTLE_ENDIAN.toNormalised(bits, bytesPerSample);
+		if (isSigned()) return PcmEncoding.SIGNED_LITTLE_ENDIAN.toNormalised(bits, bytesPerSample);
+		return -1 + bits / getUnsignedScale();
 	}
 
 	/**
-	 * Converts a normalised sample to the integer PCM value that stores it, saturating
-	 * values outside {@code [-1.0, 1.0]} at full scale. Without the clamp, an
-	 * out-of-range value exceeds the sample's byte width and keeping only its low
-	 * bytes wraps it to a sample of the opposite sign. The value is quantised to
+	 * Converts a normalised sample to the integer PCM value that stores it, the exact
+	 * inverse of {@link #toNormalised(long)} for every value a sample can hold: a value
+	 * that was read is written back as the same sample. Other values are rounded to the
+	 * nearest sample, and values beyond the largest sample (signed {@code +1.0} is one
+	 * step above it) or outside {@code [-1.0, 1.0]} saturate at full scale. Without the
+	 * clamp, an out-of-range value exceeds the sample's byte width and keeping only its
+	 * low bytes wraps it to a sample of the opposite sign. The value is quantised to
 	 * {@link #getValidBits()} and placed left-justified in its byte container.
 	 *
-	 * <p>The quantised value is capped at the largest value the valid bits can hold
-	 * before it is shifted. Above 53 bits that maximum rounds up to a power of two
-	 * when held as a double, so full scale would otherwise reach the sign bit and be
-	 * written as negative full scale.</p>
-	 *
-	 * <p>For signed samples this is not the exact inverse of {@link #toNormalised(long)}: full
-	 * scale is written as the largest valid value, {@code 2^(validBits - 1) - 1}, and the
-	 * result is truncated toward zero, while reading divides by the container's range. Sample
-	 * values that were read and are written again can therefore move one step toward zero.</p>
+	 * <p>Signed values are scaled by the power of two {@code 2^(validBits - 1)}, which
+	 * is exact at every width up to 64 bits, so the result is monotonic in the value.</p>
 	 *
 	 * <p>Only integer layouts are ever written, so this does not encode IEEE-float samples.</p>
 	 *
@@ -302,9 +289,16 @@ final class WavFormat {
 	 */
 	long toSample(double value) {
 		double clamped = Math.max(-1.0, Math.min(1.0, value));
-		long maximum = getMaximum();
-		double scaled = isSigned() ? maximum * clamped : 0.5 * maximum * (1 + clamped);
-		return Math.min(maximum, (long) scaled) << getPaddingBits();
+		double scaled = isSigned() ? Math.scalb(clamped, validBits - 1) : 0.5 * getMaximum() * (1 + clamped);
+		return Math.min(getMaximum(), Math.round(scaled)) << getPaddingBits();
+	}
+
+	/**
+	 * Returns the divisor that maps a stored unsigned sample, left-justified in its
+	 * byte, onto {@code [0, 2]}.
+	 */
+	private double getUnsignedScale() {
+		return Math.scalb(0.5 * getMaximum(), getPaddingBits());
 	}
 
 	/** Returns the largest integer the valid bits of one sample can hold. */

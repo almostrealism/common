@@ -42,9 +42,10 @@ when renaming it) read `AudioFileType.supportedExtensions()` or
 - **Native rate and channels.** Nothing is resampled or remixed at load;
   `WaveData.resample`/`conform`/`mono` stay the caller's choice.
 - **Same normalisation as WAV.** Integer samples stored in `n` bytes (or with
-  `n * 8` bits) are divided by `2^(8n - 1)`, the scaling `WavFile` applies to
-  signed WAV, so a lossless file and a WAV of the same master decode to identical
-  values.
+  `n * 8` bits) are divided by `2^(8n - 1)`, so a lossless file and a WAV of the
+  same master decode to identical values. `PcmEncoding` defines this conversion
+  once: the AIFF and MP3 decoders convert whole blocks with it, and `WavFile`
+  converts each signed or float sample it reads with it.
 - **Planar layout.** `[channels, frames]`, channel 0 first; left/right order is
   preserved.
 - **The header frame count is authoritative.** For every format it equals the

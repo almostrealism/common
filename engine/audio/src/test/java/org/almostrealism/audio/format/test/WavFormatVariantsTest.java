@@ -533,6 +533,84 @@ public class WavFormatVariantsTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A sample, once read as a normalised value, is written back as the same sample: writing is
+	 * the exact inverse of reading, at the unsigned depths, at depths narrower than their
+	 * container, and at the widest signed depths, both full scales included. Above 53 bits a
+	 * double holds only every {@code step}-th sample near full scale, so the samples used there
+	 * are multiples of that step; at every other depth they are neighbours of full scale.
+	 *
+	 * @throws IOException if a file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void readSamplesAreWrittenBackUnchanged() throws IOException {
+		for (int bits : new int[] {4, 8, 12, 16, 20, 24, 32, 53, 63, 64}) {
+			boolean signed = bits > 8;
+			long max = signed ? Long.MAX_VALUE >> (64 - bits) : (1L << bits) - 1;
+			long min = signed ? -max - 1 : 0;
+			long step = 1L << Math.max(0, bits - 54);
+			long[] samples = {min, min + step, max, max + 1 - 2 * step, signed ? 0 : max / 2, 1,
+					signed ? -1 : max / 2 + 1, (max / 3) & -step};
+			int padding = 8 * ((bits + 7) / 8) - bits;
+
+			long[][] stored = new long[1][samples.length];
+			for (int i = 0; i < samples.length; i++) stored[0][i] = samples[i] << padding;
+
+			ByteArrayOutputStream original = new ByteArrayOutputStream();
+			try (WavFile w = WavFile.newWavFile(original, 1, samples.length, bits, RATE)) {
+				Assert.assertEquals(samples.length, w.writeFrames(stored, samples.length));
+			}
+
+			double[][] values = new double[1][samples.length];
+			Path dir = Files.createTempDirectory("wav-rewrite");
+			try (WavFile r = WavFile.openWavFile(write(dir, "read-" + bits + ".wav", original.toByteArray()))) {
+				Assert.assertEquals(samples.length, r.readFrames(values, samples.length));
+			}
+
+			ByteArrayOutputStream rewritten = new ByteArrayOutputStream();
+			try (WavFile w = WavFile.newWavFile(rewritten, 1, samples.length, bits, RATE)) {
+				Assert.assertEquals(samples.length, w.writeFrames(values, samples.length));
+			}
+
+			Assert.assertArrayEquals(bits + "-bit samples written back", original.toByteArray(), rewritten.toByteArray());
+		}
+	}
+
+	/**
+	 * At 64 bits, where a sample has more bits than a double has mantissa, the values just
+	 * below full scale are written as the exact power-of-two scaling of the value: strictly
+	 * decreasing as the value decreases, positive, and capped at the largest sample only for
+	 * {@code +1.0} itself. Negative full scale is the smallest sample.
+	 *
+	 * @throws IOException if a file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void sixtyFourBitValuesNearFullScaleAreExact() throws IOException {
+		int count = 64;
+		double[][] values = new double[1][count + 1];
+		for (int i = 0; i < count; i++) values[0][i] = 1.0 - Math.scalb((double) i, -53);
+		values[0][count] = -1.0;
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		try (WavFile w = WavFile.newWavFile(out, 1, count + 1, 64, RATE)) {
+			Assert.assertEquals(count + 1, w.writeFrames(values, count + 1));
+		}
+
+		long[][] stored = new long[1][count + 1];
+		Path dir = Files.createTempDirectory("wav-near-full-scale");
+		try (WavFile r = WavFile.openWavFile(write(dir, "near-full-scale-64.wav", out.toByteArray()))) {
+			Assert.assertEquals(count + 1, r.readFrames(stored, count + 1));
+		}
+
+		Assert.assertEquals("positive full scale", Long.MAX_VALUE, stored[0][0]);
+		for (int i = 1; i < count; i++) {
+			Assert.assertEquals("1 - " + i + " ulp", Long.MAX_VALUE - ((long) i << 10) + 1, stored[0][i]);
+			Assert.assertTrue("decreasing at " + i, stored[0][i] < stored[0][i - 1]);
+			Assert.assertTrue("positive at " + i, stored[0][i] > 0);
+		}
+		Assert.assertEquals("negative full scale", Long.MIN_VALUE, stored[0][count]);
+	}
+
+	/**
 	 * Asserts that creating a writer for the given layout fails with a message
 	 * containing {@code expected}.
 	 *

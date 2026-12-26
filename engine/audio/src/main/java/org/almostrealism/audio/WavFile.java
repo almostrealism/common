@@ -616,7 +616,7 @@ public class WavFile implements AutoCloseable {
 	 * @param numBytes the number of bytes to read
 	 * @return the value read as a long
 	 */
-	private static long getLE(byte[] buffer, int pos, int numBytes) {
+	static long getLE(byte[] buffer, int pos, int numBytes) {
 		numBytes--;
 		pos += numBytes;
 
@@ -677,7 +677,7 @@ public class WavFile implements AutoCloseable {
 	 * @param pos      the starting position in the buffer
 	 * @param numBytes the number of bytes to write
 	 */
-	private static void putLE(long val, byte[] buffer, int pos, int numBytes) {
+	static void putLE(long val, byte[] buffer, int pos, int numBytes) {
 		for (int b = 0; b < numBytes; b++) {
 			buffer[pos] = (byte) (val & 0xFF);
 			val >>= 8;
