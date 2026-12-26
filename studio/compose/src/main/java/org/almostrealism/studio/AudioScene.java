@@ -973,9 +973,10 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	 * @return the resolution
 	 */
 	public MixdownRoutingResolution validateMixdownRouting() {
-		return new AudioSceneRealtimeRunner(this).resolveRouting(
-				IntStream.range(0, getChannelCount()).boxed().toList(),
-				AudioSceneRealtimeRunner.ROUTING_VALIDATION_FRAMES);
+		MixdownRoutingResolution resolution =
+				new AudioSceneRealtimeRunner(this).checkRouting(getMixdownRouting().getSource());
+		getMixdownRouting().record(resolution);
+		return resolution;
 	}
 
 	/**
