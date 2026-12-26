@@ -406,6 +406,11 @@ public abstract class ComputationBase<I, O, T>
 	 * {@code Repeated} loop, for example) builds it here rather than by hand, so it
 	 * cannot drop any of that configuration.
 	 *
+	 * <p>The intermediate variables become the first statements of the scope, so they are
+	 * ordinary statements to every later pass: common subexpression elimination in
+	 * {@link Scope#simplify} considers them, and a {@code Repeated} loop that encloses this
+	 * scope hoists one of them only when the loop never reassigns it.</p>
+	 *
 	 * @param kind constructs an unconfigured scope from a name and metadata, such
 	 *             as {@code Scope::new} or {@code Repeated::new}
 	 * @param <S>  the kind of scope
@@ -423,7 +428,7 @@ public abstract class ComputationBase<I, O, T>
 			scope.setComputeRequirements(getComputeRequirements());
 		}
 
-		scope.getVariables().addAll(getVariables());
+		scope.getStatements().addAll(getVariables());
 		return scope;
 	}
 

@@ -98,6 +98,12 @@ message WaveDetailData {
   // with the replacement's. 0 when never replaced. Additive.
   int64 history = 30;
 
+  // The version of the similarity rule (WaveDetailsFactory.SIMILARITY_VERSION)
+  // the scores in `similarities` were computed under; 0 when written before the
+  // version was recorded. Scores under any other version than the current one
+  // are discarded on load. Additive.
+  int32 similarity_version = 31;
+
   reserved 1;
 }
 
@@ -242,6 +248,9 @@ message FeatureSet {
   int32 feature_frame_count = 5;
   CollectionData feature_data = 6;
   map<string, double> similarities = 7;
+  // The version of the similarity rule the scores in `similarities` were
+  // computed under; see WaveDetailData.similarity_version. Additive.
+  int32 similarity_version = 8;
 }
 
 // Origins recorded for content that had no record yet, kept beside the records

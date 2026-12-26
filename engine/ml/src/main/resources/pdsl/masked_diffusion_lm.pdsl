@@ -1,0 +1,119 @@
+/**
+ * Masked diffusion language model denoiser — the bidirectional diffusion transformer (DiT) of MDLM
+ * (Sahoo et al., "Simple and Effective Masked Diffusion Language Models", 2024), as published in the
+ * kuleshov-group/mdlm-owt checkpoint and its modeling_mdlm.py. MaskedDiffusionLanguageModel binds its
+ * configuration and the checkpoint's weights and builds the layers below in order, one block layer per
+ * block, so the structure of the denoiser is defined once, here. The design, with the source of every
+ * structural detail, is engine/ml/src/main/java/org/almostrealism/ml/mdlm/README.md.
+ *
+ * The denoiser reads a whole sequence of token ids, some of which are the mask token, and scores every
+ * vocabulary entry at every position at once. Unlike the decoder of causal_lm.pdsl, every position
+ * attends to every other position: the attention is sequence_attention, the bidirectional form of the
+ * layers of /pdsl/sequence_attention.pdsl, not sequence_attention_causal. The mask token is an ordinary
+ * row of the embedding table and an ordinary column of the output projection; what makes it special
+ * (its logit removed, unmasked positions carried over) is the SUBS parameterization applied to the
+ * logits by MaskedDiffusionSamplingStrategy, as the reference applies it outside its backbone.
+ *
+ * Data flow of one forward pass, with dim = heads * head_dim:
+ *
+ *   [batch, seq_len] token ids
+ *   mdlm_embedding         each id replaced by its row of the table               [batch, seq_len, dim]
+ *   mdlm_block  x depth    x + gate_msa ⊙ attention(modulate(layernorm(x)))
+ *                          x + gate_mlp ⊙ mlp(modulate(layernorm(x)))             [batch, seq_len, dim]
+ *   mdlm_output            modulate(layernorm(x)), projection to the vocabulary   [batch, seq_len, vocab_size]
+ *
+ * The output is the raw logits, which is what the published backbone returns.
+ *
+ * Conditioning. Every block and the output layer are modulated by adaptive layer normalization driven
+ * by a conditioning vector c, which MaskedDiffusionLanguageModel computes from the noise level as
+ * silu(sigma_map(sigma)) and turns into each layer's shift, scale and gate with that layer's own
+ * adaLN_modulation projection. The modulation is the plain DiT form: modulate(1 + scale, shift) and an
+ * ungated multiplication by gate, not the sigmoid(1 - gate) of the Stable Audio blocks, so the caller
+ * binds mod_scale = 1 + scale and the raw gate. The released checkpoint is trained without time
+ * conditioning: the reference replaces sigma by zero, so c is the same constant for every input.
+ *
+ * Every LayerNorm has a weight and no bias and an epsilon of 1e-5 (the default of the reference's
+ * F.layer_norm). The feed-forward is dense → tanh-approximated GELU → dense, both projections biased,
+ * four times as wide as the stream. The attention projections carry no bias. Queries and keys are
+ * rotated with the split-half rotary embedding (feature i with feature i + head_dim / 2) from the
+ * checkpoint's stored inverse frequencies, the convention of the reference's flash-attention rotary
+ * kernel; the values are not rotated.
+ */
+
+import "/pdsl/sequence_attention.pdsl"
+import "/pdsl/self_attention_sublayer.pdsl"
+import "/pdsl/feed_forward_sublayer.pdsl"
+
+/**
+ * The input: [batch, seq_len] token ids -> [batch, seq_len, dim].
+ *
+ *   embedding(vocab_embed)   each id replaced by its row of the table   [batch, seq_len, dim]
+ *   reshape                  batch sequences of seq_len positions       [batch, seq_len, dim]
+ */
+layer mdlm_embedding(vocab_embed: weight, batch: int, seq_len: int, dim: int) {
+    embedding(vocab_embed)
+    reshape([batch, seq_len, dim])
+}
+
+/**
+ * The feed-forward body of a block: [batch, seq_len, dim] -> same.
+ *
+ *   dense(w_in, b_in)     up to four times the width       [batch, seq_len, 4 * dim]
+ *   gelu()                tanh-approximated GELU
+ *   dense(w_out, b_out)   back to the stream's width       [batch, seq_len, dim]
+ */
+layer mdlm_mlp(w_in: weight, b_in: weight, w_out: weight, b_out: weight) {
+    dense(w_in, b_in)
+    gelu()
+    dense(w_out, b_out)
+}
+
+/**
+ * One block (the reference's DDiTBlock): [batch, seq_len, dim] -> same.
+ *
+ *   self_attention_sublayer_layernorm_modulated
+ *        x + attention_gate ⊙ attention(attention_scale ⊙ layernorm(x) + attention_shift)
+ *        where attention is the bidirectional sequence_attention over dense(attn_qkv), split into
+ *        queries, keys and values (in that order), rotated, scored with softmax(Q Kᵀ / sqrt(head_dim))
+ *        over every position, and projected by dense(attn_out)
+ *   feed_forward_sublayer_layernorm_modulated
+ *        x + mlp_gate ⊙ mdlm_mlp(mlp_scale ⊙ layernorm(x) + mlp_shift)
+ *
+ * The modulation producers are [batch, dim]: one value per batch entry and channel, broadcast across
+ * the sequence. The model attends to every position of its sequence, so the caller binds all-ones
+ * padding_mask and key_mask [batch, seq_len], which leave every value and every score unchanged.
+ */
+layer mdlm_block(batch: int, seq_len: int, dim: int, heads: int,
+                 norm1: weight, attn_qkv: weight, attn_out: weight, inv_freq: weight,
+                 norm2: weight, mlp_in: weight, mlp_in_bias: weight,
+                 mlp_out: weight, mlp_out_bias: weight,
+                 attention_scale: producer([batch, dim]),
+                 attention_shift: producer([batch, dim]),
+                 attention_gate: producer([batch, dim]),
+                 mlp_scale: producer([batch, dim]),
+                 mlp_shift: producer([batch, dim]),
+                 mlp_gate: producer([batch, dim]),
+                 padding_mask: weight, key_mask: weight) {
+    self_attention_sublayer_layernorm_modulated(batch, dim, norm1, null, 1e-5,
+            attention_scale, attention_shift, attention_gate,
+            sequence_attention(batch, seq_len, heads, dim / heads, dense(attn_qkv), dense(attn_out),
+                               inv_freq, padding_mask, key_mask))
+    feed_forward_sublayer_layernorm_modulated(batch, dim, norm2, null, 1e-5,
+            mlp_scale, mlp_shift, mlp_gate,
+            mdlm_mlp(mlp_in, mlp_in_bias, mlp_out, mlp_out_bias))
+}
+
+/**
+ * The output layer (the reference's DDitFinalLayer): [batch, seq_len, dim] -> [batch, seq_len, vocab_size].
+ *
+ *   layernorm(norm_final, null, 1e-5)    each position normalized over its dim features
+ *   modulate(scale, shift, 2)            (1 + scale) ⊙ n + shift, per channel and batch entry
+ *   dense(linear, linear_bias)           one logit per vocabulary entry, the mask token included
+ */
+layer mdlm_output(batch: int, dim: int, norm_final: weight,
+                  scale: producer([batch, dim]), shift: producer([batch, dim]),
+                  linear: weight, linear_bias: weight) {
+    layernorm(norm_final, null, 1e-5)
+    modulate(scale, shift, 2)
+    dense(linear, linear_bias)
+}
