@@ -18,6 +18,7 @@ package org.almostrealism.audio.line;
 
 import org.almostrealism.collect.PackedCollection;
 
+import javax.sound.sampled.Mixer;
 import javax.sound.sampled.SourceDataLine;
 
 /**
@@ -58,7 +59,8 @@ public class MultiChannelOutputLine implements OutputLine {
 	private final PackedCollection[] pairSources;
 
 	/**
-	 * Creates a new multi-channel output line.
+	 * Creates a new multi-channel output line whose {@link #reset()} reopens it on
+	 * the system default device.
 	 *
 	 * @param line           the opened multi-channel SourceDataLine
 	 * @param outputChannels the number of output channels (must be even)
@@ -67,11 +69,26 @@ public class MultiChannelOutputLine implements OutputLine {
 	 */
 	public MultiChannelOutputLine(SourceDataLine line, int outputChannels,
 								  int bufferSize) {
+		this(line, outputChannels, bufferSize, null);
+	}
+
+	/**
+	 * Creates a new multi-channel output line on a device.
+	 *
+	 * @param line           the opened multi-channel SourceDataLine
+	 * @param outputChannels the number of output channels (must be even)
+	 * @param bufferSize     the buffer size in frames per pair
+	 * @param device         the device the line is on, which {@link #reset()} reopens it on;
+	 *                       {@code null} for the system default device
+	 * @throws IllegalArgumentException if outputChannels is not even
+	 */
+	public MultiChannelOutputLine(SourceDataLine line, int outputChannels,
+								  int bufferSize, Mixer.Info device) {
 		if (outputChannels % 2 != 0) {
 			throw new IllegalArgumentException(
 					"outputChannels must be even, got " + outputChannels);
 		}
-		this.delegate = new SourceDataOutputLine(line, bufferSize);
+		this.delegate = new SourceDataOutputLine(line, bufferSize, device);
 		this.outputChannels = outputChannels;
 		this.pairCount = outputChannels / 2;
 		this.pairSources = new PackedCollection[pairCount];

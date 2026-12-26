@@ -42,6 +42,7 @@ import org.almostrealism.graph.temporal.WaveCell;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -185,8 +186,20 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 	/** Background thread that periodically notifies time listeners. */
 	private Thread monitor;
 
-	/** Set to {@code true} to terminate the monitor thread on {@link #destroy()}. */
-	private boolean stopped;
+	/**
+	 * Set to {@code true} by {@link #destroy()}: it terminates the monitor thread, and
+	 * every later change to playback is ignored (see {@link #isDestroyed()}).
+	 */
+	private volatile boolean stopped;
+
+	/**
+	 * Held while the level and loop-duration collections are written and while
+	 * {@link #destroy()} releases them, so a player destroyed on one thread while
+	 * another starts or stops it never writes to a released collection. It is not
+	 * this player's monitor, which {@link #load(int, String)} holds while it reads a
+	 * file: starting or stopping playback does not wait for a load.
+	 */
+	private final Object levelLock = new Object();
 
 	/**
 	 * Creates a new {@code BufferedAudioPlayer} with the specified number of player channels,
@@ -312,7 +325,9 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 	 * Resets the channel buffer and updates level controls.
 	 *
 	 * @param player the zero-based channel index to load into
-	 * @param file   the path to the WAV file to load
+	 * @param file   the path to the WAV file to load, or {@code null} to clear the channel
+	 * @throws UncheckedIOException if the file cannot be read, including a file already
+	 *                              found unreadable; the channel keeps what it held
 	 */
 	public synchronized void load(int player, String file) {
 		update(player, file);
@@ -393,6 +408,8 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 	 *
 	 * @param player the zero-based channel index
 	 * @param file   the path to the WAV file to load, or {@code null} to clear
+	 * @throws UncheckedIOException if the file cannot be read, including a file already
+	 *                              found unreadable; the channel keeps what it held
 	 */
 	protected void update(int player, String file) {
 		if (file == null) {
@@ -402,8 +419,7 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 
 		WaveData data = new FileWaveDataProvider(file).get(sampleRate);
 		if (data == null) {
-			warn("Could not load " + file + " to player");
-			return;
+			throw new UncheckedIOException(new IOException("Could not load " + file + " to player"));
 		}
 
 		int frames = resetPlayer(player, data.getFrameCount());
@@ -426,19 +442,22 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 	/**
 	 * Recalculates and applies amplitude and loop-duration values for all channels based
 	 * on the current playing state, mute flags, and per-channel volume settings. Also
-	 * updates the passthrough level on the output line if one is configured.
+	 * updates the passthrough level on the output line if one is configured. Does
+	 * nothing once the player is {@link #isDestroyed() destroyed}.
 	 */
 	protected void updateLevel() {
-		if (clock == null) return;
+		synchronized (levelLock) {
+			if (clock == null || stopped) return;
 
-		for (int c = 0; c < mixer.getChannelCount(); c++) {
-			boolean audible = loaded[c] && !muted[c] && playing;
-			setLevel(c, audible ? volume[c] : 0.0);
-			setLoopDuration(c, playing ? this.playbackDuration[c] : 0.0);
-		}
+			for (int c = 0; c < mixer.getChannelCount(); c++) {
+				boolean audible = loaded[c] && !muted[c] && playing;
+				setLevel(c, audible ? volume[c] : 0.0);
+				setLoopDuration(c, playing ? this.playbackDuration[c] : 0.0);
+			}
 
-		if (outputLine != null) {
-			outputLine.setPassthroughLevel(passthrough);
+			if (outputLine != null) {
+				outputLine.setPassthroughLevel(passthrough);
+			}
 		}
 	}
 
@@ -662,8 +681,15 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 		return operation.buffer(mcLine);
 	}
 
+	/**
+	 * Starts playback from the beginning of every channel.
+	 *
+	 * @return {@code true}, or {@code false} if the player is {@link #isDestroyed() destroyed}
+	 */
 	@Override
 	public boolean play() {
+		if (stopped) return false;
+
 		if (!playing) {
 			// Align all the samples from the start
 			// if play is resuming
@@ -675,8 +701,15 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 		return true;
 	}
 
+	/**
+	 * Stops playback.
+	 *
+	 * @return {@code true}, or {@code false} if the player is {@link #isDestroyed() destroyed}
+	 */
 	@Override
 	public boolean stop() {
+		if (stopped) return false;
+
 		playing = false;
 		updateLevel();
 		return true;
@@ -684,6 +717,16 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 
 	@Override
 	public boolean isPlaying() { return playing; }
+
+	/**
+	 * Returns whether {@link #destroy()} was called. A destroyed player ignores every
+	 * change to playback: {@link #play()} and {@link #stop()} return {@code false}, and
+	 * volume, mute and duration changes write nothing. A caller that holds a player
+	 * another thread may destroy can therefore go on calling it without failing.
+	 *
+	 * @return whether the player was destroyed
+	 */
+	public boolean isDestroyed() { return stopped; }
 
 	@Override
 	public boolean isReady() { return clock != null; }
@@ -801,23 +844,27 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 	/**
 	 * Stops the monitor thread and releases the collections this player allocates for
 	 * itself: the shared PCM buffer and every channel's loop duration. Each owned
-	 * collection is destroyed before its reference is cleared.
+	 * collection is destroyed before its reference is cleared. From then on the player
+	 * ignores changes to playback (see {@link #isDestroyed()}); a level update already
+	 * running on another thread finishes before the collections are released.
 	 */
 	@Override
 	public void destroy() {
-		this.stopped = true;
-		this.monitor = null;
+		synchronized (levelLock) {
+			this.stopped = true;
+			this.monitor = null;
 
-		if (this.raw != null) {
-			this.raw.destroy();
-		}
-
-		if (this.loopDuration != null) {
-			for (PackedCollection packedCollection : loopDuration) {
-				packedCollection.destroy();
+			if (this.raw != null) {
+				this.raw.destroy();
 			}
 
-			this.loopDuration = null;
+			if (this.loopDuration != null) {
+				for (PackedCollection packedCollection : loopDuration) {
+					packedCollection.destroy();
+				}
+
+				this.loopDuration = null;
+			}
 		}
 	}
 }

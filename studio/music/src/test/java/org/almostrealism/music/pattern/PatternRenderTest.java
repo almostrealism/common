@@ -247,6 +247,36 @@ public class PatternRenderTest extends TestSuiteBase implements AudioTestFeature
 	}
 
 	/**
+	 * A pattern longer than the arrangement renders the part of it the arrangement has
+	 * room for, once, whether rendered in one call or buffer by buffer, rather than
+	 * rendering nothing.
+	 */
+	@Test(timeout = 300000)
+	@TestDepth(2)
+	public void patternLongerThanTheArrangementIsCutOff() {
+		boolean batched = PatternLayerManager.enableBatched;
+		PatternLayerManager.enableBatched = false;
+
+		try (PatternSystemManager psm = system()) {
+			psm.getPatterns().get(0).setDuration(8.0);
+
+			double[] whole = renderAtOnce(psm);
+			int onset = (int) (0.25 * MEASURE_FRAMES);
+			int end = onset + (int) (SAMPLE_SECONDS * OutputLine.sampleRate);
+			Assert.assertEquals("silence before the hit", 0.0, peak(whole, 0, onset), 0.0);
+			Assert.assertTrue("the hit sounds", peak(whole, onset, end) > 0.01);
+			Assert.assertEquals("the pattern does not repeat", 0.0, peak(whole, end + 1, TOTAL_FRAMES), 0.0);
+
+			double[] buffered = renderInBuffers(psm);
+			for (int i = 0; i < TOTAL_FRAMES; i++) {
+				Assert.assertEquals("frame " + i, whole[i], buffered[i], 1e-6);
+			}
+		} finally {
+			PatternLayerManager.enableBatched = batched;
+		}
+	}
+
+	/**
 	 * Rendering buffer by buffer with the per-note path (note cache enabled)
 	 * produces the same audio as rendering the arrangement in one call, and the
 	 * pattern system volume scales the result.

@@ -25,6 +25,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -344,7 +345,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * again. A file that cannot be probed is recorded as corrupt.
 	 *
 	 * @return the header
-	 * @throws RuntimeException wrapping the {@link IOException} if the header
+	 * @throws UncheckedIOException wrapping the {@link IOException} if the header
 	 *                          cannot be read, after marking the file corrupt
 	 */
 	private AudioFileHeader header() {
@@ -384,7 +385,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * Loads the audio file and returns its audio data.
 	 *
 	 * @return the loaded WaveData, or null if the file is marked corrupt
-	 * @throws RuntimeException wrapping any IOException encountered during loading
+	 * @throws UncheckedIOException wrapping any IOException encountered during loading
 	 */
 	@Override
 	protected WaveData load() {
@@ -409,7 +410,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * @param operation the read to perform
 	 * @param <T>       the type of value produced by the read
 	 * @return the value produced by {@code operation}
-	 * @throws RuntimeException wrapping any {@link IOException} encountered,
+	 * @throws UncheckedIOException wrapping any {@link IOException} encountered,
 	 *                          after marking the file corrupt
 	 */
 	private <T> T readTracking(FileOperation<T> operation) {
@@ -417,7 +418,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 			return operation.read();
 		} catch (IOException e) {
 			corruptFiles.add(getResourcePath());
-			throw new RuntimeException(e);
+			throw new UncheckedIOException(e);
 		}
 	}
 

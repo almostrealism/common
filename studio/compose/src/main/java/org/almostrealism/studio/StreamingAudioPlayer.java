@@ -23,6 +23,8 @@ import org.almostrealism.audio.line.SharedMemoryAudioLine;
 import org.almostrealism.audio.line.SourceDataOutputLine;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.List;
+
 /**
  * Configuration for a unified audio player that supports switching between
  * {@link OutputMode#DIRECT direct} and {@link OutputMode#DIRECT shared}
@@ -72,6 +74,13 @@ public class StreamingAudioPlayer implements ConsoleFeatures {
 	private OutputMode activeMode;
 
 	/**
+	 * The device output lines this stream was built on, which it owns: they are
+	 * destroyed by {@link #destroy()}. Empty for a stream that plays through its
+	 * {@link #getOutputLine() delegated line} only.
+	 */
+	private final List<OutputLine> deviceLines;
+
+	/**
 	 * Creates a new unified player configuration.
 	 * <p>
 	 * Note: The initial mode is stored but the output delegate is NOT set here.
@@ -81,13 +90,18 @@ public class StreamingAudioPlayer implements ConsoleFeatures {
 	 * @param player the scheduled audio player instance (wraps buffered player with scheduler)
 	 * @param outputLine      the delegated audio line for output switching
 	 * @param recordingLine   optional line for recording (may be null)
+	 * @param deviceLines     the device output lines the player's schedulers write to,
+	 *                        which this stream takes ownership of and destroys with
+	 *                        itself; empty when it plays through {@code outputLine} only
 	 */
 	public StreamingAudioPlayer(ScheduledOutputAudioPlayer player,
 								DelegatedAudioLine outputLine,
-								OutputLine recordingLine) {
+								OutputLine recordingLine,
+								List<OutputLine> deviceLines) {
 		this.player = player;
 		this.outputLine = outputLine;
 		this.recordingLine = recordingLine;
+		this.deviceLines = List.copyOf(deviceLines);
 		this.activeMode = null;
 	}
 
@@ -292,11 +306,12 @@ public class StreamingAudioPlayer implements ConsoleFeatures {
 	}
 
 	/**
-	 * Resets the direct output line to recover from audio issues.
+	 * Resets the output lines to recover from audio issues.
 	 * <p>
 	 * This method is useful when switching audio destinations (e.g., Bluetooth
 	 * devices) causes the SourceDataLine to enter a corrupted state. It closes
-	 * the current line and creates a new one with the same configuration.
+	 * each line the player writes to and opens it again on the same device with the
+	 * same configuration.
 	 * <p>
 	 * This only affects direct mode. In DAW mode, this method has no effect
 	 * since the DAW manages its own audio output.
@@ -304,26 +319,50 @@ public class StreamingAudioPlayer implements ConsoleFeatures {
 	 * If the scheduler is currently suspended, the new line
 	 * will be stopped immediately after creation to maintain
 	 * the suspended state.
+	 * <p>
+	 * A stream built on device lines (see
+	 * {@link org.almostrealism.studio.stream.AudioStreamManager#createMultiDeviceStream})
+	 * plays through those lines rather than the direct output line, so they are the
+	 * lines reset.
 	 *
-	 * @return true if the reset was performed, false if not in direct mode
-	 *         or no direct output exists
+	 * @return true if the reset was performed, false if not in direct mode or
+	 *         no output line exists
+	 * @throws RuntimeException if a line cannot be opened again; the stream then has to
+	 *                          be rebuilt
 	 */
 	public synchronized boolean resetOutputLine() {
-		if (activeMode != OutputMode.DIRECT || directOutput == null) {
+		if (activeMode != OutputMode.DIRECT || (directOutput == null && deviceLines.isEmpty())) {
 			log("Cannot reset output line: " +
-					(activeMode != OutputMode.DIRECT ? "not in direct mode" : "no direct output"));
+					(activeMode != OutputMode.DIRECT ? "not in direct mode" : "no output line"));
 			return false;
 		}
 
-		directOutput.reset();
+		if (deviceLines.isEmpty()) {
+			directOutput.reset();
+		} else {
+			deviceLines.forEach(OutputLine::reset);
+		}
+
 		return true;
 	}
 
 	/**
 	 * Destroys all resources associated with this configuration.
+	 *
+	 * <p>Playback is stopped first, which suspends the schedulers and discards the
+	 * audio queued in the output lines, so that closing a line that was playing
+	 * neither waits for its queue to play out nor races a scheduler write. The
+	 * device output lines the stream was built on are destroyed too: the stream
+	 * owns them.</p>
 	 */
 	public void destroy() {
 		if (player != null) {
+			try {
+				player.stop();
+			} catch (RuntimeException e) {
+				warn("Could not stop playback before destroying the stream", e);
+			}
+
 			player.destroy();
 		}
 		if (directOutput != null) {
@@ -333,6 +372,13 @@ public class StreamingAudioPlayer implements ConsoleFeatures {
 		if (dawOutput != null) {
 			dawOutput.destroy();
 			dawOutput = null;
+		}
+		for (OutputLine line : deviceLines) {
+			try {
+				line.destroy();
+			} catch (RuntimeException e) {
+				warn("Could not close a device output line", e);
+			}
 		}
 	}
 }

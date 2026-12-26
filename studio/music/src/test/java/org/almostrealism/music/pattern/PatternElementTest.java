@@ -101,6 +101,56 @@ public class PatternElementTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link PatternElement#measuresSpanned} counts the measure after the one the last
+	 * position (repetitions included) falls in, and is zero with no position.
+	 */
+	@Test(timeout = 10000)
+	public void measuresSpannedCoversTheLastRepetition() {
+		PatternElement first = new PatternElement(new HashMap<>(), 0.5);
+		PatternElement repeated = new PatternElement(new HashMap<>(), 1.0);
+		repeated.setRepeatCount(3);
+		repeated.setRepeatDuration(0.625);
+
+		Assert.assertEquals("last position 2.25 spans three measures",
+				3, PatternElement.measuresSpanned(List.of(first, repeated)));
+		Assert.assertEquals(1, PatternElement.measuresSpanned(List.of(first)));
+		Assert.assertEquals(0, PatternElement.measuresSpanned(List.of()));
+
+		repeated.setRepeatCount(0);
+		Assert.assertEquals("an element with no positions adds nothing",
+				0, PatternElement.measuresSpanned(List.of(repeated)));
+	}
+
+	/**
+	 * {@link PatternElement#measuresSpanned} answers a very large repeat count without
+	 * listing its repetitions, saturates rather than wrapping, takes the first
+	 * repetition when the spacing is negative, and counts positions before zero as
+	 * measure zero.
+	 */
+	@Test(timeout = 10000)
+	public void measuresSpannedHandlesExtremeRepetitions() {
+		PatternElement huge = new PatternElement(new HashMap<>(), 0.0);
+		huge.setRepeatCount(1_000_000_000);
+		huge.setRepeatDuration(1.0);
+		Assert.assertEquals("last repetition starts at 999999999",
+				1_000_000_000, PatternElement.measuresSpanned(List.of(huge)));
+
+		huge.setRepeatDuration(1e12);
+		Assert.assertEquals("a count beyond int saturates",
+				Integer.MAX_VALUE, PatternElement.measuresSpanned(List.of(huge)));
+
+		PatternElement backwards = new PatternElement(new HashMap<>(), 3.5);
+		backwards.setRepeatCount(4);
+		backwards.setRepeatDuration(-1.0);
+		Assert.assertEquals("negative spacing: the first repetition is latest",
+				4, PatternElement.measuresSpanned(List.of(backwards)));
+
+		PatternElement early = new PatternElement(new HashMap<>(), -2.0);
+		Assert.assertEquals("a position before zero is measure zero",
+				1, PatternElement.measuresSpanned(List.of(early)));
+	}
+
+	/**
 	 * {@link PatternElement#isPresent} uses a half-open interval and considers every
 	 * repetition, not just the first position.
 	 */

@@ -142,7 +142,7 @@ public class BufferedOutputScheduler implements CellFeatures {
 	private long start;
 
 	/** Flag set by {@link #stop()} to signal the main loop to exit after the current cycle. */
-	private boolean stopped;
+	private volatile boolean stopped;
 
 	/** Number of processing cycles completed since the scheduler started. */
 	private long count;
@@ -424,8 +424,16 @@ public class BufferedOutputScheduler implements CellFeatures {
 
 	/**
 	 * Signals the scheduler to stop processing after the current cycle completes.
+	 * A scheduler waiting while {@link #suspend() suspended} is woken so that its
+	 * loop ends too, rather than waiting for an {@link #unsuspend()} that will
+	 * never come.
 	 */
-	public void stop() { stopped = true; }
+	public void stop() {
+		synchronized (suspendLock) {
+			stopped = true;
+			suspendLock.notifyAll();
+		}
+	}
 
 	/**
 	 * Suspends the scheduler, stopping all audio generation and output.

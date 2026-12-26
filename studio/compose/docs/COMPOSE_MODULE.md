@@ -242,6 +242,10 @@ free that memory.
 
 ## Pattern Layers
 
+A `PatternData` holds a pattern's elements and, in `measures`, the length the pattern was
+written for. The elements alone do not give that length, since a pattern may end in rests.
+`measures` is 0 when the length is not known, as in data written before the field existed.
+
 `PatternElementPersistence.toLayerData(PatternLayer)` encodes a `PatternLayer` and every
 layer chained beneath it as a `PatternLayerData` message: the layer's elements (a
 `PatternData`), a reference to its `NoteAudioChoice`, and its child layer. With the choice

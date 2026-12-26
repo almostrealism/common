@@ -17,6 +17,7 @@
 package org.almostrealism.studio.test;
 
 import org.almostrealism.audio.AudioTestFeatures;
+import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.studio.BufferedAudioPlayer;
 import org.almostrealism.audio.line.BufferedOutputScheduler;
 import org.almostrealism.audio.line.OutputLine;
@@ -24,6 +25,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.io.UncheckedIOException;
 
 /**
  * Tests for {@link BufferedAudioPlayer} playback functionality.
@@ -38,6 +41,22 @@ public class BufferedAudioPlayerTest extends TestSuiteBase implements AudioTestF
 
 	/** Number of samples received from the player. */
 	private int count = 0;
+
+	/**
+	 * A file that cannot be read fails the load every time it is tried, not only the
+	 * first, and leaves the channel as it was.
+	 */
+	@Test(timeout = 60_000)
+	public void loadingAnUnreadableFileFails() {
+		BufferedAudioPlayer player = new BufferedAudioPlayer(1, OutputLine.sampleRate, OutputLine.sampleRate);
+		player.load(0, new WaveData(new PackedCollection(OutputLine.sampleRate / 2), OutputLine.sampleRate));
+		double loaded = player.getSampleDuration(0);
+
+		for (int i = 0; i < 2; i++) {
+			Assert.assertThrows(UncheckedIOException.class, () -> player.load(0, "no-such-folder/missing.wav"));
+			Assert.assertEquals(loaded, player.getSampleDuration(0), 0.0);
+		}
+	}
 
 	/**
 	 * Test that buffered audio player can play audio data.

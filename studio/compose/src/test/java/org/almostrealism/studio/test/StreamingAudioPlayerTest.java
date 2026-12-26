@@ -33,6 +33,8 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.List;
+
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.DataLine;
@@ -83,7 +85,7 @@ public class StreamingAudioPlayerTest extends TestSuiteBase {
 	private StreamingAudioPlayer createPlayer(OutputLine recordingLine) {
 		ScheduledOutputAudioPlayer scheduledPlayer =
 				new ScheduledOutputAudioPlayer(player, delegatedLine, recordingLine);
-		return new StreamingAudioPlayer(scheduledPlayer, delegatedLine, recordingLine);
+		return new StreamingAudioPlayer(scheduledPlayer, delegatedLine, recordingLine, List.of());
 	}
 
 	/**

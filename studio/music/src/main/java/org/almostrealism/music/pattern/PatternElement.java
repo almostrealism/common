@@ -30,6 +30,7 @@ import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -291,6 +292,38 @@ public class PatternElement implements CodeFeatures {
 		return IntStream.range(0, repeatCount)
 				.mapToObj(i -> position + (i * repeatDuration))
 				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Returns the number of whole measures, counted from measure zero, that hold every
+	 * {@link #getPositions() position} of the given elements: the measure after the one
+	 * the last position falls in. A pattern whose last note starts at 2.25 spans three
+	 * measures. Positions before zero count as measure zero, and a count too large for an
+	 * {@code int} is reported as {@link Integer#MAX_VALUE}.
+	 *
+	 * <p>Each element's positions are evenly spaced, so only its first and last
+	 * repetition can be the latest; this is computed without listing the repetitions,
+	 * so an element with a very large repeat count costs no more than one with a few.</p>
+	 *
+	 * @param elements the elements
+	 * @return the measures spanned, or {@code 0} when the elements have no position
+	 */
+	public static int measuresSpanned(Collection<PatternElement> elements) {
+		return elements.stream()
+				.filter(e -> e.repeatCount > 0)
+				.mapToDouble(PatternElement::latestPosition)
+				// adding in double keeps the sum from wrapping; the int cast saturates
+				.mapToInt(p -> (int) (Math.floor(Math.max(0.0, p)) + 1.0))
+				.max().orElse(0);
+	}
+
+	/**
+	 * Returns the latest of this element's {@link #getPositions() positions}: its first
+	 * or its last repetition, whichever is later. Only meaningful when it repeats at
+	 * least once.
+	 */
+	private double latestPosition() {
+		return Math.max(position, position + (repeatCount - 1) * repeatDuration);
 	}
 
 	/**

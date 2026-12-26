@@ -420,6 +420,22 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		return library == null ? Map.of() : capturedPitches.get();
 	}
 
+	/**
+	 * Returns the captured pitch of one file, looked up in {@link #capturedPitches()}
+	 * by the file's canonical path, so a file named any way (relative, through
+	 * {@code .} or a link) finds its pitch.
+	 *
+	 * @param file the file, or {@code null}
+	 * @return its captured pitch, or {@code null} if none is recorded or the file's
+	 *         canonical path cannot be had
+	 */
+	public KeyPosition<?> capturedPitch(File file) {
+		if (file == null) return null;
+
+		String path = canonicalPath(file);
+		return path == null ? null : capturedPitches().get(path);
+	}
+
 	/** Works out {@link #capturedPitches()} from the index and the stored groups. */
 	private Map<String, KeyPosition<?>> workOutCapturedPitches() {
 		Map<String, KeyPosition<?>> pitches = new HashMap<>();
