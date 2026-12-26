@@ -26,11 +26,11 @@ import java.util.Arrays;
  * <p>The network has one resolution level per entry of {@link #getBlockOutChannels()}. Each level of
  * the encoder half runs {@link #getLayersPerBlock()} residual blocks, each followed by a spatial
  * transformer when the level has cross-attention, and every level but the last halves the map with a
- * strided convolution, which rounds an odd size up. A middle block (residual block, spatial transformer, residual block) joins
- * the halves, and the decoder half mirrors the encoder with one more residual block per level, each
- * taking a skip connection from the encoder half, and an upsampler on every level but the last, which
- * ends at the size of the skip connection it leads to. The latent may therefore have any height and
- * width.</p>
+ * strided convolution, which rounds an odd size up. A middle block (residual block, spatial
+ * transformer, residual block) joins the halves, and the decoder half mirrors the encoder with one
+ * more residual block per level, each taking a skip connection from the encoder half, and an
+ * upsampler on every level but the last, which ends at the size of the skip connection it leads to.
+ * The latent may therefore have any height and width.</p>
  *
  * <p>Every residual block receives the timestep embedding, {@link #getTimeEmbedDim()} wide, and every
  * spatial transformer attends to a context of {@link #getContextLength()} tokens of
