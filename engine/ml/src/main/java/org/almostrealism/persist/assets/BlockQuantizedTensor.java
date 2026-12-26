@@ -16,6 +16,7 @@
 
 package org.almostrealism.persist.assets;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionFeatures;
@@ -23,6 +24,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -93,6 +95,23 @@ public class BlockQuantizedTensor implements CollectionFeatures, Destroyable {
 		List<CollectionProducer> expanded = IntStream.range(0, planes.size())
 				.mapToObj(index -> expand(index, elements)).collect(Collectors.toList());
 		return type.dequantize(expanded).reshape(shape);
+	}
+
+	/**
+	 * Returns the operation that writes the tensor's {@link #dequantize() values} into a
+	 * collection of its shape, on the device. Nothing is written until the operation runs; a
+	 * caller that decodes a tensor once into memory of its own (a checkpoint whose model reads
+	 * decoded weights, for example) runs it as part of its setup.
+	 *
+	 * @param description the short description of the operation, for profiles and logs
+	 * @param destination the collection the values are written to, of the tensor's shape
+	 * @return the decoding operation
+	 * @throws IllegalArgumentException if {@code destination} is not of the tensor's shape
+	 * @throws IllegalStateException    if the tensor has been destroyed
+	 */
+	public Supplier<Runnable> decodeTo(String description, PackedCollection destination) {
+		Shape.requireShape(description, destination, shape);
+		return a(description, p(destination), dequantize());
 	}
 
 	/**

@@ -16,6 +16,9 @@
 
 package org.almostrealism.ml.gptoss;
 
+import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.CheckpointDecoder;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -92,9 +95,9 @@ public class GptOssModelTest extends TestSuiteBase {
 			GptOss decoder = null;
 			try {
 				decoder = new GptOss(checkpoint, null);
-				double[][] fresh = run(decoder, SHORT);
-				run(decoder, LONG);
-				double[][] after = run(decoder, SHORT);
+				double[][] fresh = run(decoder, checkpoint, SHORT);
+				run(decoder, checkpoint, LONG);
+				double[][] after = run(decoder, checkpoint, SHORT);
 
 				for (int step = 0; step < SHORT.length; step++) {
 					Assert.assertEquals(config.vocabSize, fresh[step].length);
@@ -134,8 +137,8 @@ public class GptOssModelTest extends TestSuiteBase {
 			GptOss decoder = null;
 			try {
 				decoder = new GptOss(checkpoint, null);
-				double[][] first = run(decoder, LONG);
-				double[][] second = run(decoder, other);
+				double[][] first = run(decoder, checkpoint, LONG);
+				double[][] second = run(decoder, checkpoint, other);
 
 				int last = LONG.length - 1;
 				Assert.assertTrue("the position is not past the window", last >= config.slidingWindow);
@@ -152,20 +155,34 @@ public class GptOssModelTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Runs the decoder over a sequence from position zero, one token at a time, feeding it the view of
-	 * the embedding table that its autoregressive driver feeds it.
+	 * Runs the decoder over a sequence from position zero, one token at a time, feeding it the
+	 * token's row of the checkpoint's embedding table, as its autoregressive driver does.
 	 *
-	 * @param decoder the decoder
-	 * @param tokens  the sequence
+	 * @param decoder    the decoder
+	 * @param checkpoint the checkpoint the decoder was built over
+	 * @param tokens     the sequence
 	 * @return each position's logits
 	 */
-	private double[][] run(GptOss decoder, int[] tokens) {
+	private double[][] run(GptOss decoder, GptOssCheckpoint checkpoint, int[] tokens) {
 		double[][] logits = new double[tokens.length][];
 		for (int step = 0; step < tokens.length; step++) {
 			decoder.getPosition().fill(step);
-			logits[step] = decoder.getCompiledModel().forward(decoder.embedding(tokens[step])).toArray();
+			logits[step] = decoder.getCompiledModel().forward(embedding(checkpoint, tokens[step])).toArray();
 		}
 
 		return logits;
+	}
+
+	/**
+	 * Returns the input a decoder over a checkpoint is fed for a token: a view of the token's row
+	 * of the checkpoint's {@value CheckpointDecoder#EMBEDDINGS}.
+	 *
+	 * @param checkpoint the checkpoint
+	 * @param token      the token
+	 * @return the {@code [1, dim]} view
+	 */
+	static PackedCollection embedding(GptOssCheckpoint checkpoint, int token) {
+		int dim = checkpoint.getConfig().dim;
+		return checkpoint.require(CheckpointDecoder.EMBEDDINGS).range(new TraversalPolicy(1, dim), token * dim);
 	}
 }

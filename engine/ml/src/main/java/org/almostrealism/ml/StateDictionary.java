@@ -232,14 +232,15 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Creates a non-owning dictionary over the weights of a view, such as a {@link #restructured}
 	 * one: the base of a checkpoint that presents a family's published tensors in the layout its
 	 * model reads. Like the view, it copies no tensor, and destroying it releases none of the
-	 * view's tensors; a subclass releases what it allocated itself.
+	 * view's tensors; a subclass releases what it allocated itself. The maps are copied, so
+	 * destroying this dictionary leaves the source's entries in place.
 	 *
 	 * @param view the dictionary whose weights, encodings, quantised tensors, metadata and
 	 *             computations this one presents
 	 */
 	protected StateDictionary(StateDictionary view) {
-		// TODO(review): shares view's map instances, so destroy() clears the source's maps; copy them or require a view
-		this(view.weights, view.sourceEncodings, view.quantized, view.metadata, view.computations, false);
+		this(new HashMap<>(view.weights), new HashMap<>(view.sourceEncodings),
+				new HashMap<>(view.quantized), view.metadata, new HashMap<>(view.computations), false);
 	}
 
 	/**

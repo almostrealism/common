@@ -132,14 +132,13 @@ public abstract class CheckpointDecoder<C extends TransformerConfig>
 	 * Returns the input the decoder is fed at the current position for a token: a view of the
 	 * token's row of {@value #EMBEDDINGS}. A model whose prompts carry other inputs in place of
 	 * some tokens, such as encoded audio, overrides this and may advance through those inputs, so
-	 * this is called once for each token fed. A caller that drives the
-	 * {@link #getCompiledModel() compiled decoder} itself, to read a position's logits, feeds it
-	 * what this returns.
+	 * this is called once for each token fed. Only the autoregressive driver calls it: an override
+	 * that advances through other inputs is stateful, so no other caller may consume them.
 	 *
 	 * @param token the token fed at the current position
 	 * @return the {@code [1, dim]} input
 	 */
-	public PackedCollection embedding(int token) {
+	protected PackedCollection embedding(int token) {
 		return weights.require(EMBEDDINGS).range(shape(1, config.dim), token * config.dim);
 	}
 

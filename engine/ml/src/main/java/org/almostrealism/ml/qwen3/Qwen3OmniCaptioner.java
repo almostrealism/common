@@ -831,7 +831,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @return the {@code [1, dim]} input
 	 */
 	@Override
-	public PackedCollection embedding(int token) {
+	protected PackedCollection embedding(int token) {
 		if (token != audioToken || encoding >= encodings.size()) {
 			return super.embedding(token);
 		}

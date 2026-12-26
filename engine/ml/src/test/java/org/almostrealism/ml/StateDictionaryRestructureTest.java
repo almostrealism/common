@@ -81,6 +81,28 @@ public class StateDictionaryRestructureTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A dictionary built over another through the protected view constructor presents the same
+	 * tensors, but destroying it neither releases them nor empties the source, even when the
+	 * source is an owning dictionary rather than a restructured view.
+	 */
+	@Test(timeout = 60000)
+	public void viewConstructorLeavesTheSourceIntact() {
+		try (StateDictionary base = base()) {
+			PackedCollection a = base.get("a");
+			StateDictionary presented = new StateDictionary(base) { };
+
+			Assert.assertEquals(base.keySet(), presented.keySet());
+			Assert.assertSame(a, presented.get("a"));
+
+			presented.destroy();
+			Assert.assertEquals(Set.of("a", "b", "c"), base.keySet());
+			Assert.assertFalse("the view released the source's weight", a.isDestroyed());
+			Assert.assertSame(a, base.get("a"));
+			Assert.assertArrayEquals(new double[] {7, 8, 9, 10}, base.get("b").toArray(), 0.0);
+		}
+	}
+
 	/** A removed name may be added back with another tensor, which replaces it in the view only. */
 	@Test(timeout = 60000)
 	public void removedNameMayBeReplaced() {

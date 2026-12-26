@@ -91,7 +91,8 @@ public class GptOssParityTest extends TestSuiteBase {
 
 				for (int step = 0; step < ids.length; step++) {
 					decoder.getPosition().fill(step);
-					PackedCollection logits = decoder.getCompiledModel().forward(decoder.embedding(ids[step]));
+					PackedCollection logits = decoder.getCompiledModel()
+							.forward(GptOssModelTest.embedding(checkpoint, ids[step]));
 					Assert.assertEquals("vocabulary size", config.vocabSize, logits.getShape().getTotalSize());
 					assertTopLogits(step, logits, reference.get("positions").get(step));
 				}

@@ -17,7 +17,6 @@
 package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.collect.TraversalPolicy;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.WeightGroup;
@@ -114,7 +113,6 @@ public class GptOssCheckpoint extends StateDictionary {
 	 */
 	private static StateDictionary restructure(StateDictionary published, GptOssConfig config,
 											   List<PackedCollection> decoded) {
-		CollectionFeatures features = CollectionFeatures.getInstance();
 		Set<String> removed = new HashSet<>();
 		Map<String, PackedCollection> added = new HashMap<>();
 		Map<String, Supplier<Runnable>> fills = new HashMap<>();
@@ -127,16 +125,16 @@ public class GptOssCheckpoint extends StateDictionary {
 					TraversalPolicy shape = config.expertProjectionShape(projection);
 					PackedCollection weight = new PackedCollection(shape);
 					decoded.add(weight);
-					Supplier<Runnable> decode = decode(features, published, name, weight);
+					Supplier<Runnable> decode = decode(published, name, weight);
 					PackedCollection bias = published.require(name + "_bias",
-							features.shape(config.experts, shape.length(1)));
+							new TraversalPolicy(config.experts, shape.length(1)));
 
 					for (int e = 0; e < config.experts; e++) {
 						String member = prefix + e + "." + projection;
-						added.put(member + ".weight", weight.range(features.shape(shape.length(1), shape.length(2)),
+						added.put(member + ".weight", weight.range(new TraversalPolicy(shape.length(1), shape.length(2)),
 								e * shape.length(1) * shape.length(2)));
 						fills.put(member + ".weight", decode);
-						added.put(member + ".bias", bias.range(features.shape(shape.length(1)),
+						added.put(member + ".bias", bias.range(new TraversalPolicy(shape.length(1)),
 								e * shape.length(1)));
 					}
 
@@ -158,22 +156,20 @@ public class GptOssCheckpoint extends StateDictionary {
 	 * Returns the operation that decodes one MXFP4 expert projection, on the device, into the
 	 * tensor this checkpoint owns for it.
 	 *
-	 * @param features    the features the operation is built with
 	 * @param published   the checkpoint as published
 	 * @param name        the projection's name, without the {@code _blocks}/{@code _scales} suffix
 	 * @param destination the decoded tensor, of the shape the configuration expects
 	 * @return the decoding operation
 	 */
-	private static Supplier<Runnable> decode(CollectionFeatures features, StateDictionary published,
-											 String name, PackedCollection destination) {
+	private static Supplier<Runnable> decode(StateDictionary published, String name,
+											 PackedCollection destination) {
 		TraversalPolicy shape = destination.getShape();
 		int groups = shape.length(2) / GgmlType.MXFP4.getBlockSize();
 		PackedCollection blocks = published.require(name + "_blocks",
-				features.shape(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
+				new TraversalPolicy(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
 		PackedCollection scales = published.require(name + "_scales",
-				features.shape(shape.length(0), shape.length(1), groups));
-		return features.a("decode " + name, features.p(destination),
-				new Mxfp4Tensor(blocks, scales).dequantize());
+				new TraversalPolicy(shape.length(0), shape.length(1), groups));
+		return new Mxfp4Tensor(blocks, scales).decodeTo("decode " + name, destination);
 	}
 
 	/**
