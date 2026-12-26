@@ -61,6 +61,25 @@ public class CollectionEnumerateTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The transpose of a matrix is a matrix, also when it has a single row or column, so that
+	 * the caller never has to restore an axis of length one.
+	 */
+	@Test(timeout = 60000)
+	public void transposeKeepsUnitAxes() {
+		int[][] sizes = {{1, 5}, {5, 1}, {1, 1}};
+
+		for (int[] size : sizes) {
+			transpose(size[0], size[1], input -> cp(input).transpose().evaluate());
+			transpose(size[0], size[1], input -> cp(input).transpose(1).evaluate());
+		}
+
+		PackedCollection batch = new PackedCollection(shape(3, 1, 4)).randFill();
+		PackedCollection transposed = cp(batch).traverse(1).transpose().evaluate();
+		Assert.assertTrue(transposed.getShape().equalsIgnoreAxis(shape(3, 4, 1)));
+		assertEquals(batch.valueAt(2, 0, 3), transposed.valueAt(2, 3, 0));
+	}
+
+	/**
 	 * Helper for transpose testing.
 	 */
 	public void transpose(int n, int m, Function<PackedCollection, PackedCollection> operate) {

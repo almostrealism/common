@@ -718,8 +718,9 @@ LoRADiffusionTransformer loraModel = new LoRADiffusionTransformer(
 List&lt;PackedCollection&gt; trainable = loraModel.getTrainableParameters();
 int paramCount = loraModel.getTrainableParameterCount();
 
-// After training, merge LoRA weights into base model
-loraModel.mergeAllLoraWeights();
+// After training, merge each adapter into its base weight, to build a plain model from
+List&lt;PackedCollection&gt; merged = loraModel.mergeAllLoraWeights().stream()
+    .map(CollectionProducer::evaluate).toList();
 
 // Save adapter weights
 loraModel.saveAdaptersBundle(outputPath, "base-model-id", metrics);</code></pre>
@@ -730,7 +731,7 @@ loraModel.saveAdaptersBundle(outputPath, "base-model-id", metrics);</code></pre>
                     <li><code>getProjectionFactory()</code> - Returns factory that wraps targeted layers with LoRA</li>
                     <li><code>getTrainableParameters()</code> - Returns list of LoRA adapter weights</li>
                     <li><code>getLoraLayers()</code> - Access to created LoRALinear instances</li>
-                    <li><code>mergeAllLoraWeights()</code> - Bake adapter weights into base model</li>
+                    <li><code>mergeAllLoraWeights()</code> - Producers of the base weights with the adapters merged in</li>
                 </ul>
 
                 <h4>AdapterConfig Options</h4>

@@ -23,6 +23,8 @@ import org.almostrealism.graph.LeakyIntegrateAndFirePopulation;
 import org.almostrealism.graph.TimeCell;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.layers.LoRALinear;
+import org.almostrealism.layers.LoRAVariantLinear;
+import org.almostrealism.layers.LowRankAdapter;
 import org.almostrealism.layers.SequenceTopKRoutingBlock;
 import org.almostrealism.layers.TopKRoutingBlock;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -128,6 +130,75 @@ public class OwnedStateReleaseTest extends TestSuiteBase implements AllocationTe
 		assertEquals(lastBias, baseBias.toDouble(1), 0.0);
 		baseWeights.destroy();
 		baseBias.destroy();
+	}
+
+	/**
+	 * Destroying a LoRA-variant layer releases, through its owned delegate, the factors it trains
+	 * (the projections and row magnitude of DoRA, the core and magnitudes of BoRA-XS) and the
+	 * LoRA-XS bases it created, while the base weight and bias the caller supplied still read
+	 * their values. A second destroy is harmless.
+	 */
+	@Test(timeout = 60000)
+	public void loraVariantReleasesFactorsAndOwnedBases() {
+		PackedCollection baseWeights = pack(0.1, 0.2, 0.3, 0.4, 0.5, 0.6).reshape(shape(2, 3));
+		PackedCollection baseBias = pack(0.7, 0.8);
+		double lastWeight = baseWeights.toDouble(5);
+		double lastBias = baseBias.toDouble(1);
+
+		LoRAVariantLinear dora = new LoRAVariantLinear(shape(3), baseWeights, baseBias,
+				LowRankAdapter.Type.DORA_ROWS, 2, 4.0, null, null);
+		LowRankAdapter doraAdapter = dora.getAdapter();
+		dora.destroy();
+		dora.destroy();
+		assertTrue(doraAdapter.getDown().isDestroyed());
+		assertTrue(doraAdapter.getUp().isDestroyed());
+		assertTrue(doraAdapter.getRowMagnitude().isDestroyed());
+
+		LoRAVariantLinear bora = new LoRAVariantLinear(shape(3), baseWeights, baseBias,
+				LowRankAdapter.Type.BORA_XS, 2, 4.0, null, null);
+		LowRankAdapter boraAdapter = bora.getAdapter();
+		bora.destroy();
+		bora.destroy();
+		assertTrue(boraAdapter.getCore().isDestroyed());
+		assertTrue(boraAdapter.getRowMagnitude().isDestroyed());
+		assertTrue(boraAdapter.getColumnMagnitude().isDestroyed());
+		assertTrue(boraAdapter.getDown().isDestroyed());
+		assertTrue(boraAdapter.getUp().isDestroyed());
+
+		assertFalse(baseWeights.isDestroyed());
+		assertFalse(baseBias.isDestroyed());
+		assertEquals(lastWeight, baseWeights.toDouble(5), 0.0);
+		assertEquals(lastBias, baseBias.toDouble(1), 0.0);
+		baseWeights.destroy();
+		baseBias.destroy();
+	}
+
+	/**
+	 * LoRA-XS bases the caller supplies are borrowed: destroying the layer releases its core but
+	 * leaves both bases intact and readable.
+	 */
+	@Test(timeout = 60000)
+	public void loraVariantKeepsSuppliedBases() {
+		PackedCollection baseWeights = pack(0.1, 0.2, 0.3, 0.4, 0.5, 0.6).reshape(shape(2, 3));
+		PackedCollection down = pack(0.9, 0.8, 0.7, 0.6, 0.5, 0.4).reshape(shape(2, 3));
+		PackedCollection up = pack(0.3, 0.2, 0.1, 0.05).reshape(shape(2, 2));
+
+		LoRAVariantLinear xs = new LoRAVariantLinear(shape(3), baseWeights, null,
+				LowRankAdapter.Type.LORA_XS, 2, 4.0, down, up);
+		PackedCollection core = xs.getAdapter().getCore();
+		double lastDown = down.toDouble(5);
+		double lastUp = up.toDouble(3);
+		xs.destroy();
+
+		assertTrue(core.isDestroyed());
+		assertFalse(down.isDestroyed());
+		assertFalse(up.isDestroyed());
+		assertFalse(baseWeights.isDestroyed());
+		assertEquals(lastDown, down.toDouble(5), 0.0);
+		assertEquals(lastUp, up.toDouble(3), 0.0);
+		down.destroy();
+		up.destroy();
+		baseWeights.destroy();
 	}
 
 	/**

@@ -14,11 +14,13 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.audio.LogSNRShift;
+import org.almostrealism.ml.audio.PingPongSamplingStrategy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -128,7 +130,7 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 
 		PackedCollection positive = new PackedCollection(shape(1, 1)).fill(1.0);
 		PackedCollection output = sampler.sample(42L, null, positive);
-		PackedCollection noise = strategy.sampleInitialNoise(latentShape.extent(), new Random(42L));
+		PackedCollection noise = strategy.sampleInitialNoise(latentShape.extent(), new Random(42L)).evaluate();
 
 		assertEquals(2, model.calls);
 		assertEquals(1, model.conditionedCalls);
@@ -228,6 +230,29 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Creating the strategy's noise producer, without evaluating it, advances the {@link Random} by
+	 * exactly as much as creating and evaluating it does, and evaluating it later draws nothing more.
+	 * {@link DiffusionSampler#sampleFrom} relies on this to skip earlier steps' noise without running
+	 * a kernel for each of them.
+	 */
+	@Test(timeout = 60000)
+	public void creatingNoiseProducerAdvancesRandom() {
+		SamplingStrategy strategy = new PingPongSamplingStrategy(new LogSNRShift());
+		int[] shape = shape(BATCH, CHANNELS, SEQ_LEN).extent();
+
+		Random created = new Random(11);
+		strategy.sampleNoise(shape, created).destroy();
+
+		Random evaluated = new Random(11);
+		strategy.sampleNoise(shape, evaluated).evaluate().destroy();
+
+		long untouched = new Random(11).nextLong();
+		long afterCreate = created.nextLong();
+		assertEquals(evaluated.nextLong(), afterCreate);
+		assertTrue("Creating the noise producer must advance the random state", afterCreate != untouched);
+	}
+
+	/**
 	 * Counts the steps in {@code [from, to)} whose target noise level is above zero, which are the
 	 * steps that draw noise.
 	 *
@@ -292,18 +317,24 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		}
 
 		@Override
-		public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-									   double t, double tPrev, PackedCollection noise) {
+		public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+									   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
 			return delegate.step(x, modelOutput, t, tPrev, noise);
 		}
 
 		@Override
-		public PackedCollection sampleInitialNoise(int[] shape, Random random) {
+		public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput,
+											  CollectionProducer t) {
+			return delegate.cleanSample(x, modelOutput, t);
+		}
+
+		@Override
+		public CollectionProducer sampleInitialNoise(int[] shape, Random random) {
 			return delegate.sampleInitialNoise(shape, random);
 		}
 
 		@Override
-		public PackedCollection sampleNoise(int[] shape, Random random) {
+		public CollectionProducer sampleNoise(int[] shape, Random random) {
 			if (lastShape != null && !Arrays.equals(lastShape, shape)) consistentShape = false;
 			lastShape = shape.clone();
 			draws++;
@@ -311,7 +342,7 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		}
 
 		@Override
-		public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
+		public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
 			return delegate.addNoise(cleanSample, t, noise);
 		}
 	}

@@ -970,14 +970,12 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		PackedCollection magnitude = weightG.reshape(shape(channels, 1)).traverse(1);
 		PackedCollection destination = result.reshape(shape(channels, vSize)).traverse(1);
 
-		CollectionProducer v = cp(direction);
-		CollectionProducer norm = sqrt(v.multiply(v).sum());
+		CollectionProducer weights = rescale(cp(direction), cp(magnitude), RESCALE_EPSILON);
 
 		// Optimizing ahead of compilation isolates the norm reduction into its
 		// own kernel; embedding it would unroll the sum into every element of
 		// the generated expression
-		Process.optimized(a(cp(destination),
-				v.multiply(cp(magnitude).divide(norm.add(c(1e-12)))))).get().run();
+		Process.optimized(a(cp(destination), weights)).get().run();
 
 		return result;
 	}

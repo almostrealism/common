@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.DiffusionModel;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;

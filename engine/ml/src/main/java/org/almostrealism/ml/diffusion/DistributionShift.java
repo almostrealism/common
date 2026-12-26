@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 /**
  * A monotone warp of the rectified-flow timestep schedule.
@@ -30,10 +30,11 @@ package org.almostrealism.ml.audio;
  * point-wise and the first entry is then pinned back to {@code sigmaMax} so that the initial mixing of
  * data and noise stays consistent with the first model evaluation.</p>
  *
- * @see LogSNRShift
- * @see FluxDistributionShift
- * @see LogitDistributionShift
- * @see PingPongSamplingStrategy
+ * <p>The warp itself does not depend on what the latent represents, so the interface and its
+ * {@link #identity() identity} live in this domain-neutral package. Warps calibrated for one domain
+ * (for example the log-SNR, Flux and logit shifts of the audio models) live with that domain.</p>
+ *
+ * @see FlowMatchingEulerSamplingStrategy
  */
 public interface DistributionShift {
 

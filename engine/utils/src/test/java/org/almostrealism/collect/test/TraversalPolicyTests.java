@@ -639,6 +639,20 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Trimming to a minimum number of dimensions removes only the trailing unit dimensions
+	 * beyond it, and refuses a minimum that would leave no dimension.
+	 */
+	@Test(timeout = 10000)
+	public void trimKeepsMinimumDimensions() {
+		Assert.assertTrue(new TraversalPolicy(3, 1, 1).trim(2).equalsIgnoreAxis(new TraversalPolicy(3, 1)));
+		Assert.assertTrue(new TraversalPolicy(1, 1, 1).trim(2).equalsIgnoreAxis(new TraversalPolicy(1, 1)));
+		Assert.assertTrue(new TraversalPolicy(3, 1).trim(2).equalsIgnoreAxis(new TraversalPolicy(3, 1)));
+		Assert.assertTrue(new TraversalPolicy(3).trim(2).equalsIgnoreAxis(new TraversalPolicy(3)));
+		Assert.assertEquals(2, new TraversalPolicy(4, 1, 1).traverseEach().trim(2).getTraversalAxis());
+		Assert.assertThrows(IllegalArgumentException.class, () -> new TraversalPolicy(3, 1).trim(0));
+	}
+
+	/**
 	 * {@link TraversalPolicy#requireDimensions(String, int)} returns the same policy when the
 	 * dimension count matches, and otherwise throws a message naming the operation, the required
 	 * count and the shape, for fewer and for more dimensions alike.

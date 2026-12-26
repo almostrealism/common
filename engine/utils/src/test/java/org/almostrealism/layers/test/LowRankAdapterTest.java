@@ -129,7 +129,7 @@ public class LowRankAdapterTest extends TestSuiteBase {
 		PackedCollection kernel = pack(1, 2, 3, 4).reshape(shape(2, 2, 1));
 		LowRankAdapter adapter = new LowRankAdapter(pack(1, 1).reshape(shape(1, 2)),
 				pack(1, 2).reshape(shape(2, 1)), null, null, null, 2.0);
-		try (PackedCollection adapted = adapter.adapt(kernel)) {
+		try (PackedCollection adapted = adapter.adapt(cp(kernel)).evaluate()) {
 			assertEquals(shape(2, 2, 1), adapted.getShape());
 			Assert.assertArrayEquals(new double[] {3, 4, 7, 8}, adapted.toArray(), 1e-6);
 		}
@@ -150,7 +150,7 @@ public class LowRankAdapterTest extends TestSuiteBase {
 		LowRankAdapter adapter = new LowRankAdapter(pack(1, 1).reshape(shape(1, 2)),
 				pack(1, 2).reshape(shape(2, 1)), null, null, null, 1.0);
 		try {
-			adapter.adapt(new PackedCollection(shape(3, 2)));
+			adapter.adapt(cp(new PackedCollection(shape(3, 2))));
 			Assert.fail("a weight of another shape was adapted");
 		} catch (IllegalArgumentException expected) {
 			assertTrue(expected.getMessage().contains("[3, 2]") || expected.getMessage().contains("shape"));
@@ -191,7 +191,7 @@ public class LowRankAdapterTest extends TestSuiteBase {
 	protected void assertForward(LowRankAdapter adapter, PackedCollection weight, double[] expectedWeight,
 								 PackedCollection input, double[] expectedOutput) {
 		double[] before = weight.toArray();
-		try (PackedCollection adapted = adapter.adapt(weight);
+		try (PackedCollection adapted = adapter.adapt(cp(weight)).evaluate();
 			 PackedCollection output = matmul(cp(adapted), cp(input).reshape(shape(2, 1))).evaluate()) {
 			Assert.assertArrayEquals(expectedWeight, adapted.toArray(), 1e-6);
 			Assert.assertArrayEquals(expectedOutput, output.toArray(), 1e-6);

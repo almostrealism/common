@@ -197,6 +197,26 @@ public class CollectionMathTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Tests that a linear sequence of one value holds the start alone, whatever the end, and that
+	 * a sequence of no values is rejected.
+	 */
+	@Test(timeout = 30000)
+	public void linearOfOneValue() {
+		PackedCollection out = linear(2.5, 7.0, 1).evaluate();
+		Assert.assertEquals(1, out.getShape().getTotalSize());
+		Assert.assertEquals(2.5, out.toDouble(0), 0.0);
+
+		for (int steps : new int[] { 0, -1 }) {
+			try {
+				linear(0.0, 1.0, steps);
+				Assert.fail("a sequence of " + steps + " values should be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage().contains("was " + steps));
+			}
+		}
+	}
+
+	/**
 	 * Tests cumulative product operation.
 	 */
 	@Test(timeout = 30000)

@@ -124,12 +124,13 @@ public class MaskedDiffusionParityTest extends TestSuiteBase {
 
 		PackedCollection times = references.collection("mdlm_step_times");
 		PackedCollection uniform = references.collection("mdlm_step_uniform", config.getOutputShape());
-		double[] stepped = strategy.step(tokens, logits, times.toDouble(0), times.toDouble(1), uniform)
-				.evaluate().toArray();
+		double[] stepped = strategy.step(cp(tokens), cp(logits),
+				c(times.toDouble(0)), c(times.toDouble(1)), cp(uniform)).evaluate().toArray();
 		Assert.assertArrayEquals("ancestral step",
 				references.collection("mdlm_step_output").toArray(), stepped, 0.0);
 
-		double[] denoised = strategy.step(tokens, logits, times.toDouble(1), 0.0, null).evaluate().toArray();
+		double[] denoised = strategy.step(cp(tokens), cp(logits),
+				c(times.toDouble(1)), c(0.0), null).evaluate().toArray();
 		Assert.assertArrayEquals("noise removal", references.collection("mdlm_denoised").toArray(), denoised, 0.0);
 	}
 

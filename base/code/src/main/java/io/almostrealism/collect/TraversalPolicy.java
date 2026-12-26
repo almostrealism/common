@@ -966,11 +966,28 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	 * @return the trimmed policy, or this policy if no trailing unit dimensions exist
 	 */
 	public TraversalPolicy trim() {
-		if (getDimensions() > 1 && length(getDimensions() - 1) == 1) {
+		return trim(1);
+	}
+
+	/**
+	 * Returns a copy of this policy with trailing dimensions of size {@code 1} removed, as
+	 * {@link #trim()} does, but never leaving fewer than the given number of dimensions. This
+	 * keeps a unit dimension that is meaningful, such as the only column of a matrix.
+	 *
+	 * @param minDimensions the number of leading dimensions to keep, whatever their size
+	 * @return the trimmed policy, or this policy if there is nothing to remove
+	 * @throws IllegalArgumentException if {@code minDimensions} is less than one
+	 */
+	public TraversalPolicy trim(int minDimensions) {
+		if (minDimensions < 1) {
+			throw new IllegalArgumentException("Cannot trim to " + minDimensions + " dimensions");
+		}
+
+		if (getDimensions() > minDimensions && length(getDimensions() - 1) == 1) {
 			return traverse(getDimensions() - 1)
 					.replace(new TraversalPolicy(true))
 					.traverse(Math.min(getTraversalAxis(), getDimensions() - 1))
-					.trim();
+					.trim(minDimensions);
 		}
 
 		return this;

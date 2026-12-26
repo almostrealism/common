@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.DistributionShift;
+
 /**
  * The Flux / SD3 timestep shift {@code t' = alpha * t / (1 + (alpha - 1) * t)}.
  *

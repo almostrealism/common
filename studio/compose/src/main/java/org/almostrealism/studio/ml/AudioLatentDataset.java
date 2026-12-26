@@ -17,7 +17,7 @@
 package org.almostrealism.studio.ml;
 import org.almostrealism.ml.audio.VAEBottleneck;
 import org.almostrealism.ml.audio.OobleckEncoder;
-import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
+import org.almostrealism.ml.diffusion.DiffusionNoiseScheduler;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;

@@ -459,6 +459,39 @@ public interface VectorFeatures extends ScalarFeatures {
 	}
 
 	/**
+	 * The epsilon weight normalization adds to every length it divides by, so that a zero vector
+	 * stays zero: what {@link #rescale} is given wherever a weight is a direction times a magnitude.
+	 */
+	double RESCALE_EPSILON = 1e-12;
+
+	/**
+	 * Gives every vector a magnitude of its own while keeping its direction:
+	 * {@code m * v / (||v|| + epsilon)}. This is the weight-normalization formula, in which a weight
+	 * is the product of a direction and a magnitude per row, with {@link #RESCALE_EPSILON}.
+	 *
+	 * @param vectors    the vector, or batch of vectors with shape {@code (N, M)}, to rescale
+	 * @param magnitudes the magnitude of each vector, in the shape {@link #scale} takes its scalars
+	 * @param epsilon    added to every length, so that a zero vector stays zero
+	 * @return a producer for the rescaled vectors, with the shape of {@code vectors}
+	 */
+	default CollectionProducer rescale(Producer<PackedCollection> vectors, Producer<PackedCollection> magnitudes,
+									   double epsilon) {
+		return scale(vectors, divide(magnitudes, rescaleDivisors(vectors, epsilon)));
+	}
+
+	/**
+	 * Returns what {@link #rescale} divides each magnitude by: the length of every vector plus
+	 * {@code epsilon}. Rescaling to magnitudes that hold these values leaves the vectors as they are.
+	 *
+	 * @param vectors the vector, or batch of vectors with shape {@code (N, M)}, to be rescaled
+	 * @param epsilon added to every length, so that a zero vector stays zero
+	 * @return a producer for one divisor per vector
+	 */
+	default CollectionProducer rescaleDivisors(Producer<PackedCollection> vectors, double epsilon) {
+		return length(vectors).add(c(epsilon));
+	}
+
+	/**
 	 * Returns a singleton instance of {@link VectorFeatures}.
 	 *
 	 * @return a VectorFeatures instance

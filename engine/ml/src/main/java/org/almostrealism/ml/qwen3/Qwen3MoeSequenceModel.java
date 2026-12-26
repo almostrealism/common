@@ -17,6 +17,7 @@
 package org.almostrealism.ml.qwen3;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.layers.AdapterConfig;
@@ -56,8 +57,8 @@ import java.util.Map;
  * {@code model.layers.<i>.self_attn.q_proj.weight} has its matrices under
  * {@code model.layers.<i>.self_attn.q_proj.lora_A} and {@code ...lora_B}, which is how
  * {@link #getAdapterWeights()} lists them and {@link #loadAdapterWeights(WeightGroup)} reads them,
- * and {@link #mergedProjections()} gives the merged projection under the projection's own name, ready
- * to {@link StateDictionary#overlay overlay} on the checkpoint.</p>
+ * and {@link #mergedProjections()} gives a producer of the merged projection under the projection's
+ * own name, whose value can be {@link StateDictionary#overlay overlaid} on the checkpoint.</p>
  *
  * <p>The checkpoint's weights are owned by the checkpoint, not by this model: as with
  * {@link Qwen3}, the model built over them is not {@link #destroy() destroyed} while the checkpoint
@@ -263,16 +264,16 @@ public class Qwen3MoeSequenceModel extends Model implements TransformerBlockFeat
 
 	/**
 	 * Returns each adapted projection with its adapter merged into it, {@code W + (alpha / rank) * (A B)^T},
-	 * under the projection's checkpoint name, so that a plain decoder built over
-	 * {@code decoder.overlay(mergedProjections())} computes what this model computes. The merged
-	 * projections are new collections, owned by the returned dictionary.
+	 * under the projection's checkpoint name, so that a plain decoder built over the checkpoint
+	 * {@link StateDictionary#overlay overlaid} with their values computes what this model computes. The
+	 * adapter matrices are read when each producer is evaluated.
 	 *
-	 * @return the merged projections
+	 * @return a producer of every merged projection
 	 */
-	public StateDictionary mergedProjections() {
-		Map<String, PackedCollection> merged = new LinkedHashMap<>();
+	public Map<String, CollectionProducer> mergedProjections() {
+		Map<String, CollectionProducer> merged = new LinkedHashMap<>();
 		adapters.forEach((projection, adapter) -> merged.put(projection, adapter.mergeWeights()));
-		return new StateDictionary(merged);
+		return merged;
 	}
 
 	/**

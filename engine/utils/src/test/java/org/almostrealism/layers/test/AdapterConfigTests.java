@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers.test;
 
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.AdapterConfig.TargetLayer;
@@ -369,5 +370,41 @@ public class AdapterConfigTests extends TestSuiteBase implements LayerFeatures, 
 		}
 
 		log("LoRA output matches base initially - passed");
+	}
+
+	/**
+	 * Test that merging every LoRA layer gives {@code W + (alpha / rank) * (A @ B)^T} for each, in
+	 * the order of the layers, reads the matrices when a producer is evaluated rather than when it
+	 * is created, and leaves the base weights as they were.
+	 */
+	@Test(timeout = 60000)
+	public void mergeAllFollowsLayerOrder() {
+		testLoraLayers.clear();
+		Assert.assertTrue(mergeAllLoraWeights().isEmpty());
+
+		PackedCollection first = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		PackedCollection second = pack(-1.0, 0.5).reshape(shape(1, 2));
+		PackedCollection firstA = pack(1.0, 2.0, 3.0).reshape(shape(3, 1));
+		PackedCollection firstB = pack(1.0, -1.0).reshape(shape(1, 2));
+		PackedCollection secondA = pack(2.0, 4.0).reshape(shape(2, 1));
+		PackedCollection secondB = new PackedCollection(shape(1, 1));
+
+		addLoraLayer(new LoRALinear(shape(1, 3), first, null, 1, 2.0,
+				new PackedCollection[] { firstA, firstB }));
+		addLoraLayer(new LoRALinear(shape(1, 2), second, null, 1, 0.5,
+				new PackedCollection[] { secondA, secondB }));
+
+		List<CollectionProducer> merged = mergeAllLoraWeights();
+		secondB.fill(1.0);
+
+		Assert.assertEquals(2, merged.size());
+		PackedCollection firstMerged = merged.get(0).evaluate();
+		PackedCollection secondMerged = merged.get(1).evaluate();
+		Assert.assertEquals(shape(2, 3), firstMerged.getShape());
+		Assert.assertEquals(shape(1, 2), secondMerged.getShape());
+		Assert.assertArrayEquals(new double[] { 3.0, 6.0, 9.0, 2.0, 1.0, 0.0 }, firstMerged.toArray(), 1e-5);
+		Assert.assertArrayEquals(new double[] { 0.0, 2.5 }, secondMerged.toArray(), 1e-5);
+		Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 }, first.toArray(), 0.0);
+		Assert.assertArrayEquals(new double[] { -1.0, 0.5 }, second.toArray(), 0.0);
 	}
 }

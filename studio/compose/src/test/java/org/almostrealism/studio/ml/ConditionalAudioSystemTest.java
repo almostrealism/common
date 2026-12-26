@@ -19,7 +19,7 @@ package org.almostrealism.studio.ml;
 import org.almostrealism.ml.Tokenizer;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
 import org.almostrealism.ml.audio.AutoEncoder;
-import org.almostrealism.ml.audio.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionModel;
 import org.almostrealism.studio.ml.AudioModelStubs.StubAutoEncoder;
 import org.almostrealism.studio.ml.AudioModelStubs.StubConditioner;
 import org.almostrealism.studio.ml.AudioModelStubs.StubDiffusionModel;

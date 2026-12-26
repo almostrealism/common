@@ -20,6 +20,8 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.diffusion.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionSampler;
 
 /**
  * A complete prompt-conditioned latent audio diffusion pipeline: a conditioner turns prompt token

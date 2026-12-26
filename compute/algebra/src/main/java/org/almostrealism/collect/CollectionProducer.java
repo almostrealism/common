@@ -231,14 +231,15 @@ public interface CollectionProducer extends
 	 *
 	 * <p>The transpose is an enumeration, so a 2D collection transposed along axis 1 whose
 	 * ordering can describe its transpose stays sparse, as
-	 * {@link SlicingFeatures#enumerate(TraversalPolicy, TraversalPolicy, Producer)} describes.</p>
+	 * {@link SlicingFeatures#enumerate(TraversalPolicy, TraversalPolicy, Producer)} describes.
+	 * The result has as many dimensions as this collection.</p>
 	 *
 	 * @param axis the axis to transpose along
 	 * @return a producer for the transposed collection
 	 */
 	default CollectionProducer transpose(int axis) {
 		CollectionProducer result = traverse(axis - 1).enumerate(axis, 1);
-		return result.reshape(shape(result).trim());
+		return result.reshape(shape(result).trim(shape(this).getDimensions()));
 	}
 
 	/**

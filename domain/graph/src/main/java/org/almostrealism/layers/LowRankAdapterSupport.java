@@ -17,6 +17,7 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.List;
@@ -193,15 +194,13 @@ public interface LowRankAdapterSupport extends LayerFeatures {
 	}
 
 	/**
-	 * Merges all LoRA weights into the base weights.
-	 * After calling this, the model will use merged weights with no LoRA overhead.
+	 * Merges the matrices of every LoRA layer into the base weight it wraps, for deploying a model
+	 * without LoRA overhead. Neither the base weights nor the LoRA layers are modified: the caller
+	 * evaluates each producer and builds the model to deploy over the results.
 	 *
-	 * <p><b>Note:</b> This operation modifies the base weights in place.
-	 * The LoRA layers will still exist but their contribution will be "baked in".</p>
-	 *
-	 * @return List of merged weight matrices (one per LoRA layer)
+	 * @return a producer of the merged weight of each LoRA layer, in the order of {@link #getLoraLayers()}
 	 */
-	default List<PackedCollection> mergeAllLoraWeights() {
+	default List<CollectionProducer> mergeAllLoraWeights() {
 		return getLoraLayers().stream()
 				.map(LoRALinear::mergeWeights)
 				.toList();

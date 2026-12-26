@@ -46,6 +46,7 @@ import java.util.List;
  *
  * @see DenseProjectionFactory
  * @see LoRAProjectionFactory
+ * @see LoRAVariantProjectionFactory
  * @see LoRALinear
  * @see AdapterConfig
  * @author Michael Murray
@@ -104,6 +105,28 @@ public interface ProjectionFactory extends LayerFeatures {
 	static ProjectionFactory lora(AdapterConfig config, List<LoRALinear> loraLayers) {
 		return new LoRAProjectionFactory(config,
 				loraLayers == null ? layer -> { } : loraLayers::add,
+				dense());
+	}
+
+	/**
+	 * Creates a projection factory that wraps the targeted projections with trainable adapters
+	 * of one {@link LowRankAdapter.Type} form other than plain LoRA: DoRA over rows or columns,
+	 * BoRA, or LoRA-XS.
+	 *
+	 * <p>The LoRA-XS forms train between random fixed bases here, not between the leading singular
+	 * vectors of each base weight that LoRA-XS is defined with: a factory is not given those. To
+	 * train with them, supply them to {@link LoRAVariantLinear} itself.</p>
+	 *
+	 * @param config Adapter configuration specifying which layers to wrap, and the rank and alpha
+	 * @param type The form of the adapters
+	 * @param layers List to accumulate the created adapter layers (for their trainable
+	 *               parameters), or {@code null}
+	 * @return A factory that conditionally creates adapted layers
+	 */
+	static ProjectionFactory loraVariant(AdapterConfig config, LowRankAdapter.Type type,
+										 List<LoRAVariantLinear> layers) {
+		return new LoRAVariantProjectionFactory(config, type,
+				layers == null ? layer -> { } : layers::add,
 				dense());
 	}
 }

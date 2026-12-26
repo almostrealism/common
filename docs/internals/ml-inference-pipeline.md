@@ -1026,7 +1026,7 @@ layer, the second half of them over chunks shifted by half a chunk.
 | `engine/ml/src/.../ml/qwen3/Qwen3Config.java` | Model configuration and parameter inference |
 | `engine/ml/src/.../ml/audio/DiffusionTransformer.java` | Diffusion model with cross-attention |
 | `engine/ml/src/.../ml/audio/DiffusionTransformerFeatures.java` | Fourier features and timestep embedding |
-| `engine/ml/src/.../ml/audio/DiffusionSampler.java` | Diffusion sampling loop |
+| `engine/ml/src/.../ml/diffusion/DiffusionSampler.java` | Diffusion sampling loop |
 
 ### Test Files
 

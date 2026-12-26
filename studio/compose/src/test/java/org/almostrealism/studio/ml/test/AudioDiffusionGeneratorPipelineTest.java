@@ -22,7 +22,7 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
 import org.almostrealism.ml.audio.AutoEncoder;
-import org.almostrealism.ml.audio.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionModel;
 import org.almostrealism.ml.audio.PingPongSamplingStrategy;
 import org.almostrealism.studio.ml.AudioDiffusionGenerator;
 import org.almostrealism.util.TestSuiteBase;

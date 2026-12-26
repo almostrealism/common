@@ -762,8 +762,9 @@ LoRADiffusionTransformer loraModel = new LoRADiffusionTransformer(
 // Get trainable parameters (only LoRA weights)
 List<PackedCollection> trainable = loraModel.getTrainableParameters();
 
-// After training, merge LoRA into base model
-loraModel.mergeAllLoraWeights();
+// After training, merge each adapter into its base weight, to build a plain model from
+List<PackedCollection> merged = loraModel.mergeAllLoraWeights().stream()
+        .map(CollectionProducer::evaluate).toList();
 ```
 
 **AdapterConfig Options:**
@@ -943,27 +944,38 @@ layout the reference training code saves (`<module>.parametrizations.weight.0.<p
 adapter type and `alpha` in the file's `lora_config` metadata) for the types `lora`, `dora-rows`,
 `dora-cols`, `bora` and their `-xs` variants. Each module becomes a `LowRankAdapter`
 (`org.almostrealism.layers`), whose delta is added with `MatrixFeatures.lowRankUpdate`, as
-`LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns the base `StateDictionary`
-overlaid with the adapted weights; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
+`LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns a producer of each
+adapted weight, by its name in the base `StateDictionary`, to evaluate and overlay on it; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
 weights and `StableAudio3.CONDITIONER_ADAPTER_PREFIX` for the conditioner weights. The `-xs` types
 store only their core, so their `U`/`V` bases must be supplied separately.
 
 ```java
 AdapterCheckpoint adapters = AdapterCheckpoint.load(adapterDirectory, null);
-StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
-// build StableAudio3 from `adapted`; keep `adapters` alive while the model is in use
+StateDictionary adapted = new StateDictionary(new HashMap<>());
+adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX)
+        .forEach((name, weight) -> adapted.put(name, weight.evaluate()));
+adapters.destroy();
+// build StableAudio3 from `transformerWeights.overlay(adapted)`; `adapted` holds the adapted weights
 ```
 
 Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction
   (with optional adaptive projected guidance); wired into sampling via
   `DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)`.
+  The projection uses the clean-sample estimate of the sampling strategy
+  (`SamplingStrategy#cleanSample`), so it holds for any prediction type.
+  It lives with the other domain-neutral diffusion types (`DiffusionModel`, `DiffusionSampler`,
+  `SamplingStrategy`, `DDIMSamplingStrategy`, `FlowMatchingEulerSamplingStrategy`,
+  `DiffusionNoiseScheduler`) in
+  `org.almostrealism.ml.diffusion`, which any model, not only an audio one, samples through.
 - **`DistributionShift`** (`LogSNRShift`, `FluxDistributionShift`, `LogitDistributionShift`) —
   warps the rectified-flow sampler's uniform timestep schedule so more steps land at the noise
   levels where structure emerges. Some implementations and configurations shift with the
   generated sequence length (`isLengthDependent()` reports which); `DistributionShift.identity()`
   and a `FluxDistributionShift` constructed with a single constant `alpha` ignore sequence length
-  entirely.
+  entirely. The `DistributionShift` interface is domain-neutral and lives in
+  `org.almostrealism.ml.diffusion`; the three audio-calibrated warps stay in
+  `org.almostrealism.ml.audio`.
 - **`OobleckCodec`** (`OobleckEncoder`/`OobleckDecoder`) and **`SAMEAutoEncoder`** — latent audio
   autoencoders that compress waveforms to and from the diffusion model's latent space. The order of
   `SAMEAutoEncoder`'s encoder and decoder stages (patch fold, learned-resampling block, latent

@@ -27,6 +27,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.concurrent.atomic.AtomicInteger;
@@ -107,6 +108,29 @@ public class ReusableInstructionSetTests extends TestSuiteBase {
 
 		int expected = ScopeSettings.enableInstructionSetReuse ? 1 : 2;
 		assertEquals(expected, compilations.get());
+	}
+
+	/**
+	 * Two element-wise roundings of different collections share one kernel, so a graph that rounds,
+	 * such as a table lookup by a rounded index, is not compiled again each time it is built.
+	 */
+	@Test(timeout = 30000)
+	public void roundingCompilesOnce() {
+		PackedCollection a = PackedCollection.of(-1.5, -0.2, 0.5, 2.4);
+		PackedCollection b = PackedCollection.of(3.7, -2.6, 0.1, 1.5);
+		AtomicInteger compilations = new AtomicInteger();
+
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+		AbstractComputeContext.observeCompilations(
+				(metadata, arguments, code, nanos) -> compilations.incrementAndGet(), () -> {
+					Assert.assertArrayEquals(new double[] { -1.0, 0.0, 1.0, 2.0 },
+							round(cp(a)).evaluate().toArray(), 0.0);
+					Assert.assertArrayEquals(new double[] { 4.0, -3.0, 0.0, 2.0 },
+							round(cp(b)).evaluate().toArray(), 0.0);
+					return null;
+				});
+
+		assertEquals(ScopeSettings.enableInstructionSetReuse ? 1 : 2, compilations.get());
 	}
 
 	/** Asserts that {@code out} holds the element-wise sum of {@code x} and {@code y}. */
