@@ -22,8 +22,10 @@ import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.MeshSource;
 import org.almostrealism.space.Scene;
+import org.almostrealism.space.SurfaceGroup;
 import org.almostrealism.space.Triangle;
 import org.almostrealism.space.format.GtsResource;
+import org.almostrealism.space.format.MeshFile;
 import org.almostrealism.space.format.MeshResource;
 import org.almostrealism.space.format.ModelData;
 import org.almostrealism.space.format.ObjResource;
@@ -34,8 +36,11 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -50,6 +55,9 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 
 	/** The two triangles that cover {@link #SQUARE}. */
 	private static final int[][] SQUARE_TRIANGLES = {{0, 1, 2}, {0, 2, 3}};
+
+	/** Java Beans XML whose root object is {@code null}. */
+	private static final String NULL_XML = "<java version=\"1.0\"><null/></java>";
 
 	/**
 	 * Returns the unit square as a list-based mesh.
@@ -285,6 +293,207 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 		RawResource r = new RawResource();
 		r.load(raw.getBytes(StandardCharsets.UTF_8), 0, raw.length());
 		return new RawResource.SceneReader().transcode(r).getScene();
+	}
+
+	/**
+	 * Reads a one-triangle ASCII PLY into a vertex-data mesh.
+	 *
+	 * @return the mesh
+	 * @throws IOException if the text cannot be read
+	 */
+	private static Mesh plyTriangle() throws IOException {
+		String ply = "ply\nformat ascii 1.0\n"
+				+ "element vertex 3\nproperty float x\nproperty float y\nproperty float z\n"
+				+ "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
+				+ "0 0 0\n1 0 0\n0 1 0\n"
+				+ "3 0 1 2\n";
+
+		PlyResource r = new PlyResource();
+		r.load(ply.getBytes(StandardCharsets.UTF_8), 0, ply.length());
+		return new PlyResource.MeshReader().transcode(r).getMesh();
+	}
+
+	/** A mesh built from vertex data answers the list-based queries from that data. */
+	@Test(timeout = 60000)
+	public void vertexDataMeshAnswersQueries() throws IOException {
+		Mesh m = plyTriangle();
+
+		Assert.assertEquals(3, m.countNodes());
+		Assert.assertEquals(1, m.getSurfaceCount());
+		Assert.assertEquals(1, m.getTriangles().length);
+		Assert.assertEquals(3, m.getVectors(true).length);
+		Assert.assertArrayEquals(new int[] { 0, 1, 2 }, m.getTriangleData(true)[0]);
+		Assert.assertEquals(1, m.indexOf(new Vector(1.0, 0.0, 0.0)));
+		Assert.assertEquals(2, m.indexOf(new Vector(0.0, 1.0, 0.0)));
+	}
+
+	/** A mesh read from PLY can be written as GTS. */
+	@Test(timeout = 60000)
+	public void vertexDataMeshExportsToGts() throws IOException {
+		GtsResource gts = new GtsResource.MeshTranscoder().transcode(new MeshResource(plyTriangle()));
+		String[] lines = new String(gts.getData(), StandardCharsets.UTF_8).split("\n");
+		Assert.assertEquals("3 3 1", lines[1]);
+
+		Mesh back = new GtsResource.MeshReader().transcode(gts).getMesh();
+		Assert.assertEquals(3, back.countNodes());
+		Assert.assertEquals(1, back.getSurfaceCount());
+	}
+
+	/** A group of surfaces holding a vertex-data mesh can be triangulated. */
+	@Test(timeout = 60000)
+	public void surfaceGroupTriangulatesVertexDataMesh() throws IOException {
+		Mesh m = plyTriangle();
+		SurfaceGroup<Mesh> group = new SurfaceGroup<>(new Mesh[] { m });
+		Mesh result = group.triangulate();
+		Assert.assertEquals(3, result.countNodes());
+		Assert.assertEquals(1, result.getSurfaceCount());
+	}
+
+	/** A mesh file that cannot be read reports it with an exception instead of returning null. */
+	@Test(timeout = 60000)
+	public void meshFileMissingFileThrows() {
+		MeshFile f = new MeshFile();
+		f.setFile("/nonexistent/mesh-file.gts");
+		f.setFormat(ModelData.GTSEncoding);
+		Assert.assertThrows(UncheckedIOException.class, f::getSurface);
+	}
+
+	/** A mesh file in an unsupported format reports it with an exception. */
+	@Test(timeout = 60000)
+	public void meshFileUnsupportedFormatThrows() throws IOException {
+		File file = File.createTempFile("mesh", ".dat");
+		file.deleteOnExit();
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(-1);
+		Assert.assertThrows(IllegalArgumentException.class, f::getSurface);
+	}
+
+	/** A mesh file holding RAW triangles is triangulated into a mesh. */
+	@Test(timeout = 60000)
+	public void meshFileRawTrianglesBecomeMesh() throws IOException {
+		File file = File.createTempFile("mesh", ".raw");
+		file.deleteOnExit();
+		Files.write(file.toPath(), "0 0 0 1 0 0 1 1 0\n0 0 0 1 1 0 0 1 0\n".getBytes(StandardCharsets.UTF_8));
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(ModelData.RAWEncoding);
+
+		Mesh m = (Mesh) f.getSurface();
+		Assert.assertEquals(2, m.getSurfaceCount());
+		Assert.assertEquals(6, m.countNodes());
+	}
+
+	/** Decoding a surface from a RAW stream returns every triangle, in order, as one group. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceGroupsRawTriangles() throws IOException {
+		byte[] raw = "0 0 0 1 0 0 1 1 0\n0 0 0 1 1 0 0 1 0\n".getBytes(StandardCharsets.UTF_8);
+		ShadableSurface s = ModelData.decodeSurface(
+				new ByteArrayInputStream(raw), ModelData.RAWEncoding, null, null);
+
+		Assert.assertTrue(s instanceof SurfaceGroup);
+		ShadableSurface[] members = ((SurfaceGroup<?>) s).getSurfaces();
+		Assert.assertEquals(2, members.length);
+
+		Vector[] v = ((Triangle) members[0]).getVertices();
+		Assert.assertEquals(1.0, v[1].getX(), 1e-6);
+		Assert.assertEquals(1.0, v[2].getY(), 1e-6);
+
+		Vector[] w = ((Triangle) members[1]).getVertices();
+		Assert.assertEquals(1.0, w[1].getY(), 1e-6);
+		Assert.assertEquals(1.0, w[2].getY(), 1e-6);
+		Assert.assertEquals(0.0, w[2].getX(), 1e-6);
+	}
+
+	/** A mesh file and a stream holding the same RAW data load the same mesh. */
+	@Test(timeout = 60000)
+	public void meshFileAndStreamDecodeTheSameMesh() throws IOException {
+		byte[] raw = "0 0 0 1 0 0 1 1 0\n0 0 0 1 1 0 0 1 0\n".getBytes(StandardCharsets.UTF_8);
+		File file = File.createTempFile("mesh", ".raw");
+		file.deleteOnExit();
+		Files.write(file.toPath(), raw);
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(ModelData.RAWEncoding);
+		Mesh fromFile = (Mesh) f.getSurface();
+
+		Mesh fromStream = ((SurfaceGroup<?>) ModelData.decodeSurface(
+				new ByteArrayInputStream(raw), ModelData.RAWEncoding, null, null)).triangulate();
+
+		Assert.assertEquals(fromStream.getSurfaceCount(), fromFile.getSurfaceCount());
+		Assert.assertEquals(fromStream.countNodes(), fromFile.countNodes());
+	}
+
+	/** Decoding a scene in an unsupported encoding is rejected instead of returning null. */
+	@Test(timeout = 60000)
+	public void decodeSceneUnsupportedEncodingThrows() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> ModelData.decodeScene(
+				new ByteArrayInputStream(new byte[0]), -1, null));
+	}
+
+	/** Decoding a surface in an unsupported encoding is rejected. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceUnsupportedEncodingThrows() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> ModelData.decodeSurface(
+				new ByteArrayInputStream(new byte[0]), -1, null, null));
+	}
+
+	/** Decoding a surface from a stream holding no surfaces is rejected. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceEmptySceneThrows() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> ModelData.decodeSurface(
+				new ByteArrayInputStream(new byte[0]), ModelData.RAWEncoding, null, null));
+	}
+
+	/** Decoding a surface from XML whose root object is null is rejected instead of returning null. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceNullXmlThrows() {
+		IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+				() -> ModelData.decodeSurface(stream(NULL_XML), ModelData.XMLEncoding, null, null));
+		Assert.assertEquals("No surface was decoded from the data", e.getMessage());
+	}
+
+	/** Decoding a surface from XML returns the surface the XML holds. */
+	@Test(timeout = 60000)
+	public void decodeSurfaceXmlReturnsSurface() throws IOException {
+		ShadableSurface s = ModelData.decodeSurface(stream(
+				"<java version=\"1.0\"><object class=\"org.almostrealism.space.Mesh\"/></java>"),
+				ModelData.XMLEncoding, null, null);
+		Assert.assertTrue(s instanceof Mesh);
+	}
+
+	/** A mesh file holding XML that decodes to null reports it with an exception, not an NPE. */
+	@Test(timeout = 60000)
+	public void meshFileNullXmlThrows() throws IOException {
+		File file = File.createTempFile("mesh", ".xml");
+		file.deleteOnExit();
+		Files.write(file.toPath(), NULL_XML.getBytes(StandardCharsets.UTF_8));
+
+		MeshFile f = new MeshFile();
+		f.setFile(file.getPath());
+		f.setFormat(ModelData.XMLEncoding);
+		IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class, f::getSurface);
+		Assert.assertEquals("No surface was decoded from the data", e.getMessage());
+	}
+
+	/** Triangulating a triangle gives a one-triangle mesh over its three vertices. */
+	@Test(timeout = 60000)
+	public void triangleTriangulatesToOneTriangleMesh() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0), new Vector(2.0, 0.0, 0.0),
+				new Vector(0.0, 3.0, 0.0));
+		Mesh m = t.triangulate();
+
+		Assert.assertEquals(3, m.countNodes());
+		Assert.assertEquals(1, m.getSurfaceCount());
+
+		int[] tri = m.getTriangleData(true)[0];
+		Vector[] v = m.getVectors(true);
+		Assert.assertEquals(2.0, v[tri[1]].getX(), 1e-6);
+		Assert.assertEquals(3.0, v[tri[2]].getY(), 1e-6);
+		Assert.assertEquals(t.getColor(), m.getColor());
 	}
 
 	/** {@link ModelData} returns a mesh format as a scene holding the one mesh. */

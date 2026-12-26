@@ -209,27 +209,35 @@ public class OrthographicCamera implements Camera, Locatable, Positioned, Decode
 	public double getProjectionHeight() { return projectionDimensions.getY(); }
 	
 	/**
-	 * Returns a {@link TransformMatrix} that converts coordinates in the
-	 * coordinate system described by this {@link Camera} to the standard x, y, z coordinates.
+	 * Returns the {@link TransformMatrix} whose rows are the camera basis vectors u, v and w.
+	 * It converts standard x, y, z offsets to the coordinate system of this {@link Camera};
+	 * being orthonormal, its inverse (its transpose) converts camera coordinates back.
+	 * The fourth row and column are those of the identity, so the matrix is invertible.
 	 *
 	 * @return  A {@link TransformMatrix} for coordinate conversion.
 	 */
 	public TransformMatrix getRotationMatrix() {
-	    double[][] matrix = {{this.u.getX(), this.u.getY(), this.u.getZ()},
-	            				{this.v.getX(), this.v.getY(), this.v.getZ()},
-	            				{this.w.getX(), this.w.getY(), this.w.getZ()}};
+	    double[][] matrix = {{this.u.getX(), this.u.getY(), this.u.getZ(), 0.0},
+	            				{this.v.getX(), this.v.getY(), this.v.getZ(), 0.0},
+	            				{this.w.getX(), this.w.getY(), this.w.getZ(), 0.0},
+	            				{0.0, 0.0, 0.0, 1.0}};
 	    
 	    return new TransformMatrix(matrix);
 	}
 
-	/** @see Camera#rayAt(Producer, Producer) */
+	/**
+	 * Returns the ray through the given screen position. The position is mapped to the
+	 * offset {@code (a, b) = (pos / sd - 0.5) * projectionDimensions} on the projection
+	 * plane, and the ray starts at {@code location + a * u + b * v}, so it follows both
+	 * the orientation and the location of this camera. Every ray points along the
+	 * viewing direction.
+	 *
+	 * @see Camera#rayAt(Producer, Producer)
+	 */
 	@Override
 	public CollectionProducer rayAt(Producer<?> pos, Producer<?> sd) {
 		CollectionProducer p = divide((Producer) pos, (Producer) sd).subtract(pair(0.5, 0.5)).multiply(v(getProjectionDimensions()));
-		CollectionProducer xy = vector(l(p), r(p), c(0.0));
-		Producer<PackedCollection> o = getRotationMatrix().getInverse()
-				.transform(xy, TransformMatrix.TRANSFORM_AS_LOCATION);
-		return ray(o, v(viewDirection));
+		return ray(planePoint(v(location), v(u), l(p), v(v), r(p)), v(viewDirection));
 	}
 
 	@Override

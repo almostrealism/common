@@ -17,6 +17,7 @@
 package org.almostrealism.primitives.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.primitives.AbsorptionPlane;
 import org.almostrealism.primitives.Pinhole;
 import org.almostrealism.primitives.PinholeCameraAbsorber;
@@ -138,6 +139,29 @@ public class PinholeCameraAbsorberTest extends TestSuiteBase {
 	public void absorbUsesPinholeFirst() {
 		PinholeCameraAbsorber cam = camera();
 		assertTrue(cam.absorb(new Vector(2.0, 0.0, 0.0), new Vector(0.0, 0.0, 1.0), 1.0));
+	}
+
+	/**
+	 * The ray through a film position starts on the film and points through the pinhole.
+	 * The reference values are those of the original host computation of the ray, derived
+	 * by hand: the film's across axis is up x normal = (0, 1, 0) x (0, 0, 1) = (1, 0, 0), so
+	 * the position (3, 1) on a 4 x 4 screen is (u, v) = (0.75, 0.25) and lies at
+	 * (u - 0.5) * 4 * across + (0.5 - v) * 4 * up = (1, 1, 0) on the film. Adding the film
+	 * position (0, 0, -5) gives x = (1, 1, -5); the direction is -x / |x| = (-1, -1, 5) / sqrt(27)
+	 * and the origin is x plus the camera location (1, 2, 3), that is (2, 3, -2).
+	 */
+	@Test(timeout = 30000)
+	public void rayStartsOnFilmAndPointsThroughPinhole() {
+		PinholeCameraAbsorber cam = camera();
+		cam.setLocation(new Vector(1.0, 2.0, 3.0));
+
+		PackedCollection ray = cam.rayAt(pair(3.0, 1.0), pair(4.0, 4.0)).get().evaluate();
+		double len = Math.sqrt(27.0);
+		double[] expected = { 2.0, 3.0, -2.0, -1.0 / len, -1.0 / len, 5.0 / len };
+
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], ray.toDouble(i), TOLERANCE);
+		}
 	}
 
 	/** Coordinate mapping is delegated to the film plane. */

@@ -27,10 +27,12 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.MeshSource;
 import org.almostrealism.space.ShadableSurfaceWrapper;
+import org.almostrealism.space.Triangulatable;
 
-import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URL;
 
 /**
@@ -107,32 +109,34 @@ public class MeshFile implements MeshSource, ShadableSurfaceWrapper, ShadableSur
 	public void setSurface(ShadableSurface s) { this.s = s; }
 
 	/**
-	 * Returns the mesh, loading it the first time.
+	 * Returns the mesh, loading it the first time. The file or URL is read through
+	 * {@link ModelData#decodeSurface}, so both sources give the same surface for the same
+	 * data, and the decoded surface becomes a mesh through {@link Triangulatable#triangulate()}
+	 * (a {@link Mesh} triangulates to itself).
 	 *
-	 * @return the mesh, or {@code null}, with a warning, if it cannot be loaded
+	 * @return the mesh
+	 * @throws UncheckedIOException if the data cannot be read
+	 * @throws IllegalArgumentException if the encoding is not supported, no surface is decoded,
+	 *                                  or the decoded surface cannot be triangulated
 	 */
 	@Override
 	public ShadableSurface getSurface() {
 		if (this.mesh == null) {
-			try {
-				if (this.url != null) {
-					try (InputStream in = new URL(this.url + this.name).openStream()) {
-						this.mesh = (Mesh) ModelData.decodeScene(in, this.format, null, this.s)
-								.getSurfaces()[0];
-					}
-				} else {
-					this.mesh = (Mesh) FileDecoder.decodeSurfaceFile(
-							new File(this.name), this.format, null, this.s);
-				}
+			ShadableSurface surface;
+
+			try (InputStream in = this.url == null ? new FileInputStream(this.name)
+					: new URL(this.url + this.name).openStream()) {
+				surface = ModelData.decodeSurface(in, this.format, null, this.s);
 			} catch (IOException ioe) {
-				warn("Unable to load mesh data from " + this.name, ioe);
+				throw new UncheckedIOException("Unable to load mesh data from " + this.name, ioe);
 			}
 
-			if (this.mesh == null) {
-				warn("No mesh was loaded from " + this.name);
-				return null;
+			if (!(surface instanceof Triangulatable)) {
+				throw new IllegalArgumentException(this.name + " holds a "
+						+ surface.getClass().getSimpleName() + ", which cannot be triangulated into a mesh");
 			}
 
+			this.mesh = ((Triangulatable) surface).triangulate();
 			this.mesh.setMeshSource(this);
 			this.mesh.loadTree();
 		}
@@ -146,6 +150,8 @@ public class MeshFile implements MeshSource, ShadableSurfaceWrapper, ShadableSur
 
 	@Override
 	public BoundingSolid calculateBoundingSolid() { return getSurface().calculateBoundingSolid(); }
+
+	@Override public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) { return this.getSurface().distanceTo(point); }
 
 	@Override public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) { return this.getSurface().getNormalAt(point); }
 	@Override public ContinuousField intersectAt(Producer<?> ray) { return this.getSurface().intersectAt(ray); }

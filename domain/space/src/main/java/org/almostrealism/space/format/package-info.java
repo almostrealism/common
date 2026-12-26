@@ -29,9 +29,9 @@
  *   <li>{@link org.almostrealism.space.format.RawResource} — RAW triangle lists, read</li>
  * </ul>
  *
- * <p>{@link org.almostrealism.space.format.ModelData} and
- * {@link org.almostrealism.space.format.FileDecoder} choose a reader by integer encoding code
- * (including Java Beans XML for whole scenes), {@link org.almostrealism.space.format.FileEncoder}
+ * <p>{@link org.almostrealism.space.format.ModelData} chooses a reader by integer encoding code
+ * (including Java Beans XML) and decodes a whole scene or a single surface,
+ * {@link org.almostrealism.space.format.FileEncoder}
  * writes scenes as XML, {@link org.almostrealism.space.format.FileSystemSceneLoader} loads an XML
  * scene from a path, and {@link org.almostrealism.space.format.MeshFile} is a surface that loads its
  * mesh from a file or URL the first time it is used.</p>

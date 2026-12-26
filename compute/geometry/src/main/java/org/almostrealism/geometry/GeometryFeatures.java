@@ -16,14 +16,18 @@
 
 package org.almostrealism.geometry;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.PairFeatures;
 import org.almostrealism.algebra.ScalarFeatures;
+import org.almostrealism.calculus.FieldCalculusFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionCosineComputation;
 import org.almostrealism.collect.computations.CollectionHyperbolicTangentComputation;
 import org.almostrealism.collect.computations.CollectionSineComputation;
+
+import java.util.Random;
 
 /**
  * A comprehensive feature interface providing geometric and trigonometric operations.
@@ -47,7 +51,7 @@ import org.almostrealism.collect.computations.CollectionSineComputation;
  * @see ScalarFeatures
  * @see RayFeatures
  */
-public interface GeometryFeatures extends ScalarFeatures, PairFeatures, RayFeatures {
+public interface GeometryFeatures extends ScalarFeatures, PairFeatures, RayFeatures, FieldCalculusFeatures {
 	/** The mathematical constant pi (approximately 3.14159). */
 	double PI = Math.PI;
 	/** Two times pi (approximately 6.28318). */
@@ -162,6 +166,59 @@ public interface GeometryFeatures extends ScalarFeatures, PairFeatures, RayFeatu
 									Producer<PackedCollection> phase,
 									Producer<PackedCollection> amp) {
 		return sin(c(TWO_PI).multiply(divide(input, wavelength).subtract(phase))).multiply(amp);
+	}
+
+	/**
+	 * Returns {@code count} random points distributed uniformly over the unit sphere, as a
+	 * collection of shape {@code (count, 3)}. Each point draws {@code cos(theta)} uniformly
+	 * from {@code [-1, 1]} and the azimuth uniformly from {@code [0, 2 pi)}: drawing the polar
+	 * angle itself uniformly would bunch the points at the poles. This is the computation
+	 * form of {@link UniformSphericalRandom}.
+	 *
+	 * @param count   the number of points
+	 * @param source  the source of the random values, for reproducibility, or null for the
+	 *                default source
+	 * @return a producer for the points
+	 */
+	default CollectionProducer uniformSpherePoints(int count, Random source) {
+		CollectionProducer cosTheta = rand(shape(count, 1), source).multiply(2.0).subtract(1.0);
+		CollectionProducer sinTheta = sqrt(cosTheta.pow(2.0).multiply(-1.0).add(1.0));
+		CollectionProducer phi = rand(shape(count, 1), source).multiply(TWO_PI);
+		return concat(1, sinTheta.multiply(cos(phi)), sinTheta.multiply(sin(phi)), cosTheta);
+	}
+
+	/**
+	 * Returns the screen position of every pixel of a region of an image, as a collection of
+	 * shape {@code (width * height, 2)}. The region is {@code width} by {@code height} pixels
+	 * and its top-left pixel is {@code (x, y)}, with rows counted down from the top of an image
+	 * {@code imageHeight} pixels high. A camera's screen {@code y} increases upwards, so
+	 * element {@code k = j * width + i}, the pixel in column {@code i} and row {@code j} of the
+	 * region, holds {@code (x + i, imageHeight - 1 - (y + j))}: a region receives exactly the
+	 * positions the same pixels receive when the whole image is rendered, which is the region
+	 * {@code (0, 0, imageWidth, imageHeight, imageHeight)}.
+	 *
+	 * <p>The column and row of each element are the {@link #gridIndex(TraversalPolicy, int)}
+	 * fields of the {@code (height, width)} grid of the region.</p>
+	 *
+	 * @param x            the column of the top-left pixel of the region
+	 * @param y            the row of the top-left pixel of the region, counted from the top
+	 * @param width        the number of columns of the region
+	 * @param height       the number of rows of the region
+	 * @param imageHeight  the number of rows of the whole image
+	 * @return a producer for the screen positions of the pixels of the region
+	 * @throws IllegalArgumentException if the region extends outside the image vertically
+	 */
+	default CollectionProducer pixelPositions(int x, int y, int width, int height, int imageHeight) {
+		if (y < 0 || y + height > imageHeight) {
+			throw new IllegalArgumentException("Rows " + y + " to " + (y + height)
+					+ " are outside an image of height " + imageHeight);
+		}
+
+		int size = width * height;
+		TraversalPolicy grid = shape(height, width);
+		CollectionProducer column = gridIndex(grid, 1).reshape(size, 1);
+		CollectionProducer row = gridIndex(grid, 0).reshape(size, 1);
+		return pair(column.add(x), row.multiply(-1.0).add(imageHeight - 1 - y));
 	}
 
 	/**

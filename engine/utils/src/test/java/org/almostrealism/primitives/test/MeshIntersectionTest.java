@@ -16,15 +16,17 @@
 
 package org.almostrealism.primitives.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.color.RealizableImage;
 import org.almostrealism.geometry.Intersection;
 import org.almostrealism.geometry.Ray;
 import org.almostrealism.geometry.computations.RankedChoiceEvaluable;
+import org.almostrealism.graph.mesh.TriangleIntersectAt;
+import org.almostrealism.hardware.Input;
 import org.almostrealism.projection.ThinLensCamera;
 import org.almostrealism.space.CachedMeshIntersectionKernel;
 import org.almostrealism.space.DefaultVertexData;
@@ -106,7 +108,8 @@ public class MeshIntersectionTest extends TestSuiteBase {
 
 		CachedMeshIntersectionKernel kernel = new CachedMeshIntersectionKernel(data, ray);
 
-		PackedCollection input = RealizableImage.generateKernelInput(0, 0, width, height);
+		PackedCollection input = Pair.bank(width * height);
+		pixelPositions(0, 0, width, height, height).get().into(input).evaluate();
 		PackedCollection distances = new PackedCollection(shape(input.getCount(), 2));
 		kernel.setDimensions(width, height, 1, 1);
 		kernel.into(distances).evaluate(input);
@@ -147,7 +150,9 @@ public class MeshIntersectionTest extends TestSuiteBase {
 		PackedCollection distances = new PackedCollection(shape(1, 2));
 
 		in.set(0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0);
-		Triangle.intersectAt.into(distances).evaluate(in, data);
+		TriangleIntersectAt.construct(Input.value(new TraversalPolicy(4, 3), 1),
+				(Producer) Input.value(new TraversalPolicy(false, false, 6), 0)).get()
+				.into(distances).evaluate(in, data);
 		log("distance = " + distances.valueAt(0, 0));
 		Assert.assertEquals(1.0, distances.valueAt(0, 0), Math.pow(10, -10));
 

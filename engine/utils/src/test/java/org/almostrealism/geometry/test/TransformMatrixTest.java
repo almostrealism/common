@@ -766,6 +766,46 @@ public class TransformMatrixTest extends TestSuiteBase implements RayFeatures, T
 	}
 
 	/**
+	 * Tests that {@link TransformMatrix#TRANSFORM_AS_LOCATION} applied to a constant batch of
+	 * shape (n, 3) produces a result of shape (n, 3) on its own, without the caller supplying
+	 * a destination, and transforms every row.
+	 */
+	@Test(timeout = 20000)
+	public void testFixedBatchTransformAsLocation() {
+		TransformMatrix mat = new TransformMatrix(new double[][] {
+				{ 2.0, 0.0, 0.0, 1.0 },
+				{ 0.0, 4.0, 0.0, 2.0 },
+				{ 0.0, 0.0, 8.0, 3.0 },
+				{ 0.0, 0.0, 0.0, 1.0 }
+		});
+
+		PackedCollection inputBatch = pack(
+				1.0, 1.0, 1.0,
+				1.0, 2.0, 3.0,
+				-1.0, 0.5, 0.25,
+				0.0, 0.0, 0.0).reshape(shape(4, 3));
+		double[] expected = {
+				3.0, 6.0, 11.0,
+				3.0, 10.0, 27.0,
+				-1.0, 4.0, 5.0,
+				1.0, 2.0, 3.0 };
+
+		Producer<PackedCollection> transform =
+				mat.transform(cp(inputBatch), TransformMatrix.TRANSFORM_AS_LOCATION);
+		assertEquals(shape(4, 3).getTotalSize(), shape(transform).getTotalSize());
+
+		PackedCollection output = transform.evaluate();
+		assertEquals(12, output.getMemLength());
+
+		for (int i = 0; i < 4; i++) {
+			for (int j = 0; j < 3; j++) {
+				assertEquals("Row " + i + " component " + j,
+						expected[i * 3 + j], output.toDouble(i * 3 + j), 1e-5);
+			}
+		}
+	}
+
+	/**
 	 * Applies a matrix that scales by (2, 4, 8) and translates by (1, 2, 3) to a
 	 * variable-count batch of vectors and asserts every component of every row.
 	 *
@@ -1329,6 +1369,36 @@ public class TransformMatrixTest extends TestSuiteBase implements RayFeatures, T
 	@Test(timeout = 10000)
 	public void determinant() {
 		new TransformMatrix().determinant();
+	}
+
+	/**
+	 * The scale factor is exact for a rotated, translated, uniformly scaled or reflected
+	 * transform, is the geometric mean of the axis factors otherwise, and is zero for a
+	 * singular transform. The rotation is the one with cosine 0.6 and sine 0.8, scaled by 5,
+	 * so that every element is exact in single precision.
+	 */
+	@Test(timeout = 10000)
+	public void scaleFactor() {
+		assertEquals(1.0, new TransformMatrix().scaleFactor(), 1e-9);
+
+		TransformMatrix rotatedScaled = new TransformMatrix(new double[][] {
+				{ 3, -4, 0, 5 },
+				{ 4, 3, 0, -2 },
+				{ 0, 0, 5, 7 },
+				{ 0, 0, 0, 1 } });
+		assertEquals(5.0, rotatedScaled.scaleFactor(), 1e-9);
+
+		TransformMatrix reflected = new TransformMatrix(new double[][] {
+				{ -2, 0, 0, 0 }, { 0, 2, 0, 0 }, { 0, 0, 2, 0 }, { 0, 0, 0, 1 } });
+		assertEquals(2.0, reflected.scaleFactor(), 1e-9);
+
+		TransformMatrix stretched = new TransformMatrix(new double[][] {
+				{ 1, 0, 0, 0 }, { 0, 2, 0, 0 }, { 0, 0, 4, 0 }, { 0, 0, 0, 1 } });
+		assertEquals(2.0, stretched.scaleFactor(), 1e-9);
+
+		TransformMatrix singular = new TransformMatrix(new double[][] {
+				{ 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 }, { 0, 0, 0, 1 } });
+		assertEquals(0.0, singular.scaleFactor(), 1e-9);
 	}
 
 	/**

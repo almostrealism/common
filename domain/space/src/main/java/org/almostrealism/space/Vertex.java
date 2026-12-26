@@ -17,7 +17,6 @@
 package org.almostrealism.space;
 
 import org.almostrealism.algebra.Vector;
-import org.almostrealism.algebra.ZeroVector;
 import org.almostrealism.color.RGB;
 
 /**
@@ -60,13 +59,13 @@ public class Vertex extends Vector {
 
 	/**
 	 * Constructs a new {@link Vertex} at the position specified by the given {@link Vector}.
-	 * The normal is initialized to zero.
+	 * The position is copied, so later changes to {@code p} do not move this vertex. The
+	 * normal is initialized to zero, as for {@link #Vertex()}.
 	 *
 	 * @param p the position vector for this vertex
 	 */
 	public Vertex(Vector p) {
-		super(p.getX(), p.getY(), p.getZ());
-		this.setNormal(new Vector(ZeroVector.getEvaluable().evaluate(), 0));
+		setFrom(0, p, 0, 3);
 	}
 
 	/**

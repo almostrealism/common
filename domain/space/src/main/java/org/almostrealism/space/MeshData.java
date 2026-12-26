@@ -55,7 +55,7 @@ import java.util.Map;
  * <pre>{@code
  * MeshData meshData = new MeshData(triangleCount);
  * // Populate with triangle data from a Mesh
- * Triangle.dataProducer.into(meshData).evaluate(mesh.getMeshPointData());
+ * triangle(cp(mesh.getMeshPointData())).into(meshData).evaluate();
  *
  * // Evaluate intersection for a single ray
  * Pair result = meshData.evaluateIntersection(rayEvaluable, args);

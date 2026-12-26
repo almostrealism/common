@@ -399,7 +399,7 @@ public class ImplicitSurfaceRenderer implements CodeFeatures, RGBFeatures, Destr
 		OperationList pixels = new OperationList("Implicit Surface Pixels");
 		// A camera need not produce unit directions, but the march, the hit distances,
 		// maximumDistance and the shading all measure along a unit direction
-		pixels.add(a(cp(rays), unitRay(camera.rayAt(pixelPositions(), pair(width, height)))));
+		pixels.add(a(cp(rays), unitRay(camera.rayAt(pixelPositions(0, 0, width, height, height), pair(width, height)))));
 		pixels.add(a(cp(probe), c(0.0)));
 		pixels.add(a(cp(near), c(0.0)));
 		pixels.add(a(cp(far), c(unclosedDistance())));
@@ -549,21 +549,6 @@ public class ImplicitSurfaceRenderer implements CodeFeatures, RGBFeatures, Destr
 	 */
 	protected CollectionProducer pointAt(Producer<PackedCollection> t) {
 		return add(origin(cp(rays)), scale(direction(cp(rays)), t));
-	}
-
-	/**
-	 * Returns the screen position of every pixel, {@code (n, 2)}: pixel {@code k} is in
-	 * column {@code k % width} and row {@code k / width} counted from the top, and its
-	 * screen position is {@code (column, height - 1 - row)}, since the camera's screen
-	 * {@code y} increases upwards.
-	 *
-	 * @return the screen positions
-	 */
-	protected CollectionProducer pixelPositions() {
-		CollectionProducer index = integers(0, width * height).reshape(shape(width * height, 1).traverse(1));
-		CollectionProducer column = mod(index, c((double) width));
-		CollectionProducer row = floor(index.divide(c((double) width)));
-		return pair(column, c(height - 1.0).subtract(row));
 	}
 
 	/**

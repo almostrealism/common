@@ -182,6 +182,10 @@ public class DistanceEstimationLightingEngine extends LightingEngine {
 			return direction(get(0));
 		}
 
+		/** A locus is a hit that has already been located, so its distance is reported as zero. */
+		@Override
+		public Producer<PackedCollection> getDistance() { return c(0.0); }
+
 		public ShaderSet getShaders() { return shaders; }
 
 		@Override

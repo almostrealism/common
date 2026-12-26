@@ -16,12 +16,10 @@
 
 package org.almostrealism.algebra.test;
 
-import io.almostrealism.code.AdaptEvaluable;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.ProducerWithRank;
-import io.almostrealism.relation.Provider;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -77,7 +75,7 @@ public class TriangleTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void data() {
 		HardwareOperator.verboseLog(() -> {
-			PackedCollection data = basicTriangle().getData();
+			PackedCollection data = basicTriangle().triangleData().evaluate();
 
 			assertEquals(-2.0, data.valueAt(0, 0));
 			assertEquals(-1.0, data.valueAt(1, 0));
@@ -93,9 +91,9 @@ public class TriangleTest extends TestSuiteBase {
 	public void distance() {
 		Triangle t = basicTriangle();
 
-		Evaluable<Ray> r = ((Producer) ray(0.0, 0.0, 0.0, 0.0, 0.0, -1.0)).get();
-		Producer<PackedCollection> distance = () -> new AdaptEvaluable<>(Triangle.intersectAt, r, new Provider<>(t.getData().traverse(0)));
-		PackedCollection s = distance.get().evaluate();
+		Producer<PackedCollection> distance = TriangleIntersectAt.construct(t.triangleData(),
+				(Producer) ray(0.0, 0.0, 0.0, 0.0, 0.0, -1.0));
+		PackedCollection s = distance.evaluate();
 		s.print();
 
 		assertEquals(1.0, s);
@@ -111,7 +109,10 @@ public class TriangleTest extends TestSuiteBase {
 		Ray in = new Ray((PackedCollection) ((Producer) ray(0.0, 0.0, 0.0, 0.0, 0.0, -1.0)).get().evaluate(), 0);
 		PackedCollection td = triangle();
 
-		PackedCollection distance = Triangle.intersectAt.evaluate(in, td.traverse(0));
+		Evaluable<PackedCollection> intersectAt = TriangleIntersectAt.construct(
+				Input.value(new TraversalPolicy(4, 3), 1),
+				(Producer) Input.value(new TraversalPolicy(false, false, 6), 0)).get();
+		PackedCollection distance = intersectAt.evaluate(in, td.traverse(0));
 		log("distance = " + distance);
 		assertEquals(1.0, distance.toDouble());
 	}

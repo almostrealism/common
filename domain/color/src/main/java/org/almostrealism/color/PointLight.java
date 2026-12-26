@@ -21,6 +21,9 @@ import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.computations.GeneratedColorProducer;
+import org.almostrealism.geometry.ClosestIntersection;
+import org.almostrealism.geometry.Intersectable;
+import org.almostrealism.geometry.Intersection;
 import org.almostrealism.geometry.Locatable;
 import org.almostrealism.geometry.Positioned;
 import org.almostrealism.geometry.RayFeatures;
@@ -248,6 +251,24 @@ public class PointLight implements Light, Locatable, Positioned, RayFeatures, RG
 		direction = minus(normalize(direction));
 		context.setLightDirection(direction);
 		return surface.shade(context);
+	}
+
+	/**
+	 * Casts a shadow ray from the point toward this {@link PointLight}. A surface hit beyond
+	 * {@link Intersection#e} and no farther than the light itself blocks the light; a hit
+	 * behind the light does not.
+	 *
+	 * @param surfaces the surfaces that may block the light
+	 * @param point    a {@link Producer} yielding the 3D point to test
+	 * @return a {@link Producer} yielding black where the point is shadowed and white otherwise
+	 */
+	@Override
+	public Producer<PackedCollection> shadowMask(Iterable<Intersectable> surfaces, Producer<PackedCollection> point) {
+		CollectionProducer toLight = subtract(v(getLocation()), point);
+		Producer<PackedCollection> distance =
+				new ClosestIntersection((Producer) ray(point, normalize(toLight)), surfaces).getDistance();
+		return greaterThan(distance, c(Intersection.e),
+				lessThan(distance, length(toLight), black(), white(), true), white());
 	}
 
 	@Override

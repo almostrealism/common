@@ -19,9 +19,12 @@ package org.almostrealism.primitives.test;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.PointLight;
+import org.almostrealism.color.RGB;
 import org.almostrealism.primitives.SphericalLight;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.util.Random;
 
 /**
  * Tests {@link SphericalLight}: its default state, the number of samples it produces, how it divides
@@ -72,6 +75,84 @@ public class SphericalLightTest extends TestSuiteBase {
 
 			// The sample lies on the surface of the unit sphere.
 			assertEquals(1.0, p.getLocation().length(), TOLERANCE);
+		}
+	}
+
+	/**
+	 * Every sample of a light of size 2 lies at distance exactly 2 from its location, the
+	 * radius of the sphere, not at size squared.
+	 */
+	@Test(timeout = 30000)
+	public void samplesLieAtRadiusSize() {
+		Vector center = new Vector(1.0, -2.0, 0.5);
+		SphericalLight light = new SphericalLight(center, 2.0);
+
+		light.setSampleSource(new Random(1));
+
+		for (Light l : light.getSamples(50)) {
+			Vector p = ((PointLight) l).getLocation();
+			double dx = p.getX() - 1.0;
+			double dy = p.getY() + 2.0;
+			double dz = p.getZ() - 0.5;
+			assertEquals(2.0, Math.sqrt(dx * dx + dy * dy + dz * dz), 1e-5);
+		}
+	}
+
+	/**
+	 * The samples are uniform over the sphere. By Archimedes' hat-box theorem the height
+	 * {@code z} of a uniform point on the unit sphere is uniform on {@code [-1, 1]}, so
+	 * {@code E[z] = 0}, {@code E[z^2] = 1/3} and {@code P(|z| > 0.9) = 0.1}; by symmetry
+	 * half of the points have {@code x > 0}. With 2000 samples the standard error of each
+	 * estimate is under 0.012, so a tolerance of 0.04 is beyond three standard errors.
+	 * Sampling the polar angle uniformly instead gives {@code E[z^2] = 1/2} and
+	 * {@code P(|z| > 0.9) = 0.29}.
+	 */
+	@Test(timeout = 60000)
+	public void samplesAreUniformOverSphere() {
+		int n = 2000;
+		SphericalLight light = new SphericalLight(new Vector(0.0, 0.0, 0.0), 1.0);
+		light.setSampleSource(new Random(12345));
+		Light[] samples = light.getSamples(n);
+
+		double sumZ = 0, sumZ2 = 0;
+		int polar = 0, positiveX = 0;
+
+		for (Light l : samples) {
+			Vector p = ((PointLight) l).getLocation();
+			double z = p.getZ();
+			sumZ += z;
+			sumZ2 += z * z;
+			if (Math.abs(z) > 0.9) polar++;
+			if (p.getX() > 0) positiveX++;
+		}
+
+		assertEquals(0.0, sumZ / n, 0.04);
+		assertEquals(1.0 / 3.0, sumZ2 / n, 0.04);
+		assertEquals(0.1, polar / (double) n, 0.04);
+		assertEquals(0.5, positiveX / (double) n, 0.04);
+	}
+
+	/**
+	 * A light of size zero, the size a new {@link SphericalLight} has, is a point: every sample
+	 * lies at its location and has its color, although its transform is singular.
+	 */
+	@Test(timeout = 30000)
+	public void sizeZeroLightSamplesItsLocation() {
+		SphericalLight light = new SphericalLight();
+		light.setLocation(new Vector(1.0, -2.0, 0.5));
+		light.setColor(new RGB(0.25, 0.5, 0.75));
+
+		Light[] samples = light.getSamples(3);
+		assertEquals(3, samples.length);
+
+		for (Light l : samples) {
+			Vector p = ((PointLight) l).getLocation();
+			assertEquals(1.0, p.getX(), TOLERANCE);
+			assertEquals(-2.0, p.getY(), TOLERANCE);
+			assertEquals(0.5, p.getZ(), TOLERANCE);
+			assertEquals(0.25, l.getColor().getRed(), TOLERANCE);
+			assertEquals(0.5, l.getColor().getGreen(), TOLERANCE);
+			assertEquals(0.75, l.getColor().getBlue(), TOLERANCE);
 		}
 	}
 
