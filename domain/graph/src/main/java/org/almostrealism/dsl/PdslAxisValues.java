@@ -71,12 +71,29 @@ public final class PdslAxisValues {
 	 * @throws PdslParseException if the axis or the shape of the values does not fit the input
 	 */
 	public CollectionProducer forInput(TraversalPolicy inputShape) {
+		requireShape(contextName, values.getShape(), axis, inputShape);
+		return values;
+	}
+
+	/**
+	 * Checks that values of the given shape index an axis of a stage's input: the axis must be a
+	 * non-batch axis of the input, and the values must be exactly {@code [batch, length(axis)]}. It
+	 * is the check of {@link #forInput}, and applies as well to values that are not a producer when
+	 * the stage is built, such as the output of a branch.
+	 *
+	 * @param contextName identifies the values in error messages, such as {@code "modulate() offsets"}
+	 * @param valueShape  the shape of the values
+	 * @param axis        the axis of the stage input the values index
+	 * @param inputShape  the stage's input shape
+	 * @throws PdslParseException if the axis or the shape of the values does not fit the input
+	 */
+	static void requireShape(String contextName, TraversalPolicy valueShape, int axis,
+							 TraversalPolicy inputShape) {
 		if (axis <= 0 || axis >= inputShape.getDimensions()) {
 			throw new PdslParseException(contextName + ": axis " + axis
 					+ " is not a non-batch axis of the input shape " + inputShape);
 		}
 
-		TraversalPolicy valueShape = values.getShape();
 		if (valueShape.getDimensions() != 2
 				|| valueShape.length(0) != inputShape.length(0)
 				|| valueShape.length(1) != inputShape.length(axis)) {
@@ -85,7 +102,5 @@ public final class PdslAxisValues {
 					+ "], one value per batch entry and position of axis " + axis
 					+ " of the input shape " + inputShape + ", got " + valueShape);
 		}
-
-		return values;
 	}
 }

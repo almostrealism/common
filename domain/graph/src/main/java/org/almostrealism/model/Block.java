@@ -27,6 +27,7 @@ import org.almostrealism.graph.CellularPropagation;
 import org.almostrealism.graph.CollectionReceptor;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.Input;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.Component;
 import org.almostrealism.layers.Layer;
 import org.almostrealism.layers.LayerFeatures;
@@ -282,6 +283,12 @@ public interface Block extends Component, CellularPropagation<PackedCollection>,
 	 * The returned SequentialBlock can be used to add operations that run
 	 * in parallel with the main flow.
 	 *
+	 * <p>In a backward pass the gradients of the branches are summed with that of the main flow.
+	 * When every consumer reads a branch and nothing continues the main flow, the sum is passed on
+	 * by {@link #completeBackward()}. That reaches the branch points a {@link SequentialBlock}
+	 * contains, but not one hanging off the cells of a block that contains no others, so a value
+	 * with weights behind it that is only read through branches belongs in a sequence.</p>
+	 *
 	 * @return a new SequentialBlock representing the branch
 	 */
 	default SequentialBlock branch() {
@@ -367,6 +374,21 @@ public interface Block extends Component, CellularPropagation<PackedCollection>,
 			getForward().setReceptor(r);
 		}
 		return r;
+	}
+
+	/**
+	 * Completes a backward pass over this block, once every gradient that will be pushed into it
+	 * has been. A block that sums the gradients of several consumers, and still holds the sum
+	 * because none of those consumers was the one that releases it, pushes it upstream here. A
+	 * block that passes each gradient on as it arrives has nothing to do, which is the default,
+	 * and a block that contains others completes them in turn. Completing a block a second time in
+	 * the same pass pushes nothing.
+	 *
+	 * @return the operations that push any gradient still held
+	 * @see BranchBlock
+	 */
+	default Supplier<Runnable> completeBackward() {
+		return new OperationList();
 	}
 
 	@Override

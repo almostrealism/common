@@ -1,0 +1,14 @@
+/**
+ * Fixtures for GroupNormPrimitiveTest: each layer applies the group_norm built-in once, so the
+ * primitive is pinned on its own, independently of the U-Net blocks that use it.
+ */
+
+/** One channel-first GroupNorm stage over a [batch, channels, ...] input. */
+layer normalize_groups(groups: int, weights: weight, biases: weight, epsilon: float) {
+    group_norm(groups, weights, biases, epsilon)
+}
+
+/** group_norm given three of its four arguments, which the built-in rejects. */
+layer normalize_groups_without_epsilon(groups: int, weights: weight, biases: weight) {
+    group_norm(groups, weights, biases)
+}

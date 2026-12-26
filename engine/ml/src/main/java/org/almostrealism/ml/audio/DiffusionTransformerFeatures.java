@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -120,38 +121,15 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * @param input          the scalar input producer of shape {@code [batchSize, inFeatures]}
 	 * @param learnedWeights the projection weight matrix of shape {@code [outFeatures/2, inFeatures]}
 	 * @return a producer of the Fourier feature projection
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
 	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
 											   Producer<PackedCollection> input, PackedCollection learnedWeights) {
-		return fourierFeatures(batchSize, outFeatures, input, cp(learnedWeights));
-	}
-
-	/**
-	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer, so that
-	 * a computed (rather than learned) frequency ladder can drive it without leaving the graph.
-	 *
-	 * @param batchSize   batch dimension
-	 * @param outFeatures number of output features; must be even for sin/cos pairs
-	 * @param input       the scalar input producer of shape {@code [batchSize, inFeatures]}
-	 * @param frequencies the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @return a producer of the Fourier feature projection
-	 */
-	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
-											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies) {
-		// Output dim should be even for sin/cos pairs
 		if (outFeatures % 2 != 0) {
 			throw new IllegalArgumentException("Output features must be even for Fourier features");
 		}
 
-		CollectionProducer values = c(input);
-		CollectionProducer weights = c(frequencies);
-
-		CollectionProducer f = multiply(
-				c(2.0 * Math.PI),
-				matmul(values, weights.transpose(1))
-		);
-
+		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), cp(learnedWeights).transpose(1)));
 		return concat(shape(batchSize, outFeatures), cos(f), sin(f));
 	}
 
@@ -221,47 +199,39 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * The geometric frequency ladder used by {@link #expoFourierFeatures}: {@code outFeatures / 2}
-	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
-	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly.
+	 * Deterministic Fourier features of a scalar {@code t}: {@code [cos(2 pi t f), sin(2 pi t f)]} over
+	 * {@code outFeatures / 2} frequencies {@code f} spaced uniformly in log space from {@code minFreq}
+	 * to {@code maxFreq}. These are the cosine-first {@link #timesteps(int, boolean, double, double,
+	 * double) timestep embeddings} with a frequency shift of one, a scale of {@code 2 pi minFreq} and a
+	 * ratio of first to last frequency of {@code minFreq / maxFreq}, and are built as such.
 	 *
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     lowest frequency
 	 * @param maxFreq     highest frequency
-	 * @return a producer of the frequency matrix
+	 * @return a factor mapping {@code [batch, 1]} scalars to their {@code [batch, outFeatures]} features
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
-	default CollectionProducer expoFourierFrequencies(int outFeatures, double minFreq, double maxFreq) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
-		int half = outFeatures / 2;
-		double logMin = Math.log(minFreq);
-		double logMax = Math.log(maxFreq);
-		double logStep = half == 1 ? 0.0 : (logMax - logMin) / (half - 1);
-
-		return exp(integers(0, half).multiply(logStep).add(logMin)).reshape(half, 1);
+	default Factor<PackedCollection> expoFourierFeatures(int outFeatures, double minFreq, double maxFreq) {
+		return timesteps(outFeatures, true, 1.0, 2 * Math.PI * minFreq, minFreq / maxFreq);
 	}
 
 	/**
-	 * Deterministic Fourier features of a scalar: {@code [cos(2 pi t f), sin(2 pi t f)]} over the
-	 * geometric frequency ladder of {@link #expoFourierFrequencies}. This is
-	 * {@link #fourierFeatures} with a fixed rather than learned frequency matrix.
+	 * The {@link #expoFourierFeatures(int, double, double) deterministic Fourier features}
+	 * as a layer over {@code [batch, 1]} timesteps. It registers no trainable weight, unlike the
+	 * learned {@link #fourierFeatures(int, int, int, PackedCollection)}.
 	 *
 	 * @param batchSize   batch size
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     lowest frequency
 	 * @param maxFreq     highest frequency
 	 * @return a block mapping {@code [batch, 1]} to {@code [batch, outFeatures]}
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
 	default Block expoFourierFeatures(int batchSize, int outFeatures, double minFreq, double maxFreq) {
-		// The geometric frequency ladder is deterministic, so it stays a producer operand and is not
-		// registered as a trainable weight (unlike the learned fourierFeatures asset path).
-		CollectionProducer frequencies = expoFourierFrequencies(outFeatures, minFreq, maxFreq);
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
-				in -> fourierFeatures(batchSize, outFeatures, in, frequencies));
+				expoFourierFeatures(outFeatures, minFreq, maxFreq));
 	}
 
 	/**

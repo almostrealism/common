@@ -132,22 +132,19 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 	 * The conditioning vector of the adaLN modulation for a noise level: the reference's
 	 * {@code silu(sigma_map(sigma))}. The noise level is embedded with sinusoids of
 	 * {@link MaskedDiffusionConfig#FREQUENCY_EMBEDDING_SIZE} features, {@code [cos(sigma f), sin(sigma f)]}
-	 * with {@code f_i = MAX_PERIOD^(-i / half)}, which is the Fourier feature projection over a
-	 * geometric ladder from {@code 1} down to {@code MAX_PERIOD^(-(half - 1) / half)} (the projection
-	 * multiplies by {@code 2 pi}, so the ladder is divided by it), and then lifted by the two-layer
-	 * SiLU MLP of the {@code sigma_map} weights.
+	 * with {@code f_i = MAX_PERIOD^(-i / half)}, the {@link #timesteps(int, boolean, double, double, double)
+	 * timestep embedding} with the cosines first, and then lifted by the two-layer SiLU MLP of the
+	 * {@code sigma_map} weights.
 	 *
 	 * @param sigma the noise level, {@code (batchSize, 1)}
 	 * @return the conditioning vector, {@code (batchSize, condDim)}
 	 */
 	private CollectionProducer conditioning(Producer<PackedCollection> sigma) {
-		int features = MaskedDiffusionConfig.FREQUENCY_EMBEDDING_SIZE;
-		int half = features / 2;
-		double lowest = Math.pow(MaskedDiffusionConfig.MAX_PERIOD, -(half - 1.0) / half);
-		CollectionProducer ladder = expoFourierFrequencies(features, 1.0 / (2 * Math.PI), lowest / (2 * Math.PI));
+		Producer<PackedCollection> features = timesteps(MaskedDiffusionConfig.FREQUENCY_EMBEDDING_SIZE,
+				true, 0.0, 1.0, MaskedDiffusionConfig.MAX_PERIOD).getResultant(sigma);
 
 		String prefix = MaskedDiffusionConfig.SIGMA_MAP_PREFIX;
-		CollectionProducer embedded = siluMlp(fourierFeatures(config.batchSize, features, sigma, ladder),
+		CollectionProducer embedded = siluMlp(c(features),
 				weights.get(prefix + "0.weight"), weights.get(prefix + "0.bias"),
 				weights.get(prefix + "2.weight"), weights.get(prefix + "2.bias"));
 		return embedded.multiply(sigmoid(embedded));

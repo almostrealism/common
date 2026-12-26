@@ -21,7 +21,10 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -201,6 +204,40 @@ public class NumberConditionerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The fixed-ladder features of a conditioner are those of the diffusion transformer's timestep
+	 * layer. With an identity projection and no bias the embedding is the features themselves, so it
+	 * must equal the output of {@link DiffusionTransformerFeatures#expoFourierFeatures(int, int,
+	 * double, double)} on the normalized value. Both read the same device-normalized collection, and
+	 * so take the sine and cosine of the same rounded phase; a host-normalized input would differ in
+	 * its last float bit, which phases of thousands of radians magnify beyond the tolerance.
+	 */
+	@Test(timeout = 120000)
+	public void expoFeaturesAreThoseOfTheTimestepLayer() {
+		int dim = 16;
+		PackedCollection identity = identity(shape(dim, dim)).evaluate();
+		NumberConditioner conditioner = NumberConditioner.expo(MIN_VAL, MAX_VAL, dim, dim,
+				MIN_FREQ, MAX_FREQ, identity, null);
+
+		Model model = new Model(shape(1, 1));
+		model.sequential().add(conditioner.expoFourierFeatures(1, dim, MIN_FREQ, MAX_FREQ));
+		CompiledModel compiled = model.compile(false);
+
+		try {
+			for (double value : new double[] { 0.0, 30.0, 383.0 }) {
+				PackedCollection normalized = evaluate(conditioner.normalizeRange(c(shape(1, 1), value)));
+				double[] embedding = evaluate(conditioner.embed(cp(normalized))).toArray();
+				double[] features = compiled.forward(normalized).toArray();
+				assertEquals(dim, embedding.length);
+				for (int i = 0; i < dim; i++) {
+					assertEquals(features[i], embedding[i], 1e-5);
+				}
+			}
+		} finally {
+			compiled.destroy();
+		}
+	}
+
+	/**
 	 * The learned-frequency constructor must reject {@code null} Fourier weights. The canonical
 	 * constructor treats {@code null} weights as the request for the expo ladder, so without this
 	 * rejection a missing learned matrix would silently produce a degenerate ladder over
@@ -209,6 +246,25 @@ public class NumberConditionerTest extends TestSuiteBase {
 	@Test(timeout = 120000, expected = IllegalArgumentException.class)
 	public void learnedConstructorRejectsNullFourierWeights() {
 		new NumberConditioner(MIN_VAL, MAX_VAL, OUT_DIM, null, projWeight, projBias);
+	}
+
+	/**
+	 * The Fourier features are sine and cosine pairs, so a conditioner refuses an odd or empty count
+	 * of them, even when the projection's width agrees with it. The smallest valid count, one pair,
+	 * is accepted and embeds to {@code OUT_DIM} values.
+	 */
+	@Test(timeout = 120000)
+	public void fourierCountMustBeAPositiveEvenNumber() {
+		for (int fourier : new int[] { 0, 1, 3, 5 }) {
+			PackedCollection weight = new PackedCollection(shape(OUT_DIM, Math.max(fourier, 1))).randnFill();
+			Assert.assertThrows(IllegalArgumentException.class, () ->
+					NumberConditioner.expo(MIN_VAL, MAX_VAL, OUT_DIM, fourier, MIN_FREQ, MAX_FREQ, weight, null));
+		}
+
+		PackedCollection weight = new PackedCollection(shape(OUT_DIM, 2)).randnFill();
+		NumberConditioner conditioner = NumberConditioner.expo(MIN_VAL, MAX_VAL, OUT_DIM, 2,
+				MIN_FREQ, MAX_FREQ, weight, null);
+		assertEquals(OUT_DIM, evaluate(conditioner.embed(30.0)).getShape().getTotalSize());
 	}
 
 	/**

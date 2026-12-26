@@ -23,6 +23,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -58,6 +59,44 @@ public interface WeightGroup extends CollectionFeatures {
 	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
 	 */
 	PackedCollection require(String key);
+
+	/**
+	 * Returns the weight with the given name viewed in the shape a reader expects of it, failing
+	 * when this group holds none or holds it in another shape. The stored and expected shapes are
+	 * compared after {@link TraversalPolicy#trim() trimming} their trailing unit dimensions, so a
+	 * checkpoint may store a 1x1 convolution kernel as a matrix, but a tensor of the same size in
+	 * another layout, such as the transpose of a matrix, is refused rather than read in the wrong
+	 * order.
+	 *
+	 * @param key      the weight's name within this group
+	 * @param expected the shape the reader expects
+	 * @return the weight, viewed in {@code expected}
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}, or holds it
+	 *                                  in a shape that differs from {@code expected} other than by
+	 *                                  trailing unit dimensions
+	 */
+	default PackedCollection require(String key, TraversalPolicy expected) {
+		return view(key, require(key), expected);
+	}
+
+	/**
+	 * Views a weight in the shape a reader expects of it: the check {@link #require(String,
+	 * TraversalPolicy)} makes, for a group that finds the weight another way.
+	 *
+	 * @param key      the weight's name, for the failure message
+	 * @param weight   the weight as it is stored
+	 * @param expected the shape the reader expects
+	 * @return the weight, viewed in {@code expected}
+	 * @throws IllegalArgumentException if the shapes differ other than by trailing unit dimensions
+	 */
+	static PackedCollection view(String key, PackedCollection weight, TraversalPolicy expected) {
+		if (!Arrays.equals(weight.getShape().trim().extent(), expected.trim().extent())) {
+			throw new IllegalArgumentException("Expected " + expected + " for " + key
+					+ " while " + weight.getShape() + " was provided");
+		}
+
+		return weight.range(expected);
+	}
 
 	/**
 	 * Returns the values of the weight with the given name as a {@link CollectionProducer}, the

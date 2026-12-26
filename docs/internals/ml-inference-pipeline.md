@@ -872,59 +872,56 @@ In self-attention, Q, K, and V all come from the same input. In cross-attention:
 - **Queries (Q)** come from the main input (audio sequence)
 - **Keys (K) and Values (V)** come from the external context (e.g., text embeddings)
 
-```java
-// AttentionFeatures.sequenceCrossAttention
-// 1. Project main input to queries
-crossAttention.add(projectionFactory.create(queryShape, toQWeight, ...));
+The structure is the `cross_attention` layer of `sequence_attention.pdsl`, with a form for each
+query/key normalization:
 
-// 2. Apply Q normalization
-crossAttention.add(norm(normType, qNormWeight, qNormBias, 1e-6));
-
-// 3. Process context input through separate branch for K and V
-SequentialBlock contextBranch = contextInput.branch();
-contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight, ...));
-// Split into K and V
-List<Block> kv = contextBranch.split(shape(batch, contextSeqLen, 1, dim), 0);
 ```
+layer cross_attention_qk_layernorm(...) {
+    q_projection
+    split_heads(batch, seq_len, heads, head_dim)
+    layernorm(q_norm_weight, q_norm_bias, 1e-6)
+    attention
+    merge_heads(batch, seq_len, heads, head_dim)
+    out_projection
+}
+```
+
+`attention` is scaled dot-product attention with the context's keys and values bound to it. Two
+builders bind the layer: `SequenceAttentionFeatures.sequenceCrossAttention`, whose keys and values
+come from one fused projection, and `projectedCrossAttention`, which projects them separately and
+takes an optional context mask.
 
 Key differences from self-attention:
 - **No RoPE on context:** Cross-attention keys/values do not receive rotary
   position embeddings because the context positions are independent of the
-  audio sequence positions (in `AttentionFeatures.sequenceCrossAttention`)
+  audio sequence positions
 - **Separate sequence lengths:** The query sequence length may differ from the
   context sequence length
 - **No causal mask:** Cross-attention allows attending to all context positions
 
-### Context KV Projection and Caching
+### Context KV Projection
 
 In `DiffusionTransformer`, cross-attention uses fused KV projection for the context:
 
 ```java
 // DiffusionTransformer
-crossKv = createWeight("...cross_attn.to_kv.weight", 2 * dim, dim);
+crossKv = weight("...cross_attn.to_kv.weight", 2 * dim, dim);
 ```
 
 The fused KV weight projects the context to `2 * dim`, which is then split into
 separate K and V tensors:
 
 ```java
-// AttentionFeatures.sequenceCrossAttention
+// SequenceAttentionFeatures.sequenceCrossAttention
 contextBranch.reshape(batchSize, contextSeqLen, 2, dim);
 List<Block> kv = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim), 0);
 SequentialBlock k = (SequentialBlock) kv.get(0).reshape(batchSize, contextSeqLen, heads, dimHead);
 SequentialBlock v = (SequentialBlock) kv.get(1).reshape(batchSize, contextSeqLen, heads, dimHead);
 ```
 
-K and V are stored in intermediate `PackedCollection` tensors for the attention
-computation:
-
-```java
-// AttentionFeatures.sequenceCrossAttention
-PackedCollection kTensor = new PackedCollection(shape(batchSize, heads, contextSeqLen, dimHead));
-PackedCollection vTensor = new PackedCollection(shape(batchSize, heads, contextSeqLen, dimHead));
-k.andThen(into(kTensor));
-v.andThen(into(vTensor));
-```
+The K and V blocks are branches of the context input and feed the score and context products
+of the attention as graph operands. Nothing is buffered between them, so a backward pass reaches
+the fused projection.
 
 ### Prepended Conditioning Strategy
 

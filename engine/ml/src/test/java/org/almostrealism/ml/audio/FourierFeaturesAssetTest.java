@@ -100,7 +100,9 @@ public class FourierFeaturesAssetTest extends TestSuiteBase implements Diffusion
 		double maxFreq = 50.0;
 
 		PackedCollection timestep = seededInput(batch, 1, new Random(21));
-		PackedCollection frequencies = evaluate(expoFourierFrequencies(outFeatures, minFreq, maxFreq));
+		PackedCollection frequencies = evaluate(
+				sinusoidalFrequencies(integers(0, outFeatures / 2), outFeatures, 1.0, minFreq / maxFreq)
+						.multiply(minFreq).reshape(outFeatures / 2, 1));
 
 		double[] expected = hostReference(timestep, frequencies, batch, outFeatures / 2);
 		double[] actual = run(expoFourierFeatures(batch, outFeatures, minFreq, maxFreq), timestep, shape(batch, 1));

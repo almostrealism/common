@@ -44,8 +44,13 @@ import java.util.function.Supplier;
  * receives the input directly.</p>
  *
  * <p>During the backward pass each child pushes its gradient into a shared accumulator
- * buffer ({@link #gradient()}). Once all gradients have been summed the backward cell
- * pushes the accumulated gradient upstream and then zeroes the buffer for the next step.</p>
+ * buffer ({@link #gradient()}). Once all gradients have been summed the accumulated gradient
+ * is pushed upstream and the buffer is zeroed for the next step. What releases the sum is the
+ * gradient of the main path (the downstream receptor of {@link #getForward()}), which arrives
+ * after those of the children, or, when nothing consumes the main path so that no gradient ever
+ * arrives on it, the {@link #completeBackward() completion} of the backward pass. The consumers
+ * of a value may therefore all read it through branches, with none of them on the value's own
+ * chain.</p>
  *
  * @see Block
  * @see SequentialBlock
@@ -79,6 +84,12 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 */
 	private PackedCollection gradient;
 
+	/**
+	 * Whether the backward pass being built has accumulated a gradient into {@link #gradient()}
+	 * that it has not yet pushed upstream.
+	 */
+	private boolean pending;
+
 	/** Receptor that adds each child's gradient into the {@link #gradient() accumulation buffer}. */
 	private final Receptor<PackedCollection> aggregator;
 
@@ -91,6 +102,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 		this.shape = shape;
 
 		this.push = in -> {
+			pending = false;
 			OperationList op = new OperationList();
 			children.stream().map(CellularPropagation::getForward).forEach(r -> op.add(r.push(in)));
 			if (downstream != null) op.add(downstream.push(in));
@@ -207,22 +219,55 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 * {@inheritDoc}
 	 *
 	 * <p>Returns a lazily constructed backward cell. When pushed with a gradient, it accumulates
-	 * the gradient into the shared buffer, then forwards the accumulated value upstream and
-	 * clears the buffer.</p>
+	 * the gradient into the shared buffer, then {@link #completeBackward() completes} this block:
+	 * the accumulated value is forwarded upstream and the buffer is cleared.</p>
 	 */
 	@Override
 	public Cell<PackedCollection> getBackward() {
 		if (backwards == null) {
 			backwards = Cell.of((input, next) -> {
 				OperationList op = new OperationList("BranchBlock Backward");
-				op.add(aggregator.push(input));
-				op.add(next.push(p(gradient())));
-				op.add(a("clearBranchGradient", p(gradient().each()), c(0.0)));
+				op.add(accumulate(input));
+				op.add(completeBackward());
 				return op;
 			});
 		}
 
 		return backwards;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Completes every child first, so that a gradient still held by a branch point inside a
+	 * child reaches this one, and then pushes the accumulated gradient upstream and clears the
+	 * buffer, unless the main path's gradient has already released it.</p>
+	 */
+	@Override
+	public Supplier<Runnable> completeBackward() {
+		OperationList op = new OperationList("BranchBlock Complete");
+		children.forEach(child -> op.add(child.completeBackward()));
+
+		if (pending) {
+			pending = false;
+			Receptor<PackedCollection> upstream = getBackward().getReceptor();
+			if (upstream != null) op.add(upstream.push(p(gradient())));
+			op.add(a("clearBranchGradient", p(gradient().each()), c(0.0)));
+		}
+
+		return op;
+	}
+
+	/**
+	 * Adds a gradient to the {@link #gradient() accumulation buffer} and records that the buffer
+	 * holds one which the backward pass being built has yet to push upstream.
+	 *
+	 * @param input the gradient of a child or of the main path
+	 * @return the operation that accumulates it
+	 */
+	private Supplier<Runnable> accumulate(Producer<PackedCollection> input) {
+		pending = true;
+		return aggregator.push(input);
 	}
 
 	/**
@@ -241,7 +286,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 * Appends a child block to this branch.
 	 *
 	 * <p>The child's backward cell is wired to push its gradient into the shared
-	 * {@link #aggregator} for accumulation. If this branch already holds a {@link ParameterUpdate}
+	 * {@link #gradient() accumulation buffer}. If this branch already holds a {@link ParameterUpdate}
 	 * and the child implements {@link Learning}, the child receives it too.</p>
 	 *
 	 * @param <T> the concrete type of the child block
@@ -250,7 +295,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 */
 	public <T extends Block> T append(T l) {
 		children.add(l);
-		l.getBackward().setReceptor(aggregator);
+		l.getBackward().setReceptor(this::accumulate);
 		if (parameterUpdate != null && l instanceof Learning) {
 			((Learning) l).setParameterUpdate(parameterUpdate);
 		}

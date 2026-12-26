@@ -179,7 +179,7 @@ public class AudioGeneratorRefactoringTest extends TestSuiteBase {
 				condTokenDim, globalCondDim, "rf_denoiser",
 				audioSeqLen, condSeqLen, null, false) {
 			@Override
-			protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
+			protected PackedCollection weight(String key, TraversalPolicy expectedShape) {
 				PackedCollection weight = new PackedCollection(expectedShape);
 				rand(weight.getShape()).multiply(0.02).add(-0.01).into(weight.traverseEach()).evaluate();
 				return weight;
