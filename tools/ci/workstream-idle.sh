@@ -17,10 +17,21 @@
 # per-branch concurrency group plus the submission's own stale-job guard still
 # stand behind this check.
 #
+# FAIL_CLOSED=true reverses that for a caller that must never start a second
+# job beside a running one, the goal-decomposition round for one: a view that
+# cannot be read counts as busy (inflight=true), so the caller does not submit.
+# The default stays fail-open, so existing callers are unchanged.
+#
 # Required environment variables:
-#   WORKSTREAM_ID    - the workstream to query
+#   WORKSTREAM_ID    - the workstream to query. May be omitted when REPO_URL and
+#                      BRANCH are given instead: the workstream registered for
+#                      that branch of that repository is looked up, and a branch
+#                      with no workstream has no jobs, so it is idle.
 #
 # Optional environment variables:
+#   REPO_URL / BRANCH - identify the workstream when WORKSTREAM_ID is omitted
+#   FAIL_CLOSED       - "true" to count an unreadable answer as busy (default:
+#                       false, an unreadable answer counts as idle)
 #   CONTROLLER_URL    - FlowTree controller base URL (takes precedence)
 #   CONTROLLER_HOST   - controller hostname (default: localhost; used when
 #                       CONTROLLER_URL is unset)
@@ -35,10 +46,19 @@
 # Exit code: always 0 — this is a gate that reports a verdict, not a failure.
 set -euo pipefail
 
-if [ -z "${WORKSTREAM_ID:-}" ]; then
-    echo "ERROR: WORKSTREAM_ID is not set." >&2
+if [ -z "${WORKSTREAM_ID:-}" ] && { [ -z "${REPO_URL:-}" ] || [ -z "${BRANCH:-}" ]; }; then
+    echo "ERROR: WORKSTREAM_ID is not set (nor REPO_URL and BRANCH to look it up)." >&2
     exit 1
 fi
+
+FAIL_CLOSED="${FAIL_CLOSED:-false}"
+case "$FAIL_CLOSED" in
+    true|false) ;;
+    *)
+        echo "ERROR: FAIL_CLOSED must be true or false (got: $FAIL_CLOSED)" >&2
+        exit 1
+        ;;
+esac
 
 if [ -n "${CONTROLLER_URL:-}" ]; then
     CONTROLLER_BASE="${CONTROLLER_URL%/}"
@@ -58,30 +78,71 @@ if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; t
     CURL_ARGS+=(-H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}")
 fi
 
-# Counts the entries in a JSON array the controller returned, reporting 0 for
-# anything that is unreachable or does not parse as an array.
+# Counts the entries in a JSON array the controller returned, reporting
+# "unknown" for anything that is unreachable or does not parse as an array.
 count_jobs() {
     local url="$1" body
     if ! body=$(curl "${CURL_ARGS[@]}" "$url" 2>/dev/null); then
-        echo 0
+        echo unknown
         return 0
     fi
     printf '%s' "$body" | python3 -c 'import json, sys
 try:
     data = json.load(sys.stdin)
 except Exception:
-    data = []
-print(len(data) if isinstance(data, list) else 0)'
+    data = None
+print(len(data) if isinstance(data, list) else "unknown")'
 }
 
-ACTIVE=$(count_jobs "${CONTROLLER_BASE}/api/workstreams/${WORKSTREAM_ID}/jobs/active")
-PENDING=$(count_jobs "${CONTROLLER_BASE}/api/workstreams/${WORKSTREAM_ID}/jobs/pending")
+# Prints the id of the live workstream registered for BRANCH of REPO_URL, an
+# empty line when there is none, or "unknown" when the listing cannot be read.
+lookup_workstream() {
+    local body
+    if ! body=$(curl "${CURL_ARGS[@]}" -G --data-urlencode "repoUrl=${REPO_URL}" \
+            "${CONTROLLER_BASE}/api/workstreams" 2>/dev/null); then
+        echo unknown
+        return 0
+    fi
+    printf '%s' "$body" | BRANCH="$BRANCH" python3 -c 'import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = None
+if not isinstance(data, list):
+    print("unknown")
+else:
+    ids = [e.get("workstreamId") or "" for e in data
+           if isinstance(e, dict) and e.get("defaultBranch") == os.environ["BRANCH"]]
+    print(ids[0] if ids else "")'
+}
 
-case "$ACTIVE" in ''|*[!0-9]*) ACTIVE=0 ;; esac
-case "$PENDING" in ''|*[!0-9]*) PENDING=0 ;; esac
+UNREADABLE=false
+if [ -z "${WORKSTREAM_ID:-}" ]; then
+    WORKSTREAM_ID=$(lookup_workstream)
+    if [ "$WORKSTREAM_ID" = "unknown" ]; then
+        UNREADABLE=true
+        WORKSTREAM_ID=""
+    fi
+fi
+
+if [ -n "$WORKSTREAM_ID" ]; then
+    ACTIVE=$(count_jobs "${CONTROLLER_BASE}/api/workstreams/${WORKSTREAM_ID}/jobs/active")
+    PENDING=$(count_jobs "${CONTROLLER_BASE}/api/workstreams/${WORKSTREAM_ID}/jobs/pending")
+else
+    # No workstream is registered for the branch, so nothing can be in flight
+    # on it (or the listing was unreadable, recorded above).
+    ACTIVE=0
+    PENDING=0
+fi
+
+case "$ACTIVE" in ''|*[!0-9]*) ACTIVE=0; UNREADABLE=true ;; esac
+case "$PENDING" in ''|*[!0-9]*) PENDING=0; UNREADABLE=true ;; esac
 
 TOTAL=$((ACTIVE + PENDING))
-if [ "$TOTAL" -gt 0 ]; then
+if [ "$UNREADABLE" = "true" ] && [ "$FAIL_CLOSED" = "true" ]; then
+    INFLIGHT=true
+    echo "::warning::Could not read the jobs in flight on ${WORKSTREAM_ID:-the workstream for ${BRANCH:-}} — counting it as busy (FAIL_CLOSED)"
+elif [ "$TOTAL" -gt 0 ]; then
     INFLIGHT=true
     echo "::notice::Workstream ${WORKSTREAM_ID} has ${ACTIVE} running and ${PENDING} pending job(s)"
 else

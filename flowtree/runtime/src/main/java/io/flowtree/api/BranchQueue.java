@@ -42,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -226,6 +227,18 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
             store.close();
             store = null;
         }
+    }
+
+    /**
+     * Returns the lock that serialises the queue's decisions and entry starts,
+     * for a submit-path guard that must serialise with them without risking a
+     * lock-order inversion. A caller that takes it must do so outside
+     * {@link #submit}, which releases only the holds taken inside it.
+     *
+     * @return the queue's reentrant lock
+     */
+    Lock submissionLock() {
+        return lock;
     }
 
     /**

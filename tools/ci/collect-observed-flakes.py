@@ -34,8 +34,11 @@ Usage:
     collect-observed-flakes.py [--window-days N] [--max-runs N] [--repo owner/name]
 
 Reads ``GITHUB_TOKEN`` (and ``GITHUB_REPOSITORY`` when ``--repo`` is omitted) from
-the environment. Prints the rendered leads section to stdout; the workflow
-captures it and substitutes it into the round's prompt.
+the environment. ``--workflow-name`` (or ``CI_WORKFLOW_NAME``) names the CI
+workflow whose runs are read, for a repository whose ``analysis.yaml`` is not
+named "Build and Test"; empty keeps that default. Prints the rendered leads
+section to stdout; the workflow captures it and substitutes it into the round's
+prompt.
 
 The network layer (``GitHubClient``) is a thin wrapper separated from the pure
 detection and rendering functions, which take already-fetched payloads so they
@@ -518,6 +521,8 @@ def main(argv=None):
     parser.add_argument("--max-runs", type=int,
                         default=int(os.environ.get("FLAKE_MAX_RUNS", "100")))
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    parser.add_argument("--workflow-name",
+                        default=os.environ.get("CI_WORKFLOW_NAME", "") or WORKFLOW_NAME)
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
 
     if not args.repo:
@@ -527,7 +532,8 @@ def main(argv=None):
     import datetime
     now = datetime.datetime.now(datetime.timezone.utc)
     client = GitHubClient(args.repo, os.environ.get("GITHUB_TOKEN", ""))
-    flakes = collect(client, window_days=args.window_days,
+    flakes = collect(client, workflow_name=args.workflow_name,
+                     window_days=args.window_days,
                      max_runs=args.max_runs, now=now)
     sys.stdout.write(render(flakes))
     sys.stdout.write("\n")

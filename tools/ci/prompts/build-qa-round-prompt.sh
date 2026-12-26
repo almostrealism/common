@@ -21,9 +21,10 @@
 #   BRANCH          - branch name for the round's work
 #   BASE_BRANCH     - base branch (the caller's default branch)
 #   PROMPT          - a built-in selector (defect-hunt | doc-qa |
-#                     consolidation | flaky-hunt | post-merge-sweep |
-#                     stalled-pr | retrospective), or the path, relative to
-#                     <caller-root>, of a template the caller supplies
+#                     consolidation | flaky-hunt | backlog-triage |
+#                     post-merge-sweep | stalled-pr | retrospective), or the
+#                     path, relative to <caller-root>, of a template the
+#                     caller supplies
 #
 # Optional environment variables:
 #   REPO_URL             - the round's repository, substituted as ${REPO_URL}
@@ -54,6 +55,13 @@
 #   FRAMEWORK_TRACKER_PROJECT - the tracker project a consuming repository files
 #                             its harness findings into; named only by the
 #                             consumer findings fragment.
+#   TRACKER_PROJECT      - the name of the tracker project the round acts on.
+#                          For the backlog-triage template only, it defaults to
+#                          the repository name from REPO_URL with its first
+#                          letter capitalised, which is this framework's own
+#                          project; a consuming repository whose project is
+#                          named differently passes it through TEMPLATE_VARS.
+#                          Other templates have no default (see below).
 #   MIN_INTERVAL_DAYS    - the round's configured interval in days (qa-round.yaml
 #                          passes its min-interval-days input). When set, the
 #                          builder derives the round's look-back window from it
@@ -131,7 +139,7 @@ export LEADS
 # relative to the caller's checkout, read as data. Reject an absolute path or
 # one that climbs out of the checkout.
 case "$PROMPT" in
-    defect-hunt|doc-qa|consolidation|flaky-hunt|post-merge-sweep|stalled-pr)
+    defect-hunt|doc-qa|consolidation|flaky-hunt|backlog-triage|post-merge-sweep|stalled-pr)
         TEMPLATE="${SCRIPT_DIR}/${PROMPT}.txt"
         ;;
     retrospective)
@@ -165,6 +173,21 @@ fi
 # round-computed leads section, plus every key the caller listed in
 # TEMPLATE_VARS.
 NAMES=(BRANCH BASE_BRANCH REPO_URL REPORT_DIR LEADS)
+
+# The backlog triage alone has a default tracker project: the repository's name
+# from REPO_URL, capitalised, which is this framework's own project for its own
+# round (passed by path, so matched by file name rather than by selector). A
+# caller names a differently named project through TEMPLATE_VARS, exported below,
+# which overrides this default. Every other template that names
+# ${TRACKER_PROJECT} (the post-merge sweep, the stalled-pull-request round) has
+# no default, so a caller that omits it fails on the surviving placeholder rather
+# than having the round guess which project is its own.
+if [ "$(basename "$TEMPLATE")" = "backlog-triage.txt" ]; then
+    REPO_NAME="${REPO_URL##*/}"
+    REPO_NAME="${REPO_NAME%.git}"
+    export TRACKER_PROJECT="${TRACKER_PROJECT:-$(printf '%s' "${REPO_NAME:0:1}" | tr '[:lower:]' '[:upper:]')${REPO_NAME:1}}"
+    NAMES+=(TRACKER_PROJECT)
+fi
 
 # The look-back window, derived from the round's interval at the moment the round
 # runs; see MIN_INTERVAL_DAYS in the header. Computed by python3, as TEMPLATE_VARS
