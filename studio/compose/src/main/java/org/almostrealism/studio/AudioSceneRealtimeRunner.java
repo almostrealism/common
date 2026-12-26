@@ -356,6 +356,21 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	}
 
 	/**
+	 * Resolves the given {@link MixdownRouting} for the scene's full channel set at
+	 * {@link #ROUTING_VALIDATION_FRAMES}: the check {@link AudioScene#validateMixdownRouting()}
+	 * makes of the scene's own routing, without recording the outcome or changing the scene,
+	 * so a caller can check a routing before giving it to the scene (see
+	 * {@link org.almostrealism.studio.routing.MixdownRoutingState#adopt}). Never throws.
+	 *
+	 * @param routing the routing to check; {@code null} means the bundled default
+	 * @return the resolution, which names the failed check when the routing cannot be used
+	 */
+	public MixdownRoutingResolution checkRouting(MixdownRouting routing) {
+		return resolveRouting(routing, IntStream.range(0, scene.getChannelCount()).boxed().toList(),
+				ROUTING_VALIDATION_FRAMES);
+	}
+
+	/**
 	 * Returns the operation that, at the start of a tick, moves the automation clock to the
 	 * pattern position of the buffer about to be mixed, so automation wraps with the position
 	 * window. Returns a no-op when no options were supplied, which keeps the clock free-running
