@@ -16,6 +16,7 @@
 
 package io.flowtree.github;
 
+import io.flowtree.jobs.ReviewThread;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -129,5 +130,25 @@ public class PullRequestEscalationTest extends TestSuiteBase {
         assertTrue(shortened.endsWith("..."));
 
         assertNull(PullRequestEscalation.Finding.reviewComment("A.java", 0, null, " \n ").detail());
+    }
+
+    /**
+     * A review thread's finding is anchored at its root comment: the root's path, line,
+     * link and first body line, never the latest reply's.
+     */
+    @Test(timeout = 10000)
+    public void findingOfAThreadIsAnchoredAtItsRootComment() {
+        ReviewThread thread = new ReviewThread(false, 2, "B.java", 9, "https://x/root", "owner",
+                "\nRoot detail\nmore", "https://x/reply", "Reply detail", "OWNER");
+        PullRequestEscalation.Finding finding = PullRequestEscalation.Finding.of(thread);
+        assertEquals("B.java", finding.path());
+        assertEquals(9, finding.line());
+        assertEquals("https://x/root", finding.url());
+        assertEquals("Root detail", finding.detail());
+
+        PullRequestEscalation.Finding blank = PullRequestEscalation.Finding.of(new ReviewThread(
+                false, 1, "C.java", 0, "u", "owner", "  ", "u", "  ", ""));
+        assertEquals(0, blank.line());
+        assertNull(blank.detail());
     }
 }
