@@ -138,8 +138,9 @@ public interface SamplingStrategy extends CollectionFeatures {
 	 * The initial sample the diffusion process starts from: by default standard Gaussian noise of
 	 * the latent's shape.
 	 *
-	 * <p>Like every other method of a strategy, this returns a producer: the caller evaluates it
-	 * once, where the sampling run begins, and the values are drawn from {@code random} then.</p>
+	 * <p>Like every other method of a strategy, this returns a producer, which the caller evaluates
+	 * once, where the sampling run begins. The values are drawn from {@code random} when the producer
+	 * is created, as {@link #randn} and {@link #rand} draw them.</p>
 	 *
 	 * @param shape Shape of the latent tensor
 	 * @param random Random number generator
@@ -155,8 +156,9 @@ public interface SamplingStrategy extends CollectionFeatures {
 	 * which is what a continuous diffusion process adds; a strategy whose step draws its randomness in
 	 * another form (such as the uniform values a categorical draw consumes) samples that instead.
 	 *
-	 * <p>The caller evaluates the producer at the boundary of the step that consumes it, and the
-	 * values are drawn from {@code random} then.</p>
+	 * <p>The caller evaluates the producer at the boundary of the step that consumes it. The values
+	 * are drawn from {@code random} when the producer is created, as {@link #randn} and
+	 * {@link #rand} draw them, so creating the producer is what advances {@code random}.</p>
 	 *
 	 * @param shape Shape of the latent tensor
 	 * @param random Random number generator

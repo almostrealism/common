@@ -549,10 +549,12 @@ public class DiffusionSampler implements CodeFeatures {
 	}
 
 	/**
-	 * Advances the random state to simulate having run earlier steps, by drawing and discarding the
-	 * noise each of them would have drawn, so that it matches whatever form of noise the strategy
-	 * samples. As in {@link #runSchedule}, a step draws only when the strategy consumes noise at its
-	 * target time. This ensures reproducibility when starting from a non-zero step.
+	 * Advances the random state to simulate having run earlier steps, by creating and discarding the
+	 * noise producer each of them would have created, so that it matches whatever form of noise the
+	 * strategy samples. A noise producer draws its values when it is created
+	 * ({@link SamplingStrategy#sampleNoise}), so nothing is evaluated. As in {@link #runSchedule}, a
+	 * step draws only when the strategy consumes noise at its target time. This ensures
+	 * reproducibility when starting from a non-zero step.
 	 *
 	 * @param random the source of the noise of each step
 	 * @param timesteps the strategy's schedule, one time per step boundary
@@ -561,7 +563,7 @@ public class DiffusionSampler implements CodeFeatures {
 	private void advanceRandomState(Random random, double[] timesteps, int startStep) {
 		int[] shapeArray = latentShape.extent();
 		for (int i = 0; i < startStep; i++) {
-			if (strategy.usesNoise(timesteps[i + 1])) sampleNoise(shapeArray, random).destroy();
+			if (strategy.usesNoise(timesteps[i + 1])) strategy.sampleNoise(shapeArray, random);
 		}
 	}
 

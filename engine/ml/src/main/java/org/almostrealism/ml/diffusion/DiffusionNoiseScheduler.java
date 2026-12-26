@@ -57,16 +57,10 @@ import java.util.Random;
  *
  * <h2>Sampling (Inference)</h2>
  * <pre>{@code
- * // Start from pure noise
- * PackedCollection x = scheduler.sampleNoise(shape).evaluate();
- *
- * // Iteratively denoise (but prefer DiffusionSampler over manual loops)
- * for (int t = scheduler.getNumSteps() - 1; t >= 0; t--) {
- *     PackedCollection predictedNoise = model.forward(x, t);
- *     PackedCollection noise = scheduler.sampleNoiseLike(x).evaluate();
- *     x = scheduler.step(scheduler.cp(x), scheduler.cp(predictedNoise),
- *             scheduler.cp(PackedCollection.of(t)), scheduler.cp(noise)).evaluate();
- * }
+ * // DiffusionSampler owns the sampling loop; the scheduler supplies the strategy's step
+ * DiffusionSampler sampler = new DiffusionSampler(model,
+ *         new DDIMSamplingStrategy(scheduler), scheduler.getNumSteps(), latentShape);
+ * PackedCollection latent = sampler.sample(seed, crossAttnCond, globalCond);
  * }</pre>
  *
  * @see DiffusionSampler
