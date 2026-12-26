@@ -443,8 +443,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * Prepares the argument snapshot for the given output and arguments starting from
 	 * {@code existing}, normally the most recently {@link #prepared} one. {@code existing} is
 	 * reused when it matches them, and otherwise supplies the evaluables and constant values the
-	 * new snapshot carries over. A carried constant value that has been
-	 * {@link MemoryData#isDestroyed() destroyed} since it was evaluated is evaluated again.
+	 * new snapshot carries over. A carried constant value that this factory no longer
+	 * {@link CachedConstants#holds holds}, because a release has superseded it, is evaluated again.
 	 *
 	 * <p>The snapshot is built entirely in local state and only published to
 	 * {@link #prepared} once every argument slot has been resolved. A failure
@@ -507,7 +507,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			if (enableConstantCache && kernelSize > 0 && kernelArgEvaluables[i].isConstant()) {
 				kernelArgs[i] = carried ? existing.getConstant(i) : null;
-				if (kernelArgs[i] == null || kernelArgs[i].isDestroyed()) {
+				if (kernelArgs[i] == null || !constants.holds(kernelArgs[i])) {
 					kernelArgs[i] = evaluateConstant(kernelArgEvaluables[i], args);
 					constants.add(kernelArgs[i]);
 				}
@@ -751,8 +751,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * Constructs an {@link AcceleratedProcessDetails} from the most recently
 	 * prepared arguments, ordering dispatch-backed argument evaluations after
 	 * the given completion. When the constant values of that snapshot have been
-	 * {@link #releaseConstants() released} since, the snapshot is prepared again for the
-	 * same output and arguments first, since a snapshot without its values cannot be bound.
+	 * {@link #releaseConstants() released} since, the invocation prepares it again for the
+	 * same output and arguments (see {@link #construct(PreparedArguments, Semaphore)}), since
+	 * a snapshot without its values cannot be bound.
 	 *
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
@@ -766,7 +767,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			throw new IllegalStateException("No arguments have been prepared");
 		}
 
-		return construct(prepare(current, current.output, current.args), dependsOn);
+		return construct(current, dependsOn);
 	}
 
 	/**
@@ -884,10 +885,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * CachedConstants.Invocation#bind binds} the values of the snapshot it settles on, and is
 	 * then {@link AcceleratedProcessDetails#readConstants owned} by the details, which end it
 	 * when their completion settles or when their dispatch will never be issued; a construction
-	 * that fails ends it at once. A snapshot
-	 * holding a value that was destroyed before the invocation began, by a release or by
-	 * anything else, is prepared again once, from its evaluables; nothing the new preparation
-	 * evaluates can be released before the invocation ends.</p>
+	 * that fails ends it at once. A snapshot whose values were
+	 * {@link #releaseConstants() released}, or that holds a value a release destroyed before
+	 * the invocation began, is prepared again once, from its evaluables; nothing the new preparation evaluates can be released before
+	 * the invocation ends. A value destroyed by anything other than a release is reported
+	 * (see {@link CachedConstants#holdsAll}).</p>
 	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
@@ -895,13 +897,15 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the fully configured process details ready for execution
 	 */
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
-		if (prepared.getConstants().isEmpty()) return construct(prepared, null, dependsOn);
+		if (prepared.isComplete() && prepared.getConstants().isEmpty()) {
+			return construct(prepared, null, dependsOn);
+		}
 
 		CachedConstants.Invocation invocation = constants.begin();
 
 		try {
-			PreparedArguments bound = constants.holdsAll(prepared.getConstants()) ? prepared
-					: prepare(prepared.withoutConstants(), prepared.output, prepared.args);
+			PreparedArguments bound = prepared.isComplete() && constants.holdsAll(prepared.getConstants())
+					? prepared : prepare(prepared.withoutConstants(), prepared.output, prepared.args);
 			invocation.bind(bound.getConstants());
 			return construct(bound, invocation, dependsOn);
 		} catch (RuntimeException | Error e) {

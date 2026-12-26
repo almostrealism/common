@@ -97,15 +97,28 @@ public class CachedConstants {
 
 	/**
 	 * Returns whether every one of {@code values} is still available to bind: held by this,
-	 * live or retired, and not {@link MemoryData#isDestroyed() destroyed}. A value fails this
-	 * once this has destroyed it, or once a holder of the instance has; the snapshot it came
+	 * live or retired. A value fails this once this has destroyed it; the snapshot it came
 	 * from is then stale and must be prepared again.
+	 *
+	 * <p>A value this still holds is never destroyed by this, and nothing else owns it, so a
+	 * held value that is {@link MemoryData#isDestroyed() destroyed} means some other code
+	 * destroyed memory it does not own. That is reported rather than recovered from by
+	 * evaluating the value again, which would hide the defect.</p>
 	 *
 	 * @param values the constant values an invocation is about to bind
 	 * @return true if all of them can be bound
+	 * @throws IllegalStateException if a value this holds has been destroyed by other code
 	 */
 	public synchronized boolean holdsAll(List<MemoryData> values) {
-		return values.stream().allMatch(value -> holds(value) && !value.isDestroyed());
+		for (MemoryData value : values) {
+			if (!holds(value)) return false;
+
+			if (value.isDestroyed()) {
+				throw new IllegalStateException("A cached constant value was destroyed by code that does not own it");
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -151,12 +164,13 @@ public class CachedConstants {
 
 	/**
 	 * Returns whether this holds {@code value} itself, live or retired, rather than an equal
-	 * value. Must be called while holding this monitor.
+	 * value: a value it holds can still be carried over to a new snapshot, while one it no
+	 * longer holds has been, or is about to be, destroyed by a {@link #release()}.
 	 *
 	 * @param value the value to find
 	 * @return true if the same instance has not been destroyed by this
 	 */
-	private boolean holds(MemoryData value) {
+	public synchronized boolean holds(MemoryData value) {
 		return Stream.concat(live.stream(), retired.stream()).anyMatch(v -> v == value);
 	}
 

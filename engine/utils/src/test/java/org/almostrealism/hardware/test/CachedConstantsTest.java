@@ -28,7 +28,7 @@ import java.util.List;
 /**
  * A release of the constant values an operation cached never destroys a value while an
  * invocation is in flight: the value is destroyed when the last such invocation ends, and a
- * value destroyed already, by the release or otherwise, cannot be bound again.
+ * value the release destroyed cannot be bound again; one destroyed by other code is reported.
  */
 public class CachedConstantsTest extends TestSuiteBase {
 	/** A release with no invocation in flight destroys every value at once. */
@@ -162,17 +162,19 @@ public class CachedConstantsTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A value destroyed by something other than the release, as the exit of a heap stage
-	 * destroys what was created in it, cannot be bound, although it is still held.
+	 * A value destroyed by something other than the release, while it is still held, is
+	 * memory destroyed by code that does not own it: that is reported, never recovered from
+	 * by evaluating the value again.
 	 */
 	@Test(timeout = 30000)
-	public void valueDestroyedElsewhereCannotBeBound() {
+	public void valueDestroyedElsewhereIsReported() {
 		CachedConstants constants = new CachedConstants();
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
 		value.destroy();
-		assertFalse("a value destroyed elsewhere must not be bound", constants.holdsAll(List.of(value)));
+		assertTrue("a held value is still held after a foreign destroy", constants.holds(value));
+		Assert.assertThrows(IllegalStateException.class, () -> constants.holdsAll(List.of(value)));
 		constants.release();
 	}
 

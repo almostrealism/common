@@ -227,8 +227,8 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 	 * attached to it as suppressed, and the other retired constants are still destroyed.
 	 *
 	 * <p>The first invocation binds constants whose destruction fails and stays in flight while
-	 * the factory retires them. The second invocation finds its own constants destroyed, prepares
-	 * them again and fails; the first invocation ends during that preparation, so the retired
+	 * the factory retires them. The constants of the second snapshot are then released, so the
+	 * second invocation prepares them again and fails; the first invocation ends during that preparation, so the retired
 	 * constants are destroyed when the failed one ends.</p>
 	 */
 	@Test(timeout = 120000)
@@ -284,7 +284,9 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			factory.reset();
 			factory.init(output(outputs, size), new Object[0]);
 			List<MemoryData> replacements = new ArrayList<>(failing.subList(failing.size() / 2, failing.size()));
-			replacements.forEach(MemoryData::destroy);
+			factory.releaseConstants();
+			replacements.forEach(value -> assertTrue("a released constant no invocation reads must be destroyed",
+					value.isDestroyed()));
 			failing.removeAll(replacements);
 			failing.forEach(value -> Assert.assertFalse("a constant read by an invocation in flight was destroyed",
 					value.isDestroyed()));

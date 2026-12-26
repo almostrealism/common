@@ -106,6 +106,17 @@ class PreparedArguments {
 	}
 
 	/**
+	 * Returns whether every slot of this snapshot is resolved, so that an invocation can be
+	 * constructed from it as it is; a snapshot {@link #withoutConstants() without its constant
+	 * values} must be prepared again first.
+	 *
+	 * @return false once the constant values of this snapshot have been released
+	 */
+	protected boolean isComplete() {
+		return complete;
+	}
+
+	/**
 	 * Returns true if this snapshot was prepared for exactly the given output
 	 * and argument identities.
 	 *
@@ -138,10 +149,10 @@ class PreparedArguments {
 	 * arguments reuses it instead of evaluating it again, which would allocate a new copy of
 	 * it on every invocation whose output changes.
 	 *
-	 * <p>The value is returned even when it has been {@link MemoryData#isDestroyed()
-	 * destroyed} since it was evaluated, by a release on another thread:
-	 * {@link ProcessDetailsFactory#prepare} evaluates such a value again instead of carrying
-	 * it over, and an invocation does not bind it (see {@link CachedConstants#holdsAll}).</p>
+	 * <p>The value is returned even when a release on another thread has destroyed it since
+	 * it was evaluated: {@link ProcessDetailsFactory#prepare} evaluates a value the factory no
+	 * longer {@link CachedConstants#holds holds} again instead of carrying it over, and an
+	 * invocation does not bind it (see {@link CachedConstants#holdsAll}).</p>
 	 *
 	 * @param index the argument slot
 	 * @return the constant value, or null if this snapshot resolved the slot without
