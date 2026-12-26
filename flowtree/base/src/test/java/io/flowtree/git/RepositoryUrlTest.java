@@ -135,6 +135,25 @@ public class RepositoryUrlTest extends TestSuiteBase {
     }
 
     /**
+     * Every spelling of one remote has one canonical URL, which carries no
+     * credentials; an unrecognised URL is its own canonical form.
+     */
+    @Test(timeout = 10000)
+    public void everySpellingHasOneCanonicalUrl() {
+        for (String spelling : new String[] {
+                "git@github.com:acme/gadgets.git",
+                "https://github.com/acme/gadgets.git",
+                "https://github.com/Acme/Gadgets/",
+                " https://user:secret@github.com:443/acme/gadgets ",
+                "ssh://git@github.com/acme/gadgets.git" }) {
+            Assert.assertEquals(spelling, "https://github.com/acme/gadgets",
+                    new RepositoryUrl(spelling).getCanonicalUrl());
+        }
+        Assert.assertEquals("/srv/Repos/gadgets", new RepositoryUrl(" /srv/Repos/gadgets ").getCanonicalUrl());
+        Assert.assertNull(new RepositoryUrl(null).getCanonicalUrl());
+    }
+
+    /**
      * The {@code <transport>::<address>} remote-helper form is recognised, and
      * nothing else is: a recognised remote (including an IPv6 host whose own
      * {@code ::} must not be mistaken for the helper separator), a bare local

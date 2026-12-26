@@ -16,6 +16,7 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.JobCompletionEvent;
 
 import java.time.Instant;
@@ -125,20 +126,22 @@ public final class JobLifecycleRecorder {
     /**
      * Records that the controller accepted a job, before any worker has started
      * it. Creates the {@code SUBMITTED} row the instant the controller accepts
-     * the job, so a submitted-but-never-started job is representable.
+     * the job, so a submitted-but-never-started job is representable, and keeps
+     * the factory so the job is dispatched again after a restart.
      *
-     * @param jobId          the job identifier
+     * @param factory        the job's factory, fully configured
+     * @param submission     the request body the job was submitted with, or {@code null}
      * @param workstreamId   the workstream the job belongs to
      * @param description    human-readable description, or {@code null}
      * @param submittedBy    the submitter identity, or {@code null} when unknown
      * @param requiredLabels the node-routing labels the job was submitted with
      * @param submittedAt    the moment the controller accepted the job
      */
-    public void recordSubmitted(String jobId, String workstreamId, String description,
-                                String submittedBy, Map<String, String> requiredLabels,
+    public void recordSubmitted(JobFactory factory, String submission, String workstreamId,
+                                String description, String submittedBy, Map<String, String> requiredLabels,
                                 Instant submittedAt) {
         if (statsStore == null) return;
-        statsStore.recordJobSubmitted(jobId, workstreamId, description, submittedBy,
+        statsStore.recordJobSubmitted(factory, submission, workstreamId, description, submittedBy,
                 requiredLabels, submittedAt);
     }
 

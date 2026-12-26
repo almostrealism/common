@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import io.flowtree.job.Job;
+import io.flowtree.job.JobFactory;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -65,6 +66,16 @@ public class ExternalProcessJobTest extends TestSuiteBase {
         ExternalProcessJob decoded = new ExternalProcessJob();
         decoded.set("cmd", payload);
         assertEquals(job.getCommandString(), decoded.getCommandString());
+    }
+
+    /**
+     * A factory that adds nothing to the inherited encoding keeps its task ID
+     * across an encode and decode, so its jobs still belong to the same task.
+     */
+    @Test(timeout = 10000)
+    public void factoryKeepsItsTaskIdOnTheWire() {
+        ExternalProcessJob.Factory factory = new ExternalProcessJob.Factory();
+        assertEquals(factory.getTaskId(), JobFactory.decode(factory.encode()).getTaskId());
     }
 
     /** Any key other than {@code cmd} is rejected. */

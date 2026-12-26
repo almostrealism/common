@@ -1099,7 +1099,6 @@ public class FlowTreeController implements ConsoleFeatures {
         File dataDir = dataDirectory();
         JobStatsStore newStore = new JobStatsStore(new File(dataDir, "stats").getPath());
         newStore.initialize();
-        installStatsStore(newStore);
         SlackNotifier primaryNotifier = getNotifier();
 
         // Initialize SignalWire SMS alerting (no-op if config file is absent)
@@ -1117,13 +1116,15 @@ public class FlowTreeController implements ConsoleFeatures {
             apiEndpoint = new FlowTreeApiEndpoint(apiPort, primaryNotifier, notifiersByWorkspace);
             apiEndpoint.setServer(flowtreeServer);
             apiEndpoint.setListener(listener);
-            apiEndpoint.setStatsStore(statsStore);
+            apiEndpoint.setStatsStore(newStore);
             // One per-PR remediation record beside the stats store.
             remediationStore = new RemediationStateStore(
                     new File(dataDir, "remediation").getPath());
             remediationStore.initialize();
             apiEndpoint.setRemediationStore(remediationStore);
             apiEndpoint.setDataDirectory(dataDir);
+            // Only now, with the store keeping every job's factory, may the notifiers record jobs in it.
+            installStatsStore(newStore);
             AlertRecipients alertRecipients = AlertRecipientEntry.directory(
                     loadedConfig == null ? null : loadedConfig.getAlertRecipients());
             apiEndpoint.setAlertRecipients(alertRecipients);

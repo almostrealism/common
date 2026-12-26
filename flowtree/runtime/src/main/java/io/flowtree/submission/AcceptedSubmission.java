@@ -29,7 +29,8 @@ import java.util.List;
  * the job will actually run with: the fully resolved phase configuration under
  * the same field names the request uses, which optional phases are active, any
  * resource limit clamped to the workstream's, the merge resolutions the
- * operator accepted, and whether the submission registered its workstream.</p>
+ * operator accepted, whether the submission registered its workstream, and
+ * whether it was dispatched as companion work on the owning workstream.</p>
  *
  * @param factory           the factory of the dispatched job
  * @param workstreamId      the workstream the job runs on
@@ -38,10 +39,12 @@ import java.util.List;
  * @param workstreamCreated whether the submission registered its workstream
  *                          ({@code createWorkstreamIfMissing}), so a first run on a new
  *                          branch is told apart from a run on an existing workstream
+ * @param companion         whether the job is companion work dispatched on the workstream
+ *                          that carries the submitted branch as a dependent repository
  */
 public record AcceptedSubmission(CodingAgentJob.Factory factory, String workstreamId,
                                  SubmissionConfigResolver config, ResourceLimitOverrides limits,
-                                 boolean workstreamCreated) {
+                                 boolean workstreamCreated, boolean companion) {
 
     /**
      * Renders the record returned for the submission.
@@ -61,6 +64,7 @@ public record AcceptedSubmission(CodingAgentJob.Factory factory, String workstre
             json.append(",\"acceptedMergeResolutions\":").append(JsonFieldExtractor.toJsonArray(accepted));
         }
         if (workstreamCreated) json.append(",\"workstreamCreated\":true");
+        if (companion) json.append(",\"matchedAsDependentRepo\":true,\"companionDispatch\":true");
         return json.append("}").toString();
     }
 }

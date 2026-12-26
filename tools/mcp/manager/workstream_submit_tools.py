@@ -1138,6 +1138,13 @@ def workstream_submit_task(
             "(workstream_withdraw_queued_job) or release it if held "
             "(workstream_release_held_job)",
         ]
+    elif result.get("ok") and result.get("skipped"):
+        # An accepted submission the controller dispatched no job for.
+        result["next_steps"] = [
+            "No job was started: " + (result.get("reason") or "the controller skipped it"),
+            "When work is in flight on the branch, wait for it to finish, or submit "
+            "again with queue_on_branch=true to run after it",
+        ]
     elif result.get("ok"):
         job_id = result.get("jobId", "")
         ws_id = result.get("workstreamId", workstream_id)

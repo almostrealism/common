@@ -123,7 +123,10 @@
 #   SETTLE_AFTER_JOB  - the name of a job of this workflow run (e.g. "Deploy
 #                       rehearsal") that must succeed before the test run is
 #                       started on SETTLE_WITHOUT_REVIEW. The submission is then
-#                       sent without settleWithoutReview, so a review the
+#                       sent with gatesPassed instead of settleWithoutReview: it
+#                       says the pass is a review of a clean commit, so the
+#                       controller still skips a companion's review its owner
+#                       covers, and asks for no test run, so a review the
 #                       controller dispatches goes ahead at once. Only when no
 #                       review is coming (a skip the controller marks `settled`,
 #                       or a refusal because automated jobs are off, and never
@@ -209,11 +212,22 @@
 #                       The same commit is marked with a successful
 #                       `dependent-repo` status when the controller skips the
 #                       job because this branch belongs to a workstream another
-#                       repository owns (`matchedAsDependentRepo`): this pull
-#                       request is the companion of that repository's pull
-#                       request, whose review and tests cover both, and the
-#                       labeller shows `ci: companion` for it rather than
+#                       repository owns and that repository's open pull request
+#                       covers it (`matchedAsDependentRepo` on a skip): this
+#                       pull request is the companion of that pull request,
+#                       whose review and tests cover both, and the labeller
+#                       shows `ci: companion` for it rather than
 #                       `ci: auto-review` (no review agent was sent from here).
+#                       Any other companion submission (a failed check, a
+#                       conflict, a review nothing else covers) is dispatched
+#                       by the controller on the owning workstream and reported
+#                       like any other created job. A skip because work is in
+#                       flight on the branch (`inFlight`, on the owning or any
+#                       other workstream that commits to it) sent nobody and is
+#                       recorded as a failing `remediation-submitted` status.
+#                       When the owner's pull request could not be looked up,
+#                       the controller decided nothing and answers 503, which
+#                       fails the step like any other controller error.
 #                       The rest of the outcome is recorded on the same commit
 #                       as the `remediation-submitted` status: `success` when
 #                       the controller created a job, `failure` with the reason
@@ -530,8 +544,12 @@ if [ -n "${SETTLE_WITHOUT_REVIEW:-}" ]; then
             exit 1
             ;;
     esac
-    if [ "$SETTLE_WITHOUT_REVIEW" = "true" ] && [ -z "${SETTLE_AFTER_JOB:-}" ]; then
-        PAYLOAD=$(echo "$PAYLOAD" | jq '. + {settleWithoutReview: true}')
+    if [ "$SETTLE_WITHOUT_REVIEW" = "true" ]; then
+        if [ -z "${SETTLE_AFTER_JOB:-}" ]; then
+            PAYLOAD=$(echo "$PAYLOAD" | jq '. + {settleWithoutReview: true}')
+        else
+            PAYLOAD=$(echo "$PAYLOAD" | jq '. + {gatesPassed: true}')
+        fi
     fi
 fi
 
@@ -695,6 +713,11 @@ if [ "$SKIPPED" = "true" ]; then
         echo "Agent job for \`$BRANCH\` was not submitted — the controller skipped it: $REASON" >> "$GITHUB_STEP_SUMMARY"
     fi
     DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
+    # Work in flight on the branch: nobody was sent and nothing is known to
+    # cover this commit, so it is not recorded as a companion.
+    if [ "$(echo "$BODY" | jq -r '.inFlight == true')" = "true" ]; then
+        DEPENDENT=""
+    fi
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
     # job in flight means an agent is working; an owner-action hold sent nobody
     # and waits on the owner; every other skip (the pass already ran on this
@@ -761,6 +784,10 @@ echo "workstream_id=$(echo "$BODY" | jq -r '.workstreamId // empty')"
 echo "Agent job submitted: $JOB_ID"
 emit_submitted true
 mark_submission success "An agent job was submitted"
+
+if [ "$(echo "$BODY" | jq -r '.companionDispatch // empty')" = "true" ]; then
+    echo "::notice::This branch belongs to workstream $(echo "$BODY" | jq -r '.workstreamId // "unknown"') of another repository; the job was dispatched there, working in this repository's checkout"
+fi
 
 if [ "$(echo "$BODY" | jq -r '.workstreamCreated // empty')" = "true" ]; then
     WS_ID=$(echo "$BODY" | jq -r '.workstreamId // "unknown"')

@@ -38,7 +38,9 @@ import java.util.stream.Collectors;
  * <p>{@link #encode()} serializes all properties stored via {@link #set(String, String)}
  * into the wire format {@code classname::key0:=value0::key1:=value1...}. Required
  * labels are stored with the prefix {@code "req."} so they survive the encode/decode
- * round-trip and are restored automatically on the remote node.</p>
+ * round-trip and are restored automatically on the remote node. The task ID is one
+ * of the properties, stored under {@code "factoryTaskId"}, so a factory decoded on
+ * another node, or after a controller restart, is still the same task.</p>
  *
  * <h2>Required Labels</h2>
  * <p>Call {@link #setRequiredLabel(String, String)} to constrain which Nodes may
@@ -50,8 +52,11 @@ import java.util.stream.Collectors;
  * @see Job
  */
 public abstract class AbstractJobFactory implements JobFactory {
-	/** The network-wide unique identifier for the task represented by this factory. */
-	private String taskId;
+	/**
+	 * The property holding the network-wide unique identifier for the task
+	 * represented by this factory.
+	 */
+	private static final String TASK_ID_KEY = "factoryTaskId";
 
 	/** The human-readable name of the task represented by this factory. */
 	private String name;
@@ -66,8 +71,9 @@ public abstract class AbstractJobFactory implements JobFactory {
 	private final CompletableFuture<Void> future;
 
 	/**
-	 * All properties set via {@link #set(String, String)}, including required-label
-	 * entries (stored with the {@code "req."} prefix).
+	 * The task ID (under {@link #TASK_ID_KEY}) and all properties set via
+	 * {@link #set(String, String)}, including required-label entries (stored with
+	 * the {@code "req."} prefix).
 	 */
 	private final Map<String, String> properties;
 
@@ -92,17 +98,24 @@ public abstract class AbstractJobFactory implements JobFactory {
 		future = new CompletableFuture<>();
 		properties = new HashMap<>();
 		priority = 1.0;
+		unencodedKeys.add(TASK_ID_KEY);
 	}
 
 	/**
 	 * Constructs an {@link AbstractJobFactory} with the specified task ID.
-	 * Priority defaults to {@code 1.0}.
+	 * Priority defaults to {@code 1.0}. The ID is stored without calling
+	 * {@link #set(String, String)}, which a subclass may override using fields
+	 * that are not initialized yet.
 	 *
-	 * @param taskId the network-wide unique identifier for this task
+	 * @param taskId the network-wide unique identifier for this task, or
+	 *               {@code null} for none
+	 * @throws IllegalArgumentException if the ID cannot be encoded as written; see
+	 *                                  {@link JobFactory#requireUnencodedEntry(String, String)}
 	 */
 	public AbstractJobFactory(String taskId) {
 		this();
-		this.taskId = taskId;
+		if (taskId != null) JobFactory.requireUnencodedEntry(TASK_ID_KEY, taskId);
+		properties.put(TASK_ID_KEY, taskId);
 	}
 
 	/**
@@ -119,9 +132,12 @@ public abstract class AbstractJobFactory implements JobFactory {
 
 	/**
 	 * {@inheritDoc}
+	 *
+	 * <p>The ID is the one given at construction, until {@link #set(String, String)}
+	 * restores the ID of the factory this one is decoded from.</p>
 	 */
 	@Override
-	public String getTaskId() { return taskId; }
+	public String getTaskId() { return properties.get(TASK_ID_KEY); }
 
 	/**
 	 * Returns a {@link Job} decoded from the given encoded string, or {@code null}
@@ -261,8 +277,8 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 * <pre>  classname::key0:=value0::key1:=value1...</pre>
 	 * where {@code classname} is the fully-qualified name of the concrete subclass,
 	 * {@code "::"} is {@link JobFactory#ENTRY_SEPARATOR}, and {@code ":="} is
-	 * {@link JobFactory#KEY_VALUE_SEPARATOR}. All properties passed to
-	 * {@link #set(String, String)} — including required-label entries with the
+	 * {@link JobFactory#KEY_VALUE_SEPARATOR}. The task ID and all properties passed
+	 * to {@link #set(String, String)} — including required-label entries with the
 	 * {@code "req."} prefix — are included in the output so that the factory can
 	 * be fully reconstructed on a remote node.</p>
 	 *

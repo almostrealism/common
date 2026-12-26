@@ -20,10 +20,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.jobs.PullRequest;
+import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -50,11 +52,12 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Unit tests for {@link WorkstreamRegistrationHandler}'s dependent-repo
- * resolution logic: a branch is reused from a downstream workstream only while
- * that workstream's primary repository carries an open pull request on the
- * branch. These exercise the handler directly with a stubbed pull-request
- * lookup so the branch's companion-PR state can be controlled precisely without
- * a live GitHub connection.
+ * resolution logic: a branch a single live downstream workstream carries as a
+ * dependent repository always belongs to that workstream, whatever the state of
+ * its primary repository's pull request, and a branch whose owner cannot be
+ * determined (several live candidates, or only archived ones) is refused rather
+ * than registered beside them. These exercise the handler directly with a
+ * stubbed pull-request lookup, which registration must no longer consult.
  *
  * <p>The integration-level counterparts (which drive the same paths through the
  * HTTP endpoint with no GitHub token — an "unknown" PR state) live in
@@ -147,7 +150,8 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
     /**
      * Normal companion case: the downstream workstream's primary repo carries an
      * open pull request on the branch, so registering Common reuses it as a
-     * dependent-repo match and creates nothing new.
+     * dependent-repo match and creates nothing new. Ownership does not depend on
+     * the pull request, so the lookup is not consulted at all.
      */
     @Test(timeout = 10000)
     public void dependentMatchWithOpenCompanionPrIsReused() {
@@ -166,49 +170,81 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         assertEquals(DOWNSTREAM_REPO, result.workstream().getRepoUrl());
         assertEquals("no workstream must be created for Common", 1,
                 notifier.getWorkstreams().size());
-        assertEquals("the PR lookup must be keyed by the primary repo's owner/repo and branch",
-                1, calls.size());
-        assertEquals(DOWNSTREAM_OWNER_REPO, calls.get(0)[0]);
-        assertEquals(BRANCH, calls.get(0)[1]);
+        assertEquals("registration must not consult the PR lookup", 0, calls.size());
+        assertNull(result.failure());
+        assertEquals(BRANCH, result.workstream().getDefaultBranch());
     }
 
     /**
-     * The defect case: the downstream workstream's primary repo has no pull
-     * request on the branch (the change touched only Common). Reusing it would
-     * strand Common's own pull request, so a workstream tracking Common is
-     * registered instead and the match is not reported as dependent.
+     * The incident case: the downstream workstream's primary repo has no pull
+     * request on the branch (merged, or not yet opened), while the workstream's
+     * jobs still commit to Common's branch. Registering a workstream for Common
+     * beside it would put a second agent on that branch, so the owner is reused.
      */
     @Test(timeout = 10000)
-    public void dependentMatchWithNoOpenPrRegistersOwnWorkstream() {
+    public void dependentMatchWithNoOpenPrStillReusesTheOwner() {
         SlackNotifier notifier = downstreamNotifier(false);
         WorkstreamRegistrationHandler handler = handler(notifier,
                 (ownerRepo, branch) -> Collections.emptyList());
 
         WorkstreamRegistrationHandler.Registration result = handler.register(COMMON_BODY, BRANCH);
 
-        assertFalse("with no open companion PR the match must not be a dependent-repo match",
+        assertTrue("without an open companion PR the owner must still be matched",
                 result.matchedAsDependentRepo());
-        assertFalse("a workstream for Common must be newly created", result.existing());
+        assertTrue("no workstream for Common may be created", result.existing());
         Workstream created = notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO);
-        assertNotNull("a workstream tracking (branch, Common) must now exist", created);
-        assertEquals(COMMON_REPO, created.getRepoUrl());
+        assertNull("no workstream may track (branch, Common) itself", created);
+        assertEquals(DOWNSTREAM_REPO, result.workstream().getRepoUrl());
     }
 
     /**
-     * A closed (unmerged) companion is not an open pull request, so it does not
-     * keep the dependent-repo match alive: Common gets its own workstream.
+     * A closed (unmerged) companion pull request does not hand the branch to a
+     * new workstream either: the owner still carries it.
      */
     @Test(timeout = 10000)
-    public void dependentMatchWithClosedCompanionPrRegistersOwnWorkstream() {
+    public void dependentMatchWithClosedCompanionPrStillReusesTheOwner() {
         SlackNotifier notifier = downstreamNotifier(false);
         WorkstreamRegistrationHandler handler = handler(notifier,
                 (ownerRepo, branch) -> prs("closed"));
 
         WorkstreamRegistrationHandler.Registration result = handler.register(COMMON_BODY, BRANCH);
 
-        assertFalse("a closed companion PR must not keep the dependent-repo match",
+        assertTrue("a closed companion PR must keep the dependent-repo match",
                 result.matchedAsDependentRepo());
-        assertNotNull(notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO));
+        assertNull(notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO));
+    }
+
+    /**
+     * The open-primary-PR check that decides whether a companion review is
+     * already covered is keyed by the owner's primary {@code owner/repo} and the
+     * branch, and reads only an open pull request as open. A resolution that is
+     * not a dependent-repository match is covered by no owner and asks nothing.
+     */
+    @Test(timeout = 10000)
+    public void primaryPullRequestCheckIsKeyedByThePrimaryRepository() {
+        SlackNotifier notifier = downstreamNotifier(false);
+        Workstream owner = notifier.getWorkstreams().values().iterator().next();
+        WorkstreamRegistrationHandler.Registration companion =
+                WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
+        List<String[]> calls = new ArrayList<>();
+
+        Assert.assertEquals(BranchPullRequestState.OPEN, handler(notifier, (ownerRepo, branch) -> {
+            calls.add(new String[] { ownerRepo, branch });
+            return prs("open");
+        }).ownerPullRequestState(companion, BRANCH));
+        Assert.assertEquals(BranchPullRequestState.CLOSED, handler(notifier, (ownerRepo, branch) -> prs("closed"))
+                .ownerPullRequestState(companion, BRANCH));
+        Assert.assertEquals("a failed lookup must be reported as unknown, not as no pull request",
+                BranchPullRequestState.UNKNOWN,
+                handler(notifier, (ownerRepo, branch) -> null).ownerPullRequestState(companion, BRANCH));
+        Assert.assertEquals("the workstream's own repository is covered by no owner",
+                BranchPullRequestState.NONE, handler(notifier, (ownerRepo, branch) -> {
+                    calls.add(new String[] { ownerRepo, branch });
+                    return prs("open");
+                }).ownerPullRequestState(WorkstreamRegistrationHandler.Registration.alreadyRegistered(owner), BRANCH));
+        assertEquals(1, calls.size());
+        assertEquals(DOWNSTREAM_OWNER_REPO, calls.get(0)[0]);
+        assertEquals(BRANCH, calls.get(0)[1]);
     }
 
     /**
@@ -231,13 +267,15 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
     }
 
     /**
-     * An archived downstream workstream is excluded by the lookup itself, so it
-     * never reaches the pull-request check and Common gets its own workstream.
-     * The stubbed lookup fails the test if it is consulted.
+     * A branch carried only by an archived downstream workstream is refused,
+     * naming it, rather than given a workstream of its own: whoever unarchives
+     * the owner gets the branch back with nothing registered beside it. The
+     * stubbed lookup fails the test if it is consulted.
      */
     @Test(timeout = 10000)
-    public void archivedDependentMatchRegistersOwnWorkstreamWithoutConsultingPr() {
+    public void archivedDependentMatchIsRefusedWithoutConsultingPr() {
         SlackNotifier notifier = downstreamNotifier(true);
+        String ownerId = notifier.getWorkstreams().values().iterator().next().getWorkstreamId();
         WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> {
             throw new AssertionError("an archived candidate must never reach the PR lookup");
         });
@@ -247,7 +285,10 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         assertFalse("an archived candidate must not be a dependent-repo match",
                 result.matchedAsDependentRepo());
         Workstream created = notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO);
-        assertNotNull("a fresh workstream tracking Common must be created", created);
+        assertNull("no workstream tracking Common may be created", created);
+        assertNotNull("the registration must be refused", result.failure());
+        assertTrue("the refusal must name the archived owner",
+                responseText(result.failure()).contains(ownerId));
     }
 
     /**
@@ -257,7 +298,7 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
      * own over the shared registry, and a registration talks to the network
      * between looking for an existing workstream and storing a new one.
      *
-     * <p>The pull-request lookup stands in for that network call. Only the
+     * <p>Channel creation stands in for that network call. Only the
      * first call to reach it holds there, until a later call has reached it
      * too or {@link #OVERLAP_WAIT_MILLIS} has passed; every later call returns
      * at once. Overlap is recorded only when a call enters while another is
@@ -270,37 +311,40 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
      */
     @Test(timeout = 30000)
     public void concurrentRegistrationsOfOneBranchCreateOneWorkstream() throws Exception {
-        SlackNotifier notifier = downstreamNotifier(false);
-        NotifierRegistry registry = new NotifierRegistry(notifier, null);
         CountDownLatch firstInside = new CountDownLatch(1);
         CountDownLatch laterArrived = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
         AtomicInteger inside = new AtomicInteger();
         AtomicBoolean overlapped = new AtomicBoolean();
-        BiFunction<String, String, List<PullRequest>> lookup = (ownerRepo, branch) -> {
-            if (inside.incrementAndGet() > 1) {
-                overlapped.set(true);
-            }
-            try {
-                if (calls.getAndIncrement() == 0) {
-                    firstInside.countDown();
-                    laterArrived.await(OVERLAP_WAIT_MILLIS, TimeUnit.MILLISECONDS);
-                } else {
-                    laterArrived.countDown();
+        SlackNotifier notifier = new SlackNotifier(null) {
+            @Override
+            public String createChannel(String name) {
+                if (inside.incrementAndGet() > 1) {
+                    overlapped.set(true);
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } finally {
-                inside.decrementAndGet();
+                try {
+                    if (calls.getAndIncrement() == 0) {
+                        firstInside.countDown();
+                        laterArrived.await(OVERLAP_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+                    } else {
+                        laterArrived.countDown();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    inside.decrementAndGet();
+                }
+                return null;
             }
-            return Collections.emptyList();
         };
+        NotifierRegistry registry = new NotifierRegistry(notifier, null);
+        BiFunction<String, String, List<PullRequest>> lookup = (ownerRepo, branch) -> null;
 
         ExecutorService requests = Executors.newFixedThreadPool(2);
         try {
             Future<WorkstreamRegistrationHandler.Registration> first =
                     requests.submit(() -> handler(registry, lookup).register(COMMON_BODY, BRANCH));
-            assertTrue("the first registration must reach the lookup",
+            assertTrue("the first registration must reach channel creation",
                     firstInside.await(10, TimeUnit.SECONDS));
             Future<WorkstreamRegistrationHandler.Registration> second =
                     requests.submit(() -> handler(registry, lookup).register(COMMON_BODY, BRANCH));
@@ -308,7 +352,7 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
             WorkstreamRegistrationHandler.Registration firstResult = first.get(20, TimeUnit.SECONDS);
             WorkstreamRegistrationHandler.Registration secondResult = second.get(20, TimeUnit.SECONDS);
 
-            assertFalse("the second registration must not start its lookup before the"
+            assertFalse("the second registration must not create a channel before the"
                     + " first has stored its workstream", overlapped.get());
             assertFalse("the first registration creates the workstream", firstResult.existing());
             assertTrue("the second registration is answered with the first's workstream",
@@ -319,8 +363,8 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
                     .filter(w -> BRANCH.equals(w.getDefaultBranch()) && w.matchesRepo(COMMON_REPO))
                     .count();
             assertEquals("exactly one workstream may track (branch, Common)", 1, tracking);
-            assertEquals("the downstream workstream and Common's own, nothing else",
-                    2, notifier.getWorkstreams().size());
+            assertEquals("Common's own workstream, nothing else",
+                    1, notifier.getWorkstreams().size());
         } finally {
             requests.shutdownNow();
         }
@@ -350,12 +394,12 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
 
     /**
      * The submit path resolves the same way: with no open companion PR,
-     * {@code resolveOrRegister} (used by {@code /api/submit}) returns a plain
-     * registration for Common — not a dependent-repo match — so the job is
-     * queued on Common rather than silently skipped.
+     * {@code resolveOrRegister} (used by {@code /api/submit}) still reports the
+     * owner as a dependent-repo match, so the job is routed to the owner (see
+     * {@link CompanionDispatch}) and no workstream for Common is created.
      */
     @Test(timeout = 10000)
-    public void resolveOrRegisterWithNoOpenPrDoesNotReportDependentMatch() {
+    public void resolveOrRegisterWithNoOpenPrReportsTheOwner() {
         SlackNotifier notifier = downstreamNotifier(false);
         WorkstreamRegistrationHandler handler = handler(notifier,
                 (ownerRepo, branch) -> Collections.emptyList());
@@ -364,9 +408,26 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
                 COMMON_BODY, BRANCH, COMMON_REPO, null, true);
 
         assertNull(result.failure());
-        assertFalse("submit resolution must not skip Common as a dependent match",
+        assertTrue("submit resolution must resolve Common's branch to its owner",
                 result.matchedAsDependentRepo());
-        assertNotNull(notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO));
+        assertNull(notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO));
+    }
+
+    /**
+     * The owner is found even when the submission asks for no workstream to be
+     * created: a companion branch is never resolved by registration.
+     */
+    @Test(timeout = 10000)
+    public void resolveExistingFindsTheOwnerWithoutCreating() {
+        SlackNotifier notifier = downstreamNotifier(false);
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+
+        WorkstreamRegistrationHandler.Registration result =
+                handler.resolveExisting(COMMON_BODY, BRANCH, COMMON_REPO, null);
+
+        assertTrue(result.matchedAsDependentRepo());
+        assertEquals(DOWNSTREAM_REPO, result.workstream().getRepoUrl());
+        assertEquals(1, notifier.getWorkstreams().size());
     }
 
     /**
@@ -390,62 +451,60 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
     }
 
     /**
-     * Several downstream workstreams can share the branch and depend on Common
-     * at once. The dependent lookup used to consider only the first, so a stale
-     * first candidate could bypass a valid later one. All candidates must be
-     * examined: when one primary repo has no open companion PR but another does,
-     * the live one is reused and no workstream is created for Common.
+     * Several live downstream workstreams carrying the branch make its owner
+     * undeterminable even when only one of them has an open companion pull
+     * request: the registration is refused, naming both, and nothing is created.
      */
     @Test(timeout = 10000)
-    public void multipleDependentCandidatesReuseTheOneWithLiveCompanionPr() {
+    public void multipleLiveDependentCandidatesAreRefusedEvenWithOneLiveCompanionPr() {
         SlackNotifier notifier = twoDownstreamNotifier();
         WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) ->
                 SECOND_DOWNSTREAM_OWNER_REPO.equals(ownerRepo) ? prs("open") : Collections.emptyList());
 
         WorkstreamRegistrationHandler.Registration result = handler.register(COMMON_BODY, BRANCH);
 
-        assertTrue("a live companion on any candidate must keep the dependent-repo match",
+        assertFalse("an ambiguous owner must not be a dependent-repo match",
                 result.matchedAsDependentRepo());
-        assertEquals(SECOND_DOWNSTREAM_REPO, result.workstream().getRepoUrl());
+        assertNotNull("an ambiguous owner must be refused", result.failure());
         assertEquals("no workstream must be created for Common", 2,
                 notifier.getWorkstreams().size());
     }
 
     /**
-     * With several downstream candidates and no open companion PR on any of
-     * their primary repos, none still covers the branch, so Common gets its own
-     * workstream rather than being absorbed by the first stale candidate.
+     * With several live downstream candidates and no open companion PR on any of
+     * their primary repos, the registration is still refused: Common does not get
+     * a workstream of its own beside two that commit to its branch.
      */
     @Test(timeout = 10000)
-    public void multipleDependentCandidatesWithNoOpenPrRegisterOwnWorkstream() {
+    public void multipleLiveDependentCandidatesWithNoOpenPrAreRefused() {
         SlackNotifier notifier = twoDownstreamNotifier();
         WorkstreamRegistrationHandler handler = handler(notifier,
                 (ownerRepo, branch) -> Collections.emptyList());
 
         WorkstreamRegistrationHandler.Registration result = handler.register(COMMON_BODY, BRANCH);
 
-        assertFalse("no live companion on any candidate must not be a dependent-repo match",
+        assertFalse("an ambiguous owner must not be a dependent-repo match",
                 result.matchedAsDependentRepo());
         Workstream created = notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO);
-        assertNotNull("a workstream tracking (branch, Common) must now exist", created);
-        assertEquals(COMMON_REPO, created.getRepoUrl());
+        assertNull("no workstream may track (branch, Common)", created);
+        String refusal = responseText(result.failure());
+        assertTrue("the refusal must name every candidate", refusal.contains(
+                notifier.findWorkstreamByBranchAndRepo(BRANCH, DOWNSTREAM_REPO).getWorkstreamId()));
     }
 
     /**
-     * An unknown PR state on a later candidate still preserves deduplication:
-     * with the first candidate's primary repo confirmed to have no open PR and
-     * the second's lookup unreadable ({@code null}), the second is reused rather
-     * than minting a duplicate for Common.
+     * One live candidate beside an archived one is the owner: archived
+     * workstreams take no work, so they do not make the owner ambiguous.
      */
     @Test(timeout = 10000)
-    public void multipleDependentCandidatesReuseAnUnknownCandidate() {
+    public void aLiveCandidateBesideAnArchivedOneIsTheOwner() {
         SlackNotifier notifier = twoDownstreamNotifier();
-        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) ->
-                SECOND_DOWNSTREAM_OWNER_REPO.equals(ownerRepo) ? null : Collections.emptyList());
+        notifier.findWorkstreamByBranchAndRepo(BRANCH, DOWNSTREAM_REPO).setArchived(true);
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
 
         WorkstreamRegistrationHandler.Registration result = handler.register(COMMON_BODY, BRANCH);
 
-        assertTrue("an unknown candidate must preserve the dependent-repo match",
+        assertTrue("the live candidate must be the dependent-repo match",
                 result.matchedAsDependentRepo());
         assertEquals(SECOND_DOWNSTREAM_REPO, result.workstream().getRepoUrl());
         assertEquals(2, notifier.getWorkstreams().size());

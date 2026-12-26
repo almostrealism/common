@@ -225,9 +225,10 @@ public final class StandardJob implements ConsoleFeatures {
      * {@link StandardJobs#submit} guarantees that by reserving the workstream
      * for the duration of the call, while calls for different workstreams may
      * run in parallel. That excludes other standard-job requests only:
-     * {@code /api/submit} itself does not refuse a job because another is in
-     * flight, so a submission from another source (CI, ar-manager) that lands
-     * between the check and the submit is not excluded by this check. A
+     * {@code /api/submit} holds to one job at a time only a branch that several
+     * workstreams commit to or whose queue has entries, so on any other branch a
+     * submission from another source (CI, ar-manager) that lands between the
+     * check and the submit is not excluded by this check. A
      * remediation pass is refused when its branch has no resolvable open pull
      * request, since it could not be recorded against its head commit;
      * a workstream with no repository URL (one set up from a local working

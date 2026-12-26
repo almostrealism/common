@@ -16,6 +16,7 @@
 
 package io.flowtree.git;
 
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -199,6 +200,23 @@ public final class RepositoryUrl {
      */
     public String getGitHubSlug() {
         return isGitHub() ? slug : null;
+    }
+
+    /**
+     * Returns one URL for every way this repository's remote is written:
+     * {@code https://<host>/<owner>/<repo>} in lower case, without the
+     * credentials, port, {@code .git} suffix or trailing slash the URL was
+     * given with. It stands for the repository where a string has to carry its
+     * identity, such as a stored key; clone from the URL as given, which
+     * carries the transport and credentials to use.
+     *
+     * @return the canonical URL; the URL as given, without surrounding blanks,
+     *         when it is not a recognised repository URL; {@code null} when it
+     *         is {@code null}
+     */
+    public String getCanonicalUrl() {
+        if (slug == null) return url == null ? null : url.strip();
+        return ("https://" + host + "/" + slug).toLowerCase(Locale.ROOT);
     }
 
     /**

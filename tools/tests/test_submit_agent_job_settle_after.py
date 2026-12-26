@@ -137,6 +137,7 @@ class SettleAfterJobTest(unittest.TestCase):
         payloads = self.payloads()
         self.assertEqual(1, len(payloads))
         self.assertNotIn("settleWithoutReview", payloads[0])
+        self.assertTrue(payloads[0]["gatesPassed"], "the pass is known for a clean review")
         self.assertFalse(os.path.exists(self._path("runs.log")), "nothing waits on the rehearsal")
         self.assertIn("submitted=true", self.outputs())
 

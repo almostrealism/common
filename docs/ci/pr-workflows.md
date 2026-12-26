@@ -237,10 +237,8 @@ Every guard is in the dispatcher, so it never starts the wrong job or the same
 job twice: it skips a **fork**, a **draft**, a pull request **targeting a base
 other than** the configured base-branch (resolving it against the wrong base
 would add unrelated changes without fixing the reported conflict), a branch
-whose workstream **another repository owns** (the controller's
-`matchedAsDependentRepo`, the same stand-down auto-review follows — this
-repository is only a dependent there and the owning repository's job resolves
-both sides), a workstream with a **job pending or running**
+the controller cannot name an owner for (a registration it refused or answered
+without a usable workstream id), a workstream with a **job pending or running**
 (`workstream-idle.sh`), a head at the **per-PR remediation cap**
 (`remediation-cap`), and a head SHA it has **already dispatched for**. A
 consuming repository can also set the reusable workflow's

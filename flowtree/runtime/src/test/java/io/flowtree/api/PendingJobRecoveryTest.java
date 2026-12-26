@@ -20,6 +20,7 @@ import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.CodingAgentJob;
+import io.flowtree.jobs.ShellCommandJob;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -286,6 +287,65 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             List<JobFactory> dispatched = new ArrayList<>();
             Assert.assertEquals("the earlier factory is still recovered", 1,
                     recovery.recover(Set.of(earlier.getTaskId()), dispatched::add));
+        } finally {
+            recovery.close();
+        }
+    }
+
+    /**
+     * A job whose persisted factory asks for self-notify is reported across a
+     * reopen, still when its factory is persisted again, and no longer once the
+     * job ends; a factory without the setting and one of a job kind that never
+     * asks for it are not reported.
+     */
+    @Test(timeout = 30000)
+    public void reportsSelfNotifyJobsFromTheirFactoriesUntilTheyEnd() throws Exception {
+        File dir = Files.createTempDirectory("recovery-self-notify").toFile();
+        dir.deleteOnExit();
+        ShellCommandJob.Factory marked = new ShellCommandJob.Factory("echo marked");
+        marked.setSelfNotify(true);
+        ShellCommandJob.Factory unmarked = new ShellCommandJob.Factory("echo unmarked");
+        CodingAgentJob.Factory agent = new CodingAgentJob.Factory("agent work");
+
+        PendingJobRecovery first = newRecovery(dir);
+        Assert.assertTrue("an empty store reports no self-notify jobs", first.selfNotifyJobIds().isEmpty());
+        first.persist(marked.getTaskId(), marked.toWire());
+        first.persist(unmarked.getTaskId(), unmarked.toWire());
+        first.persist(agent.getTaskId(), agent.toWire());
+        first.close();
+
+        PendingJobRecovery second = newRecovery(dir);
+        try {
+            Assert.assertEquals("only the self-notify job survives the reopen as self-notify",
+                    Set.of(marked.getTaskId()), second.selfNotifyJobIds());
+
+            second.persist(marked.getTaskId(), marked.toWire(), "{\"command\":\"echo again\"}");
+            Assert.assertEquals("persisting the factory again keeps the setting",
+                    Set.of(marked.getTaskId()), second.selfNotifyJobIds());
+
+            second.clear(marked.getTaskId());
+            Assert.assertTrue("an ended job is no longer self-notify", second.selfNotifyJobIds().isEmpty());
+        } finally {
+            second.close();
+        }
+    }
+
+    /**
+     * A stored blob that does not decode is left out of the self-notify jobs
+     * without hiding the jobs whose factories do decode.
+     */
+    @Test(timeout = 30000)
+    public void skipsAnUndecodableBlobWhenReportingSelfNotifyJobs() throws Exception {
+        File dir = Files.createTempDirectory("recovery-self-notify-undecodable").toFile();
+        dir.deleteOnExit();
+        ShellCommandJob.Factory marked = new ShellCommandJob.Factory("echo marked");
+        marked.setSelfNotify(true);
+
+        PendingJobRecovery recovery = newRecovery(dir);
+        try {
+            recovery.persist("job-undecodable", "no.such.Factory::selfNotify:=true");
+            recovery.persist(marked.getTaskId(), marked.toWire());
+            Assert.assertEquals(Set.of(marked.getTaskId()), recovery.selfNotifyJobIds());
         } finally {
             recovery.close();
         }

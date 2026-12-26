@@ -169,7 +169,7 @@ Each setter also calls `set(key, value)` to persist the value in the Factory's p
 
 #### Factory Task ID Persistence
 
-The Factory constructor generates a task ID via `KeyUtils.generateKey()` and stores it in the property map under the key `factoryTaskId`. The `getTaskId()` method checks the property map first, falling back to the superclass field. This is necessary because `AbstractJobFactory.encode()` does not serialize the `taskId` field, so without explicit persistence the deserialized factory would get a new random ID on the receiving node.
+The Factory constructor generates a task ID via `KeyUtils.generateKey()` and passes it to `AbstractJobFactory`, which keeps it in the property map under the key `factoryTaskId`. `encode()` writes it with the other properties, so the deserialized factory on the receiving node has the same task ID rather than a new random one.
 
 #### nextJob() and Prompt Distribution
 
@@ -1020,7 +1020,7 @@ The `set(String key, String value)` method handles incoming key-value pairs duri
 
 ### Factory Serialization
 
-The Factory class mirrors the same key names in its `set(String key, String value)` method, which handles both git-shared keys (`workDir`, `repoUrl`, `defaultWsPath`, `branch`, `baseBranch`, `push`, `workstreamUrl`, `gitUserName`, `gitUserEmail`, `protectTests`) and factory-specific keys (`tools`, `maxTurns`, `maxBudget`, `maxWallClockHours`, `centralMcp`, `pushedTools`, `wsEnv`, `planDoc`, `enforceChanges`, `maxEnforceRetries`, `dedupMode`, `bypassAgentPermissionPrompts`). Unlike the job encoding, the factory stores `bypassAgentPermissionPrompts` as `"true"` or `"false"` whenever its setter is called; `isBypassAgentPermissionPrompts()` treats anything other than `"true"` (including an absent key) as false. The factory also stores `factoryTaskId` for task ID persistence.
+The Factory class mirrors the same key names in its `set(String key, String value)` method, which handles both git-shared keys (`workDir`, `repoUrl`, `defaultWsPath`, `branch`, `baseBranch`, `push`, `workstreamUrl`, `gitUserName`, `gitUserEmail`, `protectTests`) and factory-specific keys (`tools`, `maxTurns`, `maxBudget`, `maxWallClockHours`, `centralMcp`, `pushedTools`, `wsEnv`, `planDoc`, `enforceChanges`, `maxEnforceRetries`, `dedupMode`, `bypassAgentPermissionPrompts`). Unlike the job encoding, the factory stores `bypassAgentPermissionPrompts` as `"true"` or `"false"` whenever its setter is called; `isBypassAgentPermissionPrompts()` treats anything other than `"true"` (including an absent key) as false. `AbstractJobFactory` also stores `factoryTaskId` for task ID persistence.
 
 Prompts are stored via `setPrompts(String... prompts)`, which joins them with `PROMPT_SEPARATOR` (`;;PROMPT;;`), Base64-encodes the result, and stores it under the key `prompts`. Retrieval via `getPrompts()` reverses this process.
 

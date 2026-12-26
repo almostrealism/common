@@ -16,6 +16,7 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.CodingAgentJobEvent;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import io.flowtree.api.FlowTreeApiEndpoint;
+import io.flowtree.api.PendingJobRecovery;
 
 /**
  * HSQLDB-backed storage for job timing data and statistics.
@@ -87,6 +89,8 @@ public class JobStatsStore extends ControllerDatabase {
      */
     private final ConcurrentHashMap<String, String> pendingTriggerReasons =
             new ConcurrentHashMap<>();
+    /** Keeps the factory of each dispatched job for a restart; {@code null} keeps none. */
+    private volatile PendingJobRecovery recovery;
 
     /**
      * Creates a new stats store backed by an HSQLDB file database.
@@ -144,8 +148,50 @@ public class JobStatsStore extends ControllerDatabase {
     }
 
     /**
+     * Sets where {@link #recordJobSubmitted(JobFactory, String, String, String,
+     * String, Map, Instant)} keeps each job's factory for a restart.
+     *
+     * @param recovery the recovery store, or {@code null} to keep none
+     */
+    public void setRecovery(PendingJobRecovery recovery) {
+        this.recovery = recovery;
+    }
+
+    /**
+     * Records a job the controller is about to dispatch: its {@code SUBMITTED}
+     * row, and its factory in the {@link #setRecovery recovery store}. Every
+     * path that dispatches a job records it here, whatever it was submitted
+     * through. The two belong together: a row without a factory cannot be
+     * dispatched again after a restart, yet stays pending and so holds its
+     * branch. The factory is kept first, since one without a row is never
+     * dispatched.
+     *
+     * @param factory        the job's factory, fully configured
+     * @param submission     the request body the job was submitted with, or
+     *                       {@code null} when it did not come from one
+     * @param workstreamId   the workstream this job belongs to
+     * @param description    human-readable description, or {@code null}
+     * @param submittedBy    the submitter identity, or {@code null}
+     * @param requiredLabels the node-routing labels the job was submitted with
+     * @param submittedAt    the moment the controller accepted the job
+     */
+    public void recordJobSubmitted(JobFactory factory, String submission, String workstreamId,
+                                   String description, String submittedBy,
+                                   Map<String, String> requiredLabels, Instant submittedAt) {
+        PendingJobRecovery factories = recovery;
+        if (factories != null) factories.persist(factory.getTaskId(), factory.toWire(), submission);
+        recordJobSubmitted(factory.getTaskId(), workstreamId, description, submittedBy,
+                requiredLabels, submittedAt);
+    }
+
+    /**
      * Records that the controller has accepted a job for submission, before any
      * worker has started it.
+     *
+     * <p>This writes the row alone and keeps nothing to dispatch the job from
+     * again. A path that dispatches a job records it through
+     * {@link #recordJobSubmitted(JobFactory, String, String, String, String,
+     * Map, Instant)}, of which this is one step.</p>
      *
      * <p>This is the durable record root cause #1 of the job-state-tracking
      * work closes: a job accepted by the controller gets a {@code SUBMITTED}

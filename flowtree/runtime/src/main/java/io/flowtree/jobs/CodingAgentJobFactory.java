@@ -205,27 +205,10 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     public CodingAgentJobFactory() {
         super(KeyUtils.generateKey());
         declareUnencodedKey("dedupMode");
-        // Persist taskId in properties so it survives wire serialization.
-        // AbstractJobFactory.encode() does NOT serialize the taskId field,
-        // so without this the deserialized factory would get a new random ID.
-        set("factoryTaskId", super.getTaskId());
 
         // Store default for pushToOrigin so isPushToOrigin() returns true
         // even before setPushToOrigin() is explicitly called.
         set("push", String.valueOf(true));
-    }
-
-    /**
-     * Returns the stable task identifier for this factory. The ID is
-     * persisted in the serialized properties map so that it survives
-     * wire serialisation and deserialisation.
-     *
-     * @return the factory's task ID
-     */
-    @Override
-    public String getTaskId() {
-        String stored = get("factoryTaskId");
-        return stored != null ? stored : super.getTaskId();
     }
 
     /**

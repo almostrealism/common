@@ -19,6 +19,7 @@ package io.flowtree.api;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationStateStore;
+import io.flowtree.controller.RemediationTarget;
 import io.flowtree.jobs.BranchPullRequests;
 import io.flowtree.controller.CiPromptScript;
 import io.flowtree.jobs.CodingAgentJobFactory;
@@ -61,6 +62,8 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
     /** The workstream the command runs for. */
     private static final String WORKSTREAM_ID = "ws-standard-job";
+    /** The pull request of the workstream's own repository. */
+    private static final RemediationTarget PR = new RemediationTarget(WORKSTREAM_ID, null);
 
     /** The workstream's channel. */
     private static final String CHANNEL = "C_STANDARD";
@@ -208,9 +211,9 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         assertEquals(StandardJobs.REVIEW_DESCRIPTION, factory.getDescription());
         assertEquals(BRANCH, factory.getTargetBranch());
         assertEquals("the review is recorded as a remediation pass",
-                1, remediationStore.get(WORKSTREAM_ID).getPassCount());
+                1, remediationStore.get(PR).getPassCount());
         Assert.assertEquals("the review is recorded against the pull request's head",
-                HEAD, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+                HEAD, remediationStore.get(PR).getLastDispatchedCommit());
 
         assertTrue(reply, reply.contains(factory.getTaskId()));
         assertTrue(reply, reply.contains("<" + THREAD_LINK + "|job thread>"));
@@ -260,13 +263,13 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         int budget = RemediationBudgetGuard.budgetFromEnv();
         for (int i = 0; i < budget; i++) {
             String jobId = "pass-" + i;
-            remediationStore.evaluateSubmission(WORKSTREAM_ID, budget, HEAD);
-            remediationStore.registerJob(jobId, WORKSTREAM_ID);
+            remediationStore.evaluateSubmission(PR, budget, HEAD);
+            remediationStore.registerJob(jobId, PR);
             remediationStore.completeJob(jobId, WORKSTREAM_ID, BRANCH, HEAD, true);
         }
         assertTrue("the cap is reached on the head",
-                remediationStore.get(WORKSTREAM_ID).budgetExhausted(budget));
-        assertTrue(remediationStore.markNotified(WORKSTREAM_ID));
+                remediationStore.get(PR).budgetExhausted(budget));
+        assertTrue(remediationStore.markNotified(PR));
 
         String reply = run("review", CHANNEL);
 
@@ -275,10 +278,10 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         assertEquals("the review is queued at the cap", 1, server.queued.size());
         assertTrue(reply, reply.contains(((CodingAgentJobFactory) server.queued.get(0)).getTaskId()));
         assertEquals("the count restarts with the requested review",
-                1, remediationStore.get(WORKSTREAM_ID).getPassCount());
-        assertFalse("the cap-reached flag clears", remediationStore.get(WORKSTREAM_ID).isNotified());
+                1, remediationStore.get(PR).getPassCount());
+        assertFalse("the cap-reached flag clears", remediationStore.get(PR).isNotified());
         assertFalse("auto-dispatch can resume",
-                remediationStore.get(WORKSTREAM_ID).budgetExhausted(budget));
+                remediationStore.get(PR).budgetExhausted(budget));
     }
 
     /** A second review while the first is still waiting for a worker is refused, naming the job. */
@@ -350,7 +353,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         assertTrue(reply, reply.contains("no open pull request was found for `feature/no-pull-request`"));
         assertTrue("nothing is queued without a pull request head", server.queued.isEmpty());
         assertEquals("no remediation pass is counted", 0,
-                remediationStore.get("ws-no-pr").getPassCount());
+                remediationStore.get(new RemediationTarget("ws-no-pr", null)).getPassCount());
     }
 
     /**
@@ -373,7 +376,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         assertFalse(reply, reply.contains("no open pull request"));
         assertTrue("nothing is queued without a repository", server.queued.isEmpty());
         assertEquals("no remediation pass is counted", 0,
-                remediationStore.get("ws-local").getPassCount());
+                remediationStore.get(new RemediationTarget("ws-local", null)).getPassCount());
     }
 
     /**
