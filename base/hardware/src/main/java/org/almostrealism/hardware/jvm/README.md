@@ -113,7 +113,7 @@ below `n`, as the loop the JNI backend generates does. Each worker has its own f
 index (`KernelIndex` of axis 0) is the item being run.
 
 **Statements.** A scope runs, in the order `Scope.write` emits them: its kernel-index aliases,
-its method calls, its statements, its variables, then its child scopes. A plain child scope is
+its statements (method calls among them), then its child scopes. A plain child scope is
 written without braces, so its declarations stay visible in the enclosing block; the branches of
 `Cases` and the body of a `Repeated` loop are blocks of their own. Declarations follow C scoping.
 

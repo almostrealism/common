@@ -237,8 +237,9 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 				}
 			}
 
-			backward = Cell.of(outputGradient -> BackwardPass.join(name() + " pass",
-					pass -> pushToChildren(pass, outputGradient)), inputGradient);
+			Cell<PackedCollection> pass = Cell.of((outputGradient, sum) -> BackwardPass.join(name() + " pass",
+					p -> pushToChildren(p, outputGradient)));
+			backward = pass.andThen(inputGradient);
 		}
 
 		return backward;

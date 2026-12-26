@@ -149,7 +149,7 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * <ul>
 	 *   <li>Combines setup operations from both cells</li>
 	 *   <li>Pushes input through this cell (which forwards to next)</li>
-	 *   <li>Delegates receptor setting to the next cell</li>
+	 *   <li>Delegates setting and reading its receptor to the next cell</li>
 	 * </ul>
 	 *
 	 * @param next the cell to receive this cell's output
@@ -176,6 +176,9 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 			public void setReceptor(Receptor<T> r) {
 				next.setReceptor(r);
 			}
+
+			@Override
+			public Receptor<T> getReceptor() { return next.getReceptor(); }
 		};
 	}
 
@@ -488,32 +491,6 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 
 			@Override
 			public Receptor<T> getReceptor() { return r; }
-		};
-	}
-
-	/**
-	 * Creates a cell that performs an operation of its own for every value pushed into it, but whose
-	 * receptor is that of another cell, through which the results of the operation reach it. This is
-	 * the shape of a composite cell whose push starts or joins work that ends in {@code target}, as a
-	 * block's backward cell does when its children's gradients are summed by another cell.
-	 *
-	 * @param <T>    the data type
-	 * @param push   creates the operation for a value pushed into the cell
-	 * @param target the cell whose receptor is set and returned as that of the new cell
-	 * @return a cell that pushes with {@code push} and shares the receptor of {@code target}
-	 */
-	static <T> Cell<T> of(Function<Producer<T>, Supplier<Runnable>> push, Cell<T> target) {
-		return new Cell<>() {
-			@Override
-			public Supplier<Runnable> push(Producer<T> protein) {
-				return push.apply(protein);
-			}
-
-			@Override
-			public void setReceptor(Receptor<T> r) { target.setReceptor(r); }
-
-			@Override
-			public Receptor<T> getReceptor() { return target.getReceptor(); }
 		};
 	}
 

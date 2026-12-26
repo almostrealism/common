@@ -453,9 +453,9 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @return the backward cell
 	 */
 	public Cell<PackedCollection> backward() {
-		Cell<PackedCollection> chain = blocks.getBackward();
-		return Cell.of(outputGradient ->
-				BackwardPass.start("Model Backward", captures, pass -> chain.push(outputGradient)), chain);
+		Cell<PackedCollection> pass = Cell.of((outputGradient, chain) ->
+				BackwardPass.start("Model Backward", captures, p -> chain.push(outputGradient)));
+		return pass.andThen(blocks.getBackward());
 	}
 
 	/**
