@@ -30,6 +30,8 @@ import org.almostrealism.heredity.TemporalCellular;
 import org.almostrealism.io.TimingMetric;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
+import org.almostrealism.dsl.PdslParseException;
+import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -38,10 +40,12 @@ import org.almostrealism.music.pattern.PatternAudioBuffer;
 import org.almostrealism.studio.arrange.EfxManager;
 import org.almostrealism.studio.arrange.MixdownManager;
 import org.almostrealism.studio.arrange.MixdownManagerPdslAdapter;
+import org.almostrealism.studio.dsl.audio.AudioDspPrimitives;
 import org.almostrealism.studio.health.MultiChannelAudioOutput;
 import org.almostrealism.studio.routing.MixdownRouting;
 import org.almostrealism.studio.routing.MixdownRoutingResolution;
 import org.almostrealism.studio.routing.MixdownRoutingResolver;
+import org.almostrealism.studio.routing.MixdownTrace;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -261,7 +265,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		List<Integer> resolved = channels != null ? channels :
 				IntStream.range(0, scene.getChannelCount()).boxed().collect(Collectors.toList());
 
-		if (MixdownManager.enablePdslMixdown && MixdownManager.supportsPdslMixdown(resolved)) {
+		String unsupported = MixdownRoutingResolver.capabilityViolation(resolved);
+		if (unsupported == null) {
 			return createPdsl(output, resolved, bufferSize, options);
 		}
 
@@ -272,8 +277,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		}
 
 		if (MixdownManager.enablePdslMixdown) {
-			log("channels=" + resolved + " is outside the PDSL mixdown's supported"
-					+ " configurations; using the CellList runner for this build");
+			log(unsupported + "; using the CellList runner for this build");
 		}
 
 		return createCellList(output, resolved, bufferSize, options);
@@ -350,9 +354,109 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		return MixdownRoutingResolver.resolve(
 				routing, mixdownLayerName(),
 				new TraversalPolicy(perSideRows(channels.size()), bufferSize), config, channels,
-				layer -> new MixdownManagerPdslAdapter(scene.getMixdownManager(),
-						MixdownManager.enableEfx ? scene.getEfxManager() : null,
-						config, ChannelInfo.StereoChannel.LEFT).buildArgsMap());
+				layer -> dryRunAdapter(config).buildArgsMap());
+	}
+
+	/**
+	 * Traces the mixdown this scene uses for rendering {@code channels}: resolves the scene's
+	 * routing (as a runner build would), builds the LEFT stereo side's mixdown layer from it
+	 * as a {@link MixdownRoutingResolver#dryRun dry run}, with the audio primitives and the
+	 * scene's real argument map, and records that build into a {@link PdslTrace}. The layer is
+	 * never compiled or run, and the built block and every argument collection are released
+	 * before this returns.
+	 *
+	 * <p>A trace is not a playback build. It records nothing into the scene's
+	 * {@link org.almostrealism.studio.routing.MixdownRoutingState} (none of its listeners hear
+	 * of it), and a failure to build is recorded in the returned trace rather than reported to
+	 * {@link MixdownRoutingResolver#recordRuntimeFailure}, so a failure of the traced build never
+	 * turns the live routing into a cached fallback. Only an {@link Error} propagates.</p>
+	 *
+	 * <p>Resolving goes through the resolver's shared cache, as any resolution does: a custom
+	 * routing not validated before is validated here, and the outcome (accepted or not) is the
+	 * one a later runner build with the same configuration uses.</p>
+	 *
+	 * <p>Each channel is annotated with its index and name, whether it is sent through the
+	 * effects ({@link MixdownManagerPdslAdapter#isEffectsSend}) and whether it is sent to the
+	 * reverb ({@link MixdownManagerPdslAdapter#isReverbSend}), as answered by the adapter that
+	 * supplied the traced layer's arguments. Whether the traced routing fell back to the
+	 * bundled default is a property of the whole trace, read from its resolution
+	 * ({@link MixdownRoutingResolution#isFallback()}).</p>
+	 *
+	 * @param channels   channel indices to trace, or {@code null} for all channels
+	 * @param bufferSize frames per buffer of the traced build
+	 * @return the trace, or a trace that is not available, carrying the
+	 *         {@link MixdownRoutingResolver#capabilityViolation capability violation}, when the
+	 *         PDSL mixdown is switched off or does not support the channel selection
+	 */
+	public MixdownTrace traceMixdown(List<Integer> channels, int bufferSize) {
+		List<Integer> resolved = channels != null ? channels :
+				IntStream.range(0, scene.getChannelCount()).boxed().collect(Collectors.toList());
+
+		String unsupported = MixdownRoutingResolver.capabilityViolation(resolved);
+		if (unsupported != null) {
+			return MixdownTrace.notAvailable(unsupported);
+		}
+
+		MixdownRoutingResolution routing =
+				resolveRouting(scene.getMixdownRouting().getSource(), resolved, bufferSize);
+		String layerName = mixdownLayerName();
+		MixdownManagerPdslAdapter adapter = dryRunAdapter(pdslConfig(resolved, bufferSize));
+
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(AudioDspPrimitives::registerWith, trace);
+		String stage = "parse";
+		try {
+			PdslNode.Program program = routing.parseWith(loader);
+			stage = "built";
+			MixdownRoutingResolver.dryRun(loader, program, layerName,
+					new TraversalPolicy(perSideRows(resolved.size()), bufferSize),
+					layer -> adapter.buildArgsMap());
+		} catch (PdslParseException e) {
+			// Separate catch so the PdslParseException overload records the source position
+			trace.recordError(stage, e);
+		} catch (RuntimeException e) {
+			trace.recordError(stage, e);
+		} finally {
+			// The dry run destroyed what it built, so the trace must not hand those blocks out
+			trace.detachBlocks();
+		}
+
+		return MixdownTrace.of(layerName, trace, routing, channelAttrs(resolved, adapter));
+	}
+
+	/**
+	 * Returns the adapter that supplies the arguments of a dry-run build of this scene's mixdown
+	 * (a routing's validation, or a {@link #traceMixdown trace}): the LEFT side's, configured as
+	 * {@link #buildSide} configures it for playback.
+	 *
+	 * @param config the adapter configuration
+	 * @return a new adapter
+	 */
+	private MixdownManagerPdslAdapter dryRunAdapter(MixdownManagerPdslAdapter.Config config) {
+		return new MixdownManagerPdslAdapter(scene.getMixdownManager(),
+				MixdownManager.enableEfx ? scene.getEfxManager() : null,
+				config, ChannelInfo.StereoChannel.LEFT);
+	}
+
+	/**
+	 * Builds the per-channel annotations of a {@link #traceMixdown trace}. The adapter that
+	 * supplied the layer's arguments decides the sends, so an annotation never contradicts the
+	 * traced layer.
+	 *
+	 * @param channels the traced channels
+	 * @param adapter  the adapter that supplied the traced layer's arguments
+	 * @return one annotation per channel, in selection order
+	 */
+	private List<Map<String, Object>> channelAttrs(List<Integer> channels,
+												   MixdownManagerPdslAdapter adapter) {
+		List<String> names = scene.getChannelNames();
+		List<Map<String, Object>> attrs = new ArrayList<>();
+		for (int channel : channels) {
+			String name = channel < names.size() ? names.get(channel) : null;
+			attrs.add(MixdownTrace.channelAttrs(channel, name,
+					adapter.isEffectsSend(channel), adapter.isReverbSend(channel)));
+		}
+		return attrs;
 	}
 
 	/**
@@ -509,7 +613,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 				OperationList tick = new OperationList("AudioScene RealTime Runner Tick");
 
 				// OUTSIDE LOOP: Reset buffer frame index and prepare pattern data
-				tick.add(() -> () -> bufferFrameIndex.setMem(0, 0));
+				tick.add(a(cp(bufferFrameIndex), c(0.0)));
 				tick.add(clockSync);
 				for (PatternAudioBuffer renderCell : scene.getRenderCells()) {
 					tick.add(renderCell.prepareBatch());
@@ -854,7 +958,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			@Override
 			public Supplier<Runnable> tick() {
 				OperationList tick = new OperationList("AudioScene PDSL RealTime Runner Tick");
-				tick.add(() -> () -> bufferFrameIndex.setMem(0, 0));
+				tick.add(a(cp(bufferFrameIndex), c(0.0)));
 				tick.add(clockSync);
 				tick.add(left.automationRefresh());
 				tick.add(right.automationRefresh());
