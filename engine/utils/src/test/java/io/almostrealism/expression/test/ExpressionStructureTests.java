@@ -20,6 +20,7 @@ import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.code.Precision;
 import io.almostrealism.expression.ArithmeticGenerator;
+import io.almostrealism.expression.ArrayPropertyValue;
 import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Constant;
 import io.almostrealism.expression.ConstantValue;
@@ -34,8 +35,10 @@ import io.almostrealism.expression.LongConstant;
 import io.almostrealism.expression.Mask;
 import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.NAryExpression;
+import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.Quotient;
+import io.almostrealism.expression.SizeValue;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.expression.Tangent;
@@ -67,6 +70,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -257,6 +261,55 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 		Assert.assertEquals(Optional.of(true), s.ref().matches(s.ref()).booleanValue());
 		Assert.assertEquals(Optional.of(false), a.ref().matches(element(a, 2)).booleanValue());
 		Assert.assertEquals(Optional.of(false), element(a, 2).matches(a.ref()).booleanValue());
+	}
+
+	/**
+	 * The offset of an array is a typed {@link OffsetValue} naming that array, not a bare
+	 * reference to a name: it renders as the {@code <name>Offset} parameter of generated code,
+	 * depends on its array, is never negative, and cannot be assigned.
+	 */
+	@Test(timeout = 30000)
+	public void offsetValueNamesItsArray() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(8));
+
+		Expression<Integer> offset = a.getOffsetValue();
+		Assert.assertTrue(offset instanceof OffsetValue);
+		Assert.assertSame(a, ((OffsetValue) offset).getArray());
+		Assert.assertEquals("aOffset", offset.getExpression(new LanguageOperationsStub()));
+		Assert.assertTrue(offset.getDependencies().contains(a));
+		Assert.assertFalse(offset.getDependencies().contains(b));
+		Assert.assertEquals(OptionalLong.of(0), offset.lowerBound(null));
+
+		Assert.assertTrue(offset.compare(a.getOffsetValue()));
+		Assert.assertFalse(offset.compare(b.getOffsetValue()));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> offset.assign(e(1)));
+	}
+
+	/**
+	 * The size of an array shares the array-property contract of its offset: it names its
+	 * array, depends on it alone, has no known upper bound, is never negative, cannot be
+	 * assigned, and is distinct from the offset of the same array.
+	 */
+	@Test(timeout = 30000)
+	public void sizeValueNamesItsArray() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(8));
+
+		Expression<Integer> size = a.length();
+		Assert.assertTrue(size instanceof SizeValue);
+		Assert.assertTrue(size instanceof ArrayPropertyValue);
+		Assert.assertSame(a, ((ArrayPropertyValue) size).getArray());
+		Assert.assertEquals("aSize", size.getExpression(new LanguageOperationsStub()));
+		Assert.assertTrue(size.getDependencies().contains(a));
+		Assert.assertFalse(size.getDependencies().contains(b));
+		Assert.assertEquals(OptionalLong.of(0), size.lowerBound(null));
+		Assert.assertFalse(size.upperBound(null).isPresent());
+
+		Assert.assertTrue(a.getOffsetValue() instanceof ArrayPropertyValue);
+		Assert.assertFalse(size.compare(a.getOffsetValue()));
+		Assert.assertFalse(size.compare(b.length()));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> size.assign(e(1)));
 	}
 
 	/**
