@@ -36,6 +36,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.util.KeyUtils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -255,6 +256,76 @@ public class NoteAudioChoice implements ConsoleFeatures {
 				.collect(Collectors.toCollection(ArrayList::new));
 	}
 
+	/**
+	 * Replaces one source of this choice with another at the same position, so the
+	 * list keeps its length and order and every note selection resolves to the same
+	 * position as before. Sources are compared with {@link Object#equals}.
+	 *
+	 * <p>Note selections resolve against {@link #getValidPatternNotes()}, to which each
+	 * source contributes its own {@link NoteAudioSource#getValidPatternNotes() valid
+	 * pattern notes}. So the replacement is refused, and nothing changes, unless
+	 * {@code to} offers as many valid pattern notes as {@code from} does: a source that
+	 * offers fewer or more (a file that cannot be read, for instance) would move the
+	 * position every other note's selection resolves to.</p>
+	 *
+	 * <p>This choice owns its sources, so the source taken out releases its cached
+	 * audio here (see {@link #removeSources(Collection)}).</p>
+	 *
+	 * @param from the source to take out
+	 * @param to   the source to put in its place
+	 * @return whether {@code from} was in this choice and was replaced; {@code false}
+	 *         when it is not in this choice, or when {@code to} does not offer as many
+	 *         valid pattern notes as {@code from}
+	 */
+	public boolean replaceSource(NoteAudioSource from, NoteAudioSource to) {
+		Objects.requireNonNull(to, "to");
+		int position = sources == null ? -1 : sources.indexOf(from);
+		if (position < 0) return false;
+		if (to.getValidPatternNotes().size() != from.getValidPatternNotes().size()) return false;
+
+		sources.set(position, to);
+		release(from);
+		return true;
+	}
+
+	/**
+	 * Removes sources from this choice and releases the cached audio of each one
+	 * removed ({@link NoteAudio#releaseCachedAudio()} on its
+	 * {@link NoteAudioSource#getLoadedNotes() loaded notes}). Once a source is in no
+	 * choice, nothing that tears a scene down reaches it, so the choice that drops it
+	 * is the owner that must release it. The notes stay usable: a source that is
+	 * added back loads its audio again.
+	 *
+	 * @param removed the sources to remove; those not in this choice are ignored
+	 */
+	public void removeSources(Collection<? extends NoteAudioSource> removed) {
+		if (sources == null) return;
+
+		List<NoteAudioSource> dropped = sources.stream().filter(removed::contains).toList();
+		sources.removeAll(dropped);
+		dropped.forEach(NoteAudioChoice::release);
+	}
+
+	/**
+	 * Releases the cached audio of every source of this choice, for an owner that
+	 * drops the whole choice (a category removed from its scene): once the choice is
+	 * in no scene, nothing that tears a scene down reaches its sources. Like
+	 * {@link #removeSources(Collection)}, this only releases audio already loaded, and
+	 * the notes stay usable.
+	 */
+	public void releaseCachedAudio() {
+		if (sources != null) sources.forEach(NoteAudioChoice::release);
+	}
+
+	/**
+	 * Releases the cached audio of a source this choice no longer holds.
+	 *
+	 * @param source the source taken out
+	 */
+	private static void release(NoteAudioSource source) {
+		source.getLoadedNotes().forEach(NoteAudio::releaseCachedAudio);
+	}
+
 	/** Returns {@code true} if this choice is melodic (pitched). */
 	public boolean isMelodic() {
 		return melodic;
@@ -331,7 +402,7 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	 * @return {@code true} if the path is used
 	 */
 	public boolean checkResourceUsed(String canonicalPath) {
-		return getSources().stream().anyMatch(s -> s.checkResourceUsed(canonicalPath));
+		return NoteAudioSource.checkResourceUsed(getSources(), canonicalPath);
 	}
 
 	/**
@@ -388,14 +459,16 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns all valid pattern notes from all sources.
+	 * Returns all valid pattern notes from all sources, source by source
+	 * (see {@link NoteAudioSource#getValidPatternNotes()}).
 	 *
 	 * @return a list of valid pattern notes
 	 */
 	@JsonIgnore
 	public List<PatternNoteAudio> getValidPatternNotes() {
-		return getAllPatternNotes().stream()
-				.filter(Validity::valid)
+		return getSources().stream()
+				.map(NoteAudioSource::getValidPatternNotes)
+				.flatMap(List::stream)
 				.collect(Collectors.toList());
 	}
 

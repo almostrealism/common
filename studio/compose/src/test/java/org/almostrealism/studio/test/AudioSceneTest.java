@@ -27,7 +27,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.io.File;
+import java.util.List;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -75,5 +77,26 @@ public class AudioSceneTest extends TestSuiteBase {
 		assertTrue("Output WAV should exist", outputFile.exists());
 		assertTrue("Output WAV should not be empty (header is 44 bytes)",
 				outputFile.length() > 1024);
+	}
+
+	/**
+	 * A channel's name is the one the scene gives it; an index that names no channel,
+	 * on either side of the names, gives the fallback.
+	 */
+	@Test(timeout = 120_000)
+	public void channelNameFallsBackWhenThereIsNone() {
+		AudioScene<?> scene = new AudioScene<>(120.0, 2, 3, 44100);
+
+		try {
+			assertEquals("none", scene.getChannelName(0, "none"));
+
+			scene.getChannelNames().addAll(List.of("Drums", "Bass"));
+			assertEquals("Drums", scene.getChannelName(0, "none"));
+			assertEquals("Bass", scene.getChannelName(1, "none"));
+			assertEquals("none", scene.getChannelName(2, "none"));
+			assertEquals("none", scene.getChannelName(-1, "none"));
+		} finally {
+			scene.destroy();
+		}
 	}
 }

@@ -21,10 +21,12 @@ import org.almostrealism.audio.notes.NoteAudio;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import io.almostrealism.relation.Validity;
 import io.almostrealism.uml.Named;
 import org.almostrealism.audio.tone.KeyboardTuned;
 import org.almostrealism.audio.tone.KeyboardTuning;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -91,6 +93,21 @@ public interface NoteAudioSource extends KeyboardTuned, Named {
 				.toList();
 	}
 
+	/**
+	 * Returns the pattern notes of this source that a render can play: those of
+	 * {@link #getPatternNotes()} that are {@link Validity#valid valid}. A
+	 * {@link NoteAudioChoice} offers its sources' valid pattern notes, in source order,
+	 * as the list its note selections resolve against
+	 * (see {@link NoteAudioChoice#getValidPatternNotes()}), so a source with none adds
+	 * nothing to that list.
+	 *
+	 * @return the valid pattern notes
+	 */
+	@JsonIgnore
+	default List<PatternNoteAudio> getValidPatternNotes() {
+		return getPatternNotes().stream().filter(Validity::valid).toList();
+	}
+
 	/** Returns all raw notes available from this source. */
 	@JsonIgnore
 	List<NoteAudio> getNotes();
@@ -139,4 +156,19 @@ public interface NoteAudioSource extends KeyboardTuned, Named {
 	 * @return {@code true} if the path is in use
 	 */
 	boolean checkResourceUsed(String canonicalPath);
+
+	/**
+	 * Returns {@code true} if any of the given sources references the given file path
+	 * (see {@link #checkResourceUsed(String)}). This is what
+	 * {@link NoteAudioChoice#checkResourceUsed(String)} asks of a choice's sources; a
+	 * caller that asks away from the thread that edits a choice passes a copy of the
+	 * choice's sources instead of the live list.
+	 *
+	 * @param sources       the sources to ask
+	 * @param canonicalPath the canonical file path to check
+	 * @return {@code true} if any of the sources uses the path
+	 */
+	static boolean checkResourceUsed(Collection<? extends NoteAudioSource> sources, String canonicalPath) {
+		return sources.stream().anyMatch(source -> source.checkResourceUsed(canonicalPath));
+	}
 }
