@@ -899,11 +899,15 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * log-softmax {@code exp((x - m) - log(sum(exp(x - m))))}, which computes the same values with a
 	 * second exponential of every element and a logarithm of every sum.</p>
 	 *
+	 * <p>The result has the extent and traversal axis of {@code input} but not its
+	 * {@link io.almostrealism.collect.TraversalOrdering ordering}: the ordering says how the input's
+	 * memory is read, and the result is new memory laid out densely, as for any other computation.</p>
+	 *
 	 * @param input the logits
 	 * @return a producer of the softmax probabilities, with the shape of {@code input}
 	 */
 	default CollectionProducer softmax(Producer<PackedCollection> input) {
-		TraversalPolicy shape = shape(input);
+		TraversalPolicy shape = shape(input).extentShape();
 		CollectionProducer o = subtractMax(input).exp().reshape(shape);
 		return o.divide(o.sum().expand(shape.getSize()));
 	}
@@ -958,7 +962,7 @@ public interface CollectionFeatures extends GradientFeatures {
 	 */
 	private CollectionProducer subtractMax(Producer<PackedCollection> input) {
 		CollectionProducer values = c(input);
-		TraversalPolicy shape = shape(values);
+		TraversalPolicy shape = shape(values).extentShape();
 		return values.each().subtract(stopGradient(values.max()).expand(shape.getSize()).reshape(shape.traverseEach()));
 	}
 

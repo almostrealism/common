@@ -22,7 +22,6 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Named;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
-import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.BackwardPass;
 import org.almostrealism.layers.GradientAccumulationCell;
@@ -238,18 +237,8 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 				}
 			}
 
-			backward = new Cell<>() {
-				@Override
-				public Supplier<Runnable> push(Producer<PackedCollection> outputGradient) {
-					return BackwardPass.join(name() + " pass", pass -> pushToChildren(pass, outputGradient));
-				}
-
-				@Override
-				public void setReceptor(Receptor<PackedCollection> r) { inputGradient.setReceptor(r); }
-
-				@Override
-				public Receptor<PackedCollection> getReceptor() { return inputGradient.getReceptor(); }
-			};
+			backward = Cell.of(outputGradient -> BackwardPass.join(name() + " pass",
+					pass -> pushToChildren(pass, outputGradient)), inputGradient);
 		}
 
 		return backward;

@@ -56,8 +56,23 @@ public class DiffusionTransformerGradientTest extends TestSuiteBase implements M
 	/** Width of the global conditioning vector. */
 	private static final int GLOBAL_DIM = 3;
 
-	/** Step of the finite differences. */
-	private static final double EPSILON = 1e-2;
+	/**
+	 * Step of the finite differences where the conditioning is a token in front of the sequence. The
+	 * objective is computed at single precision, and the rounding of each value of it is divided by the
+	 * step, so a step of {@code 1e-2} leaves about {@code 5e-4} of rounding in every estimate: more than
+	 * {@link #TOLERANCE} permits for gradients whose largest value is a few hundredths, as those of these
+	 * embeddings are. The objective is nearly linear in them, so the truncation error of the
+	 * {@link #extrapolatedDifferences extrapolated differences}, which grows with the fourth power of
+	 * the step, stays far below the rounding at this larger step.
+	 */
+	private static final double PREPENDED_EPSILON = 1e-1;
+
+	/**
+	 * Step of the finite differences where the conditioning modulates every block. The gradients are
+	 * thousands of times larger, so rounding matters little, but the objective bends sharply, and a
+	 * larger step would leave a large truncation error.
+	 */
+	private static final double MODULATION_EPSILON = 1e-2;
 
 	/** Largest difference from the finite differences, relative to the largest gradient value. */
 	private static final double TOLERANCE = 5e-3;
@@ -71,19 +86,20 @@ public class DiffusionTransformerGradientTest extends TestSuiteBase implements M
 	/** The timestep embedding alone is the token in front of the sequence. */
 	@Test(timeout = 10 * 60000)
 	public void prependedTimestep() {
-		assertEmbeddingGradients(config(0));
+		assertEmbeddingGradients(config(0), PREPENDED_EPSILON);
 	}
 
 	/** The token is the sum of the timestep and global embeddings, behind learned memory tokens. */
 	@Test(timeout = 10 * 60000)
 	public void prependedTimestepAndGlobal() {
-		assertEmbeddingGradients(config(GLOBAL_DIM).withMemoryTokens(2));
+		assertEmbeddingGradients(config(GLOBAL_DIM).withMemoryTokens(2), PREPENDED_EPSILON);
 	}
 
 	/** The sum of the two embeddings modulates every block. */
 	@Test(timeout = 10 * 60000)
 	public void adaptiveNormalization() {
-		assertEmbeddingGradients(config(GLOBAL_DIM).withConditioningMode(ConditioningMode.ADALN));
+		assertEmbeddingGradients(config(GLOBAL_DIM).withConditioningMode(ConditioningMode.ADALN),
+				MODULATION_EPSILON);
 	}
 
 	/**
@@ -102,9 +118,10 @@ public class DiffusionTransformerGradientTest extends TestSuiteBase implements M
 	 * {@code dot(output, g)}. The first weight of the timestep embedding is large, so it is represented
 	 * by the bias beside it, which only receives a gradient that passed through all that follows.
 	 *
-	 * @param config the transformer
+	 * @param config  the transformer
+	 * @param epsilon the step of the finite differences
 	 */
-	private void assertEmbeddingGradients(DiffusionTransformerConfig config) {
+	private void assertEmbeddingGradients(DiffusionTransformerConfig config, double epsilon) {
 		Map<String, PackedCollection> weights = new DiffusionTransformerWeightFixture().weights(config);
 		weights.values().forEach(weight ->
 				a(p(weight.each()), cp(weight.each()).multiply(WEIGHT_FACTOR)).get().run());
@@ -136,7 +153,7 @@ public class DiffusionTransformerGradientTest extends TestSuiteBase implements M
 			Map<String, double[]> before = new LinkedHashMap<>();
 			for (String name : names) {
 				PackedCollection weight = weights.get("model.model." + name);
-				estimates.put(name, extrapolatedDifferences(weight, EPSILON, loss));
+				estimates.put(name, extrapolatedDifferences(weight, epsilon, loss));
 				before.put(name, weight.toArray());
 			}
 

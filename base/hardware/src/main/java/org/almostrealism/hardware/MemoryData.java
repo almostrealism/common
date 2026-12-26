@@ -450,8 +450,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 */
 	default MemoryData detachedView(Memory mem) {
 		MemoryData root = getRootDelegate();
-		int rootLength = root.getMemOrdering() == null ? root.getMemLength() : root.getDelegatedLength();
-		Bytes storage = new BytesView(mem, root.getOffset() + rootLength);
+		Bytes storage = new BytesView(mem, root.getOffset() + root.getDelegatedLength());
 		return new Bytes(getMemLength(), getAtomicMemLength(), storage, getOffset(), getMemOrdering());
 	}
 
@@ -813,12 +812,14 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 
 		return isRegularLayout() && getMem() != null && getMem() == other.getMem()
 				&& getOffset() <= other.getOffset()
-				&& other.getOffset() + other.getOccupiedLength() <= getOffset() + getOccupiedLength();
+				&& other.getOffset() + other.getDelegatedLength() <= getOffset() + getDelegatedLength();
 	}
 
 	/**
 	 * Returns {@code true} if this data and {@code other} may have memory in common: they refer to
-	 * the same {@link Memory} and the ranges they {@link #getOccupiedLength() occupy} in it intersect.
+	 * the same {@link Memory} and the ranges they occupy in it intersect. The range of each is its
+	 * {@link #getDelegatedLength() delegated length} from its {@link #getOffset() offset}, the
+	 * memory a view of it spans and the memory allocated for it, whatever its ordering.
 	 *
 	 * @param other the memory data to compare with
 	 * @return {@code false} only if writing to one cannot change the other
@@ -826,21 +827,8 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 */
 	default boolean overlaps(MemoryData other) {
 		return getMem() != null && getMem() == other.getMem()
-				&& getOffset() < other.getOffset() + other.getOccupiedLength()
-				&& other.getOffset() < getOffset() + getOccupiedLength();
-	}
-
-	/**
-	 * Returns the number of values of its {@link Memory}, from its {@link #getOffset() offset}, that
-	 * this data may read or write. Data with a {@link #getMemOrdering() memory ordering} may address
-	 * fewer or more values than it has elements, so its range is the larger of its
-	 * {@link #getMemLength() number of elements} and its {@link #getDelegatedLength() delegated length}.
-	 * {@link #contains(MemoryData)} and {@link #overlaps(MemoryData)} both compare this range.
-	 *
-	 * @return the length of the range of memory this data occupies
-	 */
-	private int getOccupiedLength() {
-		return Math.max(getMemLength(), getDelegatedLength());
+				&& getOffset() < other.getOffset() + other.getDelegatedLength()
+				&& other.getOffset() < getOffset() + getDelegatedLength();
 	}
 
 	/**

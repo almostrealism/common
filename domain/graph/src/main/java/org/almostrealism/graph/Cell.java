@@ -492,6 +492,32 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	}
 
 	/**
+	 * Creates a cell that performs an operation of its own for every value pushed into it, but whose
+	 * receptor is that of another cell, through which the results of the operation reach it. This is
+	 * the shape of a composite cell whose push starts or joins work that ends in {@code target}, as a
+	 * block's backward cell does when its children's gradients are summed by another cell.
+	 *
+	 * @param <T>    the data type
+	 * @param push   creates the operation for a value pushed into the cell
+	 * @param target the cell whose receptor is set and returned as that of the new cell
+	 * @return a cell that pushes with {@code push} and shares the receptor of {@code target}
+	 */
+	static <T> Cell<T> of(Function<Producer<T>, Supplier<Runnable>> push, Cell<T> target) {
+		return new Cell<>() {
+			@Override
+			public Supplier<Runnable> push(Producer<T> protein) {
+				return push.apply(protein);
+			}
+
+			@Override
+			public void setReceptor(Receptor<T> r) { target.setReceptor(r); }
+
+			@Override
+			public Receptor<T> getReceptor() { return target.getReceptor(); }
+		};
+	}
+
+	/**
 	 * A utility receptor that captures the producer pushed to it for later retrieval.
 	 * This is used internally to intercept cell outputs when converting cells to factors
 	 * or when capturing intermediate results.

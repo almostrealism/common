@@ -22,7 +22,6 @@ import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
-import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -455,19 +454,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 */
 	public Cell<PackedCollection> backward() {
 		Cell<PackedCollection> chain = blocks.getBackward();
-
-		return new Cell<>() {
-			@Override
-			public Supplier<Runnable> push(Producer<PackedCollection> outputGradient) {
-				return BackwardPass.start("Model Backward", captures, pass -> chain.push(outputGradient));
-			}
-
-			@Override
-			public void setReceptor(Receptor<PackedCollection> r) { chain.setReceptor(r); }
-
-			@Override
-			public Receptor<PackedCollection> getReceptor() { return chain.getReceptor(); }
-		};
+		return Cell.of(outputGradient ->
+				BackwardPass.start("Model Backward", captures, pass -> chain.push(outputGradient)), chain);
 	}
 
 	/**
