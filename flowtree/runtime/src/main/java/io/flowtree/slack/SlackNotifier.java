@@ -46,7 +46,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.FlowTreeController;
+import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.workstream.Workstream;
 
@@ -1095,14 +1097,22 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * workstream is "busy" for archive/delete purposes when at least one of
      * its recorded jobs is in the {@code STARTED} state.</p>
      *
-     * <p>The persistent store, when configured, is queried first. The
-     * in-memory job history is used as a fallback.</p>
+     * <p>With a persistent store this asks it for every running job of the
+     * workstream, however old; without one the in-memory history is all there
+     * is. An empty list means no job is running, never that the store could
+     * not be asked.</p>
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of active job IDs
+     * @throws io.flowtree.controller.JobStateUnavailableException when the
+     *         store cannot list the workstream's jobs: a caller deciding on the
+     *         answer (archive, delete) must fail closed
      */
     public List<String> getActiveJobIds(String workstreamId) {
-        return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.STARTED));
+        if (workstreamId == null || statsStore == null) {
+            return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.STARTED));
+        }
+        return statsStore.getActiveJobs(workstreamId).stream().map(ActiveJob::jobId).toList();
     }
 
     /**
@@ -1126,6 +1136,9 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of distinct running or pending job IDs
+     * @throws io.flowtree.controller.JobStateUnavailableException when the
+     *         store cannot list the workstream's jobs: a caller deciding on the
+     *         answer (the submission gate, the archive offer) must fail closed
      */
     public List<String> getInFlightJobIds(String workstreamId) {
         Set<JobCompletionEvent.Status> inFlight = EnumSet.of(
@@ -1138,16 +1151,16 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         statsStore.getActiveJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
         for (JobCompletionEvent event : jobHistory.events(workstreamId)) {
             if (!inFlight.contains(event.getStatus()) || ids.contains(event.getJobId())) continue;
-            JobCompletionEvent persisted = statsStore.getJob(event.getJobId());
-            if (persisted == null || inFlight.contains(persisted.getStatus())) ids.add(event.getJobId());
+            JobRecord persisted = statsStore.getJobRecord(event.getJobId());
+            if (persisted == null || inFlight.contains(persisted.event().getStatus())) ids.add(event.getJobId());
         }
         return new ArrayList<>(ids);
     }
 
     /**
-     * Returns the IDs of the workstream's recent jobs whose status is one of
-     * {@code statuses}, reading the persistent store when configured and the
-     * in-memory history otherwise.
+     * Returns the IDs of the workstream's jobs in the in-memory history whose
+     * status is one of {@code statuses}: the answer when no persistent store
+     * is configured.
      *
      * @param workstreamId the workstream identifier
      * @param statuses     the statuses to select
@@ -1156,10 +1169,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
     private List<String> getJobIds(String workstreamId, Set<JobCompletionEvent.Status> statuses) {
         List<String> ids = new ArrayList<>();
         if (workstreamId == null) return ids;
-        List<JobCompletionEvent> recent = statsStore != null
-                ? statsStore.getRecentJobs(workstreamId, MAX_JOB_HISTORY)
-                : jobHistory.events(workstreamId);
-        for (JobCompletionEvent event : recent) {
+        for (JobCompletionEvent event : jobHistory.events(workstreamId)) {
             if (statuses.contains(event.getStatus())) ids.add(event.getJobId());
         }
         return ids;
