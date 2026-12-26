@@ -31,6 +31,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.math.BigDecimal;
+
 /**
  * Checks that a non-finite constant built from a Java value reaches the device as that
  * value. Each constant is combined with a collection argument, so it is a literal in a
@@ -165,7 +167,8 @@ public class NonFiniteKernelConstantTest extends TestSuiteBase {
 
 	/**
 	 * A constant without a dedicated type is a non-finite literal exactly when it holds an
-	 * infinite or not-a-number {@link Float} or {@link Double}, and an expression containing
+	 * infinite or not-a-number {@link Float} or {@link Double}, or a {@link BigDecimal} beyond
+	 * the range of a {@code double}, which renders as an infinity. An expression containing
 	 * one reports it from any depth.
 	 */
 	@Test(timeout = 30000)
@@ -175,6 +178,11 @@ public class NonFiniteKernelConstantTest extends TestSuiteBase {
 		assertFalse(new ConstantValue<>(Double.class, Double.MAX_VALUE).isNonFiniteLiteral());
 		assertFalse(new ConstantValue<>(Integer.class, 3).isNonFiniteLiteral());
 		assertFalse(new DoubleConstant(-0.0).isNonFiniteLiteral());
+
+		ConstantValue<BigDecimal> large = new ConstantValue<>(BigDecimal.class, new BigDecimal("-1e400"));
+		assertEquals("(-1.0 / 0.0)", large.getExpression(new LanguageOperationsStub()));
+		assertTrue(large.isNonFiniteLiteral());
+		assertFalse(new ConstantValue<>(BigDecimal.class, new BigDecimal("1e300")).isNonFiniteLiteral());
 
 		Expression<Double> x = new StaticReference<>(Double.class, "x");
 		assertFalse(x.multiply(new DoubleConstant(2.0)).containsNonFiniteLiteral());

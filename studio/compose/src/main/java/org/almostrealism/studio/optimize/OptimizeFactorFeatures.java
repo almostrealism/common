@@ -376,6 +376,7 @@ public interface OptimizeFactorFeatures extends HeredityFeatures, CodeFeatures {
 	 *
 	 * @param frame the raw frame counter (not divided by sampleRate)
 	 * @param sampleRate the audio sample rate in Hz
+	 * @throws IllegalArgumentException if {@code sampleRate} is not positive
 	 */
 	default CollectionProducer polycyclic(Producer<PackedCollection> speedUpWavelength,
 										  Producer<PackedCollection> speedUpAmp,

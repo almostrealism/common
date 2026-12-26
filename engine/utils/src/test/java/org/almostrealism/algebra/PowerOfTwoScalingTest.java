@@ -25,6 +25,7 @@ import io.almostrealism.expression.Sine;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.scope.ExpressionCache;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -223,5 +224,30 @@ public class PowerOfTwoScalingTest extends TestSuiteBase {
 				Sine.of(new StaticReference<>(Double.class, "x")));
 		Assert.assertTrue(power instanceof PowerOfTwo);
 		Assert.assertEquals(2L, power.upperBound(null).getAsLong());
+	}
+
+	/**
+	 * The derivative of {@code b^x} with respect to the exponent is {@code b^x ln b}, on the
+	 * diagonal of the Jacobian and zero elsewhere, for the bases {@code 2} and {@code 0.5}. It
+	 * is the derivative of the power, not of the decomposition the power renders, whose whole
+	 * part is constant between integers and jumps at each of them.
+	 */
+	@Test(timeout = 60000)
+	public void derivativeIsThatOfThePower() {
+		double[] input = { 0.0, 1.0, -2.0, 0.5, 3.25 };
+		int n = input.length;
+		CollectionProducer x = cp(pack(0.0, 1.0, -2.0, 0.5, 3.25));
+
+		for (double base : new double[] { 2.0, 0.5 }) {
+			double[] values = pow(c(base), x).delta(x).evaluate().toArray(0, n * n);
+
+			for (int i = 0; i < n; i++) {
+				for (int j = 0; j < n; j++) {
+					double expected = i == j ? Math.pow(base, input[i]) * Math.log(base) : 0.0;
+					Assert.assertEquals("d(" + base + "^x" + i + ")/dx" + j,
+							expected, values[i * n + j], 1e-5);
+				}
+			}
+		}
 	}
 }

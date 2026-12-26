@@ -145,6 +145,7 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * one} is therefore compiled with this pragma, so the literal keeps its IEEE-754 value.
 	 * Every other kernel keeps fast math.</p>
 	 */
+	// TODO(review): confirm which Metal compilers honor this pragma; one that ignores it keeps fast math silently
 	private static final String SAFE_MATH_PRAGMA = "#pragma METAL fp math_mode(safe)\n";
 
 	/** The primary Metal device used for kernel compilation and execution. */

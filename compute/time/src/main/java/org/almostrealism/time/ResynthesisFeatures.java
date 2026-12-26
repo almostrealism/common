@@ -270,7 +270,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * floating-point sample index. The grid covers a whole number of hops; the samples past
 	 * {@code outputLength} receive no contribution from any frame and are dropped.</p>
 	 *
-	 * @param windowed    the windowed time-domain frames, flattened to {@code [numFrames*fftSize]}
+	 * @param windowed     the windowed time-domain frames, flattened to {@code [numFrames*fftSize]}
 	 * @param winSq        the squared synthesis window, shaped {@code [fftSize]}
 	 * @param numFrames    the number of frames
 	 * @param fftSize      the frame length

@@ -80,7 +80,7 @@ public class Logarithm extends UnaryMathFunction {
 	 * constant operands. That includes the non-finite results — {@code log(0)} is
 	 * {@code -Infinity}, {@code log(negative)} is {@code NaN} — which a {@link DoubleConstant}
 	 * renders as the IEEE-754 division that yields it (see
-	 * {@link io.almostrealism.lang.LanguageOperations#stringForDouble(double)}); a program
+	 * {@link io.almostrealism.code.Precision#stringForDouble(double)}); a program
 	 * containing one is compiled without the assumption of finite math (see
 	 * {@link Expression#containsNonFiniteLiteral()}).</p>
 	 *

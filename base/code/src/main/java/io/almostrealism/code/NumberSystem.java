@@ -288,10 +288,9 @@ public enum NumberSystem implements Precision, BinaryLayout {
 	 * Renders a non-finite value as the floating-point division that yields it under IEEE-754:
 	 * a signed one over zero for an infinity, and zero over zero for {@code NaN}.
 	 *
-	 * <p>A compiler that assumes finite math does not keep such a constant. The native backend
-	 * does, but Metal kernels are compiled with fast math, and there a non-finite constant
-	 * (in this form or as {@code INFINITY}, {@code NAN} or a reinterpreted bit pattern) reads
-	 * as {@code 0.0}.</p>
+	 * <p>A compiler that assumes finite math does not keep such a constant in any form, so a
+	 * backend that otherwise compiles with that assumption must compile a program that
+	 * {@link io.almostrealism.scope.Scope#containsNonFiniteLiteral() contains one} without it.</p>
 	 *
 	 * @param d        the non-finite value
 	 * @param suffixed whether both operands carry this system's {@link #literalSuffix() literal suffix}
