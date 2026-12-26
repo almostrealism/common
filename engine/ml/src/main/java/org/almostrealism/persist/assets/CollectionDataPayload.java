@@ -163,13 +163,17 @@ public enum CollectionDataPayload {
 
 	/**
 	 * Returns the payload carrying values of the given number system, for writing a collection as
-	 * that system's values.
+	 * that system's values. {@link NumberSystem#U8} has no field of its own and is carried by
+	 * {@link #DATA_I32}, which holds each of its values exactly, so bytes read from another format
+	 * are kept as integers.
 	 *
 	 * @param system the number system the values are stored as
 	 * @return the payload
 	 * @throws IllegalArgumentException if no protobuf payload carries the given system's values
 	 */
 	static CollectionDataPayload of(NumberSystem system) {
+		if (system == NumberSystem.U8) return DATA_I32;
+
 		for (CollectionDataPayload candidate : values()) {
 			if (candidate.system == system) return candidate;
 		}
