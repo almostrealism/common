@@ -522,6 +522,26 @@ message PatternData {
   repeated PatternElementData elements = 1;
 }
 
+// A tree of rendered patterns: each node records the audio a pattern was rendered
+// to, the settings it was rendered with, the pattern itself and the variations made
+// from it. The root of a tree is a node with no audio file that only holds children.
+//
+// The scalar fields have no presence (an empty string, zero or an empty list is
+// "not recorded"), so this definition reads records written by any schema with the
+// same field numbers and types, whatever its message name or package.
+message GeneratedPatternData {
+  string audio_file = 1;                  // path of the rendered audio; empty for the root
+  string channel_name = 2;
+  repeated int32 channels = 3;
+  double bpm = 4;
+  double measures = 5;
+  double duration = 6;                    // seconds
+  int64 generation_time = 7;              // milliseconds the render took
+  repeated double genome_parameters = 8;  // empty when the pattern has no genome
+  PatternData pattern = 9;                // absent when the node carries no pattern
+  repeated GeneratedPatternData children = 10;
+}
+
 // One layer of a pattern (the Java PatternLayer): the elements of the layer, the
 // NoteAudioChoice that the selection values of those elements are resolved against
 // when the layer is rendered, and the layer chained beneath it.

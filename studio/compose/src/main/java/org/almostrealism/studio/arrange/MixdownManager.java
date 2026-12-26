@@ -453,6 +453,21 @@ public class MixdownManager implements Setup, Destroyable, CellFeatures, Optimiz
 		reverbAdjustmentScale.set(0, scale);
 	}
 
+	/**
+	 * Sets how far the automated mix may vary: the volume, main high-pass filter,
+	 * master low-pass filter and reverb level adjustment scales all take the same
+	 * factor. A factor of 0 holds every automated level still and 1 (the initial
+	 * value) applies the automation in full.
+	 *
+	 * @param scale the scale factor to apply to every automated adjustment
+	 */
+	public void setAutomationVariationScale(double scale) {
+		setVolumeAdjustmentScale(scale);
+		setMainFilterUpAdjustmentScale(scale);
+		setMainFilterDownAdjustmentScale(scale);
+		setReverbAdjustmentScale(scale);
+	}
+
 	/** Returns the list of channel indices to which reverb is applied. */
 	public List<Integer> getReverbChannels() {
 		return reverbChannels;
