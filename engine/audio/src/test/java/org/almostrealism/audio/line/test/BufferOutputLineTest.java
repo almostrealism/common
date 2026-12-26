@@ -103,6 +103,66 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	}
 
 	/**
+	 * A single write longer than twice the capacity wraps more than once, leaving the most
+	 * recent frames in place, and a later write that starts mid-buffer wraps across the end.
+	 */
+	@Test(timeout = 30000)
+	public void writeWrapsRepeatedlyAndFromMidBuffer() {
+		BufferOutputLine buffer = new BufferOutputLine(4);
+
+		PackedCollection samples = new PackedCollection(11);
+		integers(1, 12).into(samples.traverseEach()).evaluate();
+		buffer.write(samples);
+
+		assertEquals(11, buffer.getTotalFramesWritten());
+		assertEquals(3, buffer.getWritePosition());
+		double[] expected = { 9.0, 10.0, 11.0, 8.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("after one write, frame " + i, expected[i], buffer.getBuffer().toDouble(i), 0.0);
+		}
+
+		PackedCollection more = new PackedCollection(3);
+		integers(21, 24).into(more.traverseEach()).evaluate();
+		buffer.write(more);
+
+		assertEquals(14, buffer.getTotalFramesWritten());
+		assertEquals(2, buffer.getWritePosition());
+		double[] after = { 22.0, 23.0, 11.0, 21.0 };
+		for (int i = 0; i < after.length; i++) {
+			assertEquals("after the second write, frame " + i, after[i], buffer.getBuffer().toDouble(i), 0.0);
+		}
+	}
+
+	/**
+	 * A non-circular buffer that is partly filled accepts only the frames that fit, and a
+	 * further write to the full buffer changes nothing.
+	 */
+	@Test(timeout = 30000)
+	public void nonCircularWriteFromMidBufferStopsAtCapacity() {
+		BufferOutputLine buffer = new BufferOutputLine(5);
+		buffer.setCircular(false);
+
+		PackedCollection first = new PackedCollection(3);
+		integers(1, 4).into(first.traverseEach()).evaluate();
+		buffer.write(first);
+
+		PackedCollection second = new PackedCollection(4);
+		integers(11, 15).into(second.traverseEach()).evaluate();
+		buffer.write(second);
+
+		assertEquals(5, buffer.getTotalFramesWritten());
+		assertEquals(5, buffer.getWritePosition());
+		double[] expected = { 1.0, 2.0, 3.0, 11.0, 12.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("frame " + i, expected[i], buffer.getBuffer().toDouble(i), 0.0);
+		}
+
+		buffer.write(second);
+		assertEquals(5, buffer.getTotalFramesWritten());
+		assertEquals(12.0, buffer.getBuffer().toDouble(4), 0.0);
+	}
+
+	/**
 	 * Tests that non-circular buffer stops writing when buffer is full.
 	 */
 	@Test(timeout = 30000)
