@@ -92,7 +92,7 @@ public class DailyStatsEndpointTest extends TestSuiteBase {
         finishedJob("a", "ws-1", "2026-10-01T16:00:00Z", "2026-10-01T19:00:00Z", 1.0);
         finishedJob("b", "ws-2", "2026-10-01T17:00:00Z", "2026-10-01T18:00:00Z", 0.5);
         store.recordJobSubmitted("never-ran", "ws-1", "queued", "someone", null,
-                Instant.parse("2026-10-01T17:00:00Z"));
+                Instant.parse("2026-10-01T17:00:00Z"), null, null);
 
         JsonNode body = get("/api/stats/daily?from=2026-10-01&to=2026-10-02&tz=America/Los_Angeles");
         assertEquals("America/Los_Angeles", body.get("tz").asText());
