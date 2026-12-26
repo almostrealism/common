@@ -17,6 +17,8 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -226,19 +228,31 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 	 * <li>Apply the generator function to produce the output</li>
 	 * </ol></p>
 	 * 
+	 * <p>The composite function is {@link Memoizing}: releasing it releases what the evaluables of
+	 * the input producers have cached.</p>
+	 *
 	 * @return A function that takes Object[] arguments and returns the output collection
 	 */
 	@Override
 	protected Function<Object[], PackedCollection> getFunction() {
 		if (args != null && args.length > 0) {
 			Evaluable[] eval = Stream.of(args).map(Producer::get).toArray(Evaluable[]::new);
-			return args -> {
-				PackedCollection[] inputs = Stream.of(eval)
-						.map(ev -> ev.evaluate(args))
-						.toArray(PackedCollection[]::new);
-				Function<Object[], PackedCollection> func = inputFunction.apply(inputs);
-				return func.apply(args);
-			};
+
+			/** Evaluates the inputs and applies the function they determine. */
+			class CompositeFunction implements Function<Object[], PackedCollection>, Memoizing {
+				@Override
+				public PackedCollection apply(Object[] args) {
+					PackedCollection[] inputs = Stream.of(eval)
+							.map(ev -> ev.evaluate(args))
+							.toArray(PackedCollection[]::new);
+					return inputFunction.apply(inputs).apply(args);
+				}
+
+				@Override
+				public void releaseCachedValues() { Stream.of(eval).forEach(Memoizing::release); }
+			}
+
+			return new CompositeFunction();
 		}
 
 		return super.getFunction();
@@ -300,7 +314,7 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 		if (kernel) {
 			return super.get();
 		} else {
-			return getFunction()::apply;
+			return new DynamicProducer<>(getFunction()).get();
 		}
 	}
 }

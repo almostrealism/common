@@ -16,12 +16,15 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.AdaptProducer;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -29,12 +32,15 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /**
  * A top-level {@link io.almostrealism.relation.Producer#evaluate(Object...)} of an expression with
@@ -65,14 +71,16 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	/**
 	 * After the evaluation only the result is held, after destroying the result nothing is held,
 	 * and the result read before it was destroyed has the expected values, so nothing it depends
-	 * on was released underneath it.
+	 * on was released underneath it. The producer stays reachable throughout, so the collector
+	 * cannot be what releases the constant.
 	 */
 	@Test(timeout = 120000)
 	public void evaluationKeepsOnlyItsResult() {
 		TraversalPolicy shape = shape(ROWS, COLUMNS);
 		Set<NativeRef<?>> baseline = allocatedBlocks();
 
-		PackedCollection result = constantExpression(shape).evaluate();
+		CollectionProducer producer = constantExpression(shape);
+		PackedCollection result = producer.evaluate();
 		long resultBytes = allocatedMemoryOf(List.of(result));
 		assertTrue("the result must be allocated", resultBytes > 0);
 
@@ -87,25 +95,69 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		result.destroy();
 		assertEquals("nothing may remain allocated after the result is destroyed: " +
 				describeAllocatedMemory(5), 0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
+		Reference.reachabilityFence(producer);
 	}
 
 	/**
 	 * Repeating the evaluation and destroying each result does not grow the memory allocated,
-	 * which is what the leak of one constant per evaluation looked like.
+	 * which is what the leak of one constant per evaluation looked like. Every producer stays
+	 * reachable, so the collector cannot be what releases the constants.
 	 */
 	@Test(timeout = 120000)
 	public void repeatedEvaluationsDoNotAccumulate() {
 		TraversalPolicy shape = shape(ROWS, COLUMNS);
+		List<CollectionProducer> producers = new ArrayList<>();
 		Set<NativeRef<?>> baseline = allocatedBlocks();
 
 		for (int r = 0; r < REPEATS; r++) {
-			PackedCollection result = constantExpression(shape).evaluate();
+			CollectionProducer producer = constantExpression(shape);
+			producers.add(producer);
+
+			PackedCollection result = producer.evaluate();
 			assertEquals(0.01, result.toDouble(0), 1e-5);
 			result.destroy();
 		}
 
 		assertEquals("repeated evaluations must not accumulate memory: " + describeAllocatedMemory(5),
 				0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
+		Reference.reachabilityFence(producers);
+	}
+
+	/**
+	 * A producer that combines others on the host forwards the release to the evaluables it
+	 * created from them, which nothing else refers to: one top-level evaluation of the
+	 * combination releases its input exactly once, and the value is the expected one.
+	 */
+	@Test(timeout = 120000)
+	public void combiningProducersForwardTheRelease() {
+		TraversalPolicy shape = shape(1);
+		PackedCollection value = pack(3.0);
+		AtomicInteger releases = new AtomicInteger();
+
+		/** Returns a fixed value and counts how often it is released. */
+		class CountingEvaluable implements Evaluable<PackedCollection>, Memoizing {
+			@Override
+			public PackedCollection evaluate(Object... args) { return value; }
+
+			@Override
+			public void releaseCachedValues() { releases.incrementAndGet(); }
+		}
+
+		Producer<PackedCollection> input = CountingEvaluable::new;
+		Function<PackedCollection[], Function<Object[], PackedCollection>> first = in -> args -> in[0];
+
+		List<Producer<PackedCollection>> combinations = List.of(
+				new AdaptProducer<>(() -> args -> (PackedCollection) args[0], input),
+				new DynamicCollectionProducer(shape, first, false, true, input),
+				new DynamicCollectionProducer(shape, first, true, true, input),
+				c(shape, new DynamicCollectionProducer(shape, first, false, true, input), c(0.0)));
+
+		for (int i = 0; i < combinations.size(); i++) {
+			releases.set(0);
+			PackedCollection result = combinations.get(i).evaluate();
+			assertEquals(3.0, result.toDouble(0), 1e-5);
+			Assert.assertEquals("combination " + i + " must release its input once", 1, releases.get());
+		}
 	}
 
 	/**

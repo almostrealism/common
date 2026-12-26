@@ -961,7 +961,8 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	/**
 	 * Settles {@code pending}, listeners already taken from this instance, with {@code failure}
 	 * instead of running them, exactly as {@link #failListeners(Throwable)} settles the
-	 * listeners it takes.
+	 * listeners it takes. A failure to release the cached constants this instance reads is
+	 * attached to {@code failure} as suppressed, so that the handlers always run.
 	 *
 	 * @param pending the taken listeners that will never run
 	 * @param failure the failure that prevents them from running
@@ -979,7 +980,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 			pending.forEach(r -> readyLatch.countDown());
 		}
 
-		endConstantReads();
+		Try.runAfterFailure(failure, this::endConstantReads);
 		handlers.forEach(h -> h.accept(failure));
 	}
 

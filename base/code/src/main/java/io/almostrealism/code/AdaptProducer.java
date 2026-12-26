@@ -90,13 +90,6 @@ public class AdaptProducer<T> implements Producer<T>, ScopeLifecycle {
 
 		IntStream.range(0, ar.length).forEach(i -> ar[i] = args[i].get());
 
-		return arguments -> {
-			Object values[] = new Object[args.length];
-			for (int i = 0; i < args.length; i++) {
-				values[i] = ar[i].evaluate(arguments);
-			}
-
-			return ev.evaluate(values);
-		};
+		return new AdaptEvaluable<>(ev, ar);
 	}
 }

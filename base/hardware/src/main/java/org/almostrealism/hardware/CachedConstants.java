@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware;
 
+import io.almostrealism.error.Try;
 import org.almostrealism.hardware.mem.Heap;
 
 import java.util.ArrayList;
@@ -48,11 +49,12 @@ import java.util.stream.Stream;
  * invocations of the operation overlap, so an operation that is never idle does not keep
  * every value it ever retired.</p>
  *
- * <p>The window this covers starts when an invocation binds the values, before its arguments
- * are evaluated and its kernel is dispatched. {@link org.almostrealism.hardware.mem.KernelMemoryGuard},
- * through which a memory provider holds back the native release of a block a kernel is
- * using, starts only at the dispatch, and keeps the native block rather than the
- * {@link MemoryData} the invocation has bound, which a destroy empties at once.</p>
+ * <p>This decides when the owner of a value may destroy it. {@link org.almostrealism.hardware.mem.KernelMemoryGuard}
+ * answers a different question: when a memory provider may release a native block that has
+ * already been given up, by a destroy or by garbage collection. It protects only memory that
+ * resolves to a native block, and it keeps that block rather than the {@link MemoryData} the
+ * invocation has bound, which a destroy empties at once and which the kernel's arguments are
+ * still prepared from.</p>
  */
 public class CachedConstants {
 	/** The values the factory's prepared snapshot may still carry over. */
@@ -121,7 +123,7 @@ public class CachedConstants {
 			destroyed = takeUnread();
 		}
 
-		destroyed.forEach(MemoryData::destroy);
+		destroyAll(destroyed);
 	}
 
 	/**
@@ -146,6 +148,17 @@ public class CachedConstants {
 		}
 
 		return taken;
+	}
+
+	/**
+	 * Destroys every one of {@code values}, even when destroying an earlier one fails, since
+	 * this no longer holds them and nothing else would destroy the rest. Must be called without
+	 * holding this monitor.
+	 *
+	 * @param values the values to destroy, already removed by {@link #takeUnread()}
+	 */
+	private static void destroyAll(List<MemoryData> values) {
+		Try.runAll(values.stream().<Runnable>map(value -> value::destroy).toList());
 	}
 
 	/**
@@ -196,7 +209,7 @@ public class CachedConstants {
 				destroyed = takeUnread();
 			}
 
-			destroyed.forEach(MemoryData::destroy);
+			destroyAll(destroyed);
 		}
 
 		/**
@@ -220,7 +233,7 @@ public class CachedConstants {
 				destroyed = takeUnread();
 			}
 
-			destroyed.forEach(MemoryData::destroy);
+			destroyAll(destroyed);
 		}
 	}
 }

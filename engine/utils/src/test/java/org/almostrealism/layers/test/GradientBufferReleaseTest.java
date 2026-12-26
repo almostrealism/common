@@ -36,6 +36,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -182,10 +184,12 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 	 * destroying the compiled model and then the model, several times over, leaves no memory
 	 * allocated: the gradient buffers of every compile are released with the model. The test
 	 * releases the collections it created and the results it was handed (the output and the
-	 * gradient with respect to the input) itself.
+	 * gradient with respect to the input) itself. Every model and compiled model stays reachable,
+	 * so the collector cannot be what releases their memory.
 	 */
 	@Test(timeout = 120000)
 	public void repeatedTrainingCompilesDoNotAccumulate() {
+		List<Object> destroyed = new ArrayList<>();
 		Set<NativeRef<?>> baseline = allocatedBlocks();
 
 		for (int i = 0; i < CYCLES; i++) {
@@ -197,6 +201,7 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 			PackedCollection input = pack(1.0, -1.0, 0.5, 0.25);
 			PackedCollection gradient = pack(0.3, -0.7);
 			CompiledModel compiled = model.compile(true, true);
+			destroyed.addAll(List.of(model, compiled));
 			PackedCollection output = compiled.forward(input);
 			PackedCollection inputGradient = compiled.backward(gradient);
 			Assert.assertEquals(2, output.getMemLength());
@@ -211,6 +216,8 @@ public class GradientBufferReleaseTest extends TestSuiteBase implements LayerRou
 			Assert.assertEquals("training compile " + i + " left memory allocated: " +
 					describeAllocatedMemory(5), 0, held);
 		}
+
+		Reference.reachabilityFence(destroyed);
 	}
 
 	/**

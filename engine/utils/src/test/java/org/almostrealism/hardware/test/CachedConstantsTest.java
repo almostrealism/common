@@ -175,4 +175,40 @@ public class CachedConstantsTest extends TestSuiteBase {
 		assertFalse("a value destroyed elsewhere must not be bound", constants.holdsAll(List.of(value)));
 		constants.release();
 	}
+
+	/**
+	 * A value whose destruction fails does not prevent the other values released with it from
+	 * being destroyed, whether the release or the end of an invocation destroys them, and the
+	 * failure is reported.
+	 */
+	@Test(timeout = 30000)
+	public void failedDestroyDoesNotKeepOtherValues() {
+		for (boolean inFlight : new boolean[] { false, true }) {
+			CachedConstants constants = new CachedConstants();
+			PackedCollection failing = new PackedCollection(4) {
+				@Override
+				public void destroy() {
+					super.destroy();
+					throw new IllegalStateException("deallocation failed");
+				}
+			};
+			PackedCollection other = new PackedCollection(4);
+			constants.add(failing);
+			constants.add(other);
+
+			Runnable destroying = constants::release;
+
+			if (inFlight) {
+				CachedConstants.Invocation invocation = constants.begin();
+				invocation.bind(List.of(failing, other));
+				constants.release();
+				assertFalse(other.isDestroyed());
+				destroying = invocation::end;
+			}
+
+			IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, destroying::run);
+			Assert.assertEquals("deallocation failed", failure.getMessage());
+			assertTrue("the value after the failing one must be destroyed", other.isDestroyed());
+		}
+	}
 }

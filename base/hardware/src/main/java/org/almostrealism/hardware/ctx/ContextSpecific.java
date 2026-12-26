@@ -237,7 +237,7 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 	 */
 	private void dispose(ContextValue<T> value) {
 		try {
-			value.dispose(disposal);
+			value.applyAll(disposal);
 		} catch (RuntimeException e) {
 			warn("Unable to dispose of value from " + value.getContextName(), e);
 		}
@@ -259,13 +259,13 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 
 	/**
 	 * Applies {@code action} to every value this holds that has already been created, for any
-	 * context, without creating one where none exists yet.
+	 * context and by any thread, without creating one where none exists yet.
 	 *
 	 * @param action the action to apply to each created value
 	 */
 	public synchronized void forEachAvailable(Consumer<T> action) {
 		for (ContextValue<T> value : val) {
-			if (value.isAvailable()) action.accept(value.getValue());
+			value.applyAll(action);
 		}
 	}
 
@@ -381,9 +381,9 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 			return context == null ? "unknown context" : context.getDataContext().getName();
 		}
 
-		/** Applies the disposal logic to the value if it was ever created. */
-		private void dispose(Consumer<T> disposal) {
-			value.applyAll(disposal);
+		/** Applies {@code action} to the value, or to each thread's value, if it was ever created. */
+		private void applyAll(Consumer<T> action) {
+			value.applyAll(action);
 		}
 	}
 }

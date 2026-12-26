@@ -19,6 +19,7 @@ package org.almostrealism.hardware;
 import io.almostrealism.code.ProducerArgumentReference;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.concurrent.CompletionConsumer;
+import io.almostrealism.error.Try;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
@@ -881,7 +882,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			invocation.bind(bound.getConstants());
 			return construct(bound, invocation, dependsOn);
 		} catch (RuntimeException | Error e) {
-			invocation.end();
+			Try.runAfterFailure(e, invocation::end);
 			throw e;
 		}
 	}
@@ -1303,7 +1304,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 	/**
 	 * Destroys the destination buffers held by this factory's reuse slots and the constant
-	 * argument values it evaluated. Called when the owning operation is destroyed; a buffer
+	 * argument values it evaluated, and discards the prepared snapshot, which would otherwise
+	 * keep referring to those values. Called when the owning operation is destroyed; a buffer
 	 * still leased to an in-flight invocation is left for garbage collection rather than
 	 * destroyed underneath it.
 	 */
@@ -1321,7 +1323,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			}
 		}
 
-		constants.release();
+		replacePrepared(null);
 	}
 
 	/**

@@ -122,14 +122,16 @@ valid rather than going stale against a fresh compilation. The retain is a singl
 so it adds no contention the dispatch did not already have. This is covered by
 `InstructionEvictionRebindTest.evictionDeferredDuringConcurrentApply`.
 
-### Cached constant values are owned by the factory and outlive no invocation reading them
+### Cached constant values are owned by the factory and outlive every invocation reading them
 
 A constant argument is evaluated once and its value is carried over to later snapshots,
 including ones prepared for a different output. The value is owned by the factory, which
 records it in its `CachedConstants`. `reset()`, `setEvaluator`, `releaseConstants()` (called
 by `Producer.evaluate()` through `Memoizing.releaseCachedValues()` once its single evaluation
-has produced the result) and `destroy()` retire the values. A retired value is destroyed only
-when no invocation is in flight.
+has produced the result) and `destroy()` retire the values. A retired value is destroyed as
+soon as no invocation in flight has bound it, however many other invocations of the operation
+overlap. While an invocation has begun but not yet bound its values, no retired value is
+destroyed, since that invocation may still bind any of them.
 
 An invocation begins (`CachedConstants.begin`) before its constant values are bound, and it
 is then owned by its `AcceleratedProcessDetails` (`readConstants`). The details end it when
@@ -141,9 +143,11 @@ something else such as the exit of a `Heap` stage that was active during its eva
 so, the snapshot is prepared once more from its evaluables. Nothing that preparation
 evaluates can be destroyed before the invocation ends.
 
-`KernelMemoryGuard` holds back the native release of a block only from the dispatch on. It
-also keeps only the native block, not the `MemoryData` handle a destroy empties. That is why
-the window from binding to dispatch needs this separate accounting. The compiled evaluables
+`KernelMemoryGuard` answers a different question: when a provider may release a native block
+that has already been given up. It keeps only the native block, not the `MemoryData` handle a
+destroy empties, and the arguments of a kernel are still prepared from that handle after they
+are bound. That is why the owner of a constant needs this separate accounting to decide when
+to destroy it. The compiled evaluables
 are kept throughout, so a release causes the constants to be evaluated again, never a
 recompilation.
 

@@ -293,6 +293,29 @@ public class AcceleratedProcessDetailsCleanupTest {
 		Assert.assertFalse(details.hasResources());
 	}
 
+	/**
+	 * When destroying a retired constant fails on the failure path, the handlers still receive
+	 * the failure of the argument request, which carries the cleanup failure as suppressed.
+	 */
+	@Test(timeout = 30000)
+	public void failedConstantCleanupStillReportsTheRequestFailure() {
+		CachedConstants constants = new CachedConstants();
+		Bytes value = new FailingDestroy(2, 1);
+		AcceleratedProcessDetails details = emptyDetails(1);
+		details.readConstants(readRetired(constants, value));
+
+		List<Throwable> failures = new ArrayList<>();
+		details.whenReadyFailed(failures::add);
+
+		IllegalStateException failure = new IllegalStateException("argument evaluation failed");
+		details.request(0, () -> { throw failure; });
+
+		Assert.assertEquals(List.of(failure), failures);
+		Assert.assertEquals(1, failure.getSuppressed().length);
+		Assert.assertEquals(FailingDestroy.MESSAGE, failure.getSuppressed()[0].getMessage());
+		Assert.assertTrue(value.isDestroyed());
+	}
+
 	/** A temporary that frees its memory on destroy and then reports a deallocation failure. */
 	private static final class FailingDestroy extends Bytes {
 		/** The message of the failure every destroy reports. */

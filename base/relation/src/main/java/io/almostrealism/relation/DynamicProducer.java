@@ -16,6 +16,8 @@
 
 package io.almostrealism.relation;
 
+import io.almostrealism.lifecycle.Memoizing;
+
 import java.util.function.Function;
 
 /**
@@ -71,12 +73,13 @@ public class DynamicProducer<T> implements Producer<T> {
 	}
 
 	/**
-	 * Returns an {@link Evaluable} that applies the wrapped function.
+	 * Returns an {@link Evaluable} that applies the wrapped function. When the function is
+	 * {@link Memoizing}, releasing the evaluable releases what the function has cached.
 	 *
 	 * @return an evaluable that delegates to the wrapped function
 	 */
 	@Override
-	public Evaluable<T> get() { return getFunction()::apply; }
+	public Evaluable<T> get() { return new FunctionEvaluable<>(getFunction()); }
 
 	/**
 	 * Returns the wrapped function, or a throwing function if none was provided.
@@ -91,5 +94,30 @@ public class DynamicProducer<T> implements Producer<T> {
 		}
 
 		return function;
+	}
+
+	/**
+	 * Applies a function to the arguments of each evaluation.
+	 *
+	 * @param <T> the type of the result
+	 */
+	private static class FunctionEvaluable<T> implements Evaluable<T>, Memoizing {
+		/** The function to apply. */
+		private final Function<Object[], T> function;
+
+		/**
+		 * Creates an evaluable that applies {@code function}.
+		 *
+		 * @param function the function to apply
+		 */
+		private FunctionEvaluable(Function<Object[], T> function) {
+			this.function = function;
+		}
+
+		@Override
+		public T evaluate(Object... args) { return function.apply(args); }
+
+		@Override
+		public void releaseCachedValues() { Memoizing.release(function); }
 	}
 }
