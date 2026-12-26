@@ -166,6 +166,17 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	}
 
 	/**
+	 * Returns the directory this store keeps its batch files and index in. The store's
+	 * index and batch numbering live in memory, so a caller that may reopen a store
+	 * compares against this to keep a single store per directory.
+	 *
+	 * @return the directory given at construction
+	 */
+	public File getRootDirectory() {
+		return rootDir;
+	}
+
+	/**
 	 * Returns the underlying {@link ProtobufDiskStore} for direct access
 	 * to HNSW search and other store-level operations.
 	 *

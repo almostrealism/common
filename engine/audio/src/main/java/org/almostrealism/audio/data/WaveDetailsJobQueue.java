@@ -21,6 +21,7 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.Comparator;
 import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -98,9 +99,35 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 	 * @return the same job
 	 */
 	public WaveDetailsJob submit(WaveDetailsJob job) {
-		executor.execute(job);
-		totalJobs++;
+		if (run(job)) totalJobs++;
 		return job;
+	}
+
+	/**
+	 * Hands a job to the worker. A job given to a queue that is not running (never
+	 * started, or {@link #stop(int) stopped} or stopping) is refused rather than run:
+	 * it is completed at once with {@code null}, the result of a job that failed, so a
+	 * caller waiting on it is answered and nothing is analysed (or written to a store)
+	 * once the queue has begun to stop.
+	 *
+	 * @param job the job
+	 * @return {@code true} if the worker took the job, {@code false} if it was refused
+	 */
+	private boolean run(WaveDetailsJob job) {
+		SuspendableThreadPoolExecutor running = executor;
+
+		if (running != null) {
+			try {
+				running.execute(job);
+				return true;
+			} catch (RejectedExecutionException e) {
+				// Stopping: refused below, as for a queue already stopped
+			}
+		}
+
+		log("Not running " + job + ": analysis is stopped");
+		job.complete(null);
+		return false;
 	}
 
 	/**
@@ -112,7 +139,7 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 	 * @param job the marker job to run
 	 */
 	public void submitMarker(WaveDetailsJob job) {
-		executor.execute(job);
+		run(job);
 	}
 
 	/** Returns how many jobs have been submitted through {@link #submit}. */
