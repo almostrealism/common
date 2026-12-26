@@ -248,7 +248,15 @@ public class PackedCollectionPad extends TraversableExpressionComputation {
 	 * the delta operation will create a 4x5x2x3 result where each output position contains
 	 * the gradient with respect to the corresponding input position (or zero if no correspondence exists).</p>
 	 *
+	 * <p>A reduced delta never forms that result. Every input element is copied to one output
+	 * position, so for {@link ReduceAxis#OUT} the input receives the part of the weight lying over
+	 * it, a {@code subset} of the weight, and for {@link ReduceAxis#IN} the tangent of the input is
+	 * padded as the input is. A pad that repeats over a variable number of blocks is left to the
+	 * supertype.</p>
+	 *
 	 * @param target The target with respect to which the gradient is computed
+	 * @param axis   The axis the delta is reduced along
+	 * @param weight The weight of each entry along that axis, or null for ones
 	 * @return A CollectionProducer that computes the gradient of the padding operation
 	 *
 	 * @see TraversableExpressionComputation#delta(Producer)
@@ -256,7 +264,21 @@ public class PackedCollectionPad extends TraversableExpressionComputation {
 	@Override
 	protected CollectionProducer deltaDependent(Producer<?> target, ReduceAxis axis, Producer<PackedCollection> weight) {
 		if (axis != ReduceAxis.NONE) {
-			return super.deltaDependent(target, axis, weight);
+			Producer<PackedCollection> input = getInputs().get(1);
+			if (!isFixedCount() || input.cannotMatch(target)
+					|| inputShape.getDimensions() != getShape().getDimensions()) {
+				return super.deltaDependent(target, axis, weight);
+			}
+
+			if (axis == ReduceAxis.IN) {
+				return pad(getShape(), this.position,
+						c(input).delta(target, ReduceAxis.IN, weight).reshape(inputShape));
+			}
+
+			CollectionProducer outputWeight = weight == null
+					? constant(getShape(), 1.0) : c(weight).reshape(getShape());
+			return c(input).delta(target, ReduceAxis.OUT,
+					subset(inputShape.traverseEach(), outputWeight, this.position.extent()));
 		}
 
 		Supplier in = getInputs().get(1);
