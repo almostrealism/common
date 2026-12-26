@@ -424,6 +424,77 @@ public class DiffusionTransformerAssetTest extends TestSuiteBase
 	}
 
 	/**
+	 * A checkpoint that carries cross-attention weights loads into a model whose cross-attention is
+	 * disabled (no conditioning sequence), under either normalization family, and computes what a model
+	 * built from the same checkpoint without those weights computes.
+	 */
+	@Test(timeout = 300000)
+	public void disabledCrossAttentionIgnoresItsWeights() {
+		for (NormalizationType type : new NormalizationType[] {NormalizationType.LAYER, NormalizationType.RMS}) {
+			DiffusionTransformerConfig crossConfig = modelConfig(COND_TOKEN_DIM, GLOBAL_DIM).withNormalization(type);
+			Map<String, PackedCollection> weights = new DiffusionTransformerWeightFixture().weights(crossConfig);
+			Map<String, PackedCollection> withoutCross = new HashMap<>();
+			weights.forEach((key, value) -> {
+				boolean cross = key.contains(DiffusionTransformerConfig.CROSS_ATTN)
+						|| key.contains(DiffusionTransformerConfig.CROSS_ATTEND_NORM)
+						|| DiffusionTransformerConfig.COND_EMBED_KEYS.contains(key);
+				if (!cross) withoutCross.put(key, value);
+			});
+			Assert.assertTrue(type + " fixture should carry cross-attention weights",
+					withoutCross.size() < weights.size());
+
+			DiffusionTransformer reference = new DiffusionTransformer(
+					modelConfig(0, GLOBAL_DIM).withNormalization(type), new StateDictionary(withoutCross));
+			DiffusionTransformer subject = new DiffusionTransformer(
+					crossConfig.withSequenceLengths(MODEL_LENGTH, 0), new StateDictionary(weights));
+			try {
+				Random random = new Random(INPUT_SEED);
+				PackedCollection x = seeded(random, 1, CHANNELS, MODEL_LENGTH);
+				PackedCollection global = seeded(random, 1, GLOBAL_DIM);
+				double[] expected = reference.forward(x, timestep(TIMESTEP), null, global).doubleStream().toArray();
+				double[] actual = subject.forward(x, timestep(TIMESTEP), null, global).doubleStream().toArray();
+				assertClose(type + " disabled cross-attention", expected, actual, ASSEMBLY_TOLERANCE);
+			} finally {
+				reference.destroy();
+				subject.destroy();
+			}
+		}
+	}
+
+	/**
+	 * A disabled cross-attention excuses only the query/key normalization keys of the configured
+	 * family: a checkpoint carrying the other family's scale for it is still rejected as unused.
+	 */
+	@Test(timeout = 300000)
+	public void disabledCrossAttentionRejectsTheOtherNormalizationFamily() {
+		for (NormalizationType type : new NormalizationType[] {NormalizationType.LAYER, NormalizationType.RMS}) {
+			DiffusionTransformerConfig crossConfig = modelConfig(COND_TOKEN_DIM, GLOBAL_DIM).withNormalization(type);
+			Map<String, PackedCollection> weights = new HashMap<>(new DiffusionTransformerWeightFixture().weights(crossConfig));
+			String stray = DiffusionTransformerConfig.layerKey(0,
+					DiffusionTransformerConfig.CROSS_ATTN + DiffusionTransformerConfig.Q_NORM)
+					+ (type == NormalizationType.RMS ? ".weight" : ".gamma");
+			Assert.assertFalse(stray + " should not be a " + type + " weight", weights.containsKey(stray));
+			weights.put(stray, new PackedCollection(MODEL_DIM / MODEL_HEADS));
+
+			DiffusionTransformer subject = new DiffusionTransformer(
+					crossConfig.withSequenceLengths(MODEL_LENGTH, 0), new StateDictionary(weights));
+			try {
+				Random random = new Random(INPUT_SEED);
+				PackedCollection x = seeded(random, 1, CHANNELS, MODEL_LENGTH);
+				PackedCollection global = seeded(random, 1, GLOBAL_DIM);
+				try {
+					subject.forward(x, timestep(TIMESTEP), null, global);
+					Assert.fail(type + " model accepted the unused weight " + stray);
+				} catch (IllegalArgumentException e) {
+					Assert.assertEquals(stray + " weights were not used by the model", e.getMessage());
+				}
+			} finally {
+				subject.destroy();
+			}
+		}
+	}
+
+	/**
 	 * A model whose tokens hold patches of {@link #PATCH} latent positions computes what a model without
 	 * patching computes over the folded latent, in which position {@code l} of channel {@code c} becomes
 	 * position {@code l / PATCH} of channel {@code c * PATCH + l % PATCH}. The two models see the same

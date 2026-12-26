@@ -518,8 +518,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * The number of tokens the latent's {@link #getAudioSeqLen() audioSeqLen} positions fold into: one for every patch
-	 * of {@link #getPatchSize() patchSize} consecutive positions.
+	 * The number of tokens the latent's {@link DiffusionTransformerConfig#getAudioSeqLen() audioSeqLen}
+	 * positions fold into: one for every patch of {@link DiffusionTransformerConfig#getPatchSize() patchSize}
+	 * consecutive positions.
 	 *
 	 * @return the number of the latent's own tokens
 	 */
@@ -625,7 +626,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	/**
 	 * Builds the timestep embedding input block that maps a scalar timestep to an embedding vector.
 	 *
-	 * @return A block that takes a scalar diffusion timestep and returns an embedding of size {@link #getEmbedDim() embedDim}
+	 * @return A block that takes a scalar diffusion timestep and returns an embedding of size {@link DiffusionTransformerConfig#getEmbedDim() embedDim}
 	 */
 	protected Block timestampEmbedding() {
 		PackedCollection timestampEmbeddingInWeight = createWeight(TIMESTEP_EMBED_KEYS.get(0));
@@ -972,18 +973,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 */
 	protected void setPostTransformerState(PackedCollection state) { this.postTransformerState = state; }
 
-	// Protected getters for subclass access
-	protected int getIoChannels() { return config.getIoChannels(); }
-	protected int getEmbedDim() { return config.getEmbedDim(); }
-	protected int getDepth() { return config.getDepth(); }
-	protected int getNumHeads() { return config.getNumHeads(); }
-	protected int getPatchSize() { return config.getPatchSize(); }
-	protected int getCondTokenDim() { return config.getCondTokenDim(); }
-	protected int getGlobalCondDim() { return config.getGlobalCondDim(); }
-	protected ConditioningMode getConditioningMode() { return config.getConditioningMode(); }
-	protected int getNumMemoryTokens() { return config.getNumMemoryTokens(); }
-	protected int getAudioSeqLen() { return config.getAudioSeqLen(); }
-	protected int getCondSeqLen() { return config.getCondSeqLen(); }
+	// Protected getters for subclass access; the architecture is read from the configuration
 	protected int getBatchSize() { return batchSize; }
 	protected Map<Integer, PackedCollection> getAttentionScores() { return attentionScores; }
 

@@ -20,6 +20,7 @@ import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.ml.AdaptiveLayerNormFeatures;
 import org.almostrealism.ml.AttentionVariant;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -173,6 +174,12 @@ public final class DiffusionTransformerConfig {
 
 	/** The attention of the transformer blocks, which also fixes the widths of their projections. */
 	private final AttentionVariant attentionVariant;
+
+	/**
+	 * The weight manifest ({@link #weightShapes()}), built the first time it is requested. The
+	 * configuration is immutable, so the manifest is built once rather than for every weight read.
+	 */
+	private Map<String, int[]> weightShapes;
 
 	/**
 	 * Creates a configuration with the default features: prepended conditioning, no memory tokens,
@@ -517,9 +524,22 @@ public final class DiffusionTransformerConfig {
 	 * also the checkpoint key mapping: a state dictionary holding exactly these keys at these shapes is
 	 * what the transformer consumes, every key of it.</p>
 	 *
-	 * @return weight key to shape, for every parameter the transformer consumes
+	 * @return weight key to shape, for every parameter the transformer consumes; unmodifiable
 	 */
 	public Map<String, int[]> weightShapes() {
+		if (weightShapes == null) {
+			weightShapes = Collections.unmodifiableMap(buildWeightShapes());
+		}
+
+		return weightShapes;
+	}
+
+	/**
+	 * Builds the weight manifest that {@link #weightShapes()} returns.
+	 *
+	 * @return weight key to shape, insertion-ordered
+	 */
+	private Map<String, int[]> buildWeightShapes() {
 		int dim = embedDim;
 		int dimHead = embedDim / numHeads;
 		boolean crossAttention = condTokenDim > 0 && condSeqLen > 0;
