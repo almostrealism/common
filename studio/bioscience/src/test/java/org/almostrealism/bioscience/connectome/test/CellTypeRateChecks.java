@@ -18,6 +18,7 @@ package org.almostrealism.bioscience.connectome.test;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.time.SimulationRunner;
@@ -251,9 +252,11 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	protected double[] responseRates(SimulationRunner runner, RatePopulation population,
 									 int[] driven, int steps) {
 		population.getRates().clear();
-		population.getInput().clear();
-		for (int i : driven) population.getInput().setMem(i, 1.0);
-		a(cp(population.getInput()), cp(population.getInput()).multiply(DRIVE)).get().run();
+
+		int types = population.getInput().getMemLength();
+		CollectionProducer drive = zeros(shape(types));
+		for (int i : IntStream.of(driven).distinct().toArray()) drive = drive.add(oneHot(types, i));
+		a(cp(population.getInput()), drive.multiply(DRIVE)).get().run();
 
 		runner.reset();
 		runner.run(steps);
