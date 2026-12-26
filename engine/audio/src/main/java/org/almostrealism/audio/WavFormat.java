@@ -27,7 +27,8 @@ import java.util.UUID;
 /**
  * The sample layout of a WAV file, as its {@code fmt } chunk declares it: channel count,
  * sample rate, block align, container and valid bits per sample, whether samples are IEEE
- * floating point, and the channel mask of an extensible header. {@link WavFile} holds one
+ * floating point, and the channel mask of an extensible header. It converts samples between
+ * their stored and normalised forms, which depends on nothing else. {@link WavFile} holds one
  * for the file it is reading or writing and keeps no copy of these values itself.
  *
  * <p>When reading, three format codes are accepted: integer PCM (1), IEEE float (3), and
@@ -38,9 +39,10 @@ import java.util.UUID;
  * (24 valid bits in a 32-bit container); the samples are left-justified in their
  * container as plain PCM narrower than its bytes is. An extensible header that declares
  * zero valid bits leaves them unspecified, and every bit of the container is taken as
- * valid. A container is at most 64 bits wide, however few of its bits are valid. Float samples must be 32 or 64 bits with
- * every bit valid. Any other code or sub-format, a chunk shorter than what it
- * declares, or sizes that disagree with each other is an {@link IOException}.</p>
+ * valid. A container is at most 64 bits wide, however few of its bits are valid.
+ * Float samples must be 32 or 64 bits with every bit valid. Any other code or
+ * sub-format, a chunk shorter than what it declares, or sizes that disagree with
+ * each other is an {@link IOException}.</p>
  */
 final class WavFormat {
 	/** Format code of integer PCM samples. */
@@ -57,7 +59,7 @@ final class WavFormat {
 	private static final int EXTENSION_SIZE = 22;
 	/** The largest value of the 2-byte channel count and block align fields. */
 	private static final int MAX_UNSIGNED_SHORT = 0xFFFF;
-	/** The largest value of the 4-byte sample rate field. */
+	/** The largest value of the 4-byte sample rate and average bytes per second fields. */
 	private static final long MAX_UNSIGNED_INT = 0xFFFFFFFFL;
 	/** Bytes 2 to 15 of every standard {@code KSDATAFORMAT_SUBTYPE} GUID; bytes 0 and 1 hold the format code. */
 	private static final byte[] GUID_SUFFIX = {0x00, 0x00, 0x00, 0x00, 0x10, 0x00, (byte) 0x80, 0x00,
@@ -83,7 +85,7 @@ final class WavFormat {
 	 * that hold them, which is the layout {@link WavFile} writes. The values must fit the
 	 * fields of a basic {@code fmt } chunk: 1 to 65535 channels, a sample rate that fits
 	 * an unsigned 32-bit field, 2 to 64 valid bits (the width a sample is quantised into),
-	 * and a frame of at most 65535 bytes.
+	 * a frame of at most 65535 bytes, and a byte rate that fits an unsigned 32-bit field.
 	 *
 	 * @param channels   the number of channels
 	 * @param sampleRate the sample rate in Hz
@@ -108,6 +110,10 @@ final class WavFormat {
 		this.blockAlign = bytesPerSample * channels;
 		this.floatingPoint = false;
 		this.channelMask = 0;
+
+		if (getBytesPerSecond() > MAX_UNSIGNED_INT)
+			throw new IOException("A byte rate of " + getBytesPerSecond() + " bytes per second exceeds the "
+					+ MAX_UNSIGNED_INT + " a format chunk can declare");
 	}
 
 	/**
@@ -236,10 +242,74 @@ final class WavFormat {
 		body.putShort((short) PCM);
 		body.putShort((short) channels);
 		body.putInt((int) sampleRate);
-		body.putInt((int) (sampleRate * blockAlign));
+		body.putInt((int) getBytesPerSecond());
 		body.putShort((short) blockAlign);
 		body.putShort((short) validBits);
 		stream.write(body.array());
+	}
+
+	/**
+	 * Converts the stored bits of one sample to its normalised value.
+	 *
+	 * <p>A PCM sample narrower than its byte container (12 bits in two bytes, 20 in
+	 * three) is stored left-justified with zero low bits, so signed samples are
+	 * normalised by the container's range {@code 2^(8 * bytesPerSample - 1)}, not by
+	 * {@code 2^(validBits - 1)}; this is the scaling every other PCM reader in the
+	 * library applies. The power of two is applied in floating point because an
+	 * integer shift overflows at 64 bits and would sign-invert every sample.
+	 * Unsigned samples of 8 bits or fewer are normalised about the midpoint of their
+	 * valid-bit range, scaled up by the zero low bits left-justification leaves, so a
+	 * 4-bit sample of 15 (stored as {@code 0xF0}) reads as full scale.</p>
+	 *
+	 * <p>IEEE-float samples are already normalised and are decoded without scaling, so
+	 * a float sample of {@code k / 2^15} has the same value as a 16-bit integer sample
+	 * of {@code k}.</p>
+	 *
+	 * @param bits the sample as stored, sign-extended when {@link #isSigned()}
+	 * @return the normalised sample
+	 */
+	double toNormalised(long bits) {
+		if (floatingPoint) {
+			return bytesPerSample == Double.BYTES
+					? Double.longBitsToDouble(bits) : Float.intBitsToFloat((int) bits);
+		}
+
+		if (isSigned()) return Math.scalb((double) bits, 1 - 8 * bytesPerSample);
+		return -1 + bits / Math.scalb(0.5 * getMaximum(), getPaddingBits());
+	}
+
+	/**
+	 * Converts a normalised sample to the integer PCM value that stores it, saturating
+	 * values outside {@code [-1.0, 1.0]} at full scale. Without the clamp, an
+	 * out-of-range value exceeds the sample's byte width and keeping only its low
+	 * bytes wraps it to a sample of the opposite sign. The value is quantised to
+	 * {@link #getValidBits()} and placed left-justified in its byte container.
+	 *
+	 * <p>The quantised value is capped at the largest value the valid bits can hold
+	 * before it is shifted. Above 53 bits that maximum rounds up to a power of two
+	 * when held as a double, so full scale would otherwise reach the sign bit and be
+	 * written as negative full scale.</p>
+	 *
+	 * <p>For signed samples this is not the exact inverse of {@link #toNormalised(long)}: full
+	 * scale is written as the largest valid value, {@code 2^(validBits - 1) - 1}, and the
+	 * result is truncated toward zero, while reading divides by the container's range. Sample
+	 * values that were read and are written again can therefore move one step toward zero.</p>
+	 *
+	 * <p>Only integer layouts are ever written, so this does not encode IEEE-float samples.</p>
+	 *
+	 * @param value the normalised sample
+	 * @return the integer sample value to store
+	 */
+	long toSample(double value) {
+		double clamped = Math.max(-1.0, Math.min(1.0, value));
+		long maximum = getMaximum();
+		double scaled = isSigned() ? maximum * clamped : 0.5 * maximum * (1 + clamped);
+		return Math.min(maximum, (long) scaled) << getPaddingBits();
+	}
+
+	/** Returns the largest integer the valid bits of one sample can hold. */
+	private long getMaximum() {
+		return isSigned() ? Long.MAX_VALUE >> (64 - validBits) : (1L << validBits) - 1;
 	}
 
 	/** Returns the number of bytes {@link #write(OutputStream)} produces. */
@@ -253,6 +323,9 @@ final class WavFormat {
 
 	/** Returns the number of bytes in one frame. */
 	int getBlockAlign() { return blockAlign; }
+
+	/** Returns the number of bytes in one second of frames, the average byte rate a format chunk declares. */
+	private long getBytesPerSecond() { return sampleRate * blockAlign; }
 
 	/** Returns the number of bytes holding one sample. */
 	int getBytesPerSample() { return bytesPerSample; }
@@ -274,7 +347,7 @@ final class WavFormat {
 	 * single byte as unsigned and every wider sample as signed, so this depends on the
 	 * container and not on how many of its bits are valid.
 	 */
-	boolean isSigned() { return bytesPerSample > 1; }
+	private boolean isSigned() { return bytesPerSample > 1; }
 
 	/** Returns the speaker positions of an extensible header's channels, or 0. */
 	long getChannelMask() { return channelMask; }

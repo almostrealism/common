@@ -110,10 +110,6 @@ public class WavFile implements AutoCloseable {
 	private OutputStream oStream;
 	/** The input stream used for reading data. */
 	private FileInputStream iStream;
-	/** Scaling factor used for int-to-float conversion. */
-	private double floatScale;
-	/** Offset factor used for int-to-float conversion. */
-	private double floatOffset;
 	/** Whether an extra byte at the end of the data chunk is required for word alignment. */
 	private boolean wordAlignAdjust;
 
@@ -448,19 +444,6 @@ public class WavFile implements AutoCloseable {
 		// Write Format Chunk
 		wavFile.oStream.write(wavFile.buffer, 0, 8);
 
-		// Calculate the scaling factor for converting to a normalised double
-		if (format.isSigned()) {
-			// If more than 8 validBits, data is signed
-			// Conversion required multiplying by magnitude of max positive value
-			wavFile.floatOffset = 0;
-			wavFile.floatScale = Long.MAX_VALUE >> (64 - format.getValidBits());
-		} else {
-			// Else if 8 or less validBits, data is unsigned
-			// Conversion required dividing by max positive value
-			wavFile.floatOffset = 1;
-			wavFile.floatScale = 0.5 * ((1 << format.getValidBits()) - 1);
-		}
-
 		// Finally, set the IO State
 		wavFile.bufferPointer = 0;
 		wavFile.bytesRead = 0;
@@ -531,16 +514,6 @@ public class WavFile implements AutoCloseable {
 	 * stream positioned at the start of the sample data and the reader ready to
 	 * read frames. {@link #openWavFile(File)} closes the stream when this throws,
 	 * so a malformed file does not leak an open file descriptor.
-	 *
-	 * <p>A PCM sample narrower than its byte container (12 bits in two bytes, 20 in
-	 * three) is stored left-justified with zero low bits, so signed samples are
-	 * normalised by the container's range {@code 2^(8 * bytesPerSample - 1)}, not by
-	 * {@code 2^(validBits - 1)}; this is the scaling every other PCM reader in the
-	 * library applies. The power of two is computed in floating point because an
-	 * integer shift overflows at 32 and 64 bits and would sign-invert every sample.
-	 * Unsigned samples of 8 bits or fewer are normalised about the midpoint of their
-	 * valid-bit range, scaled up by the zero low bits left-justification leaves, so a
-	 * 4-bit sample of 15 (stored as {@code 0xF0}) reads as full scale.</p>
 	 *
 	 * @param wavFile the file being opened, with its input stream set
 	 * @throws IOException if the header is missing, malformed or unsupported
@@ -628,21 +601,6 @@ public class WavFile implements AutoCloseable {
 
 		// Throw an exception if no data chunk has been found
 		if (!foundData) throw new IOException("Did not find a data chunk");
-
-		// Calculate the scaling factor for converting to a normalised double
-		if (wavFile.isFloatingPoint()) {
-			// IEEE float samples are already normalised and are read without scaling
-			wavFile.floatOffset = 0;
-			wavFile.floatScale = 1;
-		} else if (wavFile.format.isSigned()) {
-			// Signed samples, scaled by the container's range because a narrower sample is left-justified
-			wavFile.floatOffset = 0;
-			wavFile.floatScale = Math.scalb(1.0, 8 * wavFile.format.getBytesPerSample() - 1);
-		} else {
-			// Unsigned samples in a single byte, scaled by the valid-bit range shifted to its left-justified position
-			wavFile.floatOffset = -1;
-			wavFile.floatScale = Math.scalb(0.5 * ((1 << wavFile.getValidBits()) - 1), wavFile.getPaddingBits());
-		}
 
 		wavFile.bufferPointer = 0;
 		wavFile.bytesRead = 0;
@@ -748,30 +706,6 @@ public class WavFile implements AutoCloseable {
 	}
 
 	/**
-	 * Converts a normalized sample to its integer PCM value, saturating values
-	 * outside {@code [-1.0, 1.0]} at full scale. Without the clamp, an
-	 * out-of-range value exceeds the sample's byte width and {@link #writeSample}
-	 * keeps only its low bytes, which wraps it to a sample of the opposite sign.
-	 * The value is quantised to {@link #getValidBits()} and placed left-justified in its
-	 * byte container, as the WAVE format stores a sample narrower than its container.
-	 *
-	 * <p>The quantised value is capped at the largest value {@link #getValidBits()} can
-	 * hold before it is shifted. Above 53 bits the scale's maximum rounds up to a
-	 * power of two when held as a double, so full scale would otherwise reach the
-	 * sign bit and be written as negative full scale.</p>
-	 *
-	 * @param value the normalized sample
-	 * @return the integer sample value to write
-	 */
-	private long toSample(double value) {
-		double clamped = Math.max(-1.0, Math.min(1.0, value));
-		int validBits = format.getValidBits();
-		long maximum = format.isSigned() ? Long.MAX_VALUE >> (64 - validBits) : (1L << validBits) - 1;
-		long quantised = Math.min(maximum, (long) (floatScale * (floatOffset + clamped)));
-		return quantised << getPaddingBits();
-	}
-
-	/**
 	 * Returns the number of unused low bits in each sample's byte container: zero
 	 * when the bit depth is a whole number of bytes, and otherwise the zero bits a
 	 * left-justified sample leaves below its value (four for 20-bit samples).
@@ -811,19 +745,13 @@ public class WavFile implements AutoCloseable {
 	}
 
 	/**
-	 * Reads a single sample as a normalised value: an integer sample is scaled
-	 * exactly as {@link #readHeader} prepared, and an IEEE-float sample is decoded
-	 * from its bits without scaling, so a float sample of {@code k / 2^15} reads
-	 * as the same value as a 16-bit integer sample of {@code k}.
+	 * Reads a single sample as the normalised value its {@link WavFormat} gives it.
 	 *
 	 * @return the normalised sample
 	 * @throws IOException if the input stream encounters an error or has insufficient data
 	 */
 	private double readNormalisedSample() throws IOException {
-		long bits = readSample();
-		if (!format.isFloatingPoint()) return floatOffset + (double) bits / floatScale;
-		return format.getBytesPerSample() == Double.BYTES
-				? Double.longBitsToDouble(bits) : Float.intBitsToFloat((int) bits);
+		return format.toNormalised(readSample());
 	}
 
 	/**
@@ -1298,7 +1226,7 @@ public class WavFile implements AutoCloseable {
 			if (frameCounter == numFrames) return f;
 
 			for (int c = 0; c < format.getChannels(); c++) {
-				writeSample(toSample(sampleBuffer[offset]));
+				writeSample(format.toSample(sampleBuffer[offset]));
 				offset++;
 			}
 
@@ -1413,7 +1341,7 @@ public class WavFile implements AutoCloseable {
 			if (frameCounter == numFrames) return f;
 
 			for (int c = 0; c < format.getChannels(); c++) {
-				writeSample(toSample(sampleBuffer[c][offset]));
+				writeSample(format.toSample(sampleBuffer[c][offset]));
 			}
 
 			offset++;

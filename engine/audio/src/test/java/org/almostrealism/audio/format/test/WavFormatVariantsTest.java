@@ -501,14 +501,33 @@ public class WavFormatVariantsTest extends TestSuiteBase {
 	/**
 	 * Writing refuses a layout the basic format chunk cannot declare or the writer
 	 * cannot quantise into: valid bits outside 2 to 64, a channel count outside 1 to
-	 * 65535, and a frame wider than the 2-byte block align.
+	 * 65535, a frame wider than the 2-byte block align, and a byte rate wider than the
+	 * 4-byte average-bytes-per-second field.
 	 */
 	@Test(timeout = 60000)
 	public void unwritableFormatFails() {
-		assertUnwritable(1, 65, "valid bits");
-		assertUnwritable(1, 1, "valid bits");
-		assertUnwritable(0, 16, "channels");
-		assertUnwritable(65535, 16, "block align");
+		assertUnwritable(1, 65, RATE, "valid bits");
+		assertUnwritable(1, 1, RATE, "valid bits");
+		assertUnwritable(0, 16, RATE, "channels");
+		assertUnwritable(65535, 16, RATE, "block align");
+		assertUnwritable(2, 16, 1L << 30, "byte rate");
+	}
+
+	/**
+	 * The largest byte rate the average-bytes-per-second field can declare for 16-bit
+	 * stereo is accepted, and the header holds it unwrapped.
+	 */
+	@Test(timeout = 60000)
+	public void largestByteRateIsWritten() throws IOException {
+		long rate = (1L << 30) - 1;
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		try (WavFile w = WavFile.newWavFile(out, 2, 1, 16, rate)) {
+			w.writeFrames(new double[2], 1);
+		}
+
+		ByteBuffer header = ByteBuffer.wrap(out.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+		Assert.assertEquals("sample rate", rate, Integer.toUnsignedLong(header.getInt(24)));
+		Assert.assertEquals("byte rate", 4 * rate, Integer.toUnsignedLong(header.getInt(28)));
 	}
 
 	/**
@@ -517,10 +536,11 @@ public class WavFormatVariantsTest extends TestSuiteBase {
 	 *
 	 * @param channels  the channel count
 	 * @param validBits the valid bits per sample
+	 * @param rate      the sample rate in Hz
 	 * @param expected  text the exception message must contain
 	 */
-	private static void assertUnwritable(int channels, int validBits, String expected) {
-		try (WavFile w = WavFile.newWavFile(new ByteArrayOutputStream(), channels, 1, validBits, RATE)) {
+	private static void assertUnwritable(int channels, int validBits, long rate, String expected) {
+		try (WavFile w = WavFile.newWavFile(new ByteArrayOutputStream(), channels, 1, validBits, rate)) {
 			Assert.fail(channels + " channels of " + validBits + " bits: expected an IOException");
 		} catch (IOException e) {
 			Assert.assertTrue("message \"" + e.getMessage() + "\" lacks \"" + expected + "\"",
