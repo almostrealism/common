@@ -206,6 +206,7 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 
 			synchronized (this) {
 				memoryUsed += bytes;
+				recordAllocatedTotal(memoryUsed);
 			}
 
 			return reused;
@@ -221,6 +222,7 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 			}
 
 			memoryUsed += bytes;
+			recordAllocatedTotal(memoryUsed);
 		}
 
 		try {

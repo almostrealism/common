@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 /**
@@ -51,10 +52,45 @@ public interface AllocationTestFeatures {
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long allocatedMemory() {
+		return sumOverAccountingProviders(HardwareMemoryProvider::getAllocatedMemory);
+	}
+
+	/**
+	 * The sum of {@link HardwareMemoryProvider#getPeakAllocatedMemory()} over every accounting
+	 * memory provider of the configured backends: the most each has held since its peak was
+	 * last {@link #resetPeakAllocatedMemory() reset}. With a single accounting provider this is
+	 * the exact peak of {@link #allocatedMemory()}; with several it is an upper bound, since
+	 * their peaks need not have occurred at the same moment.
+	 *
+	 * @return the summed peak allocated bytes
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	default long peakAllocatedMemory() {
+		return sumOverAccountingProviders(HardwareMemoryProvider::getPeakAllocatedMemory);
+	}
+
+	/**
+	 * Sums a reading over every accounting memory provider of the configured backends.
+	 *
+	 * @param reading the bytes to read from each provider
+	 * @return the sum of the readings
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	private long sumOverAccountingProviders(ToLongFunction<HardwareMemoryProvider<?>> reading) {
 		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
 		Assert.assertFalse("No memory provider of the configured backends accounts for its allocations",
 				providers.isEmpty());
-		return providers.stream().mapToLong(HardwareMemoryProvider::getAllocatedMemory).sum();
+		return providers.stream().mapToLong(reading).sum();
+	}
+
+	/**
+	 * Starts a new peak measurement on every accounting memory provider of the configured
+	 * backends: each provider's peak becomes what it holds now (see
+	 * {@link HardwareMemoryProvider#resetPeakAllocatedMemory()}), so a following
+	 * {@link #peakAllocatedMemory()} reports the most held from this point on.
+	 */
+	default void resetPeakAllocatedMemory() {
+		accountingMemoryProviders().forEach(HardwareMemoryProvider::resetPeakAllocatedMemory);
 	}
 
 	/**
