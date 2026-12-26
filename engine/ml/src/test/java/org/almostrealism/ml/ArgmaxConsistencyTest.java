@@ -17,9 +17,15 @@
 package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Pins the argmax behavior shared by the host-side
@@ -29,7 +35,7 @@ import org.junit.Test;
  * so that all three agree on the same input: the index of the largest value,
  * the first such index when the maximum is tied, and {@code -1} for an empty input.
  */
-public class ArgmaxConsistencyTest extends TestSuiteBase {
+public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationMeasurementFeatures {
 
 	/** Number of values in {@link #distinct()} and {@link #tied()}. */
 	private static final int SIZE = 5;
@@ -137,6 +143,28 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 
 			distinctModel.destroy();
 		}
+	}
+
+	/**
+	 * The static greedy sampler builds its selection on every call, but only the first call
+	 * compiles a kernel: a later call is matched by signature to the instructions the first one
+	 * compiled, so a decode loop that calls it once per token does not compile once per token.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedStaticGreedySelectionReusesKernel() {
+		List<Integer> tokens = new ArrayList<>();
+		Supplier<PackedCollection> select = () -> {
+			PackedCollection logits = distinct();
+			tokens.add(AutoregressiveModel.sampleToken(logits, SIZE, 0.0, 1.0, null));
+			return logits;
+		};
+
+		CompilationMeasurement cold = measureCompilation("staticGreedy/cold", select);
+		CompilationMeasurement warm = measureWarmCompilation("staticGreedy/warm", select);
+
+		Assert.assertTrue("first greedy selection compiled no kernel", cold.getKernels() > 0);
+		Assert.assertEquals(0, warm.getKernels());
+		Assert.assertEquals(List.of(2, 2), tokens);
 	}
 
 	/**
