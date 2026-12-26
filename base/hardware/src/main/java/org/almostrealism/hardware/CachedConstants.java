@@ -16,7 +16,7 @@
 
 package org.almostrealism.hardware;
 
-import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.hardware.mem.Heap;
 
 import java.util.ArrayList;
@@ -123,7 +123,7 @@ public class CachedConstants {
 			destroyed = takeUnread();
 		}
 
-		destroyAll(destroyed);
+		Destroyable.destroy(destroyed);
 	}
 
 	/**
@@ -148,17 +148,6 @@ public class CachedConstants {
 		}
 
 		return taken;
-	}
-
-	/**
-	 * Destroys every one of {@code values}, even when destroying an earlier one fails, since
-	 * this no longer holds them and nothing else would destroy the rest. Must be called without
-	 * holding this monitor.
-	 *
-	 * @param values the values to destroy, already removed by {@link #takeUnread()}
-	 */
-	private static void destroyAll(List<MemoryData> values) {
-		Try.runAll(values.stream().<Runnable>map(value -> value::destroy).toList());
 	}
 
 	/**
@@ -209,7 +198,7 @@ public class CachedConstants {
 				destroyed = takeUnread();
 			}
 
-			destroyAll(destroyed);
+			Destroyable.destroy(destroyed);
 		}
 
 		/**
@@ -233,7 +222,7 @@ public class CachedConstants {
 				destroyed = takeUnread();
 			}
 
-			destroyAll(destroyed);
+			Destroyable.destroy(destroyed);
 		}
 	}
 }

@@ -322,6 +322,77 @@ public class DestroyableReleaseAllTest {
 		}
 	}
 
+	/**
+	 * Regression: destroying a group of objects must not stop at the first one whose destroy
+	 * fails. Every {@link Destroyable} element is destroyed, elements that are not
+	 * {@link Destroyable} are skipped, and the first failure is rethrown with the later ones
+	 * attached to it as suppressed.
+	 */
+	@Test(timeout = 10000)
+	public void destroyingAGroupContinuesPastFailures() {
+		List<String> events = new ArrayList<>();
+		IllegalStateException first = new IllegalStateException("first");
+		IllegalArgumentException second = new IllegalArgumentException("second");
+
+		List<Object> targets = List.of(
+				new RecordingDestroyable(events, "a", first),
+				"not destroyable",
+				new RecordingDestroyable(events, "b", null),
+				new RecordingDestroyable(events, "c", second));
+
+		try {
+			Destroyable.destroy(targets);
+			Assert.fail("The first failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(first, e);
+			Assert.assertEquals(1, e.getSuppressed().length);
+			Assert.assertSame(second, e.getSuppressed()[0]);
+		}
+
+		Assert.assertEquals(List.of("a", "b", "c"), events);
+	}
+
+	/** Destroying a group reports how many of its elements were {@link Destroyable}. */
+	@Test(timeout = 10000)
+	public void destroyingAGroupCountsDestroyableElements() {
+		List<String> events = new ArrayList<>();
+		List<Object> targets = List.of(new RecordingDestroyable(events, "a", null), 1,
+				new RecordingDestroyable(events, "b", null));
+
+		Assert.assertEquals(2, Destroyable.destroy(targets));
+		Assert.assertEquals(List.of("a", "b"), events);
+		Assert.assertEquals(0, Destroyable.destroy((Iterable<Object>) null));
+	}
+
+	/** A {@link Destroyable} that records its name when destroyed and then optionally fails. */
+	private static final class RecordingDestroyable implements Destroyable {
+		/** Where the destroy is recorded. */
+		private final List<String> events;
+		/** The name recorded. */
+		private final String name;
+		/** The failure to throw after recording, or null. */
+		private final RuntimeException failure;
+
+		/**
+		 * Creates the fixture.
+		 *
+		 * @param events  where the destroy is recorded
+		 * @param name    the name recorded
+		 * @param failure the failure to throw after recording, or null
+		 */
+		private RecordingDestroyable(List<String> events, String name, RuntimeException failure) {
+			this.events = events;
+			this.name = name;
+			this.failure = failure;
+		}
+
+		@Override
+		public void destroy() {
+			events.add(name);
+			if (failure != null) throw failure;
+		}
+	}
+
 	/** A null or empty iterable is a no-op rather than a failure. */
 	@Test(timeout = 10000)
 	public void nullAndEmptyAreNoOps() {

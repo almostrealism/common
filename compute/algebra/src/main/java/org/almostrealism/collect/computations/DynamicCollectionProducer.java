@@ -18,7 +18,6 @@ package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Memoizing;
-import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -314,7 +313,7 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 		if (kernel) {
 			return super.get();
 		} else {
-			return new DynamicProducer<>(getFunction()).get();
+			return new FunctionEvaluable<>(getFunction());
 		}
 	}
 }

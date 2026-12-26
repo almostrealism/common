@@ -97,11 +97,13 @@ public class DynamicProducer<T> implements Producer<T> {
 	}
 
 	/**
-	 * Applies a function to the arguments of each evaluation.
+	 * Applies a function to the arguments of each evaluation. A subclass whose {@link #get()}
+	 * evaluates its {@link #getFunction() function} directly uses this rather than constructing
+	 * another producer to obtain one.
 	 *
 	 * @param <T> the type of the result
 	 */
-	private static class FunctionEvaluable<T> implements Evaluable<T>, Memoizing {
+	protected static class FunctionEvaluable<T> implements Evaluable<T>, Memoizing {
 		/** The function to apply. */
 		private final Function<Object[], T> function;
 
@@ -110,7 +112,7 @@ public class DynamicProducer<T> implements Producer<T> {
 		 *
 		 * @param function the function to apply
 		 */
-		private FunctionEvaluable(Function<Object[], T> function) {
+		public FunctionEvaluable(Function<Object[], T> function) {
 			this.function = function;
 		}
 
