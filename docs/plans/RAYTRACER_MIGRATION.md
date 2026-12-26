@@ -5,23 +5,23 @@ closed:
 tracker: []
 ---
 
-# Migrating the rings `raytracer` module into common
+# Migrating the downstream `raytracer` module into common
 
-**Scope:** the `raytracer` module of the rings repository (`ar-raytracer`), 33 main
+**Scope:** the `raytracer` module of the downstream application repository (`ar-raytracer`), 33 main
 classes and 7 tests in `com.almostrealism.network` and `com.almostrealism.raytracer`.
 
 ## Why
 
-Most of rings was moved into common earlier. A few modules were left behind because they
+Most of the downstream repository was moved into common earlier. A few modules were left behind because they
 contained Swing code, which does not belong in common, but that left non-UI library code
 behind with it. `raytracer` is the most direct case: it depends only on common modules
-(`ar-render`, `ar-graphpersist`, `ar-flowtreeapi`) and on rings' `ar-swing`. Some of what it
+(`ar-render`, `ar-graphpersist`, `ar-flowtreeapi`) and on the downstream repository's `ar-swing`. Some of what it
 holds, notably the mesh and scene file formats, is needed by the ferrofluid
 simulation-and-rendering work in common.
 
 ## Guiding rule
 
-Anything that would be part of a *library* moves to common. What stays in rings is UI code
+Anything that would be part of a *library* moves to common. What stays in the downstream repository is UI code
 and code that is not library material: scene-construction helpers, demos with a `main()`,
 and unidentified one-offs.
 
@@ -34,13 +34,13 @@ and unidentified one-offs.
 | 1. Mesh and scene file formats | see below | Move to `ar-space`, package `org.almostrealism.space.format` | **Done** |
 | 2. Distributed ray-tracing jobs | `RayTracingJob`, `RayTracingJobFactory`, `RayTracingJobOutput`, `RayTracingOutputHandler` | New common module, done **last**; not needed for ferrofluid | Not started |
 | 3. JavaScript code generation | `JavaScriptPrintWriter`, `JavaScriptLanguageOperations` | New module `ar-hardware-js` | **Done** |
-| 4. Scene construction and demos | `SceneFactory`, `TestScene`, `Thing`, `RayTracingTest`, `GenerateScene` | Stay in rings | — |
-| 5. Unidentified one-off | `SpanCalculator`, `Matrix3DSolutionOutput` (a 3D packing-puzzle solver) | Stay in rings | — |
-| 6. UI | `RenderPanel`, `DebugOutputPanel`, `SurfaceUI`, `Settings` | Stay in rings | — |
+| 4. Scene construction and demos | `SceneFactory`, `TestScene`, `Thing`, `RayTracingTest`, `GenerateScene` | Stay in the downstream repository | — |
+| 5. Unidentified one-off | `SpanCalculator`, `Matrix3DSolutionOutput` (a 3D packing-puzzle solver) | Stay in the downstream repository | — |
+| 6. UI | `RenderPanel`, `DebugOutputPanel`, `SurfaceUI`, `Settings` | Stay in the downstream repository | — |
 | 7. Frame-sequence rendering | `RayTracedAnimation` | Move to `ar-render`, package `org.almostrealism.render` | **Done** |
 | 8. Rendering tests | `AbstractIntersectionTest`, `IntersectionCompactTest`, `KernelizedIntersectionTest` | Port to `CameraRayIntersectionTest` in `engine/render` | **Done** |
 | | `SceneTest`, `IntersectionalLightingEngineTest`, `LightingEngineAggregatorTest` | Delete: stale or duplicated (see below) | **Done** |
-| 9. Broken renderer | `LegacyRayTracingEngine` | Stay in rings | — |
+| 9. Broken renderer | `LegacyRayTracingEngine` | Stay in the downstream repository | — |
 
 ## The resource abstraction in `ar-io`
 
@@ -164,11 +164,11 @@ Every rendering test in raytracer was `@Ignore`d.
     types it no longer returns; two of its tests had no assertion. Whole-scene renders are covered
     by `SimpleRenderTest`.
 
-`TestScene` and `Thing` stay in rings, where a downstream render demo uses them.
+`TestScene` and `Thing` stay in the downstream repository, where a downstream render demo uses them.
 
 ## Group 9: `LegacyRayTracingEngine`
 
-It stays in rings and cannot render: its main loop calls a lighting engine it has set to `null`,
+It stays in the downstream repository and cannot render: its main loop calls a lighting engine it has set to `null`,
 and two of its overloads return `null`. Downstream desktop render paths still call it and are
 already broken; moving them to `RayTracedScene` is downstream work.
 
@@ -177,9 +177,9 @@ already broken; moving them to `RayTracedScene` is downstream work.
 A new common module that depends on `ar-render` and `ar-flowtreeapi` (and `ar-graphpersist`,
 for `RayTracingOutputHandler`'s database query handling). `ar-render` must not take a
 flowtree dependency itself. It is not needed for the ferrofluid work and is deferred until the
-other rings modules have been inventoried. Before the move:
+other downstream repository modules have been inventoried. Before the move:
 
-- `RayTracingJob` turns on verbose output through `Settings` (rings, AWT-dependent) by
+- `RayTracingJob` turns on verbose output through `Settings` (downstream repository, AWT-dependent) by
   setting its static output flags and print writers. Those flags have to move into something
   without AWT, either in the new module or as `ar-render` settings, leaving `Settings` with
   only its theme colours and splash-image paths.
@@ -187,6 +187,6 @@ other rings modules have been inventoried. Before the move:
 
 ## Next: photonfield
 
-photonfield is the next rings module down; it depends on raytracer only through
+photonfield is the next downstream repository module down; it depends on raytracer only through
 `RayTracedAnimation` (now in common), `Settings` and `RayTracingOutputHandler`. Its migration
-is recorded in `RINGS_PHOTONFIELD_MIGRATION.md`.
+is recorded in `PHOTONFIELD_MIGRATION.md`.
