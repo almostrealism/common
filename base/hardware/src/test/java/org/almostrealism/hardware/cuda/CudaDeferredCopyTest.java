@@ -19,6 +19,8 @@ package org.almostrealism.hardware.cuda;
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.streams.Semaphore;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.KernelMemoryGuard;
 import org.almostrealism.hardware.mem.MemoryDataAdapter;
 import org.junit.Assert;
 import org.junit.Test;
@@ -53,6 +55,18 @@ public class CudaDeferredCopyTest {
 	/** The placeholder address of the memory copied to. */
 	private static final long DESTINATION = 0x2000;
 
+	/** The placeholder address copied from when the dependency fails. */
+	private static final long FAILED_SOURCE = 0x3000;
+
+	/** The placeholder address copied to when the dependency fails. */
+	private static final long FAILED_DESTINATION = 0x4000;
+
+	/** The placeholder address copied from without a deferral. */
+	private static final long DIRECT_SOURCE = 0x5000;
+
+	/** The placeholder address copied to without a deferral. */
+	private static final long DIRECT_DESTINATION = 0x6000;
+
 	/** The number of values copied. */
 	private static final int LENGTH = 4;
 
@@ -83,6 +97,100 @@ public class CudaDeferredCopyTest {
 		Assert.assertEquals(List.of("deferred work",
 				copyDescription(SOURCE, DESTINATION, LENGTH * Float.BYTES)), enqueued);
 		compute.destroy();
+	}
+
+	/**
+	 * A copy whose dependency fails is never enqueued and reports that failure. The lease that
+	 * protected its memory while it was pending is given back even though the copy never reached
+	 * the stream, and the stream is left able to run a later copy.
+	 */
+	@Test(timeout = 30000)
+	public void failedDependencyReleasesLeaseWithoutCopying() throws InterruptedException {
+		List<String> enqueued = new CopyOnWriteArrayList<>();
+		RecordingDataContext context = new RecordingDataContext(enqueued);
+		CudaComputeContext compute = new CudaComputeContext(context);
+
+		CudaMemoryProvider provider = new CudaMemoryProvider(context, Float.BYTES, 1024, false);
+		DeviceData source = new DeviceData(provider, FAILED_SOURCE);
+		DeviceData destination = new DeviceData(provider, FAILED_DESTINATION);
+		KernelMemoryGuard guard = Hardware.getLocalHardware().getKernelMemoryGuard();
+
+		DefaultLatchSemaphore latch = new DefaultLatchSemaphore(DEFERRED_WORK, 1);
+		Semaphore copied = compute.copy(source, destination, latch);
+		Assert.assertTrue("The source must be leased while the copy is pending", guard.isScheduled(FAILED_SOURCE));
+		Assert.assertTrue("The destination must be leased while the copy is pending",
+				guard.isScheduled(FAILED_DESTINATION));
+
+		latch.fail(new IllegalStateException("dependency failed"));
+		latch.countDown();
+		RuntimeException failure = Assert.assertThrows(RuntimeException.class, copied::waitFor);
+		Assert.assertTrue("The dependency's failure must be reported, was " + failure,
+				hasMessage(failure, "dependency failed"));
+
+		awaitUnscheduled(guard, FAILED_SOURCE);
+		awaitUnscheduled(guard, FAILED_DESTINATION);
+		Assert.assertEquals("A copy with a failed dependency must not be enqueued", List.of(), enqueued);
+
+		compute.copy(source, destination, null).waitFor();
+		Assert.assertEquals(List.of(copyDescription(FAILED_SOURCE, FAILED_DESTINATION,
+				LENGTH * Float.BYTES)), enqueued);
+		compute.destroy();
+	}
+
+	/**
+	 * Copies with no dependency, or one that is earlier work on the same stream, are enqueued before
+	 * the call returns, in submission order, and give their leases back once they complete.
+	 */
+	@Test(timeout = 30000)
+	public void copyAfterSameStreamWorkIsEnqueuedAtOnce() throws InterruptedException {
+		List<String> enqueued = new CopyOnWriteArrayList<>();
+		RecordingDataContext context = new RecordingDataContext(enqueued);
+		CudaComputeContext compute = new CudaComputeContext(context);
+
+		CudaMemoryProvider provider = new CudaMemoryProvider(context, Float.BYTES, 1024, false);
+		DeviceData source = new DeviceData(provider, DIRECT_SOURCE);
+		DeviceData destination = new DeviceData(provider, DIRECT_DESTINATION);
+		long bytes = LENGTH * Float.BYTES;
+
+		Semaphore first = compute.copy(source, destination, null);
+		Semaphore second = compute.copy(destination, source, first);
+		Assert.assertEquals(List.of(copyDescription(DIRECT_SOURCE, DIRECT_DESTINATION, bytes),
+				copyDescription(DIRECT_DESTINATION, DIRECT_SOURCE, bytes)), enqueued);
+
+		second.waitFor();
+		KernelMemoryGuard guard = Hardware.getLocalHardware().getKernelMemoryGuard();
+		awaitUnscheduled(guard, DIRECT_SOURCE);
+		awaitUnscheduled(guard, DIRECT_DESTINATION);
+		compute.destroy();
+	}
+
+	/**
+	 * Waits until no scheduling lease covers an address. The lease is given back by a completion
+	 * callback, which may run just after a waiter on the completion returns. A lease that is never
+	 * given back is reported by the test's timeout.
+	 *
+	 * @param guard   the guard holding the leases
+	 * @param address the address
+	 */
+	private static void awaitUnscheduled(KernelMemoryGuard guard, long address) throws InterruptedException {
+		while (guard.isScheduled(address)) {
+			Thread.sleep(5);
+		}
+	}
+
+	/**
+	 * Returns whether a failure or any of its causes has the given message.
+	 *
+	 * @param failure the failure
+	 * @param message the message
+	 * @return whether it is found
+	 */
+	private static boolean hasMessage(Throwable failure, String message) {
+		for (Throwable t = failure; t != null; t = t.getCause()) {
+			if (message.equals(t.getMessage())) return true;
+		}
+
+		return false;
 	}
 
 	/**

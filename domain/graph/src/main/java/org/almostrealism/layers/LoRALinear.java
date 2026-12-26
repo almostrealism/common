@@ -26,7 +26,6 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.Random;
 
 /**
  * Low-Rank Adaptation (LoRA) layer for parameter-efficient fine-tuning.
@@ -91,9 +90,6 @@ import java.util.Random;
  * @author Michael Murray
  */
 public class LoRALinear extends AdapterLinear {
-
-	/** Random number generator used to initialize the LoRA A matrix with Gaussian values. */
-	private static final Random random = new Random(42);
 
 	/** The low-rank dimension used for both LoRA matrices. */
 	private final int rank;
@@ -212,7 +208,7 @@ public class LoRALinear extends AdapterLinear {
 	private PackedCollection initializeLoraA(int inputSize, int rank) {
 		PackedCollection a = new PackedCollection(shape(inputSize, rank));
 		double std = 1.0 / Math.sqrt(inputSize);
-		randn(shape(inputSize, rank), random).multiply(c(std)).into(a).evaluate();
+		randn(shape(inputSize, rank), getInitializationRandom()).multiply(c(std)).into(a).evaluate();
 		return a;
 	}
 

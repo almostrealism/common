@@ -19,18 +19,23 @@ package org.almostrealism.ml;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.diffusion.DiffusionNoiseScheduler;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 /**
  * Tests that {@link DiffusionTrainingDataset} produces training samples whose
  * arguments have the shapes a diffusion model declares for its inputs.
  */
-public class DiffusionTrainingDatasetTest extends TestSuiteBase {
+public class DiffusionTrainingDatasetTest extends TestSuiteBase implements CompilationMeasurementFeatures {
 
 	/** Number of diffusion steps used by the scheduler in these tests. */
 	private static final int STEPS = 10;
@@ -65,6 +70,47 @@ public class DiffusionTrainingDatasetTest extends TestSuiteBase {
 		PackedCollection[] args = dataset.iterator().next().getArguments();
 		Assert.assertEquals(2, args.length);
 		Assert.assertSame(globalCond, args[1]);
+	}
+
+	/**
+	 * A schedule of a single step normalizes its only timestep to zero, in a tensor that remains
+	 * valid after the sample is returned.
+	 */
+	@Test(timeout = 60000)
+	public void singleStepTimestepIsZero() {
+		PackedCollection sample = new PackedCollection(1, 2, 3).randnFill(new Random(3));
+		PackedCollection timestep = new DiffusionTrainingDataset(List.of(sample),
+				new DiffusionNoiseScheduler(1, new Random(1))).iterator().next().getArguments()[0];
+
+		Assert.assertFalse(timestep.isDestroyed());
+		Assert.assertTrue("Shape was " + timestep.getShape(), timestep.getShape().equalsIgnoreAxis(shape(1, 1)));
+		Assert.assertEquals(0.0, timestep.toDouble(0), 0.0);
+	}
+
+	/**
+	 * Samples at different timesteps are produced by the same kernels: once the first sample has
+	 * been produced, no later one compiles anything, whichever timestep it draws.
+	 */
+	@Test(timeout = 120000)
+	public void timestepsShareKernels() {
+		int repeats = 12;
+		PackedCollection sample = new PackedCollection(1, 2, 3).randnFill(new Random(3));
+		Iterator<ValueTarget<PackedCollection>> samples = new DiffusionTrainingDataset(List.of(sample),
+				new DiffusionNoiseScheduler(STEPS, new Random(1)), repeats).iterator();
+		Set<Double> timesteps = new HashSet<>();
+		timesteps.add(samples.next().getArguments()[0].toDouble(0));
+
+		CompilationMeasurement later = measureWarmCompilation("later timesteps", () -> {
+			ValueTarget<PackedCollection> target = null;
+			while (samples.hasNext()) {
+				target = samples.next();
+				timesteps.add(target.getArguments()[0].toDouble(0));
+			}
+			return target.getInput();
+		});
+
+		Assert.assertTrue("Only timesteps " + timesteps + " were drawn", timesteps.size() > 3);
+		Assert.assertEquals("Kernels compiled after the first sample", 0, later.getKernels());
 	}
 
 	/**

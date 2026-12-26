@@ -364,7 +364,7 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 * @param weight the weight to adapt, of {@code out * in} values
 	 * @return a producer of the {@code [out, in]} direction
 	 */
-	public CollectionProducer directed(CollectionProducer weight) {
+	protected CollectionProducer directed(CollectionProducer weight) {
 		int out = getOutputSize();
 		int in = getInputSize();
 		int rank = getRank();

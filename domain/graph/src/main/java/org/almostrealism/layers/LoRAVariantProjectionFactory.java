@@ -26,6 +26,8 @@ import java.util.function.Consumer;
  * A {@link ProjectionFactory} that wraps targeted projections with a trainable adapter of one
  * {@link LowRankAdapter.Type} form other than plain LoRA (DoRA over rows or columns, BoRA, or
  * LoRA-XS), as a {@link LoRAVariantLinear}, and delegates every other projection to a fallback factory.
+ * The LoRA-XS adapters it creates have random fixed bases rather than the singular vectors of the
+ * base weight.
  *
  * @see ProjectionFactory#loraVariant(AdapterConfig, LowRankAdapter.Type, java.util.List)
  * @see LoRAProjectionFactory

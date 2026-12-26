@@ -23,6 +23,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 
 import java.util.List;
+import java.util.Random;
 import java.util.function.Supplier;
 
 /**
@@ -46,6 +47,9 @@ import java.util.function.Supplier;
  * @see AdapterProjectionFactory
  */
 public abstract class AdapterLinear implements CellularLayer, Named, LayerFeatures {
+
+	/** Seeded random source of the factors that adapter layers start from. */
+	private static final Random random = new Random(42);
 
 	/** The human-readable name of this layer, including its form, dimensions and rank. */
 	private final String name;
@@ -103,6 +107,15 @@ public abstract class AdapterLinear implements CellularLayer, Named, LayerFeatur
 	 */
 	@Override
 	public abstract List<PackedCollection> getWeights();
+
+	/**
+	 * Returns the seeded random source every adapter layer draws its initial factors from, so that
+	 * adapters built in the same order start from the same factors on every run.
+	 *
+	 * @return the random source
+	 */
+	@Override
+	public Random getInitializationRandom() { return random; }
 
 	/**
 	 * Returns the frozen base weight, which is the caller's.

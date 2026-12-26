@@ -26,7 +26,6 @@ import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Random;
 
 /**
  * A linear layer whose frozen base weight {@code W} ({@code [out, in]}) is adapted by one of the
@@ -67,9 +66,6 @@ import java.util.Random;
  * @see LoRALinear
  */
 public class LoRAVariantLinear extends AdapterLinear {
-
-	/** Random source for the initial down projection and the default LoRA-XS bases. */
-	private static final Random random = new Random(42);
 
 	/** The adapter over the factors this layer owns and trains. */
 	private final LowRankAdapter adapter;
@@ -176,15 +172,6 @@ public class LoRAVariantLinear extends AdapterLinear {
 		this.delegate = layer(getName(), getInputShape(), getOutputShape(),
 				operator, getWeights(), setup);
 	}
-
-	/**
-	 * Returns this class's seeded random source, from which {@link #randnInit} draws the initial
-	 * down projection and the default LoRA-XS bases.
-	 *
-	 * @return the random source
-	 */
-	@Override
-	public Random getInitializationRandom() { return random; }
 
 	@Override
 	protected CellularLayer getDelegate() { return delegate; }

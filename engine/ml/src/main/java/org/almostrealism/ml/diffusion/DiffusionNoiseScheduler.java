@@ -34,14 +34,19 @@ import java.util.Random;
  * Schedule values are stored as {@link PackedCollection} objects and computed
  * using hardware acceleration.</p>
  *
+ * <p>Timesteps are producers. A timestep that changes from call to call is held in a collection, as
+ * below: it is then an argument of the kernel, and one kernel serves every timestep. A constant
+ * is part of the kernel, so each distinct one compiles a kernel of its own.</p>
+ *
  * <h2>Training Usage</h2>
  * <pre>{@code
  * DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000);
  *
  * // For each training step
- * CollectionProducer t = scheduler.c(scheduler.sampleTimestep());
+ * int step = scheduler.sampleTimestep();
+ * PackedCollection t = PackedCollection.of(step);
  * PackedCollection noise = scheduler.sampleNoiseLike(latent).evaluate();
- * PackedCollection noisyLatent = scheduler.addNoise(latent, noise, t).evaluate();
+ * PackedCollection noisyLatent = scheduler.addNoise(latent, noise, scheduler.cp(t)).evaluate();
  *
  * // Model predicts the noise
  * PackedCollection predictedNoise = model.forward(noisyLatent, timestep);
@@ -58,8 +63,8 @@ import java.util.Random;
  * for (int t = scheduler.getNumSteps() - 1; t >= 0; t--) {
  *     PackedCollection predictedNoise = model.forward(x, t);
  *     PackedCollection noise = scheduler.sampleNoiseLike(x).evaluate();
- *     x = scheduler.step(scheduler.cp(x), scheduler.cp(predictedNoise), scheduler.c(t),
- *             scheduler.cp(noise)).evaluate();
+ *     x = scheduler.step(scheduler.cp(x), scheduler.cp(predictedNoise),
+ *             scheduler.cp(PackedCollection.of(t)), scheduler.cp(noise)).evaluate();
  * }
  * }</pre>
  *
@@ -264,6 +269,14 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * {@code sigma = eta * sqrt((1 - alphaBar[tPrev]) / (1 - alphaBar[t])) * sqrt(1 - alphaBar[t] / alphaBar[tPrev])},
 	 * which is zero at the final step, so no noise is added there.</p>
 	 *
+	 * <p>The variance {@code 1 - alphaBar[tPrev]} is the sum of the part a DDPM step renews,
+	 * {@code n = (1 - alphaBar[tPrev]) * (1 - r) / (1 - alphaBar[t])} with {@code r = alphaBar[t] / alphaBar[tPrev]},
+	 * and the part it retains, {@code k = (1 - alphaBar[tPrev])^2 * r / (1 - alphaBar[t])}. So
+	 * {@code sigma^2 = eta^2 * n} and the coefficient of {@code eps} is {@code sqrt(k + (1 - eta^2) * n)}.
+	 * It is computed in that form because every term is nonnegative for {@code eta} of at most one:
+	 * the difference {@code 1 - alphaBar[tPrev] - sigma^2} nearly cancels on a long jump, where single
+	 * precision can round it below zero.</p>
+	 *
 	 * <p>Where {@code t} equals {@code tPrev} there is no step to make, and the sample is returned
 	 * unchanged: the update would otherwise clip the clean-sample estimate of an element that is
 	 * waiting at its timestep, and denoise once more an element that is already past the final step
@@ -280,16 +293,21 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @param t Current timestep index
 	 * @param tPrev Previous timestep index (can skip steps), or a negative value for the final
 	 *              step; in the shape of {@code t}
-	 * @param eta DDIM stochasticity parameter (0 = deterministic, 1 = DDPM)
+	 * @param eta DDIM stochasticity parameter (0 = deterministic, 1 = DDPM), at most one
 	 * @param noise Pre-sampled noise for the stochastic term; required when {@code eta} is positive,
 	 *              and unused (may be null) when it is not
 	 * @param prediction What the model output represents
 	 * @return Producer for the denoised sample
-	 * @throws IllegalArgumentException if {@code eta} is positive and no noise is given
+	 * @throws IllegalArgumentException if {@code eta} is positive and no noise is given, or is more
+	 *         than one, where {@code sigma^2} exceeds the variance there is to divide
 	 */
 	public CollectionProducer stepDDIM(CollectionProducer xt, CollectionProducer modelOutput,
 									   CollectionProducer t, CollectionProducer tPrev, double eta,
 									   CollectionProducer noise, PredictionType prediction) {
+		if (!(eta <= 1.0)) {
+			throw new IllegalArgumentException("The DDIM eta must be at most 1, was " + eta);
+		}
+
 		if (eta > 0 && noise == null) {
 			throw new IllegalArgumentException("A stochastic DDIM step (eta = " + eta + ") requires noise");
 		}
@@ -301,11 +319,18 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		CollectionProducer x0Clamped = bound(cleanSample(xt, modelOutput, t, prediction), -10.0, 10.0);
 		CollectionProducer epsPred = prediction.noise(xt, modelOutput,
 				sqrt(alphaBar), sqrt(c(1.0).subtract(alphaBar)));
-		CollectionProducer direction = c(1.0).subtract(alphaBarPrev);
-		CollectionProducer sigma = eta <= 0 ? null : sqrt(direction.divide(c(1.0).subtract(alphaBar)))
-				.multiply(sqrt(c(1.0).subtract(alphaBar.divide(alphaBarPrev)))).multiply(c(eta));
-		CollectionProducer directionCoef = sigma == null ? sqrt(direction)
-				: sqrt(direction.subtract(sigma.multiply(sigma)));
+		CollectionProducer variancePrev = c(1.0).subtract(alphaBarPrev);
+		CollectionProducer sigma = null;
+		CollectionProducer directionCoef = sqrt(variancePrev);
+
+		if (eta > 0) {
+			CollectionProducer variance = c(1.0).subtract(alphaBar);
+			CollectionProducer ratio = alphaBar.divide(alphaBarPrev);
+			CollectionProducer renewed = variancePrev.multiply(c(1.0).subtract(ratio)).divide(variance);
+			CollectionProducer retained = variancePrev.multiply(variancePrev).multiply(ratio).divide(variance);
+			sigma = sqrt(renewed).multiply(c(eta));
+			directionCoef = sqrt(retained.add(renewed.multiply(c(1.0 - eta * eta))));
+		}
 
 		CollectionProducer result = x0Clamped.multiply(sqrt(alphaBarPrev)).add(epsPred.multiply(directionCoef));
 		if (sigma != null) {

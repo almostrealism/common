@@ -261,9 +261,9 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 
 	/**
 	 * Beta endpoints outside {@code (0, 1)} are rejected (a zero beta would leave the first timestep
-	 * without noise, where the posterior is undefined), as is an inference step count larger than
-	 * the training step count for the leading and trailing spacings; the linspace spacing accepts
-	 * such a count and repeats timesteps.
+	 * without noise, where the posterior is undefined), as are a schedule of no timesteps and an
+	 * inference step count larger than the training step count for the leading and trailing
+	 * spacings; the linspace spacing accepts such a count and repeats timesteps.
 	 */
 	@Test(timeout = 120000)
 	public void scheduleBoundsAreRejected() {
@@ -276,6 +276,8 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 				Assert.assertNotNull(expected.getMessage());
 			}
 		}
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> BetaSchedule.LINEAR.alphas(0, 0.001, 0.01));
 
 		for (TimestepSpacing spacing : new TimestepSpacing[] { TimestepSpacing.LEADING, TimestepSpacing.TRAILING }) {
 			for (int invalid : new int[] { 0, 11 }) {
@@ -330,6 +332,57 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 			Assert.fail("a stochastic DDIM step without noise must be rejected");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertNotNull(expected.getMessage());
+		}
+	}
+
+	/**
+	 * An eta above one asks for more noise variance than the previous timestep holds, which leaves
+	 * the coefficient of the noise estimate undefined, so it is refused, as is a NaN.
+	 */
+	@Test(timeout = 120000)
+	public void ddimEtaAboveOneIsRejected() {
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(10, new Random(1));
+		for (double invalid : new double[] { 1.0001, 2.0, Double.NaN }) {
+			Assert.assertThrows(IllegalArgumentException.class, () -> scheduler.stepDDIM(
+					c(1.0), c(0.5), c(5.0), c(4.0), invalid, c(0.0), PredictionType.EPSILON));
+		}
+	}
+
+	/**
+	 * Tests the coefficient of the noise estimate in fully stochastic DDIM steps (eta of one) that
+	 * jump from every late timestep to every one of the first few. The coefficient is
+	 * {@code (1 - alphaBar[tPrev]) * sqrt(alphaBar[t] / alphaBar[tPrev] / (1 - alphaBar[t]))}, a value near
+	 * zero left after nearly all of the variance is renewed, so it must neither become NaN nor
+	 * drown in rounding. A model that predicts a clean sample of zero, from a sample
+	 * of {@code sqrt(1 - alphaBar[t])} (a noise estimate of one), and noise of zero make the result of
+	 * the step that coefficient.
+	 */
+	@Test(timeout = 240000)
+	public void fullyStochasticLongJumps() {
+		int steps = 1000;
+		int first = 500;
+		int targets = 5;
+		int size = (steps - first) * targets;
+
+		for (BetaSchedule schedule : BetaSchedule.values()) {
+			DiffusionNoiseScheduler scheduler =
+					new DiffusionNoiseScheduler(steps, schedule, 0.0001, 0.02, new Random(1));
+			double[] expected = new double[size];
+			double[] sample = new double[size];
+			for (int i = 0; i < size; i++) {
+				double alphaBar = scheduler.getAlphaCumprod(first + i / targets);
+				double alphaBarPrev = scheduler.getAlphaCumprod(i % targets);
+				sample[i] = Math.sqrt(1.0 - alphaBar);
+				expected[i] = (1.0 - alphaBarPrev) * Math.sqrt(alphaBar / alphaBarPrev / (1.0 - alphaBar));
+			}
+
+			CollectionProducer index = integers(0, size);
+			CollectionProducer t = floor(index.divide(c((double) targets))).add(c((double) first));
+			CollectionProducer tPrev = index.mod((double) targets);
+			PackedCollection zero = new PackedCollection(shape(size));
+			double[] actual = scheduler.stepDDIM(c(shape(size), sample), cp(zero), t, tPrev, 1.0, cp(zero),
+					PredictionType.SAMPLE).evaluate().toArray();
+			Assert.assertArrayEquals(schedule + " coefficients", expected, actual, 1e-5);
 		}
 	}
 
@@ -478,6 +531,24 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 				Assert.assertEquals("stochastic t=" + t + " i=" + i,
 						expected + deviation * noise.toDouble(i), stochastic.toDouble(i), 1e-3);
 			}
+		}
+	}
+
+	/** Sampled timesteps are in {@code [0, numSteps)}, and over enough draws every one occurs. */
+	@Test(timeout = 120000)
+	public void sampledTimestepsCoverTheSchedule() {
+		int steps = 4;
+		boolean[] drawn = new boolean[steps];
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(steps, new Random(5));
+
+		for (int i = 0; i < 100; i++) {
+			int t = scheduler.sampleTimestep();
+			Assert.assertTrue("Timestep " + t + " is out of range", t >= 0 && t < steps);
+			drawn[t] = true;
+		}
+
+		for (int i = 0; i < steps; i++) {
+			Assert.assertTrue("Timestep " + i + " was never drawn", drawn[i]);
 		}
 	}
 }
