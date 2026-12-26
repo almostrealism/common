@@ -75,7 +75,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		assertEquals(10, buffer.getWritePosition());
 
 		for (int i = 0; i < 10; i++) {
-			assertEquals(i * 0.1, buffer.getSample(i), 0.0001);
+			assertEquals(i * 0.1, buffer.getBuffer().toDouble(i), 0.0001);
 		}
 	}
 
@@ -94,12 +94,12 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		assertEquals(15, buffer.getTotalFramesWritten());
 		assertEquals(5, buffer.getWritePosition());
 
-		assertEquals(11.0, buffer.getSample(0), 0.0001);
-		assertEquals(12.0, buffer.getSample(1), 0.0001);
-		assertEquals(15.0, buffer.getSample(4), 0.0001);
+		assertEquals(11.0, buffer.getBuffer().toDouble(0), 0.0001);
+		assertEquals(12.0, buffer.getBuffer().toDouble(1), 0.0001);
+		assertEquals(15.0, buffer.getBuffer().toDouble(4), 0.0001);
 
-		assertEquals(6.0, buffer.getSample(5), 0.0001);
-		assertEquals(10.0, buffer.getSample(9), 0.0001);
+		assertEquals(6.0, buffer.getBuffer().toDouble(5), 0.0001);
+		assertEquals(10.0, buffer.getBuffer().toDouble(9), 0.0001);
 	}
 
 	/**
@@ -118,8 +118,8 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		assertEquals(10, buffer.getWritePosition());
 		assertEquals(10, buffer.getTotalFramesWritten());
 
-		assertEquals(1.0, buffer.getSample(0), 0.0001);
-		assertEquals(10.0, buffer.getSample(9), 0.0001);
+		assertEquals(1.0, buffer.getBuffer().toDouble(0), 0.0001);
+		assertEquals(10.0, buffer.getBuffer().toDouble(9), 0.0001);
 	}
 
 	/**
@@ -134,7 +134,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		buffer.write(samples);
 
-		PackedCollection captured = buffer.getCapturedAudio();
+		PackedCollection captured = buffer.getCapturedAudio().evaluate();
 
 		assertEquals(50, captured.getMemLength());
 		for (int i = 0; i < 50; i++) {
@@ -313,7 +313,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		buffer.destroy();
 
-		assertEquals(0.75, buffer.getSample(10), 1e-6);
+		assertEquals(0.75, buffer.getBuffer().toDouble(10), 1e-6);
 		assertFalse(buffer.nonZeroFrames().evaluate().toDouble(0) > 0.0);
 		assertEquals(0.0, buffer.peak().evaluate().toDouble(0), 0.0);
 		assertEquals(0.0, buffer.rms().evaluate().toDouble(0), 0.0);
@@ -608,7 +608,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		assertHasAudio(buffer);
 
 		buffer.destroy();
-		assertTrue(Double.isNaN(buffer.getSample(1)));
+		assertTrue(Double.isNaN(buffer.getBuffer().toDouble(1)));
 		assertSilent(buffer);
 
 		buffer.write(pack(0.5));

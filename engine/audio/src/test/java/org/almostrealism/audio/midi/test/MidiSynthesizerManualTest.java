@@ -704,7 +704,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		// Sample some values from the buffer
 		log("\nFirst 10 samples:");
 		for (int i = 0; i < 10 && i < bufferLine.getTotalFramesWritten(); i++) {
-			log("  [" + i + "] = " + bufferLine.getSample(i));
+			log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 		}
 
 		// Check mid-buffer samples (should be in the note)
@@ -712,7 +712,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		if (midPoint > 0) {
 			log("\nSamples around frame " + midPoint + " (during note):");
 			for (int i = midPoint; i < midPoint + 10 && i < bufferLine.getTotalFramesWritten(); i++) {
-				log("  [" + i + "] = " + bufferLine.getSample(i));
+				log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 			}
 		}
 
@@ -876,7 +876,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		// Sample first 20 values
 		log("\nFirst 20 samples:");
 		for (int i = 0; i < 20 && i < bufferLine.getTotalFramesWritten(); i++) {
-			log("  [" + i + "] = " + bufferLine.getSample(i));
+			log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 		}
 
 		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {
@@ -1002,7 +1002,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		// Sample first 20 values
 		log("\nFirst 20 samples:");
 		for (int i = 0; i < 20 && i < bufferLine.getTotalFramesWritten(); i++) {
-			log("  [" + i + "] = " + bufferLine.getSample(i));
+			log("  [" + i + "] = " + bufferLine.getBuffer().toDouble(i));
 		}
 
 		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {

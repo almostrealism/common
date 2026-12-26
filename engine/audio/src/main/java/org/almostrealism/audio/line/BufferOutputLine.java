@@ -102,7 +102,8 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 		int frameCount = LineUtilities.frameCount(sample);
 		int bufferSize = getBufferSize();
 
-		for (int i = 0; i < frameCount; i++) {
+		int offset = 0;
+		while (offset < frameCount) {
 			if (writePosition >= bufferSize) {
 				if (circular) {
 					writePosition = 0;
@@ -111,9 +112,11 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 				}
 			}
 
-			buffer.setFrom(writePosition, sample, i, 1);
-			writePosition++;
-			totalFramesWritten++;
+			int frames = Math.min(frameCount - offset, bufferSize - writePosition);
+			buffer.setFrom(writePosition, sample, offset, frames);
+			writePosition += frames;
+			totalFramesWritten += frames;
+			offset += frames;
 		}
 
 		updateCapturedFrameCount();
@@ -155,19 +158,15 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	}
 
 	/**
-	 * Returns a copy of the buffer containing only the written samples.
-	 * If more frames have been written than the buffer size (due to circular
-	 * wrapping), returns the full buffer.
+	 * Returns a producer for the captured samples: the frames written so far, or the whole
+	 * buffer once circular writing has wrapped. The number of frames is the capture at the
+	 * time this method is called; the samples are read from the buffer when the producer is
+	 * evaluated.
 	 *
-	 * @return A PackedCollection containing the captured audio
+	 * @return a producer with one element per captured frame
 	 */
-	public PackedCollection getCapturedAudio() {
-		int framesToCopy = capturedFrames();
-		PackedCollection result = new PackedCollection(framesToCopy);
-
-		result.setFrom(0, buffer, 0, framesToCopy);
-
-		return result;
+	public CollectionProducer getCapturedAudio() {
+		return cp(buffer).subset(shape(capturedFrames()), 0);
 	}
 
 	/**
@@ -216,16 +215,6 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 	 */
 	public void setCircular(boolean circular) {
 		this.circular = circular;
-	}
-
-	/**
-	 * Returns the sample value at the specified frame index.
-	 *
-	 * @param frame The frame index
-	 * @return The sample value at that frame
-	 */
-	public double getSample(int frame) {
-		return buffer.toDouble(frame);
 	}
 
 	/**
