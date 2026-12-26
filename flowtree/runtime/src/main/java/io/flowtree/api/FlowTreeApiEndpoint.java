@@ -621,6 +621,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.pendingJobRecovery = new PendingJobRecovery(
                 new File(dataDirectory, PendingJobRecovery.DATABASE_NAME).getAbsolutePath());
         this.pendingJobRecovery.initialize();
+        if (statsQueryHandler.store() != null) statsQueryHandler.store().setRecovery(pendingJobRecovery);
         branchQueue.open(dataDirectory);
     }
 
@@ -671,6 +672,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public void setStatsStore(JobStatsStore statsStore) {
         this.statsQueryHandler = new StatsQueryHandler(statsStore);
         this.jobLifecycleRecorder = new JobLifecycleRecorder(statsStore);
+        if (statsStore != null) statsStore.setRecovery(pendingJobRecovery);
     }
 
     /**
@@ -1239,17 +1241,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         // Controller-owned SUBMITTED row; see JobLifecycleRecorder.
-        jobLifecycleRecorder.recordSubmitted(factory.getTaskId(), workstreamId,
+        jobLifecycleRecorder.recordSubmitted(factory, body, workstreamId,
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
                 requiredLabels, Instant.now());
         remediationGuard.dispatched(factory.getTaskId(), remediated,
                 admission.reportedOn(JsonFieldExtractor.extractString(body, "reportedCommit")));
         branchQueue.started(factory.getTaskId());
-        // Persist for restart recovery; cleared at the terminal choke point.
-        if (pendingJobRecovery != null) {
-            pendingJobRecovery.persist(factory.getTaskId(), factory.toWire(), body);
-        }
 
         // Notify that the job has been submitted (not yet executing)
         JobCompletionEvent startEvent = JobCompletionEvent.started(factory.getTaskId(), factory.getDisplaySummary());

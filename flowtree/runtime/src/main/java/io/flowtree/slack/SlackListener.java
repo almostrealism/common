@@ -726,7 +726,7 @@ public class SlackListener implements ConsoleFeatures {
 
         JobStatsStore statsStore = wsNotifier.getStatsStore();
         if (statsStore != null) {
-            statsStore.recordJobSubmitted(factory.getTaskId(), workstream.getWorkstreamId(),
+            statsStore.recordJobSubmitted(factory, null, workstream.getWorkstreamId(),
                     factory.getDisplaySummary(), null, requiredLabels, Instant.now());
         }
         wsNotifier.onJobSubmitted(workstream.getWorkstreamId(), startEvent, replyTo);

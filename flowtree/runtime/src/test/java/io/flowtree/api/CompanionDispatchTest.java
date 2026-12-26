@@ -468,6 +468,21 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         assertTrue("the answer names the owner", json.get("matchedAsDependentRepo").asBoolean());
     }
 
+    /**
+     * Owner not on GitHub: its primary repository has no pull request whose
+     * review loop could cover the companion, so the review is dispatched rather
+     * than refused as if a lookup had failed.
+     */
+    @Test(timeout = 15000)
+    public void companionReviewIsDispatchedWhenThePrimaryIsNotOnGitHub() {
+        owner.setRepoUrl("https://git.example.org/acme/widgets.git");
+        String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
+                + "\",\"remediationPass\":true,\"settleWithoutReview\":true}";
+
+        assertNull(dispatch(new NotifierRegistry(notifier, null), null).decide(body, true,
+                WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner), BRANCH, COMPANION_REPO));
+    }
+
     /** A dispatcher over {@code registry} whose pull-request lookup always answers {@code prs}. */
     private static CompanionDispatch dispatch(NotifierRegistry registry, List<PullRequest> prs) {
         return new CompanionDispatch(registry, handler(registry, prs));

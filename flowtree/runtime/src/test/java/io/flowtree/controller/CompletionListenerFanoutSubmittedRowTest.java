@@ -17,6 +17,7 @@
 package io.flowtree.controller;
 
 import io.flowtree.Server;
+import io.flowtree.api.PendingJobRecovery;
 import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;
@@ -40,7 +41,8 @@ import static org.junit.Assert.assertEquals;
  * which does not pass through the submit endpoint, records the
  * controller-owned {@code SUBMITTED} row every dispatched job has, so the job
  * store (and every reader of the work in flight on a branch) sees it before a
- * worker starts it.
+ * worker starts it, together with the factory a restarted controller needs to
+ * dispatch it again.
  */
 public class CompletionListenerFanoutSubmittedRowTest extends TestSuiteBase {
 
@@ -51,7 +53,8 @@ public class CompletionListenerFanoutSubmittedRowTest extends TestSuiteBase {
 
     /**
      * The wake-up's {@code SUBMITTED} row names the dispatched job and the
-     * listener workstream.
+     * listener workstream, and a recovery store opened after a restart hands
+     * that job back.
      *
      * @throws IOException if the store directory or the server cannot be created
      */
@@ -69,6 +72,11 @@ public class CompletionListenerFanoutSubmittedRowTest extends TestSuiteBase {
         File dir = Files.createTempDirectory("wake-up-row").toFile();
         JobStatsStore store = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
         store.initialize();
+        String recoveryPath = new File(dir, PendingJobRecovery.DATABASE_NAME).getAbsolutePath();
+        PendingJobRecovery recovery = new PendingJobRecovery(recoveryPath);
+        recovery.initialize();
+        store.setRecovery(recovery);
+        PendingJobRecovery restarted = new PendingJobRecovery(recoveryPath);
         try {
             RecordingServer server = new RecordingServer();
             CompletionListenerFanout fanout = new CompletionListenerFanout(() -> true, () -> workstreams,
@@ -81,7 +89,16 @@ public class CompletionListenerFanoutSubmittedRowTest extends TestSuiteBase {
             List<PendingJob> pending = store.getPendingJobs(LISTENER_ID);
             assertEquals(1, pending.size());
             assertEquals(server.added.get(0).getTaskId(), pending.get(0).jobId());
+
+            recovery.close();
+            restarted.initialize();
+            List<JobFactory> recovered = new ArrayList<>();
+            restarted.recover(List.of(pending.get(0).jobId()), recovered::add);
+            assertEquals(List.of(pending.get(0).jobId()),
+                    recovered.stream().map(JobFactory::getTaskId).toList());
         } finally {
+            recovery.close();
+            restarted.close();
             store.close();
         }
     }

@@ -19,6 +19,8 @@ package io.flowtree.controller;
 import io.flowtree.git.RepositoryUrl;
 import io.flowtree.workstream.Workstream;
 
+import java.util.Objects;
+
 /**
  * The pull request a remediation pass works on: the workstream the pass runs on
  * and the repository, of those the workstream's jobs check out, whose pull
@@ -33,9 +35,10 @@ import io.flowtree.workstream.Workstream;
  * in its own repository.</p>
  *
  * <p>The repository is kept in its canonical form
- * ({@link RepositoryUrl#getCanonicalUrl()}), so every spelling of its URL is one
- * target and one record, whether or not the workstream lists the repository, and
- * a workstream whose list is rewritten in another spelling keeps its records.
+ * ({@link RepositoryUrl#getCanonicalUrl()}), so every spelling of its URL on one
+ * host is one target and one record, whether or not the workstream lists the
+ * repository, and a workstream whose list is rewritten in another spelling keeps
+ * its records.
  * {@link Workstream#repositoryNamed} gives the URL the workstream lists for it.</p>
  *
  * @param workstreamId the workstream the pass runs on
@@ -52,8 +55,8 @@ public record RemediationTarget(String workstreamId, String repoUrl) {
 
     /**
      * Returns the pull request a submission for {@code repoUrl} on
-     * {@code workstream} works on. A workstream with no repository has one pull
-     * request.
+     * {@code workstream} works on. On a workstream with no repository of its
+     * own, each repository a submission names has its own pull request.
      *
      * @param workstream the workstream the submission resolved to
      * @param repoUrl    the repository the submission names; {@code null} or blank
@@ -61,9 +64,9 @@ public record RemediationTarget(String workstreamId, String repoUrl) {
      * @return the target
      */
     public static RemediationTarget of(Workstream workstream, String repoUrl) {
-        String own = workstream.getRepoUrl();
-        String named = own == null ? null : workstream.repositoryNamed(repoUrl);
-        return new RemediationTarget(workstream.getWorkstreamId(), own == null || own.equals(named) ? null : named);
+        String named = workstream.repositoryNamed(repoUrl);
+        return new RemediationTarget(workstream.getWorkstreamId(),
+                Objects.equals(named, workstream.getRepoUrl()) ? null : named);
     }
 
     /**

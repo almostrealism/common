@@ -52,13 +52,23 @@ public class RemediationTargetTest extends TestSuiteBase {
         Assert.assertEquals(own, RemediationTarget.of(workstream(), null));
         Assert.assertEquals(own, RemediationTarget.of(workstream(), ""));
         Assert.assertEquals(own, RemediationTarget.of(workstream(), "git@github.com:acme/widgets.git"));
-        Assert.assertEquals("a workstream with no repository has one pull request",
-                new RemediationTarget("ws-2", null),
-                RemediationTarget.of(new Workstream("ws-2", "C2", "#none"), COMPANION));
 
         Assert.assertEquals("a blank repository is the workstream's own", own, new RemediationTarget("ws-1", " "));
         Assert.assertEquals(PRIMARY, workstream().repositoryNamed(own.repoUrl()));
         Assert.assertEquals(List.of(COMPANION), workstream().companions(own.repoUrl()));
+    }
+
+    /**
+     * On a workstream with no repository, a pass that names one works on that
+     * repository's pull request, and a pass that names none on the workstream's
+     * own.
+     */
+    @Test(timeout = 10000)
+    public void aRepositoryNamedOnAWorkstreamWithoutOneIsKept() {
+        Workstream none = new Workstream("ws-2", "C2", "#none");
+        Assert.assertEquals(new RemediationTarget("ws-2", null), RemediationTarget.of(none, null));
+        Assert.assertEquals(new RemediationTarget("ws-2", COMPANION), RemediationTarget.of(none, COMPANION));
+        Assert.assertNotEquals(RemediationTarget.of(none, PRIMARY), RemediationTarget.of(none, COMPANION));
     }
 
     /**

@@ -19,7 +19,10 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.job.JobFactory;
+import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.jobs.ShellCommandJob;
+import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.junit.After;
@@ -112,6 +115,61 @@ public class PendingJobRecoveryEndpointTest extends FlowTreeApiSubmitTestBase {
     @Test(timeout = 30000)
     public void submittedJobSurvivesEndpointRestart() throws IOException {
         String jobId = submit();
+        assertEquals(jobId, redispatchedAfterRestart().getTaskId());
+    }
+
+    /**
+     * A shell command still pending when the controller stops is dispatched
+     * again by the restarted one: its {@code SUBMITTED} row outlives the
+     * restart and would otherwise hold its branch for a job nothing can start.
+     */
+    @Test(timeout = 30000)
+    public void submittedShellJobSurvivesEndpointRestart() throws IOException {
+        HttpURLConnection conn = openPost("/api/submit",
+                "{\"command\":\"echo recover\",\"workstreamId\":\"" + WORKSTREAM_ID + "\"}");
+        assertEquals(200, conn.getResponseCode());
+
+        JobFactory recovered = redispatchedAfterRestart();
+        Assert.assertTrue(recovered instanceof ShellCommandJob.Factory);
+        assertEquals("echo recover", ((ShellCommandJob.Factory) recovered).getCommand());
+    }
+
+    /**
+     * A job a Slack message submitted, which does not pass through the submit
+     * endpoint, survives a restart as one submitted there does.
+     */
+    @Test(timeout = 30000)
+    public void slackSubmittedJobSurvivesEndpointRestart() throws IOException {
+        notifier.setStatsStore(stats);
+        SlackDispatch slack = new SlackDispatch(notifier);
+        slack.setServer(server);
+        Assert.assertTrue("the Slack message dispatched a job",
+                slack.dispatch(notifier.getWorkstreams().get(WORKSTREAM_ID), "from Slack"));
+
+        CodingAgentJob recovered = (CodingAgentJob) redispatchedAfterRestart().nextJob();
+        assertEquals("from Slack", recovered.getPrompt());
+    }
+
+    /** A Slack listener whose message submission the test drives directly. */
+    private static final class SlackDispatch extends SlackListener {
+
+        /** Creates the listener over {@code notifier}. */
+        SlackDispatch(SlackNotifier notifier) {
+            super(notifier);
+        }
+
+        /** Submits a job for {@code prompt} as a Slack message to the workstream's channel does. */
+        boolean dispatch(Workstream workstream, String prompt) {
+            return submitJob(workstream, prompt, null, null);
+        }
+    }
+
+    /**
+     * Restarts the controller while the one job dispatched so far is pending,
+     * asserts that the job is dispatched again exactly once, and returns it.
+     */
+    private JobFactory redispatchedAfterRestart() throws IOException {
+        assertEquals("one job was dispatched", 1, server.queued.size());
         endpoint.stop();
 
         endpoint = new FlowTreeApiEndpoint(0, new SlackNotifier(null));
@@ -119,7 +177,8 @@ public class PendingJobRecoveryEndpointTest extends FlowTreeApiSubmitTestBase {
         endpoint.recoverPendingJobs();
 
         assertEquals("the restarted endpoint re-dispatches the job", 1, restarted.queued.size());
-        assertEquals(jobId, restarted.queued.get(0).getTaskId());
+        assertEquals(server.queued.get(0).getTaskId(), restarted.queued.get(0).getTaskId());
+        return restarted.queued.get(0);
     }
 
     /**

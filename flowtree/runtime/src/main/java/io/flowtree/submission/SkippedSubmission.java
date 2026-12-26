@@ -16,13 +16,10 @@
 
 package io.flowtree.submission;
 
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
-
-import java.util.List;
 
 /**
  * A submission the controller accepted but did not dispatch, and the record of
@@ -71,38 +68,17 @@ public final class SkippedSubmission {
     }
 
     /**
-     * Returns this skip with one more member.
+     * Returns this skip with one more member, its value rendered as its JSON
+     * counterpart: a flag, a string, or a list as an array.
      *
+     * @param <T>   the type of the value
      * @param name  the member name
      * @param value the member's value
      * @return the extended skip
      */
-    public SkippedSubmission with(String name, boolean value) {
-        return withAll(JsonFieldExtractor.MAPPER.createObjectNode().put(name, value));
-    }
-
-    /**
-     * Returns this skip with one more member.
-     *
-     * @param name  the member name
-     * @param value the member's value
-     * @return the extended skip
-     */
-    public SkippedSubmission with(String name, String value) {
-        return withAll(JsonFieldExtractor.MAPPER.createObjectNode().put(name, value));
-    }
-
-    /**
-     * Returns this skip with one more member, an array of strings.
-     *
-     * @param name   the member name
-     * @param values the array's elements
-     * @return the extended skip
-     */
-    public SkippedSubmission with(String name, List<String> values) {
+    public <T> SkippedSubmission with(String name, T value) {
         ObjectNode member = JsonFieldExtractor.MAPPER.createObjectNode();
-        ArrayNode array = member.putArray(name);
-        values.forEach(value -> array.add(value));
+        member.set(name, JsonFieldExtractor.MAPPER.valueToTree(value));
         return withAll(member);
     }
 

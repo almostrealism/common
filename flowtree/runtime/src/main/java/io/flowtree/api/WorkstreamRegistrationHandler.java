@@ -1183,9 +1183,12 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
      *
      * <p>This is the one place the companion-covered condition is decided; both
      * {@link CompanionDispatch} and {@link SettledCiHandler#automatedRejection}
-     * ask it. A lookup that could not reach GitHub, or a repository URL with no
-     * GitHub slug, answers {@link BranchPullRequestState#UNKNOWN}, which each
-     * caller reports as such rather than as an open pull request.</p>
+     * ask it. An owner whose primary repository is not on GitHub has no pull
+     * request whose review loop could cover the companion, and answers
+     * {@link BranchPullRequestState#NONE}. A lookup that could not reach GitHub
+     * answers {@link BranchPullRequestState#UNKNOWN}, which neither caller takes
+     * for an open pull request: the former fails the submission, so it can be
+     * sent again, and the latter starts the companion's own run.</p>
      *
      * @param resolution the successful resolution of the submission's workstream
      * @param branch     the shared branch
@@ -1194,8 +1197,8 @@ final class WorkstreamRegistrationHandler implements ConsoleFeatures {
     BranchPullRequestState ownerPullRequestState(Registration resolution, String branch) {
         if (!resolution.matchedAsDependentRepo()) return BranchPullRequestState.NONE;
         String ownerRepo = resolution.workstream().getGitHubSlug();
-        return BranchPullRequestState.of(
-                ownerRepo == null ? null : branchPullRequestLookup.apply(ownerRepo, branch));
+        if (ownerRepo == null) return BranchPullRequestState.NONE;
+        return BranchPullRequestState.of(branchPullRequestLookup.apply(ownerRepo, branch));
     }
 
     /**

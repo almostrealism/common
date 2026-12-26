@@ -441,6 +441,26 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A lost job of another workstream still holds a shared branch, since it can
+     * still start: a submission that asks for nothing is skipped naming it.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void lostJobHoldsASharedBranch() throws IOException {
+        Workstream owner = companionWithJobInFlight();
+        endpoint.completeJob(owner.getWorkstreamId(),
+                new JobCompletionEvent("owner-job", JobCompletionEvent.Status.SUCCESS, "done"));
+        Instant longAgo = Instant.now().minus(PendingJob.DEFAULT_LOST_THRESHOLD.plus(Duration.ofHours(1)));
+        stats.recordJobSubmitted("lost-job", owner.getWorkstreamId(), "never started", "ci", Map.of(), longAgo);
+
+        String plain = submit("plain", "");
+        Assert.assertTrue(plain, JsonFieldExtractor.extractBoolean(plain, "inFlight"));
+        Assert.assertTrue(plain, plain.contains("lost-job"));
+        Assert.assertTrue("nothing starts beside the lost job", server.queued.isEmpty());
+    }
+
+    /**
      * A queued entry waits for a job of a workstream that shares the branch only
      * through one of the job's dependent checkouts: when another job ends, the
      * entry stays queued behind that job, and it starts once that job ends.

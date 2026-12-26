@@ -37,10 +37,11 @@ import java.util.function.Consumer;
  * dispatch futures only in memory, and the persisted {@code job_timing} row in
  * {@code JobStatsStore} records a job's <em>metadata</em> but not the full
  * factory (repo, branch, prompt, phase config) needed to re-dispatch it. This
- * store closes that gap: at submission the endpoint persists the factory's
- * encoded blob here, keyed by job id; on startup the endpoint re-dispatches the
- * blob for every job the stats store still reports as {@code SUBMITTED}; and at
- * the terminal choke point the blob is cleared. Together with the item that
+ * store closes that gap: {@code JobStatsStore.recordJobSubmitted}, which every
+ * path that dispatches a job calls, persists the factory's encoded blob here
+ * with the job's row, keyed by job id; on startup the endpoint re-dispatches
+ * the blob for every job the stats store still reports as {@code SUBMITTED}; and
+ * at the terminal choke point the blob is cleared. Together with the item that
  * promotes a running job to {@code STARTED} on its first liveness signal, this
  * makes re-dispatch idempotent: a job that actually started is no longer
  * {@code SUBMITTED} and {@link #recover} never re-runs it.</p>

@@ -1057,13 +1057,11 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * because newer ones finished. Without a store the in-memory history is
      * all there is.</p>
      *
-     * <p>The store is not the only record of a submission: a job accepted
-     * through a path that notifies without persisting (a Slack message, the
-     * shell-command endpoint) exists only in the in-memory history until a
-     * worker reports it started. Every in-flight job of that history is
-     * therefore included too, unless the store records it as finished. Each
-     * job is listed once, even when it moves from pending to running between
-     * the two store queries.</p>
+     * <p>The store is not the only record of a submission: a job whose row
+     * could not be written exists only in the in-memory history. Every
+     * in-flight job of that history is therefore included too, unless the store
+     * records it as finished. Each job is listed once, even when it moves from
+     * pending to running between the two store queries.</p>
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of distinct running or pending job IDs

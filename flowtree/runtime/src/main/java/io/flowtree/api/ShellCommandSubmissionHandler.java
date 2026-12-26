@@ -88,8 +88,8 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
      * @param delayedJobs    the endpoint's dispatch queue to its FlowTree server
      * @param listeningPort  supplies the endpoint's current listening port
      * @param selfNotifyJobs registry of job IDs eligible for self-notify on completion
-     * @param lifecycle      records each job's {@code SUBMITTED} row; one without a
-     *                       stats store records nothing
+     * @param lifecycle      records each job's {@code SUBMITTED} row and recoverable
+     *                       factory; one without a stats store records nothing
      */
     ShellCommandSubmissionHandler(NotifierRegistry notifiers,
                                   SlackListener listener,
@@ -127,6 +127,7 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
         String jobId = factory.getTaskId();
         factory.setSelfNotify(selfNotify);
         if (selfNotify) {
+            // TODO(review): memory-only, so a job recovered after a restart no longer wakes its own workstream
             selfNotifyJobs.add(jobId);
         }
         if (listener != null && listener.getDefaultWorkspacePath() != null) {
@@ -144,7 +145,7 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
         JobCompletionEvent startEvent = JobCompletionEvent.started(
                 jobId, ShellCommandJob.summarizeCommand(command));
         startEvent.withGitInfo(factory.getTargetBranch(), null, null, null, false);
-        lifecycle.recordSubmitted(jobId, workstream.getWorkstreamId(), startEvent.getDescription(),
+        lifecycle.recordSubmitted(factory, null, workstream.getWorkstreamId(), startEvent.getDescription(),
                 null, labels, Instant.now());
         notifiers.completionListener(workstream.getWorkstreamId())
                 .onJobSubmitted(workstream.getWorkstreamId(), startEvent);
