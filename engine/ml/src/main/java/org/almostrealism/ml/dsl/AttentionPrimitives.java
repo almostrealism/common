@@ -45,7 +45,8 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  * build the stages of attention ({@code attention_scores}, {@code causal_mask},
  * {@code weighted_values}, {@code sequence_causal_mask}, {@code sequence_window_mask},
  * {@code key_mask}, {@code attention_blocks}, {@code join_attention_blocks}) and of rotary position
- * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation}, {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
+ * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
+ * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
  * {@link AttentionFeatures} and {@link RotationFeatures} method of the same purpose. This class is
  * a {@link PdslExtension} named in {@code META-INF/services}, so every {@link PdslInterpreter}
  * registers these primitives whenever this module is on the classpath.</p>
@@ -169,11 +170,12 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * attention. On a {@code [batch, heads, queries, keys]} score tensor, every key outside the
 	 * query's window (key {@code j < i - left} or {@code j > i + right} for query {@code i}) receives
 	 * a large negative bias so its softmax weight underflows to zero, and every key inside it is left
-	 * unchanged, so each position attends only to its neighbours. Over
-	 * a whole sequence the scores it masks grow with the square of the length; folded with
-	 * {@code attention_blocks} into queries of {@code block} positions and keys that start {@code halo}
-	 * blocks earlier, the same window is {@code (left - halo * block, right + halo * block)}. A window that excludes no key (one spanning every chunk of
-	 * chunked attention, for example) masks nothing, and the stage passes the scores through.
+	 * unchanged, so each position attends only to its neighbours. Over a whole sequence the scores it
+	 * masks grow with the square of the length; folded with {@code attention_blocks} into queries of
+	 * {@code block} positions and keys that start {@code halo} blocks earlier, the same window is
+	 * {@code (left - halo * block, right + halo * block)}. A window that excludes no key (one spanning
+	 * every chunk of chunked attention, for example) masks nothing, and the stage passes the scores
+	 * through.
 	 *
 	 * @param args two arguments: the number of positions before and after the query that are attended
 	 * @param ctx  the call context

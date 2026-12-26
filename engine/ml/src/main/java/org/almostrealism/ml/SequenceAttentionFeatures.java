@@ -203,9 +203,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * unchanged.</p>
 	 *
 	 * <p>When {@code causal} is set, position {@code i} attends only to keys {@code j <= i}: the
-	 * {@link #windowLogitMask logit mask} of the window that reaches no later key is added to the attention logits before
-	 * the softmax over key positions, alongside the key mask, so a key is attended only when it is
-	 * both causally allowed and unmasked.</p>
+	 * {@link #windowLogitMask logit mask} of the window that reaches no later key is added to the
+	 * attention logits before the softmax over key positions, alongside the key mask, so a key is
+	 * attended only when it is both causally allowed and unmasked.</p>
 	 *
 	 * <p>The key and value branches are the second operands of the two attention products rather
 	 * than host-side copies, so the backward pass delivers gradients to the query, key and value
@@ -557,6 +557,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param projectionFactory factory for creating the context projection
 	 * @param normType          family of the key normalization
 	 * @return the operand blocks, in the order of the sections of the projection
+	 * @throws IllegalArgumentException if the projection is not a whole number of sections of width
+	 *                                  {@code dim}, or does not hold at least one key section and a value
+	 *                                  section after them
 	 */
 	default List<Block> crossAttentionOperands(int batchSize, int contextSeqLen, int dim, int heads,
 											   PackedCollection toKvWeight, int keys,
@@ -565,6 +568,10 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 											   NormalizationType normType) {
 		int dimHead = dim / heads;
 		int sections = toKvWeight.getShape().length(0) / dim;
+		if (sections * dim != toKvWeight.getShape().length(0) || keys < 1 || keys >= sections) {
+			throw new IllegalArgumentException("Context projection " + toKvWeight.getShape()
+					+ " does not hold " + keys + " key section(s) and the values in sections of width " + dim);
+		}
 
 		SequentialBlock contextBranch = contextInput.branch();
 		contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
@@ -939,6 +946,11 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * sequence are zero, including those that complete the last block; folding the validity of the keys in
 	 * the same way marks them as invalid. One block without a halo is {@code rows} itself.
 	 *
+	 * <p>The fold is the sequence {@link #pad(TraversalPolicy, Producer, int...) padded} with those zero
+	 * rows and {@link #enumerate(int, int, int, Producer) enumerated} into windows of
+	 * {@code (1 + 2 * halo) * block} positions that start one block apart, so it is the same
+	 * computation as any other sliding window over a padded sequence.</p>
+	 *
 	 * @param rows  the rows, {@code [batch, heads, positions, features]}
 	 * @param block the number of positions in a block
 	 * @param halo  how many neighbouring blocks to include on each side
@@ -954,26 +966,13 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		if (block == positions && halo == 0) return rows;
 
 		int blocks = (positions + block - 1) / block;
-		int before = halo * block;
-		int after = (blocks + halo) * block - positions;
+		int width = (1 + 2 * halo) * block;
+		int paddedLength = (blocks + 2 * halo) * block;
 
-		CollectionProducer padded = rows;
-		if (before > 0) {
-			padded = concat(2, zeros(shape(batch, heads, before, features)), padded);
-		}
-		if (after > 0) {
-			padded = concat(2, padded, zeros(shape(batch, heads, after, features)));
-		}
-
-		CollectionProducer[] neighbours = new CollectionProducer[1 + 2 * halo];
-		for (int i = 0; i < neighbours.length; i++) {
-			neighbours[i] = padded.subset(shape(batch, heads, blocks * block, features), 0, 0, i * block, 0)
-					.reshape(batch, heads, blocks, block, features);
-		}
-
-		CollectionProducer folded = neighbours.length == 1 ? neighbours[0] : concat(3, neighbours);
-		return permute(folded, 0, 2, 1, 3, 4)
-				.reshape(batch * blocks, heads, neighbours.length * block, features);
+		CollectionProducer padded = paddedLength == positions ? rows :
+				pad(shape(batch, heads, paddedLength, features), rows, 0, 0, halo * block, 0);
+		CollectionProducer windows = enumerate(2, width, block, traverse(0, padded));
+		return permute(windows, 1, 0, 2, 3, 4).reshape(batch * blocks, heads, width, features);
 	}
 
 	/**

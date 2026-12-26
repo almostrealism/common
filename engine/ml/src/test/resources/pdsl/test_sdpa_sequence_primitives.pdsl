@@ -15,6 +15,10 @@
  *   causal_with_argument()         sequence_causal_mask given an argument, rejected
  *   window_scores(left, right)     sequence_window_mask on [batch, heads, queries, keys] scores
  *   window_with_one_side(left)     sequence_window_mask given one argument, rejected
+ *   blocks(block, halo)            attention_blocks on [batch, heads, positions, features] rows
+ *   blocks_joined(block, batch, positions)
+ *                                  attention_blocks(block, 0) then join_attention_blocks: the rows
+ *                                  of the sequence again
  */
 
 layer sdp_branch_keys(factor: float) {
@@ -65,4 +69,13 @@ layer window_scores(left: int, right: int) {
 
 layer window_with_one_side(left: int) {
     sequence_window_mask(left)
+}
+
+layer blocks(block: int, halo: int) {
+    attention_blocks(block, halo)
+}
+
+layer blocks_joined(block: int, batch: int, positions: int) {
+    attention_blocks(block, 0)
+    join_attention_blocks(batch, positions)
 }

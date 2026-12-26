@@ -28,6 +28,7 @@ import org.junit.Test;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 
 /**
@@ -65,6 +66,9 @@ public class SdpaPrimitivesTest extends TestSuiteBase implements AttentionFeatur
 
 	/** Dimension per head of the fixtures. */
 	private static final int DIM = 5;
+
+	/** Sequence length of the attention-block fixtures: not a multiple of their block length. */
+	private static final int BLOCK_POSITIONS = 7;
 
 	/** The factor the branch fixtures scale their input by to form the product's operand. */
 	private static final double BRANCH_FACTOR = 2.0;
@@ -528,6 +532,119 @@ public class SdpaPrimitivesTest extends TestSuiteBase implements AttentionFeatur
 		} catch (PdslParseException expected) {
 			Assert.assertTrue(expected.getMessage(),
 					expected.getMessage().contains("[batch, heads, queries, keys]"));
+		}
+	}
+
+	/**
+	 * {@code attention_blocks(block, halo)} folds {@code [batch, heads, positions, features]} rows into
+	 * blocks of {@code block} positions, each holding the {@code halo} blocks on either side, with zero
+	 * rows beyond the sequence: with a halo, without one (where only the rows completing the last
+	 * block are zero), and over a batch of two, so that sequences are not mixed across the batch.
+	 */
+	@Test(timeout = 120000)
+	public void attentionBlocksFoldEachBlockWithItsNeighbours() {
+		assertAttentionBlocks(1, 3, 1);
+		assertAttentionBlocks(1, 3, 0);
+		assertAttentionBlocks(2, 2, 1);
+	}
+
+	/**
+	 * One block without a halo is the input itself, and {@code join_attention_blocks} after
+	 * {@code attention_blocks(block, 0)} recovers the sequence, dropping the rows that completed the
+	 * last block.
+	 */
+	@Test(timeout = 120000)
+	public void joinAttentionBlocksRecoversTheSequence() {
+		PackedCollection input = new PackedCollection(shape(2, HEADS, BLOCK_POSITIONS, DIM)).randnFill();
+		double[] in = input.doubleStream().toArray();
+
+		Map<String, Object> single = new HashMap<>();
+		single.put("block", BLOCK_POSITIONS);
+		single.put("halo", 0);
+		assertArrayEquals("single block", in,
+				run(SEQUENCE_FIXTURE, "blocks", input.getShape(), single, input), 0.0);
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("block", 3);
+		args.put("batch", 2);
+		args.put("positions", BLOCK_POSITIONS);
+		assertArrayEquals("joined blocks", in,
+				run(SEQUENCE_FIXTURE, "blocks_joined", input.getShape(), args, input), 0.0);
+	}
+
+	/**
+	 * {@code attention_blocks} rejects a block that is not positive, a negative halo and rows without
+	 * four axes; {@code join_attention_blocks} rejects blocks that do not make up the sequence it is
+	 * given.
+	 */
+	@Test(timeout = 60000)
+	public void attentionBlocksRejectInvalidArgumentsAndShapes() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parseResource(SEQUENCE_FIXTURE);
+		TraversalPolicy rows = shape(BATCH, HEADS, BLOCK_POSITIONS, DIM);
+
+		assertBlocksRejected(loader, program, "blocks", rows, Map.of("block", 0, "halo", 0),
+				"positive block");
+		assertBlocksRejected(loader, program, "blocks", rows, Map.of("block", 3, "halo", -1),
+				"non-negative halo");
+		assertBlocksRejected(loader, program, "blocks", shape(HEADS, BLOCK_POSITIONS, DIM),
+				Map.of("block", 3, "halo", 0), "[batch, heads, positions, features]");
+		assertBlocksRejected(loader, program, "blocks_joined", rows,
+				Map.of("block", 3, "batch", BATCH, "positions", 4), "is not a batch of");
+		assertBlocksRejected(loader, program, "blocks_joined", rows,
+				Map.of("block", 3, "batch", 0, "positions", BLOCK_POSITIONS), "is not a batch of");
+	}
+
+	/**
+	 * Asserts that building a fixture layer is rejected with a message containing {@code expected}.
+	 *
+	 * @param loader     the loader
+	 * @param program    the parsed fixture
+	 * @param layer      the fixture layer name
+	 * @param inputShape the layer's input shape
+	 * @param args       the layer's arguments
+	 * @param expected   text the rejection's message must contain
+	 */
+	private void assertBlocksRejected(PdslLoader loader, PdslNode.Program program, String layer,
+									  TraversalPolicy inputShape, Map<String, Object> args, String expected) {
+		try {
+			loader.buildLayer(program, layer, inputShape, new HashMap<>(args));
+			Assert.fail(layer + " " + args + " on " + inputShape + " should be rejected");
+		} catch (PdslParseException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(expected));
+		}
+	}
+
+	/**
+	 * Runs {@code attention_blocks(block, halo)} over random rows of {@link #BLOCK_POSITIONS} positions
+	 * and compares every element with the definition of the folding.
+	 *
+	 * @param batch the batch dimension of the rows
+	 * @param block the number of positions in a block
+	 * @param halo  how many neighbouring blocks each block holds on either side
+	 */
+	private void assertAttentionBlocks(int batch, int block, int halo) {
+		PackedCollection input = new PackedCollection(shape(batch, HEADS, BLOCK_POSITIONS, DIM)).randnFill();
+		double[] in = input.doubleStream().toArray();
+		Map<String, Object> args = new HashMap<>();
+		args.put("block", block);
+		args.put("halo", halo);
+
+		int blocks = (BLOCK_POSITIONS + block - 1) / block;
+		int width = (1 + 2 * halo) * block;
+		double[] actual = run(SEQUENCE_FIXTURE, "blocks", input.getShape(), args, input);
+		assertEquals("folded length", batch * blocks * HEADS * width * DIM, actual.length);
+		for (int idx = 0; idx < actual.length; idx++) {
+			int f = idx % DIM;
+			int n = (idx / DIM) % width;
+			int h = (idx / (DIM * width)) % HEADS;
+			int k = (idx / (DIM * width * HEADS)) % blocks;
+			int b = idx / (DIM * width * HEADS * blocks);
+			int position = k * block - halo * block + n;
+			double expected = position < 0 || position >= BLOCK_POSITIONS ? 0.0
+					: in[((b * HEADS + h) * BLOCK_POSITIONS + position) * DIM + f];
+			assertEquals("blocks (" + block + ", " + halo + ") batch " + batch + " element " + idx,
+					expected, actual[idx], 0.0);
 		}
 	}
 
