@@ -117,6 +117,35 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A block's cross-attention keys are exactly the {@code cross_} entries the manifest holds for that
+	 * block when cross-attention is enabled, under both normalization families, and stay the same when a
+	 * conditioning sequence of length zero removes them from the manifest. The manifest is unmodifiable.
+	 */
+	@Test(timeout = 60000)
+	public void crossAttentionKeysMatchTheManifest() {
+		for (NormalizationType type : new NormalizationType[] {NormalizationType.LAYER, NormalizationType.RMS}) {
+			DiffusionTransformerConfig config = StableAudio3.mediumTransformer(COND_DIM, COND_SEQ_LEN)
+					.withNormalization(type);
+			DiffusionTransformerConfig disabled = config.withSequenceLengths(config.getAudioSeqLen(), 0);
+			int expectedCount = type == NormalizationType.RMS ? 6 : 9;
+
+			for (int layer : new int[] {0, config.getDepth() - 1}) {
+				String prefix = "model.model.transformer.layers." + layer + ".cross_";
+				TreeSet<String> manifest = new TreeSet<>();
+				config.weightShapes().keySet().stream().filter(key -> key.startsWith(prefix)).forEach(manifest::add);
+
+				Assert.assertEquals(type + " layer " + layer, expectedCount, manifest.size());
+				Assert.assertEquals(manifest, new TreeSet<>(config.crossAttentionKeys(layer)));
+				Assert.assertEquals(manifest, new TreeSet<>(disabled.crossAttentionKeys(layer)));
+				Assert.assertTrue(disabled.weightShapes().keySet().stream().noneMatch(key -> key.startsWith(prefix)));
+			}
+		}
+
+		Map<String, int[]> manifest = StableAudio3.mediumTransformer(COND_DIM, COND_SEQ_LEN).weightShapes();
+		Assert.assertThrows(UnsupportedOperationException.class, () -> manifest.put("extra", new int[] {1}));
+	}
+
+	/**
 	 * The transformer reads no learned differential lambda, so a configuration asking for
 	 * {@link AttentionVariant#DIFFERENTIAL} is rejected rather than failing later at build time.
 	 */

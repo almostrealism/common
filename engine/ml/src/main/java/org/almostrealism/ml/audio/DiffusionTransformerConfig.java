@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -573,13 +574,7 @@ public final class DiffusionTransformerConfig {
 			shapes.put(layerKey(i, SELF_ATTN + TO_OUT), new int[] {dim, dim});
 			putQueryKeyNorms(shapes, layerKey(i, SELF_ATTN));
 			if (crossAttention) {
-				putNorm(shapes, layerKey(i, CROSS_ATTEND_NORM));
-				shapes.put(layerKey(i, CROSS_ATTN + TO_Q),
-						new int[] {attentionVariant.getCrossQuerySections() * dim, dim});
-				shapes.put(layerKey(i, CROSS_ATTN + TO_KV),
-						new int[] {attentionVariant.getCrossContextSections() * dim, dim});
-				shapes.put(layerKey(i, CROSS_ATTN + TO_OUT), new int[] {dim, dim});
-				putQueryKeyNorms(shapes, layerKey(i, CROSS_ATTN));
+				putCrossAttention(shapes, i);
 			}
 			putNorm(shapes, layerKey(i, FF_NORM));
 			shapes.put(layerKey(i, FF_KEYS.get(0)), new int[] {8 * dim, dim});
@@ -712,6 +707,40 @@ public final class DiffusionTransformerConfig {
 		if (shift != null) {
 			shapes.put(shift, new int[] {embedDim});
 		}
+	}
+
+	/**
+	 * The keys of the cross-attention parameters of one transformer block under this configuration's
+	 * normalization family and attention variant, whether or not the configuration enables
+	 * cross-attention. A model whose cross-attention is disabled uses these to accept a checkpoint
+	 * that carries them.
+	 *
+	 * @param layer the block index
+	 * @return the block's cross-attention keys, in manifest order
+	 */
+	Set<String> crossAttentionKeys(int layer) {
+		Map<String, int[]> shapes = new LinkedHashMap<>();
+		putCrossAttention(shapes, layer);
+		return Collections.unmodifiableSet(shapes.keySet());
+	}
+
+	/**
+	 * Adds the cross-attention parameters of one transformer block to a shape map: the normalization
+	 * before it, the query, context and output projections (whose widths the attention variant fixes)
+	 * and the query/key norms.
+	 *
+	 * @param shapes the map to add to
+	 * @param layer  the block index
+	 */
+	private void putCrossAttention(Map<String, int[]> shapes, int layer) {
+		int dim = embedDim;
+		putNorm(shapes, layerKey(layer, CROSS_ATTEND_NORM));
+		shapes.put(layerKey(layer, CROSS_ATTN + TO_Q),
+				new int[] {attentionVariant.getCrossQuerySections() * dim, dim});
+		shapes.put(layerKey(layer, CROSS_ATTN + TO_KV),
+				new int[] {attentionVariant.getCrossContextSections() * dim, dim});
+		shapes.put(layerKey(layer, CROSS_ATTN + TO_OUT), new int[] {dim, dim});
+		putQueryKeyNorms(shapes, layerKey(layer, CROSS_ATTN));
 	}
 
 	/**

@@ -682,6 +682,10 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * Adds one transformer block per layer of the checkpoint to the model, between the input stage and
 	 * the output stage that {@link #buildModel()} adds around them.
 	 *
+	 * <p>The weights of a feature the configuration disables (cross-attention, adaLN modulation, local
+	 * additive conditioning) are marked expected-unused, so that {@link #validateWeights()} accepts a
+	 * checkpoint that carries them.</p>
+	 *
 	 * @param model        The model to add the blocks to
 	 * @param condEmbed    Block providing cross-attention conditioning (may be null)
 	 * @param conditioning The combined timestep and global conditioning, which drives the blocks'
@@ -696,20 +700,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		boolean hasCrossAttention = config.getCondTokenDim() > 0 && condEmbed != null;
 
-		// When cross-attention is disabled, mark those weight keys as expected-unused so that
-		// validateWeights() does not reject them
 		if (!hasCrossAttention) {
 			for (int i = 0; i < config.getDepth(); i++) {
-				String crossAttention = layerKey(i, CROSS_ATTN);
-				unusedWeights.remove(config.normScaleKey(layerKey(i, CROSS_ATTEND_NORM)));
-				unusedWeights.remove(config.normShiftKey(layerKey(i, CROSS_ATTEND_NORM)));
-				unusedWeights.remove(crossAttention + TO_Q);
-				unusedWeights.remove(crossAttention + TO_KV);
-				unusedWeights.remove(crossAttention + TO_OUT);
-				for (String norm : new String[] {Q_NORM, K_NORM}) {
-					unusedWeights.remove(config.queryKeyNormScaleKey(crossAttention + norm));
-					unusedWeights.remove(config.queryKeyNormShiftKey(crossAttention + norm));
-				}
+				unusedWeights.removeAll(config.crossAttentionKeys(i));
 			}
 		}
 
@@ -717,8 +710,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		// ADALN embeds the conditioning vector and drives per-block scale/shift/gate modulation instead.
 		boolean adaLN = config.getConditioningMode() == ConditioningMode.ADALN;
 
-		// When adaLN conditioning is disabled, the adaLN weights are irrelevant; mark those keys as
-		// expected-unused so that validateWeights() does not reject checkpoints that include them.
 		if (!adaLN) {
 			for (int i = 0; i < config.getDepth(); i++) {
 				unusedWeights.remove(layerKey(i, SCALE_SHIFT_GATE));
