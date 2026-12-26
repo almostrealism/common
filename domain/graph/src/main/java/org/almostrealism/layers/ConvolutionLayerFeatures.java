@@ -369,8 +369,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * commonly used in decoder networks for upsampling. The output length is computed as:
 	 * {@code out_length = (seq_length - 1) * stride - 2 * padding + kernel_size}</p>
 	 *
-	 * <p>The layer is the one-axis case of {@link #convTransposeOperator}, with {@code padding}
-	 * positions cropped from each end of the full result.</p>
+	 * <p>The layer applies {@link #convTranspose1d(Producer, PackedCollection, PackedCollection, int, int, int)},
+	 * the one-axis case of {@link #convTransposeOperator}, and takes its output shape from that
+	 * computation.</p>
 	 *
 	 * @param batchSize Batch size
 	 * @param inputChannels Number of input channels
@@ -421,15 +422,12 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		}
 		PackedCollection filters = weights.reshape(filterShape);
 
-		int[] strides = { stride };
-		int[] cropBefore = { padding };
-		int[] cropAfter = { padding - outputPadding };
-		TraversalPolicy outputShape = convTransposeOutputShape(inputShape, filterShape,
-				strides, cropBefore, cropAfter);
+		Factor<PackedCollection> operator = input ->
+				convTranspose1d(input, filters, bias, stride, padding, outputPadding);
+		TraversalPolicy outputShape = shape(operator.getResultant(func(inputShape, args -> null)));
 
 		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
-				convTransposeOperator(inputShape, filters, bias, strides, cropBefore, cropAfter),
-				bias != null ? List.of(filters, bias) : List.of(filters),
+				operator, bias != null ? List.of(filters, bias) : List.of(filters),
 				new OperationList(), requirements);
 	}
 
@@ -552,8 +550,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		TraversalPolicy tapShape = shape(taps);
 		return input -> {
 			CollectionProducer windows = pad(windowShape, c(input).reshape(planes), windowPadding);
-			CollectionProducer weights = tapShape.equalsIgnoreAxis(filterShape) ?
-					cp(filters) : pad(tapShape, cp(filters), new int[axes + 2]);
+			CollectionProducer weights = pad(tapShape, cp(filters), new int[axes + 2]);
 
 			CollectionProducer result = c(new LoopedWeightedSumComputation("convTransposeLooped",
 					outputShape.traverseEach(), inChannels * channelTerms, terms[last],

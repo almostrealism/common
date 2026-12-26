@@ -30,6 +30,7 @@ import org.almostrealism.collect.computations.PackedCollectionSubset;
 import org.almostrealism.collect.computations.SingleConstantComputation;
 
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 
 /**
@@ -829,12 +830,23 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @param collection The input collection to pad  
 	 * @param pos Position offsets for placing the input within the output shape.
 	 *            pos[i] specifies how many zeros to add before the input data in dimension i
-	 * @return A CollectionProducer that produces the padded collection
-	 * 
+	 * @return A CollectionProducer that produces the padded collection, or the input itself
+	 *         (traversed along the axis of {@code shape}) when {@code shape} has the input's
+	 *         dimensions and every offset is zero, so that no padding is needed
+	 *
 	 * @see PackedCollectionPad
 	 */
 	default CollectionProducer pad(TraversalPolicy shape, Producer<?> collection, int... pos) {
 		int traversalAxis = shape.getTraversalAxis();
+
+		TraversalPolicy inputShape = shape(collection);
+		if (inputShape.equalsIgnoreAxis(shape) && IntStream.of(pos).allMatch(p -> p == 0)) {
+			if (collection instanceof CollectionProducer && inputShape.getTraversalAxis() == traversalAxis) {
+				return (CollectionProducer) collection;
+			}
+
+			return traverse(traversalAxis, (Producer<PackedCollection>) collection);
+		}
 
 		if (traversalAxis == shape.getDimensions()) {
 			return pad(shape, new TraversalPolicy(true, pos), collection);
