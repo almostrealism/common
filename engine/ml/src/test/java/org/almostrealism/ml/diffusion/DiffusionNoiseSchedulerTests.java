@@ -152,6 +152,38 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Tests {@link BetaSchedule#previousAlphasCumprod} for every schedule: the first entry is one
+	 * (no noise before the first timestep), every later entry is the cumulative alpha of the
+	 * timestep before it, and dividing the cumulative alphas by it recovers the per-step alphas.
+	 */
+	@Test(timeout = 120000)
+	public void previousAlphasCumprodShiftsByOneTimestep() {
+		int steps = 16;
+		double betaStart = 0.00085;
+		double betaEnd = 0.012;
+
+		for (BetaSchedule schedule : BetaSchedule.values()) {
+			PackedCollection alphaBar = schedule.alphasCumprod(steps, betaStart, betaEnd).evaluate();
+			PackedCollection alphas = schedule.alphas(steps, betaStart, betaEnd).evaluate();
+			PackedCollection previous = schedule.previousAlphasCumprod(cp(alphaBar)).evaluate();
+
+			Assert.assertEquals(schedule + " shape", steps, previous.getShape().getTotalSize());
+			Assert.assertEquals(schedule + " previous[0]", 1.0, previous.toDouble(0), 1e-6);
+			Assert.assertNotEquals(schedule + " alphaBar[0] must not be one", 1.0, alphaBar.toDouble(0), 1e-6);
+
+			for (int t = 1; t < steps; t++) {
+				Assert.assertEquals(schedule + " previous[" + t + "]",
+						alphaBar.toDouble(t - 1), previous.toDouble(t), 1e-6);
+			}
+
+			for (int t = 0; t < steps; t++) {
+				Assert.assertEquals(schedule + " alpha[" + t + "]",
+						alphas.toDouble(t), alphaBar.toDouble(t) / previous.toDouble(t), 1e-5);
+			}
+		}
+	}
+
+	/**
 	 * Tests the leading and trailing DDIM spacings and the steps offset, and that an offset which
 	 * would move a timestep past the last training timestep is rejected.
 	 */
