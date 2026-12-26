@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.DistributionShift;
+import org.almostrealism.ml.diffusion.SamplingStrategy;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -112,26 +114,29 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 		return timesteps;
 	}
 
+	/**
+	 * The ping-pong step: {@code denoised = x - t * modelOutput}, then
+	 * {@code (1 - tPrev) * denoised + tPrev * noise}, which for an element whose next time is zero
+	 * is the denoised value alone. Without noise the step is the denoised value.
+	 */
 	@Override
-	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-									  double t, double tPrev, PackedCollection noise) {
-		// GPU-accelerated computation (caller decides when to evaluate):
-		// denoised = x - t * modelOutput
-		// result = (1 - tPrev) * denoised + tPrev * noise
-		CollectionProducer denoised = cp(x).subtract(cp(modelOutput).multiply(t));
+	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
+		CollectionProducer denoised = cleanSample(x, modelOutput, t);
+		if (noise == null) return denoised;
 
-		if (noise != null && tPrev > 0) {
-			return denoised.multiply(1.0 - tPrev).add(cp(noise).multiply(tPrev));
-		} else {
-			// No noise injection at final step
-			return denoised;
-		}
+		return denoised.multiply(c(1.0).subtract(tPrev)).add(noise.multiply(tPrev));
 	}
 
+	/** The rectified-flow estimate {@code x - t * modelOutput}. */
 	@Override
-	public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
-		// GPU-accelerated computation (caller decides when to evaluate):
-		// noisy = (1 - t) * clean + t * noise
-		return cp(cleanSample).multiply(1.0 - t).add(cp(noise).multiply(t));
+	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
+		return x.subtract(modelOutput.multiply(t));
+	}
+
+	/** The rectified-flow interpolation {@code (1 - t) * cleanSample + t * noise}. */
+	@Override
+	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
+		return cleanSample.multiply(c(1.0).subtract(t)).add(noise.multiply(t));
 	}
 }

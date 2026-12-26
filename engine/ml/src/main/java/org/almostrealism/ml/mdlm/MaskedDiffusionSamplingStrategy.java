@@ -21,7 +21,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.LayerFeatures;
-import org.almostrealism.ml.audio.SamplingStrategy;
+import org.almostrealism.ml.diffusion.SamplingStrategy;
 
 import java.util.Random;
 import java.util.stream.IntStream;
@@ -29,7 +29,7 @@ import java.util.stream.IntStream;
 /**
  * The reverse process of a masked diffusion language model with the log-linear schedule, as the MDLM
  * reference samples it ({@code ddpm_cache} predictor with noise removal): a {@link SamplingStrategy}
- * for the {@link org.almostrealism.ml.audio.DiffusionSampler}, whose "latent" is a
+ * for the {@link org.almostrealism.ml.diffusion.DiffusionSampler}, whose "latent" is a
  * {@code (batch, seqLen)} sequence of token ids and whose model output is the denoiser's logits.
  *
  * <p>The noise level {@code t} of a sequence is the probability that a position is masked. Sampling
@@ -46,7 +46,7 @@ import java.util.stream.IntStream;
  * <p>Which positions unmask, and to what, is decided on the device: a step is one producer graph over
  * the current tokens, the logits and the uniform noise, ending in a per-position {@code argmax}. The
  * host only draws the uniform noise (one value per position and vocabulary entry, as the reference
- * draws it) and walks the schedule, which {@link org.almostrealism.ml.audio.DiffusionSampler} owns.</p>
+ * draws it) and walks the schedule, which {@link org.almostrealism.ml.diffusion.DiffusionSampler} owns.</p>
  *
  * <p>The reference reuses the previous step's denoising distribution when a step changed no token
  * (its cache). With a denoiser that does not read the noise level, as the released checkpoint does
@@ -167,57 +167,80 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	 * first uniform value of {@code noise} is below {@code t}, the reference's {@code q_xt}.
 	 *
 	 * @param cleanSample the token ids, {@code (batch, seqLen)}
-	 * @param t           the probability that a position is masked
+	 * @param t           the probability that a position is masked, one value or one per position
 	 * @param noise       noise drawn by {@link #sampleNoise}, {@code (batch, seqLen, vocabSize)}
 	 * @return the masked sequence
 	 */
 	@Override
-	public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
-		TraversalPolicy tokens = cleanSample.getShape();
+	public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
+		TraversalPolicy tokens = shape(cleanSample);
 		int batch = tokens.length(0);
 		int seqLen = tokens.length(1);
-		CollectionProducer uniform = cp(noise).reshape(batch, seqLen, vocabSize)
+		CollectionProducer uniform = noise.reshape(batch, seqLen, vocabSize)
 				.subset(shape(batch, seqLen, 1), 0, 0, 0).reshape(batch, seqLen);
-		return greaterThan(c(t), uniform, c(maskIndex), cp(cleanSample).reshape(batch, seqLen));
+		return greaterThan(t, uniform, c(maskIndex), cleanSample.reshape(batch, seqLen));
 	}
 
 	/**
 	 * One step of the reverse process from noise level {@code t} to {@code tPrev}. Every masked
 	 * position keeps the mask with probability {@code tPrev / t} or takes a token drawn from the
-	 * denoising distribution; with no noise (the step to zero) it takes the most probable token.
-	 * Unmasked positions are copied.
+	 * denoising distribution; where {@code tPrev} is zero, or with no noise, it takes the most
+	 * probable token (the noise removal). Unmasked positions are copied.
 	 *
 	 * @param x           the token ids, {@code (batch, seqLen)}
 	 * @param modelOutput the denoiser's logits, {@code (batch, seqLen, vocabSize)}
-	 * @param t           the noise level of {@code x}
-	 * @param tPrev       the noise level of the result
+	 * @param t           the noise level of {@code x}, one value or one per position
+	 * @param tPrev       the noise level of the result, in the shape of {@code t}
 	 * @param noise       noise drawn by {@link #sampleNoise}, or null for the noise-removal step
 	 * @return the token ids at {@code tPrev}, {@code (batch, seqLen)}
 	 */
 	@Override
-	public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-								   double t, double tPrev, PackedCollection noise) {
-		TraversalPolicy shape = outputShape(x, modelOutput);
+	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
+		TraversalPolicy shape = outputShape(shape(x), shape(modelOutput));
 		int batch = shape.length(0);
 		int seqLen = shape.length(1);
 
-		CollectionProducer tokens = cp(x).reshape(batch, seqLen);
-		CollectionProducer probabilities = substitutionLogProbabilities(cp(modelOutput).reshape(shape), tokens).exp();
+		CollectionProducer tokens = x.reshape(batch, seqLen);
+		CollectionProducer probabilities = substitutionLogProbabilities(modelOutput.reshape(shape), tokens).exp();
 
 		CollectionProducer scores;
 		if (noise == null) {
 			scores = probabilities;
 		} else {
+			CollectionProducer level = noiseLevels(shape, t);
+			CollectionProducer target = noiseLevels(shape, tPrev);
 			CollectionProducer maskColumn = maskColumn(shape);
-			CollectionProducer transition = probabilities.multiply(t - tPrev)
+			CollectionProducer transition = probabilities.multiply(level.subtract(target))
 					.multiply(maskColumn.multiply(-1.0).add(1.0))
-					.add(maskColumn.multiply(tPrev));
-			CollectionProducer gumbel = c(GUMBEL_OFFSET).subtract(log(cp(noise).reshape(shape).add(GUMBEL_OFFSET)));
-			scores = transition.divide(gumbel);
+					.add(maskColumn.multiply(target));
+			CollectionProducer gumbel = c(GUMBEL_OFFSET).subtract(log(noise.reshape(shape).add(GUMBEL_OFFSET)));
+			scores = greaterThan(target, c(0.0), transition.divide(gumbel), probabilities);
 		}
 
 		CollectionProducer drawn = indexOfMax(scores.traverse(2)).reshape(batch, seqLen);
 		return equals(tokens, c(maskIndex), drawn, tokens);
+	}
+
+	/**
+	 * The clean sequence the logits imply: every masked position takes its most probable token, which
+	 * is the noise removal, whatever the noise level.
+	 */
+	@Override
+	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
+		return step(x, modelOutput, t, c(0.0), null);
+	}
+
+	/**
+	 * The noise level of every entry of a {@code (batch, seqLen, vocabSize)} tensor.
+	 *
+	 * @param shape the tensor shape
+	 * @param t     the noise level, one value for the whole tensor or one per position
+	 * @return the noise levels, as a tensor of that shape
+	 */
+	private CollectionProducer noiseLevels(TraversalPolicy shape, CollectionProducer t) {
+		int positions = shape.length(0) * shape.length(1);
+		return broadcast(shape, 1, shape(t).getTotalSize() == 1 ? repeat(positions, t) : t);
 	}
 
 	/**
@@ -266,16 +289,16 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	/**
 	 * Checks that the logits score this strategy's vocabulary at every position of the tokens.
 	 *
-	 * @param tokens the token ids
-	 * @param logits the logits
+	 * @param tokens the shape of the token ids
+	 * @param logits the shape of the logits
 	 * @return the shape of the logits, {@code (batch, seqLen, vocabSize)}
 	 * @throws IllegalArgumentException if the shapes do not agree
 	 */
-	private TraversalPolicy outputShape(PackedCollection tokens, PackedCollection logits) {
-		TraversalPolicy shape = shape(tokens.getShape().length(0), tokens.getShape().length(1), vocabSize);
-		if (logits.getShape().getTotalSize() != shape.getTotalSize()) {
-			throw new IllegalArgumentException("Logits " + logits.getShape() + " do not score " + vocabSize
-					+ " tokens at every position of " + tokens.getShape());
+	private TraversalPolicy outputShape(TraversalPolicy tokens, TraversalPolicy logits) {
+		TraversalPolicy shape = shape(tokens.length(0), tokens.length(1), vocabSize);
+		if (logits.getTotalSize() != shape.getTotalSize()) {
+			throw new IllegalArgumentException("Logits " + logits + " do not score " + vocabSize
+					+ " tokens at every position of " + tokens);
 		}
 
 		return shape;

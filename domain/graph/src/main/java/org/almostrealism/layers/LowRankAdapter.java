@@ -26,7 +26,7 @@ import java.util.Locale;
 
 /**
  * A trained low-rank adapter of one weight {@code W}, of any form of the LoRA family, held as the
- * factors a checkpoint stores and applied by {@link #adapt(PackedCollection)}, which returns the
+ * factors a checkpoint stores and applied by {@link #adapt(CollectionProducer)}, which returns the
  * adapted weight. A weight of more than two dimensions (a convolution kernel) is adapted as the
  * matrix {@code [shape[0], rest]} and returned in its own shape.
  *
@@ -123,6 +123,21 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 		 * @return whether it has a column magnitude
 		 */
 		public boolean hasColumnMagnitude() { return columnMagnitude; }
+
+		/**
+		 * Requires that this is not plain LoRA, which {@link LoRALinear} trains on the activations
+		 * without forming the weight, as every other form is trained by {@link LoRAVariantLinear}.
+		 *
+		 * @return this form
+		 * @throws IllegalArgumentException if this is plain LoRA
+		 */
+		public Type requireVariant() {
+			if (this == LORA) {
+				throw new IllegalArgumentException("Plain LoRA is trained by LoRALinear");
+			}
+
+			return this;
+		}
 
 		/**
 		 * Returns the name adapter configurations use for the form, such as {@code dora-rows-xs}.
@@ -287,39 +302,108 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	public PackedCollection getColumnMagnitude() { return columnMagnitude; }
 
 	/**
-	 * Returns the weight adapted by this adapter, in the weight's shape, as a new collection the
-	 * caller owns; the given weight is not modified.
+	 * Returns the adapted weight, in the weight's shape: {@link #directed(CollectionProducer) the
+	 * direction}, with its rows and then its columns rescaled to the magnitudes this adapter has.
+	 * The factors are read when the producer is evaluated, so a graph built from it follows them as
+	 * they train. To deploy a trained adapter, the caller evaluates the producer where it assembles
+	 * the weights of the model.
 	 *
 	 * @param weight the weight to adapt, {@code [out, in]} or of more dimensions whose first is
 	 *               {@code out} and whose others span {@code in} values
-	 * @return the adapted weight
+	 * @return a producer of the adapted weight
 	 * @throws IllegalArgumentException if the weight's shape does not match the factors
 	 */
-	public PackedCollection adapt(PackedCollection weight) {
-		TraversalPolicy shape = weight.getShape();
-		int out = up.getShape().length(0);
-		int in = down.getShape().length(1);
+	public CollectionProducer adapt(CollectionProducer weight) {
+		TraversalPolicy shape = shape(weight);
+		int out = getOutputSize();
+		int in = getInputSize();
 		if (shape.getDimensions() < 2 || shape.length(0) != out || shape.getTotalSize() != (long) out * in) {
 			throw new IllegalArgumentException("Cannot adapt a weight of shape " + shape + " with factors for ["
 					+ out + ", " + in + "]");
 		}
 
+		CollectionProducer adapted = rowScaled(directed(weight));
+		if (columnMagnitude != null) {
+			adapted = scaledRows(columns(adapted), columnMagnitude).transpose();
+		}
+
+		return adapted.reshape(shape);
+	}
+
+	/**
+	 * Returns the number of rows of the weight this adapter adapts.
+	 *
+	 * @return {@code out}
+	 */
+	public int getOutputSize() { return up.getShape().length(0); }
+
+	/**
+	 * Returns the number of columns of the weight this adapter adapts.
+	 *
+	 * @return {@code in}
+	 */
+	public int getInputSize() { return down.getShape().length(1); }
+
+	/**
+	 * Returns the weight with the scaled low-rank delta added and no magnitude applied:
+	 * {@code W + (alpha / rank) * up' @ down}, where {@code up'} is the up projection, or for
+	 * LoRA-XS the basis {@code U} times the core.
+	 *
+	 * @param weight the weight to adapt, of {@code out * in} values
+	 * @return a producer of the {@code [out, in]} direction
+	 */
+	protected CollectionProducer directed(CollectionProducer weight) {
+		int out = getOutputSize();
+		int in = getInputSize();
 		int rank = getRank();
 		CollectionProducer effectiveUp = core == null ? cp(up)
 				: matmul(cp(up), cp(core).reshape(shape(rank, rank)));
-		CollectionProducer adapted = lowRankUpdate(cp(weight).reshape(shape(out, in)), effectiveUp, cp(down),
-				alpha / rank).reshape(shape(out, in));
+		return lowRankUpdate(weight.reshape(shape(out, in)), effectiveUp, cp(down), alpha / rank)
+				.reshape(shape(out, in));
+	}
 
-		if (rowMagnitude != null) {
-			adapted = scaledRows(adapted, rowMagnitude);
-		}
+	/**
+	 * Returns the norm of every row of the {@link #directed(CollectionProducer) direction}, plus
+	 * {@link #EPSILON}, which is what the row magnitude divides by: a row magnitude holding these
+	 * values leaves the rows as they are.
+	 *
+	 * @param weight the weight to adapt, of {@code out * in} values
+	 * @return a producer of the {@code out} row divisors
+	 */
+	public CollectionProducer rowDivisors(CollectionProducer weight) {
+		return divisors(directed(weight)).reshape(shape(getOutputSize()));
+	}
 
-		if (columnMagnitude != null) {
-			adapted = scaledRows(adapted.transpose().reshape(shape(in, out)), columnMagnitude)
-					.transpose().reshape(shape(out, in));
-		}
+	/**
+	 * Returns the norm of every column of the direction after its rows are rescaled, plus
+	 * {@link #EPSILON}, which is what the column magnitude divides by: a column magnitude holding
+	 * these values leaves the columns as they are.
+	 *
+	 * @param weight the weight to adapt, of {@code out * in} values
+	 * @return a producer of the {@code in} column divisors
+	 */
+	public CollectionProducer columnDivisors(CollectionProducer weight) {
+		return divisors(columns(rowScaled(directed(weight)))).reshape(shape(getInputSize()));
+	}
 
-		return adapted.reshape(shape).evaluate();
+	/**
+	 * Returns the columns of a matrix of the adapted weight's size as the rows of a matrix.
+	 *
+	 * @param matrix the {@code [out, in]} matrix
+	 * @return the {@code [in, out]} transpose
+	 */
+	private CollectionProducer columns(CollectionProducer matrix) {
+		return matrix.transpose().reshape(shape(getInputSize(), getOutputSize()));
+	}
+
+	/**
+	 * Rescales the rows of a matrix to the row magnitude, when this adapter has one.
+	 *
+	 * @param matrix the {@code [out, in]} matrix
+	 * @return the rescaled matrix, or {@code matrix} when there is no row magnitude
+	 */
+	protected CollectionProducer rowScaled(CollectionProducer matrix) {
+		return rowMagnitude == null ? matrix : scaledRows(matrix, rowMagnitude);
 	}
 
 	/**
@@ -332,8 +416,18 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 */
 	protected CollectionProducer scaledRows(CollectionProducer matrix, PackedCollection magnitudes) {
 		int rows = shape(matrix).length(0);
-		return scale(matrix, cp(magnitudes).reshape(shape(rows, 1)).traverse(1)
-				.divide(length(matrix).add(c(EPSILON))));
+		return rescale(matrix, cp(magnitudes).reshape(shape(rows, 1)).traverse(1), EPSILON);
+	}
+
+	/**
+	 * Returns what a magnitude divides every row of a matrix by: the row's norm plus
+	 * {@link #EPSILON}.
+	 *
+	 * @param matrix the matrix, {@code [rows, columns]}
+	 * @return the producer of one divisor per row
+	 */
+	private CollectionProducer divisors(CollectionProducer matrix) {
+		return length(matrix).add(c(EPSILON));
 	}
 
 	/**

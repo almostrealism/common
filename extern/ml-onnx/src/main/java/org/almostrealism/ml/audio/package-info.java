@@ -31,7 +31,7 @@
  *       tensors from token ids.</li>
  *   <li>{@link org.almostrealism.ml.audio.OnnxDiffusionModel} — wraps an ONNX
  *       diffusion transformer (DiT) model and exposes its forward pass through the
- *       {@link org.almostrealism.ml.audio.DiffusionModel} interface.</li>
+ *       {@link org.almostrealism.ml.diffusion.DiffusionModel} interface.</li>
  * </ul>
  *
  * <p>All ONNX Runtime types ({@code OnnxTensor}, {@code OrtSession},

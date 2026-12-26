@@ -498,7 +498,9 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 	 */
 	private void assertMergedOverlayMatches(InstructionTuning tuning, InstructionCache cache) {
 		Qwen3MoeSequenceModel adapted = tuning.getUpperModel();
-		StateDictionary merged = adapted.mergedProjections();
+		Map<String, PackedCollection> projections = new HashMap<>();
+		adapted.mergedProjections().forEach((name, projection) -> projections.put(name, projection.evaluate()));
+		StateDictionary merged = new StateDictionary(projections);
 		StateDictionary decoder = captioner().getDecoderWeights();
 		Qwen3MoeSequenceModel plain = new Qwen3MoeSequenceModel(captioner().getConfig(), decoder.overlay(merged),
 				SEQ_LEN, adapted.getFirstLayer(), LAYERS, LAYERS, adapters());

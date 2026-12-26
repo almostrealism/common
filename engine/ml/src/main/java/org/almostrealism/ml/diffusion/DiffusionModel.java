@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
@@ -23,14 +23,15 @@ import org.almostrealism.collect.PackedCollection;
 import java.util.Map;
 
 /**
- * Interface for diffusion models used in audio generation.
+ * Interface for diffusion models driven by {@link DiffusionSampler}, whatever their domain
+ * (audio latents, images, token sequences).
  *
  * <p>This interface defines the forward pass for diffusion models that
  * take a noisy input, timestep, and conditioning inputs to predict
  * noise or velocity.</p>
  *
  * @see DiffusionSampler
- * @see DiffusionTransformer
+ * @see org.almostrealism.ml.audio.DiffusionTransformer
  * @author Michael Murray
  */
 public interface DiffusionModel extends Destroyable {

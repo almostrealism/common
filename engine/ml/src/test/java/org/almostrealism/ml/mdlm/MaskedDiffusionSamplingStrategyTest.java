@@ -18,8 +18,8 @@ package org.almostrealism.ml.mdlm;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.audio.DiffusionModel;
-import org.almostrealism.ml.audio.DiffusionSampler;
+import org.almostrealism.ml.diffusion.DiffusionModel;
+import org.almostrealism.ml.diffusion.DiffusionSampler;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -134,7 +134,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 				0.5, 0.5, 0.5, 0.999,
 				0.999, 0.5, 0.5, 0.5).reshape(shape(1, 4, 4));
 
-		double[] next = small.step(tokens, logits, 1.0, 0.5, noise).evaluate().toArray();
+		double[] next = small.step(cp(tokens), cp(logits), c(1.0), c(0.5), cp(noise)).evaluate().toArray();
 		Assert.assertArrayEquals(new double[] { 2, 1, 3, 0 }, next, 0.0);
 	}
 
@@ -151,7 +151,8 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 			PackedCollection logits = randomLogits(random);
 			PackedCollection noise = ts[s + 1] > 0 ? strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random) : null;
 
-			double[] actual = strategy.step(tokens, logits, ts[s], ts[s + 1], noise).evaluate().toArray();
+			double[] actual = strategy.step(cp(tokens), cp(logits), c(ts[s]), c(ts[s + 1]),
+					noise == null ? null : cp(noise)).evaluate().toArray();
 			double[] expected = referenceStep(tokens.toArray(), logits.toArray(), ts[s], ts[s + 1],
 					noise == null ? null : noise.toArray());
 			Assert.assertArrayEquals("step from t=" + ts[s], expected, actual, 0.0);
@@ -170,8 +171,10 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		PackedCollection logits = randomLogits(random);
 
 		PackedCollection noise = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random);
-		Assert.assertArrayEquals(tokens, strategy.step(sequence, logits, 0.7, 0.3, noise).evaluate().toArray(), 0.0);
-		Assert.assertArrayEquals(tokens, strategy.step(sequence, logits, 1e-5, 0.0, null).evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(tokens, strategy.step(cp(sequence), cp(logits),
+				c(0.7), c(0.3), cp(noise)).evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(tokens, strategy.step(cp(sequence), cp(logits),
+				c(1e-5), c(0.0), null).evaluate().toArray(), 0.0);
 	}
 
 	/**
@@ -187,7 +190,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 				.evaluate();
 		double[] logits = maskFavoured.toArray();
 
-		double[] next = strategy.step(tokens, maskFavoured, 1e-5, 0.0, null).evaluate().toArray();
+		double[] next = strategy.step(cp(tokens), cp(maskFavoured), c(1e-5), c(0.0), null).evaluate().toArray();
 		for (int p = 0; p < BATCH * SEQ_LEN; p++) {
 			int best = 0;
 			for (int v = 1; v < MASK; v++) {
@@ -209,7 +212,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		PackedCollection noise = strategy.sampleNoise(new int[] { BATCH, SEQ_LEN }, random);
 		double[] u = noise.toArray();
 
-		double[] masked = strategy.addNoise(sequence, 0.5, noise).evaluate().toArray();
+		double[] masked = strategy.addNoise(cp(sequence), cp(PackedCollection.of(0.5)), cp(noise)).evaluate().toArray();
 		for (int p = 0; p < BATCH * SEQ_LEN; p++) {
 			Assert.assertEquals("position " + p, u[p * VOCAB] < 0.5 ? MASK : tokens[p], masked[p], 0.0);
 		}
@@ -279,6 +282,25 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 				Assert.assertEquals("unmasked position " + p, original[p], first[p], 0.0);
 			}
 		}
+	}
+
+	/**
+	 * Through {@link DiffusionSampler#sampleChunked}, one chunk following the strategy's schedule
+	 * gives the same sequence as the scalar run, although its last step is given noise: a position
+	 * whose noise level becomes zero takes its most probable token regardless.
+	 */
+	@Test(timeout = 120000)
+	public void singleChunkMatchesScalarSchedule() {
+		PackedCollection logits = randomLogits(new Random(SEED));
+		DiffusionSampler sampler = new DiffusionSampler(new FixedLogits(logits),
+				new MaskedDiffusionSamplingStrategy(vocabularyConfig(VOCAB, MASK), 0.25), 0, shape(BATCH, SEQ_LEN))
+				.setNumInferenceSteps(3)
+				.setVerbose(false);
+		PackedCollection times = pack(1.0, 0.625, 0.25, 0.0).reshape(shape(4, 1));
+
+		double[] expected = sampler.sample(11L, null, null).toArray();
+		double[] actual = sampler.sampleChunked(11L, times, null, null).toArray();
+		Assert.assertArrayEquals(expected, actual, 0.0);
 	}
 
 	/**

@@ -639,7 +639,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @return the integer quotients
 	 */
 	private CollectionProducer exactQuotient(CollectionProducer multiples, int divisor) {
-		return floor(multiples.divide(c(divisor)).add(c(0.5)));
+		return round(multiples.divide(c(divisor)));
 	}
 
 	/**

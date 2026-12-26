@@ -459,6 +459,21 @@ public interface VectorFeatures extends ScalarFeatures {
 	}
 
 	/**
+	 * Gives every vector a magnitude of its own while keeping its direction:
+	 * {@code m * v / (||v|| + epsilon)}. This is the weight-normalization formula, in which a weight
+	 * is the product of a direction and a magnitude per row.
+	 *
+	 * @param vectors    the vector, or batch of vectors with shape {@code (N, M)}, to rescale
+	 * @param magnitudes the magnitude of each vector, in the shape {@link #scale} takes its scalars
+	 * @param epsilon    added to every length, so that a zero vector stays zero
+	 * @return a producer for the rescaled vectors, with the shape of {@code vectors}
+	 */
+	default CollectionProducer rescale(Producer<PackedCollection> vectors, Producer<PackedCollection> magnitudes,
+									   double epsilon) {
+		return scale(vectors, divide(magnitudes, length(vectors).add(c(epsilon))));
+	}
+
+	/**
 	 * Returns a singleton instance of {@link VectorFeatures}.
 	 *
 	 * @return a VectorFeatures instance

@@ -46,7 +46,7 @@ import java.util.stream.Collectors;
  */
 public class CudaStreamRunnerSyncTest {
 	/** A {@link CUStream} that records the calls the runner makes instead of reaching JNI. */
-	private static final class RecordingStream extends CUStream {
+	static class RecordingStream extends CUStream {
 		/** The shared event log the stream appends {@code "synchronize"} to. */
 		private final List<String> events;
 		/** Counted down when the first recorded event starts waiting, or {@code null}. */
@@ -57,7 +57,7 @@ public class CudaStreamRunnerSyncTest {
 		private int recorded;
 
 		/** Wraps a placeholder handle and records into the given event log. */
-		private RecordingStream(List<String> events) {
+		RecordingStream(List<String> events) {
 			this(events, null, null);
 		}
 

@@ -14,11 +14,13 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.audio.LogSNRShift;
+import org.almostrealism.ml.audio.PingPongSamplingStrategy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -292,9 +294,15 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		}
 
 		@Override
-		public CollectionProducer step(PackedCollection x, PackedCollection modelOutput,
-									   double t, double tPrev, PackedCollection noise) {
+		public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
+									   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
 			return delegate.step(x, modelOutput, t, tPrev, noise);
+		}
+
+		@Override
+		public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput,
+											  CollectionProducer t) {
+			return delegate.cleanSample(x, modelOutput, t);
 		}
 
 		@Override
@@ -311,7 +319,7 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		}
 
 		@Override
-		public CollectionProducer addNoise(PackedCollection cleanSample, double t, PackedCollection noise) {
+		public CollectionProducer addNoise(CollectionProducer cleanSample, CollectionProducer t, CollectionProducer noise) {
 			return delegate.addNoise(cleanSample, t, noise);
 		}
 	}

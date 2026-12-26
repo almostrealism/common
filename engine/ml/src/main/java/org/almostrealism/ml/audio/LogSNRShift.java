@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.audio;
 
+import org.almostrealism.ml.diffusion.DistributionShift;
+
 /**
  * Log-SNR spaced timestep warp with a length-adaptive upper bound.
  *

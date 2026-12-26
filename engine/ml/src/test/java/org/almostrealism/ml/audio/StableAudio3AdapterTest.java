@@ -25,6 +25,7 @@ import org.almostrealism.ml.DiffusionTransformerWeightFixture;
 import org.almostrealism.ml.ReferenceActivations;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.t5gemma.T5GemmaConfig;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -35,9 +36,11 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
@@ -101,6 +104,32 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 	/** Source of the synthetic factors and inputs. */
 	private final Random random = new Random(19);
 
+	/** The adapted weights evaluated by the running test. */
+	private final List<StateDictionary> evaluated = new ArrayList<>();
+
+	/** Releases the adapted weights the test evaluated. */
+	@After
+	public void releaseAdaptedWeights() {
+		evaluated.forEach(StateDictionary::destroy);
+		evaluated.clear();
+	}
+
+	/**
+	 * Evaluates the weights a checkpoint adapts and overlays them on the base they were adapted
+	 * from, as a caller building a model does.
+	 *
+	 * @param adapters the adapter checkpoint
+	 * @param base     the base weights
+	 * @param prefix   the prefix of the base's names in front of a module name
+	 * @return the overlaid weights, whose adapted ones are released after the test
+	 */
+	protected StateDictionary overlay(AdapterCheckpoint adapters, StateDictionary base, String prefix) {
+		StateDictionary adapted = new StateDictionary(new HashMap<>());
+		evaluated.add(adapted);
+		adapters.applyTo(base, prefix).forEach((name, weight) -> adapted.put(name, weight.evaluate()));
+		return base.overlay(adapted);
+	}
+
 	/**
 	 * A LoRA checkpoint holding a transformer module and a conditioner module adapts each in its
 	 * own base, leaving the other for the other base; the adapted weights match the factorized
@@ -125,7 +154,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 			Map<String, double[]> before = new HashMap<>();
 			for (String key : dit.keySet()) before.put(key, dit.get(key).toArray());
 
-			StateDictionary overlay = adapters.applyTo(dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+			StateDictionary overlay = overlay(adapters, dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
 			String qkv = StableAudio3.TRANSFORMER_ADAPTER_PREFIX + QKV + ".weight";
 			assertEquals(LowRankAdapter.Type.LORA, adapters.getAdapters().get(QKV).getType());
 			Assert.assertEquals(dit.keySet(), overlay.keySet());
@@ -138,7 +167,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 					factors.get(QKV + PART + "lora_B"), ALPHA / RANK);
 
 			String seconds = StableAudio3.CONDITIONER_ADAPTER_PREFIX + SECONDS + ".weight";
-			StateDictionary adaptedConditioner = adapters.applyTo(conditioner, StableAudio3.CONDITIONER_ADAPTER_PREFIX);
+			StateDictionary adaptedConditioner = overlay(adapters, conditioner,StableAudio3.CONDITIONER_ADAPTER_PREFIX);
 			assertFactorizedForward(conditioner.get(seconds), adaptedConditioner.get(seconds),
 					factors.get(SECONDS + PART + "lora_A"), null, factors.get(SECONDS + PART + "lora_B"), ALPHA / RANK);
 		} finally {
@@ -201,7 +230,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		try {
 			assertEquals(LowRankAdapter.Type.LORA_XS, adapters.getAdapters().get(FF).getType());
 			String key = StableAudio3.TRANSFORMER_ADAPTER_PREFIX + FF + ".weight";
-			StateDictionary overlay = adapters.applyTo(dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+			StateDictionary overlay = overlay(adapters, dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
 			PackedCollection u = cp(basisWeights.get(FF + ".weight.U")).subset(shape(DIM, RANK), 0, 0).evaluate();
 			PackedCollection vt = cp(basisWeights.get(FF + ".weight.V")).subset(shape(4 * DIM, RANK), 0, 0)
 					.transpose().reshape(shape(RANK, 4 * DIM)).evaluate();
@@ -330,12 +359,13 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 					log(module + " " + adapter.getType() + " rank " + adapter.getRank() + " alpha " + adapter.getAlpha()));
 			assertTrue("the checkpoint holds no adapters", !adapters.getAdapters().isEmpty());
 
-			StateDictionary overlay = adapters.applyTo(base, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+			StateDictionary overlay = overlay(adapters, base, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
 			int adapted = countAdapted(base, overlay);
 			boolean conditionerAdapted = adapters.getAdapters().keySet().stream()
 					.anyMatch(module -> conditioner.containsKey(StableAudio3.CONDITIONER_ADAPTER_PREFIX + module + ".weight"));
 			if (conditionerAdapted) {
-				adapted += countAdapted(conditioner, adapters.applyTo(conditioner, StableAudio3.CONDITIONER_ADAPTER_PREFIX));
+				adapted += countAdapted(conditioner,
+						overlay(adapters, conditioner, StableAudio3.CONDITIONER_ADAPTER_PREFIX));
 			}
 
 			assertEquals("every module must adapt a transformer or conditioner weight",
@@ -418,7 +448,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		AdapterCheckpoint adapters = new AdapterCheckpoint(file, type, ALPHA, null);
 		try {
 			String key = StableAudio3.TRANSFORMER_ADAPTER_PREFIX + module + ".weight";
-			PackedCollection adapted = adapters.applyTo(dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX).get(key);
+			PackedCollection adapted = overlay(adapters, dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX).get(key);
 			int out = adapted.getShape().length(0);
 			int in = adapted.getShape().length(1);
 			CollectionProducer matrix = rows ? cp(adapted.reshape(shape(out, in)))
@@ -482,7 +512,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		StateDictionary file = new StateDictionary(factors);
 		AdapterCheckpoint adapters = new AdapterCheckpoint(file, "lora", ALPHA, null);
 		try {
-			return output(adapters.applyTo(base, StableAudio3.TRANSFORMER_ADAPTER_PREFIX));
+			return output(overlay(adapters, base,StableAudio3.TRANSFORMER_ADAPTER_PREFIX));
 		} finally {
 			adapters.destroy();
 			file.destroy();

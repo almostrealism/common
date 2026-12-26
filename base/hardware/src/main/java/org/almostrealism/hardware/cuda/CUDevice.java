@@ -35,7 +35,7 @@ public class CUDevice {
 	private final int handle;
 
 	/** Wraps a device handle. Obtain instances with {@link #get(int)}. */
-	private CUDevice(int ordinal, int handle) {
+	CUDevice(int ordinal, int handle) {
 		this.ordinal = ordinal;
 		this.handle = handle;
 	}

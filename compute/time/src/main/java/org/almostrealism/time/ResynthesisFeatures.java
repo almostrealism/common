@@ -187,7 +187,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer deviation = framePhase.subtract(previousPhase).subtract(binAdvance);
 		CollectionProducer twoPi = c(2.0 * Math.PI);
 		CollectionProducer wrapped =
-				deviation.subtract(twoPi.multiply(floor(deviation.divide(twoPi).add(c(0.5)))));
+				deviation.subtract(twoPi.multiply(round(deviation.divide(twoPi))));
 		CollectionProducer firstFrameMask = greaterThan(frameIndex, c(0.5), c(1.0), c(0.0));
 		CollectionProducer increment = wrapped.add(binAdvance).multiply(firstFrameMask);
 

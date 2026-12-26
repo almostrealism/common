@@ -34,6 +34,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -138,6 +140,14 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	 * reference to it, so the copy resolves each region through the lease's
 	 * {@link KernelMemoryGuard.Reservation#detachedReference detached reference} when it launches.</p>
 	 *
+	 * <p>A {@code dependsOn} the runner already orders after (earlier work on the same stream) is
+	 * handed to the runner with the copy. Any other dependency defers the submission itself until
+	 * it has completed, through {@link Semaphore#then}, exactly as {@link CudaOperator} defers a
+	 * kernel with such a dependency. Handing it to the runner instead would hold the copy, and every
+	 * later submission with it, on the host; a kernel whose dispatch was deferred behind a
+	 * dependency is submitted only once that dependency completes, so it would be held behind the
+	 * copy, and a copy that depends on that kernel would then wait for it forever.</p>
+	 *
 	 * @param source      the memory region to copy from
 	 * @param destination the memory region to copy into
 	 * @param dependsOn   the completion this copy must be ordered after, or {@code null}
@@ -150,8 +160,12 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 					Hardware.getLocalHardware().getKernelMemoryGuard().acquireScheduled(source, destination);
 			Supplier<MemoryData> from = lease.detachedReference(source);
 			Supplier<MemoryData> to = lease.detachedReference(destination);
+			AtomicBoolean leased = new AtomicBoolean(true);
+			Runnable release = () -> {
+				if (leased.compareAndSet(true, false)) lease.release();
+			};
 
-			return runner.submit(DEVICE_COPY, stream -> {
+			Consumer<CUStream> command = stream -> {
 				MemoryData src = from.get();
 				MemoryData dst = to.get();
 				CudaMemory srcMem = (CudaMemory) src.getMem();
@@ -161,7 +175,16 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 				stream.copy(srcMem.getBuffer(), src.getOffset() * elementSize,
 						dstMem.getBuffer(), dst.getOffset() * elementSize,
 						src.getMemLength() * elementSize);
-			}, dependsOn, lease::release);
+			};
+
+			if (dependsOn == null || runner.ordersAfter(dependsOn)) {
+				return runner.submit(DEVICE_COPY, command, dependsOn, release);
+			}
+
+			Semaphore copied = dependsOn.then(() -> runner.submit(DEVICE_COPY, command, null, release));
+			// Covers the dependency-failure path, where the copy is never submitted
+			copied.whenSettled(release);
+			return copied;
 		}
 
 		return super.copy(source, destination, dependsOn);

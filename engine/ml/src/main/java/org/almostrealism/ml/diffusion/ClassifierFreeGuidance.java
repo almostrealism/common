@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
@@ -22,17 +22,16 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 /**
- * Classifier-free guidance for a rectified-flow denoiser, with optional adaptive projected
- * guidance (APG).
+ * Classifier-free guidance, with optional adaptive projected guidance (APG).
  *
- * <p>Guidance combines two predictions of the same noisy latent {@code x} at noise level
- * {@code sigma}: one made under the intended conditioning and one made under a negative
- * (or empty) conditioning. For a rectified-flow model whose output {@code v} satisfies
- * {@code denoised = x - sigma * v}, the guided denoised estimate is</p>
+ * <p>Guidance combines two predictions of the same noisy latent {@code x}: {@code v_c}, made under
+ * the intended conditioning, and {@code v_u}, made under a negative (or empty) conditioning. For any
+ * model whose clean-sample estimate is linear in its output, {@code denoised = a * x + b * v} with
+ * {@code a} and {@code b} set by the noise level, the guided denoised estimate is</p>
  *
  * <pre>
- *   d_c  = x - sigma * v_c
- *   d_u  = x - sigma * v_u
+ *   d_c  = a * x + b * v_c
+ *   d_u  = a * x + b * v_u
  *   diff = d_c - d_u
  *   g    = apg * orthogonal(diff, d_c) + (1 - apg) * diff
  *   d_g  = d_c + (scale - 1) * g
@@ -40,10 +39,12 @@ import org.almostrealism.collect.PackedCollection;
  *
  * <p>where {@code orthogonal(diff, d_c)} removes the component of {@code diff} parallel to the
  * conditional estimate, treating each batch element as one vector over channels and time. The
- * result is returned in the model's output space, {@code v_g = (x - d_g) / sigma}, which after
- * substitution is {@code v_c - (scale - 1) * g / sigma}; since {@code diff / sigma = v_u - v_c}
- * and the projection is linear, the division by {@code sigma} cancels exactly and the guided
- * output is computed without it. A scale of one leaves the conditional prediction unchanged.</p>
+ * result is returned in the model's output space, {@code v_g = (d_g - a * x) / b}, which after
+ * substitution is {@code v_c + (scale - 1) * g / b}; since {@code diff / b = v_c - v_u}
+ * and the projection is linear, the division by {@code b} cancels exactly and the guided
+ * output is computed without it. What the model predicts therefore enters only through {@code d_c},
+ * which the caller obtains from the strategy that knows it ({@link SamplingStrategy#cleanSample}).
+ * A scale of one leaves the conditional prediction unchanged.</p>
  *
  * <p>The whole combination is a single computation graph; nothing is evaluated on the host. The
  * projection normalises by the length of the conditional estimate, so it is undefined for an
@@ -107,36 +108,44 @@ public class ClassifierFreeGuidance implements CodeFeatures {
 	public boolean isActive() { return scale != 1.0; }
 
 	/**
+	 * Whether the guided output is defined only when every element of a batch entry is at the same
+	 * noise level. The projection treats a batch entry as one vector at one noise level, so it
+	 * needs this; plain guidance does not depend on the noise level at all.
+	 *
+	 * @return true if this guidance is active and takes any part of the projected difference
+	 */
+	public boolean requiresUniformNoiseLevel() { return isActive() && apgScale > 0.0; }
+
+	/**
 	 * Builds the guided model output from the conditional and unconditional predictions.
 	 *
-	 * @param x             the noisy latent the predictions were made for
-	 * @param sigma         the noise level of {@code x}
+	 * @param denoised      the clean-sample estimate the conditional output implies, made at one noise
+	 *                      level per batch entry when this guidance
+	 *                      {@link #requiresUniformNoiseLevel() requires it}; read only by the projection
 	 * @param conditional   the model output under the intended conditioning
 	 * @param unconditional the model output under the negative conditioning
 	 * @return a producer for the guided model output, in the same space as the inputs
 	 */
-	public CollectionProducer guide(PackedCollection x, double sigma,
-									PackedCollection conditional, PackedCollection unconditional) {
-		TraversalPolicy shape = conditional.getShape();
+	public CollectionProducer guide(CollectionProducer denoised,
+									CollectionProducer conditional, CollectionProducer unconditional) {
+		TraversalPolicy shape = shape(conditional);
 		int batch = shape.length(0);
 		int width = shape.getTotalSize() / batch;
 		TraversalPolicy vectors = shape(batch, width);
 
-		CollectionProducer difference = cp(conditional).subtract(cp(unconditional)).reshape(vectors);
+		CollectionProducer difference = conditional.subtract(unconditional).reshape(vectors);
 
 		CollectionProducer guided;
 		if (apgScale == 0.0) {
 			guided = difference;
 		} else {
-			CollectionProducer denoised = cp(x).subtract(cp(conditional).multiply(sigma)).reshape(vectors);
-			CollectionProducer direction = normalize(denoised);
-			CollectionProducer parallel = direction.multiply(
-					repeat(width, dotProduct(difference, direction)).reshape(vectors));
+			CollectionProducer direction = normalize(denoised.reshape(vectors));
+			CollectionProducer parallel = scale(direction, dotProduct(difference, direction));
 			CollectionProducer orthogonal = difference.subtract(parallel);
 			guided = apgScale == 1.0 ? orthogonal :
 					orthogonal.multiply(apgScale).add(difference.multiply(1.0 - apgScale));
 		}
 
-		return cp(conditional).add(guided.reshape(shape).multiply(scale - 1.0));
+		return conditional.add(guided.reshape(shape).multiply(scale - 1.0));
 	}
 }

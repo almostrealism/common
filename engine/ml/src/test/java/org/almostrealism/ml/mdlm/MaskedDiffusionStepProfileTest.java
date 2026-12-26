@@ -19,7 +19,7 @@ package org.almostrealism.ml.mdlm;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
-import org.almostrealism.ml.audio.DiffusionSampler;
+import org.almostrealism.ml.diffusion.DiffusionSampler;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestProperties;
 import org.almostrealism.util.TestSuiteBase;

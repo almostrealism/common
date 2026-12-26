@@ -22,7 +22,7 @@
  * <p>{@link org.almostrealism.ml.mdlm.MaskedDiffusionConfig} holds the architecture and the
  * published checkpoint key mapping, {@link org.almostrealism.ml.mdlm.MaskedDiffusionLanguageModel}
  * is the denoiser, and {@link org.almostrealism.ml.mdlm.MaskedDiffusionSamplingStrategy} is the
- * reverse process run by {@link org.almostrealism.ml.audio.DiffusionSampler}. The design, the model
+ * reverse process run by {@link org.almostrealism.ml.diffusion.DiffusionSampler}. The design, the model
  * survey and the sources of every structural detail are in this package's {@code README.md}.</p>
  */
 package org.almostrealism.ml.mdlm;

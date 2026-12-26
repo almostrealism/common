@@ -260,7 +260,7 @@ public class SpectralGrid implements CollectionFeatures {
 	 * @return a producer of bin indices, shaped {@code [cells]} in row-major cell order
 	 */
 	public CollectionProducer radialBin() {
-		return floor(wavenumber().divide(c(getRadialBinWidth())).add(c(0.5)));
+		return round(wavenumber().divide(c(getRadialBinWidth())));
 	}
 
 	/**

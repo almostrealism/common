@@ -59,4 +59,24 @@ public class MinMaxTests extends TestSuiteBase {
 			assertEquals(Math.floor(timeline.toDouble(10 * 4410) / speedUp.toDouble(0)), out.toDouble(10 * 4410));
 		});
 	}
+
+	/**
+	 * Tests that {@code round} rounds each element to the nearest integer with halves
+	 * rounded up (toward positive infinity), so {@code 2.5} becomes {@code 3} and
+	 * {@code -2.5} becomes {@code -2}, matching {@link Math#floor}{@code (x + 0.5)} rather
+	 * than half-to-even or half-away-from-zero rounding, and that the shape is preserved.
+	 */
+	@Test(timeout = 10000)
+	public void roundHalvesAndNegatives() {
+		double[] expected = {3.0, -2.0, -3.0, 2.0, -2.0, 1.0, 0.0, 0.0, 1.0, -3.0, 3.0, 1000001.0};
+
+		try (PackedCollection input = pack(2.5, -2.5, -2.6, 2.4, -2.4, 0.5, -0.5, 0.0, 1.0, -3.0, 3.49999, 1000000.5);
+			 PackedCollection out = round(cp(input)).evaluate()) {
+			assertEquals(expected.length, out.getShape().getTotalSize());
+
+			for (int i = 0; i < expected.length; i++) {
+				assertEquals(expected[i], out.toDouble(i));
+			}
+		}
+	}
 }

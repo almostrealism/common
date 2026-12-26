@@ -193,7 +193,7 @@ public class MaskedDiffusionLanguageModelTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Runs the model as a {@link org.almostrealism.ml.audio.DiffusionModel} and copies its logits.
+	 * Runs the model as a {@link org.almostrealism.ml.diffusion.DiffusionModel} and copies its logits.
 	 *
 	 * @param model  the model
 	 * @param tokens the token ids

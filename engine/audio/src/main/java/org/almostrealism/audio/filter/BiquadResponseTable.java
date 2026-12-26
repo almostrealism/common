@@ -162,12 +162,9 @@ public class BiquadResponseTable implements CodeFeatures {
 	 */
 	public CollectionProducer rows(Producer<PackedCollection> cutoffs) {
 		int rows = shape(cutoffs).getTotalSize();
-		CollectionProducer bin = floor(add(
-				multiply(
-						log(divide(cutoffs,
-								c(AudioPassFilter.MIN_FREQUENCY))),
-						c(BIN_SCALE)),
-				c(0.5)));
+		CollectionProducer bin = round(multiply(
+				log(divide(cutoffs, c(AudioPassFilter.MIN_FREQUENCY))),
+				c(BIN_SCALE)));
 		Producer<PackedCollection> positions = add(
 				bin.multiply((double) taps).repeat(1, taps),
 				integers(0, taps).repeat(0, rows));

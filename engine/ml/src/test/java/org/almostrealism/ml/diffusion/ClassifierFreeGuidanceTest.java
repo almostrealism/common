@@ -14,9 +14,10 @@
  * limitations under the License.
  */
 
-package org.almostrealism.ml.audio;
+package org.almostrealism.ml.diffusion;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -51,7 +52,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		ClassifierFreeGuidance guidance = new ClassifierFreeGuidance(1.0, 1.0);
 		assertFalse(guidance.isActive());
 
-		PackedCollection out = guidance.guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = guidance.guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(cond, out);
 	}
 
@@ -64,7 +65,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		PackedCollection uncond = latent(random);
 		double scale = 3.0;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale, 0.0).guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale, 0.0).guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, 0.0), out);
 	}
 
@@ -77,7 +78,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		PackedCollection uncond = latent(random);
 		double scale = 2.5;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale).guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale).guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, 1.0), out);
 	}
 
@@ -91,7 +92,7 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 		double scale = 4.0;
 		double apg = 0.3;
 
-		PackedCollection out = new ClassifierFreeGuidance(scale, apg).guide(x, SIGMA, cond, uncond).evaluate();
+		PackedCollection out = new ClassifierFreeGuidance(scale, apg).guide(denoised(x, cond), cp(cond), cp(uncond)).evaluate();
 		assertClose(reference(x, cond, uncond, scale, apg), out);
 	}
 
@@ -133,6 +134,86 @@ public class ClassifierFreeGuidanceTest extends TestSuiteBase {
 			out[i] = (x.toDouble(i) - dg) / SIGMA;
 		}
 		return out;
+	}
+
+	/**
+	 * Projected guidance is made in the denoised space of the strategy's own process, whatever its
+	 * model predicts: for every prediction type of DDIM, and for a rectified flow whose larger times
+	 * are cleaner, the clean estimate of the guided output is the conditional estimate plus
+	 * {@code scale - 1} times the part of the difference of the two estimates orthogonal to it.
+	 */
+	@Test(timeout = 120000)
+	public void projectedGuidanceFollowsTheStrategy() {
+		Random random = new Random(19);
+		PackedCollection x = latent(random);
+		PackedCollection cond = latent(random);
+		PackedCollection uncond = latent(random);
+		double scale = 2.5;
+		int t = 400;
+
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(1000, new Random(1));
+		double signal = Math.sqrt(scheduler.getAlphaCumprod(t));
+		double noise = Math.sqrt(1.0 - scheduler.getAlphaCumprod(t));
+
+		for (PredictionType prediction : PredictionType.values()) {
+			double[] coefficients = switch (prediction) {
+				case EPSILON -> new double[] { 1.0 / signal, -noise / signal };
+				case SAMPLE -> new double[] { 0.0, 1.0 };
+				case VELOCITY -> new double[] { signal, -noise };
+			};
+
+			assertProjected(new DDIMSamplingStrategy(scheduler, 0.0, prediction, TimestepSpacing.LINSPACE, 0),
+					t / 1000.0, coefficients[0], coefficients[1], x, cond, uncond, scale);
+		}
+
+		assertProjected(new FlowMatchingEulerSamplingStrategy(0.0, 1.0), 0.3, 1.0, 0.7, x, cond, uncond, scale);
+	}
+
+	/**
+	 * Asserts that projected guidance with a strategy's clean-sample estimate matches the guidance
+	 * computed here in denoised space, for a process whose estimate is {@code a * x + b * output}.
+	 *
+	 * @param strategy the strategy supplying the estimate
+	 * @param t        the time of {@code x}
+	 * @param a        the reference coefficient of the noisy latent
+	 * @param b        the reference coefficient of the model output
+	 * @param x        noisy latent
+	 * @param cond     conditional prediction
+	 * @param uncond   unconditional prediction
+	 * @param scale    guidance scale
+	 */
+	private void assertProjected(SamplingStrategy strategy, double t, double a, double b, PackedCollection x,
+								 PackedCollection cond, PackedCollection uncond, double scale) {
+		int n = CHANNELS * FRAMES;
+		double normSq = 0.0;
+		double dot = 0.0;
+		for (int i = 0; i < n; i++) {
+			double dc = a * x.toDouble(i) + b * cond.toDouble(i);
+			normSq += dc * dc;
+			dot += b * (cond.toDouble(i) - uncond.toDouble(i)) * dc;
+		}
+
+		double[] expected = new double[n];
+		for (int i = 0; i < n; i++) {
+			double dc = a * x.toDouble(i) + b * cond.toDouble(i);
+			double orthogonal = b * (cond.toDouble(i) - uncond.toDouble(i)) - dot / normSq * dc;
+			double dg = dc + (scale - 1.0) * orthogonal;
+			expected[i] = (dg - a * x.toDouble(i)) / b;
+		}
+
+		assertClose(expected, new ClassifierFreeGuidance(scale)
+				.guide(strategy.cleanSample(cp(x), cp(cond), c(t)), cp(cond), cp(uncond)).evaluate());
+	}
+
+	/**
+	 * The clean estimate a rectified-flow output implies at the test's noise level.
+	 *
+	 * @param x    noisy latent
+	 * @param cond conditional prediction
+	 * @return a producer of the estimate
+	 */
+	private CollectionProducer denoised(PackedCollection x, PackedCollection cond) {
+		return new FlowMatchingEulerSamplingStrategy().cleanSample(cp(x), cp(cond), c(SIGMA));
 	}
 
 	/**
