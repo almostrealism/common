@@ -154,12 +154,13 @@ public interface Precision {
 	 * Returns the raw string representation of the given double value at this precision,
 	 * without any cast wrapper.
 	 *
-	 * <p>For non-FP64 precisions, the value is cast to {@code float} first. An infinite value
-	 * is replaced with the furthest finite value of the same sign, which is also what a finite
-	 * value too large for the target precision saturates to once narrowed; NaN is replaced with
-	 * {@code "0.0"}. Note that {@link Float#MIN_VALUE} and {@link Double#MIN_VALUE} are the
-	 * smallest positive values rather than the most negative ones, so the negative case is the
-	 * negation of the maximum.</p>
+	 * <p>For non-FP64 precisions, a finite value is cast to {@code float} first, and one too
+	 * large for {@code float} saturates to the furthest finite value of the same sign. Note
+	 * that {@link Float#MIN_VALUE} and {@link Double#MIN_VALUE} are the smallest positive values
+	 * rather than the most negative ones, so the negative case is the negation of the maximum.
+	 * A non-finite value is not replaced: it is rendered as the IEEE-754 division that yields
+	 * it ({@code (1.0 / 0.0)}, {@code (-1.0 / 0.0)} or {@code (0.0 / 0.0)}), so a kernel reads
+	 * the infinity or {@code NaN} itself rather than a finite stand-in.</p>
 	 *
 	 * @param d the double value to format
 	 * @return the raw literal string

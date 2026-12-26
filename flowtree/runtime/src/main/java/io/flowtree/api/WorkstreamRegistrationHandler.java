@@ -40,7 +40,7 @@ import io.flowtree.slack.WorkstreamChannelName;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.github.GitHubOrgs;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;

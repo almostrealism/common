@@ -16,6 +16,9 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.controller.CompletionListenerFanout;
+import io.flowtree.controller.PostCompletionCommandValidator;
+import io.flowtree.controller.PromptTestInstructionLinter;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.slack.SlackText;
 import io.flowtree.workstream.Workstream;

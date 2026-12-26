@@ -36,6 +36,7 @@ import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.List;
@@ -43,9 +44,9 @@ import java.util.List;
 /**
  * Discriminating diagnostics for the assignment-based layer recording divergence:
  * a {@code dense(2, 1)} forward pass returns the bias alone (the weights-input
- * product contributes zero) when {@link DefaultCellularLayer#enableMemoryDataCopy}
- * is {@code false}. Profile comparison shows the isolated forward multiply never
- * executes on that path, while it does execute under copy-based recording.
+ * product contributes zero) under assignment-based layer recording in
+ * {@link DefaultCellularLayer}. Profile comparison showed the isolated forward multiply
+ * never executed on that path, while it did execute under the former copy-based recording.
  *
  * <p>Each test runs the same single forward pass under a different configuration
  * and reports the observed output next to the expected value, so the failing
@@ -112,17 +113,10 @@ public class AssignmentIsolationDiagTest extends TestSuiteBase implements ModelT
 	 */
 	@Test(timeout = 120000)
 	public void assignmentRecordingRepeatedForward() {
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = false;
-
-		try {
-			double[] results = forwardDense(3);
-			for (int i = 0; i < results.length; i++) {
-				log("assignmentRecordingRepeatedForward pass=" + (i + 1) +
-						" result=" + results[i] + " expected=" + EXPECTED);
-			}
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
+		double[] results = forwardDense(3);
+		for (int i = 0; i < results.length; i++) {
+			log("assignmentRecordingRepeatedForward pass=" + (i + 1) +
+					" result=" + results[i] + " expected=" + EXPECTED);
 		}
 	}
 
@@ -134,20 +128,13 @@ public class AssignmentIsolationDiagTest extends TestSuiteBase implements ModelT
 	 */
 	@Test(timeout = 120000)
 	public void assignmentRecordingVaryingInput() {
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = false;
+		PackedCollection inputs = stagedInputs();
+		double[] expected = { 0.35, 0.6, 1.1 };
+		double[] results = forwardDense(inputs);
 
-		try {
-			PackedCollection inputs = stagedInputs();
-			double[] expected = { 0.35, 0.6, 1.1 };
-			double[] results = forwardDense(inputs);
-
-			for (int i = 0; i < results.length; i++) {
-				log("assignmentRecordingVaryingInput pass=" + (i + 1) +
-						" result=" + results[i] + " expected=" + expected[i]);
-			}
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
+		for (int i = 0; i < results.length; i++) {
+			log("assignmentRecordingVaryingInput pass=" + (i + 1) +
+					" result=" + results[i] + " expected=" + expected[i]);
 		}
 	}
 
@@ -167,16 +154,7 @@ public class AssignmentIsolationDiagTest extends TestSuiteBase implements ModelT
 		try {
 			PackedCollection inputs = stagedInputs();
 			double[] expected = { 0.35, 0.6, 1.1 };
-			double[] results;
-
-			boolean recording = DefaultCellularLayer.enableMemoryDataCopy;
-			DefaultCellularLayer.enableMemoryDataCopy = false;
-
-			try {
-				results = forwardDense(inputs);
-			} finally {
-				DefaultCellularLayer.enableMemoryDataCopy = recording;
-			}
+			double[] results = forwardDense(inputs);
 
 			for (int i = 0; i < results.length; i++) {
 				log("assignmentRecordingWithoutAggregation pass=" + (i + 1) +
@@ -603,37 +581,24 @@ public class AssignmentIsolationDiagTest extends TestSuiteBase implements ModelT
 	}
 
 	/**
-	 * Control: copy-based recording with default settings, which is expected
-	 * to produce the correct value.
+	 * Control: the same model compiled for inference, which records no layer input,
+	 * and is expected to produce the correct value.
 	 */
 	@Test(timeout = 120000)
-	public void copyRecordingControl() {
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = true;
-
-		try {
-			double result = forwardDense();
-			log("copyRecordingControl result=" + result + " expected=" + EXPECTED);
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+	public void inferenceControl() {
+		double result = forwardDense(stagedInputs(), false)[0];
+		log("inferenceControl result=" + result + " expected=" + EXPECTED);
+		Assert.assertEquals(EXPECTED, result, 1e-5);
 	}
 
 	/**
-	 * Runs the forward pass with assignment-based recording enabled, restoring
-	 * the recording mode afterward.
+	 * Runs the forward pass of the model compiled with backpropagation, which records
+	 * the layer input with an assignment.
 	 *
 	 * @return the forward output value
 	 */
 	private double forwardWithAssignmentRecording() {
-		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
-		DefaultCellularLayer.enableMemoryDataCopy = false;
-
-		try {
-			return forwardDense();
-		} finally {
-			DefaultCellularLayer.enableMemoryDataCopy = original;
-		}
+		return forwardDense();
 	}
 
 	/**
@@ -681,6 +646,18 @@ public class AssignmentIsolationDiagTest extends TestSuiteBase implements ModelT
 	 * @return the forward output value of each pass, in order
 	 */
 	private double[] forwardDense(PackedCollection inputs) {
+		return forwardDense(inputs, true);
+	}
+
+	/**
+	 * Builds the fixed {@code dense(2, 1)} model, compiled with or without backpropagation,
+	 * and runs one forward pass per staged input row.
+	 *
+	 * @param inputs   the input values for each pass, one row of length 2 per pass
+	 * @param backprop whether to compile with backpropagation, which records the layer input
+	 * @return the forward output value of each pass, in order
+	 */
+	private double[] forwardDense(PackedCollection inputs, boolean backprop) {
 		PackedCollection weights = pack(0.5, -0.25).reshape(shape(1, 2));
 
 		PackedCollection biases = pack(0.1);
@@ -693,7 +670,7 @@ public class AssignmentIsolationDiagTest extends TestSuiteBase implements ModelT
 		Model model = new Model(shape(2), 0.1);
 		model.add(block);
 
-		CompiledModel compiled = model.compile(true,
+		CompiledModel compiled = model.compile(backprop,
 				new OperationProfile("assignmentIsolationDiag"));
 
 		PackedCollection input = new PackedCollection(shape(2));

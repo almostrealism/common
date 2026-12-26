@@ -20,6 +20,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationTimingListener;
@@ -51,7 +52,12 @@ public class OperationListRunner implements Runnable, Submittable, Destroyable, 
 
 	/** Metadata describing this runner for profiling and identification. */
 	private OperationMetadata metadata;
-	/** Sequence of compiled runnables to execute when this runner is invoked. */
+	/**
+	 * Sequence of compiled runnables to execute when this runner is invoked. They are compiled
+	 * for this runner alone ({@link OperationList#get()} hands them over), so {@link #destroy()}
+	 * releases each one that is {@link Destroyable}.
+	 */
+	@Owned
 	private List<Runnable> run;
 	/** Compute requirements constraining which backend executes this runner; may be null. */
 	private List<ComputeRequirement> requirements;
@@ -184,17 +190,6 @@ public class OperationListRunner implements Runnable, Submittable, Destroyable, 
 	@Override
 	public String describe() {
 		return getMetadata().getShortDescription();
-	}
-
-	/**
-	 * Destroys all operations and releases resources.
-	 */
-	@Override
-	public void destroy() {
-		if (run == null) return;
-
-		run.forEach(Destroyable::destroy);
-		run = null;
 	}
 
 	/**
