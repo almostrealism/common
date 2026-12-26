@@ -189,9 +189,9 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 			long start = System.nanoTime();
 			profile(profile, () -> () -> {
 				Runnable[] built = build.apply(weights);
-				built[0].run();
 				stageRun[0] = built[0];
 				stageRun[1] = built[1];
+				built[0].run();
 			});
 			long first = System.nanoTime() - start;
 

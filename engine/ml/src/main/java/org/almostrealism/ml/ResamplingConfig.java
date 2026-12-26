@@ -59,7 +59,7 @@ public class ResamplingConfig {
 		/**
 		 * Attention is computed over contiguous, equally-sized chunks of the segmented sequence
 		 * (optionally with a midpoint shift on the second half of the layer stack). This is the
-		 * strategy used by SAME-S and the only one implemented in Phase 1.
+		 * strategy used by SAME-S.
 		 */
 		CHUNKED,
 

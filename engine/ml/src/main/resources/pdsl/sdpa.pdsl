@@ -126,8 +126,10 @@ layer sdpa_scores_softcapped_causal(k: weight, key_mask: weight, dim_head: int, 
 /**
  * The sliding-window score half: as `sdpa_scores`, with every key outside the query's window masked
  * out of the softmax, so query i attends only to keys i - left to i + right. This is the exact
- * sliding-window attention of flash attention's window_size = (left, right), computed over the
- * whole sequence; the scores it masks still occupy [batch, heads, queries, keys].
+ * sliding-window attention of flash attention's window_size = (left, right). The scores it masks
+ * still occupy [batch, heads, queries, keys], so a caller with a long sequence folds it into blocks
+ * first (attention_blocks): where the keys start n positions before the queries, the window is
+ * (left - n, right + n).
  *
  *   scaled_dot_product(k, true)        Q Kᵀ                            [batch, heads, queries, keys]
  *   scale(1 / sqrt(dim_head))          / sqrt(d_k)                     [batch, heads, queries, keys]

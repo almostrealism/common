@@ -1008,7 +1008,10 @@ the head merge and the output projection, all inside an `accum`; then an `accum`
 binds (SiLU, or `sine_gate` for the sinusoidal layers of SAME-L). Every attention chunk is a batch
 entry of the attention, and each map restricts a position to a window of keys: a chunked block binds
 a window spanning its chunk, which masks nothing, and a sliding-window block makes the whole sequence
-one chunk with the reference's window. `resamplingLayerBlock` binds the chunk geometry, the window,
+one chunk with the reference's window. A sequence longer than three windows is scored in blocks as long
+as the window, each query against the keys of its own block and of the two next to it (the
+`attention_blocks` and `join_attention_blocks` stages), so the memory of the scores grows with the
+sequence rather than with its square. `resamplingLayerBlock` binds the chunk geometry, the window,
 the gate, the layer's group of the checkpoint (each stage reads its tensors by path), the groups of
 the two feed-forward projections and an all-ones mask; `addResamplingTransformerStack` builds one
 layer per layer, for a chunked block with midpoint shift the second half of them over chunks shifted

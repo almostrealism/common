@@ -280,6 +280,101 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	}
 
 	/**
+	 * Blocked attention needs no particular length: over eleven and thirteen positions, which leave the
+	 * last block of three queries incomplete, and over a batch of two sequences, the layer still matches
+	 * the host reference, and no position reads across the two sequences.
+	 */
+	@Test(timeout = 300000)
+	public void incompleteLastBlockMatchesHostReference() {
+		ResamplingConfig config = slidingConfig();
+		StateDictionary weights = seededWeights(config, WEIGHT_SEED, WEIGHT_SCALE);
+		String key = layerKey(PREFIX, 0);
+
+		for (int length : new int[] {11, 13}) {
+			assertEquals("block length", 3, attentionBlockLength(length, config.getAttentionWindow(length)));
+			PackedCollection input = seeded(shape(2, length, config.getDim()), INPUT_SEED);
+			double[] windowed = values(evalBlock(resamplingLayerBlock(2, length, 0, config, weights, key), input));
+			assertClose("windowed layer over " + length + " positions vs host reference",
+					hostLayer(config, weights, key, 2, values(input), 3, false), windowed, HOST_TOLERANCE);
+		}
+	}
+
+	/**
+	 * The scores of sliding-window attention grow with the length of the sequence, not with its square:
+	 * at the released window, a query is scored against 51 keys whatever the length, while a sequence
+	 * those keys would cover is left whole.
+	 */
+	@Test(timeout = 60000)
+	public void blockedScoresGrowLinearly() {
+		int window = ResamplingConfig.sliding(1536, 512, 24, 64, 16, 12, false, true, 3.0, 1, 1, 8)
+				.getAttentionWindow(340);
+		for (int length : new int[] {340, 3400, 17 * 4092}) {
+			int block = attentionBlockLength(length, window);
+			TraversalPolicy keys = attentionBlocks(
+					everyPositionValid(1, length).reshape(1, 1, length, 1), block, 1).getShape();
+			assertEquals("blocks of " + length, length / 17, keys.length(0));
+			assertEquals("keys per query of " + length, 51, keys.length(2));
+		}
+
+		assertEquals("three blocks or fewer", 51, attentionBlockLength(51, window));
+	}
+
+	/**
+	 * A sliding-window layer runs over the segmented sequence of a minute of audio: 710 segments of
+	 * seventeen positions with the released head count, for which scoring every position against every
+	 * other would take {@code 24 * 12070^2} values, 14 GB in single precision. Since a position reads
+	 * only its window, the start of the output is that of the same layer over the start of the input.
+	 */
+	@Test(timeout = 600000)
+	public void windowedLayerRunsOverAMinuteOfAudio() {
+		ResamplingConfig config = ResamplingConfig.sliding(8, 48, 24, 2, 16, 1, true, true, 1.0, 1, 1, 0);
+		StateDictionary weights = seededWeights(config, WEIGHT_SEED, WEIGHT_SCALE);
+		String key = layerKey(PREFIX, 0);
+		int dim = config.getDim();
+		int length = 710 * 17;
+		int start = 5 * 17;
+		PackedCollection input = seeded(shape(1, length, dim), INPUT_SEED);
+		PackedCollection head = cp(input).subset(shape(1, start + 17, dim), 0, 0, 0).evaluate();
+
+		double[] whole = values(evalBlock(resamplingLayerBlock(1, length, 0, config, weights, key), input));
+		double[] prefix = values(evalBlock(resamplingLayerBlock(1, start + 17, 0, config, weights, key), head));
+		assertEquals("output size", length * dim, whole.length);
+		assertClose("start of the sequence", Arrays.copyOf(prefix, start * dim),
+				Arrays.copyOf(whole, start * dim), PARITY_TOLERANCE);
+	}
+
+	/**
+	 * Folding rows into blocks with a halo and joining blocks without one place every row where the
+	 * definition says: block {@code b} holds position {@code (b - 1) * 2 + k} at row {@code k}, or zero
+	 * outside the sequence, and joining the blocks gives the sequence back.
+	 */
+	@Test(timeout = 60000)
+	public void attentionBlocksHoldTheirNeighbours() {
+		int batch = 2, heads = 3, positions = 5, features = 2, block = 2, blocks = 3;
+		PackedCollection rows = seeded(shape(batch, heads, positions, features), INPUT_SEED);
+		double[] source = values(rows);
+		double[] folded = values(attentionBlocks(cp(rows), block, 1).evaluate());
+		assertEquals("folded size", batch * blocks * heads * 3 * block * features, folded.length);
+
+		int index = 0;
+		for (int b = 0; b < batch * blocks; b++) {
+			for (int h = 0; h < heads; h++) {
+				for (int k = 0; k < 3 * block; k++) {
+					int position = (b % blocks - 1) * block + k;
+					for (int f = 0; f < features; f++) {
+						double expected = position < 0 || position >= positions ? 0.0 :
+								source[(((b / blocks) * heads + h) * positions + position) * features + f];
+						assertEquals("block " + b + " head " + h + " row " + k, expected, folded[index++], 0.0);
+					}
+				}
+			}
+		}
+
+		PackedCollection plain = attentionBlocks(cp(rows), block, 0).evaluate();
+		assertClose("joined blocks", source, values(joinAttentionBlocks(cp(plain), batch, positions).evaluate()), 0.0);
+	}
+
+	/**
 	 * The sliding-window configuration of SAME-L: no chunk alignment beyond whole segments, a window
 	 * of one latent frame measured in positions of the segmented sequence ({@code 1 * (16 + 1)}), and
 	 * with {@code sinusoidal_blocks = 8} the sinusoidal gate on decoder layers 5 to 11, which the
@@ -317,18 +412,41 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	@Test(timeout = 900000)
 	public void everySectionOfTheFusedProjectionReceivesItsGradient() {
 		ResamplingConfig config = smallConfig(true);
-		int chunks = 2;
+		assertLayerGradients(config, 2, config.getEffectiveChunkSize());
+	}
+
+	/**
+	 * As {@link #everySectionOfTheFusedProjectionReceivesItsGradient()}, for a sliding window computed in
+	 * blocks: the gradient of a key or value that several blocks read is the sum over those blocks.
+	 */
+	@Test(timeout = 600000)
+	public void blockedAttentionDeliversEveryGradient() {
+		ResamplingConfig config = ResamplingConfig.sliding(4, 8, 2, 4, 2, 1, true, true, 2.0, 1, 1, 0);
+		int length = 11;
+		assertEquals("block length", 3, attentionBlockLength(length, config.getAttentionWindow(length)));
+		assertLayerGradients(config, 1, length);
+	}
+
+	/**
+	 * Asserts that the first layer of the configuration delivers to each of its projections and to its
+	 * input the gradients that central finite differences of its output imply.
+	 *
+	 * @param config the resampling configuration
+	 * @param chunks the attention batch
+	 * @param length the attention sequence length
+	 */
+	private void assertLayerGradients(ResamplingConfig config, int chunks, int length) {
 		int dim = config.getDim();
 		int inner = config.getInnerFfDim();
 		String key = layerKey(PREFIX, 0);
 		StateDictionary weights = seededWeights(config, WEIGHT_SEED, GRADIENT_WEIGHT_SCALE);
-		TraversalPolicy shape = chunkShape(config, chunks);
+		TraversalPolicy shape = shape(chunks, length, dim);
 		PackedCollection input = seeded(shape, INPUT_SEED);
 		PackedCollection outputGradient = seeded(shape, INPUT_SEED + 1);
 
 		GradientRecorder recorder = new GradientRecorder();
 		Model model = new Model(shape, recorder);
-		model.add(resamplingLayerBlock(chunks, config.getEffectiveChunkSize(), 0, config, weights, key));
+		model.add(resamplingLayerBlock(chunks, length, 0, config, weights, key));
 		try (CompiledModel compiled = model.compile(true, true)) {
 			compiled.forward(input);
 			double[] inputGradient = values(compiled.backward(outputGradient));
@@ -479,7 +597,10 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		args.put("ff_in", weights.group(key + ".ff.ff.0.proj"));
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
 		args.put("every_position", new PackedCollection(shape(chunks, chunkLength)).fill(1.0));
+		args.put("every_key", new PackedCollection(shape(chunks, chunkLength)).fill(1.0));
 		args.put("window", chunkLength - 1);
+		args.put("block", chunkLength);
+		args.put("halo", 0);
 		args.put("gate_activation", silu());
 
 		PdslLoader loader = new PdslLoader();

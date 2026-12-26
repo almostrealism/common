@@ -412,17 +412,14 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	}
 
 	/**
-	 * The causal mask is the window that reaches every earlier key and no later one: it equals
-	 * {@code windowLogitMask(shape, queries - 1, 0)} element for element, and is zero exactly where the
-	 * key is not after the query. A window spanning every key excludes none and masks nothing.
+	 * The window that reaches every earlier key and no later one is the causal mask: it is zero exactly
+	 * where the key is not after the query. A window spanning every key excludes none and masks nothing.
 	 */
 	@Test(timeout = 60000)
 	public void causalMaskIsTheWindowWithNoLaterKeys() {
 		int length = 4;
 		TraversalPolicy scores = shape(1, 2, length, length);
-		double[] causal = causalLogitMask(scores).evaluate().doubleStream().toArray();
-		double[] window = windowLogitMask(scores, length - 1, 0).evaluate().doubleStream().toArray();
-		assertClose("causal vs window", window, causal, 0.0);
+		double[] causal = windowLogitMask(scores, length - 1, 0).evaluate().doubleStream().toArray();
 		for (int h = 0; h < 2; h++) {
 			for (int i = 0; i < length; i++) {
 				for (int j = 0; j < length; j++) {

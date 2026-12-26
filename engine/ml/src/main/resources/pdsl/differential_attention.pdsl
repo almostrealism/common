@@ -185,9 +185,23 @@ layer attention_map_qk_rmsnorm(batch: int, seq_len: int, heads: int, head_dim: i
  *   dynamic_tanh(alpha, weight, bias)         every element of each head_dim row squashed to
  *                                             weight ⊙ tanh(alpha · x) + bias, with no row statistic;
  *                                             after head_rows, before sequence_rope
- *   sdpa_scores_windowed(window, window)      each position attends only to the keys at most
+ *   sdpa_scores_windowed                      each position attends only to the keys at most
  *                                             `window` positions before or after it; a window of
  *                                             seq_len - 1 or more spans the sequence and masks nothing
+ *
+ * The scores are computed block by block, so that they grow with the length of the sequence and not
+ * with its square. The queries are folded into blocks of `block` positions, each an entry of the batch
+ * axis, and the keys and values into the same blocks with `halo` blocks more on either side:
+ *
+ *   attention_blocks(block, halo)             [batch, heads, seq_len, head_dim] to
+ *                                             [batch * blocks, heads, (1 + 2 * halo) * block, head_dim]
+ *   join_attention_blocks(batch, seq_len)     the blocks of the output back to the sequence
+ *
+ * The keys of a block start halo * block positions before its queries, by which the window is offset.
+ * The halo has to reach as far as the window, halo * block >= window, unless the block is the whole
+ * sequence: with block = seq_len and halo = 0 the folding stages pass their input through and this is
+ * attention over the whole sequence. key_mask holds the validity of the keys of each block,
+ * [batch * blocks, (1 + 2 * halo) * block], zero for those beyond the ends of the sequence.
  *
  * The rotation is by the position in the whole sequence, as the reference rotates before its
  * windowed attention.
@@ -197,22 +211,26 @@ layer attention_map_qk_dyt(batch: int, seq_len: int, heads: int, head_dim: int,
                            q_norm_alpha: weight, q_norm_weight: weight, q_norm_bias: weight,
                            k_norm_alpha: weight, k_norm_weight: weight, k_norm_bias: weight,
                            inv_freq: weight, padding_mask: weight, key_mask: weight,
-                           window: int) {
+                           window: int, block: int, halo: int) {
     branch keys {
         head_rows(batch, seq_len, heads, head_dim, key)
         dynamic_tanh(k_norm_alpha, k_norm_weight, k_norm_bias)
         sequence_rope(inv_freq)
+        attention_blocks(block, halo)
     }
     branch values {
         head_rows(batch, seq_len, heads, head_dim, value)
         scale(padding_mask, 2)
+        attention_blocks(block, halo)
     }
 
     head_rows(batch, seq_len, heads, head_dim, query)
     dynamic_tanh(q_norm_alpha, q_norm_weight, q_norm_bias)
     sequence_rope(inv_freq)
-    sdpa_scores_windowed(keys, key_mask, head_dim, window, window)
+    attention_blocks(block, 0)
+    sdpa_scores_windowed(keys, key_mask, head_dim, window - halo * block, window + halo * block)
     sdpa_context(values)
+    join_attention_blocks(batch, seq_len)
 }
 
 /**

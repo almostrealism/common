@@ -203,7 +203,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * unchanged.</p>
 	 *
 	 * <p>When {@code causal} is set, position {@code i} attends only to keys {@code j <= i}: the
-	 * {@link #causalLogitMask lower-triangular logit mask} is added to the attention logits before
+	 * {@link #windowLogitMask logit mask} of the window that reaches no later key is added to the attention logits before
 	 * the softmax over key positions, alongside the key mask, so a key is attended only when it is
 	 * both causally allowed and unmasked.</p>
 	 *
@@ -545,12 +545,6 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * rotated). The blocks are graph operands, so a backward pass reaches the context projection. A
 	 * section that several products read is given to the others through its {@link Block#branch()}.
 	 *
-	 * <p>The last key section is the main path of the {@link SequentialBlock#split(TraversalPolicy, int)
-	 * split}, whose gradient must arrive last: a product delivers the gradient of its values before
-	 * that of its keys, and the maps run backward in order, so the keys of the last map end the
-	 * backward pass. A graph that consumes the operands in another order is rejected when its
-	 * backward pass is built.</p>
-	 *
 	 * @param batchSize         batch dimension
 	 * @param contextSeqLen     context sequence length
 	 * @param dim               model dimension, the width of each section
@@ -577,13 +571,12 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
 		contextBranch.reshape(batchSize, contextSeqLen, sections, dim);
 
-		List<Block> split = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim), keys - 1);
+		List<Block> split = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim));
 		List<Block> blocks = new ArrayList<>();
 		for (int i = 0; i < split.size(); i++) {
-			SequentialBlock operand = (SequentialBlock) split.get(i).reshape(batchSize, contextSeqLen, heads, dimHead);
-			operand.permute(0, 2, 1, 3);
+			Block operand = split.get(i).reshape(batchSize, contextSeqLen, heads, dimHead).permute(0, 2, 1, 3);
 			if (i < keys) {
-				operand.add(norm(normType, kNormWeight, kNormBias, 1e-6));
+				operand = operand.andThen(norm(normType, kNormWeight, kNormBias, 1e-6));
 			}
 			blocks.add(operand);
 		}
@@ -868,36 +861,18 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	}
 
 	/**
-	 * Builds the additive causal mask for attention logits of the given shape: zero where the key
-	 * index {@code j} is at most the query index {@code i}, and {@link #MASKED_LOGIT_PENALTY
-	 * -MASKED_LOGIT_PENALTY} where {@code j > i}, so a query receives no attention from later
-	 * keys. The mask depends on both indices, which is why it cannot be expressed as a per-key mask;
-	 * it is computed by comparing two index producers broadcast over the query and key axes, and is
-	 * the same for every batch and head. It is the mask the PDSL {@code sequence_causal_mask()} stage
-	 * adds to the scores of the causal attention layers of {@link #SDPA_ASSET}.
-	 *
-	 * <p>Causal attention is the window that reaches every earlier key and no later one, so this is
-	 * {@link #windowLogitMask} with {@code left} spanning the sequence and {@code right = 0}: one
-	 * construction, and one kernel, for both masks.</p>
-	 *
-	 * @param scoresShape the logit shape, whose last two axes are the query and key positions
-	 * @return a producer of the mask with shape {@code scoresShape}
-	 */
-	default CollectionProducer causalLogitMask(TraversalPolicy scoresShape) {
-		return windowLogitMask(scoresShape, scoresShape.length(scoresShape.getDimensions() - 2) - 1, 0);
-	}
-
-	/**
 	 * Builds the additive sliding-window (band) mask for attention logits of the given shape: zero
 	 * where the key index {@code j} lies within the window of the query index {@code i}, that is
 	 * {@code i - left <= j <= i + right}, and {@link #MASKED_LOGIT_PENALTY -MASKED_LOGIT_PENALTY}
 	 * everywhere else, so each query attends only to the keys of its window. This is the mask of
 	 * sliding-window attention with a window of {@code (left, right)} positions, as flash
-	 * attention's {@code window_size} names it; {@code left} spanning the sequence and {@code right = 0}
-	 * is the {@link #causalLogitMask causal mask}. It is computed by comparing two index producers
-	 * broadcast over the query and key axes, is the same for every batch and head, and is the mask
-	 * the PDSL {@code sequence_window_mask(left, right)} stage adds to the scores of the windowed
-	 * attention layers of {@link #SDPA_ASSET}.
+	 * attention's {@code window_size} names it. Causal attention is the window that reaches every
+	 * earlier key and no later one: {@code left} spanning the sequence and {@code right = 0}. The mask
+	 * depends on both indices, which is why it cannot be expressed as a per-key mask; it is computed by
+	 * comparing two index producers broadcast over the query and key axes, and is the same for every
+	 * batch and head. The PDSL stages {@code sequence_window_mask(left, right)} and
+	 * {@code sequence_causal_mask()} add it to the scores of the attention layers of
+	 * {@link #SDPA_ASSET}.
 	 *
 	 * <p>A side of the window that reaches past every key excludes none, and contributes no term: the
 	 * mask compares the indices only for the bounds that exclude a key. When neither does, the result
@@ -936,5 +911,91 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		}
 
 		return mask == null ? zeros(scoresShape) : mask;
+	}
+
+	/**
+	 * How many consecutive queries sliding-window attention scores together. A block of as many
+	 * queries as the window reaches to one side attends to no key beyond the blocks next to its own, so
+	 * it is scored against those three blocks alone, and the scores of a sequence grow with its length
+	 * rather than with the square of it. When three blocks are the whole sequence or more, nothing is
+	 * saved and the sequence is a single block.
+	 *
+	 * @param length the length of the sequence
+	 * @param window how many positions before and after its own each query attends to
+	 * @return the length of a block: {@code window}, or {@code length} for a single block
+	 * @see #attentionBlocks(CollectionProducer, int, int)
+	 */
+	default int attentionBlockLength(int length, int window) {
+		return window > 0 && 3 * window < length ? window : length;
+	}
+
+	/**
+	 * Folds the positions of per-head attention rows into consecutive blocks, each an entry of the batch
+	 * axis, with the rows of the {@code halo} blocks before it and after it on either side:
+	 * {@code [batch, heads, positions, features]} becomes
+	 * {@code [batch * blocks, heads, (1 + 2 * halo) * block, features]}. The queries of windowed attention
+	 * are folded with no halo and the keys and values with the halo the window reaches, so that the
+	 * attention of each block is ordinary attention over a short sequence. Rows beyond either end of the
+	 * sequence are zero, including those that complete the last block; folding the validity of the keys in
+	 * the same way marks them as invalid. One block without a halo is {@code rows} itself.
+	 *
+	 * @param rows  the rows, {@code [batch, heads, positions, features]}
+	 * @param block the number of positions in a block
+	 * @param halo  how many neighbouring blocks to include on each side
+	 * @return the blocks
+	 * @see #joinAttentionBlocks(CollectionProducer, int, int)
+	 */
+	default CollectionProducer attentionBlocks(CollectionProducer rows, int block, int halo) {
+		TraversalPolicy shape = rows.getShape();
+		int batch = shape.length(0);
+		int heads = shape.length(1);
+		int positions = shape.length(2);
+		int features = shape.length(3);
+		if (block == positions && halo == 0) return rows;
+
+		int blocks = (positions + block - 1) / block;
+		int before = halo * block;
+		int after = (blocks + halo) * block - positions;
+
+		CollectionProducer padded = rows;
+		if (before > 0) {
+			padded = concat(2, zeros(shape(batch, heads, before, features)), padded);
+		}
+		if (after > 0) {
+			padded = concat(2, padded, zeros(shape(batch, heads, after, features)));
+		}
+
+		CollectionProducer[] neighbours = new CollectionProducer[1 + 2 * halo];
+		for (int i = 0; i < neighbours.length; i++) {
+			neighbours[i] = padded.subset(shape(batch, heads, blocks * block, features), 0, 0, i * block, 0)
+					.reshape(batch, heads, blocks, block, features);
+		}
+
+		CollectionProducer folded = neighbours.length == 1 ? neighbours[0] : concat(3, neighbours);
+		return permute(folded, 0, 2, 1, 3, 4)
+				.reshape(batch * blocks, heads, neighbours.length * block, features);
+	}
+
+	/**
+	 * Unfolds the output of blocked attention into the sequence it was computed for: the inverse of
+	 * {@link #attentionBlocks(CollectionProducer, int, int)} without a halo. The rows that completed the
+	 * last block are dropped.
+	 *
+	 * @param rows      the blocks, {@code [batch * blocks, heads, block, features]}
+	 * @param batch     the batch dimension of the sequence
+	 * @param positions the length of the sequence
+	 * @return the rows of the sequence, {@code [batch, heads, positions, features]}
+	 */
+	default CollectionProducer joinAttentionBlocks(CollectionProducer rows, int batch, int positions) {
+		TraversalPolicy shape = rows.getShape();
+		int blocks = shape.length(0) / batch;
+		int heads = shape.length(1);
+		int block = shape.length(2);
+		int features = shape.length(3);
+
+		CollectionProducer sequence = permute(rows.reshape(batch, blocks, heads, block, features), 0, 2, 1, 3, 4)
+				.reshape(batch, heads, blocks * block, features);
+		return blocks * block == positions ? sequence :
+				sequence.subset(shape(batch, heads, positions, features), 0, 0, 0, 0);
 	}
 }

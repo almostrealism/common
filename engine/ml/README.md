@@ -1005,12 +1005,15 @@ What the medium model adds is general, not medium-specific:
   out by `crossAttentionOperands`, the same map and context stage standard cross-attention uses. The older `DIFFERENTIAL` variant (learned weight, standard cross-attention)
   is unchanged.
 - `ResamplingConfig.sliding(...)` — a resampling block whose attention sees `window · (stride + 1)`
-  positions on either side, expressed as a band mask on the logits
-  (`sequence_window_mask` / `sdpa_scores_windowed`), and whose last `sinusoidalBlocks − 1`
+  positions on either side, and whose last `sinusoidalBlocks − 1`
   layers gate their feed-forward with `sin(πx)` (`sine_gate` in `pdsl/feed_forward.pdsl`). Chunked
   and sliding-window blocks build the same `resampling_transformer_layer`: a chunked block binds a
   window spanning its chunk, which masks nothing, and the causal mask is the window with no keys
-  after the query (`SequenceAttentionFeatures.windowLogitMask`).
+  after the query (`SequenceAttentionFeatures.windowLogitMask`). A sequence longer than three windows
+  is scored in blocks: `attention_blocks(block, halo)` folds the queries into blocks as long as the
+  window and the keys and values into the same blocks with one neighbour on either side, the window mask
+  (`sequence_window_mask` / `sdpa_scores_windowed`) applies within each, and `join_attention_blocks`
+  restores the sequence, so the scores grow with the length of the sequence and not with its square.
 - `DiffusionTransformerConfig.weightShapes()` and `SAMEAutoEncoder.weightShapes()` — every tensor
   the model reads, under the checkpoint's own name. `StableAudio3MediumCheckpointTest` checks them
   against the published names and shapes; `extract_sa3_weights.py --variant medium` checks a real
@@ -1021,13 +1024,15 @@ What the medium model adds is general, not medium-specific:
 five-second clip and logs build-and-compile time, kernel count and peak memory. On an Apple
 Silicon Metal host it compiled every stage in under 2.5 seconds with 49 to 78 kernels. The medium
 transformer step peaked at 7.1 GB of tracked device memory (2.8 GB for the small one), mostly its
-5.8 GB of weights. The SAME-L decode peaked at 21.7 GB (0.9 GB for SAME-S).
+5.8 GB of weights. The SAME-L decode peaked at 21.7 GB (0.9 GB for SAME-S);
+that figure was taken when its sliding window was a dense mask over the whole sequence, and has not
+been measured again since the window is computed in blocks.
 
-**Long clips cannot be decoded yet, including the longest the released model produces.** The SAME-L
-sliding window is a dense band mask over the whole segment, so decode memory grows with the square of
-the clip length: a single score tensor is `24 · (17 · frames)²` values (4096 samples per frame),
-about 14 GB for a minute of audio with its headroom and about 460 GB at `MEDIUM_MAX_SAMPLES`. A blocked form, whose
-memory would grow linearly, is tracked as a separate task.
+**The memory of a SAME-L decode grows with the length of the clip.** Each query is scored against the
+51 keys of its block and the two next to it, so a single score tensor is `24 · 17 · 51 · frames` values
+(4096 samples per frame), about 340 MB at `MEDIUM_MAX_SAMPLES`; a dense mask would take about 460 GB.
+`ResamplingTransformerAssetTest.windowedLayerRunsOverAMinuteOfAudio` runs a layer of narrow heads at the
+length of a minute. A full decode of a clip that long has not been measured.
 
 Unsettled, and stated as such where used: the longest clip (the release's model table says 380
 seconds, its model overview about 4.75 minutes; `MEDIUM_MAX_SAMPLES` uses 380 seconds), the

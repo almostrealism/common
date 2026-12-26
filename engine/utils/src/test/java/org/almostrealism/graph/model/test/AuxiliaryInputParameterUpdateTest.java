@@ -18,8 +18,8 @@ package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.CompiledModel;
@@ -121,21 +121,93 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
-	 * When the main half of a split is not the one whose gradient arrives last, the other half's
-	 * gradient would miss the sum the main half sends upstream. Building that backward pass is
-	 * rejected instead of training the projection on part of its gradient.
+	 * The main half of a split may be the one whose gradient arrives first: the other half's gradient,
+	 * which arrives later, is still part of the one sum sent upstream.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void splitRejectsGradientAfterTheMainPiece() {
-		TraversalPolicy shape = shape(SIZE);
-		Model model = new Model(shape, ParameterUpdate.disabled());
-		SequentialBlock context = new SequentialBlock(shape);
-		model.addInput(context);
-		attendToProjection(model, context.branch(), randomWeights(new Random(51)), 1);
+	public void splitAcceptsGradientAfterTheMainPiece() {
+		assertSplitGradient(1, 51);
+	}
 
-		IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
-				() -> model.compile(true, true));
-		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("arrives last"));
+	/**
+	 * A split of which no half is the main path, so that its main path delivers no gradient at all,
+	 * still sends the gradients of both halves upstream.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void splitWithoutMainPieceDeliversEveryGradient() {
+		assertSplitGradient(-1, 53);
+	}
+
+	/**
+	 * A value read by two consumers downstream of a split is a {@link BranchBlock} fed by another one,
+	 * whichever half it belongs to and whichever half is the main path. The split sends its sum upstream
+	 * only after the inner branch has sent its own, so the projection trains on the whole gradient.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void nestedBranchesDeliverTheWholeGradient() {
+		for (int mainHalf = -1; mainHalf < 2; mainHalf++) {
+			TraversalPolicy shape = shape(SIZE);
+			List<PackedCollection> captured = new ArrayList<>();
+			Model model = new Model(shape, gradientRecorder(captured));
+			SequentialBlock context = new SequentialBlock(shape);
+			model.addInput(context);
+
+			PackedCollection weights = randomWeights(new Random(71));
+			List<Block> halves = projectHalves(context.branch(), weights, mainHalf);
+			Block second = halves.get(1);
+			Block repeated = second.branch();
+
+			SequentialBlock main = model.sequential();
+			main.add(compose("b1", repeated, (in, other) -> multiply(in, other)));
+			main.add(compose("a", halves.get(0), (in, other) -> multiply(in, other)));
+			main.add(compose("b2", second, (in, other) -> multiply(in, other)));
+
+			assertRecordedGradient(model, weights, captured, new Random(72), 2);
+		}
+	}
+
+	/**
+	 * A {@link BranchBlock} inside a child of an {@link AccumulationBlock} delivers its sum before the
+	 * accumulation block sends its own upstream: for {@code y = W x} and {@code out = y * y + y}, the
+	 * weight receives {@code g[i] (2 y[i] + 1) x[j]}.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void branchWithinParallelBlockDeliversItsGradient() {
+		TraversalPolicy shape = shape(SIZE);
+		Random random = new Random(81);
+		PackedCollection weights = randn(shape(SIZE, SIZE), 0.0, 1.0, random).evaluate();
+		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
+
+		SequentialBlock square = new SequentialBlock(shape);
+		Block factor = square.branch();
+		square.add(compose("square", factor, (in, other) -> multiply(in, other)));
+
+		List<PackedCollection> captured = new ArrayList<>();
+		Model model = new Model(shape, gradientRecorder(captured));
+		model.add(dense(weights));
+		model.add(new AccumulationBlock(shape, List.of(square, new SequentialBlock(shape))));
+
+		CompiledModel compiled = model.compile(true, true);
+		try {
+			compiled.forward(x);
+			compiled.backward(g);
+
+			Assert.assertEquals("recorded gradients", 1, captured.size());
+			for (int i = 0; i < SIZE; i++) {
+				double y = 0.0;
+				for (int j = 0; j < SIZE; j++) {
+					y += weights.toDouble(i * SIZE + j) * x.toDouble(j);
+				}
+				for (int j = 0; j < SIZE; j++) {
+					Assert.assertEquals("dL/dW[" + i + "][" + j + "]",
+							g.toDouble(i) * (2 * y + 1) * x.toDouble(j),
+							captured.get(0).toDouble(i * SIZE + j), TOLERANCE);
+				}
+			}
+		} finally {
+			compiled.destroy();
+		}
 	}
 
 	/**
@@ -161,93 +233,59 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
-	 * Appending a child to a {@link BranchBlock} after a backward pass was built ends that pass, so the
-	 * new child's gradient, arriving first in the next pass, is accepted rather than mistaken for one
-	 * arriving after the earlier pass sent its sum upstream. A gradient that does arrive after the
-	 * main path in the new pass is still rejected.
+	 * A consumer appended to a branch after the model was compiled contributes to the next backward pass
+	 * that is built, alongside the consumers that contributed to the first one.
 	 */
-	@Test(timeout = 60000)
-	public void childAppendedAfterBackwardPassStartsNewPass() {
+	@Test(timeout = 5 * 60000)
+	public void consumerAppendedAfterCompilationContributes() {
 		TraversalPolicy shape = shape(SIZE);
-		BranchBlock split = new BranchBlock(shape);
-		split.getBackward().setReceptor(in -> new OperationList());
+		List<PackedCollection> captured = new ArrayList<>();
+		Model model = new Model(shape, gradientRecorder(captured));
+		SequentialBlock context = new SequentialBlock(shape);
+		model.addInput(context);
 
-		try (PackedCollection grad = new PackedCollection(shape)) {
-			SequentialBlock first = split.append(new SequentialBlock(shape));
-			first.getBackward().push(cp(grad));
-			split.getBackward().push(cp(grad));
+		PackedCollection weights = randomWeights(new Random(91));
+		List<Block> halves = projectHalves(context.branch(), weights, 0);
+		BranchBlock second = new BranchBlock(shape);
+		halves.get(1).andThen(second);
 
-			SequentialBlock second = split.append(new SequentialBlock(shape));
-			second.getBackward().push(cp(grad));
-			split.getBackward().push(cp(grad));
+		SequentialBlock main = model.sequential();
+		main.add(compose("a", halves.get(0), (in, other) -> multiply(in, other)));
+		main.add(compose("b1", second.append(new SequentialBlock(shape)),
+				(in, other) -> multiply(in, other)));
+		model.compile(true, true);
+		Assert.assertEquals("gradients wired by the first compilation", 1, captured.size());
+		captured.clear();
 
-			IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
-					() -> first.getBackward().push(cp(grad)));
-			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("branch 0 of"));
-			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("arrives last"));
-		} finally {
-			split.destroy();
-		}
+		main.add(compose("b2", second.append(new SequentialBlock(shape)),
+				(in, other) -> multiply(in, other)));
+		assertRecordedGradient(model, weights, captured, new Random(92), 2);
 	}
 
 	/**
-	 * Building the forward pass again starts a new backward pass, so a child that did not contribute
-	 * to the previous pass is accepted when its gradient arrives first in the next one, before the
-	 * main path's. Without that boundary it would be mistaken for a gradient arriving after the
-	 * previous pass sent its sum upstream.
+	 * Gradients pushed outside any larger backward pass each form a pass of their own: the sum is sent
+	 * upstream once for each push, and is cleared in between, whichever of the children and the main
+	 * path the gradient comes from and however often each contributes.
 	 */
-	@Test(timeout = 60000)
-	public void forwardPassStartsNewBackwardPass() {
+	@Test(timeout = 5 * 60000)
+	public void separatePushesAreSeparatePasses() {
 		TraversalPolicy shape = shape(SIZE);
 		BranchBlock split = new BranchBlock(shape);
-		split.getBackward().setReceptor(in -> new OperationList());
 
-		try (PackedCollection grad = new PackedCollection(shape)) {
+		try (PackedCollection grad = new PackedCollection(shape).fill(1.0);
+				PackedCollection received = new PackedCollection(shape)) {
+			split.getBackward().setReceptor(in ->
+					a("receive", p(received.each()), add(p(received.each()), in)));
 			SequentialBlock first = split.append(new SequentialBlock(shape));
 			SequentialBlock second = split.append(new SequentialBlock(shape));
-			first.getForward().setReceptor(in -> new OperationList());
-			second.getForward().setReceptor(in -> new OperationList());
 
-			split.getForward().push(cp(grad));
-			first.getBackward().push(cp(grad));
-			split.getBackward().push(cp(grad));
-
-			split.getForward().push(cp(grad));
-			Assert.assertNotNull(second.getBackward().push(cp(grad)));
-			Assert.assertNotNull(first.getBackward().push(cp(grad)));
-			split.getBackward().push(cp(grad));
-
-			IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
-					() -> second.getBackward().push(cp(grad)));
-			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("branch 1 of"));
-		} finally {
-			split.destroy();
-		}
-	}
-
-	/**
-	 * A child that contributes both before and after the main path within one backward pass is
-	 * rejected on its second, late gradient: contributing again does not start a new pass, so the
-	 * late gradient cannot silently miss the sum the main path already sent upstream.
-	 */
-	@Test(timeout = 60000)
-	public void repeatedChildAfterMainPathIsRejected() {
-		TraversalPolicy shape = shape(SIZE);
-		BranchBlock split = new BranchBlock(shape);
-		split.getBackward().setReceptor(in -> new OperationList());
-
-		try (PackedCollection grad = new PackedCollection(shape)) {
-			SequentialBlock first = split.append(new SequentialBlock(shape));
-			first.getForward().setReceptor(in -> new OperationList());
-
-			split.getForward().push(cp(grad));
-			first.getBackward().push(cp(grad));
-			split.getBackward().push(cp(grad));
-
-			IllegalStateException rejection = Assert.assertThrows(IllegalStateException.class,
-					() -> first.getBackward().push(cp(grad)));
-			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("branch 0 of"));
-			Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("arrives last"));
+			List<Block> order = List.of(split, first, second, split, first);
+			for (int i = 0; i < order.size(); i++) {
+				order.get(i).getBackward().push(cp(grad)).get().run();
+				for (int j = 0; j < SIZE; j++) {
+					Assert.assertEquals("received after push " + i, i + 1.0, received.toDouble(j), TOLERANCE);
+				}
+			}
 		} finally {
 			split.destroy();
 		}
@@ -297,19 +335,18 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	 * @return the branch's gradient buffer, or {@code null} if it has not been allocated
 	 */
 	private PackedCollection gradientBuffer(BranchBlock block) throws Exception {
-		Field field = BranchBlock.class.getDeclaredField("gradient");
+		Object accumulator = block.getBackward();
+		Field field = accumulator.getClass().getDeclaredField("gradient");
 		field.setAccessible(true);
-		return (PackedCollection) field.get(block);
+		return (PackedCollection) field.get(accumulator);
 	}
 
 	/**
 	 * Projects {@code branch} with {@code weights}, splits the projection into halves, and multiplies
 	 * the main chain of {@code model} by each half in turn.
 	 *
-	 * <p>As in cross-attention's key/value split, the first half stays on the branch's own chain and
-	 * the second is a child of the split, so the second half's gradient is accumulated by the split and
-	 * released into the projection when the first half's backward pass runs through it. The main chain
-	 * reads the first half first, so its backward pass reaches the first half last.</p>
+	 * <p>The first half stays on the branch's own chain and the second is a child of the split. The main
+	 * chain reads the first half first, so its backward pass reaches the first half last.</p>
 	 *
 	 * @param model   the model whose main chain reads the halves
 	 * @param branch  the branch of the auxiliary input to project
@@ -321,24 +358,54 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 
 	/**
 	 * As {@link #attendToProjection(Model, SequentialBlock, PackedCollection)}, with a choice of the
-	 * half that stays on the branch's own chain. Only the first half's gradient arrives last.
+	 * half that stays on the branch's own chain.
 	 *
 	 * @param model    the model whose main chain reads the halves
 	 * @param branch   the branch of the auxiliary input to project
 	 * @param weights  the {@code (2 SIZE, SIZE)} projection
-	 * @param mainHalf the index of the half that is the main path of the split
+	 * @param mainHalf the index of the half that is the main path of the split, or {@code -1} for none
 	 */
 	private void attendToProjection(Model model, SequentialBlock branch, PackedCollection weights,
 									int mainHalf) {
+		List<Block> halves = projectHalves(branch, weights, mainHalf);
+
+		SequentialBlock main = model.sequential();
+		main.add(compose("a", halves.get(0), (in, other) -> multiply(in, other)));
+		main.add(compose("b", halves.get(1), (in, other) -> multiply(in, other)));
+	}
+
+	/**
+	 * Projects {@code branch} with {@code weights} and splits the projection into halves.
+	 *
+	 * @param branch   the branch of the auxiliary input to project
+	 * @param weights  the {@code (2 SIZE, SIZE)} projection
+	 * @param mainHalf the index of the half that is the main path of the split, or {@code -1} for none
+	 * @return the two halves, each of shape {@code (SIZE)}
+	 */
+	private List<Block> projectHalves(SequentialBlock branch, PackedCollection weights, int mainHalf) {
 		branch.add(dense(weights));
 		branch.reshape(2, SIZE);
 		List<Block> halves = branch.split(shape(1, SIZE), mainHalf);
-		Block a = halves.get(0).reshape(SIZE);
-		Block b = halves.get(1).reshape(SIZE);
+		return List.of(halves.get(0).reshape(SIZE), halves.get(1).reshape(SIZE));
+	}
 
-		SequentialBlock main = model.sequential();
-		main.add(compose("a", a, (in, other) -> multiply(in, other)));
-		main.add(compose("b", b, (in, other) -> multiply(in, other)));
+	/**
+	 * Asserts that the projection trains on its whole gradient when the given half is the main path of
+	 * the split.
+	 *
+	 * @param mainHalf the index of the half that is the main path of the split, or {@code -1} for none
+	 * @param seed     the seed of the weights; the inputs use the next one
+	 */
+	private void assertSplitGradient(int mainHalf, int seed) {
+		TraversalPolicy shape = shape(SIZE);
+		List<PackedCollection> captured = new ArrayList<>();
+		Model model = new Model(shape, gradientRecorder(captured));
+		SequentialBlock context = new SequentialBlock(shape);
+		model.addInput(context);
+
+		PackedCollection weights = randomWeights(new Random(seed));
+		attendToProjection(model, context.branch(), weights, mainHalf);
+		assertRecordedGradient(model, weights, captured, new Random(seed + 1));
 	}
 
 	/**
@@ -362,6 +429,22 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	 */
 	private void assertRecordedGradient(Model model, PackedCollection weights,
 										List<PackedCollection> captured, Random random) {
+		assertRecordedGradient(model, weights, captured, random, 1);
+	}
+
+	/**
+	 * As {@link #assertRecordedGradient(Model, PackedCollection, List, Random)}, for a main chain that
+	 * reads the second half {@code power} times: the analytic gradient is that of
+	 * {@code sum(x * a * b^power * g)}.
+	 *
+	 * @param model    the model whose main chain reads the halves
+	 * @param weights  the projection, as it was before the pass
+	 * @param captured the list the model's update records into
+	 * @param random   the source of the inputs and the output gradient
+	 * @param power    how many times the main chain reads the second half
+	 */
+	private void assertRecordedGradient(Model model, PackedCollection weights,
+										List<PackedCollection> captured, Random random, int power) {
 		TraversalPolicy shape = shape(SIZE);
 		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
 		PackedCollection c = randn(shape, 0.0, 1.0, random).evaluate();
@@ -386,7 +469,9 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 			double maxAbs = 0.0;
 			for (int i = 0; i < 2 * SIZE; i++) {
 				int k = i % SIZE;
-				double other = i < SIZE ? projection[k + SIZE] : projection[k];
+				double b = projection[k + SIZE];
+				double other = i < SIZE ? Math.pow(b, power)
+						: projection[k] * power * Math.pow(b, power - 1);
 				for (int j = 0; j < SIZE; j++) {
 					double expected = g.toDouble(k) * x.toDouble(k) * other * c.toDouble(j);
 					maxAbs = Math.max(maxAbs, Math.abs(expected));

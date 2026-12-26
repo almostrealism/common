@@ -178,8 +178,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * the two attentions share one definition of a map. The key sections (normalized, one row per head)
 	 * and the value section are graph operands of the maps' products, so a backward pass reaches the
 	 * context projection. Both maps read the one value section, the first map on a
-	 * {@link Block#branch() branch} of it, because the first map runs backward first and the section's
-	 * main path must end that pass. The combination of the two maps is the
+	 * {@link Block#branch() branch} of it, which sums the gradients of the two. The combination of the two maps is the
 	 * {@code differential_cross_attention} layer of {@link #DIFFERENTIAL_ATTENTION_ASSET}.</p>
 	 *
 	 * @param batchSize         batch dimension
