@@ -299,4 +299,26 @@ public class ColimaNodeTest extends TestSuiteBase {
 		Assert.assertEquals("the default colima context reaches the launcher",
 				ColimaNode.DEFAULT_CONTEXT, run.get(2));
 	}
+
+	/**
+	 * A Colima Node's launcher is chosen as every container Node's is, by its configuration's
+	 * {@link ContainerEngine}, which is docker and resolves Colima's context; a Docker Node
+	 * with the same configuration keeps the ambient context.
+	 */
+	@Test(timeout = 10000)
+	public void theEngineBuildsTheColimaLauncher() {
+		NodeConfig colima = colimaConfig();
+		Assert.assertEquals("a Colima Node drives the docker CLI", ContainerEngine.DOCKER, colima.engine());
+
+		List<String> run = ((DockerCliContainerLauncher) colima.containerLauncher())
+				.runCommand(contextRequest());
+		Assert.assertEquals("the engine names Colima's context", List.of("docker", "--context",
+				ColimaNode.DEFAULT_CONTEXT), run.subList(0, 3));
+
+		NodeConfig docker = new NodeConfig(0, NodeKind.DOCKER, Map.of("platform", "linux"),
+				"flowtree/agent:test", null, null, null);
+		List<String> ambient = ((DockerCliContainerLauncher) docker.containerLauncher())
+				.runCommand(contextRequest());
+		Assert.assertFalse("a docker Node keeps the ambient context", ambient.contains("--context"));
+	}
 }

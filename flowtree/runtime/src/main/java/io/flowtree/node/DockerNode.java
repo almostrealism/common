@@ -45,6 +45,9 @@ import java.util.Map;
  * controller's address must be reachable from it. The host's SSH key directory
  * ({@code SSH_KEY_DIR}), when set, is mounted read-only.</p>
  *
+ * <p>The containers are run by the {@link ContainerEngine} the configuration names,
+ * docker unless it says otherwise; nothing in this class depends on which.</p>
+ *
  * @author  Michael Murray
  * @see ContainerLauncher
  * @see JobWorker
@@ -72,7 +75,7 @@ public class DockerNode extends WorkerProcessNode {
 	 * so a host Server launching containers reads the root the deployment already
 	 * configures rather than one nothing sets.
 	 */
-	private static final String TRANSCRIPT_ROOT_ENV = "TRANSCRIPT_DIR_HOST";
+	static final String TRANSCRIPT_ROOT_ENV = "TRANSCRIPT_DIR_HOST";
 
 	/**
 	 * The host transcript root used when the environment names none: a user-writable
@@ -86,39 +89,32 @@ public class DockerNode extends WorkerProcessNode {
 			System.getProperty("user.home", System.getProperty("java.io.tmpdir"))
 					+ "/.flowtree/agent-transcripts";
 
-	/** The container image the worker runs from; never {@code null} or empty. */
-	private final String image;
-
-	/** The CPU allotment passed to the runtime, or {@code null} to leave it unbounded. */
-	private final String cpus;
-
-	/** The memory allotment passed to the runtime, or {@code null} to leave it unbounded. */
-	private final String memory;
+	/** The configuration describing this Node's containers. */
+	private final NodeConfig config;
 
 	/** The container-local workspace root passed to the worker. */
 	private final String containerRoot;
 
-	/** The host transcript root the per-job transcript directory sits under. */
-	private final String transcriptRoot;
-
-	/** The host SSH key directory mounted read-only into every container, or {@code null}. */
-	private final String sshKeyDir;
+	/** The host environment naming the transcript root and the SSH key directory. */
+	private final Map<String, String> environment;
 
 	/**
-	 * Constructs a Docker Node that drives the real {@code docker} CLI. The node id is
-	 * the configuration's {@link NodeConfig#index() index}; the CLI targets the
-	 * {@link NodeConfig#context() configured} {@code docker} context, or the ambient
-	 * context when none is configured.
+	 * Constructs a Docker Node that drives the CLI of its configured
+	 * {@link NodeConfig#engine() engine}. The node id is the configuration's
+	 * {@link NodeConfig#index() index}; the {@code docker} CLI targets the
+	 * {@link NodeConfig#context() configured} context, or the ambient context when none
+	 * is configured.
 	 *
 	 * @param parent    the owning group; {@code null} starts no worker thread.
 	 * @param maxJobs   maximum queued jobs before shedding to peers.
 	 * @param maxPeers  maximum peer connections.
-	 * @param config    the typed configuration supplying the id, image, resource limits
-	 *                  and {@code docker} context.
+	 * @param config    the typed configuration supplying the id, image, resource limits,
+	 *                  engine and {@code docker} context.
+	 * @throws IllegalStateException  If the engine cannot run this Node's containers on
+	 *         this host as they are configured.
 	 */
 	public DockerNode(NodeGroup parent, int maxJobs, int maxPeers, NodeConfig config) {
-		this(parent, maxJobs, maxPeers, config,
-				new DockerCliContainerLauncher(config.context()));
+		this(parent, maxJobs, maxPeers, config, config.containerLauncher());
 	}
 
 	/**
@@ -153,18 +149,10 @@ public class DockerNode extends WorkerProcessNode {
 			ContainerLauncher launcher, Map<String, String> environment) {
 		super(parent, config.index(), maxJobs, maxPeers, launcher, environment);
 
-		if (config.image() == null || config.image().isEmpty()) {
-			throw new IllegalArgumentException("A docker node requires a nodes." + config.index()
-					+ ".image; none was configured");
-		}
-
-		this.image = config.image();
-		this.cpus = config.cpus();
-		this.memory = config.memory();
+		config.requireImage();
+		this.config = config;
 		this.containerRoot = JobWorker.DEFAULT_CONTAINER_ROOT;
-		this.transcriptRoot = resolveTranscriptRoot(environment);
-		String keys = environment.get(SSH_KEY_DIR_ENV);
-		this.sshKeyDir = keys == null || keys.isEmpty() ? null : keys;
+		this.environment = Map.copyOf(environment);
 	}
 
 	/**
@@ -179,16 +167,10 @@ public class DockerNode extends WorkerProcessNode {
 	 */
 	@Override
 	protected ContainerRequest buildRequest(Job j, String containerName, String launchId) {
-		ContainerRequest.Builder builder = new ContainerRequest.Builder(containerName, image)
-				.cpus(cpus)
-				.memory(memory)
+		ContainerRequest.Builder builder = config.containerRequest(containerName, launchId, environment)
 				.env(JobWorker.CONTAINER_ROOT_ENV, containerRoot);
 		forwardedEnv().forEach(builder::env);
-		if (sshKeyDir != null) builder.readOnlyMount(sshKeyDir, SSH_KEY_MOUNT);
-		return builder
-				.transcript(transcriptRoot + "/" + launchId, TRANSCRIPT_MOUNT)
-				.encodedJob(j.toWire())
-				.build();
+		return builder.encodedJob(j.toWire()).build();
 	}
 
 	/**
@@ -197,7 +179,7 @@ public class DockerNode extends WorkerProcessNode {
 	 * @param environment  the host environment.
 	 * @return  the configured root, or {@link #DEFAULT_TRANSCRIPT_ROOT}.
 	 */
-	private static String resolveTranscriptRoot(Map<String, String> environment) {
+	static String transcriptRoot(Map<String, String> environment) {
 		String root = environment.get(TRANSCRIPT_ROOT_ENV);
 		return root == null || root.isEmpty() ? DEFAULT_TRANSCRIPT_ROOT : root;
 	}

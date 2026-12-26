@@ -16,18 +16,20 @@
 
 package io.flowtree.node;
 
-import java.util.Locale;
-
 /**
  * The kind of a {@link Node}: what runtime executes the jobs routed to it, and
  * therefore which {@link Node} subtype a {@link NodeGroup} constructs for a typed
  * {@code nodes.<i>.kind} configuration entry.
  *
- * <p>A node kind is the single point that decides a Node's execution strategy.
- * Each constant knows how to {@link #create(NodeGroup, int, int, NodeConfig)}
- * the Node it names, so adding a container runtime as a new Node kind means adding
- * a constant here (returning a {@code Node} subtype that overrides the launch seam)
- * rather than threading a type switch through {@link NodeGroup}.</p>
+ * <p>A node kind is the single point that decides a Node's execution strategy: which
+ * {@link Node} subtype runs its jobs. Each constant knows how to
+ * {@link #create(NodeGroup, int, int, NodeConfig)} the Node it names, so a runtime that
+ * needs a Node of its own is a constant here (returning a {@code Node} subtype that
+ * overrides the launch seam) rather than a type switch threaded through
+ * {@link NodeGroup}. A container engine that runs the same {@link DockerNode} through a
+ * docker-compatible command line is not a kind: it is the {@link ContainerEngine} that
+ * builds the Node's {@link ContainerLauncher}. Every container kind has one: a colima
+ * Node's is always {@link ContainerEngine#DOCKER}, with the context the kind resolves.</p>
  *
  * <p>The native kind runs jobs in-process on the host the Server runs on, and the
  * account kind runs them as another account of that host, so the host's
@@ -40,7 +42,7 @@ import java.util.Locale;
  * @see NodeConfig
  * @see <a href="../docs/node-relay.md">Node Relay and Job Routing</a>
  */
-public enum NodeKind {
+public enum NodeKind implements KeyedConstant {
 	/**
 	 * A Node that runs its jobs in-process on the host, using the inherited
 	 * {@link Node#launch(io.flowtree.job.Job)} body. This is today's {@code Node}
@@ -54,7 +56,8 @@ public enum NodeKind {
 	},
 
 	/**
-	 * A Node that runs each job in a fresh Docker container, overriding
+	 * A Node that runs each job in a fresh container of the configured
+	 * {@link ContainerEngine} (docker by default), overriding
 	 * {@link Node#launch(io.flowtree.job.Job)} to hand the job to a
 	 * {@link DockerNode} worker. Its platform is a property of the configured
 	 * {@code nodes.<i>.image}, not of the host, so {@link #describesHost()} is
@@ -84,6 +87,11 @@ public enum NodeKind {
 		@Override
 		boolean describesHost() {
 			return false;
+		}
+
+		@Override
+		String dockerContext(NodeConfig config) {
+			return ColimaNode.context(config);
 		}
 
 		@Override
@@ -128,6 +136,7 @@ public enum NodeKind {
 	 *
 	 * @return  The configuration key; never {@code null}.
 	 */
+	@Override
 	public String key() {
 		return key;
 	}
@@ -145,18 +154,16 @@ public enum NodeKind {
 	}
 
 	/**
-	 * Labels the given Node with this kind under {@link #LABEL}, unless the key
-	 * already has a value: a configured label is never overwritten, as with an
-	 * {@link AutomaticLabel}. Unlike the host's automatic labels this applies to
-	 * every kind, container kinds included, since the kind describes the Node
-	 * itself rather than the machine it runs on.
+	 * Returns the {@code docker} context the containers of a Node of this kind are run in
+	 * when its {@link ContainerEngine} is {@link ContainerEngine#DOCKER}: the
+	 * {@link NodeConfig#context() configured} one, or {@code null} for the ambient context.
+	 * A kind whose runtime has a context of its own resolves an unconfigured one to it.
 	 *
-	 * @param node  The Node this kind was configured for.
+	 * @param config  The typed configuration entry of the Node.
+	 * @return  The context, or {@code null} to leave it to the ambient context.
 	 */
-	void applyTo(Node node) {
-		if (!node.getLabels().containsKey(LABEL)) {
-			node.setLabel(LABEL, key);
-		}
+	String dockerContext(NodeConfig config) {
+		return config.context();
 	}
 
 	/**
@@ -172,19 +179,4 @@ public enum NodeKind {
 	 * @return  The constructed Node; never {@code null}.
 	 */
 	abstract Node create(NodeGroup group, int maxJobs, int maxPeers, NodeConfig config);
-
-	/**
-	 * Resolves a {@code nodes.<i>.kind} configuration value to its constant.
-	 *
-	 * @param key  The configuration value, matched case-insensitively.
-	 * @return  The matching kind.
-	 * @throws IllegalArgumentException  If no kind uses the given value.
-	 */
-	static NodeKind forKey(String key) {
-		String normalized = key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
-		for (NodeKind kind : values()) {
-			if (kind.key.equals(normalized)) return kind;
-		}
-		throw new IllegalArgumentException("Unknown node kind: " + key);
-	}
 }

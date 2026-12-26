@@ -9,7 +9,7 @@ them; what differs between Node kinds is only how a job is launched:
 | Kind | Class | How a job runs |
 |------|-------|----------------|
 | `native` | `Node` | In the host Server's own process, on the host (Metal available on macOS) |
-| `docker` | `DockerNode` | In a fresh container per job, on the `docker` daemon of `nodes.<i>.context` (or the ambient one) |
+| `docker` | `DockerNode` | In a fresh container per job, on the `docker` daemon of `nodes.<i>.context` (or the ambient one), or through the account's own podman service with `nodes.<i>.engine=podman` |
 | `colima` | `ColimaNode` | As `docker`, always on a Colima daemon (`nodes.<i>.context`, default `colima`) |
 | `account` | `AccountNode` | On the host, as another account (`nodes.<i>.account`), through `sudo` and `account-worker.sh` |
 
@@ -25,7 +25,9 @@ Nodes of the host Server, not Servers of their own.
 - Java 17 or later and Maven 3.9 or later on the host (the installers build
   the runtime from source)
 - For container Nodes: the `docker` CLI and a daemon the Server's account can
-  reach (Docker Engine on Linux; Colima, started as that account, on macOS)
+  reach (Docker Engine on Linux; Colima, started as that account, on macOS), or
+  rootless podman on Linux
+  ([Container Nodes on a podman host](../../docs/operations/PODMAN_HOST.md))
 - A running FlowTree controller (see [Slack Integration](slack-integration.md))
 - A Claude Code OAuth token **or** an Anthropic API key
 
@@ -112,6 +114,10 @@ values directly.
 | `nodes.<i>.image` | Worker image of a container Node (required for `docker`/`colima`) |
 | `nodes.<i>.cpus` / `nodes.<i>.memory` | `docker run --cpus` / `--memory` |
 | `nodes.<i>.context` | `docker` context a container Node drives |
+| `nodes.<i>.engine` | `docker` (the default) or `podman`, for a `docker` Node |
+| `nodes.<i>.devices` | Podman only: comma-separated devices passed to the container (`--device`); none by default |
+| `nodes.<i>.mounts` | Podman only: comma-separated host directories mounted read-only at the same path, such as a GPU driver's |
+| `nodes.<i>.limits` | Podman only: `required` (the default) refuses to start when the CPU or memory limit is not enforced; `optional` accepts it |
 | `nodes.<i>.account` | Host account an `account` Node runs its jobs as (required for `account`) |
 
 There is no default platform label and no platform defaulting at submission.

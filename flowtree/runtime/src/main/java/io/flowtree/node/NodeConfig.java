@@ -20,8 +20,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The typed configuration of one {@link Node} within a {@link NodeGroup}: its
@@ -60,31 +64,67 @@ public class NodeConfig {
 	/** The {@code nodes.} prefix every typed entry key begins with. */
 	private static final String NODE_PREFIX = "nodes.";
 
-	/** The {@code kind} suffix that marks a typed entry's kind value. */
-	private static final String KIND_SUFFIX = ".kind";
+	/** The attribute that marks a typed entry and names its kind. */
+	private static final String KIND = "kind";
 
-	/** The {@code image} suffix that names a container Node's worker image. */
-	private static final String IMAGE_SUFFIX = ".image";
+	/** The attribute naming a container Node's worker image. */
+	private static final String IMAGE = "image";
 
-	/** The {@code cpus} suffix that bounds a container Node's CPU allotment. */
-	private static final String CPUS_SUFFIX = ".cpus";
+	/** The attribute bounding a container Node's CPU allotment. */
+	static final String CPUS = "cpus";
 
-	/** The {@code memory} suffix that bounds a container Node's memory allotment. */
-	private static final String MEMORY_SUFFIX = ".memory";
-
-	/**
-	 * The {@code context} suffix that selects the container runtime context a Node
-	 * drives (the value of a {@code docker --context} flag), so a host that runs more
-	 * than one daemon — for example Docker Desktop alongside Colima — sends each Node's
-	 * container to the daemon its configured context names rather than the ambient one.
-	 */
-	private static final String CONTEXT_SUFFIX = ".context";
+	/** The attribute bounding a container Node's memory allotment. */
+	static final String MEMORY = "memory";
 
 	/**
-	 * The {@code account} suffix that names the host account an {@link AccountNode} runs
-	 * its jobs as.
+	 * The attribute selecting the container runtime context a Node drives (the value of
+	 * a {@code docker --context} flag), so a host that runs more than one daemon — for
+	 * example Docker Desktop alongside Colima — sends each Node's container to the
+	 * daemon its configured context names rather than the ambient one.
 	 */
-	private static final String ACCOUNT_SUFFIX = ".account";
+	private static final String CONTEXT = "context";
+
+	/** The attribute naming the host account an {@link AccountNode} runs its jobs as. */
+	private static final String ACCOUNT = "account";
+
+	/** The attribute selecting the {@link ContainerEngine} a docker Node drives. */
+	private static final String ENGINE = "engine";
+
+	/** The attribute listing the compute devices a podman Node passes to its containers. */
+	private static final String DEVICES = "devices";
+
+	/** The attribute listing the host paths a podman Node mounts read-only. */
+	private static final String MOUNTS = "mounts";
+
+	/** The attribute saying whether a podman Node may run without enforced limits. */
+	private static final String LIMITS = "limits";
+
+	/** The {@link #LIMITS} value, also the default, that refuses a Node without enforced limits. */
+	private static final String LIMITS_REQUIRED = "required";
+
+	/** The {@link #LIMITS} value by which an operator accepts a Node without enforced limits. */
+	private static final String LIMITS_OPTIONAL = "optional";
+
+	/** Every attribute a typed entry may carry besides its kind and its labels. */
+	private static final Set<String> ATTRIBUTES = Set.of(IMAGE, CPUS, MEMORY, CONTEXT,
+			ACCOUNT, ENGINE, DEVICES, MOUNTS, LIMITS);
+
+	/** The attributes that only a podman Node reads. */
+	private static final List<String> PODMAN_ATTRIBUTES = List.of(DEVICES, MOUNTS, LIMITS);
+
+	/**
+	 * A compute device a Node may name: a device file under {@code /dev}, or the
+	 * {@code vendor/class=name} of a Container Device Interface entry.
+	 */
+	private static final Pattern DEVICE = Pattern.compile(
+			Pattern.quote(ContainerRequest.DEVICE_FILE_PREFIX) + "[A-Za-z0-9_][A-Za-z0-9_./-]*"
+					+ "|[A-Za-z0-9.-]+/[A-Za-z0-9._-]+=[A-Za-z0-9._:-]+");
+
+	/** A host path a Node may mount: absolute, with no character a volume option would read. */
+	private static final Pattern MOUNT = Pattern.compile("/[A-Za-z0-9_][A-Za-z0-9_./-]*");
+
+	/** The longest a host name may be. */
+	private static final int MAX_HOSTNAME = 63;
 
 	/** The infix separating a node index from its per-node label key. */
 	private static final String LABELS_INFIX = ".labels.";
@@ -107,36 +147,13 @@ public class NodeConfig {
 	private final Map<String, String> labels;
 
 	/**
-	 * The container image a container Node runs its worker from, or {@code null}
-	 * when this entry describes a host-resident kind that needs no image.
+	 * The configured {@link #ATTRIBUTES}, keyed by name; one that was not configured is
+	 * absent. Never {@code null}.
 	 */
-	private final String image;
+	private final Map<String, String> attributes;
 
-	/**
-	 * The CPU allotment passed to the container runtime (the value of a
-	 * {@code docker run --cpus} flag), or {@code null} to leave it unbounded.
-	 */
-	private final String cpus;
-
-	/**
-	 * The memory allotment passed to the container runtime (the value of a
-	 * {@code docker run --memory} flag), or {@code null} to leave it unbounded.
-	 */
-	private final String memory;
-
-	/**
-	 * The container runtime context this Node drives (the value of a
-	 * {@code docker --context} flag), or {@code null} to leave it to the Node kind's
-	 * own default. A container kind whose runtime shares the {@code docker} CLI with
-	 * another daemon on the same host uses this to target its own daemon explicitly.
-	 */
-	private final String context;
-
-	/**
-	 * The host account an {@link AccountNode} runs its jobs as, or {@code null} for a
-	 * kind that runs its jobs as the Server's own account or in a container.
-	 */
-	private final String account;
+	/** The container engine a docker Node drives; never {@code null}. */
+	private final ContainerEngine engine;
 
 	/**
 	 * Constructs a configuration entry for a single Node that names no account.
@@ -170,14 +187,126 @@ public class NodeConfig {
 	 */
 	NodeConfig(int index, NodeKind kind, Map<String, String> labels,
 			String image, String cpus, String memory, String context, String account) {
+		this(index, kind, labels, attributes(image, cpus, memory, context, account));
+	}
+
+	/**
+	 * Constructs a configuration entry for a single Node from its configured attributes.
+	 *
+	 * @param index       The Node id / configuration index; must be non-negative.
+	 * @param kind        The kind of Node; must not be {@code null}.
+	 * @param labels      The capability labels to apply; copied defensively.
+	 * @param attributes  The configured {@code nodes.<i>.<attribute>} values, keyed by
+	 *                    attribute name; copied defensively.
+	 * @throws IllegalArgumentException  If an attribute has a value it cannot take, or one
+	 *         that the Node's kind and engine would silently ignore.
+	 */
+	NodeConfig(int index, NodeKind kind, Map<String, String> labels, Map<String, String> attributes) {
 		this.index = index;
 		this.kind = kind;
 		this.labels = new LinkedHashMap<>(labels);
-		this.image = image;
-		this.cpus = cpus;
-		this.memory = memory;
-		this.context = context;
-		this.account = account;
+		this.attributes = new LinkedHashMap<>(attributes);
+		this.engine = KeyedConstant.forKey("container engine", ContainerEngine.class,
+				attributes.getOrDefault(ENGINE, ContainerEngine.DOCKER.key()));
+		requireValidAttributes();
+	}
+
+	/**
+	 * Returns the attributes that are configured among the given values.
+	 *
+	 * @param image    The container image, or {@code null}.
+	 * @param cpus     The CPU allotment, or {@code null}.
+	 * @param memory   The memory allotment, or {@code null}.
+	 * @param context  The container runtime context, or {@code null}.
+	 * @param account  The host account, or {@code null}.
+	 * @return  the non-{@code null} values, keyed by attribute name.
+	 */
+	private static Map<String, String> attributes(String image, String cpus, String memory,
+			String context, String account) {
+		Map<String, String> attributes = new LinkedHashMap<>();
+		attributes.put(IMAGE, image);
+		attributes.put(CPUS, cpus);
+		attributes.put(MEMORY, memory);
+		attributes.put(CONTEXT, context);
+		attributes.put(ACCOUNT, account);
+		attributes.values().removeIf(Objects::isNull);
+		return attributes;
+	}
+
+	/**
+	 * Rejects attributes this entry's kind and engine would ignore, and values that are
+	 * not what the attribute names, so that a setting an operator relies on — a limit, a
+	 * device, an engine — is never dropped without a word.
+	 *
+	 * @throws IllegalArgumentException  If such an attribute is configured.
+	 */
+	private void requireValidAttributes() {
+		if (attributes.containsKey(ENGINE) && kind != NodeKind.DOCKER) {
+			throw new IllegalArgumentException(key(ENGINE) + " applies only to a "
+					+ NodeKind.DOCKER.key() + " node; this one is " + kind.key());
+		}
+
+		if (engine == ContainerEngine.PODMAN) {
+			if (attributes.containsKey(CONTEXT)) {
+				throw new IllegalArgumentException(key(CONTEXT) + " names a docker "
+						+ "context, which podman does not have");
+			}
+		} else {
+			for (String attribute : PODMAN_ATTRIBUTES) {
+				if (attributes.containsKey(attribute)) {
+					throw new IllegalArgumentException(key(attribute)
+							+ " applies only to a node with engine=" + ContainerEngine.PODMAN.key());
+				}
+			}
+		}
+
+		requireForm(DEVICES, DEVICE);
+		requireForm(MOUNTS, MOUNT);
+
+		String limits = attributes.getOrDefault(LIMITS, LIMITS_REQUIRED);
+		if (!limits.equals(LIMITS_REQUIRED) && !limits.equals(LIMITS_OPTIONAL)) {
+			throw new IllegalArgumentException(key(LIMITS) + " must be "
+					+ LIMITS_REQUIRED + " or " + LIMITS_OPTIONAL + ": " + limits);
+		}
+	}
+
+	/**
+	 * Rejects a list attribute with an entry of the wrong form, or one that leaves its
+	 * directory through a {@code ..} segment.
+	 *
+	 * @param attribute  the attribute name.
+	 * @param form       the form every entry must have.
+	 * @throws IllegalArgumentException  If an entry does not have it.
+	 */
+	private void requireForm(String attribute, Pattern form) {
+		for (String value : list(attribute)) {
+			if (!form.matcher(value).matches() || List.of(value.split("/")).contains("..")) {
+				throw new IllegalArgumentException(key(attribute)
+						+ " has an entry it cannot take: " + value);
+			}
+		}
+	}
+
+	/**
+	 * Returns the entries of a comma-separated attribute.
+	 *
+	 * @param attribute  the attribute name.
+	 * @return  the trimmed, non-empty entries, in order.
+	 */
+	private List<String> list(String attribute) {
+		return Stream.of(attributes.getOrDefault(attribute, "").split(","))
+				.map(String::trim).filter(value -> !value.isEmpty()).toList();
+	}
+
+	/**
+	 * Returns the full configuration key of one of this Node's attributes, as an operator
+	 * writes it, for a message that says which setting to change.
+	 *
+	 * @param attribute  the attribute name.
+	 * @return  {@code nodes.<i>.<attribute>}.
+	 */
+	String key(String attribute) {
+		return NODE_PREFIX + index + "." + attribute;
 	}
 
 	/**
@@ -205,6 +334,22 @@ public class NodeConfig {
 	 *          (always {@code null} for a host-resident kind).
 	 */
 	public String image() {
+		return attributes.get(IMAGE);
+	}
+
+	/**
+	 * Returns the container image, for a kind that cannot run without one.
+	 *
+	 * @return  the configured image; never {@code null} or empty.
+	 * @throws IllegalArgumentException  If no image was configured.
+	 */
+	String requireImage() {
+		String image = image();
+		if (image == null || image.isEmpty()) {
+			throw new IllegalArgumentException("A docker node requires a " + key(IMAGE)
+					+ "; none was configured");
+		}
+
 		return image;
 	}
 
@@ -214,7 +359,7 @@ public class NodeConfig {
 	 * @return  the configured CPU limit, or {@code null} to leave it unbounded.
 	 */
 	public String cpus() {
-		return cpus;
+		return attributes.get(CPUS);
 	}
 
 	/**
@@ -223,7 +368,7 @@ public class NodeConfig {
 	 * @return  the configured memory limit, or {@code null} to leave it unbounded.
 	 */
 	public String memory() {
-		return memory;
+		return attributes.get(MEMORY);
 	}
 
 	/**
@@ -232,7 +377,7 @@ public class NodeConfig {
 	 * @return  the configured context, or {@code null} to use the Node kind's default.
 	 */
 	public String context() {
-		return context;
+		return attributes.get(CONTEXT);
 	}
 
 	/**
@@ -241,7 +386,126 @@ public class NodeConfig {
 	 * @return  the configured account, or {@code null} when none was configured.
 	 */
 	public String account() {
-		return account;
+		return attributes.get(ACCOUNT);
+	}
+
+	/**
+	 * Returns the container engine a docker Node drives.
+	 *
+	 * @return  the configured engine, or {@link ContainerEngine#DOCKER} when none was
+	 *          configured; never {@code null}.
+	 */
+	public ContainerEngine engine() {
+		return engine;
+	}
+
+	/**
+	 * Returns the compute devices a podman Node passes to each of its containers: device
+	 * files such as {@code /dev/kfd}, and Container Device Interface names such as
+	 * {@code nvidia.com/gpu=0}.
+	 *
+	 * @return  the configured devices, in order; empty when none were configured.
+	 */
+	public List<String> devices() {
+		return list(DEVICES);
+	}
+
+	/**
+	 * Returns the host paths a podman Node mounts read-only, each at the same path inside
+	 * its containers, such as the host's GPU driver installation.
+	 *
+	 * @return  the configured paths, in order; empty when none were configured.
+	 */
+	public List<String> mounts() {
+		return list(MOUNTS);
+	}
+
+	/**
+	 * Returns whether a podman Node must refuse to start when its CPU and memory limits
+	 * are not enforced. An operator turns that off with {@code nodes.<i>.limits=optional}.
+	 *
+	 * @return  {@code true} unless the operator accepted a Node without enforced limits.
+	 */
+	public boolean limitsRequired() {
+		return !LIMITS_OPTIONAL.equals(attributes.get(LIMITS));
+	}
+
+	/**
+	 * Returns the setting that turns {@link #limitsRequired()} off for this Node, as an
+	 * operator writes it.
+	 *
+	 * @return  {@code nodes.<i>.limits=optional}.
+	 */
+	String optionalLimitsSetting() {
+		return key(LIMITS) + "=" + LIMITS_OPTIONAL;
+	}
+
+	/**
+	 * Returns whether both a CPU and a memory limit are configured.
+	 *
+	 * @return  {@code true} when neither {@link #cpus()} nor {@link #memory()} is missing
+	 *          or empty.
+	 */
+	boolean hasLimits() {
+		return cpus() != null && !cpus().isEmpty() && memory() != null && !memory().isEmpty();
+	}
+
+	/**
+	 * Returns the host name the containers of this Node see as their own:
+	 * {@code <host>-node-<index>}. A job reports the name of the host it runs on, so this
+	 * is what tells the Nodes of one machine apart and names the machine they share. The
+	 * machine is named as its {@link AutomaticLabel#HOSTNAME} label names it, or
+	 * {@code host} when it has no name that identifies it.
+	 *
+	 * @return  the host name, of the length and characters a host name may have.
+	 */
+	String workerHostname() {
+		String suffix = "-node-" + index;
+		String detected = AutomaticLabel.HOSTNAME.detect();
+		String host = detected == null ? ""
+				: detected.replaceAll("[^A-Za-z0-9-]", "-").replaceAll("^-+", "");
+		int length = Math.min(host.length(), MAX_HOSTNAME - suffix.length());
+		return (host.isEmpty() ? "host" : host.substring(0, length)) + suffix;
+	}
+
+	/**
+	 * Begins the request for one of this Node's containers, with what every one of them
+	 * has: the image, the host name, the limits, the devices, the host paths, the read-only
+	 * SSH keys and a writable transcript directory of its own. A container that checks the
+	 * host is therefore mounted exactly as a job's is.
+	 *
+	 * @param containerName  the unique container name.
+	 * @param launchId       the per-launch identifier naming the transcript directory.
+	 * @param environment    the host environment, which names the SSH key directory
+	 *                       ({@link DockerNode#SSH_KEY_DIR_ENV}) and the transcript root
+	 *                       ({@link DockerNode#TRANSCRIPT_ROOT_ENV}).
+	 * @return  a builder for the rest of the request.
+	 */
+	ContainerRequest.Builder containerRequest(String containerName, String launchId,
+			Map<String, String> environment) {
+		ContainerRequest.Builder builder = new ContainerRequest.Builder(containerName, image())
+				.hostname(workerHostname())
+				.cpus(cpus())
+				.memory(memory())
+				.devices(devices())
+				.hostPaths(mounts())
+				.transcript(DockerNode.transcriptRoot(environment) + "/" + launchId,
+						DockerNode.TRANSCRIPT_MOUNT);
+		String keys = environment.get(DockerNode.SSH_KEY_DIR_ENV);
+		if (keys != null && !keys.isEmpty()) builder.readOnlyMount(keys, DockerNode.SSH_KEY_MOUNT);
+		return builder;
+	}
+
+	/**
+	 * Returns the launcher that runs the containers of the container Node this entry
+	 * describes, a docker or a Colima one, through its {@link #engine() engine}.
+	 *
+	 * @return  The launcher; never {@code null}.
+	 * @throws IllegalStateException  If the engine cannot run the Node's containers on this
+	 *         host as they are configured.
+	 */
+	ContainerLauncher containerLauncher() {
+		return engine.launcher(this);
 	}
 
 	/**
@@ -260,6 +524,8 @@ public class NodeConfig {
 	 * Applies labels to the given Node in order of increasing specificity, so that a
 	 * more specific source overrides a less specific one:
 	 * <ol>
+	 *   <li>for every kind, the {@link NodeKind#LABEL} label naming this entry's kind, and
+	 *       for a container kind the {@link ContainerEngine#LABEL} label naming its engine;</li>
 	 *   <li>the group-level {@code hostLabels} (from {@code nodes.labels.*} and
 	 *       {@code FLOWTREE_NODE_LABELS}), but only for a host-resident kind, since
 	 *       they describe the machine the group runs on;</li>
@@ -267,9 +533,7 @@ public class NodeConfig {
 	 *       group-level value for the same key;</li>
 	 *   <li>for a host-resident kind, the host's detected {@link AutomaticLabel}
 	 *       values, assigned only for a key no earlier source already set, exactly as
-	 *       {@link AutomaticLabel#applyTo(Node)} guarantees;</li>
-	 *   <li>for every kind, the {@link NodeKind#LABEL} label naming this entry's kind,
-	 *       again only when no earlier source set that key.</li>
+	 *       {@link AutomaticLabel#applyTo(Node)} guarantees.</li>
 	 * </ol>
 	 *
 	 * <p>A container kind takes neither the group-level host labels nor the automatic
@@ -283,8 +547,12 @@ public class NodeConfig {
 	 *                    describe the host; applied only to a host-resident kind.
 	 */
 	void applyLabels(Node node, Map<String, String> hostLabels) {
+		node.setLabel(NodeKind.LABEL, kind.key());
+
 		if (kind.describesHost()) {
 			hostLabels.forEach(node::setLabel);
+		} else {
+			node.setLabel(ContainerEngine.LABEL, engine.key());
 		}
 
 		labels.forEach(node::setLabel);
@@ -294,8 +562,6 @@ public class NodeConfig {
 				label.applyTo(node);
 			}
 		}
-
-		kind.applyTo(node);
 	}
 
 	/**
@@ -308,19 +574,15 @@ public class NodeConfig {
 	 *          entries, so a legacy configuration keeps falling back unchanged.
 	 * @throws IllegalArgumentException  If a kind value is unknown, an index is not a
 	 *         non-negative integer, the indices are not a contiguous range from zero,
-	 *         or a {@code nodes.<i>.labels.*} /
-	 *         {@code nodes.<i>.image|cpus|memory|context|account}
-	 *         entry has no matching {@code nodes.<i>.kind} (a mislabelled or
-	 *         misconfigured Node is reported rather than silently dropped).
+	 *         a {@code nodes.<i>.labels.*} / {@code nodes.<i>.<attribute>} entry has no
+	 *         matching {@code nodes.<i>.kind} (a mislabelled or misconfigured Node is
+	 *         reported rather than silently dropped), or an attribute is one its Node
+	 *         would ignore or has a value it cannot take.
 	 */
 	public static List<NodeConfig> parse(Properties p) {
 		Map<Integer, NodeKind> kinds = new TreeMap<>();
 		Map<Integer, Map<String, String>> labelsByIndex = new TreeMap<>();
-		Map<Integer, String> imageByIndex = new TreeMap<>();
-		Map<Integer, String> cpusByIndex = new TreeMap<>();
-		Map<Integer, String> memoryByIndex = new TreeMap<>();
-		Map<Integer, String> contextByIndex = new TreeMap<>();
-		Map<Integer, String> accountByIndex = new TreeMap<>();
+		Map<Integer, Map<String, String>> attributesByIndex = new TreeMap<>();
 
 		for (Object keyObj : p.keySet()) {
 			String key = (String) keyObj;
@@ -336,32 +598,23 @@ public class NodeConfig {
 				String labelKey = key.substring(infix + LABELS_INFIX.length());
 				labelsByIndex.computeIfAbsent(index, i -> new LinkedHashMap<>())
 						.put(labelKey, p.getProperty(key));
-			} else if (key.endsWith(KIND_SUFFIX)) {
-				int index = parseIndex(key.substring(NODE_PREFIX.length(),
-						key.length() - KIND_SUFFIX.length()), key);
-				kinds.put(index, NodeKind.forKey(p.getProperty(key)));
-			} else if (key.endsWith(IMAGE_SUFFIX)) {
-				imageByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
-						key.length() - IMAGE_SUFFIX.length()), key), p.getProperty(key));
-			} else if (key.endsWith(CPUS_SUFFIX)) {
-				cpusByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
-						key.length() - CPUS_SUFFIX.length()), key), p.getProperty(key));
-			} else if (key.endsWith(MEMORY_SUFFIX)) {
-				memoryByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
-						key.length() - MEMORY_SUFFIX.length()), key), p.getProperty(key));
-			} else if (key.endsWith(CONTEXT_SUFFIX)) {
-				contextByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
-						key.length() - CONTEXT_SUFFIX.length()), key), p.getProperty(key));
-			} else if (key.endsWith(ACCOUNT_SUFFIX)) {
-				accountByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
-						key.length() - ACCOUNT_SUFFIX.length()), key), p.getProperty(key));
+				continue;
+			}
+
+			int end = Math.max(key.lastIndexOf('.'), NODE_PREFIX.length());
+			String attribute = key.substring(key.lastIndexOf('.') + 1);
+			if (attribute.equals(KIND)) {
+				kinds.put(parseIndex(key.substring(NODE_PREFIX.length(), end), key),
+						KeyedConstant.forKey("node kind", NodeKind.class, p.getProperty(key)));
+			} else if (ATTRIBUTES.contains(attribute)) {
+				attributesByIndex.computeIfAbsent(
+						parseIndex(key.substring(NODE_PREFIX.length(), end), key),
+						i -> new LinkedHashMap<>()).put(attribute, p.getProperty(key));
 			}
 		}
 
 		if (kinds.isEmpty()) {
-			if (!labelsByIndex.isEmpty() || !imageByIndex.isEmpty()
-					|| !cpusByIndex.isEmpty() || !memoryByIndex.isEmpty()
-					|| !contextByIndex.isEmpty() || !accountByIndex.isEmpty()) {
+			if (!labelsByIndex.isEmpty() || !attributesByIndex.isEmpty()) {
 				throw new IllegalArgumentException("Typed node attributes were configured "
 						+ "but no nodes.<i>.kind entry is present; add the matching kind or "
 						+ "move the labels to the legacy nodes.labels.* namespace");
@@ -371,11 +624,7 @@ public class NodeConfig {
 		}
 
 		requireMatchingKind(kinds, labelsByIndex.keySet());
-		requireMatchingKind(kinds, imageByIndex.keySet());
-		requireMatchingKind(kinds, cpusByIndex.keySet());
-		requireMatchingKind(kinds, memoryByIndex.keySet());
-		requireMatchingKind(kinds, contextByIndex.keySet());
-		requireMatchingKind(kinds, accountByIndex.keySet());
+		requireMatchingKind(kinds, attributesByIndex.keySet());
 
 		List<NodeConfig> result = new ArrayList<>(kinds.size());
 		int expected = 0;
@@ -387,12 +636,9 @@ public class NodeConfig {
 			}
 			expected++;
 
-			Map<String, String> labels = labelsByIndex.getOrDefault(entry.getKey(),
-					new LinkedHashMap<>());
-			result.add(new NodeConfig(entry.getKey(), entry.getValue(), labels,
-					imageByIndex.get(entry.getKey()), cpusByIndex.get(entry.getKey()),
-					memoryByIndex.get(entry.getKey()), contextByIndex.get(entry.getKey()),
-					accountByIndex.get(entry.getKey())));
+			result.add(new NodeConfig(entry.getKey(), entry.getValue(),
+					labelsByIndex.getOrDefault(entry.getKey(), Map.of()),
+					attributesByIndex.getOrDefault(entry.getKey(), Map.of())));
 		}
 
 		return result;

@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A {@link ContainerLauncher} that starts each worker by running one host command and
@@ -45,6 +46,13 @@ import java.util.concurrent.ExecutionException;
  * @see WorkerProcessNode
  */
 public abstract class ProcessContainerLauncher implements ContainerLauncher, ConsoleFeatures {
+
+	/**
+	 * How long a command run by {@link #execute(List, String)} may take. The first container
+	 * of an image under a new user mapping can make the runtime copy the image's layers,
+	 * which takes minutes for a large image.
+	 */
+	private static final long COMMAND_TIMEOUT_MINUTES = 15;
 
 	/**
 	 * Returns the command line that starts the worker for a request. The worker must read
@@ -91,14 +99,56 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	@Override
 	public void kill(String name) {
 		try {
-			Process process = new ProcessBuilder(killCommand(name))
-					.redirectErrorStream(true).start();
-			process.getInputStream().transferTo(OutputStream.nullOutputStream());
-			process.waitFor();
+			execute(killCommand(name), "");
 		} catch (IOException e) {
 			warn("Could not stop worker " + name, e);
+		}
+	}
+
+	/**
+	 * Runs a host command that is not a job's worker to its end: one that stops a worker,
+	 * or one that asks the runtime something. {@link #launch(ContainerRequest)} has no such
+	 * end to wait for, since a job runs as long as it needs to.
+	 *
+	 * @param command  the command line, starting with the executable.
+	 * @param input    what the command reads from standard input; short enough to fit in a
+	 *                 pipe, since it is written before the output is read.
+	 * @return  the command's combined output.
+	 * @throws IOException  If the command cannot be started, exits with a failure, or does
+	 *         not finish in {@link #COMMAND_TIMEOUT_MINUTES}; the message carries its output.
+	 */
+	String execute(List<String> command, String input) throws IOException {
+		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+		CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> {
+			process.descendants().forEach(ProcessHandle::destroyForcibly);
+			// Not process.destroyForcibly(), which closes the output still being read
+			process.toHandle().destroyForcibly();
+		}, CompletableFuture.delayedExecutor(COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES));
+
+		try {
+			IOException undelivered = null;
+			try (OutputStream stdin = process.getOutputStream()) {
+				stdin.write(input.getBytes(StandardCharsets.UTF_8));
+			} catch (IOException e) {
+				undelivered = e;
+			}
+
+			String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			int exit = process.waitFor();
+			if (!deadline.cancel(false)) {
+				throw new IOException(command.get(0) + " did not finish in "
+						+ COMMAND_TIMEOUT_MINUTES + " minutes: " + output.trim());
+			}
+			if (exit != 0) {
+				throw new IOException(command.get(0) + " exited with " + exit + ": "
+						+ output.trim(), undelivered);
+			}
+			return output;
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
+			throw new IOException("Interrupted while waiting for " + command.get(0), e);
+		} finally {
+			deadline.cancel(false);
 		}
 	}
 

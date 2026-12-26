@@ -21,10 +21,13 @@
 # variables: the build fails with "variable expansion is not supported for
 # --from". A FROM line does expand them, so the stage carries the variable and
 # the COPY below refers to the stage by name.
+#
+# The base images name their registry because podman, unlike docker, does not
+# assume one for a short name.
 ARG JDK_MAJOR=17
-FROM maven:3-eclipse-temurin-${JDK_MAJOR} AS maven
+FROM docker.io/library/maven:3-eclipse-temurin-${JDK_MAJOR} AS maven
 
-FROM eclipse-temurin:${JDK_MAJOR}-jdk-jammy
+FROM docker.io/library/eclipse-temurin:${JDK_MAJOR}-jdk-jammy
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -39,7 +42,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # Utilities
         curl wget unzip vim nano tmux \
         # OpenCL (GPU acceleration)
-        ocl-icd-opencl-dev opencl-headers \
+        ocl-icd-opencl-dev opencl-headers clinfo \
+        # AMD's OpenCL runtime fails to load without it
+        libatomic1 \
         ca-certificates gnupg lsb-release \
         # Playwright browser dependencies
         libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
@@ -57,6 +62,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # Docker compatibility issues, so Firefox is the default browser).
         libdbus-glib-1-2 libxt6 \
     && rm -rf /var/lib/apt/lists/*
+
+# ── OpenCL drivers ──────────────────────────────────────────────────
+# The image ships no GPU driver: a driver has to match the host's kernel, so
+# it comes from the host when a Node is given a device. These entries name it.
+# AMD's library is named by its absolute path under the read-only /opt/rocm
+# mount (nodes.<i>.mounts), for the reasons in tools/ci/rocm/README.md;
+# NVIDIA's is put on the library path by the Container Device Interface. The
+# loader skips an entry whose library is absent.
+RUN mkdir -p /etc/OpenCL/vendors \
+    && echo /opt/rocm/lib/opencl/libamdocl64.so > /etc/OpenCL/vendors/amdocl64.icd \
+    && echo libnvidia-opencl.so.1 > /etc/OpenCL/vendors/nvidia.icd
+ENV LD_LIBRARY_PATH="/opt/rocm/lib:/opt/rocm/lib/opencl"
 
 # ── Maven ───────────────────────────────────────────────────────────
 # Taken from the official Maven 3 image, not apt: jammy's apt package is
@@ -86,7 +103,10 @@ RUN pip3 install --no-cache-dir -r /tmp/mcp-requirements.txt \
 RUN mkdir -p /workspace/project
 
 # ── Non-root user ───────────────────────────────────────────────────
-RUN useradd -m -s /bin/bash agent \
+# The ids are fixed because a podman Node maps the host Server's account to
+# them (PodmanCliContainerLauncher.WORKER_ID).
+RUN groupadd -g 1000 agent \
+    && useradd -m -u 1000 -g 1000 -s /bin/bash agent \
     && mkdir -p /home/agent/.claude /home/agent/.npm-global \
               /home/agent/.m2 /home/agent/.config/claude \
     && chown -R agent:agent /home/agent \

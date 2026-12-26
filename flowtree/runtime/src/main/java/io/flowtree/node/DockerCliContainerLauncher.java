@@ -51,6 +51,9 @@ import java.util.Map;
  * {@code null} or empty context leaves the flag off, so the launcher behaves exactly
  * as it did before contexts were configurable.</p>
  *
+ * <p>What another engine with a compatible command line does differently is overridden by
+ * its own launcher, as {@link PodmanCliContainerLauncher} does.</p>
+ *
  * @author  Michael Murray
  * @see DockerNode
  * @see ColimaNode
@@ -86,8 +89,8 @@ public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 	}
 
 	/**
-	 * Returns the {@code docker run} invocation for a request: the container name,
-	 * resource limits, the names of the environment variables (whose values travel in
+	 * Returns the {@code docker run} invocation for a request: the container and host
+	 * names, resource limits, the names of the environment variables (whose values travel in
 	 * the {@code docker} process's own environment), read-only mounts and the single
 	 * writable transcript mount, then the image, whose own entrypoint the container runs.
 	 * It is an instance method because the invocation is this launcher's translation
@@ -98,14 +101,75 @@ public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 	 */
 	@Override
 	List<String> runCommand(ContainerRequest request) {
-		List<String> command = dockerCommand();
+		List<String> command = runOptions(request);
+		command.add(request.image());
+		return command;
+	}
+
+	/**
+	 * Returns the {@code run} invocation for a request up to, and without, the image. What
+	 * follows is the image and any arguments for its entrypoint.
+	 *
+	 * @param request  the container to start.
+	 * @return  a mutable command line that further {@code run} options may be added to.
+	 */
+	List<String> runOptions(ContainerRequest request) {
+		List<String> command = engineCommand();
 		command.add("run");
 		command.add("--rm");
 		command.add("-i");
 		command.add("--init");
 		command.add("--name");
 		command.add(request.name());
+		if (request.hostname() != null) {
+			command.add("--hostname");
+			command.add(request.hostname());
+		}
+		appendEngineOptions(request, command);
+		appendLimits(request, command);
 
+		for (String name : request.env().keySet()) {
+			command.add("-e");
+			command.add(name);
+		}
+		for (Map.Entry<String, String> m : request.readOnlyMounts().entrySet()) {
+			command.add("-v");
+			command.add(m.getKey() + ":" + m.getValue() + ":" + readOnlyMountOptions());
+		}
+		for (String path : request.hostPaths()) {
+			command.add("-v");
+			command.add(path + ":" + path + ":ro");
+		}
+		for (String device : request.devices()) {
+			command.add("--device");
+			command.add(device);
+		}
+		if (request.transcriptHostDir() != null) {
+			command.add("-v");
+			String options = transcriptMountOptions();
+			command.add(request.transcriptHostDir() + ":" + request.transcriptMountPath()
+					+ (options.isEmpty() ? "" : ":" + options));
+		}
+		return command;
+	}
+
+	/**
+	 * Appends the {@code run} options that only one engine needs. The {@code docker} CLI
+	 * needs none.
+	 *
+	 * @param request  the container to start.
+	 * @param command  the command line being built, which the options are added to.
+	 */
+	void appendEngineOptions(ContainerRequest request, List<String> command) {
+	}
+
+	/**
+	 * Appends the request's CPU and memory limits, where it has them.
+	 *
+	 * @param request  the container to start.
+	 * @param command  the command line being built, which the options are added to.
+	 */
+	void appendLimits(ContainerRequest request, List<String> command) {
 		if (request.cpus() != null && !request.cpus().isEmpty()) {
 			command.add("--cpus");
 			command.add(request.cpus());
@@ -114,22 +178,25 @@ public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 			command.add("--memory");
 			command.add(request.memory());
 		}
+	}
 
-		for (String name : request.env().keySet()) {
-			command.add("-e");
-			command.add(name);
-		}
-		for (Map.Entry<String, String> m : request.readOnlyMounts().entrySet()) {
-			command.add("-v");
-			command.add(m.getKey() + ":" + m.getValue() + ":ro");
-		}
-		if (request.transcriptHostDir() != null) {
-			command.add("-v");
-			command.add(request.transcriptHostDir() + ":" + request.transcriptMountPath());
-		}
+	/**
+	 * Returns the volume options of a read-only mount that belongs to the deployment, such
+	 * as the SSH keys.
+	 *
+	 * @return  the comma-separated options; never empty.
+	 */
+	String readOnlyMountOptions() {
+		return "ro";
+	}
 
-		command.add(request.image());
-		return command;
+	/**
+	 * Returns the volume options of the writable transcript mount.
+	 *
+	 * @return  the comma-separated options, or an empty string for none.
+	 */
+	String transcriptMountOptions() {
+		return "";
 	}
 
 	/**
@@ -141,7 +208,7 @@ public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 	 * @return  a mutable command line holding the {@code docker} executable and, when
 	 *          one is configured, its {@code --context} flag.
 	 */
-	private List<String> dockerCommand() {
+	List<String> engineCommand() {
 		List<String> command = new ArrayList<>();
 		command.add(DOCKER);
 		if (context != null && !context.isEmpty()) {
@@ -186,7 +253,7 @@ public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 	/**
 	 * Builds the {@code docker rm -f} command line that removes a container, carrying the
 	 * configured {@code --context} global flag so cancellation targets the same daemon the
-	 * launch did rather than the ambient one. Shares the {@link #dockerCommand()} prefix
+	 * launch did rather than the ambient one. Shares the {@link #engineCommand()} prefix
 	 * with {@link #runCommand(ContainerRequest)} so {@code run} and {@code rm} can never
 	 * disagree on the context.
 	 *
@@ -195,7 +262,7 @@ public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 	 */
 	@Override
 	List<String> killCommand(String containerName) {
-		List<String> command = dockerCommand();
+		List<String> command = engineCommand();
 		command.add("rm");
 		command.add("-f");
 		command.add(containerName);
