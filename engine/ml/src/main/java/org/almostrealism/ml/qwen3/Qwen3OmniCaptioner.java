@@ -116,9 +116,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** The checkpoint, which this captioner releases. */
 	private final StateDictionary checkpoint;
 
-	/** The configuration of the decoder, the checkpoint's mixture-of-experts thinker. */
-	private final Qwen3MoeConfig decoder;
-
 	/** The checkpoint's directory, whose contents identify it, or null for a checkpoint held in memory. */
 	private final Path directory;
 
@@ -321,7 +318,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 							   Path directory, String checkpointHash) {
 		super(decoder, checkpoint.group("thinker"), tokenizer);
 		this.checkpoint = checkpoint;
-		this.decoder = decoder;
 		this.tower = checkpoint.group("thinker.audio_tower");
 		this.audio = audio;
 		this.maxSamples = maxSamples;
@@ -335,13 +331,14 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Returns the configuration of the decoder, the checkpoint's mixture-of-experts thinker.
+	 * Returns the configuration of the decoder, the checkpoint's mixture-of-experts thinker, which
+	 * is the configuration the only constructor gives the decoder.
 	 *
 	 * @return the decoder's configuration
 	 */
 	@Override
 	public Qwen3MoeConfig getConfig() {
-		return decoder;
+		return (Qwen3MoeConfig) config;
 	}
 
 	/**
@@ -638,7 +635,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *                                  number
 	 */
 	public PackedCollection embed(int[] tokens, List<PackedCollection> encodings, int length) {
-		int dim = decoder.dim;
+		int dim = getConfig().dim;
 		if (tokens.length > length) {
 			throw new IllegalArgumentException(tokens.length + " tokens do not fit in " + length + " positions");
 		}
@@ -648,8 +645,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		if (placeholders != rows) {
 			throw new IllegalArgumentException(placeholders + " audio placeholders cannot take the "
 					+ rows + " rows of the encodings");
-		} else if (IntStream.of(tokens).anyMatch(token -> token < 0 || token >= decoder.vocabSize)) {
-			throw new IllegalArgumentException("A token is outside the vocabulary of " + decoder.vocabSize);
+		} else if (IntStream.of(tokens).anyMatch(token -> token < 0 || token >= getConfig().vocabSize)) {
+			throw new IllegalArgumentException("A token is outside the vocabulary of " + getConfig().vocabSize);
 		}
 
 		int[] starts = new int[encodings.size()];

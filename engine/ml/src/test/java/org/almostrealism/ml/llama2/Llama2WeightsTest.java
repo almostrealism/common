@@ -18,21 +18,21 @@ package org.almostrealism.ml.llama2;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.CheckpointDecoder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.Map;
 
 /**
  * Unit tests for {@link Llama2Weights}.
  *
  * <p>Validates the {@code take} and {@code stage} helpers that move
  * checkpoint regions into {@link PackedCollection} tensors buffer to
- * buffer, without host arrays, and the {@code toPdslArguments()} binding of
- * each weight tensor to the PDSL parameter name the model reads it as.</p>
+ * buffer, without host arrays, and that the checkpoint holds each weight
+ * tensor under the name the PDSL model reads it by.</p>
  *
  * @author Michael Murray
  */
@@ -126,14 +126,15 @@ public class Llama2WeightsTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Verifies that {@link Llama2Weights#toPdslArguments()} binds every weight tensor to the PDSL
-	 * parameter name the {@code llama2} model reads it as, and binds nothing else: the token
-	 * embedding table is looked up per token outside the model graph, so it is deliberately absent.
-	 * Reading the tensors back by key must return the very tensors the fields hold, so a future
-	 * mix-up of two parameter names is caught here rather than silently mis-binding the model.
+	 * Verifies that {@link Llama2Weights} holds every weight tensor under the name the
+	 * {@code llama2} PDSL model reads it by, with the shape the configuration gives it, and holds
+	 * nothing else; the token embedding table is held under
+	 * {@link CheckpointDecoder#EMBEDDINGS}, where the decoder looks up each token's row, and is
+	 * the classifier too when the checkpoint shares them. A future mix-up of two names, or a
+	 * tensor read at the wrong size, is caught here rather than silently mis-binding the model.
 	 */
 	@Test(timeout = 60000)
-	public void testToPdslArgumentsBindsEachTensorByName() {
+	public void testTensorsAreHeldByTheirModelNames() {
 		int dim = 4;
 		int hiddenDim = 8;
 		int heads = 2;
@@ -153,20 +154,24 @@ public class Llama2WeightsTest extends TestSuiteBase {
 		buffer.flip();
 
 		Llama2Weights weights = new Llama2Weights(new Llama2Config(buffer), buffer);
-		Map<String, Object> args = weights.toPdslArguments();
-
-		Assert.assertEquals(12, args.size());
-		Assert.assertSame(weights.rmsAttWeights, args.get("rms_att"));
-		Assert.assertSame(weights.wq, args.get("wq"));
-		Assert.assertSame(weights.wk, args.get("wk"));
-		Assert.assertSame(weights.wv, args.get("wv"));
-		Assert.assertSame(weights.wo, args.get("wo"));
-		Assert.assertSame(weights.rmsFfn, args.get("rms_ffn"));
-		Assert.assertSame(weights.w1, args.get("w1"));
-		Assert.assertSame(weights.w2, args.get("w2"));
-		Assert.assertSame(weights.w3, args.get("w3"));
-		Assert.assertSame(weights.rmsFinalWeight, args.get("rms_final"));
-		Assert.assertSame(weights.freqCis, args.get("freq_cis"));
-		Assert.assertSame(weights.wcls, args.get("wcls"));
+		Assert.assertEquals(13, weights.size());
+		Assert.assertEquals(new TraversalPolicy(vocab, dim), weights.require(CheckpointDecoder.EMBEDDINGS).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, dim), weights.require(Llama2Weights.RMS_ATT).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, dim, dim), weights.require(Llama2Weights.WQ).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, dim, dim), weights.require(Llama2Weights.WK).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, dim, dim), weights.require(Llama2Weights.WV).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, dim, dim), weights.require(Llama2Weights.WO).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, dim), weights.require(Llama2Weights.RMS_FFN).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, hiddenDim, dim), weights.require(Llama2Weights.W1).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, dim, hiddenDim), weights.require(Llama2Weights.W2).getShape());
+		Assert.assertEquals(new TraversalPolicy(1, hiddenDim, dim), weights.require(Llama2Weights.W3).getShape());
+		Assert.assertEquals(new TraversalPolicy(dim), weights.require(Llama2Weights.RMS_FINAL).getShape());
+		Assert.assertEquals(new TraversalPolicy(seqLen, dim / heads / 2, 2),
+				weights.require(Llama2Weights.FREQ_CIS).getShape());
+		Assert.assertSame(weights.require(CheckpointDecoder.EMBEDDINGS), weights.require(Llama2Weights.WCLS));
+		Assert.assertEquals(0.1 * Math.sin(0.3), weights.require(CheckpointDecoder.EMBEDDINGS).toDouble(0), 1e-6);
+		Assert.assertEquals(0.1 * Math.sin(0.7 * vocab * dim + 0.3),
+				weights.require(Llama2Weights.RMS_ATT).toDouble(0), 1e-6);
+		Assert.assertEquals("the whole checkpoint is read", 0, buffer.remaining());
 	}
 }

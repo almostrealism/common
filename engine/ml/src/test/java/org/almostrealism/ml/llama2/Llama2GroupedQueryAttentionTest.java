@@ -18,6 +18,7 @@ package org.almostrealism.ml.llama2;
 
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.ml.CheckpointDecoder;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
@@ -104,12 +105,12 @@ public class Llama2GroupedQueryAttentionTest extends TestSuiteBase {
 		Llama2Weights weights = new Llama2Weights(config, buffer);
 
 		Assert.assertEquals(KV_HEADS, config.kvHeadCount);
-		Assert.assertEquals(LAYERS * KV_HEADS * HEAD_SIZE * DIM, weights.wk.getShape().getTotalSize());
-		Assert.assertEquals(KV_HEADS * HEAD_SIZE, weights.wv.getShape().length(1));
-		Assert.assertEquals(DIM, weights.wo.getShape().length(1));
+		Assert.assertEquals(LAYERS * KV_HEADS * HEAD_SIZE * DIM, weights.require(Llama2Weights.WK).getShape().getTotalSize());
+		Assert.assertEquals(KV_HEADS * HEAD_SIZE, weights.require(Llama2Weights.WV).getShape().length(1));
+		Assert.assertEquals(DIM, weights.require(Llama2Weights.WO).getShape().length(1));
 		Assert.assertEquals("the whole checkpoint is read", 0, buffer.remaining());
-		Assert.assertEquals(value(Tensor.W1, 0), weights.w1.toDouble(0), 1e-6);
-		Assert.assertEquals(value(Tensor.RMS_FINAL, DIM - 1), weights.rmsFinalWeight.toDouble(DIM - 1), 1e-6);
+		Assert.assertEquals(value(Tensor.W1, 0), weights.require(Llama2Weights.W1).toDouble(0), 1e-6);
+		Assert.assertEquals(value(Tensor.RMS_FINAL, DIM - 1), weights.require(Llama2Weights.RMS_FINAL).toDouble(DIM - 1), 1e-6);
 	}
 
 	/** Query heads that cannot be divided evenly among the key/value heads are rejected. */
@@ -140,19 +141,19 @@ public class Llama2GroupedQueryAttentionTest extends TestSuiteBase {
 		Llama2Weights weights = new Llama2Weights(config, buffer);
 		PackedCollection position = new PackedCollection(shape(1));
 
-		Map<String, Object> args = new HashMap<>(weights.toPdslArguments());
+		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());
 		args.put("position", p(position));
 
 		PdslLoader loader = new PdslLoader();
 		Model model = loader.buildModel(loader.parseResource("/pdsl/llama2.pdsl"), "llama2",
-				shape(1, DIM), args);
+				shape(1, DIM), weights, args);
 		CompiledModel compiled = model.compile(false);
 		try {
 			double[][] logits = new double[TOKENS.length][];
 			for (int step = 0; step < TOKENS.length; step++) {
 				position.fill(step);
-				PackedCollection input = weights.tokenEmbeddings
+				PackedCollection input = weights.require(CheckpointDecoder.EMBEDDINGS)
 						.range(shape(1, DIM), TOKENS[step] * DIM);
 				logits[step] = compiled.forward(input).toArray();
 			}
