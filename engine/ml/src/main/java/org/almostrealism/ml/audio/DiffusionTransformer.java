@@ -1193,7 +1193,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 *                                  dimensions of size one
 	 */
 	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
-		// TODO(review): master only warned on a same-size weight in another layout; confirm real checkpoints load
+		// A same-size weight in another layout is rejected; a backlog tracker task is to confirm real checkpoints still load
 		return weights == null ? new PackedCollection(expectedShape) : weights.require(key, expectedShape);
 	}
 
