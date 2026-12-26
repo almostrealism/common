@@ -1,0 +1,13 @@
+# Cases both the in-job HPC review (HpcDesignReviewRule) and the CI merge gate
+# (tools/ci/hpc_review_gate.py) must flag alike. Columns, tab-separated: the diff file in
+# this directory, the repository-relative path it changes, whether the class is new or
+# existing on the base, and the signals expected in declaration order (- for not flagged).
+plus-plus.diff	engine/ml/src/main/java/org/example/Counter.java	existing	EVALUATION
+plus-plus-test.diff	engine/ml/src/test/java/org/example/CounterTest.java	existing	TEST_SKIP
+split-hunks.diff	engine/ml/src/main/java/org/example/Buffer.java	existing	HOST_ELEMENT_LOOP
+new-file.diff	engine/ml/src/main/java/org/example/Fresh.java	new	EVALUATION,PARALLEL_TYPE
+untracked-test.diff	engine/ml/src/test/java/org/example/FreshTest.java	new	TEST_SKIP
+rename.diff	engine/ml/src/main/java/org/example/sub/Mixer.java	new	EVALUATION,PARALLEL_TYPE
+binary.diff	engine/ml/src/main/java/org/example/Blob.java	existing	-
+non-ascii-path.diff	engine/ml/src/main/java/org/example/Café.java	existing	MANUAL_ISOLATION
+removed-only.diff	engine/ml/src/main/java/org/example/Quiet.java	existing	-

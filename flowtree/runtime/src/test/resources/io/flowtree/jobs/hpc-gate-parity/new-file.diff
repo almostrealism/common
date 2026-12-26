@@ -1,0 +1,10 @@
+diff --git a/engine/ml/src/main/java/org/example/Fresh.java b/engine/ml/src/main/java/org/example/Fresh.java
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/engine/ml/src/main/java/org/example/Fresh.java
+@@ -0,0 +1,4 @@
++package org.example;
++public class Fresh {
++    PackedCollection run(Producer p) { return p.evaluate(); }
++}

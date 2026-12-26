@@ -1,0 +1,12 @@
+diff --git a/engine/ml/src/test/java/org/example/FreshTest.java b/engine/ml/src/test/java/org/example/FreshTest.java
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/engine/ml/src/test/java/org/example/FreshTest.java
+@@ -0,0 +1,6 @@
++public class FreshTest {
++    @Test
++    public void runs() {
++        Assume.assumeTrue(gpu());
++    }
++}

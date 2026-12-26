@@ -173,6 +173,24 @@ before this gate, a class it left open only produced an unusual job status.
 - **Which diff.** The head against its merge base with the target, with renames
   off. The job's review diffs its working tree against the target's tip at the
   time; the two agree whenever the branch contains that tip.
+- **Parity with the review.** The gate can only be satisfied by verdicts the
+  in-job review wrote, so the two must flag the same classes. Both read added
+  lines only inside hunks (a source line beginning `++` shows as `+++` and is
+  still added), take the diff with renames, external drivers, text conversion
+  and colour off, see a class the agent never staged as diffed from
+  `/dev/null`, and list a non-ASCII path as itself (`core.quotepath=off`). The
+  cases both must agree on are in
+  `flowtree/runtime/src/test/resources/io/flowtree/jobs/hpc-gate-parity`, run by
+  `HpcReviewGateParityTest` and by `JavaRuleParityTest` in
+  `tools/ci/test_hpc_review_gate.py`. Binary files (no hunk, nothing added),
+  deleted files (never judged) and a class whose changes span several hunks
+  (the hunks are joined, so a loop in one reaches an access in the next) read
+  the same on both sides. Known remaining differences: the review measures
+  against the target's tip, not the merge base (above), so a branch behind its
+  target can be judged on lines the review saw differently; a path holding a
+  tab, newline, quote or backslash is still quoted by the review's listing and
+  so not reviewed; and on a JDK before 19 the review's `\b` treats non-ASCII
+  letters as word characters where the gate's does not.
 - **Rebase and merging `master`.** The ledger is keyed by branch name and blob id,
   never by commit, so a rebase or a merge of `master` that leaves a file's content
   alone keeps its verdict. A file whose content changes (a conflict resolution, or

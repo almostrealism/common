@@ -30,6 +30,8 @@ import hpc_review_gate as gate  # noqa: E402
 _RULES = os.path.join(_REPO_ROOT, "flowtree", "runtime", "src", "main", "java", "io", "flowtree", "jobs",
                       "HpcRiskGate.java")
 _WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "pr-target-hpc-review-gate.yaml")
+_PARITY = os.path.join(_REPO_ROOT, "flowtree", "runtime", "src", "test", "resources", "io", "flowtree", "jobs",
+                       "hpc-gate-parity")
 
 _MAIN = "engine/ml/src/main/java/org/example/Mixer.java"
 _TEST = "engine/ml/src/test/java/org/example/MixerTest.java"
@@ -279,6 +281,62 @@ class DiffAddedLinesTest(unittest.TestCase):
         self.assertEqual([], gate.diff_added_lines(""))
 
 
+class ParityRepository:
+    """Answers the gate's git questions from the cases shared with the Java review's parity test."""
+
+    def __init__(self, cases):
+        self.cases = {c["path"]: c for c in cases}
+
+    def merge_base(self, base, head):
+        return "base"
+
+    def changed_paths(self, merge_base, head):
+        return list(self.cases)
+
+    def added_lines(self, merge_base, head, path):
+        return gate.diff_added_lines(_read(os.path.join(_PARITY, self.cases[path]["diff"])))
+
+    def exists(self, commit, path):
+        return not self.cases[path]["new"]
+
+    def blob(self, commit, path):
+        return "0" * 40
+
+    def content(self, commit, path):
+        return None
+
+
+class JavaRuleParityTest(unittest.TestCase):
+    """The gate flags the shared cases exactly as ``HpcReviewGateParityTest`` requires of the Java review.
+
+    Both read ``flowtree/runtime/src/test/resources/io/flowtree/jobs/hpc-gate-parity``: a unified diff
+    per case and ``expected.tsv``, the signals each must fire. Among them is an added line that begins
+    with ``++`` (``+++count; ...`` in the diff), which the Java review once dropped as a file header.
+    """
+
+    @staticmethod
+    def cases():
+        cases = []
+        for line in _read(os.path.join(_PARITY, "expected.tsv")).split("\n"):
+            if not line.strip() or line.startswith("#"):
+                continue
+            diff, path, new, signals = line.split("\t")
+            cases.append({"diff": diff, "path": path, "new": new == "new",
+                          "signals": [] if signals == "-" else signals.split(",")})
+        return cases
+
+    def test_shared_cases_flag_what_the_java_review_flags(self):
+        cases = self.cases()
+        self.assertGreaterEqual(len(cases), 5)
+        report = gate.judge(ParityRepository(cases), "head", "master", gate.load_rules(_read(_RULES)), [])
+        flagged = {c["path"]: c["signals"] for c in report["flagged"]}
+        self.assertEqual({c["path"]: c["signals"] for c in cases if c["signals"]}, flagged)
+
+    def test_the_case_that_exposed_the_difference_is_shared(self):
+        diffs = [_read(os.path.join(_PARITY, c["diff"])) for c in self.cases() if c["signals"]]
+        self.assertTrue(any("\n+++count; out = p.evaluate();\n" in d for d in diffs))
+
+
 class DecisionTest(unittest.TestCase):
     """The gate over real commits: what settles a flagged class, and what does not."""
 
@@ -403,6 +461,13 @@ class DecisionTest(unittest.TestCase):
         self.assertIn("PARALLEL_TYPE", flagged[moved]["signals"])
         self.assertIn("EVALUATION", flagged[moved]["signals"])
         self.assertEqual("unreviewed", flagged[moved]["state"])
+
+    def test_non_ascii_path_is_flagged_by_its_own_name(self):
+        path = "engine/ml/src/main/java/org/example/Caf\u00e9.java"
+        self.repo.write(path, "public class Caf\u00e9 {\n    Object o = Process.isolated(x);\n}\n")
+        head = self.repo.commit("a non-ASCII class")
+        flagged = {c["path"]: c["signals"] for c in self.report(head=head)["flagged"]}
+        self.assertEqual(["MANUAL_ISOLATION", "PARALLEL_TYPE"], flagged.get(path))
 
     def test_java_outside_the_source_roots_is_reported(self):
         self.repo.write("engine/ml/src/main/groovy/org/example/Hidden.java", "class Hidden { void f() { x.evaluate(); } }\n")

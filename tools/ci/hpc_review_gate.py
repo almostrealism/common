@@ -405,12 +405,11 @@ def diff_added_lines(diff):
     every line starts with `` ``, ``+``, ``-`` or ``\\``, so ``diff `` at the start
     of a line can only open the next file's header.
 
-    Known divergence, tracked as a backlog task in the tracker: the in-job
-    review's ``ChangedClassReviewRule.addedLines`` (flowtree/runtime) still drops
-    every line starting with ``+++``, so this gate can flag a class whose only
-    flagged call sits on such a line although the in-job review never saw it.
-    Harmless while the gate only reports; the Java method must match this one
-    before ``HPC_REVIEW_GATE_ENFORCE`` is turned on.
+    The in-job review's ``ChangedClassReviewRule.addedLines`` (flowtree/runtime)
+    reads a diff the same way. Both are run over the shared cases in
+    ``flowtree/runtime/src/test/resources/io/flowtree/jobs/hpc-gate-parity``
+    (``JavaRuleParityTest`` here, ``HpcReviewGateParityTest`` there), so a change
+    to one that the other does not make fails a test.
     """
     added = []
     in_hunk = False
