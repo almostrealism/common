@@ -278,7 +278,7 @@ types the public marker does not answer one. It is never decided by the login: a
 owner's account, so `agent_login` (the account the controller's GitHub token
 authenticates as) is also the login of the owner's own review comments. The
 same rule is implemented in `tools/ci/review_thread_state.py` and
-`io.flowtree.github.ReviewThread`, all three driven by
+`io.flowtree.jobs.ReviewThread`, all three driven by
 `tools/ci/testdata/review-thread-cases.json`. By default a thread is read as its
 root plus its newest 50 comments, so a long thread never loses either, and the
 answer is the newest 50 comments plus their thread roots. `full_history=true`
@@ -741,6 +741,21 @@ reorder or wait: the job starts now, and the controller never queues it. Unlike
 caller decision, not a capability escalation, so an in-flight agent may set it. The
 removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
 refused by name.
+
+This guard is the early, readable refusal. The controller enforces the same rule itself,
+atomically, for every source that submits through `/api/submit` (this tool, CI, schedules,
+`/flowtree` commands; a person's channel message and a completion-listener wake-up do not): its
+`BranchSubmissionGate` refuses a coding-agent job while another job on the same repository
+branch is active or pending — a `LOST` or `UNRESPONSIVE` job included — whichever workstream
+holds that branch, as its own branch or as a dependent repository's. Each job in flight is
+judged by the repository and branch recorded for it at submission, so a job sent to an
+explicit `targetBranch` on another workstream blocks that branch too. The tool forwards
+`concurrent_on_branch` as `concurrentOnBranch`, the only way past the controller's check,
+and reports the controller's refusal as `ok=False` with `refusal: "collision"` and the
+`blocking_jobs`. When the controller cannot read which jobs are in flight it refuses with
+`refusal: "jobStateUnknown"` instead, reported as `ok=False` with that refusal: no job is
+known to block the branch, so the submission is retried once the controller's job store
+answers rather than queued or run beside one.
 
 ### Submission preflight
 
@@ -1544,7 +1559,7 @@ client on what to do next:
 {
     "ok": true,
     "job_id": "task-abc123",
-    "workstream_id": "ws-rings",
+    "workstream_id": "ws-app",
     "next_steps": [
         "Use workstream_get_status to check job progress",
         "The agent will push commits to branch 'feature/my-work'"

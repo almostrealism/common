@@ -273,8 +273,8 @@ mount.**
 agent-1 env:  `FLOWTREE_WORKING_DIR=/workspace/project`
 agent-2 env:  `FLOWTREE_WORKING_DIR=/workspace/project`
 
-Combined with `GitManagedJob.WORKING_DIRECTORY_PROPERTY` override on
-line 357 (`flowtree.workingDirectory` system property) and
+Combined with the `JobWorker.WORKING_DIRECTORY_PROPERTY` override that
+`GitManagedJob` applies (`flowtree.workingDirectory` system property) and
 `WorkspaceResolver.resolve()` deriving the repo subdir from `repoUrl`
 (`extractRepoName` produces `almostrealism-common` for both jobs), both
 agents resolve to **the same concrete path**:

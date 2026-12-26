@@ -16,6 +16,8 @@
 
 package io.flowtree.api;
 
+import io.flowtree.jobs.MailboxMessage;
+import io.flowtree.jobs.MailboxProvenance;
 import io.flowtree.channel.ChannelName;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.slack.NotifierRegistry;
@@ -72,9 +74,9 @@ public class ChannelMessageHandlerTest extends TestSuiteBase {
                 new NotifierRegistry(notifier, null), mailboxes, null, s -> null, e -> null);
 
         ChannelName design = ChannelName.of("design");
-        WorkstreamMailbox.Message message = mailboxes.channelMailboxFor(WORKSPACE, "design")
+        MailboxMessage message = mailboxes.channelMailboxFor(WORKSPACE, "design")
                 .append("decision made", "job:j1", "j1", null, "m1",
-                        new WorkstreamMailbox.Provenance("design", sender.getWorkstreamId()));
+                        new MailboxProvenance("design", sender.getWorkstreamId()));
 
         assertEquals(1, handler.fanOut(WORKSPACE, design, message, sender.getWorkstreamId()));
         assertEquals(0, handler.fanOut(WORKSPACE, design, message, sender.getWorkstreamId()));
@@ -98,9 +100,9 @@ public class ChannelMessageHandlerTest extends TestSuiteBase {
         MailboxRegistry mailboxes = new MailboxRegistry();
         ChannelMessageHandler handler = new ChannelMessageHandler(null,
                 new NotifierRegistry(notifier, null), mailboxes, null, s -> null, e -> null);
-        WorkstreamMailbox.Message message = mailboxes.channelMailboxFor(WORKSPACE, "design")
+        MailboxMessage message = mailboxes.channelMailboxFor(WORKSPACE, "design")
                 .append("hello", "job:j1", "j1", null, "m1",
-                        new WorkstreamMailbox.Provenance("design", "someone"));
+                        new MailboxProvenance("design", "someone"));
         assertEquals(0, handler.fanOut(WORKSPACE, ChannelName.of("design"), message, "someone"));
     }
 

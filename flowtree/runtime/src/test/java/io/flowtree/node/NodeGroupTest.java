@@ -64,6 +64,20 @@ public class NodeGroupTest extends OfflineNodeTestBase {
 		Assert.assertNotNull("a relay node is always present", group.getRelayNode());
 	}
 
+	/** A peer limit that is not positive is rejected for worker and relay Nodes alike. */
+	@Test(timeout = 20000)
+	public void nonPositivePeerLimitIsRejected() {
+		for (String key : new String[] { NodeGroup.NODE_PEERS_MAX_PROPERTY, NodeGroup.RELAY_PEERS_MAX_PROPERTY }) {
+			for (String value : new String[] { "0", "-2" }) {
+				Properties p = groupProperties(1);
+				p.setProperty(key, value);
+				IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+						() -> new NodeGroup(p, null));
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains(key));
+			}
+		}
+	}
+
 	/** The relay node advertises only its role and may never execute a job. */
 	@Test(timeout = 20000)
 	public void relayNodeCarriesRelayRole() {

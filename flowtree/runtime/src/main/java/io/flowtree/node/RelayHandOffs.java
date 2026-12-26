@@ -27,13 +27,14 @@ import java.util.Map;
  * accepted it and when.
  *
  * <p>Once a job leaves a group's queues, the hand-off is the only thing the group knows about
- * where it went. {@link JobCustody#of} reads it to tell a job a connected peer accepted from
- * one handed to a peer that has since disconnected, and therefore held by no queue at all.</p>
+ * where it went. A consumer that tracks custody of the jobs it submitted reads it to tell a job
+ * a connected peer accepted from one handed to a peer that has since disconnected, and therefore
+ * held by no queue at all.</p>
  *
  * <p>The ledger is bounded to the {@link #capacity} most recent hand-offs, so a long-lived
- * controller does not accumulate one entry per job it ever relayed. A job old enough to have
- * been evicted is reported as having no hand-off, which {@link JobCustody#of} treats as
- * unknown unless every connected peer reports what it holds.</p>
+ * Server does not accumulate one entry per job it ever relayed. A job old enough to have been
+ * evicted is reported as having no hand-off, and a reader must treat its whereabouts as unknown
+ * unless every connected peer reports what it holds.</p>
  *
  * @author Michael Murray
  * @see Node#relayJobToPeer(io.flowtree.msg.Connection)

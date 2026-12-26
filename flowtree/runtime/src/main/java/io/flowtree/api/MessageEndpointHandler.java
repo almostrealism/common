@@ -16,6 +16,7 @@
 
 package io.flowtree.api;
 
+import io.flowtree.jobs.MailboxMessage;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
@@ -155,7 +156,7 @@ public final class MessageEndpointHandler implements ConsoleFeatures {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
                     "{\"ok\":true,\"seq\":" + dedupe.message().seq() + ",\"duplicate\":true}");
         }
-        WorkstreamMailbox.Message delivered = dedupe.message();
+        MailboxMessage delivered = dedupe.message();
 
         log("Message [" + workstreamId + (jobId != null ? "/" + jobId : "") + "]: "
                 + new SlackText(text).truncated(80));

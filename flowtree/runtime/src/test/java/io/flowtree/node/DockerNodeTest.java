@@ -17,8 +17,6 @@
 package io.flowtree.node;
 
 import io.flowtree.jobs.CodingAgentJobOutput;
-import io.flowtree.jobs.CodingAgentJobWorker;
-import io.flowtree.jobs.ContainerWorkerResult;
 import org.almostrealism.io.JobOutput;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -76,8 +74,8 @@ public class DockerNodeTest extends TestSuiteBase {
 		Assert.assertFalse("the container runs the image's own entrypoint, which is the worker",
 				run.contains("--entrypoint"));
 		Assert.assertEquals("the container-local root is passed to the worker",
-				CodingAgentJobWorker.DEFAULT_CONTAINER_ROOT,
-				request.env().get(CodingAgentJobWorker.CONTAINER_ROOT_ENV));
+				JobWorker.DEFAULT_CONTAINER_ROOT,
+				request.env().get(JobWorker.CONTAINER_ROOT_ENV));
 	}
 
 	/** Each job gets a distinct container name and a distinct writable transcript dir. */
@@ -119,7 +117,7 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A zero exit does not fail the job, and the worker output reaches the job's consumer. */
 	@Test(timeout = 10000)
 	public void forwardsWorkerOutputToTheJobConsumer() throws Exception {
-		ContainerWorkerResult result = new ContainerWorkerResult(
+		WorkerResult result = new WorkerResult(
 				new CodingAgentJobOutput("task-ok", "", "the agent output", "session-1", 0));
 		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
@@ -346,7 +344,7 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** The forwarded output keeps the coding-agent metadata the worker captured. */
 	@Test(timeout = 10000)
 	public void forwardedOutputKeepsCodingAgentMetadata() throws Exception {
-		ContainerWorkerResult result = new ContainerWorkerResult(
+		WorkerResult result = new WorkerResult(
 				new CodingAgentJobOutput("task-meta", "the prompt", "the agent output", "session-9", 2));
 		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
@@ -655,7 +653,7 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void outputConsumerFailureDoesNotFailTheLaunch() throws Exception {
-		ContainerWorkerResult result = new ContainerWorkerResult(
+		WorkerResult result = new WorkerResult(
 				new CodingAgentJobOutput("task-sink", "", "done", "session-2", 0));
 		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);

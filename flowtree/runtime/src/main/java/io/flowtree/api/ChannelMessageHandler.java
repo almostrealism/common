@@ -16,6 +16,8 @@
 
 package io.flowtree.api;
 
+import io.flowtree.jobs.MailboxMessage;
+import io.flowtree.jobs.MailboxProvenance;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
@@ -49,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * archived to ar-memory with the channel as its destination, and copied into
  * the mailbox of every live workstream of the workspace that subscribes to the
  * channel, except the sender's. Each copy carries the channel and the sending
- * workstream as its {@link WorkstreamMailbox.Provenance}, so
+ * workstream as its {@link MailboxProvenance}, so
  * {@code await_message} and {@code mailbox_peek} on a workstream see channel
  * traffic with no change to their cursors. A copy's {@code messageId} is
  * derived from the channel message's, so a retried send cannot deliver twice.
@@ -185,11 +187,11 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
         String activity = JsonFieldExtractor.extractString(body, "activity");
         String messageId = JsonFieldExtractor.extractString(body, "messageId");
         String senderIdentity = JsonFieldExtractor.extractString(body, "sender");
-        WorkstreamMailbox.Provenance provenance =
-                new WorkstreamMailbox.Provenance(name.value(), workstreamId);
+        MailboxProvenance provenance =
+                new MailboxProvenance(name.value(), workstreamId);
         WorkstreamMailbox.Dedupe result = mailboxes.channelMailboxFor(workspaceId, name.value())
                 .appendIfNew(text, senderIdentity, jobId, activity, messageId, provenance);
-        WorkstreamMailbox.Message message = result.message();
+        MailboxMessage message = result.message();
 
         int fanout = 0;
         if (result.appended()) {
@@ -223,7 +225,7 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
      * @param senderId     the sending workstream
      * @return the number of workstreams that received a copy
      */
-    int fanOut(String workspaceId, ChannelName name, WorkstreamMailbox.Message message, String senderId) {
+    int fanOut(String workspaceId, ChannelName name, MailboxMessage message, String senderId) {
         int delivered = 0;
         for (Workstream ws : notifiers.subscribersOf(workspaceId, name.value())) {
             if (ws.getWorkstreamId().equals(senderId)) continue;
@@ -240,7 +242,7 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
     }
 
     /** Posts a fanned-out copy to the subscriber's Slack channel as a bot message. */
-    private void postToSlack(Workstream ws, ChannelName name, WorkstreamMailbox.Message message) {
+    private void postToSlack(Workstream ws, ChannelName name, MailboxMessage message) {
         SlackNotifier notifier = notifiers.notifierFor(ws.getWorkstreamId());
         if (notifier == null || ws.getChannelId() == null) return;
         try {
@@ -252,7 +254,7 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
     }
 
     /** Archives a channel message to ar-memory, with the channel as its destination. */
-    private void archive(String workspaceId, ChannelName name, WorkstreamMailbox.Message message,
+    private void archive(String workspaceId, ChannelName name, MailboxMessage message,
                          String workstreamId) {
         MemoryService service = memory == null ? null : memory.getService();
         if (service == null || !service.isConfigured()) return;

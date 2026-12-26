@@ -159,6 +159,7 @@ The hardware module includes comprehensive implementations for multiple accelera
 | **[metal](src/main/java/org/almostrealism/hardware/metal/)** | Apple Metal GPU acceleration | MetalDataContext, MetalMemoryProvider, MTLDevice |
 | **[cuda](src/main/java/org/almostrealism/hardware/cuda/)** | NVIDIA CUDA GPU acceleration (NVRTC-compiled kernels) | CudaDataContext, CudaMemoryProvider, CudaOperator |
 | **[jni](src/main/java/org/almostrealism/hardware/jni/)** | Native C execution via JNI | NativeCompiler, NativeExecution, NativeDataContext |
+| **[jvm](src/main/java/org/almostrealism/hardware/jvm/)** | Heap memory, and the pure-Java backend that interprets scopes with no native toolchain ([design](src/main/java/org/almostrealism/hardware/jvm/README.md)) | JVMMemoryProvider, JavaDataContext, JavaComputeContext, JavaExecution |
 | **[external](src/main/java/org/almostrealism/hardware/external/)** | Running a compiled operation in a separate OS process, exchanging arguments through file-backed memory | ExternalComputeContext, ExternalInstructionSet, ExternalExecution, ExternalDataDirectory, LocalExternalMemoryProvider |
 | **[mem](src/main/java/org/almostrealism/hardware/mem/)** | Memory management abstractions | MemoryProvider, Heap, RAM, Bytes |
 | **[ctx](src/main/java/org/almostrealism/hardware/ctx/)** | Context management | AbstractDataContext, AbstractComputeContext |
@@ -819,6 +820,7 @@ try {
 # CPU Backends (optional overrides)
 export AR_HARDWARE_DRIVER=native  # JNI (fast CPU execution)
 export AR_HARDWARE_DRIVER=cpu     # Abstract CPU (auto-selects)
+export AR_HARDWARE_DRIVER=java    # Pure-Java interpreter (no native toolchain; never a default)
 
 # GPU Backends (optional overrides)
 export AR_HARDWARE_DRIVER=cl      # OpenCL (cross-platform GPU)

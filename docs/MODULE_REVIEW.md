@@ -384,8 +384,8 @@ All Strong on coherence, clarity, dependencies. No actions needed.
 
 ### Actions Taken
 - **Fixed** spatial module namespace: `com.almostrealism.spatial` → `org.almostrealism.spatial` (35 files). Consistent with all other modules.
-- **Renamed** music module packages: `org.almostrealism.audio.*` → `org.almostrealism.music.*` (58 types + tests). Resolves split-package problem where music and audio shared `audio.notes`, `audio.data`, `audio.filter`, `audio.pattern`, `audio.sequence`. Updated imports in common/, rings/, ringsdesktop/.
-- **Renamed** compose module packages: `org.almostrealism.audio.*` → `org.almostrealism.studio.*`, `org.almostrealism.ml.audio` → `org.almostrealism.studio.ml` (71 types + tests). Resolves split-package problem where compose and audio shared `audio.arrange`, `audio.computations`, `audio.notes`, and root `audio` package. Updated imports in common/, rings/, ringsdesktop/.
+- **Renamed** music module packages: `org.almostrealism.audio.*` → `org.almostrealism.music.*` (58 types + tests). Resolves split-package problem where music and audio shared `audio.notes`, `audio.data`, `audio.filter`, `audio.pattern`, `audio.sequence`. Updated imports in common/ and in downstream repositories.
+- **Renamed** compose module packages: `org.almostrealism.audio.*` → `org.almostrealism.studio.*`, `org.almostrealism.ml.audio` → `org.almostrealism.studio.ml` (71 types + tests). Resolves split-package problem where compose and audio shared `audio.arrange`, `audio.computations`, `audio.notes`, and root `audio` package. Updated imports in common/ and in downstream repositories.
 
 ---
 

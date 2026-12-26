@@ -709,8 +709,8 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	 * refreshed, even when the claims were worked out (and cached) before the
 	 * save.
 	 *
-	 * <p>Mirrors what Rings does when a capture is added to the library: each
-	 * member is written to a readable name chosen the way Rings chooses it
+	 * <p>Mirrors what a client application does when a capture is added to the library: each
+	 * member is written to a readable name chosen the way a client application chooses it
 	 * ({@link #availableFile}), and the library is then refreshed. A member
 	 * that is not claimed gets a loose row of its own in the library tree as
 	 * well as its row under the group.</p>
@@ -818,8 +818,42 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When the file a claimed member resolves to is deleted on disk without the
+	 * library being told, the claims follow the member to the copy of its content
+	 * that remains, rather than going on naming the deleted file. The claims were
+	 * worked out (and cached) while the deleted file was still there, and nothing
+	 * re-indexes the library in between.
+	 */
+	@Test(timeout = 180000)
+	public void claimsFollowAMemberWhoseFileIsDeleted() throws Exception {
+		Ctx ctx = open();
+
+		try {
+			ctx.rescan();
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8));
+			File member = libraryRoot.resolve("Synth C3.wav").toFile();
+			Assert.assertTrue("The capture member is written to the library", member.isFile());
+
+			File copy = libraryRoot.resolve("Synth C3 copy.wav").toFile();
+			Files.copy(member.toPath(), copy.toPath());
+			Assert.assertEquals(identifier(member), ctx.library.indexFile(copy));
+
+			Assert.assertEquals("The member resolves to the file the capture wrote",
+					Set.of(member.getCanonicalPath()), ctx.coordinator.claimedPaths());
+
+			String copyPath = copy.getCanonicalPath();
+			Assert.assertTrue(member.delete());
+
+			Assert.assertEquals("The claims follow the member to its remaining copy",
+					Set.of(copyPath), ctx.coordinator.claimedPaths());
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
 	 * Writes one staged WAV per note of a capture and returns them by member
-	 * name ({@code "<instrument> <note>"}), the way Rings names capture members.
+	 * name ({@code "<instrument> <note>"}), the way a client application names capture members.
 	 *
 	 * @param instrument     the capture's name
 	 * @param notesAndPitches alternating note names and frequencies in Hz
@@ -837,7 +871,7 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Saves a capture as Rings does: one audio layer per member, keyed by the
+	 * Saves a capture as a client application does: one audio layer per member, keyed by the
 	 * member's name, each written to the library file {@link #availableFile}
 	 * picks for that name.
 	 *
@@ -856,7 +890,7 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	/**
 	 * Returns the first unused file in the library root for a name, adding
 	 * {@code _0}, {@code _1}, ... before the extension while the name is taken
-	 * — the policy of Rings' {@code AudioLibraryUI.getAvailableFile}.
+	 * — the policy of a client application's library UI.
 	 *
 	 * @param fileName the requested file name, with extension
 	 * @return a file in the library root that does not yet exist
@@ -964,7 +998,7 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 		 *
 		 * @param keepListing whether the library's file tree keeps its listing of
 		 *                    the root until {@link #rescan() rescanned}, as the
-		 *                    library tree in Rings does
+		 *                    library tree in a client application does
 		 */
 		Ctx(boolean keepListing) {
 			this(keepListing, null);
@@ -1004,7 +1038,7 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 
 		/**
 		 * Lists the library again and refreshes it, which re-indexes it — what
-		 * Rings does once a capture has been added to the library.
+		 * a client application does once a capture has been added to the library.
 		 */
 		void rescan() {
 			if (listedRoot != null) listedRoot.reset();
@@ -1022,7 +1056,7 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	/**
 	 * A library root that keeps its listing until {@link #reset() reset}, so a
 	 * walk of the library does not see files written since, as with the library
-	 * tree in Rings. Only the root's own listing is kept; that is where a
+	 * tree in a client application. Only the root's own listing is kept; that is where a
 	 * capture's members are written.
 	 */
 	private static final class ListedRoot extends FileWaveDataProviderNode {

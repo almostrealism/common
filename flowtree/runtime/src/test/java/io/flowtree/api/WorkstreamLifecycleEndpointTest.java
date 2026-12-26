@@ -19,17 +19,20 @@ package io.flowtree.api;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import fi.iki.elonen.NanoHTTPD;
+import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.slack.SlackNotifier;
 
@@ -158,6 +161,33 @@ public class WorkstreamLifecycleEndpointTest extends TestSuiteBase {
         assertTrue("Error must mention the active job ID: " + msg,
                 msg.contains("job-busy-1"));
         assertFalse("Workstream must remain unarchived after rejection",
+                notifier.getWorkstream(ws.getWorkstreamId()).isArchived());
+    }
+
+    /**
+     * Archive is refused with {@code 503} when the job store cannot say whether
+     * a job is active: unknown is not "none", so the workstream stays live.
+     *
+     * @throws IOException if the store directory cannot be created or a request fails
+     */
+    @Test(timeout = 10000)
+    public void archiveRefusedWhenJobStateIsUnknown() throws IOException {
+        Workstream ws = registerBare("feature/unknown", "unknown");
+        File dir = Files.createTempDirectory("lifecycle-stats").toFile();
+        dir.deleteOnExit();
+        JobStatsStore store = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
+        store.initialize();
+        notifier.setStatsStore(store);
+        store.close();
+
+        HttpURLConnection conn = openPost("/api/workstreams/"
+                + ws.getWorkstreamId() + "/archive", "{}");
+        assertEquals(503, conn.getResponseCode());
+        JsonNode err = MAPPER.readTree(readErrorBody(conn));
+        assertFalse(err.get("ok").asBoolean());
+        assertTrue("Error must say the store is not open: " + err,
+                err.get("error").asText().contains("not open"));
+        assertFalse("Workstream must remain unarchived when job state is unknown",
                 notifier.getWorkstream(ws.getWorkstreamId()).isArchived());
     }
 

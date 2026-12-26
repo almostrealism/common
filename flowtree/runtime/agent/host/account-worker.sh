@@ -15,7 +15,7 @@
 # environment, as each of those accounts — see nodes.properties.example.
 #
 # Modes:
-#   run <name>   Start one io.flowtree.jobs.CodingAgentJobWorker, which
+#   run <name>   Start one io.flowtree.node.JobWorker, which
 #                reads the encoded job from standard input and writes its
 #                framed result to standard output. Standard output is the
 #                worker's only channel back to the Server, so nothing here
@@ -95,7 +95,7 @@ run_worker() {
     exec java --enable-native-access=ALL-UNNAMED ${java_opts} \
         "-Dflowtree.launch=${name}" \
         -cp "${AGENT_LIB}/*" \
-        io.flowtree.jobs.CodingAgentJobWorker
+        io.flowtree.node.JobWorker
 }
 
 # Prints the given pids and all of their descendants, one per line.

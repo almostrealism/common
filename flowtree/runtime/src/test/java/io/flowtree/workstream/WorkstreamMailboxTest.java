@@ -16,6 +16,7 @@
 
 package io.flowtree.workstream;
 
+import io.flowtree.jobs.MailboxMessage;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -74,7 +75,7 @@ public class WorkstreamMailboxTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void recentFindsAMessageByItsIdentity() {
         WorkstreamMailbox mailbox = new WorkstreamMailbox(WORKSTREAM, null);
-        WorkstreamMailbox.Message named = mailbox.append("report", "job:a", "a", null, "m-1");
+        MailboxMessage named = mailbox.append("report", "job:a", "a", null, "m-1");
         mailbox.append("report", "job:a", "a", null);
 
         assertEquals(named.seq(), mailbox.recent("m-1").seq());
@@ -88,7 +89,7 @@ public class WorkstreamMailboxTest extends TestSuiteBase {
     public void recentIgnoresMessagesOutsideTheDedupeWindow() throws IOException {
         File file = directory().resolve(WORKSTREAM + ".ndjson").toFile();
         long stale = System.currentTimeMillis() - WorkstreamMailbox.DEDUPE_WINDOW_MILLIS - 1000;
-        Files.write(file.toPath(), (new WorkstreamMailbox.Message(
+        Files.write(file.toPath(), (new MailboxMessage(
                 1, stale, "job:a", "a", null, "old report", "m-1").toJson() + "\n")
                 .getBytes(StandardCharsets.UTF_8));
 
@@ -364,9 +365,9 @@ public class WorkstreamMailboxTest extends TestSuiteBase {
         File file = directory().resolve(WORKSTREAM + ".ndjson").toFile();
         long expired = System.currentTimeMillis() - WorkstreamMailbox.RETENTION_MILLIS - 1000;
 
-        Files.write(file.toPath(), (new WorkstreamMailbox.Message(
+        Files.write(file.toPath(), (new MailboxMessage(
                         1, expired, "job:a", "a", null, "ancient").toJson() + "\n"
-                + new WorkstreamMailbox.Message(
+                + new MailboxMessage(
                         2, System.currentTimeMillis(), "job:a", "a", null, "recent").toJson() + "\n")
                 .getBytes(StandardCharsets.UTF_8));
 
@@ -391,8 +392,8 @@ public class WorkstreamMailboxTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void storedLineWithoutSenderDecodesAsAttributed() {
         assertEquals("unknown",
-                WorkstreamMailbox.Message.fromJson("{\"seq\":1,\"text\":\"ok\"}").sender());
-        assertEquals("unknown", WorkstreamMailbox.Message
+                MailboxMessage.fromJson("{\"seq\":1,\"text\":\"ok\"}").sender());
+        assertEquals("unknown", MailboxMessage
                 .fromJson("{\"seq\":1,\"text\":\"ok\",\"sender\":\"\"}").sender());
     }
 
@@ -411,11 +412,11 @@ public class WorkstreamMailboxTest extends TestSuiteBase {
     /** A stored line without a usable sequence or body is not a message. */
     @Test(timeout = 10000)
     public void malformedMessagesDoNotParse() {
-        assertNull(WorkstreamMailbox.Message.fromJson(null));
-        assertNull(WorkstreamMailbox.Message.fromJson("   "));
-        assertNull(WorkstreamMailbox.Message.fromJson("{\"seq\":1}"));
-        assertNull(WorkstreamMailbox.Message.fromJson("{\"text\":\"no seq\"}"));
-        assertNotNull(WorkstreamMailbox.Message.fromJson("{\"seq\":1,\"text\":\"ok\"}"));
+        assertNull(MailboxMessage.fromJson(null));
+        assertNull(MailboxMessage.fromJson("   "));
+        assertNull(MailboxMessage.fromJson("{\"seq\":1}"));
+        assertNull(MailboxMessage.fromJson("{\"text\":\"no seq\"}"));
+        assertNotNull(MailboxMessage.fromJson("{\"seq\":1,\"text\":\"ok\"}"));
     }
 
     /** The registry hands back one mailbox per workstream, created on demand. */
