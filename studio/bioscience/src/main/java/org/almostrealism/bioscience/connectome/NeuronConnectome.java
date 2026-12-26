@@ -16,6 +16,9 @@
 
 package org.almostrealism.bioscience.connectome;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
@@ -29,6 +32,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.DigestInputStream;
@@ -62,6 +66,11 @@ import java.util.stream.IntStream;
  *       every neuron's side empty.</li>
  * </ul>
  *
+ * <p>A small connectome, such as a committed test fixture, may instead hold its tensors as text,
+ * read when there is no {@value #TENSORS_FILE}: {@value #TEXT_TENSORS_FILE}, a JSON object holding
+ * the same four tensors as arrays of integers ({@code connectome_csr.py --text}). Both layouts
+ * load to the same tensors.</p>
+ *
  * <p>Rows are postsynaptic neurons. {@link #getWeights()} is therefore an {@code [N, N]}
  * collection whose shape carries a {@link CompressedRowTraversalOrdering} and whose memory holds
  * only the {@code E} stored entries, so {@code matmul(cp(getWeights()), spikes)} is the summed
@@ -87,8 +96,17 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	/** The safetensors file holding the compressed rows and the signs. */
 	public static final String TENSORS_FILE = "connectome.safetensors";
 
+	/**
+	 * The text layout of the tensors, read when {@value #TENSORS_FILE} is absent: a JSON object
+	 * holding each tensor as an array of integers.
+	 */
+	public static final String TEXT_TENSORS_FILE = "connectome-tensors.json";
+
 	/** The file listing each neuron's body id and annotations in index order. */
 	public static final String NEURONS_FILE = "neurons.tsv";
+
+	/** The tensors of {@value #TENSORS_FILE} and {@value #TEXT_TENSORS_FILE}. */
+	private static final String[] TENSOR_NAMES = { "row_offsets", "presynaptic", "weights", "signs" };
 
 	/** The columns of {@link #NEURONS_FILE}, in order. */
 	private static final String[] NEURON_COLUMNS = { "body_id", "type", "superclass", "class", "transmitter", "side" };
@@ -121,7 +139,7 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	/** The sign of each neuron, {@code [N]}. */
 	private final PackedCollection signs;
 
-	/** The SHA-256 digest of the loaded {@value #TENSORS_FILE}, in hexadecimal. */
+	/** The SHA-256 digest of the loaded {@value #TENSORS_FILE} (or {@value #TEXT_TENSORS_FILE}), in hexadecimal. */
 	private final String checksum;
 
 	/**
@@ -176,7 +194,8 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	/**
 	 * Loads a connectome from the output directory of the conversion script.
 	 *
-	 * @param directory the directory holding {@value #TENSORS_FILE} and {@value #NEURONS_FILE}
+	 * @param directory the directory holding {@value #TENSORS_FILE} (or the text layout's
+	 *                  {@value #TEXT_TENSORS_FILE}) and {@value #NEURONS_FILE}
 	 * @return the loaded connectome
 	 * @throws IOException              if a file cannot be read
 	 * @throws IllegalArgumentException if the neuron table is malformed, a tensor is missing, or
@@ -207,14 +226,74 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 			annotations.add(annotation);
 		}
 
-		String checksum = sha256(new File(directory, TENSORS_FILE));
-		StateDictionary tensors = new StateDictionary(directory.getPath());
+		File tensorsFile = tensorsFile(directory);
+		String checksum = sha256(tensorsFile);
+		StateDictionary tensors = tensorsFile.getName().equals(TENSORS_FILE)
+				? new StateDictionary(directory.getPath()) : readTextTensors(tensorsFile);
 		try {
 			return new NeuronConnectome(tensors, bodyIds, annotations, checksum);
 		} catch (RuntimeException e) {
 			tensors.destroy();
 			throw e;
 		}
+	}
+
+	/**
+	 * Returns the file {@link #load(File)} reads the tensors of a connectome directory from:
+	 * {@value #TENSORS_FILE} when the directory holds it, and otherwise the text layout's
+	 * {@value #TEXT_TENSORS_FILE}. Anything that requires a converted connectome requires this file,
+	 * so that it asks for exactly what the loader reads in either layout.
+	 *
+	 * @param directory the connectome directory
+	 * @return the tensors file, which exists unless the directory holds neither layout
+	 */
+	public static File tensorsFile(File directory) {
+		File binary = new File(directory, TENSORS_FILE);
+		return binary.exists() ? binary : new File(directory, TEXT_TENSORS_FILE);
+	}
+
+	/**
+	 * Reads the text layout, {@value #TEXT_TENSORS_FILE}, into a dictionary holding the same
+	 * {@code row_offsets}, {@code presynaptic}, {@code weights} and {@code signs} entries as
+	 * {@value #TENSORS_FILE}.
+	 *
+	 * @param file the {@value #TEXT_TENSORS_FILE} file
+	 * @return the tensors, owned by the caller
+	 * @throws IOException              if the file cannot be read
+	 * @throws IllegalArgumentException if a tensor is missing or is not an array of integers no
+	 *                                  larger in magnitude than
+	 *                                  {@link CellTypeConnectome#MAX_TEXT_COUNT}, the bound every
+	 *                                  connectome text layout shares
+	 */
+	private static StateDictionary readTextTensors(File file) throws IOException {
+		JsonNode root = new ObjectMapper().readTree(file);
+		Map<String, ByteBuffer> staged = new HashMap<>();
+		for (String name : TENSOR_NAMES) {
+			JsonNode array = root == null ? null : root.get(name);
+			if (array == null || !array.isArray()) {
+				throw new IllegalArgumentException(TEXT_TENSORS_FILE + " has no array " + name);
+			}
+
+			ByteBuffer values = CellTypeConnectome.values(array.size());
+			for (int i = 0; i < array.size(); i++) {
+				JsonNode value = array.get(i);
+				if (!value.canConvertToInt() || !value.isIntegralNumber()
+						|| Math.abs(value.asLong()) > CellTypeConnectome.MAX_TEXT_COUNT) {
+					throw new IllegalArgumentException("Entry " + i + " of " + name + " in " + TEXT_TENSORS_FILE
+							+ " is " + value + ", not an integer of magnitude at most " + CellTypeConnectome.MAX_TEXT_COUNT);
+				}
+
+				values.putFloat(i * Float.BYTES, value.asInt());
+			}
+
+			staged.put(name, values);
+		}
+
+		// Every value is checked before any collection is allocated, so a refused file leaves none behind
+		Map<String, PackedCollection> tensors = new HashMap<>();
+		staged.forEach((name, values) -> tensors.put(name,
+				PackedCollection.load(new TraversalPolicy(values.capacity() / Float.BYTES), values)));
+		return new StateDictionary(tensors);
 	}
 
 	/**
@@ -241,8 +320,9 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	}
 
 	/**
-	 * Returns the SHA-256 digest of the {@value #TENSORS_FILE} this connectome was loaded from, in
-	 * hexadecimal, which identifies the connectome in anything derived from it.
+	 * Returns the SHA-256 digest of the {@value #TENSORS_FILE} (or {@value #TEXT_TENSORS_FILE}) this
+	 * connectome was loaded from, in hexadecimal, which identifies the connectome in anything
+	 * derived from it.
 	 *
 	 * @return the digest
 	 */

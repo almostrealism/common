@@ -92,6 +92,8 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	 * The largest count {@value #COUNTS_FILE} may give, {@code 2^24}: the text layout stages its
 	 * counts in single precision, which holds every integer up to this exactly and rounds some above
 	 * it. A matrix with larger counts belongs in {@value #WEIGHTS_FILE}, which stores them as integers.
+	 * The text layout of a {@link NeuronConnectome} stages its integers the same way and is bounded
+	 * by the same value.
 	 */
 	public static final int MAX_TEXT_COUNT = 1 << 24;
 
@@ -350,12 +352,13 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	 * Allocates a zeroed buffer of single-precision values in native order, the form
 	 * {@link PackedCollection#load(TraversalPolicy, ByteBuffer...)} stages values from. The
 	 * safetensors layout stores the matrix in single precision too, and counts up to
-	 * {@link #MAX_TEXT_COUNT} are exact in it.
+	 * {@link #MAX_TEXT_COUNT} are exact in it. The text layout of a {@link NeuronConnectome} stages
+	 * its tensors through this as well.
 	 *
 	 * @param count the number of values
 	 * @return the buffer, positioned at its first value
 	 */
-	private static ByteBuffer values(int count) {
+	static ByteBuffer values(int count) {
 		return ByteBuffer.allocateDirect(count * Float.BYTES).order(ByteOrder.nativeOrder());
 	}
 
