@@ -111,7 +111,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 		assertMatchesReference("Materialized-curve path", expected, materialized);
 
 		PackedCollection fused = renderer.buildBatchedSssChainPlacedFromScalars(
-				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr, destOffsets, WINDOW_WIDTH)
+				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr, destOffsets, null, null, WINDOW_WIDTH)
 				.get().evaluate();
 		assertMatchesReference("Fused-from-scalars path", expected, fused);
 	}

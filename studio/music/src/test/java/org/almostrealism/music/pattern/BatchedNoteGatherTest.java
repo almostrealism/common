@@ -147,7 +147,7 @@ public class BatchedNoteGatherTest extends TestSuiteBase implements TemporalFeat
 
 		PackedCollection out = renderer.buildBatchedSssChainPlacedFromScalars(
 				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr,
-				pack(0.0), TARGET_LENGTH)
+				pack(0.0), null, null, TARGET_LENGTH)
 				.get().evaluate();
 
 		// ── Reference: production envelope filters on the same resampled sources. ──

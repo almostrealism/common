@@ -18,7 +18,6 @@ package org.almostrealism.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.TemporalFeatures;
@@ -32,40 +31,28 @@ import org.almostrealism.time.TemporalFeatures;
  *       {@code [n, sourceLength]} sources using per-note pitch ratios</li>
  *   <li><b>Layer merge</b> ({@link #merged}) — per-layer resample times per-layer envelope,
  *       summed over the layers</li>
- *   <li><b>Filter and volume envelope</b> ({@link #filterVolume}) — per-row FIR low-pass with a
- *       per-sample cutoff, then the per-sample volume gain</li>
+ *   <li><b>Filter envelope</b> ({@link #filter}) — per-row FIR low-pass with a per-sample
+ *       cutoff; the volume envelope that follows it is an element-wise multiply</li>
  *   <li><b>Accumulate</b> ({@link #reduceAligned}, {@link #sumRowsAtOffsets}) — sum over the note
  *       axis, either aligned or placed at per-note destination offsets</li>
  * </ol>
  *
- * <p>The shape parameters ({@code n}, {@code sourceLength}, {@code targetLength},
- * {@code sampleRate}, {@code filterOrder}) are fixed at construction time, and the envelope
- * curves the chain applies come from the {@link BatchedEnvelopeCurveFactory} this factory builds
- * for the same shape, so the resample gather and every envelope read the same note-local
- * timeline. No {@code evaluate()} occurs in any method.</p>
+ * <p>The envelope curves the chain applies are stages of the same chain, so this factory is a
+ * {@link BatchedEnvelopeCurveFactory} for its shape: the batch shape ({@code n},
+ * {@code targetLength}, {@code sampleRate}) is held once, there, and the resample gather and
+ * every envelope read the same note-local timeline. This factory adds only the source row
+ * length and the FIR order. No {@code evaluate()} occurs in any method.</p>
  *
  * @see BatchedPatternRenderer
  * @see BatchedEnvelopeCurveFactory
  */
-public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFeatures {
-
-	/** Number of notes processed per batch. */
-	private final int n;
+public class BatchedSignalChainFactory extends BatchedEnvelopeCurveFactory implements TemporalFeatures {
 
 	/** Source samples per note (before resampling). */
 	private final int sourceLength;
 
-	/** Target samples per note (after resampling). */
-	private final int targetLength;
-
-	/** Audio sample rate in Hz. */
-	private final int sampleRate;
-
 	/** FIR filter order used by the filter envelope stage. */
 	private final int filterOrder;
-
-	/** Generates the batched ADSR envelope curves for this factory's shape. */
-	private final BatchedEnvelopeCurveFactory envelopeCurves;
 
 	/**
 	 * Constructs a stage factory for batches of {@code n} notes.
@@ -78,21 +65,13 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 */
 	public BatchedSignalChainFactory(int n, int sourceLength, int targetLength,
 									 int sampleRate, int filterOrder) {
-		this.n = n;
+		super(n, targetLength, sampleRate);
 		this.sourceLength = sourceLength;
-		this.targetLength = targetLength;
-		this.sampleRate = sampleRate;
 		this.filterOrder = filterOrder;
-		this.envelopeCurves = new BatchedEnvelopeCurveFactory(n, targetLength, sampleRate);
 	}
 
-	/**
-	 * Returns the envelope-curve factory for this factory's shape, whose curves share the
-	 * note-local timeline of {@link #resample}.
-	 *
-	 * @return the envelope-curve factory
-	 */
-	public BatchedEnvelopeCurveFactory getEnvelopeCurves() { return envelopeCurves; }
+	/** Returns the source samples per note before resampling, the width of each source row. */
+	public int getSourceLength() { return sourceLength; }
 
 	/**
 	 * Batched linear resample for one source layer. Maps each flat output index to
@@ -111,11 +90,10 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 */
 	public CollectionProducer resample(PackedCollection source, Producer<PackedCollection> ratios,
 									   PackedCollection samplingOffsets, PackedCollection sourceOffsets) {
-		int totalSamples = n * targetLength;
+		int totalSamples = getN() * getTargetLength();
 
-		CollectionProducer noteIdx = envelopeCurves.noteIndex();
-		CollectionProducer sampleIdx = envelopeCurves.effectiveSampleIdx(
-				envelopeCurves.frameIndex(), noteIdx, samplingOffsets, totalSamples);
+		CollectionProducer noteIdx = noteIndex();
+		CollectionProducer sampleIdx = effectiveSampleIdx(frameIndex(), noteIdx, samplingOffsets, totalSamples);
 		// Per-row ratio: ratios[noteIdx]
 		CollectionProducer perNoteRatio = c(shape(totalSamples), ratios, noteIdx);
 		CollectionProducer srcPos = sampleIdx.multiply(perNoteRatio);
@@ -124,7 +102,7 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 		// Position within the note's source row, which may begin past raw frame 0
 		CollectionProducer rowPos = sourceOffsets == null ? fPos
 				: fPos.subtract(c(shape(totalSamples), cp(sourceOffsets), noteIdx));
-		TraversalPolicy sourceShape = shape(n, sourceLength);
+		TraversalPolicy sourceShape = shape(getN(), sourceLength);
 		CollectionProducer batchedS0 = c(shape(totalSamples), cp(source), sourceShape, noteIdx, rowPos);
 		CollectionProducer batchedS1 =
 				c(shape(totalSamples), cp(source), sourceShape, noteIdx, rowPos.add(c(1.0)));
@@ -155,7 +133,7 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 			throw new IllegalArgumentException("At least one source layer is required");
 		}
 
-		int totalSamples = n * targetLength;
+		int totalSamples = getN() * getTargetLength();
 		CollectionProducer merged = null;
 		for (int i = 0; i < sources.length; i++) {
 			CollectionProducer layer = resample(sources[i], cp(ratios[i]), samplingOffsets,
@@ -166,12 +144,12 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 			merged = (merged == null) ? layer : merged.add(layer);
 		}
 
-		return merged.reshape(shape(n, targetLength));
+		return merged.reshape(shape(getN(), getTargetLength()));
 	}
 
 	/**
-	 * Layer merge followed by the filter and volume envelopes: {@link #merged} then
-	 * {@link #filterVolume}.
+	 * Layer merge followed by the filter and volume envelopes: {@link #merged}, then
+	 * {@link #filter}, then the element-wise volume gain.
 	 *
 	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
 	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
@@ -191,30 +169,25 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 									 CollectionProducer volumeEnvelopes,
 									 PackedCollection samplingOffsets,
 									 PackedCollection[] sourceOffsets) {
-		return filterVolume(merged(sources, ratios, layerEnvelopes, samplingOffsets, sourceOffsets),
-				filterCutoffs, volumeEnvelopes);
+		return filter(merged(sources, ratios, layerEnvelopes, samplingOffsets, sourceOffsets), filterCutoffs)
+				.multiply(volumeEnvelopes.reshape(shape(getN(), getTargetLength())));
 	}
 
 	/**
-	 * Per-row FIR filter envelope followed by the element-wise volume envelope, applied to an
-	 * already-merged {@code [n, targetLength]} audio signal. The per-sample low-pass filters each
-	 * note's row as an independent channel, so its window never reads an adjacent note's audio.
+	 * Per-row FIR filter envelope applied to an already-merged {@code [n, targetLength]} audio
+	 * signal. The per-sample low-pass filters each note's row as an independent channel, so its
+	 * window never reads an adjacent note's audio. The cutoffs are flattened to one entry per
+	 * sample of the series, which is the per-sample coefficient bank {@code lowPass} builds for a
+	 * cutoff curve.
 	 *
 	 * @param audio2D         merged per-note audio, shape {@code [n, targetLength]}
 	 * @param filterCutoffs2D per-note per-sample cutoff envelopes in Hz, shape {@code [n, targetLength]}
-	 * @param volumeEnv2D     per-note per-sample volume gain envelopes, shape {@code [n, targetLength]}
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
 	 */
-	public CollectionProducer filterVolume(CollectionProducer audio2D,
-										   CollectionProducer filterCutoffs2D,
-										   CollectionProducer volumeEnv2D) {
-		int totalSamples = n * targetLength;
-
-		CollectionProducer filtered = c(lowPass(audio2D.reshape(shape(n, targetLength)),
-				filterCutoffs2D.reshape(shape(totalSamples)), sampleRate, filterOrder));
-		CollectionProducer voiced = filtered.reshape(shape(totalSamples))
-				.multiply(volumeEnv2D.reshape(shape(totalSamples)));
-		return voiced.reshape(shape(n, targetLength));
+	public CollectionProducer filter(CollectionProducer audio2D, CollectionProducer filterCutoffs2D) {
+		TraversalPolicy rows = shape(getN(), getTargetLength());
+		return c(lowPass(audio2D.reshape(rows), filterCutoffs2D.reshape(shape(rows.getTotalSize())),
+				getSampleRate(), filterOrder)).reshape(rows);
 	}
 
 	/**
@@ -228,15 +201,15 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 */
 	public CollectionProducer reduceAligned(CollectionProducer voiced2D) {
 		int width = shape(voiced2D).length(1);
-		return permute(voiced2D, 1, 0).traverse(1).sum().reshape(shape(width));
+		return permute(voiced2D, 1, 0).sum(1).reshape(shape(width));
 	}
 
 	/**
-	 * Offset-aware sum of dense rows over an uncompiled {@code flatRows} producer (flat shape
-	 * {@code [noteCount * rowLength]}): places each note's row into a {@code [windowWidth]}
-	 * output at the note's destination offset, summing overlaps, so it can be fused directly
-	 * onto an upstream chain and compiled as a single kernel. This is the batched form of the
-	 * per-note ranged accumulate {@code PatternFeatures.sumToDestination} performs.
+	 * Offset-aware sum of dense rows: places each row of {@code rows2D} into a
+	 * {@code [windowWidth]} output at the row's destination offset, summing overlaps, so it can
+	 * be fused directly onto an upstream chain and compiled as a single kernel. This is the
+	 * batched form of the per-note ranged accumulate {@code PatternFeatures.sumToDestination}
+	 * performs. The note count and row length are the two axes of {@code rows2D}.
 	 *
 	 * <p>It is a gather-and-reduce producer, unlike the accumulating
 	 * {@link org.almostrealism.algebra.MatrixFeatures#scatterAdd} operation, which adds the
@@ -250,16 +223,16 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 	 * {@link #indices(TraversalPolicy, int)} over the {@code [noteCount, windowWidth]} grid, so the
 	 * split is exact for any {@code windowWidth}.</p>
 	 *
-	 * @param flatRows    per-note rows, flat shape {@code [noteCount * rowLength]}
+	 * @param rows2D      per-note rows, shape {@code [noteCount, rowLength]}
 	 * @param destOffsets per-note destination offsets in frames, shape {@code [noteCount]}
-	 * @param noteCount   number of notes (rows)
-	 * @param rowLength   samples per note row
 	 * @param windowWidth width of the output window in frames
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [windowWidth]}
 	 */
-	public CollectionProducer sumRowsAtOffsets(CollectionProducer flatRows,
-											   PackedCollection destOffsets,
-											   int noteCount, int rowLength, int windowWidth) {
+	public CollectionProducer sumRowsAtOffsets(CollectionProducer rows2D,
+											   PackedCollection destOffsets, int windowWidth) {
+		TraversalPolicy rowShape = shape(rows2D);
+		int noteCount = rowShape.length(0);
+		int rowLength = rowShape.length(1);
 		int total = noteCount * windowWidth;
 
 		// Intermediate elements laid out [noteCount, windowWidth]; the final reduction sums the note axis.
@@ -282,7 +255,7 @@ public class BatchedSignalChainFactory implements CollectionFeatures, TemporalFe
 		CollectionProducer clampedLocal = bound(localIdx, 0.0, (double) (rowLength - 1));
 
 		CollectionProducer gathered =
-				c(shape(total), flatRows, shape(noteCount, rowLength), noteIdx, clampedLocal);
+				c(shape(total), rows2D, shape(noteCount, rowLength), noteIdx, clampedLocal);
 		CollectionProducer contribution = gathered.multiply(mask);
 
 		// The placed rows are aligned in the window, so the note axis is summed as any aligned rows are.

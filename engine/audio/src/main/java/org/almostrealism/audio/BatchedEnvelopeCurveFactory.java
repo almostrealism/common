@@ -66,6 +66,15 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 		this.sampleRate = sampleRate;
 	}
 
+	/** Returns the number of notes in each batch. */
+	public int getN() { return n; }
+
+	/** Returns the samples per note after resampling, the width of each note's row. */
+	public int getTargetLength() { return targetLength; }
+
+	/** Returns the audio sample rate in Hz. */
+	public int getSampleRate() { return sampleRate; }
+
 	/**
 	 * Returns the note each flat output sample belongs to: element {@code i} of the
 	 * {@code [n * targetLength]} result is the row of sample {@code i} in the

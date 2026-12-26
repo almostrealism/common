@@ -98,13 +98,13 @@ public class BatchedChainSeamTest extends TestSuiteBase implements TemporalFeatu
 
 		PackedCollection reference = full.buildBatchedSssChainPlacedFromScalars(
 				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr,
-				pack(0), pack(0), 2 * W).get().evaluate();
+				pack(0), pack(0), null, 2 * W).get().evaluate();
 		PackedCollection window0 = win.buildBatchedSssChainPlacedFromScalars(
 				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr,
-				pack(0), pack(0), W).get().evaluate();
+				pack(0), pack(0), null, W).get().evaluate();
 		PackedCollection window1 = win.buildBatchedSssChainPlacedFromScalars(
 				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr,
-				pack(0), pack(W), W).get().evaluate();
+				pack(0), pack(W), null, W).get().evaluate();
 
 		int padHalf = FILTER_ORDER / 2;
 		double energy = 0.0;

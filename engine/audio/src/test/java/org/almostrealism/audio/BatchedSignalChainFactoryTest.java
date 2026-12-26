@@ -29,8 +29,8 @@ import org.junit.Test;
  * Verifies the layer-merge stage of {@link BatchedSignalChainFactory#merged} in both of its
  * forms (with per-layer envelopes, as the SSS chain uses it, and with {@code null} envelopes,
  * as the percussion chain uses it), its refusal of an empty layer list, the filter stage's
- * per-row boundaries, and the batched resample's note-row split for a target length whose
- * reciprocal is inexact.
+ * per-row boundaries, the aligned reduction's input-derived shape, and the batched resample's
+ * note-row split for a target length whose reciprocal is inexact.
  *
  * <p>The fixture is two notes with two layers each, {@code sourceLength} 5 and
  * {@code targetLength} 4. Layer A reads both notes at ratio 1; layer B reads both notes at
@@ -134,6 +134,29 @@ public class BatchedSignalChainFactoryTest extends TestSuiteBase implements Temp
 		}
 	}
 
+	/**
+	 * The aligned reduction takes its row count and width from its input rather than from the
+	 * factory's note count and target length: a {@code [3, 5]} input to a factory built for
+	 * {@code [2, 4]} sums all three rows into all five columns, and a single row passes through.
+	 */
+	@Test(timeout = 120000)
+	@TestDepth(1)
+	public void reduceAlignedUsesTheShapeOfItsInput() {
+		BatchedSignalChainFactory chain = factory(2);
+
+		PackedCollection rows = pack(1, 2, 3, 4, 5,
+				10, 20, 30, 40, 50,
+				100, 200, 300, 400, 500).reshape(shape(3, 5));
+		PackedCollection summed = chain.reduceAligned(cp(rows)).evaluate();
+		Assert.assertEquals(5, summed.getShape().getTotalSize());
+		assertEquals(pack(111, 222, 333, 444, 555), summed);
+
+		PackedCollection single = pack(7, -3, 0, 2.5, 9, 1).reshape(shape(1, 6));
+		PackedCollection passed = chain.reduceAligned(cp(single)).evaluate();
+		Assert.assertEquals(6, passed.getShape().getTotalSize());
+		assertEquals(pack(7, -3, 0, 2.5, 9, 1), passed);
+	}
+
 	/** A merge needs at least one layer; an empty layer list is refused before any graph is built. */
 	@Test(timeout = 10000)
 	public void mergedRefusesAnEmptyLayerList() {
@@ -148,12 +171,11 @@ public class BatchedSignalChainFactoryTest extends TestSuiteBase implements Temp
 	/**
 	 * The filter stage filters each note's row as its own signal: a silent note next to a loud
 	 * one stays silent, because the FIR window never reads past its own row, and every row equals
-	 * the per-note low-pass of that row alone. The volume envelope is unity, so the output is the
-	 * filter output itself.
+	 * the per-note low-pass of that row alone.
 	 */
 	@Test(timeout = 120000)
 	@TestDepth(1)
-	public void filterVolumeFiltersEachRowIndependently() {
+	public void filterFiltersEachRowIndependently() {
 		int notes = 3;
 		int targetLength = 64;
 		int filterOrder = 8;
@@ -163,12 +185,10 @@ public class BatchedSignalChainFactoryTest extends TestSuiteBase implements Temp
 		PackedCollection audio = concat(zeros(shape(1, targetLength)), cp(noise)).evaluate()
 				.reshape(shape(notes, targetLength));
 		PackedCollection cutoff = integers(0, total).multiply(20.0).add(2000.0).evaluate();
-		PackedCollection volume = integers(0, total).multiply(0.0).add(1.0).evaluate();
 
 		BatchedSignalChainFactory chain = new BatchedSignalChainFactory(notes, targetLength, targetLength,
 				OutputLine.sampleRate, filterOrder);
-		PackedCollection out = chain.filterVolume(cp(audio), cp(cutoff).reshape(shape(notes, targetLength)),
-				cp(volume).reshape(shape(notes, targetLength))).evaluate();
+		PackedCollection out = chain.filter(cp(audio), cp(cutoff).reshape(shape(notes, targetLength))).evaluate();
 
 		for (int note = 0; note < notes; note++) {
 			PackedCollection row = audio.range(shape(targetLength), note * targetLength);

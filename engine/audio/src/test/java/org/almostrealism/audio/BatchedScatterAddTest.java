@@ -62,8 +62,7 @@ public class BatchedScatterAddTest extends TestSuiteBase implements TemporalFeat
 		PackedCollection destOffsets = pack(0, 2, 5);
 
 		PackedCollection out = renderer(noteCount, rowLength)
-				.getSignalChain().sumRowsAtOffsets(cp(rows).reshape(shape(noteCount * rowLength)),
-						destOffsets, noteCount, rowLength, windowWidth)
+				.getSignalChain().sumRowsAtOffsets(cp(rows), destOffsets, windowWidth)
 				.get().evaluate();
 
 		double[] expected = { 1, 2, 13, 24, 30, 140, 200, 300 };
@@ -91,8 +90,7 @@ public class BatchedScatterAddTest extends TestSuiteBase implements TemporalFeat
 		PackedCollection destOffsets = pack(0, 0);
 
 		PackedCollection out = renderer(noteCount, rowLength)
-				.getSignalChain().sumRowsAtOffsets(cp(rows).reshape(shape(noteCount * rowLength)),
-						destOffsets, noteCount, rowLength, windowWidth)
+				.getSignalChain().sumRowsAtOffsets(cp(rows), destOffsets, windowWidth)
 				.get().evaluate();
 
 		double[] expected = { 6, 8, 10, 12 };

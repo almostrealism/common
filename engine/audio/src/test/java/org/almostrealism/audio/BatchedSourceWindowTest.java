@@ -95,7 +95,7 @@ public class BatchedSourceWindowTest extends TestSuiteBase {
 					new BatchedPatternRenderer(NOTES, WINDOW_ROW, WINDOW, SAMPLE_RATE, FILTER_ORDER));
 
 			PackedCollection expected = track(resources, full.buildBatchedSssChainPlacedFromScalars(sources, ratios,
-					layerEnv, adsr, adsr, destOffsets, samplingOffsets, WINDOW).get().evaluate());
+					layerEnv, adsr, adsr, destOffsets, samplingOffsets, null, WINDOW).get().evaluate());
 			PackedCollection actual = track(resources, win.buildBatchedSssChainPlacedFromScalars(windowed, ratios,
 					layerEnv, adsr, adsr, destOffsets, samplingOffsets, starts, WINDOW).get().evaluate());
 
@@ -128,7 +128,7 @@ public class BatchedSourceWindowTest extends TestSuiteBase {
 					new BatchedPatternRenderer(NOTES, WINDOW_ROW, WINDOW, SAMPLE_RATE, FILTER_ORDER));
 
 			PackedCollection expected = track(resources, full.buildBatchedPercussionChainPlaced(sources, ratios,
-					adsr, destOffsets, samplingOffsets, WINDOW).get().evaluate());
+					adsr, destOffsets, samplingOffsets, null, WINDOW).get().evaluate());
 			PackedCollection actual = track(resources, win.buildBatchedPercussionChainPlaced(windowed, ratios,
 					adsr, destOffsets, samplingOffsets, starts, WINDOW).get().evaluate());
 

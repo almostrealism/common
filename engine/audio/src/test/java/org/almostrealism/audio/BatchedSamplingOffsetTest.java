@@ -62,9 +62,9 @@ public class BatchedSamplingOffsetTest extends TestSuiteBase implements Temporal
 		PackedCollection duration = pack(0.015);
 
 		BatchedEnvelopeCurveFactory full = new BatchedPatternRenderer(1, 4096, 2 * WINDOW, SAMPLE_RATE, 2)
-				.getSignalChain().getEnvelopeCurves();
+				.getSignalChain();
 		BatchedEnvelopeCurveFactory win = new BatchedPatternRenderer(1, 4096, WINDOW, SAMPLE_RATE, 2)
-				.getSignalChain().getEnvelopeCurves();
+				.getSignalChain();
 
 		PackedCollection reference = full.volume(
 				attack, decay, sustain, release, duration, null).get().evaluate();
@@ -94,9 +94,9 @@ public class BatchedSamplingOffsetTest extends TestSuiteBase implements Temporal
 		PackedCollection v3 = pack(0.0);
 
 		BatchedEnvelopeCurveFactory full = new BatchedPatternRenderer(1, 4096, 2 * WINDOW, SAMPLE_RATE, 2)
-				.getSignalChain().getEnvelopeCurves();
+				.getSignalChain();
 		BatchedEnvelopeCurveFactory win = new BatchedPatternRenderer(1, 4096, WINDOW, SAMPLE_RATE, 2)
-				.getSignalChain().getEnvelopeCurves();
+				.getSignalChain();
 
 		PackedCollection reference = full.layer(
 				md, f0, f1, f2, v0, v1, v2, v3, null).get().evaluate();
