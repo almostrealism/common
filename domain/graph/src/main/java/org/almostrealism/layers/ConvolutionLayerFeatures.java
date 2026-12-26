@@ -366,9 +366,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * commonly used in decoder networks for upsampling. The output length is computed as:
 	 * {@code out_length = (seq_length - 1) * stride - 2 * padding + kernel_size}</p>
 	 *
-	 * <p>The layer applies {@link #convTranspose1d(Producer, PackedCollection, PackedCollection, int, int, int)},
-	 * the one-axis case of {@link #convTransposeOperator}, and takes its output shape from that
-	 * computation.</p>
+	 * <p>The layer applies the one-axis case of {@link #convTransposeOperator}, the computation of
+	 * {@link #convTranspose1d(Producer, PackedCollection, PackedCollection, int, int, int)}, and
+	 * takes its output shape from {@link #convTransposeOutputShape}.</p>
 	 *
 	 * @param batchSize Batch size
 	 * @param inputChannels Number of input channels
@@ -419,9 +419,13 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		}
 		PackedCollection filters = weights.reshape(filterShape);
 
-		Factor<PackedCollection> operator = input ->
-				convTranspose1d(input, filters, bias, stride, padding, outputPadding);
-		TraversalPolicy outputShape = shape(operator.getResultant(func(inputShape, args -> null)));
+		int[] strides = { stride };
+		int[] cropBefore = { padding };
+		int[] cropAfter = { padding - outputPadding };
+		Factor<PackedCollection> operator = convTransposeOperator(inputShape, filters, bias,
+				strides, cropBefore, cropAfter);
+		TraversalPolicy outputShape = convTransposeOutputShape(inputShape, filterShape,
+				strides, cropBefore, cropAfter);
 
 		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
 				operator, bias != null ? List.of(filters, bias) : List.of(filters),

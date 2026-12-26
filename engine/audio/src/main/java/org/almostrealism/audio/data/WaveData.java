@@ -467,7 +467,8 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			throw new IllegalArgumentException("Cannot fit audio to " + frames + " frames");
 		}
 
-		PackedCollection fitted = conform(getChannelCount(), frames);
+		PackedCollection fitted = conform(getChannelCount(), frames)
+				.into(new PackedCollection(getChannelCount(), frames)).evaluate();
 		if (getData().getShape().getDimensions() == 1) fitted = fitted.reshape(frames);
 		return new WaveData(fitted, sampleRate);
 	}
@@ -724,12 +725,16 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * <p>This reshapes the audio to a target channel count and clip length without
 	 * resampling; callers needing a different sample rate must resample first.</p>
 	 *
+	 * <p>The result is a producer; the caller evaluates it where the samples are needed. As with
+	 * {@link CollectionProducer#reshape}, when these samples already have the requested size the
+	 * result may read them in place, so a caller that needs its own copy evaluates into a
+	 * collection it owns.</p>
+	 *
 	 * @param channels the target channel count
 	 * @param frames   the target frame count
-	 * @return a new collection of the conformed samples, shape {@code [channels, frames]}, owned
-	 *         by the caller even when these samples already have that size
+	 * @return a producer of the conformed samples, shape {@code [channels, frames]}
 	 */
-	public PackedCollection conform(int channels, int frames) {
+	public CollectionProducer conform(int channels, int frames) {
 		int sourceChannels = getChannelCount();
 		int copy = Math.min(frames, getFrameCount());
 		TraversalPolicy shape = new TraversalPolicy(channels, frames);
@@ -742,9 +747,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			rows.add(pad(shape, cp(channelData).reshape(1, copy), c, 0));
 		}
 
-		PackedCollection conformed = new PackedCollection(shape);
-		add(rows).into(conformed).evaluate();
-		return conformed;
+		return add(rows);
 	}
 
 	/**

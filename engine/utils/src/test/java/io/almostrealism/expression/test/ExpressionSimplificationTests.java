@@ -1365,6 +1365,31 @@ public class ExpressionSimplificationTests extends TestSuiteBase implements Expr
 	}
 
 	/**
+	 * Tests that adjacent places of an index are joined wherever they are among the terms of a
+	 * wider sum: a sum of every place of the index, given as one flat sum, is the index, and the
+	 * other terms of a sum are kept beside the joined places.
+	 */
+	@Test(timeout = 30000)
+	public void placesAreJoinedAmongOtherTerms() {
+		KernelIndex k = kernel();
+		Expression<?> upper = k.divide(6).multiply(6);
+		Expression<?> middle = k.imod(6).divide(3).multiply(3);
+		Expression<?> lower = k.imod(3);
+
+		Assert.assertEquals(k, Sum.of(upper, middle, lower));
+		Assert.assertEquals(k, Sum.of(lower, upper, middle));
+		Assert.assertEquals(k.add(5), Sum.of(upper, new IntegerConstant(5), middle, lower));
+
+		Expression<?> other = k.divide(2);
+		Expression<?> sum = Sum.of(middle, other, lower);
+		Assert.assertEquals(Sum.of(k.imod(6), other), sum);
+
+		for (int i = 0; i < 24; i++) {
+			Assert.assertEquals(i % 6 + i / 2, sum.value(new IndexValues().put(k, i)).longValue());
+		}
+	}
+
+	/**
 	 * Tests that a quotient and a remainder of one value are added as they are when they do not
 	 * hold adjacent places of it, or when it may be negative, where the quotient truncates and
 	 * the remainder does not.

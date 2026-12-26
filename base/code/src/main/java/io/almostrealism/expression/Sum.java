@@ -595,6 +595,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			operands.add(c);
 		}
 
+		List<Expression<?>> joined = joinPlaces(operands);
+		if (joined != null) return create(joined.toArray(new Expression[0]));
+
 		if (operands.size() > 1 && operands.size() < maxDistinctDetectionWidth && operands.stream().distinct().count() == 1) {
 			return (Expression) Product.of(operands.get(0), new IntegerConstant(operands.size()));
 		}
@@ -609,9 +612,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			if (m != null) return m;
 
 			m = checkMod(operands.get(1), operands.get(0));
-			if (m != null) return m;
-
-			m = joinPlaces(operands.get(0), operands.get(1));
 			if (m != null) return m;
 
 			// Detect the presence of an index child
@@ -783,26 +783,40 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
-	 * Joins two terms that hold adjacent {@link Places places} of one non-negative integer, in
-	 * either order: {@code (x / n) * n + x % n} is {@code x}, and
-	 * {@code ((x % m) / n) * n + x % n} is {@code x % m} when {@code n} divides {@code m}. An index
-	 * that is separated into a position and assembled again takes this form.
+	 * Joins the first two terms of a sum that hold adjacent {@link Places places} of one
+	 * non-negative integer, wherever they are among the terms and in either order:
+	 * {@code (x / n) * n + x % n} is {@code x}, and {@code ((x % m) / n) * n + x % n} is
+	 * {@code x % m} when {@code n} divides {@code m}. An index that is separated into a position
+	 * and assembled again takes this form, as one term per axis; creating the sum of the result
+	 * joins the remaining places in turn.
 	 *
-	 * @param a the first term
-	 * @param b the second term
-	 * @return the places of both terms as one expression, or {@code null} if they are not adjacent
-	 *         places of the same integer
+	 * @param terms the terms of the sum
+	 * @return the terms with the two joined into one, or {@code null} if no two of them are
+	 *         adjacent places of the same integer
 	 */
-	protected static Expression<?> joinPlaces(Expression<?> a, Expression<?> b) {
-		Places p = Places.of(a);
-		if (p == null) return null;
+	protected static List<Expression<?>> joinPlaces(List<Expression<?>> terms) {
+		if (terms.size() < 2) return null;
 
-		Places q = Places.of(b);
-		if (q == null) return null;
+		Places[] places = terms.stream().map(Places::of).toArray(Places[]::new);
 
-		Places joined = p.join(q);
-		if (joined == null) joined = q.join(p);
-		return joined == null ? null : joined.result();
+		for (int i = 0; i < places.length; i++) {
+			if (places[i] == null) continue;
+
+			for (int j = i + 1; j < places.length; j++) {
+				if (places[j] == null) continue;
+
+				Places joined = places[i].join(places[j]);
+				if (joined == null) joined = places[j].join(places[i]);
+				if (joined == null) continue;
+
+				List<Expression<?>> result = new ArrayList<>(terms);
+				result.set(i, joined.result());
+				result.remove(j);
+				return result;
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -931,18 +945,24 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				value = value.getChildren().get(0);
 			}
 
-			return value.isFP() || value.isPossiblyNegative() ? null : new Places(value, low, high);
+			return value.isFP() ? null : new Places(value, low, high);
 		}
 
 		/**
-		 * Joins these places with the ones directly below them.
+		 * Joins these places with the ones directly below them. The sign of the integer is only
+		 * analysed once the places are known to be adjacent, so a sum that has no such form costs
+		 * no bounds analysis.
 		 *
 		 * @param below the lower places
 		 * @return all of the places, or {@code null} if the others are not directly below these
+		 *         or the integer may be negative
 		 */
 		private Places join(Places below) {
-			return below.high == low && value.equals(below.value) ?
-					new Places(value, below.low, high) : null;
+			if (below.high != low || !value.equals(below.value) || value.isPossiblyNegative()) {
+				return null;
+			}
+
+			return new Places(value, below.low, high);
 		}
 
 		/**
