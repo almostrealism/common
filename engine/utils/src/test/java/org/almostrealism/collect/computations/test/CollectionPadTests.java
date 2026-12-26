@@ -16,14 +16,20 @@
 
 package org.almostrealism.collect.computations.test;
 
-import io.almostrealism.relation.Producer;
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.PackedCollectionPad;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Tests for padding and concatenation operations on collections.
@@ -378,6 +384,35 @@ public class CollectionPadTests extends TestSuiteBase {
 		Assert.assertSame(input, pad(shape(2, 3), new TraversalPolicy(true, 0, 0), input));
 		assertSameProgram(pad(shape(2, 3).traverse(1), input, 0, 0).multiply(2.0),
 				pad(shape(2, 3).traverse(1), new TraversalPolicy(true, 0, 0), input).multiply(2.0));
+	}
+
+	/**
+	 * A pad that adds zeros is the same program whichever method requests it, also when the
+	 * output is traversed along an axis before its last.
+	 */
+	@Test(timeout = 60000)
+	public void padIsOneProgramForEveryMethod() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+
+		for (int axis = 0; axis <= 2; axis++) {
+			CollectionProducer input = cp(data).traverse(axis);
+			TraversalPolicy padded = shape(4, 5).traverse(axis);
+			CollectionProducer byPosition = pad(padded, new TraversalPolicy(true, 1, 1), input);
+			Assert.assertEquals(padded, shape(byPosition));
+			assertSameProgram(pad(padded, input, 1, 1), byPosition);
+			assertSameProgram(byPosition, pad(input, 1, 1));
+		}
+	}
+
+	/** A pad regenerated over an input that is zero is zero, as a pad requested over that input is. */
+	@Test(timeout = 30000)
+	public void padRegeneratedOverZerosIsZero() {
+		PackedCollectionPad padded = new PackedCollectionPad(shape(4), new TraversalPolicy(true, 1),
+				cp(pack(1.0, 2.0)));
+
+		List<Process<?, ?>> children = new ArrayList<>(padded.getChildren());
+		children.set(1, (Process<?, ?>) zeros(shape(2)));
+		Assert.assertTrue(Algebraic.isZero(padded.generate(children)));
 	}
 
 	/** An offset missing for a dimension is refused, even when the target shape is that of the input. */

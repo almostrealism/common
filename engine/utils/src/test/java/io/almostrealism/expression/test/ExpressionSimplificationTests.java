@@ -1349,6 +1349,54 @@ public class ExpressionSimplificationTests extends TestSuiteBase implements Expr
 	}
 
 	/**
+	 * Tests that an index separated into a position and assembled again is the index itself, for
+	 * any number of axes, and that the lower axes alone are its remainder.
+	 */
+	@Test(timeout = 30000)
+	public void positionAndIndexCancel() {
+		for (KernelIndex k : new KernelIndex[] { kernel(), kernel().withLimit(24) }) {
+			Assert.assertEquals(k, shape(8, 3).index(shape(8, 3).position(k)));
+			Assert.assertEquals(k, shape(4, 2, 3).index(shape(4, 2, 3).position(k)));
+
+			Expression<?> row = k.imod(6).divide(3).multiply(3);
+			Assert.assertEquals(k.imod(6), Sum.of(row, k.imod(3)));
+			Assert.assertEquals(k.imod(6), Sum.of(k.imod(3), row));
+		}
+	}
+
+	/**
+	 * Tests that a quotient and a remainder of one value are added as they are when they do not
+	 * hold adjacent places of it, or when it may be negative, where the quotient truncates and
+	 * the remainder does not.
+	 */
+	@Test(timeout = 30000)
+	public void separatePlacesAreNotJoined() {
+		KernelIndex k = kernel();
+		Expression<?> negative = k.add(-5);
+
+		Expression<?>[] sums = {
+				Sum.of(k.divide(3).multiply(3), k.imod(4)),
+				Sum.of(k.divide(3).multiply(4), k.imod(4)),
+				Sum.of(k.imod(7).divide(3).multiply(3), k.imod(3)),
+				Sum.of(negative.divide(3).multiply(3), negative.imod(3))
+		};
+
+		for (int i = 0; i < 24; i++) {
+			long[] expected = {
+					i / 3 * 3 + i % 4,
+					i / 3 * 4 + i % 4,
+					i % 7 / 3 * 3 + i % 3,
+					(i - 5) / 3 * 3 + Math.floorMod(i - 5, 3)
+			};
+
+			for (int s = 0; s < sums.length; s++) {
+				Assert.assertEquals("sum " + s + " at " + i, expected[s],
+						sums[s].value(new IndexValues().put(k, i)).longValue());
+			}
+		}
+	}
+
+	/**
 	 * Tests that a mask compared against the constant it masks reduces to the mask itself,
 	 * that a comparison against any other constant does not, and that only an equality between
 	 * the kernel index itself and a constant is recognized as selecting a single index.

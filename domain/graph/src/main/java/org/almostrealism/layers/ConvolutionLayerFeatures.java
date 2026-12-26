@@ -599,7 +599,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
-	 * Requires a per-axis argument of a volumetric layer to name exactly {@code axes} volume axes,
+	 * Requires a per-axis argument of a convolution to name exactly {@code axes} volume axes,
 	 * each with a value of at least {@code minimum}.
 	 *
 	 * @param name    the argument name, for the error message

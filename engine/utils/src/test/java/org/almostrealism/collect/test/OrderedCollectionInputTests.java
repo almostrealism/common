@@ -49,6 +49,7 @@ import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.color.RGB;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
@@ -109,7 +110,8 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	protected void assertEvaluatesTo(double[] expected, Supplier<CollectionProducer> computation) {
 		for (ComputeRequirement backend : backends()) {
 			CollectionProducer producer = computation.get();
-			((ComputationBase) producer).setComputeRequirements(List.of(backend));
+			((ComputationBase) (producer instanceof ReshapeProducer traversed ?
+					traversed.getComputation() : producer)).setComputeRequirements(List.of(backend));
 
 			PackedCollection result = producer.evaluate();
 			assertEquals("result size on " + backend, expected.length, result.getShape().getTotalSize());

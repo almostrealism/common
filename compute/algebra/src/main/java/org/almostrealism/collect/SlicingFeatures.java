@@ -837,15 +837,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @see PackedCollectionPad
 	 */
 	default CollectionProducer pad(TraversalPolicy shape, Producer<?> collection, int... pos) {
-		int traversalAxis = shape.getTraversalAxis();
-		TraversalPolicy position = new TraversalPolicy(true, pos);
-
-		if (traversalAxis == shape.getDimensions() || isIdentityPad(shape, position, collection)) {
-			return pad(shape, position, collection);
-		} else {
-			return pad(shape.traverseEach(), position, collection)
-					.traverse(traversalAxis);
-		}
+		return pad(shape, new TraversalPolicy(true, pos), collection);
 	}
 
 	/**
@@ -853,12 +845,17 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * This is the most flexible padding method, allowing complete control over the output shape
 	 * and input positioning through TraversalPolicy objects.
 	 * 
-	 * <p>This method directly instantiates a {@link PackedCollectionPad} computation that implements
-	 * the padding logic. If the input collection is known to be zero (via {@link Algebraic#isZero()}),
+	 * <p>The padding is a {@link PackedCollectionPad} that computes each element of the output as its
+	 * own kernel position, whatever the traversal axis of {@code shape}; the result is then traversed
+	 * along that axis. If the input collection is known to be zero (via {@link Algebraic#isZero()}),
 	 * this method optimizes by returning a zeros collection instead. If the output shape has the
 	 * input's dimensions and every offset is zero there is nothing to pad, and the input itself is
-	 * returned. Every other {@code pad} method builds its result here, so both hold for all of
-	 * them.</p>
+	 * returned. Every other {@code pad} method builds its result here, so one request is one
+	 * computation whichever of them makes it.</p>
+	 *
+	 * <p>As with {@link #reshape} and {@link #traverse}, evaluating a pad that returns its input may
+	 * yield the input's own memory; a caller that needs a copy evaluates into a collection it
+	 * owns.</p>
 	 *
 	 * <p><strong>Usage in Neural Networks:</strong></p>
 	 * <p>Padding is commonly used in convolutional neural networks to:</p>
@@ -891,7 +888,9 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 			return traverse(shape.getTraversalAxis(), (Producer<PackedCollection>) collection);
 		}
 
-		return new PackedCollectionPad(shape, position, collection);
+		CollectionProducer padded = new PackedCollectionPad(shape.traverseEach(), position, collection);
+		return shape.getTraversalAxis() == shape.getDimensions() ?
+				padded : padded.traverse(shape.getTraversalAxis());
 	}
 
 	/**

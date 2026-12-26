@@ -611,6 +611,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			m = checkMod(operands.get(1), operands.get(0));
 			if (m != null) return m;
 
+			m = joinPlaces(operands.get(0), operands.get(1));
+			if (m != null) return m;
+
 			// Detect the presence of an index child
 			int index[] = IntStream.range(0, 2).filter(i -> operands.get(i) instanceof DefaultIndex &&
 					!(operands.get(i) instanceof KernelIndex)).toArray();
@@ -780,6 +783,29 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
+	 * Joins two terms that hold adjacent {@link Places places} of one non-negative integer, in
+	 * either order: {@code (x / n) * n + x % n} is {@code x}, and
+	 * {@code ((x % m) / n) * n + x % n} is {@code x % m} when {@code n} divides {@code m}. An index
+	 * that is separated into a position and assembled again takes this form.
+	 *
+	 * @param a the first term
+	 * @param b the second term
+	 * @return the places of both terms as one expression, or {@code null} if they are not adjacent
+	 *         places of the same integer
+	 */
+	protected static Expression<?> joinPlaces(Expression<?> a, Expression<?> b) {
+		Places p = Places.of(a);
+		if (p == null) return null;
+
+		Places q = Places.of(b);
+		if (q == null) return null;
+
+		Places joined = p.join(q);
+		if (joined == null) joined = q.join(p);
+		return joined == null ? null : joined.result();
+	}
+
+	/**
 	 * Returns {@code true} if the two expressions are arithmetic opposites
 	 * (i.e. one is the negation of the other via a {@link Minus} wrapper).
 	 *
@@ -842,6 +868,91 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			} else {
 				return expression.multiply((long) coefficient);
 			}
+		}
+	}
+
+	/**
+	 * The part of a non-negative integer {@code x} that a mixed-radix numeral writes in the places
+	 * from {@code low} up to {@code high}: {@code ((x % high) / low) * low}, where {@code low}
+	 * divides {@code high}, or {@code (x / low) * low} when there is no upper place.
+	 */
+	private static class Places {
+		/** The integer {@code x}. */
+		private final Expression<?> value;
+
+		/** The value of the lowest place, 1 for the units. */
+		private final long low;
+
+		/** The value of the place above the highest, or 0 if there is no upper place. */
+		private final long high;
+
+		/**
+		 * Constructs the places of an integer from {@code low} up to {@code high}.
+		 *
+		 * @param value the non-negative integer
+		 * @param low   the value of the lowest place
+		 * @param high  the value of the place above the highest, or 0 if there is none
+		 */
+		private Places(Expression<?> value, long low, long high) {
+			this.value = value;
+			this.low = low;
+			this.high = high;
+		}
+
+		/**
+		 * Recognises an expression as places of an integer.
+		 *
+		 * @param e the expression
+		 * @return the places, or {@code null} if the expression does not have their form
+		 */
+		private static Places of(Expression<?> e) {
+			if (e.isFP()) return null;
+
+			long low = 1;
+			Expression<?> value = e;
+
+			if (e instanceof Product && e.getChildren().size() == 2) {
+				int constant = e.getChildren().get(0).longValue().isPresent() ? 0 : 1;
+				low = e.getChildren().get(constant).longValue().orElse(0);
+				value = e.getChildren().get(1 - constant);
+				if (low < 2 || !(value instanceof Quotient) || value.getChildren().size() != 2 ||
+						value.getChildren().get(1).longValue().orElse(0) != low) {
+					return null;
+				}
+
+				value = value.getChildren().get(0);
+			}
+
+			long high = 0;
+
+			if (value instanceof Mod) {
+				high = value.getChildren().get(1).longValue().orElse(0);
+				if (high < 1 || high % low != 0) return null;
+				value = value.getChildren().get(0);
+			}
+
+			return value.isFP() || value.isPossiblyNegative() ? null : new Places(value, low, high);
+		}
+
+		/**
+		 * Joins these places with the ones directly below them.
+		 *
+		 * @param below the lower places
+		 * @return all of the places, or {@code null} if the others are not directly below these
+		 */
+		private Places join(Places below) {
+			return below.high == low && value.equals(below.value) ?
+					new Places(value, below.low, high) : null;
+		}
+
+		/**
+		 * Returns the expression of these places.
+		 *
+		 * @return the expression
+		 */
+		private Expression<?> result() {
+			Expression<?> result = high == 0 ? value : value.imod(high);
+			return low == 1 ? result : result.divide(low).multiply(low);
 		}
 	}
 

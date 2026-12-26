@@ -206,6 +206,8 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 *   <li>If the operand is another {@code ArithmeticGenerator} with the same index,
 	 *       granularity, and modulus, the scales are combined</li>
 	 *   <li>Special cases are handled for compatible generator combinations</li>
+	 *   <li>If this generator and the operand hold adjacent places of the index, they are joined
+	 *       ({@link Sum#joinPlaces(Expression, Expression)})</li>
 	 * </ul>
 	 * <p>
 	 * When optimization is not possible, falls back to the raw {@link Sum} constructor rather
@@ -236,6 +238,9 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 				}
 			}
 		}
+
+		Expression<?> joined = Sum.joinPlaces(this, operand);
+		if (joined != null) return (Expression<? extends Number>) joined;
 
 		// Raw constructor: the terminal base case of Sum.create's generator delegation
 		return new Sum(List.of(this, operand));

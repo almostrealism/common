@@ -204,6 +204,23 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that a source already of the requested size is copied: releasing or overwriting the
+	 * conformed samples leaves the source as it was.
+	 */
+	@Test(timeout = 30000)
+	public void conformCopiesSourceOfTheSameSize() {
+		WaveData mono = waveData(1, 4, 1.0, 2.0, 3.0, 4.0);
+
+		PackedCollection conformed = mono.conform(1, 4);
+		Assert.assertEquals(4.0, conformed.toDouble(3), 1e-9);
+
+		conformed.clear();
+		Assert.assertEquals(1.0, mono.getData().toDouble(0), 1e-9);
+		conformed.destroy();
+		Assert.assertEquals(4.0, mono.getData().toDouble(3), 1e-9);
+	}
+
+	/**
 	 * Tests that each channel of a multi-channel source is preserved independently.
 	 */
 	@Test(timeout = 30000)

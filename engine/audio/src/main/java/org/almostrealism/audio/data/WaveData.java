@@ -726,7 +726,8 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 *
 	 * @param channels the target channel count
 	 * @param frames   the target frame count
-	 * @return the conformed samples, shape {@code [channels, frames]}
+	 * @return a new collection of the conformed samples, shape {@code [channels, frames]}, owned
+	 *         by the caller even when these samples already have that size
 	 */
 	public PackedCollection conform(int channels, int frames) {
 		int sourceChannels = getChannelCount();
@@ -741,7 +742,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			rows.add(pad(shape, cp(channelData).reshape(1, copy), c, 0));
 		}
 
-		return add(rows).evaluate();
+		PackedCollection conformed = new PackedCollection(shape);
+		add(rows).into(conformed).evaluate();
+		return conformed;
 	}
 
 	/**

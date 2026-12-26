@@ -30,7 +30,7 @@ instance methods of `CollectionProducer`, `GradientFeatures`, `ActivationFeature
 | negation | `x.minus()`, `x.multiply(-1)` | `multiply(double)` dispatches `-1` to `minus()` |
 | square | `sq(x)`, `x.sq()` | the instance method calls `sq(this)` |
 | position of the maximum | `indexOfMax(x)`, `indicesOfMax(x, 1)` for `x` of any shape traversed as one group | `indicesOfMax` is the `IndexOfMaxComputation` for every `k` |
-| padding, including a pad that adds nothing | `x.pad(depths)`, `pad(x, depths)`, `pad(shape, x, offsets)`, `pad(shape, position, x)` | every method builds its result with the last, which returns `x` when no padding is needed (`CollectionPadTests.padIdentityIsTheInputForEveryMethod`) |
+| padding, including a pad that adds nothing | `x.pad(depths)`, `pad(x, depths)`, `pad(shape, x, offsets)`, `pad(shape, position, x)` | every method builds its result with the last, which returns `x` when no padding is needed (`CollectionPadTests.padIsOneProgramForEveryMethod`, `padIdentityIsTheInputForEveryMethod`) |
 
 ## Findings: pairs that build different computations
 
