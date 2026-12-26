@@ -128,7 +128,7 @@ dictionary rather than the network now owns the weights.
 | Device memory held after the step | 4938 MiB |
 
 The memory figures are what the memory providers hold when sampled
-(`DataContext.getAllocatedMemory`), not a high-water mark; the framework does not track a
+(`AllocationTestFeatures.allocatedMemory`), not a high-water mark; the framework does not track a
 peak, so a transient within the step is not seen. The default memory scale (about 4 GB) is
 too small for the network, so the measurement is marked long-running and high-memory and
 runs only where those tests are enabled.

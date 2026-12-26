@@ -341,7 +341,9 @@ The layer system turns these deltas into a trainable backward pass.
   accumulates each child's gradient into a shared buffer before pushing the total upstream. The
   gradient of the block's own chain, which arrives after those of the branches, releases the
   total; when every consumer reads a branch and nothing continues that chain,
-  **`Block.completeBackward()`** releases it. `Model.completeBackward()` runs at the end of the
+  **`Block.completeBackward()`** releases it. A container (`SequentialBlock`, `BranchBlock`,
+  `ParallelBlock`) completes the blocks inside it, so a branch point nested in a parallel path is
+  reached even when nothing reads the combined output. `Model.completeBackward()` runs at the end of the
   compiled backward operation, for the main chain and then for each auxiliary input, so an
   embedding or context that is only read through branches still trains.
 - **`CompiledModel.backward(gradient)`** stages the loss gradient and runs the compiled backward

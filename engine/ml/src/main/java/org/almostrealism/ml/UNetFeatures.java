@@ -184,7 +184,10 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	/**
 	 * Builds the transformer block of a latent diffusion U-Net's spatial transformer, three pre-norm
 	 * residual sub-layers over a {@code [batch, seqLen, dim]} sequence, each normalized by a
-	 * LayerNorm:
+	 * LayerNorm. It builds the two attentions and the feed-forward and assembles them with the
+	 * {@link #transformerBlock(TraversalPolicy, NormalizationType, double, PackedCollection,
+	 * PackedCollection, Block, PackedCollection, PackedCollection, Block, PackedCollection,
+	 * PackedCollection, Block, Producer, Producer) transformer block} every model shares:
 	 * <pre>
 	 * x = x + self_attention(norm1(x))
 	 * x = x + cross_attention(norm2(x), context)
@@ -246,20 +249,15 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 
 		Block selfAttention = projectedSelfAttention(batchSize, seqLen, heads,
 				selfQ, null, selfK, null, selfV, null, selfOut, selfOutBias);
-		Block selfSublayer = selfAttentionResidualSublayer(blockShape, NormalizationType.LAYER, epsilon,
-				norm1Weight, norm1Bias, null, null, null, selfAttention);
-
 		Block crossAttention = projectedCrossAttention(batchSize, seqLen, contextSeqLen, heads,
 				crossQ, null, crossK, null, crossV, null, crossOut, crossOutBias, context, contextMask);
-		Block crossSublayer = crossAttentionResidualSublayer(blockShape, NormalizationType.LAYER, epsilon,
-				norm2Weight, norm2Bias, crossAttention);
-
 		Block feedForward = gluFeedForward(blockShape, ffInWeight, ffInBias, ffOutWeight, ffOutBias,
 				geluErf(), ProjectionFactory.dense());
-		Block feedForwardSublayer = feedForwardResidualSublayer(blockShape, NormalizationType.LAYER, epsilon,
-				norm3Weight, norm3Bias, null, null, null, feedForward);
 
-		return transformerBlockStack(blockShape, selfSublayer, crossSublayer, null, feedForwardSublayer);
+		return transformerBlock(blockShape, NormalizationType.LAYER, epsilon,
+				norm1Weight, norm1Bias, selfAttention,
+				norm2Weight, norm2Bias, crossAttention,
+				norm3Weight, norm3Bias, feedForward, null, null);
 	}
 
 	/**

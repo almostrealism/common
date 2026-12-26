@@ -188,6 +188,31 @@ public class WeightGroupShapedRequireTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A weight required without an expected shape, as a PDSL layer reads its weight group, counts as
+	 * read, directly and through a group. Looking a weight up with {@link StateDictionary#get(String)},
+	 * asking for its shape, or requiring one that is missing, does not.
+	 */
+	@Test(timeout = 60000)
+	public void unshapedRequireCountsAsRead() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv.weight", integers(0, 12).reshape(shape(4, 3)).evaluate());
+		weights.put("conv.bias", integers(0, 4).evaluate());
+
+		try (StateDictionary dictionary = new StateDictionary(weights)) {
+			Assert.assertNotNull(dictionary.get("conv.weight"));
+			Assert.assertEquals(12, dictionary.shapeOf("conv.weight").getTotalSize());
+			Assert.assertThrows(IllegalArgumentException.class, () -> dictionary.require("conv.scale"));
+			Assert.assertEquals(Set.of("conv.weight", "conv.bias"), dictionary.unreadKeys());
+
+			dictionary.require("conv.weight");
+			Assert.assertEquals(Set.of("conv.bias"), dictionary.unreadKeys());
+
+			dictionary.group("conv").require("bias");
+			dictionary.requireAllRead("the test model");
+		}
+	}
+
 	/** A weight the dictionary does not hold is refused even when a shape is expected. */
 	@Test(timeout = 60000)
 	public void missingWeightIsRefused() {

@@ -549,7 +549,6 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 *
 	 * @return the allocated bytes
 	 */
-	@Override
 	public long getAllocatedMemory() {
 		return allocated.values().stream().mapToLong(NativeRef::getSize).sum();
 	}

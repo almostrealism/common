@@ -207,8 +207,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 	/**
 	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer: the
 	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and then
-	 * their cosines followed by their sines. The frequencies may be learned weights or a computed
-	 * ladder such as that of {@link #expoFourierFrequencies}.
+	 * their cosines followed by their sines. This is the form for learned frequencies; the features of
+	 * scalars over a fixed geometric ladder are a {@link #sinusoidalPositions(Producer, int, boolean,
+	 * double, double, double) sinusoidal table}, which needs no frequency matrix.
 	 *
 	 * @param batchSize    batch dimension
 	 * @param outFeatures  number of output features; must be even for sin/cos pairs

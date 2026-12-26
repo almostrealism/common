@@ -100,6 +100,18 @@ layer split_heads(batch: int, seq_len: int, heads: int, head_dim: int) {
 }
 
 /**
+ * The queries, keys or values of an attention with separate projections, one row per head:
+ * [batch, seq_len, in_dim] -> [batch, heads, seq_len, head_dim]. The bias may be null for none.
+ *
+ *   dense(w, b)   the projection                            [batch, seq_len, heads * head_dim]
+ *   split_heads   one row per head                          [batch, heads, seq_len, head_dim]
+ */
+layer projected_heads(batch: int, seq_len: int, heads: int, head_dim: int, w: weight, b: weight) {
+    dense(w, b)
+    split_heads(batch, seq_len, heads, head_dim)
+}
+
+/**
  * The values, one row per head, with the rows of every padded position zeroed:
  * [batch, seq_len, 3, dim] -> [batch, heads, seq_len, head_dim].
  *
@@ -130,9 +142,9 @@ layer merge_heads(batch: int, seq_len: int, heads: int, head_dim: int) {
  * entry that key_mask allows, so a long sequence cut into windows along the batch axis attends
  * within each window; key_mask removes the padding of a window that is not full.
  *
- *   keys:   dense(wk, bk) → split_heads               [batch, heads, seq_len, head_dim]
- *   values: dense(wv, bv) → split_heads               [batch, heads, seq_len, head_dim]
- *   dense(wq, bq) → split_heads                       [batch, heads, seq_len, head_dim]
+ *   keys:   projected_heads(wk, bk)                   [batch, heads, seq_len, head_dim]
+ *   values: projected_heads(wv, bv)                   [batch, heads, seq_len, head_dim]
+ *   projected_heads(wq, bq)                           [batch, heads, seq_len, head_dim]
  *   sdpa_scores(keys, key_mask)                       [batch, heads, seq_len, seq_len]
  *   sdpa_context(values)                              [batch, heads, seq_len, head_dim]
  *   merge_heads                                       [batch, seq_len, dim]
@@ -143,16 +155,13 @@ layer projected_self_attention(batch: int, seq_len: int, heads: int, head_dim: i
                                wv: weight, bv: weight, wo: weight, bo: weight,
                                key_mask: weight) {
     branch keys {
-        dense(wk, bk)
-        split_heads(batch, seq_len, heads, head_dim)
+        projected_heads(batch, seq_len, heads, head_dim, wk, bk)
     }
     branch values {
-        dense(wv, bv)
-        split_heads(batch, seq_len, heads, head_dim)
+        projected_heads(batch, seq_len, heads, head_dim, wv, bv)
     }
 
-    dense(wq, bq)
-    split_heads(batch, seq_len, heads, head_dim)
+    projected_heads(batch, seq_len, heads, head_dim, wq, bq)
     sdpa_scores(keys, key_mask, head_dim)
     sdpa_context(values)
     merge_heads(batch, seq_len, heads, head_dim)
@@ -163,14 +172,14 @@ layer projected_self_attention(batch: int, seq_len: int, heads: int, head_dim: i
  * Cross-attention with a separate, optionally biased query projection and no position rotation or
  * query/key normalization: every position of a [batch, seq_len, dim] sequence attends to the keys
  * and values of an encoder context (the text conditioning of a latent diffusion U-Net). The keys and
- * values arrive already projected from the context and laid out one row per head,
+ * values arrive already projected from the context by projected_heads, one row per head,
  * [batch, heads, context_len, head_dim], because they are computed from a different input than the
  * sequence this layer transforms; bound to branches of that input, they are graph operands of the two
  * products, so the backward pass reaches their projections. key_mask,
  * [batch, context_len], removes the context's padding tokens from the softmax.
  * [batch, seq_len, dim] -> [batch, seq_len, out_dim], where out_dim is the height of wo.
  *
- *   dense(wq, bq) → split_heads                       [batch, heads, seq_len, head_dim]
+ *   projected_heads(wq, bq)                           [batch, heads, seq_len, head_dim]
  *   sdpa_scores(keys, key_mask)                       [batch, heads, seq_len, context_len]
  *   sdpa_context(values)                              [batch, heads, seq_len, head_dim]
  *   merge_heads                                       [batch, seq_len, heads * head_dim]
@@ -179,8 +188,7 @@ layer projected_self_attention(batch: int, seq_len: int, heads: int, head_dim: i
 layer projected_cross_attention(batch: int, seq_len: int, heads: int, head_dim: int,
                                 wq: weight, bq: weight, keys: weight, values: weight,
                                 key_mask: weight, wo: weight, bo: weight) {
-    dense(wq, bq)
-    split_heads(batch, seq_len, heads, head_dim)
+    projected_heads(batch, seq_len, heads, head_dim, wq, bq)
     sdpa_scores(keys, key_mask, head_dim)
     sdpa_context(values)
     merge_heads(batch, seq_len, heads, head_dim)

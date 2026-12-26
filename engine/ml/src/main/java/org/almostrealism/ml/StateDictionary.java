@@ -137,9 +137,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 	/**
 	 * The names of the weights a model built from this dictionary has read through
-	 * {@link #require(String, TraversalPolicy)} or {@link #producer(String)}, or accounted for with
-	 * {@link #markRead(String)}, so that {@link #unreadKeys()} can report a checkpoint tensor no
-	 * part of the model uses. A {@link #group} shares the set of the dictionary it was drawn from
+	 * {@link #require(String)}, {@link #require(String, TraversalPolicy)} or {@link #producer(String)},
+	 * or accounted for with {@link #markRead(String)}, so that {@link #unreadKeys()} can report a
+	 * checkpoint tensor no part of the model uses. A {@link #group} shares the set of the dictionary it was drawn from
 	 * and records its reads under their full names, so a read through a group is a read of the
 	 * dictionary the group belongs to.
 	 */
@@ -560,16 +560,18 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	@Override
 	public CollectionProducer producer(String key) {
 		BlockQuantizedTensor tensor = quantized.get(key);
-		CollectionProducer values = tensor == null ? cp(require(key)) : tensor.dequantize();
+		if (tensor == null) return cp(require(key));
+
 		markRead(key);
-		return values;
+		return tensor.dequantize();
 	}
 
 	/**
 	 * Get a weight by key, failing when the dictionary has none by that name. The failure names
 	 * the keys that share the longest leading part with the requested one, so a misspelled or
 	 * misplaced name (a wrong layer index, {@code q_proj} for {@code k_proj}) points at what the
-	 * dictionary actually holds.
+	 * dictionary actually holds. The weight is recorded as read, so that {@link #unreadKeys()} no
+	 * longer reports it; {@link #get(String)}, which may find nothing, records no read.
 	 *
 	 * @param key Weight key
 	 * @return PackedCollection containing the weight data
@@ -577,6 +579,19 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection require(String key) {
+		PackedCollection weight = find(key);
+		markRead(key);
+		return weight;
+	}
+
+	/**
+	 * Finds a weight as {@link #require(String)} does, without recording that it was read.
+	 *
+	 * @param key the weight's name
+	 * @return the weight
+	 * @throws IllegalArgumentException if there is no weight named {@code key}
+	 */
+	private PackedCollection find(String key) {
 		requireUnquantized(key);
 		PackedCollection weight = weights.get(key);
 		if (weight != null) return weight;
@@ -627,7 +642,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	/**
 	 * Returns the weight with the given name viewed in the shape a reader expects of it, as
 	 * {@link WeightGroup#require(String, TraversalPolicy)} does, and records that it was read, so
-	 * that {@link #unreadKeys()} no longer reports it.
+	 * that {@link #unreadKeys()} no longer reports it. A weight refused for its shape is not read.
 	 *
 	 * @param key      the weight's name
 	 * @param expected the shape the reader expects
@@ -636,7 +651,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	@Override
 	public PackedCollection require(String key, TraversalPolicy expected) {
-		PackedCollection weight = WeightGroup.super.require(key, expected);
+		PackedCollection weight = WeightGroup.view(key, find(key), expected);
 		markRead(key);
 		return weight;
 	}
@@ -644,7 +659,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	/**
 	 * Records that a model built from this dictionary accounts for the named weight without reading
 	 * it: one the checkpoint carries for a feature the model's configuration leaves out. A weight the
-	 * model reads is recorded by {@link #require(String, TraversalPolicy)} or {@link #producer(String)}.
+	 * model reads is recorded by {@link #require(String)}, {@link #require(String, TraversalPolicy)}
+	 * or {@link #producer(String)}.
 	 *
 	 * @param key the weight's name
 	 */
@@ -765,7 +781,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
-	 * Returns the shape of a weight, whichever form it is held in.
+	 * Returns the shape of a weight, whichever form it is held in. Asking for a shape is not a read
+	 * of the weight, so {@link #unreadKeys()} still reports it.
 	 *
 	 * @param key Weight key
 	 * @return the weight's shape
@@ -773,7 +790,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public TraversalPolicy shapeOf(String key) {
 		BlockQuantizedTensor tensor = quantized.get(key);
-		return tensor == null ? require(key).getShape() : tensor.getShape();
+		return tensor == null ? find(key).getShape() : tensor.getShape();
 	}
 
 	/**

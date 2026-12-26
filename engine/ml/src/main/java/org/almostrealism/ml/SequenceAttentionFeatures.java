@@ -599,7 +599,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * Projects an encoder context to the keys or values of an attention, one row per head, on a
 	 * {@link Block#branch() branch} of the block producing the context:
 	 * {@code [batch, contextSeqLen, contextDim] -> [batch, heads, contextSeqLen, inner / heads]}.
-	 * The projection is a layer of the graph, so a backward pass through whatever reads the branch
+	 * It is the {@code projected_heads} layer of {@link #SEQUENCE_ATTENTION_ASSET}, with which the
+	 * asset's own attentions project their queries, keys and values. The projection is a layer of the graph, so a backward pass through whatever reads the branch
 	 * reaches its weights.
 	 *
 	 * @param context the block producing the context, {@code [batch, contextSeqLen, contextDim]}
@@ -610,11 +611,18 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 */
 	default Block contextHeads(Block context, int heads, PackedCollection weight, PackedCollection bias) {
 		TraversalPolicy contextShape = context.getOutputShape();
-		int inner = weight.getShape().length(0);
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", contextShape.length(0));
+		args.put("seq_len", contextShape.length(1));
+		args.put("heads", heads);
+		args.put("head_dim", weight.getShape().length(0) / heads);
+		args.put("w", weight);
+		args.put("b", bias);
+
+		PdslLoader loader = new PdslLoader();
 		SequentialBlock projected = context.branch();
-		projected.add(dense(weight, bias));
-		projected.reshape(contextShape.length(0), contextShape.length(1), heads, inner / heads);
-		projected.permute(0, 2, 1, 3);
+		projected.add(loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), "projected_heads",
+				contextShape, args));
 		return projected;
 	}
 

@@ -172,9 +172,29 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * Deterministic Fourier features of a scalar: {@code [cos(2 pi t f), sin(2 pi t f)]} over the
 	 * geometric frequency ladder of {@link #expoFourierFrequencies}. With a fixed ladder this is the
 	 * cosine-first {@link #sinusoidalPositions(Producer, int, boolean, double, double, double)
-	 * sinusoidal table} of the timesteps scaled by {@code 2 pi minFreq}, so it is built as that table,
-	 * the one the timestep embeddings of {@link #timesteps} use, and registers no trainable weight
-	 * (unlike the learned {@link #fourierFeatures(int, int, int, PackedCollection)}).
+	 * sinusoidal table} of the scalars scaled by {@code 2 pi minFreq}, so it is built as that table,
+	 * the one the timestep embeddings of {@link #timesteps} use.
+	 *
+	 * @param input       the scalars, one per batch entry
+	 * @param outFeatures number of output features (even)
+	 * @param minFreq     lowest frequency
+	 * @param maxFreq     highest frequency
+	 * @return a producer of the {@code [batch, outFeatures]} features
+	 * @throws IllegalArgumentException if {@code outFeatures} is odd
+	 */
+	default CollectionProducer expoFourierFeatures(Producer<PackedCollection> input, int outFeatures,
+												   double minFreq, double maxFreq) {
+		if (outFeatures % 2 != 0) {
+			throw new IllegalArgumentException("Output features must be even for Fourier features");
+		}
+
+		return sinusoidalPositions(input, outFeatures, true, 1.0, 2 * Math.PI * minFreq, minFreq / maxFreq);
+	}
+
+	/**
+	 * The {@link #expoFourierFeatures(Producer, int, double, double) deterministic Fourier features}
+	 * as a layer over {@code [batch, 1]} timesteps. It registers no trainable weight, unlike the
+	 * learned {@link #fourierFeatures(int, int, int, PackedCollection)}.
 	 *
 	 * @param batchSize   batch size
 	 * @param outFeatures number of output features (even)
@@ -191,7 +211,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		return layer("expoFourierFeatures",
 				shape(batchSize, 1),
 				shape(batchSize, outFeatures),
-				in -> sinusoidalPositions(in, outFeatures, true, 1.0, 2 * Math.PI * minFreq, minFreq / maxFreq));
+				in -> expoFourierFeatures(in, outFeatures, minFreq, maxFreq));
 	}
 
 	/**

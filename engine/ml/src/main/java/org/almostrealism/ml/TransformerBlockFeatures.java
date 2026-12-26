@@ -838,6 +838,80 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 								   Producer<PackedCollection> paddingMask,
 								   boolean causal) {
 		TraversalPolicy blockShape = shape(batchSize, seqLen, dim);
+		Block selfAttentionBlock = selfAttention(
+				batchSize, seqLen, dim, heads, variant,
+				selfQkv, selfWo,
+				selfQNormWeight, selfQNormBias,
+				selfKNormWeight, selfKNormBias,
+				invFreq, diffLambda, projectionFactory, normType, paddingMask, causal);
+
+		Block crossAttention = null;
+		if (crossAttend) {
+			if (context == null) {
+				throw new IllegalArgumentException("Context block cannot be null for cross-attention");
+			}
+
+			crossAttention = sequenceCrossAttention(
+					batchSize, seqLen, contextSeqLen, dim, heads,
+					crossWq, crossKv, crossWo,
+					crossQNormWeight, crossQNormBias,
+					crossKNormWeight, crossKNormBias,
+					context, attentionScores, projectionFactory, normType);
+		}
+
+		Block feedForward = gluFeedForward(blockShape, w1, w1Bias, w2, w2Bias, silu(), projectionFactory);
+
+		return transformerBlock(blockShape, normType, normType.defaultEpsilon(),
+				preNormWeight, preNormBias, selfAttentionBlock,
+				crossAttPreNormWeight, crossAttPreNormBias, crossAttention,
+				ffnNormWeight, ffnNormBias, feedForward,
+				modulation, localAddition);
+	}
+
+	/**
+	 * Builds a pre-norm transformer block around attention and feed-forward blocks the caller has
+	 * built, the form every transformer block of this library is assembled through:
+	 * <pre>
+	 * x = x + gate_self * self_attention((1 + scale_self) * norm(x) + shift_self)
+	 * x = x + cross_attention(norm(x))                                      when there is one
+	 * x = x + localAddition                                                 when there is one
+	 * x = x + gate_ff * feed_forward((1 + scale_ff) * norm(x) + shift_ff)
+	 * </pre>
+	 * Without a modulation the scales, shifts and gates are absent. A model whose attentions or
+	 * feed-forward differ from those of the overload taking their weights (separate query, key and
+	 * value projections, say, or another activation) builds them itself and passes them here.
+	 *
+	 * @param blockShape      the block input and output shape {@code [batch, seqLen, dim]}
+	 * @param normType        the normalization family of the pre-normalizations
+	 * @param epsilon         the epsilon every pre-normalization adds to its statistic
+	 * @param selfNormWeight  self-attention pre-normalization scale
+	 * @param selfNormBias    self-attention pre-normalization shift, or {@code null} for none
+	 * @param selfAttention   the self-attention, mapping {@code blockShape} to itself
+	 * @param crossNormWeight cross-attention pre-normalization scale; unused without cross-attention
+	 * @param crossNormBias   cross-attention pre-normalization shift, or {@code null} for none
+	 * @param crossAttention  the cross-attention, mapping {@code blockShape} to itself, or
+	 *                        {@code null} for a block without one
+	 * @param ffNormWeight    feed-forward pre-normalization scale
+	 * @param ffNormBias      feed-forward pre-normalization shift, or {@code null} for none
+	 * @param feedForward     the feed-forward, mapping {@code blockShape} to itself
+	 * @param modulation      packed adaLN modulation, shape {@code [batch, 6, dim]}, holding the
+	 *                        self-attention's scale, shift and gate and then the feed-forward's
+	 *                        (each gate applied as {@code sigmoid(1 - gate)}), or {@code null}
+	 * @param localAddition   per-position additive conditioning of shape {@code blockShape}, or
+	 *                        {@code null}
+	 * @return the transformer block, mapping {@code blockShape} to itself
+	 */
+	default Block transformerBlock(TraversalPolicy blockShape, NormalizationType normType, double epsilon,
+								   PackedCollection selfNormWeight, PackedCollection selfNormBias,
+								   Block selfAttention,
+								   PackedCollection crossNormWeight, PackedCollection crossNormBias,
+								   Block crossAttention,
+								   PackedCollection ffNormWeight, PackedCollection ffNormBias,
+								   Block feedForward,
+								   Producer<PackedCollection> modulation,
+								   Producer<PackedCollection> localAddition) {
+		int batchSize = blockShape.length(0);
+		int dim = blockShape.length(2);
 
 		Producer<PackedCollection> scaleSelf = modulation == null ? null : residualScale(modulationComponent(modulation, batchSize, dim, 0));
 		Producer<PackedCollection> shiftSelf = modulation == null ? null : modulationComponent(modulation, batchSize, dim, 1);
@@ -846,43 +920,15 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		Producer<PackedCollection> shiftFf = modulation == null ? null : modulationComponent(modulation, batchSize, dim, 4);
 		Producer<PackedCollection> gateFf = modulation == null ? null : residualGate(modulationComponent(modulation, batchSize, dim, 5));
 
-		// Python: x = x + sigmoid(1 - gate_self) * self_attn((1 + scale_self) * pre_norm(x) + shift_self)
-		Block selfAttentionBlock = selfAttention(
-				batchSize, seqLen, dim, heads, variant,
-				selfQkv, selfWo,
-				selfQNormWeight, selfQNormBias,
-				selfKNormWeight, selfKNormBias,
-				invFreq, diffLambda, projectionFactory, normType, paddingMask, causal);
-		Block selfAttentionSublayer = selfAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
-				preNormWeight, preNormBias,
-				scaleSelf, shiftSelf, gateSelf, selfAttentionBlock);
-
-		// Python: x = x + cross_attn(cross_attend_norm(x)), never modulated
-		Block crossAttentionSublayer = null;
-		if (crossAttend) {
-			if (context == null) {
-				throw new IllegalArgumentException("Context block cannot be null for cross-attention");
-			}
-
-			Block crossAttention = sequenceCrossAttention(
-					batchSize, seqLen, contextSeqLen, dim, heads,
-					crossWq, crossKv, crossWo,
-					crossQNormWeight, crossQNormBias,
-					crossKNormWeight, crossKNormBias,
-					context, attentionScores, projectionFactory, normType);
-			crossAttentionSublayer = crossAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
-					crossAttPreNormWeight, crossAttPreNormBias, crossAttention);
-		}
-
-		// Per-position local additive conditioning: x = x + localAddition
+		Block selfAttentionSublayer = selfAttentionResidualSublayer(blockShape, normType, epsilon,
+				selfNormWeight, selfNormBias, scaleSelf, shiftSelf, gateSelf, selfAttention);
+		Block crossAttentionSublayer = crossAttention == null ? null :
+				crossAttentionResidualSublayer(blockShape, normType, epsilon,
+						crossNormWeight, crossNormBias, crossAttention);
 		Block localConditioning = localAddition == null ? null :
 				layer("localAddCond", blockShape, blockShape, in -> add(c(in), c(localAddition)));
-
-		// Python: x = x + sigmoid(1 - gate_ff) * ff((1 + scale_ff) * ff_norm(x) + shift_ff)
-		Block feedForward = gluFeedForward(blockShape, w1, w1Bias, w2, w2Bias, silu(), projectionFactory);
-		Block feedForwardSublayer = feedForwardResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
-				ffnNormWeight, ffnNormBias,
-				scaleFf, shiftFf, gateFf, feedForward);
+		Block feedForwardSublayer = feedForwardResidualSublayer(blockShape, normType, epsilon,
+				ffNormWeight, ffNormBias, scaleFf, shiftFf, gateFf, feedForward);
 
 		return transformerBlockStack(blockShape, selfAttentionSublayer, crossAttentionSublayer,
 				localConditioning, feedForwardSublayer);

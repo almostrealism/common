@@ -62,19 +62,6 @@ public interface MemoryProvider<T extends Memory> extends Named {
 	}
 
 	/**
-	 * Returns the bytes of storage this provider has allocated and not yet released.
-	 *
-	 * <p>The default implementation reports none, which is the case of a provider that
-	 * only wraps existing external data (a serialized message, a mapped file) and owns no
-	 * storage, and of one whose storage is ordinary Java arrays, which the garbage collector
-	 * releases without the provider learning of it. Providers that own native or device storage
-	 * override this.</p>
-	 *
-	 * @return the allocated bytes
-	 */
-	default long getAllocatedMemory() { return 0; }
-
-	/**
 	 * Releases the memory region previously allocated with the given size.
 	 *
 	 * @param size the number of elements originally allocated

@@ -19,10 +19,12 @@ package org.almostrealism.graph.model.test;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.ParallelBlock;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -141,37 +143,7 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 		main.add(compose("first", projection.branch(), (in, other) -> multiply(in, other)));
 		main.add(compose("second", projection.branch(), (in, other) -> multiply(in, other)));
 
-		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
-		PackedCollection c = randn(shape, 0.0, 1.0, random).evaluate();
-		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
-
-		CompiledModel compiled = model.compile(true, true);
-		try {
-			for (int pass = 0; pass < 2; pass++) {
-				compiled.forward(x, c);
-				compiled.backward(g);
-				Assert.assertEquals("recorded gradients", 1, captured.size());
-
-				double maxAbs = 0.0;
-				for (int i = 0; i < SIZE; i++) {
-					double projected = 0.0;
-					for (int j = 0; j < SIZE; j++) {
-						projected += weights.toDouble(i * SIZE + j) * c.toDouble(j);
-					}
-
-					for (int j = 0; j < SIZE; j++) {
-						double expected = 2 * g.toDouble(i) * x.toDouble(i) * projected * c.toDouble(j);
-						maxAbs = Math.max(maxAbs, Math.abs(expected));
-						Assert.assertEquals("pass " + pass + " dL/dW[" + i + "][" + j + "]", expected,
-								captured.get(0).toDouble(i * SIZE + j), TOLERANCE);
-					}
-				}
-
-				Assert.assertTrue("gradient is trivially zero", maxAbs > 1e-3);
-			}
-		} finally {
-			compiled.destroy();
-		}
+		assertPowerGradient(model, weights, captured, random, 2);
 	}
 
 	/**
@@ -201,38 +173,35 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 		main.add(compose("innerFirst", inner.branch(), (in, other) -> multiply(in, other)));
 		main.add(compose("innerSecond", inner.branch(), (in, other) -> multiply(in, other)));
 
-		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
-		PackedCollection c = randn(shape, 0.0, 1.0, random).evaluate();
-		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
+		assertPowerGradient(model, weights, captured, random, 3);
+	}
 
-		CompiledModel compiled = model.compile(true, true);
-		try {
-			for (int pass = 0; pass < 2; pass++) {
-				compiled.forward(x, c);
-				compiled.backward(g);
-				Assert.assertEquals("recorded gradients", 1, captured.size());
+	/**
+	 * Branch points inside the paths of a {@link ParallelBlock} whose combined output nothing reads
+	 * still pass their gradients to the weight before the block. The auxiliary input {@code a = W c}
+	 * runs into two parallel paths, each read only through a branch of its own, so no gradient is ever
+	 * pushed into the block itself and the main chain computes {@code out = x * a * a}.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void parallelPathsReadOnlyThroughBranchesReleaseTheirGradients() {
+		TraversalPolicy shape = shape(SIZE);
+		List<PackedCollection> captured = new ArrayList<>();
+		Model model = new Model(shape, gradientRecorder(captured));
+		SequentialBlock projection = new SequentialBlock(shape);
+		model.addInput(projection);
 
-				double maxAbs = 0.0;
-				for (int i = 0; i < SIZE; i++) {
-					double projected = 0.0;
-					for (int j = 0; j < SIZE; j++) {
-						projected += weights.toDouble(i * SIZE + j) * c.toDouble(j);
-					}
+		Random random = new Random(71);
+		PackedCollection weights = randn(shape(SIZE, SIZE), 0.0, 1.0, random).evaluate();
+		projection.add(dense(weights));
 
-					for (int j = 0; j < SIZE; j++) {
-						double expected = 3 * g.toDouble(i) * x.toDouble(i)
-								* projected * projected * c.toDouble(j);
-						maxAbs = Math.max(maxAbs, Math.abs(expected));
-						Assert.assertEquals("pass " + pass + " dL/dW[" + i + "][" + j + "]", expected,
-								captured.get(0).toDouble(i * SIZE + j), TOLERANCE);
-					}
-				}
+		SequentialBlock first = new SequentialBlock(shape);
+		SequentialBlock second = new SequentialBlock(shape);
+		SequentialBlock main = model.sequential();
+		main.add(compose("first", first.branch(), (in, other) -> multiply(in, other)));
+		main.add(compose("second", second.branch(), (in, other) -> multiply(in, other)));
+		projection.add(new AccumulationBlock(shape, List.of(first, second)));
 
-				Assert.assertTrue("gradient is trivially zero", maxAbs > 1e-3);
-			}
-		} finally {
-			compiled.destroy();
-		}
+		assertPowerGradient(model, weights, captured, random, 2);
 	}
 
 	/**
@@ -307,6 +276,55 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 		SequentialBlock main = model.sequential();
 		main.add(compose("a", a, (in, other) -> multiply(in, other)));
 		main.add(compose("b", b, (in, other) -> multiply(in, other)));
+	}
+
+	/**
+	 * Runs two forward and backward passes of a model computing {@code out = x * a^n} for
+	 * {@code a = W c}, and asserts that each records exactly one gradient, that of {@code W}:
+	 * {@code dL/dW[i][j] = n g[i] x[i] a[i]^(n-1) c[j]}. The second pass gives the same gradient
+	 * only if nothing of the first remains accumulated.
+	 *
+	 * @param model    the model, whose auxiliary input is {@code c}
+	 * @param weights  the {@code (SIZE, SIZE)} weight {@code W}
+	 * @param captured the list the model's update records into
+	 * @param random   the source of the inputs and the output gradient
+	 * @param power    the number {@code n} of times the main chain reads {@code a}
+	 */
+	private void assertPowerGradient(Model model, PackedCollection weights,
+									 List<PackedCollection> captured, Random random, int power) {
+		TraversalPolicy shape = shape(SIZE);
+		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection c = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
+
+		CompiledModel compiled = model.compile(true, true);
+		try {
+			for (int pass = 0; pass < 2; pass++) {
+				compiled.forward(x, c);
+				compiled.backward(g);
+				Assert.assertEquals("recorded gradients", 1, captured.size());
+
+				double maxAbs = 0.0;
+				for (int i = 0; i < SIZE; i++) {
+					double projected = 0.0;
+					for (int j = 0; j < SIZE; j++) {
+						projected += weights.toDouble(i * SIZE + j) * c.toDouble(j);
+					}
+
+					for (int j = 0; j < SIZE; j++) {
+						double expected = power * g.toDouble(i) * x.toDouble(i)
+								* Math.pow(projected, power - 1) * c.toDouble(j);
+						maxAbs = Math.max(maxAbs, Math.abs(expected));
+						Assert.assertEquals("pass " + pass + " dL/dW[" + i + "][" + j + "]", expected,
+								captured.get(0).toDouble(i * SIZE + j), TOLERANCE);
+					}
+				}
+
+				Assert.assertTrue("gradient is trivially zero", maxAbs > 1e-3);
+			}
+		} finally {
+			compiled.destroy();
+		}
 	}
 
 	/**

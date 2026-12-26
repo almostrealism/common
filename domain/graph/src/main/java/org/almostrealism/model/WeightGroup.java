@@ -76,7 +76,20 @@ public interface WeightGroup extends CollectionFeatures {
 	 *                                  trailing unit dimensions
 	 */
 	default PackedCollection require(String key, TraversalPolicy expected) {
-		PackedCollection weight = require(key);
+		return view(key, require(key), expected);
+	}
+
+	/**
+	 * Views a weight in the shape a reader expects of it: the check {@link #require(String,
+	 * TraversalPolicy)} makes, for a group that finds the weight another way.
+	 *
+	 * @param key      the weight's name, for the failure message
+	 * @param weight   the weight as it is stored
+	 * @param expected the shape the reader expects
+	 * @return the weight, viewed in {@code expected}
+	 * @throws IllegalArgumentException if the shapes differ other than by trailing unit dimensions
+	 */
+	static PackedCollection view(String key, PackedCollection weight, TraversalPolicy expected) {
 		if (!Arrays.equals(weight.getShape().trim().extent(), expected.trim().extent())) {
 			throw new IllegalArgumentException("Expected " + expected + " for " + key
 					+ " while " + weight.getShape() + " was provided");

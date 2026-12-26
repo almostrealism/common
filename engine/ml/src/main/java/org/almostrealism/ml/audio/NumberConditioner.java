@@ -17,6 +17,7 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -32,10 +33,11 @@ import org.almostrealism.collect.PackedCollection;
  * embedding  = projection( fourierFeatures(normalized) )                     // a producer graph
  * </pre>
  * <p>The Fourier (positional) features of the normalized scalar are produced by the shared
- * {@link org.almostrealism.ml.DiffusionFeatures#fourierFeatures(int, int,
- * io.almostrealism.relation.Producer, io.almostrealism.relation.Producer)} builder, so the projection step is the only conditioner-specific math. The
- * normalization is the only host-side arithmetic and operates purely on the scalar method argument at
- * the pipeline boundary; all tensor computation is expressed as a {@link CollectionProducer} graph
+ * builders: {@link org.almostrealism.ml.DiffusionFeatures#fourierFeatures(int, int, Producer,
+ * Producer)} for learned frequencies and {@link DiffusionTransformerFeatures#expoFourierFeatures(
+ * Producer, int, double, double)} for a fixed ladder. The projection step is therefore the only
+ * conditioner-specific math. The normalization is the only host-side arithmetic and operates purely
+ * on the scalar method argument at the pipeline boundary; all tensor computation is expressed as a {@link CollectionProducer} graph
  * that the framework compiles to native code.</p>
  *
  * <h2>Dual routing</h2>
@@ -75,11 +77,11 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	/** Output embedding dimensionality. */
 	private final int outDim;
 
-	/** Number of Fourier feature components. */
-	private final int fourierDim;
-
-	/** The Fourier frequency matrix, shape {@code [fourierDim/2, 1]}: learned weights or a fixed ladder. */
-	private final Producer<PackedCollection> frequencies;
+	/**
+	 * The Fourier features of a normalized scalar, {@code [1, 1] -> [1, fourierDim]}, over learned
+	 * frequencies or a fixed ladder.
+	 */
+	private final Factor<PackedCollection> features;
 
 	/** Projection weight of shape {@code [outDim, fourierDim]} mapping the Fourier features to the embedding. */
 	private final PackedCollection projWeight;
@@ -156,11 +158,11 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	}
 
 	/**
-	 * Canonical constructor. The Fourier frequency matrix is built here, in instance context, so the
-	 * class's own {@link DiffusionTransformerFeatures} mixin methods apply: when {@code fourierWeights}
-	 * is non-null the learned matrix is wrapped with {@link #cp(PackedCollection)}; otherwise the
-	 * deterministic geometric ladder {@link #expoFourierFrequencies(int, double, double)} is built from
-	 * {@code minFreq}/{@code maxFreq}. The {@code minFreq}/{@code maxFreq} arguments are ignored on the
+	 * Canonical constructor. When {@code fourierWeights} is non-null the features are the
+	 * {@link #fourierFeatures(int, int, Producer, Producer) projection} onto that learned matrix;
+	 * otherwise they are the {@link #expoFourierFeatures(Producer, int, double, double) deterministic
+	 * features} of the diffusion transformer's timestep, over the geometric ladder from {@code minFreq}
+	 * to {@code maxFreq}. The {@code minFreq}/{@code maxFreq} arguments are ignored on the
 	 * learned path (callers pass {@code 0.0, 0.0}), and {@code fourierWeights} is {@code null} only on
 	 * the expo path.
 	 *
@@ -186,6 +188,10 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 			throw new IllegalArgumentException("NumberConditioner outDim must be positive");
 		}
 
+		if (fourier < 2 || fourier % 2 != 0) {
+			throw new IllegalArgumentException("NumberConditioner Fourier features must be an even count, not " + fourier);
+		}
+
 		if (projWeight == null || projWeight.getShape().getDimensions() != 2) {
 			throw new IllegalArgumentException("NumberConditioner projWeight must be a matrix");
 		}
@@ -201,10 +207,9 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 		this.minVal = minVal;
 		this.maxVal = maxVal;
 		this.outDim = outDim;
-		this.fourierDim = fourier;
-		this.frequencies = fourierWeights == null
-				? expoFourierFrequencies(fourier, minFreq, maxFreq)
-				: cp(fourierWeights);
+		this.features = fourierWeights == null
+				? value -> expoFourierFeatures(value, fourier, minFreq, maxFreq)
+				: value -> fourierFeatures(BATCH, fourier, value, cp(fourierWeights));
 		this.projWeight = projWeight;
 		this.projBias = projBias == null ? null : projBias.flatten();
 	}
@@ -240,9 +245,8 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	/**
 	 * Produces the learned embedding of the given scalar as a {@code [1, outDim]} producer.
 	 * <p>
-	 * The scalar is normalized onto {@code [0, 1]}, expanded into Fourier features via the shared
-	 * {@link org.almostrealism.ml.DiffusionFeatures#fourierFeatures(int, int,
-	 * io.almostrealism.relation.Producer, io.almostrealism.relation.Producer)} builder, and projected to the embedding dimension. The result is a producer
+	 * The scalar is normalized onto {@code [0, 1]}, expanded into Fourier features (over the learned
+	 * frequencies or the fixed ladder) and projected to the embedding dimension. The result is a producer
 	 * (not an evaluated collection), so it composes directly into a larger computation graph.
 	 * </p>
 	 *
@@ -263,9 +267,7 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	 * @return a producer of the {@code [1, outDim]} embedding
 	 */
 	public CollectionProducer embed(Producer<PackedCollection> normalized) {
-		CollectionProducer fourier = fourierFeatures(BATCH, fourierDim, normalized, frequencies);
-
-		CollectionProducer embedding = matmul(fourier, cp(projWeight).transpose(1));
+		CollectionProducer embedding = matmul(features.getResultant(normalized), cp(projWeight).transpose(1));
 
 		if (projBias != null) {
 			embedding = embedding.add(cp(projBias).reshape(shape(BATCH, outDim)));
